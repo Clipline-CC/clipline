@@ -4,6 +4,39 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-11-28): Nightly 1.0.12 published
+
+Published [Nightly 1.0.12](https://github.com/Clipline-CC/clipline/releases/tag/nightly)
+from `develop` commit `8448e964fa4c91ff4f97c45c06ef710c39d2b78f` (PR #297), with
+immutable tag `nightly-v1.0.12`. It ships PRs #266 (automatic recording stays armed
+when a game's recorder ends), #267/#268 (reqwest/Opus policy renewal, Opus fork
+rebase), #269 and #296 (RustSec advisories through November 2026), #285 (FFmpeg
+blocked by Windows App Control), #286 (standalone WebView2 deployment, including
+failing an unattended icacls grant instead of prompting), #293 (League player
+summary under Streamer Mode) and #294 (Steam prompt ignores tool overlays and stays
+open while its game runs). Cargo, Cargo.lock and Tauri agree.
+
+Standalone WebView2 moved to Fixed Version 158.0.4370.45 (Edge Stable 158 Update 1,
+November 25; 157 has left Stable). Its x64 CAB is 438,192,275 bytes (up from
+310,954,844 for 157; the release notes don't explain the growth) with SHA-256
+`a7d41bc8b51f5594130113c8e218742a2762fbc74c4ee4c2a4e59b9ec172aff5` and a valid
+Microsoft signature; both runtime preflights passed. Review window: 2026-11-28 to
+2026-12-28. On the staged runtime (`Edg/158.0.4370.45`) the HEVC/AV1 probes returned
+`probably`, and 60-frame H.264/Opus, HEVC and AV1 clips each decoded all 60 frames
+through `ended` in a fresh tab of the running app. Workspace tests and fresh-cache
+warning-denied Clippy passed.
+
+[Nightly Release run 46120685758](https://github.com/Clipline-CC/clipline/actions/runs/46120685758)
+passed build, protected artifact-only signing (approved after reviewing the five
+unsigned files: both installers at 1.0.12, manifests with empty signatures and
+`nightly` URLs, notes naming the release commit) and publication with its
+public-download byte comparison. The rolling release targets the exact commit above
+with seven assets. Independent public downloads are byte-identical to the reviewed
+unsigned installers, and both manifests' minisign signatures (prehashed `ED`, key ID
+matching) and trusted comments verify under the committed public key; the `.sig`
+assets match the manifests. Regular installer: 10,304,851 bytes; standalone:
+381,631,140 bytes (285,157,391 in 1.0.11, driven by the larger runtime).
+
 ## Checkpoint (2026-11-18): standalone WebView2 deployment fixes
 
 Branch `fix/standalone-webview2-deployment`, based on PR #285. Plan:
