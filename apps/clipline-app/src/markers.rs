@@ -292,9 +292,8 @@ pub fn spawn(
                                 // Once per identity: the names Riot reported, so a
                                 // new naming scheme can be diagnosed from the log.
                                 Ok(None) if !summary_miss_logged => {
-                                    summary_miss_logged = true;
-                                    if let Ok(players) = client.player_list().await {
-                                        let rows: Vec<_> = players
+                                    let rows = match client.player_list().await {
+                                        Ok(players) => players
                                             .iter()
                                             .map(|row| {
                                                 format!(
@@ -304,13 +303,16 @@ pub fn spawn(
                                                     row.champion_name
                                                 )
                                             })
-                                            .collect();
-                                        tracing::warn!(
-                                            event = "lol_player_summary_unmatched",
-                                            local_player = %player,
-                                            rows = %rows.join(", "),
-                                        );
-                                    }
+                                            .collect::<Vec<_>>()
+                                            .join(", "),
+                                        Err(error) => format!("unavailable: {error}"),
+                                    };
+                                    tracing::warn!(
+                                        event = "lol_player_summary_unmatched",
+                                        local_player = %player,
+                                        rows = %rows,
+                                    );
+                                    summary_miss_logged = true;
                                 }
                                 _ => {}
                             }
