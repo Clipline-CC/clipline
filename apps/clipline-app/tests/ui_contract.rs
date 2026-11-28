@@ -703,6 +703,17 @@ fn standalone_installer_grants_appcontainer_access_to_its_webview2_runtime() {
             "missing WebView2 grant contract: {required}"
         );
     }
+    // The updater runs the installer passively (/P /UPDATE), where /SD does not
+    // answer the dialog: those runs must fail instead of waiting on it.
+    let unattended = grant
+        .find("${If} $PassiveMode = 1\n")
+        .expect("grant checks passive mode");
+    assert!(grant[unattended..].contains("${OrIf} $UpdateMode = 1\n"));
+    let dialog = grant.find("MessageBox").expect("interactive retry dialog");
+    assert!(
+        unattended < dialog,
+        "unattended installs must abort before the retry dialog"
+    );
     let icacls_lines: Vec<_> = hooks.lines().filter(|line| line.contains("icacls.exe")).collect();
     assert_eq!(icacls_lines.len(), 1, "one grant, on the runtime folder only");
     assert!(!icacls_lines[0].contains("/T") && !icacls_lines[0].contains("/reset"));

@@ -130,6 +130,12 @@
           ${ExitDo}
         ${EndIf}
         DetailPrint "Clipline: WebView2 runtime grant failed ($0)."
+        ; The updater runs passively (/P /UPDATE), where /SD answers nothing
+        ; and no one may be watching: fail instead of waiting on a dialog.
+        ${If} $PassiveMode = 1
+        ${OrIf} $UpdateMode = 1
+          Abort "Clipline could not set the WebView2 runtime permissions Windows 10 requires."
+        ${EndIf}
         ${IfNot} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONSTOP "Clipline could not give Windows' app sandbox read access to its bundled WebView2 runtime (icacls result: $0).$\r$\n$\r$\n${dir}$\r$\n$\r$\nOn Windows 10, Clipline's window cannot open without it. Install into a folder on a local NTFS drive that you own, or use the regular Clipline installer." /SD IDCANCEL IDRETRY`
           Abort "Clipline could not set the WebView2 runtime permissions Windows 10 requires."
         ${EndIf}
