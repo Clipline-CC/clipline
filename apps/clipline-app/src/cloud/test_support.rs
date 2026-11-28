@@ -6,7 +6,6 @@ use clipline_events::ClipAudioTrack;
 use clipline_mp4::{
     AudioTrackConfig, FragSample, HybridMp4Writer, TrackConfig, VideoTrackConfig,
 };
-use chrono::Utc;
 use httpmock::prelude::*;
 use std::io::Cursor;
 
@@ -106,13 +105,17 @@ pub(crate) fn clip_detail(
     status: &str,
     public_url: Option<&str>,
 ) -> ClipDetailResponse {
-    let now = Utc::now();
+    let now = jiff::Timestamp::now();
     ClipDetailResponse {
         id: id.into(),
         client_clip_id: Some("local".into()),
         title: "Clip".into(),
         description: None,
         game_name: None,
+        game_category_id: None,
+        game_display_name: None,
+        game_icon_url: None,
+        game_video_art_url: None,
         game_id: None,
         game_executable: None,
         source_type: Some("replay".into()),
@@ -150,13 +153,17 @@ pub(crate) fn clip_summary(
     status: &str,
     public_url: Option<&str>,
 ) -> ClipSummaryResponse {
-    let now = Utc::now();
+    let now = jiff::Timestamp::now();
     ClipSummaryResponse {
         id: id.into(),
         client_clip_id: client_clip_id.map(str::to_string),
         title: title.into(),
         description: None,
         game_name: Some("League of Legends".into()),
+        game_category_id: None,
+        game_display_name: None,
+        game_icon_url: None,
+        game_video_art_url: None,
         game_id: Some("league_of_legends".into()),
         source_type: Some("replay".into()),
         recorded_at: Some(now),

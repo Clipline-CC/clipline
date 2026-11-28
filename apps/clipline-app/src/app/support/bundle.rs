@@ -26,7 +26,7 @@ pub(crate) struct PreparedReport {
     pub(super) description: String,
     pub(super) sha256: String,
     pub(super) compressed_bytes: u64,
-    pub(super) created_at: chrono::DateTime<chrono::Utc>,
+    pub(super) created_at: jiff::Timestamp,
     pub(super) expires_at: SystemTime,
     pub(super) cancel: UploadCancellation,
 }
@@ -96,7 +96,7 @@ pub async fn prepare_bug_report(
     })
     .await
     .map_err(|error| format!("support bundle task failed: {error}"))??;
-    let created_at = chrono::Utc::now();
+    let created_at = jiff::Timestamp::now();
     let expires_at = SystemTime::now() + PREPARED_LIFETIME;
     let prepared = PreparedReport {
         directory,
@@ -158,7 +158,7 @@ pub async fn submit_bug_report(
         description: &prepared.description,
         app_version: env!("CARGO_PKG_VERSION"),
         build_commit: build_commit(),
-        generated_at: prepared.created_at.to_rfc3339(),
+        generated_at: crate::time_format::rfc3339_utc(prepared.created_at),
         bundle_sha256: &prepared.sha256,
         bundle_bytes: prepared.compressed_bytes,
     };
@@ -292,7 +292,7 @@ fn build_support_bundle(
     let manifest = serde_json::json!({
         "schema_version": 1,
         "submission_id": submission_id,
-        "generated_at": chrono::Utc::now().to_rfc3339(),
+        "generated_at": crate::time_format::rfc3339_utc(jiff::Timestamp::now()),
         "app": {
             "version": env!("CARGO_PKG_VERSION"),
             "build_commit": build_commit(),

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
-use chrono::{DateTime, Utc};
 use clipline_events::{ClipMarkers, ClipPlay, GameId};
 use clipline_storage::is_link_or_reparse_point;
 use serde::{Deserialize, Serialize};
@@ -891,7 +890,7 @@ fn clamp_clip_time(value: f64, pending: &OsuPendingEnrichment) -> f64 {
 
 fn unix_to_rfc3339(value: i64) -> String {
     let timestamp = UNIX_EPOCH + Duration::from_secs(value.max(0) as u64);
-    DateTime::<Utc>::from(timestamp).to_rfc3339()
+    crate::time_format::rfc3339_utc(crate::time_format::timestamp_from_system(timestamp))
 }
 
 #[cfg(test)]

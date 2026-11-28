@@ -552,7 +552,7 @@ pub(super) fn hex_sha256(bytes: &[u8]) -> String {
 }
 
 pub(super) fn rfc3339(time: SystemTime) -> String {
-    chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339()
+    crate::time_format::rfc3339_utc(crate::time_format::timestamp_from_system(time))
 }
 
 pub(super) fn build_commit() -> &'static str {

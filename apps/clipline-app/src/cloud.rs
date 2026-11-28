@@ -12,7 +12,6 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use base64::{engine::general_purpose, Engine as _};
-use chrono::{DateTime, Utc};
 use clipline_cloud_api::types::{CreateDeviceTokenRequest, CreateDeviceTokenResponse};
 use clipline_cloud_api::{
     sha256_hex, ClipDetailResponse, ClipSummaryResponse, CloudApiError, CloudClient,
