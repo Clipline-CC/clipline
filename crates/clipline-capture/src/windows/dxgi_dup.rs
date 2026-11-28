@@ -451,24 +451,21 @@ mod tests {
         );
     }
 
-    /// WARP owns no outputs, so any real monitor is on "another GPU" for it.
-    /// Callers rely on `Unsupported` to stop retrying Desktop Duplication.
+    /// A non-null monitor handle absent from the capture device's adapter
+    /// (multi-GPU/hybrid) must return `Unsupported` so callers stop retrying
+    /// Desktop Duplication. Uses a non-null sentinel rather than the primary
+    /// monitor because headless VMs backed by the Microsoft Basic Display
+    /// Adapter can attach the primary monitor to WARP itself.
     #[test]
     fn monitor_on_another_adapter_is_unsupported() {
-        use windows::Win32::Foundation::POINT;
-        use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
-
-        // SAFETY: MonitorFromPoint has no preconditions.
-        let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-        if monitor.is_invalid() {
-            eprintln!("SKIP: no monitor attached");
-            return;
-        }
+        let monitor = HMONITOR(std::ptr::without_provenance_mut(1));
+        assert!(!monitor.is_invalid());
         let (device, _ctx) = crate::windows::d3d11::create_device_for_tests().expect("device");
         let result = DxgiDuplicationCapture::for_monitor_on(device, monitor, RelativeClock::new(0));
         assert!(
             matches!(result, Err(CaptureError::Unsupported(_))),
-            "cross-adapter monitor must be Unsupported"
+            "cross-adapter monitor must be Unsupported, got: {:?}",
+            result.as_ref().err()
         );
     }
 
