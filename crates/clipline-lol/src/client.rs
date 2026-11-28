@@ -459,7 +459,7 @@ mod tests {
             .event_data()
             .await
             .expect_err("redirect response must not reach its target");
-        redirected.assert_hits(0);
+        redirected.assert_calls(0);
     }
 
     #[tokio::test]
