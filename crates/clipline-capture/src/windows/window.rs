@@ -382,7 +382,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let exe = exe.to_str().unwrap();
         assert!(process_running(pid, exe));
-        assert!(process_running(pid, &exe.to_uppercase()), "paths compare case-insensitively");
+        assert!(process_running(pid, &exe.to_ascii_uppercase()), "paths compare case-insensitively");
         assert!(!process_running(pid, r"C:\Elsewhere\Other.exe"), "a recycled id runs another exe");
         assert!(!process_running(0, exe));
     }
