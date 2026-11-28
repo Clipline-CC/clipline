@@ -16,8 +16,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  checks:
+    runs-on: blacksmith-8vcpu-windows-2025
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master (stable toolchain)
+        with:
+          toolchain: stable
+          components: clippy
+
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          shared-key: clipline-shared
+          save-if: false
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
   build:
-    runs-on: windows-latest
+    runs-on: blacksmith-8vcpu-windows-2025
     outputs:
       already_published: ${{ steps.release_state.outputs.already_published }}
     steps:
@@ -29,21 +52,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master (stable toolchain)
         with:
           toolchain: stable
-          components: clippy
 
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
         with:
-          # Immutable Nightly tags cannot reuse caches saved by sibling tags, so
-          # this never saves. It can still restore, and GitHub falls back to the
-          # default branch on a miss -- so the key must match what ci.yml saves
-          # on main. shared-key replaces the job-id component that otherwise
-          # made this look for v0-rust-build-* while main only held
-          # v0-rust-test-*, with every other component already identical.
-          #
-          # EXPERIMENT: whether a tag ref can actually read a main-scoped cache
-          # is undocumented and untested here -- the previous miss is fully
-          # explained by the key mismatch alone. Check the "Restore Rust cache"
-          # step on the next nightly-v* run: a hit confirms the fallback works.
           shared-key: clipline-shared
           save-if: false
 
@@ -82,14 +93,6 @@ jobs:
           if ([version]$current.version -ge [version]$next.version) {
             throw "Nightly version $($next.version) must be newer than published version $($current.version)."
           }
-
-      - name: Test
-        if: steps.release_state.outputs.already_published != 'true'
-        run: cargo test --workspace
-
-      - name: Clippy
-        if: steps.release_state.outputs.already_published != 'true'
-        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Install pinned Tauri CLI
         if: steps.release_state.outputs.already_published != 'true'
@@ -190,7 +193,7 @@ jobs:
           retention-days: 14
 
   sign:
-    needs: build
+    needs: [checks, build]
     if: needs.build.outputs.already_published != 'true'
     uses: ./.github/workflows/_sign-release.yml
     with:
@@ -201,7 +204,7 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   publish:
-    needs: [build, sign]
+    needs: [checks, build, sign]
     if: needs.build.outputs.already_published != 'true'
     runs-on: windows-latest
     permissions:
