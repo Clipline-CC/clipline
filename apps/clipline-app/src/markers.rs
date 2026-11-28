@@ -210,6 +210,7 @@ pub fn spawn(
                 let mut tracker = EventTracker::default();
                 let mut lifecycle = MatchLifecycle::default();
                 let mut local_player = None;
+                let mut summary_miss_logged = false;
                 let mut queue_lookup = QueueLookupState::default();
                 if replay_queue.is_some() {
                     queue_lookup.resolved = true;
@@ -282,10 +283,36 @@ pub fn spawn(
                             ) {
                                 return;
                             }
-                            if let Ok(Some(summary)) = client.player_summary(player).await {
-                                if tx.send(PollerMsg::PlayerSummary(summary)).is_err() {
-                                    return;
+                            match client.player_summary(player).await {
+                                Ok(Some(summary)) => {
+                                    if tx.send(PollerMsg::PlayerSummary(summary)).is_err() {
+                                        return;
+                                    }
                                 }
+                                // Once per identity: the names Riot reported, so a
+                                // new naming scheme can be diagnosed from the log.
+                                Ok(None) if !summary_miss_logged => {
+                                    summary_miss_logged = true;
+                                    if let Ok(players) = client.player_list().await {
+                                        let rows: Vec<_> = players
+                                            .iter()
+                                            .map(|row| {
+                                                format!(
+                                                    "{:?}/{:?}/{:?}",
+                                                    row.summoner_name,
+                                                    row.riot_id,
+                                                    row.champion_name
+                                                )
+                                            })
+                                            .collect();
+                                        tracing::warn!(
+                                            event = "lol_player_summary_unmatched",
+                                            local_player = %player,
+                                            rows = %rows.join(", "),
+                                        );
+                                    }
+                                }
+                                _ => {}
                             }
                             for event in batch.events {
                                 if tx.send(PollerMsg::Event(event)).is_err() {
@@ -332,6 +359,7 @@ pub fn spawn(
                                 // Re-acquire identity after sustained absence,
                                 // but retain tracker state across the outage.
                                 local_player = None;
+                                summary_miss_logged = false;
                             }
                             tokio::time::sleep(failure_backoff(failures)).await;
                         }
