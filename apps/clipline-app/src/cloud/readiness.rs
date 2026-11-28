@@ -121,7 +121,7 @@ mod tests {
         .unwrap();
 
         assert!(matches!(outcome, ReadyClipOutcome::TimedOut));
-        request.assert_hits(3);
+        request.assert_calls(3);
     }
 
     #[tokio::test]
@@ -146,7 +146,7 @@ mod tests {
         .unwrap();
 
         assert!(matches!(outcome, ReadyClipOutcome::Failed(clip) if clip.status == "failed"));
-        request.assert_hits(1);
+        request.assert_calls(1);
     }
 
     #[tokio::test]
@@ -171,7 +171,7 @@ mod tests {
         .unwrap();
 
         assert!(matches!(outcome, ReadyClipOutcome::Ready(clip) if clip.status == "ready"));
-        request.assert_hits(1);
+        request.assert_calls(1);
     }
 
     #[tokio::test]
@@ -193,7 +193,7 @@ mod tests {
             .await
             .unwrap();
 
-        media.assert_hits(1);
+        media.assert_calls(1);
     }
 
     #[tokio::test]

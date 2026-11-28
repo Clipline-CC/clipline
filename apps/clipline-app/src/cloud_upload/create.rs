@@ -170,6 +170,6 @@ mod tests {
             .expect_err("redirect must not be followed");
 
         assert!(error.to_string().contains("302"), "{error}");
-        redirected.assert_hits(0);
+        redirected.assert_calls(0);
     }
 }

@@ -219,7 +219,7 @@ mod tests {
             error.to_string().contains("temporarily unavailable"),
             "{error}"
         );
-        failed_part.assert_hits(3);
+        failed_part.assert_calls(3);
     }
 
     #[tokio::test]
@@ -353,8 +353,8 @@ mod tests {
                 .contains("failed after refreshing presign"),
             "{error}"
         );
-        presign.assert_hits(DIRECT_PUT_MAX_ATTEMPTS);
-        expired_put.assert_hits(DIRECT_PUT_MAX_ATTEMPTS);
+        presign.assert_calls(DIRECT_PUT_MAX_ATTEMPTS);
+        expired_put.assert_calls(DIRECT_PUT_MAX_ATTEMPTS);
     }
 
     #[tokio::test]
@@ -474,7 +474,7 @@ mod tests {
         let create = cloud.mock(|when, then| {
             when.method(POST)
                 .path("/api/v1/uploads")
-                .json_body_partial(r#"{"description":"Retry context"}"#);
+                .json_body_includes(r#"{"description":"Retry context"}"#);
             then.status(200).json_body(json!({
                 "clip_id": "c1",
                 "upload_id": "u1",
@@ -513,7 +513,7 @@ mod tests {
         .expect("fallback upload");
 
         assert_eq!(progress.clip_id, "c1");
-        create.assert_hits(2);
+        create.assert_calls(2);
         failed_put.assert();
         proxy_part1.assert();
         proxy_part2.assert();

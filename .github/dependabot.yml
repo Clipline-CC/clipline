@@ -2,6 +2,8 @@ version: 2
 updates:
   - package-ecosystem: cargo
     directory: "/"
+    # PRs land on develop; main only moves when a Stable release fast-forwards it.
+    target-branch: develop
     schedule:
       interval: weekly
       day: monday
@@ -11,6 +13,8 @@ updates:
 
   - package-ecosystem: github-actions
     directory: "/"
+    # PRs land on develop; main only moves when a Stable release fast-forwards it.
+    target-branch: develop
     schedule:
       interval: weekly
       day: monday

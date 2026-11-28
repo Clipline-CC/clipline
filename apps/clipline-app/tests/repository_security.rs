@@ -1029,7 +1029,7 @@ fn windows_nightly_benchmark_keeps_release_work_identical_and_reviewable() {
         "scripts\\verify-ffmpeg-resource.ps1",
         "scripts\\prepare-nightly-assets.ps1",
         "signer generate",
-        "Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4",
+        "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
         "mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba",
         "compression = 'zlib'",
         "payloads_identical",

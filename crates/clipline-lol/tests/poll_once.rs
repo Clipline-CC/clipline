@@ -87,7 +87,7 @@ async fn poll_rejects_an_anchor_before_recording_without_fetching_events() {
     assert!(error
         .to_string()
         .contains("clock anchor predates recording start"));
-    events.assert_hits(0);
+    events.assert_calls(0);
 }
 
 #[tokio::test]

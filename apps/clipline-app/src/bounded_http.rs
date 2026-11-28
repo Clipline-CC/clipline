@@ -214,6 +214,6 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
-        assert_eq!(destination_request.hits(), 0);
+        assert_eq!(destination_request.calls(), 0);
     }
 }
