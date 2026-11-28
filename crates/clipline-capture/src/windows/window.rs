@@ -7,13 +7,14 @@ use std::mem::size_of;
 use std::path::Path;
 
 use windows::core::{BOOL, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, STILL_ACTIVE};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClientRect, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
@@ -288,6 +289,38 @@ unsafe fn process_path(process_id: u32, buf: &mut Vec<u16>) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
+/// Whether `process_id` is still a live process running the executable at
+/// `exe_path` (compared case-insensitively). An exited process (even one a
+/// handle keeps around) or a recycled id now running another exe reads as gone.
+pub fn process_running(process_id: u32, exe_path: &str) -> bool {
+    if process_id == 0 {
+        return false;
+    }
+    // SAFETY: read-only queries on a handle this function opens and closes.
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) else {
+            return false;
+        };
+        let mut exit_code = 0u32;
+        let alive = GetExitCodeProcess(handle, &mut exit_code).is_ok()
+            && exit_code == STILL_ACTIVE.0 as u32;
+        let mut buf = vec![0u16; 32_768];
+        let mut len = buf.len() as u32;
+        let named = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        alive
+            && named
+            && String::from_utf16_lossy(&buf[..len as usize])
+                .eq_ignore_ascii_case(exe_path.trim())
+    }
+}
+
 fn exe_name_from_path(path: &str) -> Option<String> {
     Path::new(path)
         .file_name()
@@ -342,6 +375,17 @@ fn client_crop_from_rects(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_running_requires_a_live_process_at_the_same_exe() {
+        let pid = std::process::id();
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.to_str().unwrap();
+        assert!(process_running(pid, exe));
+        assert!(process_running(pid, &exe.to_uppercase()), "paths compare case-insensitively");
+        assert!(!process_running(pid, r"C:\Elsewhere\Other.exe"), "a recycled id runs another exe");
+        assert!(!process_running(0, exe));
+    }
 
     #[test]
     fn process_queries_reuse_metadata_and_scratch_only_within_one_scan() {
