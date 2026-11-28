@@ -257,7 +257,7 @@ pub fn player_summary_from_list_with_game_time(
     if local_identity.is_empty() {
         return None;
     }
-    let player = players
+    let by_name = players
         .iter()
         .find(|player| {
             local_identity.exact_match(&player.summoner_name)
@@ -275,7 +275,25 @@ pub fn player_summary_from_list_with_game_time(
                     .unwrap_or(&player.summoner_name);
                 local_identity.matches(preferred_name)
             })
-        })?;
+        });
+    // League's Streamer Mode names every player by champion (the local player
+    // and all events too), so no row carries that name. The local champion
+    // then identifies the row, unless two players picked it.
+    let anonymized = by_name.is_none();
+    let player = match by_name {
+        Some(player) => player,
+        None => {
+            let mut same_champion = players.iter().filter(|player| {
+                let champion = player.champion_name.trim();
+                !champion.is_empty() && champion.eq_ignore_ascii_case(local_player.trim())
+            });
+            let player = same_champion.next()?;
+            if same_champion.next().is_some() {
+                return None;
+            }
+            player
+        }
+    };
     let champion_name = player.champion_name.trim();
     if champion_name.is_empty() {
         return None;
@@ -283,8 +301,26 @@ pub fn player_summary_from_list_with_game_time(
     let participants = players
         .iter()
         .filter_map(|player| {
-            let player_name = player.summoner_name.trim();
             let champion_name = player.champion_name.trim();
+            // A player whose own Streamer Mode hides them may come with no
+            // name; events call them by champion, so that names the row.
+            let player_name = if anonymized {
+                champion_name
+            } else {
+                [
+                    player.summoner_name.trim(),
+                    player
+                        .riot_id
+                        .as_deref()
+                        .and_then(|riot_id| riot_id.split('#').next())
+                        .unwrap_or_default()
+                        .trim(),
+                    champion_name,
+                ]
+                .into_iter()
+                .find(|name| !name.is_empty())
+                .unwrap_or_default()
+            };
             if player_name.is_empty() || champion_name.is_empty() {
                 return None;
             }
@@ -313,7 +349,11 @@ pub fn player_summary_from_list_with_game_time(
         assists: player.scores.assists,
         creep_score: player.scores.creep_score,
         game_time_s: normalized_game_time_s(game_time_s),
-        player_name: player.summoner_name.trim().to_string(),
+        player_name: if anonymized {
+            champion_name.to_string()
+        } else {
+            player.summoner_name.trim().to_string()
+        },
         team: player.team.trim().to_string(),
         participants,
         summoner_spells,
@@ -607,6 +647,91 @@ mod tests {
 
         assert_eq!(value["summoner_spells"][1]["name"], "Hexflash");
         assert_eq!(value["summoner_spells"][1]["asset_key"], "SummonerFlash");
+    }
+
+    /// With League's Streamer Mode on, `activeplayername` and every event
+    /// name players by champion instead of Riot ID, while the player list
+    /// keeps other (or no) names.
+    #[test]
+    fn anonymized_match_finds_the_local_player_by_champion() {
+        for (local_row, other_row) in [
+            (
+                player("dain", Some("dain#png"), "Nautilus", 0, 7, 18),
+                player("Someone", Some("Someone#NA1"), "Caitlyn", 9, 2, 4),
+            ),
+            (
+                player("", None, "Nautilus", 0, 7, 18),
+                player("", None, "Caitlyn", 9, 2, 4),
+            ),
+        ] {
+            let players = [other_row, local_row];
+            let summary =
+                player_summary_from_list_with_game_time(&players, "Nautilus", None).unwrap();
+
+            assert_eq!(summary.champion_name, "Nautilus");
+            assert_eq!((summary.kills, summary.deaths, summary.assists), (0, 7, 18));
+            // Events name players by champion, so the summary must too for the
+            // rail to mark the local player and resolve everyone's portrait.
+            assert_eq!(summary.player_name, "Nautilus");
+            let names: Vec<_> = summary
+                .participants
+                .iter()
+                .map(|participant| (participant.player_name.as_str(), participant.champion_name.as_str()))
+                .collect();
+            assert_eq!(names, [("Caitlyn", "Caitlyn"), ("Nautilus", "Nautilus")]);
+        }
+    }
+
+    #[test]
+    fn another_players_streamer_mode_keeps_their_row_under_their_champion() {
+        // Only a teammate streams: the local player still matches by name, and
+        // the streamer's row (which may carry no name) must stay a participant,
+        // or every event naming them loses its portrait.
+        let players = [
+            player("dain", Some("dain#png"), "Nautilus", 0, 7, 18),
+            player("", None, "Caitlyn", 9, 2, 4),
+            player("Caitlyn", None, "Caitlyn", 0, 0, 0),
+        ];
+        let summary = player_summary_from_list_with_game_time(&players[..2], "dain#png", None).unwrap();
+        assert_eq!(summary.player_name, "dain");
+        let names: Vec<_> = summary
+            .participants
+            .iter()
+            .map(|participant| (participant.player_name.as_str(), participant.champion_name.as_str()))
+            .collect();
+        assert_eq!(names, [("dain", "Nautilus"), ("Caitlyn", "Caitlyn")]);
+
+        // A streamer row already named after its champion is kept as is.
+        let summary = player_summary_from_list_with_game_time(
+            &[players[0].clone(), players[2].clone()],
+            "dain#png",
+            None,
+        )
+        .unwrap();
+        assert_eq!(summary.participants[1].player_name, "Caitlyn");
+    }
+
+    #[test]
+    fn champion_fallback_refuses_a_champion_picked_twice() {
+        // One for All: the champion name can't identify one row.
+        let players = [
+            player("", None, "Nautilus", 1, 1, 1),
+            player("", None, "Nautilus", 2, 2, 2),
+        ];
+        assert!(player_summary_from_list_with_game_time(&players, "Nautilus", None).is_none());
+    }
+
+    #[test]
+    fn a_real_name_match_wins_over_the_champion_fallback() {
+        // Someone literally named "Thresh" playing Thresh is matched by name,
+        // and participants keep their names.
+        let players = [
+            player("Thresh", Some("Thresh#NA1"), "Thresh", 1, 2, 3),
+            player("Other", Some("Other#NA1"), "Ahri", 0, 0, 0),
+        ];
+        let summary = player_summary_from_list_with_game_time(&players, "Thresh#NA1", None).unwrap();
+        assert_eq!(summary.player_name, "Thresh");
+        assert_eq!(summary.participants[1].player_name, "Other");
     }
 
     #[test]
