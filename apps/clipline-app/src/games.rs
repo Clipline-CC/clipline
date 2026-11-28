@@ -249,8 +249,11 @@ fn detect_steam_game_from_windows(
 ) -> Option<DetectedGame> {
     // Cheap gate before touching the catalog: a Steam install path always
     // contains `steamapps\common`, so non-Steam ticks stay off the disk.
+    // Only windows Alt-Tab would list count: a Steam tool's overlay or popup
+    // (YoloMouse flashes one over every game) is not a launch to prompt for.
     let mut candidates: Vec<_> = windows
         .into_iter()
+        .filter(|window| window.pickable)
         .filter(|window| {
             window
                 .exe_path
@@ -601,6 +604,7 @@ mod tests {
             process_id: handle as u32,
             exe_name: exe_name.into(),
             exe_path: exe_path.map(str::to_string),
+            pickable: true,
         }
     }
 
@@ -1082,6 +1086,33 @@ mod tests {
             detected.exe_path.as_deref(),
             Some(r"C:\Steam\steamapps\common\Friendslop\Friendslop.exe")
         );
+    }
+
+    #[test]
+    fn steam_tool_overlay_is_not_a_launch() {
+        // YoloMouse 1.26 (a Steam app) flashes a titled, click-through
+        // `YoloMouseOverlay` tool window over whatever game is focused.
+        let overlay = CapturableWindow {
+            pickable: false,
+            ..window(
+                12,
+                "YoloMouseOverlay",
+                "YoloMouse.exe",
+                Some(r"C:\Steam\steamapps\common\Friendslop\YoloMouse.exe"),
+            )
+        };
+        assert!(detect_with_catalog(&steam_enabled(), vec![overlay.clone()]).is_none());
+
+        // The app's real window behind it is still found.
+        let game = window(
+            11,
+            "Friendslop",
+            "Friendslop.exe",
+            Some(r"C:\Steam\steamapps\common\Friendslop\Friendslop.exe"),
+        );
+        let detected = detect_with_catalog(&steam_enabled(), vec![overlay, game])
+            .expect("the gameplay window should still match");
+        assert_eq!(detected.hwnd, 11);
     }
 
     #[test]

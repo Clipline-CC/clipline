@@ -36,6 +36,9 @@ pub struct CapturableWindow {
     pub process_id: u32,
     pub exe_name: String,
     pub exe_path: Option<String>,
+    /// Alt-Tab would list it ([`is_pickable_window`]). Overlays, tool
+    /// windows and popups owned by a visible window are `false`.
+    pub pickable: bool,
 }
 
 #[derive(Default)]
@@ -210,12 +213,14 @@ unsafe extern "system" fn enum_capturable_proc(hwnd: HWND, lparam: LPARAM) -> BO
             .as_deref()
             .and_then(exe_name_from_path)
             .unwrap_or_default();
+        let (traits, _) = window_traits(hwnd);
         enumeration.windows.push(CapturableWindow {
             handle: hwnd.0 as isize,
             title,
             process_id,
             exe_name,
             exe_path,
+            pickable: is_pickable_window(&traits),
         });
     }
     BOOL(1)
