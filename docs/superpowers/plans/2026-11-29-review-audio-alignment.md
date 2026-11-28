@@ -13,8 +13,9 @@ execution model, batching pure model work and then wiring it, is what this plan 
 
 **Review history:** each revision is reviewed independently by Gemini 4 Neon (high) before any
 implementation. Revision 1: six P1 design flaws and several P2 gaps. Revision 2: P1-3/P1-4 confirmed
-fixed; the new rendezvous and seek gate had their own P1 defects. Revision 3 (this text) addresses
-both rounds; the tables at the end map every finding to its fix so the next round can check each one.
+fixed; the new rendezvous and seek gate had their own P1 defects. Revision 3: Slice 0 judged ready;
+three P1s and three P2s for Slices 1-2. Revision 4 (this text) folds those in; the tables at the end
+map every finding to its fix so the next round can check each one.
 
 ## Where `develop` stands (2026-11-29)
 
@@ -76,11 +77,12 @@ pre-load snapshot could falsely satisfy the rule. A timeout may report, retry or
 
 A snapshot is the sidecar's `{ seeking, paused, currentTime, ended, duration }` plus the video's
 `{ playheadTime, seeking, paused }`, sampled in the same task. Any rule requires the sidecar **and** the
-video not seeking (live values). Then the claim clears if:
+video not seeking (live values) and the video at `readyState >= HAVE_METADATA`. Then the claim clears if:
 
 - **paused claim** (transport paused): `|sidecarTime - playheadTime| <= PAUSED_DEADBAND` (0.025 s,
   today's value);
-- **playing claim**: phase is `verifying`, the sidecar is **not paused**, and
+- **playing claim**: phase is `verifying` (entered only after the sidecar's clock has visibly advanced
+  past its parked target, see the rendezvous), the sidecar is **not paused**, and
   `|sidecarTime - playheadTime| <= PLAYING_CLEAR_TOL` (initially 0.06 s, tuned in Slice 2);
 - **exhausted**: the sidecar is `ended` and `playheadTime >= sidecarDuration - EPS` (a track shorter
   than the video is aligned at its end; it stays paused).
@@ -98,9 +100,17 @@ Seeking a sidecar *to* a moving playhead lands it behind by its seek latency, an
    where `endLimit = min(videoDuration, sidecarDuration, trimEnd when a trim is active)`;
 2. **parked**: the sidecar's seek completed (snapshot: not seeking, at `T`); a timer is armed for when
    the video playhead reaches `T - playLead * rate`;
-3. **starting**: the timer fires with the live `claimId` and the executor calls `play(key, playId)`;
+3. **starting**: the timer fires with the live `claimId` and the executor calls `play(key, playId)`.
+   `paused === false` alone proves nothing (the audio clock can stay frozen for tens of milliseconds
+   while the output device starts), so the claim stays in `starting` until a snapshot shows
+   `sidecarTime > T`, i.e. the clock is moving;
 4. **verifying**: snapshots on the sidecar's `playing`/`timeupdate` and a short verify timer; the playing
    clearing rule decides.
+
+If parking completes late (the playhead is already past `T - playLead * rate`), the claim updates
+`seekLead` and re-plans immediately without calling `play()`, so seek overshoot never pollutes
+`playLead`. `parking` and `starting` each arm a timeout that retries (counting toward
+`MAX_ALIGN_RETRIES`); a stalled audio seek or start can therefore never stay muted forever.
 
 `seekLead` adapts from measured seek durations (command to `seeked`), `playLead` from the shortfall
 measured in `verifying` (behind: grow; ahead: shrink). Both are smoothed, shared across instances,
@@ -112,7 +122,11 @@ The claim waits muted without a timeout; it ends by the exhausted rule, by `vide
 seek moves the playhead out of the end zone.
 
 **Any transport change re-plans:** `videoPause`, `videoPlay`, `videoRate` and `videoSeekStart` during an
-outstanding claim replace it with a fresh claim (new `claimId`) for the new transport: paused claims
+outstanding claim replace it with a fresh claim (new `claimId`) for the new transport. A transport
+event that changes nothing (same rate, already playing) is a no-op, so duplicate DOM events cannot
+starve a claim. While the video is seeking, `videoPlay`/`videoPause`/`videoRate` only update
+`transport`; claims wait for `videoSeeked` and never start a rendezvous against a frozen video.
+`retries` survives internal re-plans and resets only on a user transport change. Re-planned claims: paused claims
 seek straight to the playhead; playing claims start a new rendezvous. Old timers carry the old
 `claimId` and become no-ops, and the executor keeps **one timer slot per key** (arming replaces).
 `videoPlay` for an *aligned* paused sidecar does not claim; it starts the sidecar with the video, and
@@ -158,15 +172,21 @@ drift monitoring (`DRIFT_TRIGGER`) catches any startup skew.
 **Seek gate rules**
 
 - `videoSeekStart(target)` is dispatched synchronously **immediately before** a `video.currentTime =`
-  assignment that actually executes: user seeks in `seekTo` and the chained `seekedDecision`
-  correction. The metadata resume after a source assignment (`targetSource === "assignment"`)
-  dispatches nothing: every instance was disposed by `sourceChanged`, and PR #109's rule stays that the
-  initial settlement issues no claims.
+  assignment that actually executes: user seeks in `seekTo`, the chained `seekedDecision` correction,
+  and the metadata resume when `applyTime > 0` (rename restore, group resume). Only the resume to 0
+  is PR #109's clip-start settlement and dispatches nothing.
+- Right after the assignment the executor reads `video.seeking`; if it is still `false` (nothing to
+  seek), it dispatches `videoSeeked` at once.
+- **Browser-initiated seeks** fall back on the video's native `seeking` event: if the gate is not
+  already set, it dispatches `videoSeekStart(video.currentTime)`. This covers `play()` on an ended
+  video, which seeks to 0 without any JS assignment; `videoPlay` while `transport.ended` is likewise
+  treated as `videoSeekStart(0)`.
 - `videoSeeked` is dispatched from the video's `seeked` handler only when `video.seeking` is live
   `false` and `seekedDecision` issued no correction (a correction is a new `videoSeekStart`). A stale
   queued `seeked` from an earlier seek therefore sees `seeking === true` and dispatches nothing.
-- A missed `seeked` (for example, empty `seekable`) is recovered from evidence: a snapshot with
-  `video.seeking === false` and the playhead at `seekTarget` counts as `videoSeeked`. Never a timer.
+- A missed `seeked` (for example, empty `seekable`) is recovered from evidence: any later snapshot
+  with `video.seeking === false` closes the gate (a playing video may already be past `seekTarget`, so
+  position is not compared). Never a timer.
 - `sourceChanged` and `videoError` reset `videoSeeking`, `seekTarget` and `ended`.
 
 **Commands (outputs)**
@@ -189,7 +209,8 @@ apply to active and ready pending instances alike, so a pending set follows the 
 error is not `AbortError`; our own `pause`/`seek` aborting a pending `play()` is normal. Any other
 rejection retries once through a fresh claim, then rolls back.
 
-**Promotion:** when every pending instance of the current request is `ready` with no outstanding claim,
+**Promotion:** when the video has metadata and every pending instance of the current request is
+`ready` with no outstanding claim,
 the reducer atomically makes them `active`, makes the previous active set `retiring` (muted in phase 1,
 then `dispose`) and clears `request`. A scrub mid-switch re-claims the pending set, so a half-aligned
 set cannot promote.
@@ -279,3 +300,14 @@ slice; (d) an independent review; (e) a short listening check by Dain.
 | R2 P2-5 our own `pause`/`seek` rejects `play()` with `AbortError` | `play(key, playId)`; `AbortError` and stale `playId` ignored |
 | R2 P2-6 `selectTracks` lacks clip metadata; active fallback leaves `lastGood` stale | `sourceChanged(clip)` carries tracks and direct ids; active fallback updates `lastGood` |
 | R2 P2-7 new elements vs the grep test; Slice 1 scope | `create` in the writer module mutes before `src`; Slice 1 interim playing rule and its audit scope |
+
+## Revision 3 review findings and where each is addressed
+
+| Finding | Addressed in |
+|---|---|
+| R3 P1-1 `paused === false` before the audio clock moves; late parking pollutes `playLead` | `starting` until `sidecarTime > T`; late parking re-plans without `play()` |
+| R3 P1-2 `play()` on an ended video seeks without a JS assignment | Native `seeking` fallback for the gate; `videoPlay` while ended is `videoSeekStart(0)` |
+| R3 P1-3 rename restore: cached sidecars promote before the video has metadata | Metadata resume with `applyTime > 0` dispatches the gate; clearing and promotion require `HAVE_METADATA` |
+| R3 P2-4 transport events during a video seek; duplicate events; retries reset | Transport-only updates while seeking; same-value events are no-ops; retries survive internal re-plans |
+| R3 P2-5 missed-`seeked` recovery fails once a playing video passes `seekTarget` | Synchronous post-assignment check; any later not-seeking snapshot closes the gate |
+| R3 P2-6 a stalled audio seek could stay muted forever | Timeouts on `parking` and `starting` that retry within `MAX_ALIGN_RETRIES` |
