@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
@@ -685,8 +684,9 @@ fn score_id(value: serde_json::Value) -> Result<String, String> {
 
 fn parse_required_time(value: Option<&str>, field: &str) -> Result<i64, String> {
     let value = value.ok_or_else(|| format!("score {field} is missing"))?;
-    DateTime::parse_from_rfc3339(value)
-        .map(|timestamp| timestamp.timestamp())
+    value
+        .parse::<jiff::Timestamp>()
+        .map(|timestamp| timestamp.as_second())
         .map_err(|e| format!("score {field} is invalid: {e}"))
 }
 

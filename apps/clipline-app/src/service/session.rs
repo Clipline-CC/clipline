@@ -846,14 +846,13 @@ pub(super) fn warn_capture_display_recovery(
 /// Session label from the local wall clock (folder names should match what
 /// the user's file explorer shows, not UTC).
 pub(super) fn local_session_label(league_match: bool) -> String {
-    use chrono::{Datelike, Local, Timelike};
-    let now = Local::now();
+    let now = jiff::ZonedDateTime::now();
     session_label(
-        now.year(),
-        now.month(),
-        now.day(),
-        now.hour(),
-        now.minute(),
+        now.year().into(),
+        now.month().unsigned_abs().into(),
+        now.day().unsigned_abs().into(),
+        now.hour().unsigned_abs().into(),
+        now.minute().unsigned_abs().into(),
         league_match,
     )
 }

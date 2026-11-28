@@ -69,6 +69,8 @@ mod osu_enrichment;
 mod poster;
 #[cfg(windows)]
 mod service;
+#[cfg(any(windows, test))]
+mod time_format;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]

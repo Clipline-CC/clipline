@@ -194,8 +194,8 @@ pub(crate) fn upload_status_for_summary_clip(clip: &ClipSummaryResponse) -> Stri
     }
 }
 
-pub(crate) fn datetime_to_unix_seconds(value: DateTime<Utc>) -> u64 {
-    value.timestamp().max(0) as u64
+pub(crate) fn datetime_to_unix_seconds(value: jiff::Timestamp) -> u64 {
+    value.as_second().max(0) as u64
 }
 
 pub(crate) fn missing_remote_sync_action(record: &CloudUploadRecord) -> MissingRemoteSyncAction {

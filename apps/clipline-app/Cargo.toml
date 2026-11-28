@@ -4,6 +4,10 @@ version = "1.0.12"
 edition.workspace = true
 license.workspace = true
 
+# Platform-neutral: time_format is compiled and tested on every CI OS.
+[dependencies]
+jiff = "1"
+
 # Tauri (and through it webkit2gtk on Linux) is Windows-gated: capture and
 # encode are platform-bound anyway, and ubuntu CI must build without
 # system webview libraries. Non-Windows targets get a stub main.
@@ -15,7 +19,7 @@ clipline-mp4 = { path = "../../crates/clipline-mp4" }
 clipline-storage = { path = "../../crates/clipline-storage" }
 # Pinned to an immutable rev (not a branch): a branch ref isn't reproducible —
 # a force-push or rename silently breaks every build. Bump the rev deliberately.
-clipline-cloud-api = { git = "https://github.com/Clipline-CC/clipline-cloud", rev = "c974427e6cb9a8dffeb66b7f78179937a8e2723f" }
+clipline-cloud-api = { git = "https://github.com/Clipline-CC/clipline-cloud", rev = "ef79f03e7c21dc7d359cbe0e11ea5f386ac22174" }
 reqwest = { workspace = true, features = ["stream", "multipart", "blocking"] }
 bytes = "1"
 regex = "1"
@@ -42,7 +46,6 @@ webview2-com = "0.38"
 # Must match the windows-core that webview2-com-sys 0.38 resolves (0.61), or
 # `Interface::cast` is called against a different COM type system.
 windows-core = "0.61"
-chrono = "0.4.45"
 rfd = "0.15"
 png = "0.17"
 base64 = "0.22"

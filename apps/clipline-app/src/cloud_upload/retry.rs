@@ -55,9 +55,10 @@ pub(crate) fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(Duration::from_secs(seconds));
     }
-    let timestamp = chrono::DateTime::parse_from_rfc2822(value)
+    let timestamp = jiff::fmt::rfc2822::DateTimeParser::new()
+        .parse_timestamp(value)
         .ok()?
-        .timestamp();
+        .as_second();
     let timestamp = u64::try_from(timestamp).ok()?;
     let target = UNIX_EPOCH.checked_add(Duration::from_secs(timestamp))?;
     Some(target.duration_since(now).unwrap_or(Duration::ZERO))
@@ -125,9 +126,8 @@ mod tests {
 
     #[test]
     fn retry_after_parser_accepts_seconds_and_http_dates() {
-        let date = chrono::DateTime::parse_from_rfc2822("Wed, 21 Oct 2015 07:28:00 GMT").unwrap();
-        let date_time =
-            std::time::UNIX_EPOCH + Duration::from_secs(u64::try_from(date.timestamp()).unwrap());
+        // Wed, 21 Oct 2015 07:28:00 GMT
+        let date_time = std::time::UNIX_EPOCH + Duration::from_secs(1_445_412_480);
         let five_seconds_earlier = date_time - Duration::from_secs(5);
 
         assert_eq!(

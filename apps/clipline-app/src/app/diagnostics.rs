@@ -395,7 +395,7 @@ fn structured_record(buffer: &[u8], session_id: Uuid, pid: u32) -> Vec<u8> {
     let text = String::from_utf8_lossy(buffer);
     let mut value = serde_json::from_str::<serde_json::Value>(text.trim()).unwrap_or_else(|_| {
         serde_json::json!({
-            "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "timestamp": crate::time_format::rfc3339_utc_millis(jiff::Timestamp::now()),
             "level": "WARN",
             "target": "clipline_app::diagnostics",
             "event": "unparseable_diagnostic",
@@ -549,7 +549,7 @@ fn write_panic_record(info: &std::panic::PanicHookInfo<'_>) {
     let thread_name = thread.name().unwrap_or("<unnamed>");
     let mut record = format!(
         "{} version={} pid={} thread={thread_name:?} location={location:?} payload={:?}\n{}\n",
-        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        crate::time_format::rfc3339_utc_millis(jiff::Timestamp::now()),
         env!("CARGO_PKG_VERSION"),
         std::process::id(),
         single_line(payload),

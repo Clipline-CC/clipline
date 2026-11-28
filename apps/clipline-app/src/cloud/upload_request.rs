@@ -25,7 +25,7 @@ pub(crate) fn create_upload_request(
         game_id: game.as_ref().map(|game| game.id.clone()),
         game_executable: None,
         source_type: Some(source_type(input.path)),
-        recorded_at: input.meta.modified().ok().map(DateTime::<Utc>::from),
+        recorded_at: input.meta.modified().ok().map(crate::time_format::timestamp_from_system),
         duration_ms: input.duration_ms,
         file_size_bytes: input.file_size_bytes,
         checksum_sha256: input.checksum.to_string(),
