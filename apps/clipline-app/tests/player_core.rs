@@ -3792,3 +3792,260 @@ fn only_user_repositions_force_a_sidecar_realignment() {
         "false"
     );
 }
+
+// --- Audio output reducer (plan 2026-11-29-review-audio-alignment, Slice 0) ---
+//
+// Every property runs twice: against the real reducer (must hold) and against one
+// targeted mutant that breaks exactly the behavior the property exists to pin (must
+// be rejected). A property that a deliberately-wrong reducer passes proves nothing.
+
+/// Loads player-core plus `AudioProps` (the properties) and `AudioImpls` (the real
+/// reducer surface and one mutant per property).
+fn audio_output_props_context() -> Context {
+    let mut ctx = player_core_context();
+    let harness = r#"
+    globalThis.AudioImpls = (() => {
+      const Real = {
+        create: () => PlayerCore.createAudioOutputState(),
+        reduce: (s, e) => PlayerCore.audioOutputReduce(s, e),
+        map: (s) => PlayerCore.audioOutputMap(s),
+        audit: (p, n, ctx) => PlayerCore.audioOutputAudit(p, n, ctx),
+      };
+      const withReduce = (reduce) => Object.assign({}, Real, { reduce });
+      const withMap = (map) => Object.assign({}, Real, { map });
+      return {
+        Real,
+        // A pending (prepared, unpromoted) instance follows the active decision.
+        PendingAudible: withMap((s) => {
+          const m = Real.map(s);
+          const active = Object.keys(m.sidecars).find((k) => s.instances[k].role === 'active');
+          for (const [k, inst] of Object.entries(s.instances)) {
+            if (inst.role === 'pending' && active) m.sidecars[k] = Object.assign({}, m.sidecars[active]);
+          }
+          return m;
+        }),
+        // Promotion keeps the previous active set alive and audible.
+        NonAtomicPromote: withReduce((s, e) => {
+          if (e.type !== 'promote') return Real.reduce(s, e);
+          const keep = Object.entries(s.instances).filter(([, i]) => i.role === 'active');
+          const out = Real.reduce(s, e);
+          for (const [k, i] of keep) out.state.instances[k] = Object.assign({}, i);
+          out.commands = out.commands.filter((c) => c.type !== 'dispose');
+          return out;
+        }),
+        // Clearing sidecars changes the mode but leaves the active elements alive.
+        ClearLeaksActive: withReduce((s, e) => {
+          if (e.type !== 'clearSidecars') return Real.reduce(s, e);
+          const out = Real.reduce(s, e);
+          for (const [k, i] of Object.entries(s.instances)) {
+            if (i.role === 'active') out.state.instances[k] = Object.assign({}, i);
+          }
+          out.commands = out.commands.filter((c) => c.type !== 'dispose');
+          return out;
+        }),
+        // Registering an existing key silently replaces the instance.
+        RegisterOverwrites: withReduce((s, e) => {
+          if (e.type !== 'register' || !s.instances[e.key]) return Real.reduce(s, e);
+          const next = JSON.parse(JSON.stringify(s));
+          next.instances[e.key] = { trackId: e.trackId, path: e.path, role: 'pending' };
+          return { state: next, commands: [] };
+        }),
+        // The audit records mutes only.
+        AuditMutesOnly: Object.assign({}, Real, {
+          audit: (p, n, ctx) => Real.audit(p, n, ctx).filter((entry) => entry.to === true),
+        }),
+      };
+    })();
+
+    globalThis.AudioProps = (() => {
+      const fold = (I, events, s0) => {
+        let s = s0 || I.create();
+        const commands = [];
+        for (const e of events) {
+          const out = I.reduce(s, e);
+          s = out.state;
+          commands.push(...out.commands);
+        }
+        return { s, commands };
+      };
+      const activeA1 = (I) => fold(I, [
+        { type: 'register', key: 'a1', trackId: 'output', path: 'p/a1.m4a' },
+        { type: 'promote', keys: ['a1'] },
+      ]).s;
+
+      // Slice 0 changes no behavior: the output map reproduces today's decision for
+      // the video and the active set, and a pending instance is always muted.
+      const outputMatchesLegacyDecision = (I) => {
+        const bad = [];
+        for (const mode of ['direct', 'muted', 'sidecars']) {
+          for (const userMuted of [false, true]) {
+            for (const volume of [0, 0.4, 1, 1.5, NaN]) {
+              const { s } = fold(I, [
+                { type: 'register', key: 'p1', trackId: 'mic', path: 'p/p1.m4a' },
+                { type: 'setOutput', mode, userMuted, volume },
+              ], activeA1(I));
+              const d = PlayerCore.reviewAudioOutputDecision(mode, userMuted, volume);
+              const m = I.map(s);
+              const tag = mode + '/' + userMuted + '/' + volume;
+              if (m.video.muted !== d.videoMuted) bad.push('video muted ' + tag);
+              if (m.video.volume !== d.volume) bad.push('video volume ' + tag);
+              if (!m.sidecars.a1 || m.sidecars.a1.muted !== d.sidecarMuted) bad.push('active muted ' + tag);
+              if (!m.sidecars.p1 || m.sidecars.p1.muted !== true) bad.push('pending audible ' + tag);
+            }
+          }
+        }
+        return bad;
+      };
+
+      // Promotion is atomic: the new set becomes active and the old one is removed
+      // and disposed in the same transition, so two sets can never both be audible.
+      const promotionIsAtomic = (I) => {
+        const bad = [];
+        const start = fold(I, [
+          { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 },
+          { type: 'register', key: 'a2', trackId: 'output', path: 'p/a2.m4a' },
+        ], activeA1(I)).s;
+        const out = I.reduce(start, { type: 'promote', keys: ['a2'] });
+        const m = I.map(out.state);
+        if (!out.state.instances.a2 || out.state.instances.a2.role !== 'active') bad.push('new set not active');
+        if (out.state.instances.a1) bad.push('old set still registered');
+        if (m.sidecars.a1) bad.push('old set still in the output map');
+        if (out.commands.filter((c) => c.type === 'dispose' && c.key === 'a1').length !== 1) bad.push('old set not disposed exactly once');
+        if (!m.sidecars.a2 || m.sidecars.a2.muted !== false) bad.push('new set not audible in sidecars mode');
+        if (out.state.mode !== 'sidecars') bad.push('promotion did not enter sidecars mode');
+        const unknown = I.reduce(start, { type: 'promote', keys: ['zz'] });
+        if (JSON.stringify(unknown.state) !== JSON.stringify(start)) bad.push('promoting an unknown key changed state');
+        if (!unknown.commands.some((c) => c.type === 'report')) bad.push('promoting an unknown key was not reported');
+        return bad;
+      };
+
+      // Leaving sidecars mode disposes the active set (as today) and keeps a pending
+      // set registered and muted for its own request flow to finish or discard.
+      const clearingSidecarsDisposesTheActiveSet = (I) => {
+        const bad = [];
+        const start = fold(I, [
+          { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 },
+          { type: 'register', key: 'p1', trackId: 'mic', path: 'p/p1.m4a' },
+        ], activeA1(I)).s;
+        for (const mode of ['direct', 'muted']) {
+          const out = I.reduce(start, { type: 'clearSidecars', mode });
+          if (out.state.instances.a1) bad.push(mode + ': active set still registered');
+          if (!out.commands.some((c) => c.type === 'dispose' && c.key === 'a1')) bad.push(mode + ': active set not disposed');
+          if (out.state.mode !== mode) bad.push(mode + ': mode not applied');
+          if (!out.state.instances.p1 || out.state.instances.p1.role !== 'pending') bad.push(mode + ': pending set dropped');
+          if (Object.values(I.map(out.state).sidecars).some((o) => o.muted === false)) bad.push(mode + ': a sidecar is audible');
+        }
+        return bad;
+      };
+
+      // Keys are opaque and unique: a duplicate registration is rejected and
+      // reported, and discarding an unknown key is a no-op.
+      const registrationRejectsDuplicates = (I) => {
+        const bad = [];
+        const start = activeA1(I);
+        const dup = I.reduce(start, { type: 'register', key: 'a1', trackId: 'mic', path: 'p/x.m4a' });
+        if (JSON.stringify(dup.state) !== JSON.stringify(start)) bad.push('duplicate registration changed state');
+        if (!dup.commands.some((c) => c.type === 'report')) bad.push('duplicate registration not reported');
+        const gone = I.reduce(start, { type: 'discard', keys: ['zz'] });
+        if (JSON.stringify(gone.state) !== JSON.stringify(start) || gone.commands.length) bad.push('discarding an unknown key was not a no-op');
+        const p = fold(I, [{ type: 'register', key: 'p1', trackId: 'mic', path: 'p/p1.m4a' }], start).s;
+        const d = I.reduce(p, { type: 'discard', keys: ['p1'] });
+        if (d.state.instances.p1) bad.push('discard did not remove the instance');
+        if (!d.commands.some((c) => c.type === 'dispose' && c.key === 'p1')) bad.push('discard did not dispose the element');
+        return bad;
+      };
+
+      // The audit records both directions with exact context. An audit of mutes
+      // only would satisfy later invariants while being useless as a gate.
+      const auditRecordsBothDirections = (I) => {
+        const bad = [];
+        const s0 = fold(I, [{ type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 }], activeA1(I)).s;
+        const muteEvent = { type: 'setOutput', mode: 'sidecars', userMuted: true, volume: 1 };
+        const s1 = I.reduce(s0, muteEvent).state;
+        const muted = I.audit(I.map(s0), I.map(s1), { reason: 'setOutput', state: s1 });
+        const m = muted.find((e) => e.key === 'a1');
+        if (!m) bad.push('mute not recorded');
+        else if (m.from !== false || m.to !== true || m.reason !== 'setOutput' || m.mode !== 'sidecars' || m.role !== 'active') bad.push('mute recorded with wrong context ' + JSON.stringify(m));
+        const s2 = I.reduce(s1, { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 }).state;
+        const unmuted = I.audit(I.map(s1), I.map(s2), { reason: 'setOutput', state: s2 });
+        const u = unmuted.find((e) => e.key === 'a1');
+        if (!u) bad.push('unmute not recorded');
+        else if (u.from !== true || u.to !== false || u.role !== 'active') bad.push('unmute recorded with wrong context ' + JSON.stringify(u));
+        const s3 = I.reduce(s2, { type: 'clearSidecars', mode: 'direct' }).state;
+        const video = I.audit(I.map(s2), I.map(s3), { reason: 'clearSidecars', state: s3 }).find((e) => e.key === 'video');
+        if (!video || video.from !== true || video.to !== false || video.mode !== 'direct') bad.push('video unmute not recorded with context');
+        if (I.audit(I.map(s2), I.map(s2), { reason: 'noop', state: s2 }).length) bad.push('audit recorded a non-change');
+        return bad;
+      };
+
+      return {
+        outputMatchesLegacyDecision, promotionIsAtomic, clearingSidecarsDisposesTheActiveSet,
+        registrationRejectsDuplicates, auditRecordsBothDirections,
+      };
+    })();
+    "#;
+    ctx.eval(Source::from_bytes(harness))
+        .unwrap_or_else(|e| panic!("audio output harness evaluates: {e}"));
+    ctx
+}
+
+fn audio_prop(ctx: &mut Context, name: &str, impl_name: &str) -> String {
+    eval(ctx, &format!("AudioProps.{name}(AudioImpls.{impl_name}).join('\\n')"))
+}
+
+macro_rules! audio_property {
+    ($holds:ident, $rejects:ident, $prop:literal, $mutant:literal) => {
+        #[test]
+        fn $holds() {
+            let mut ctx = audio_output_props_context();
+            assert_eq!(audio_prop(&mut ctx, $prop, "Real"), "");
+        }
+
+        /// The property must reject its targeted mutant, or it pins nothing.
+        #[test]
+        fn $rejects() {
+            let mut ctx = audio_output_props_context();
+            assert!(
+                !audio_prop(&mut ctx, $prop, $mutant).is_empty(),
+                "property `{}` passed the `{}` mutant and so proves nothing",
+                $prop,
+                $mutant
+            );
+        }
+    };
+}
+
+audio_property!(
+    audio_output_map_reproduces_the_legacy_decision,
+    audio_output_map_property_rejects_an_audible_pending_set,
+    "outputMatchesLegacyDecision",
+    "PendingAudible"
+);
+
+audio_property!(
+    audio_promotion_is_atomic,
+    audio_promotion_property_rejects_a_non_atomic_promote,
+    "promotionIsAtomic",
+    "NonAtomicPromote"
+);
+
+audio_property!(
+    audio_clearing_sidecars_disposes_the_active_set,
+    audio_clearing_property_rejects_a_leaked_active_set,
+    "clearingSidecarsDisposesTheActiveSet",
+    "ClearLeaksActive"
+);
+
+audio_property!(
+    audio_registration_rejects_duplicate_keys,
+    audio_registration_property_rejects_an_overwriting_register,
+    "registrationRejectsDuplicates",
+    "RegisterOverwrites"
+);
+
+audio_property!(
+    audio_audit_records_both_directions_with_context,
+    audio_audit_property_rejects_a_mutes_only_audit,
+    "auditRecordsBothDirections",
+    "AuditMutesOnly"
+);

@@ -27,6 +27,7 @@ const APP_UI_JS: &[&str] = &[
     "library-gallery.js",
     "library-rails.js",
     "cloud.js",
+    "review-audio-output.js",
     "review-player.js",
     "review-clips.js",
     "review-timeline.js",
@@ -3383,18 +3384,26 @@ fn audio_sidecar_transport_prepares_and_releases_hidden_media() {
         );
     }
 
+    // Elements are created and disposed by the output writer (#110 Slice 0): new
+    // ones start muted with auto preload before they get a source, and disposal
+    // releases the file handle.
+    let writer = read_ui_js("review-audio-output.js");
     let prepare = js_function_body(&review, "prepareReviewAudioSidecars");
-    assert!(prepare.contains("new Audio()"));
-    assert!(prepare.contains("audio.preload = \"auto\";"));
-    assert!(prepare.contains("audio.muted = true;"));
-    assert!(prepare.contains("audio.src = convertFileSrc(sidecar.path);"));
+    assert!(prepare.contains("createReviewAudioElement(sidecar.audioTrackId, sidecar.path)"));
     assert!(prepare.contains("audio.addEventListener(\"canplay\""));
     assert!(prepare.contains("audio.addEventListener(\"error\""));
+    let create = js_function_body(&writer, "createReviewAudioElement");
+    assert!(create.contains("new Audio()"));
+    assert!(create.contains("element.preload = \"auto\";"));
+    assert!(create.contains("element.muted = true;"));
+    assert!(create.contains("element.src = convertFileSrc(path);"));
 
     let dispose = js_function_body(&review, "disposeReviewAudioSidecarSet");
-    assert!(dispose.contains("audio.pause();"));
-    assert!(dispose.contains("audio.removeAttribute(\"src\");"));
-    assert!(dispose.contains("audio.load();"));
+    assert!(dispose.contains("type: \"discard\""));
+    let release = js_function_body(&writer, "disposeReviewAudioElement");
+    assert!(release.contains("element.pause();"));
+    assert!(release.contains("element.removeAttribute(\"src\");"));
+    assert!(release.contains("element.load();"));
     let clear = js_function_body(&review, "clearReviewAudioSidecars");
     assert!(clear.contains("reviewAudioSidecarGeneration += 1;"));
     assert!(clear.contains("activeReviewAudioSidecars = [];"));
@@ -3444,10 +3453,23 @@ fn audio_sidecar_transport_follows_only_the_video_clock() {
 fn audio_sidecar_transport_owns_logical_mute_volume_and_lifecycle() {
     let review = review_js();
     let main = read_ui_js("main.js");
+    // Output is decided by the reducer from the same logical mode, mute and volume,
+    // and applied to the video and the sidecars by the single writer (#110 Slice 0).
     let output = js_function_body(&review, "applyReviewAudioOutput");
-    assert!(output.contains("PlayerCore.reviewAudioOutputDecision("));
-    assert!(output.contains("video.muted = decision.videoMuted;"));
-    assert!(output.contains("audio.muted = decision.sidecarMuted;"));
+    assert!(output.contains("type: \"setOutput\""));
+    for field in ["mode: reviewAudioMode", "userMuted: reviewAudioMuted", "volume: reviewAudioVolume"] {
+        assert!(output.contains(field), "applyReviewAudioOutput must pass `{field}`");
+    }
+    let core = player_core_js();
+    let map = core
+        .split("const audioOutputMap = ")
+        .nth(1)
+        .and_then(|tail| tail.split("const audioOutputAuditEntry").next())
+        .expect("audioOutputMap is defined");
+    assert!(map.contains("reviewAudioOutputDecision("), "the output map uses the logical decision");
+    let writer = read_ui_js("review-audio-output.js");
+    let phase = js_function_body(&writer, "applyReviewAudioOutputPhase");
+    assert!(phase.contains("apply(\"video\", video, map.video);"), "the writer applies the video's output");
 
     let sync_volume = js_function_body(&review, "syncVolume");
     assert!(sync_volume.contains("reviewAudioMuted"));
@@ -7235,4 +7257,96 @@ fn rail_shows_the_build_version_with_a_nightly_moon_above_the_profile() {
     ] {
         assert!(main.contains(required), "main.js is missing {required}");
     }
+}
+
+// --- Review audio output: single writer and phased executor (#110, Slice 0) ---
+
+/// Every assignment of `.muted` (excluding comparisons) in a script.
+fn muted_assignments(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for (index, _) in source.match_indices(".muted") {
+        let rest = source[index + ".muted".len()..].trim_start();
+        if rest.starts_with('=') && !rest.starts_with("==") {
+            let line_start = source[..index].rfind('\n').map_or(0, |i| i + 1);
+            let line_end = source[index..].find('\n').map_or(source.len(), |i| index + i);
+            found.push(source[line_start..line_end].trim().to_string());
+        }
+    }
+    found
+}
+
+#[test]
+fn review_audio_output_is_the_only_writer_of_muted() {
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let mut offenders = Vec::new();
+    for entry in fs::read_dir(&ui).expect("read ui/") {
+        let path = entry.expect("ui entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        if !(name.ends_with(".js") || name.ends_with(".mjs")) || name == "review-audio-output.js" {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("read script");
+        for line in muted_assignments(&source) {
+            offenders.push(format!("{name}: {line}"));
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "only review-audio-output.js may write `.muted`; found:\n{}",
+        offenders.join("\n")
+    );
+
+    let writer = read_ui_js("review-audio-output.js");
+    let writes = muted_assignments(&writer);
+    assert!(!writes.is_empty(), "the writer actually writes `.muted`");
+    let write_fn = js_function_body(&writer, "writeReviewAudioMuted");
+    let create_fn = js_function_body(&writer, "createReviewAudioElement");
+    for line in &writes {
+        assert!(
+            write_fn.contains(line.as_str()) || create_fn.contains(line.as_str()),
+            "`.muted` is written outside writeReviewAudioMuted/createReviewAudioElement: {line}"
+        );
+    }
+    // A new element is silent before it gets a source.
+    let muted_at = create_fn.find(".muted = true").expect("new elements start muted");
+    let src_at = create_fn.find(".src =").expect("new elements get a source");
+    assert!(muted_at < src_at, "a sidecar must be muted before its source is assigned");
+}
+
+#[test]
+fn review_audio_executor_mutes_then_runs_commands_then_unmutes_without_awaiting() {
+    let writer = read_ui_js("review-audio-output.js");
+    assert!(
+        !writer.contains("async function dispatchReviewAudioOutput"),
+        "the executor must be synchronous"
+    );
+    let body = js_function_body(&writer, "dispatchReviewAudioOutput");
+    assert!(!body.contains("await"), "the executor must not await between phases");
+    let reduce = body.find("PlayerCore.audioOutputReduce(").expect("the executor reduces");
+    let mute = body.find("applyReviewAudioOutputPhase(map, \"mute\"").expect("mute phase");
+    let commands = body.find("runReviewAudioOutputCommands(").expect("command phase");
+    let unmute = body.find("applyReviewAudioOutputPhase(map, \"unmute\"").expect("unmute phase");
+    assert!(
+        reduce < mute && mute < commands && commands < unmute,
+        "transitions apply in order: reduce, mute, commands, unmute"
+    );
+    let commands_fn = js_function_body(&writer, "runReviewAudioOutputCommands");
+    assert!(!commands_fn.contains("await"), "commands run synchronously");
+    let player = read_ui_js("review-player.js");
+    assert!(
+        player.contains("dispatchReviewAudioOutput(") && player.contains("createReviewAudioElement("),
+        "the review player routes sidecar output through the executor"
+    );
+    assert!(!player.contains("new Audio("), "sidecar elements are created only by the writer");
+}
+
+#[test]
+fn review_audio_output_loads_between_player_core_and_the_review_player() {
+    let html = index_html();
+    let core = html.find(r#"<script src="player-core.js"></script>"#).expect("player core loads");
+    let writer = html
+        .find(r#"<script src="review-audio-output.js"></script>"#)
+        .expect("the audio output writer loads");
+    let player = html.find(r#"<script src="review-player.js"></script>"#).expect("review player loads");
+    assert!(core < writer && writer < player, "player-core, then the writer, then the review player");
 }

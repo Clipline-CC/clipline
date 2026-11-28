@@ -167,13 +167,13 @@ function reviewAudioTransportState() {
   };
 }
 
+// Discards prepared (never promoted) sidecars. The output executor mutes and
+// disposes them; a promoted set is replaced by `promote` or `clearSidecars` instead.
 function disposeReviewAudioSidecarSet(sidecars) {
-  for (const sidecar of sidecars || []) {
-    const audio = sidecar.element;
-    audio.pause();
-    audio.removeAttribute("src");
-    audio.load();
-  }
+  dispatchReviewAudioOutput({
+    type: "discard",
+    keys: (sidecars || []).map((sidecar) => sidecar.key),
+  });
 }
 
 function clearReviewAudioDriftTimer() {
@@ -183,26 +183,20 @@ function clearReviewAudioDriftTimer() {
 }
 
 function applyReviewAudioOutput() {
-  const decision = PlayerCore.reviewAudioOutputDecision(
-    reviewAudioMode,
-    reviewAudioMuted,
-    reviewAudioVolume,
-  );
-  video.volume = decision.volume;
-  video.muted = decision.videoMuted;
-  for (const { element: audio } of activeReviewAudioSidecars) {
-    audio.volume = decision.volume;
-    audio.muted = decision.sidecarMuted;
-  }
+  dispatchReviewAudioOutput({
+    type: "setOutput",
+    mode: reviewAudioMode,
+    userMuted: reviewAudioMuted,
+    volume: reviewAudioVolume,
+  });
 }
 
 function clearReviewAudioSidecars(mode = "direct") {
-  const stale = activeReviewAudioSidecars;
   reviewAudioSidecarGeneration += 1;
   clearReviewAudioDriftTimer();
   activeReviewAudioSidecars = [];
-  disposeReviewAudioSidecarSet(stale);
   reviewAudioMode = mode;
+  dispatchReviewAudioOutput({ type: "clearSidecars", mode });
   applyReviewAudioOutput();
 }
 
@@ -263,15 +257,12 @@ function refreshReviewAudioDriftTimer() {
 
 async function prepareReviewAudioSidecars(sidecars, generation) {
   const prepared = (sidecars || []).map((sidecar) => {
-    const audio = new Audio();
-    audio.preload = "auto";
-    audio.muted = true;
-    audio.volume = reviewAudioVolume;
-    audio.src = convertFileSrc(sidecar.path);
+    const { key, element } = createReviewAudioElement(sidecar.audioTrackId, sidecar.path);
     return {
+      key,
       audioTrackId: sidecar.audioTrackId,
       path: sidecar.path,
-      element: audio,
+      element,
       generation,
     };
   });
@@ -322,12 +313,15 @@ async function activatePreparedReviewAudioSidecars(prepared, request) {
   });
   if (!previewRequestStillCurrent(request)) throw new Error("stale audio selection");
 
-  const previous = activeReviewAudioSidecars;
-  for (const { element: audio } of previous) audio.muted = true;
+  // Promotion is atomic in the reducer: the previous set is muted, then disposed,
+  // and the prepared set becomes active, in one executor transition.
   activeReviewAudioSidecars = prepared;
   reviewAudioMode = "sidecars";
+  dispatchReviewAudioOutput({
+    type: "promote",
+    keys: prepared.map((sidecar) => sidecar.key),
+  });
   applyReviewAudioOutput();
-  disposeReviewAudioSidecarSet(previous);
   refreshReviewAudioDriftTimer();
 }
 

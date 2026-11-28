@@ -2138,6 +2138,139 @@ const PlayerCore = (() => {
     };
   };
 
+  // --- Review audio output reducer (plan 2026-11-29-review-audio-alignment) ---
+  // The single source of truth for what the video and every review audio sidecar
+  // should output. `review-audio-output.js` applies each transition in phases (mute,
+  // commands, unmute) and is the only code that writes `muted`. Keys are opaque,
+  // executor-issued and unique for the page lifetime; roles are `pending` (prepared,
+  // never audible) and `active` (the promoted set).
+  const AUDIO_OUTPUT_MODES = ["direct", "muted", "sidecars"];
+
+  const createAudioOutputState = () => ({
+    mode: "direct",
+    userMuted: false,
+    volume: 1,
+    instances: {},
+  });
+
+  const copyAudioOutputState = (state) => {
+    const instances = {};
+    for (const [key, instance] of Object.entries(state.instances)) {
+      instances[key] = { ...instance };
+    }
+    return { ...state, instances };
+  };
+
+  const unchangedAudioOutput = (state, report = null) => ({
+    state,
+    commands: report ? [{ type: "report", kind: "audio-output", detail: report }] : [],
+  });
+
+  const audioOutputReduce = (state, event) => {
+    const type = event && event.type;
+    if (type === "setOutput") {
+      const next = copyAudioOutputState(state);
+      if (AUDIO_OUTPUT_MODES.includes(event.mode)) next.mode = event.mode;
+      next.userMuted = Boolean(event.userMuted);
+      next.volume = event.volume;
+      return { state: next, commands: [] };
+    }
+    if (type === "register") {
+      if (Object.prototype.hasOwnProperty.call(state.instances, event.key)) {
+        return unchangedAudioOutput(state, `duplicate audio sidecar key ${event.key}`);
+      }
+      const next = copyAudioOutputState(state);
+      next.instances[event.key] = { trackId: event.trackId, path: event.path, role: "pending" };
+      return { state: next, commands: [] };
+    }
+    if (type === "promote") {
+      const keys = Array.isArray(event.keys) ? event.keys : [];
+      const promotable = keys.length > 0 && keys.every((key) => (
+        state.instances[key] && state.instances[key].role === "pending"
+      ));
+      if (!promotable) return unchangedAudioOutput(state, "promote names an unknown or non-pending sidecar");
+      const next = copyAudioOutputState(state);
+      const commands = [];
+      for (const [key, instance] of Object.entries(state.instances)) {
+        if (instance.role === "active") {
+          delete next.instances[key];
+          commands.push({ type: "dispose", key });
+        }
+      }
+      for (const key of keys) next.instances[key].role = "active";
+      next.mode = "sidecars";
+      return { state: next, commands };
+    }
+    if (type === "discard") {
+      const keys = (Array.isArray(event.keys) ? event.keys : [])
+        .filter((key) => Object.prototype.hasOwnProperty.call(state.instances, key));
+      if (keys.length === 0) return unchangedAudioOutput(state);
+      const next = copyAudioOutputState(state);
+      for (const key of keys) delete next.instances[key];
+      return { state: next, commands: keys.map((key) => ({ type: "dispose", key })) };
+    }
+    if (type === "clearSidecars") {
+      const next = copyAudioOutputState(state);
+      const commands = [];
+      for (const [key, instance] of Object.entries(state.instances)) {
+        if (instance.role === "active") {
+          delete next.instances[key];
+          commands.push({ type: "dispose", key });
+        }
+      }
+      if (AUDIO_OUTPUT_MODES.includes(event.mode)) next.mode = event.mode;
+      return { state: next, commands };
+    }
+    return unchangedAudioOutput(state, `unknown audio output event ${String(type)}`);
+  };
+
+  // What every element should output. Only the active set can be audible; pending
+  // and unknown elements are muted by construction.
+  const audioOutputMap = (state) => {
+    const decision = reviewAudioOutputDecision(state.mode, state.userMuted, state.volume);
+    const sidecars = {};
+    for (const [key, instance] of Object.entries(state.instances)) {
+      sidecars[key] = {
+        muted: instance.role === "active" ? decision.sidecarMuted : true,
+        volume: decision.volume,
+      };
+    }
+    return { video: { muted: decision.videoMuted, volume: decision.volume }, sidecars };
+  };
+
+  const audioOutputAuditEntry = (key, from, to, context) => {
+    const state = context && context.state;
+    const instance = state && state.instances && state.instances[key];
+    return {
+      key,
+      from,
+      to,
+      reason: context && context.reason != null ? String(context.reason) : "unknown",
+      mode: state ? state.mode : null,
+      role: key === "video" ? "video" : (instance ? instance.role : "removed"),
+    };
+  };
+
+  // Every `muted` change between two output maps, in both directions.
+  const audioOutputAudit = (previousMap, nextMap, context) => {
+    const entries = [];
+    const record = (key, before, after) => {
+      const from = before ? before.muted : undefined;
+      const to = after ? after.muted : true;
+      if (from === to || (from === undefined && to === true)) return;
+      entries.push(audioOutputAuditEntry(key, from, to, context));
+    };
+    record("video", previousMap && previousMap.video, nextMap && nextMap.video);
+    const keys = new Set([
+      ...Object.keys((previousMap && previousMap.sidecars) || {}),
+      ...Object.keys((nextMap && nextMap.sidecars) || {}),
+    ]);
+    for (const key of keys) {
+      record(key, previousMap.sidecars[key], nextMap.sidecars[key]);
+    }
+    return entries;
+  };
+
   // --- Encoder codec playback support (Settings) ---
   // Codecs the in-app review player may need an OS extension to decode.
   // H.264 always plays in WebView2; HEVC/AV1 are probed at runtime via
@@ -2279,6 +2412,11 @@ const PlayerCore = (() => {
     finishAudioPreviewRequest,
     audioSidecarSyncDecision,
     reviewAudioOutputDecision,
+    createAudioOutputState,
+    audioOutputReduce,
+    audioOutputMap,
+    audioOutputAuditEntry,
+    audioOutputAudit,
   };
 })();
 
