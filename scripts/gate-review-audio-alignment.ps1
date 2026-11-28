@@ -1,0 +1,313 @@
+<#
+.SYNOPSIS
+    Gate: no review audio sidecar may be audible while it is out of alignment.
+
+.DESCRIPTION
+    Asserts and exits non-zero (plan docs/superpowers/plans/2026-11-29-review-audio-alignment.md,
+    issue #110). It drives the real review player through Chrome DevTools Protocol: the track
+    selector checkboxes, the play control, genuine mouse clicks on the timeline and the volume
+    slider, during playback and across sidecar switches.
+
+    Two independent sources of evidence:
+      * the in-page sampler polls every registered sidecar (active and pending) and records any
+        sample with `muted === false` while `seeking === true`. Polling can miss a short window,
+        so the sampler can prove a violation but never the absence of one;
+      * the writer's audit log (`reviewAudioAuditLog`) records every `muted` write with its
+        context, so it is exhaustive over writes. A write that unmutes an element while it is
+        seeking, or because a timer fired, is a violation.
+
+    Silence fails: a CDP protocol error, a page exception, a missing result, a clip without two
+    audio tracks, a track switch that never reaches sidecar mode, or playback that never starts
+    are failures, never vacuous passes.
+
+    On today's code (Slice 0, nothing claims alignment yet) the gate is a NEGATIVE CONTROL and is
+    expected to fail on D1: scrubbing during playback seeks audible sidecars.
+
+.PARAMETER Exe
+    clipline-app.exe to launch with DevTools enabled. Omit with -Attach to use a running instance.
+
+.PARAMETER Attach
+    Attach to an already running Clipline that exposes DevTools on -DebugPort.
+
+.PARAMETER ClipPath
+    Clip to exercise. Defaults to the smallest clip with at least two audio tracks.
+#>
+param(
+    [string]$Exe,
+    [switch]$Attach,
+    [int]$DebugPort = 9222,
+    [int]$SampleMs = 4,
+    [string]$ClipPath
+)
+
+$ErrorActionPreference = 'Stop'
+$script:failures = New-Object System.Collections.Generic.List[string]
+function Fail([string]$message) { $script:failures.Add($message); Write-Host "  FAIL  $message" }
+function Pass([string]$message) { Write-Host "  ok    $message" }
+
+# --- CDP -----------------------------------------------------------------------------------
+$script:pageWs = $null
+$script:cdpId = 0
+
+function Get-CliplinePageWs {
+    try { $targets = Invoke-RestMethod "http://127.0.0.1:$DebugPort/json/list" -TimeoutSec 5 }
+    catch { throw "CDP unreachable on port ${DebugPort}: $_" }
+    $page = $targets | Where-Object { $_.type -eq 'page' -and $_.url -like 'http://tauri.localhost*' } |
+        Select-Object -First 1
+    if (-not $page) { throw "no Clipline page on port $DebugPort" }
+    return $page.webSocketDebuggerUrl
+}
+
+# Sends one CDP command and returns its `result`. Protocol errors, page exceptions and missing
+# results all throw: the gate never treats an empty answer as a pass.
+function Invoke-Cdp([string]$method, [hashtable]$params = @{}) {
+    if (-not $script:pageWs) { $script:pageWs = Get-CliplinePageWs }
+    $socket = New-Object System.Net.WebSockets.ClientWebSocket
+    $token = [System.Threading.CancellationToken]::None
+    try {
+        if (-not $socket.ConnectAsync([Uri]$script:pageWs, $token).Wait(5000)) { throw "CDP connect timed out" }
+        $script:cdpId += 1
+        $id = $script:cdpId
+        $json = @{ id = $id; method = $method; params = $params } | ConvertTo-Json -Depth 8 -Compress
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+        $segment = New-Object System.ArraySegment[byte] -ArgumentList @(, $bytes)
+        if (-not $socket.SendAsync($segment, 'Text', $true, $token).Wait(5000)) { throw "CDP send timed out" }
+        $buffer = New-Object byte[] 1048576
+        while ($true) {
+            $text = New-Object System.Text.StringBuilder
+            do {
+                $receive = $socket.ReceiveAsync((New-Object System.ArraySegment[byte] -ArgumentList @(, $buffer)), $token)
+                if (-not $receive.Wait(30000)) { throw "CDP receive timed out for $method" }
+                [void]$text.Append([System.Text.Encoding]::UTF8.GetString($buffer, 0, $receive.Result.Count))
+            } while (-not $receive.Result.EndOfMessage)
+            $message = $text.ToString() | ConvertFrom-Json
+            if ($message.id -ne $id) { continue } # an event; not our answer
+            if ($message.error) { throw "CDP protocol error for ${method}: $($message.error | ConvertTo-Json -Compress)" }
+            if ($null -eq $message.result) { throw "CDP returned no result for $method" }
+            return $message.result
+        }
+    } finally { $socket.Dispose() }
+}
+
+function Invoke-Page([string]$expression) {
+    $result = Invoke-Cdp 'Runtime.evaluate' @{ expression = $expression; awaitPromise = $true; returnByValue = $true }
+    if ($result.exceptionDetails) {
+        throw "page threw evaluating: $expression`n$($result.exceptionDetails | ConvertTo-Json -Depth 6 -Compress)"
+    }
+    if ($null -eq $result.result) { throw "page returned no value for: $expression" }
+    return $result.result.value
+}
+
+function Wait-Page([string]$condition, [int]$timeoutMs, [string]$what) {
+    $deadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMs)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ((Invoke-Page "Boolean($condition)") -eq $true) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    Fail "timed out waiting for $what"
+    return $false
+}
+
+# A genuine mouse click at a fraction of an element's width (Input.dispatchMouseEvent).
+function Invoke-ElementClick([string]$elementId, [double]$fraction) {
+    $rect = Invoke-Page "(() => { const r = document.getElementById('$elementId').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()"
+    if (-not $rect -or $rect.w -le 0) { throw "#$elementId has no size; the review player is not showing" }
+    $x = [double]$rect.x + [double]$rect.w * $fraction
+    $y = [double]$rect.y + [double]$rect.h / 2
+    foreach ($type in 'mouseMoved', 'mousePressed', 'mouseReleased') {
+        $params = @{ type = $type; x = $x; y = $y; button = 'left'; buttons = 1; clickCount = 1 }
+        if ($type -eq 'mouseMoved') { $params.buttons = 0 }
+        if ($type -eq 'mouseReleased') { $params.buttons = 0 }
+        Invoke-Cdp 'Input.dispatchMouseEvent' $params | Out-Null
+    }
+}
+
+# --- In-page instrumentation ------------------------------------------------------------------
+$INSTALL = @"
+(() => {
+  if (window.__alignmentGate) window.__alignmentGate.stop();
+  const gate = { samples: 0, violations: [], errors: [], timer: 0, started: performance.now() };
+  const onError = (event) => gate.errors.push('error: ' + (event.message || String(event.error)));
+  const onRejection = (event) => gate.errors.push('unhandledrejection: ' + String(event.reason && (event.reason.stack || event.reason)));
+  window.addEventListener('error', onError);
+  window.addEventListener('unhandledrejection', onRejection);
+  gate.timer = window.setInterval(() => {
+    gate.samples += 1;
+    for (const [key, element] of reviewAudioElements) {
+      if (element.muted === false && element.seeking === true) {
+        const instance = reviewAudioOutputState.instances[key];
+        gate.violations.push({
+          ms: Math.round(performance.now() - gate.started), key,
+          role: instance ? instance.role : 'unregistered',
+          t: Math.round(element.currentTime * 1000) / 1000, mode: reviewAudioOutputState.mode,
+        });
+      }
+    }
+  }, $SampleMs);
+  gate.stop = () => {
+    window.clearInterval(gate.timer);
+    window.removeEventListener('error', onError);
+    window.removeEventListener('unhandledrejection', onRejection);
+  };
+  window.__alignmentGate = gate;
+  reviewAudioAuditLog = [];
+  return 'installed';
+})()
+"@
+
+# --- Launch or attach -----------------------------------------------------------------------
+$process = $null
+if (-not $Attach) {
+    if (-not $Exe) { throw "pass -Exe <clipline-app.exe> or -Attach" }
+    Get-Process clipline-app -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 700
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$DebugPort"
+    $process = Start-Process -FilePath $Exe -PassThru
+    $deadline = [DateTime]::UtcNow.AddSeconds(40)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        try { $script:pageWs = Get-CliplinePageWs; break } catch { Start-Sleep -Milliseconds 500 }
+    }
+    if (-not $script:pageWs) { throw "Clipline never exposed a DevTools page" }
+    Start-Sleep -Seconds 4
+}
+
+$exitCode = 1
+try {
+    Write-Host "gate: review audio alignment"
+
+    # --- Pick and open a clip with at least two audio tracks ---------------------------------
+    $pick = if ($ClipPath) { ($ClipPath | ConvertTo-Json -Compress) } else { 'null' }
+    $clip = Invoke-Page @"
+(async () => {
+  const clips = (await invoke('list_clips')).clips;
+  const wanted = $pick;
+  const candidates = clips.filter((c) => clipAudioTracks(c).length >= 2 && (!wanted || c.path === wanted));
+  candidates.sort((a, b) => (a.size_mb || 0) - (b.size_mb || 0));
+  const clip = candidates[0];
+  if (!clip) return { error: 'no clip with at least two audio tracks' };
+  openClip(clip);
+  return { path: clip.path, tracks: clipAudioTracks(clip).map((t) => t.id) };
+})()
+"@
+    if ($clip.error) { Fail $clip.error; throw "setup failed" }
+    Pass "opened $($clip.path) ($($clip.tracks -join ', '))"
+    if (-not (Wait-Page "currentClip && currentClip.path === $($clip.path | ConvertTo-Json -Compress) && video.readyState >= 2" 15000 'the clip to load')) { throw "setup failed" }
+    Invoke-Page "document.getElementById('audio-track-panel').open = true" | Out-Null
+    Invoke-Page $INSTALL | Out-Null
+
+    # Selects exactly $ids through the real checkboxes and waits for the player to apply it.
+    # Returns 'sidecars' or 'direct' (the mode it settled in), or a failure string.
+    function Select-Tracks([string[]]$ids) {
+        $idsJson = ConvertTo-Json @($ids) -Compress
+        $clicked = Invoke-Page @"
+(() => {
+  const want = new Set($idsJson);
+  let clicks = 0;
+  for (const input of document.querySelectorAll('#audio-track-list input[data-track-id]')) {
+    if (input.checked !== want.has(input.dataset.trackId)) { input.click(); clicks += 1; }
+  }
+  return clicks;
+})()
+"@
+        $settled = Wait-Page "JSON.stringify([...currentReviewAudioTrackIds].sort()) === JSON.stringify($idsJson.slice().sort()) && JSON.stringify([...selectedAudioTrackIds].sort()) === JSON.stringify($idsJson.slice().sort())" 15000 "selection $idsJson to apply"
+        if (-not $settled) { return "never applied ($clicked clicks)" }
+        return (Invoke-Page 'reviewAudioMode')
+    }
+
+    # --- Exercise 1: enter sidecar mode with every track ------------------------------------
+    $all = @($clip.tracks)
+    $mode = Select-Tracks $all
+    if ($mode -ne 'sidecars') { Fail "selecting every track did not enter sidecar mode ($mode)"; throw "setup failed" }
+    $active = [int](Invoke-Page 'activeReviewAudioSidecars.length')
+    if ($active -lt 2) { Fail "sidecar mode with $active active sidecars: the gate would measure too little"; throw "setup failed" }
+    Pass "sidecar mode with $active active sidecars"
+
+    # --- Exercise 2: play through the real control --------------------------------------------
+    if ((Invoke-Page 'video.paused') -eq $true) { Invoke-Page "document.getElementById('play-toggle').click(), true" | Out-Null }
+    if (Wait-Page '!video.paused && video.currentTime > 0' 8000 'playback to start') { Pass 'playing via the play control' }
+    $desiredPlaying = $true
+
+    # --- Exercise 3: scrub during playback with genuine mouse clicks --------------------------
+    $scrubbed = 0
+    foreach ($fraction in 0.25, 0.6, 0.4, 0.75, 0.3) {
+        $before = [double](Invoke-Page 'video.currentTime')
+        Invoke-ElementClick 'timeline' $fraction
+        Start-Sleep -Milliseconds 650
+        $after = [double](Invoke-Page 'reviewPlayheadTime()')
+        if ([math]::Abs($after - $before) -gt 0.5) { $scrubbed += 1 }
+    }
+    if ($scrubbed -ge 4) { Pass "scrubbed $scrubbed times during playback" } else { Fail "only $scrubbed of 5 timeline clicks moved the playhead" }
+
+    # --- Exercise 4: volume change during a scrub ---------------------------------------------
+    Invoke-ElementClick 'timeline' 0.5
+    Invoke-Page "(() => { const s = document.getElementById('volume-slider'); s.value = '0.6'; s.dispatchEvent(new Event('input', { bubbles: true })); return true; })()" | Out-Null
+    Start-Sleep -Milliseconds 600
+    if ([double](Invoke-Page 'reviewAudioVolume') -eq 0.6) { Pass 'volume changed mid-scrub' } else { Fail 'the volume slider did not apply' }
+
+    # --- Exercise 5: switch between two sidecar sets during playback --------------------------
+    $subset = @($all | Select-Object -Last 1)
+    $mode = Select-Tracks $subset
+    if ($mode -eq 'sidecars') { Pass "switched to $($subset -join ', ') in sidecar mode" }
+    else { Write-Host "  note  $($subset -join ', ') alone plays in $mode mode; the switch back still exercises activation" }
+    $mode = Select-Tracks $all
+    if ($mode -eq 'sidecars') { Pass 'switched back to every track in sidecar mode' } else { Fail "switching back did not re-enter sidecar mode ($mode)" }
+    Invoke-ElementClick 'timeline' 0.2
+    Start-Sleep -Milliseconds 800
+
+    # --- Exercise 6: pause through the real control -------------------------------------------
+    Invoke-Page "document.getElementById('play-toggle').click(), true" | Out-Null
+    $desiredPlaying = $false
+    if (Wait-Page 'video.paused' 3000 'pause') { Pass 'paused via the play control' }
+
+    # --- Terminal assertions -----------------------------------------------------------------
+    $report = Invoke-Page @"
+(() => {
+  const gate = window.__alignmentGate;
+  gate.stop();
+  const audit = reviewAudioAuditLog || [];
+  reviewAudioAuditLog = null;
+  return {
+    samples: gate.samples,
+    violations: gate.violations,
+    errors: gate.errors,
+    audit: audit.length,
+    unmutedWhileSeeking: audit.filter((e) => e.to === false && e.seeking === true && e.key !== 'video'),
+    timerClearings: audit.filter((e) => e.to === false && /timer|timeout/i.test(e.reason)),
+    selected: [...selectedAudioTrackIds].sort(),
+    current: [...currentReviewAudioTrackIds].sort(),
+    paused: video.paused,
+  };
+})()
+"@
+    Write-Host "  info  $($report.samples) samples, $($report.audit) audited writes"
+    $requested = @($all | Sort-Object)
+    if ((ConvertTo-Json @($report.selected) -Compress) -eq (ConvertTo-Json $requested -Compress) -and
+        (ConvertTo-Json @($report.current) -Compress) -eq (ConvertTo-Json $requested -Compress)) {
+        Pass 'final selection matches what the gate requested'
+    } else {
+        Fail "final selection $(ConvertTo-Json @($report.current) -Compress) differs from requested $(ConvertTo-Json $requested -Compress)"
+    }
+    if ([bool]$report.paused -eq (-not $desiredPlaying)) { Pass 'final playback state matches the request' } else { Fail 'final playback state differs from the request' }
+    if (@($report.errors).Count -eq 0) { Pass 'no page errors or unhandled rejections' }
+    else { Fail "page errors: $(@($report.errors) -join ' | ')" }
+    if (@($report.timerClearings).Count -eq 0) { Pass 'no alignment cleared by a timer' }
+    else { Fail "$(@($report.timerClearings).Count) unmutes came from a timer" }
+    if (@($report.unmutedWhileSeeking).Count -eq 0) { Pass 'audit: no sidecar unmuted while seeking' }
+    else { Fail "audit: $(@($report.unmutedWhileSeeking).Count) unmutes of a seeking sidecar, first: $(@($report.unmutedWhileSeeking)[0] | ConvertTo-Json -Compress)" }
+    $violations = @($report.violations)
+    if ($violations.Count -eq 0) { Pass 'sampler: no sidecar observed audible while seeking' }
+    else {
+        $keys = ($violations | ForEach-Object { $_.key } | Sort-Object -Unique) -join ', '
+        Fail "sampler: $($violations.Count) samples with a sidecar audible while seeking ($keys), first: $($violations[0] | ConvertTo-Json -Compress)"
+    }
+
+    $exitCode = if ($script:failures.Count -eq 0) { 0 } else { 1 }
+} catch {
+    Write-Host "  FAIL  $_"
+    $exitCode = 1
+} finally {
+    if ($process) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+}
+
+if ($exitCode -eq 0) { Write-Host "gate: PASS" } else { Write-Host "gate: FAIL ($($script:failures.Count) failures)" }
+exit $exitCode
