@@ -23,6 +23,7 @@ fn window_with_pid(
         process_id,
         exe_name: exe_name.into(),
         exe_path: exe_path.map(str::to_string),
+        pickable: true,
     }
 }
 

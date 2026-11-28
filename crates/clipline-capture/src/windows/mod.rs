@@ -21,7 +21,7 @@ pub use wasapi::WasapiLoopback;
 pub use wgc::WgcCapture;
 pub use window::{
     enumerate_capturable_windows, enumerate_pickable_windows, find_window_by_title,
-    window_from_raw_handle, window_process_id, CapturableWindow, PickableWindow,
+    process_running, window_from_raw_handle, window_process_id, CapturableWindow, PickableWindow,
 };
 
 /// WGC's border suppression is available on Windows 11. Windows 10 uses the

@@ -14,6 +14,7 @@ fn window(
         process_id: handle as u32,
         exe_name: exe_name.into(),
         exe_path: exe_path.map(str::to_string),
+        pickable: true,
     }
 }
 

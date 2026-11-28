@@ -191,15 +191,26 @@ impl RuntimeState {
     /// Pull an unlisted Steam launch out of `detected` so it never records,
     /// and track it as the pending prompt. Returns the snapshot to announce
     /// when the prompt changed.
+    ///
+    /// A tick that finds no game at all keeps the pending prompt while
+    /// `still_running` says its launch is alive: a window that flickers out
+    /// (or hides while the user clicks the dialog) must not close it.
     pub(crate) fn take_steam_prompt(
         inner: &mut RuntimeInner,
         detected: &mut Option<DetectedGame>,
+        still_running: impl FnOnce(&DetectedGame) -> bool,
     ) -> Option<SteamPromptSnapshot> {
-        let candidate = if detected
+        let discovered = detected
             .as_ref()
-            .is_some_and(|game| matches!(game.identity, GameIdentity::DiscoveredSteam { .. }))
-        {
+            .is_some_and(|game| matches!(game.identity, GameIdentity::DiscoveredSteam { .. }));
+        let candidate = if discovered {
             detected.take().filter(|game| prompt_allowed(inner, game))
+        } else if detected.is_none() {
+            inner
+                .steam_prompt
+                .pending
+                .clone()
+                .filter(|game| prompt_allowed(inner, game) && still_running(game))
         } else {
             None
         };
@@ -407,15 +418,52 @@ mod tests {
     }
 
     /// One detector tick: the announced prompt (outer `None` = no change)
-    /// plus what reached detection.
+    /// plus what reached detection. The pending launch's process has exited.
     fn tick(
         state: &RuntimeState,
         game: Option<DetectedGame>,
     ) -> (Option<Option<SteamGamePrompt>>, Option<DetectedGame>) {
+        tick_with(state, game, |_| false)
+    }
+
+    fn tick_with(
+        state: &RuntimeState,
+        game: Option<DetectedGame>,
+        still_running: impl Fn(&DetectedGame) -> bool,
+    ) -> (Option<Option<SteamGamePrompt>>, Option<DetectedGame>) {
         let mut detected = game;
         let mut inner = state.0.lock().unwrap();
-        let change = RuntimeState::take_steam_prompt(&mut inner, &mut detected);
+        let change = RuntimeState::take_steam_prompt(&mut inner, &mut detected, still_running);
         (change.map(|snapshot| snapshot.prompt), detected)
+    }
+
+    #[test]
+    fn prompt_outlives_a_flickering_window_while_its_process_runs() {
+        let state = RuntimeState::new(steam_settings(), None);
+        tick(&state, Some(discovered_steam_game(42)));
+
+        // The window dropped out of this tick (the user moved to the dialog),
+        // but the launch is still running: the dialog must stay put.
+        let (change, detected) = tick_with(&state, None, |game| game.process_id == 42);
+        assert_eq!(change, None);
+        assert!(detected.is_none());
+        assert_eq!(state.steam_prompt_snapshot().prompt, Some(prompt(42)));
+
+        // A configured game taking over still closes it.
+        let custom = crate::app::detected_game("custom-other", "Other", 7);
+        assert_eq!(tick_with(&state, Some(custom), |_| true).0, Some(None));
+
+        // And so does the launch exiting.
+        tick(&state, Some(discovered_steam_game(42)));
+        assert_eq!(tick(&state, None).0, Some(None));
+    }
+
+    #[test]
+    fn a_kept_prompt_still_honors_a_later_ignore_setting() {
+        let state = RuntimeState::new(steam_settings(), None);
+        tick(&state, Some(discovered_steam_game(42)));
+        state.0.lock().unwrap().settings.games.auto_detect_steam_launches = false;
+        assert_eq!(tick_with(&state, None, |_| true).0, Some(None));
     }
 
     #[test]

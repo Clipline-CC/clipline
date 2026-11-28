@@ -450,7 +450,11 @@ impl RuntimeState {
     ) -> Result<(), String> {
         let (prompt_change, (prepared_restart, emit_event, event)) = {
             let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
-            let prompt_change = Self::take_steam_prompt(&mut inner, &mut detected);
+            let prompt_change = Self::take_steam_prompt(&mut inner, &mut detected, |game| {
+                game.exe_path.as_deref().is_some_and(|path| {
+                    clipline_capture::windows::process_running(game.process_id, path)
+                })
+            });
             (
                 prompt_change,
                 Self::plan_detection_transition(&mut inner, detected, league_lookup)?,
