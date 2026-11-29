@@ -8,6 +8,9 @@
 //      longer knows about),
 //   2. run the reducer's commands (dispose, report),
 //   3. unmute every element whose new output is audible.
+// A dispatch made while a transition is running (from a handler or a command) is
+// queued and applied after it, so no transition ever runs against stale state, and
+// the unmute phase runs only once nothing else is queued.
 // It holds no decision logic of its own.
 
 var reviewAudioOutputState = PlayerCore.createAudioOutputState();
@@ -16,6 +19,8 @@ var reviewAudioElementSeq = 0;
 // Set to an array (from DevTools or the alignment gate) to record every `muted`
 // write with its context; null in normal use.
 var reviewAudioAuditLog = null;
+var reviewAudioDispatchQueue = [];
+var reviewAudioDispatching = false;
 
 function writeReviewAudioMuted(key, element, muted, reason) {
   if (element.muted === muted) return;
@@ -68,25 +73,43 @@ function runReviewAudioOutputCommands(commands) {
   }
 }
 
-function dispatchReviewAudioOutput(event) {
+function applyReviewAudioTransition(event) {
   const transition = PlayerCore.audioOutputReduce(reviewAudioOutputState, event);
   reviewAudioOutputState = transition.state;
   const map = PlayerCore.audioOutputMap(reviewAudioOutputState);
   applyReviewAudioOutputPhase(map, "mute", event.type);
   runReviewAudioOutputCommands(transition.commands);
-  applyReviewAudioOutputPhase(map, "unmute", event.type);
-  return transition;
+  // A queued event will be applied next, against newer state; unmuting now could
+  // briefly expose an element that event is about to mute.
+  if (reviewAudioDispatchQueue.length === 0) {
+    applyReviewAudioOutputPhase(map, "unmute", event.type);
+  }
+}
+
+function dispatchReviewAudioOutput(event) {
+  reviewAudioDispatchQueue.push(event);
+  if (reviewAudioDispatching) return;
+  reviewAudioDispatching = true;
+  try {
+    while (reviewAudioDispatchQueue.length > 0) {
+      applyReviewAudioTransition(reviewAudioDispatchQueue.shift());
+    }
+  } finally {
+    reviewAudioDispatching = false;
+  }
 }
 
 // Creates a sidecar element, silent before it has a source, and registers it with
 // the reducer as pending. Returns its opaque key and the element.
 function createReviewAudioElement(trackId, path) {
+  // Resolve the source first, so a failure cannot leave a registered element behind.
+  const src = convertFileSrc(path);
   const key = `sidecar-${++reviewAudioElementSeq}`;
   const element = new Audio();
   element.muted = true;
   element.preload = "auto";
   reviewAudioElements.set(key, element);
   dispatchReviewAudioOutput({ type: "register", key, trackId, path });
-  element.src = convertFileSrc(path);
+  element.src = src;
   return { key, element };
 }

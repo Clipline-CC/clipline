@@ -3396,7 +3396,8 @@ fn audio_sidecar_transport_prepares_and_releases_hidden_media() {
     assert!(create.contains("new Audio()"));
     assert!(create.contains("element.preload = \"auto\";"));
     assert!(create.contains("element.muted = true;"));
-    assert!(create.contains("element.src = convertFileSrc(path);"));
+    assert!(create.contains("const src = convertFileSrc(path);"));
+    assert!(create.contains("element.src = src;"));
 
     let dispose = js_function_body(&review, "disposeReviewAudioSidecarSet");
     assert!(dispose.contains("type: \"discard\""));
@@ -3528,14 +3529,21 @@ fn valid_sidecar_activation_reads_latest_player_state_without_swapping_video() {
     let await_play = activate
         .find("await syncReviewAudioSidecarSet(")
         .expect("activation waits for every muted sidecar play promise");
+    // The reducer promotes the complete prepared set in one transition (muting and
+    // disposing the old set), and bookkeeping follows only an accepted promotion.
+    let promote = activate
+        .find("type: \"promote\"")
+        .expect("the prepared set is promoted atomically by the reducer");
+    let checked = activate
+        .find("audio sidecars could not be promoted")
+        .expect("a rejected promotion is an error, not a silent split");
     let install = activate
         .find("activeReviewAudioSidecars = prepared;")
-        .expect("complete prepared set is installed atomically");
+        .expect("complete prepared set is installed");
     let switch_output = activate
         .find("reviewAudioMode = \"sidecars\";")
-        .expect("sidecar output becomes audible only after readiness/play succeeds");
-    assert!(await_play < install && install < switch_output);
-    assert!(activate[install..].contains("applyReviewAudioOutput();"));
+        .expect("sidecar mode follows a successful promotion");
+    assert!(await_play < promote && promote < checked && checked < install && install < switch_output);
 }
 
 #[test]
@@ -7297,16 +7305,15 @@ fn review_audio_output_is_the_only_writer_of_muted() {
     );
 
     let writer = read_ui_js("review-audio-output.js");
-    let writes = muted_assignments(&writer);
-    assert!(!writes.is_empty(), "the writer actually writes `.muted`");
     let write_fn = js_function_body(&writer, "writeReviewAudioMuted");
     let create_fn = js_function_body(&writer, "createReviewAudioElement");
-    for line in &writes {
-        assert!(
-            write_fn.contains(line.as_str()) || create_fn.contains(line.as_str()),
-            "`.muted` is written outside writeReviewAudioMuted/createReviewAudioElement: {line}"
-        );
-    }
+    assert_eq!(
+        muted_assignments(&writer).len(),
+        2,
+        "the writer has exactly two `.muted` writes: the audited write and the silent creation"
+    );
+    assert_eq!(muted_assignments(write_fn).len(), 1, "writeReviewAudioMuted writes `.muted` once");
+    assert_eq!(muted_assignments(create_fn).len(), 1, "createReviewAudioElement writes `.muted` once");
     // A new element is silent before it gets a source.
     let muted_at = create_fn.find(".muted = true").expect("new elements start muted");
     let src_at = create_fn.find(".src =").expect("new elements get a source");
@@ -7320,8 +7327,14 @@ fn review_audio_executor_mutes_then_runs_commands_then_unmutes_without_awaiting(
         !writer.contains("async function dispatchReviewAudioOutput"),
         "the executor must be synchronous"
     );
-    let body = js_function_body(&writer, "dispatchReviewAudioOutput");
-    assert!(!body.contains("await"), "the executor must not await between phases");
+    let dispatch = js_function_body(&writer, "dispatchReviewAudioOutput");
+    assert!(!dispatch.contains("await"), "the executor must not await");
+    assert!(
+        dispatch.contains("reviewAudioDispatching") && dispatch.contains("reviewAudioDispatchQueue"),
+        "re-entrant dispatches are queued, not applied mid-transition"
+    );
+    let body = js_function_body(&writer, "applyReviewAudioTransition");
+    assert!(!body.contains("await"), "a transition must not await between phases");
     let reduce = body.find("PlayerCore.audioOutputReduce(").expect("the executor reduces");
     let mute = body.find("applyReviewAudioOutputPhase(map, \"mute\"").expect("mute phase");
     let commands = body.find("runReviewAudioOutputCommands(").expect("command phase");
@@ -7337,7 +7350,16 @@ fn review_audio_executor_mutes_then_runs_commands_then_unmutes_without_awaiting(
         player.contains("dispatchReviewAudioOutput(") && player.contains("createReviewAudioElement("),
         "the review player routes sidecar output through the executor"
     );
-    assert!(!player.contains("new Audio("), "sidecar elements are created only by the writer");
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+    for entry in fs::read_dir(&ui).expect("read ui/") {
+        let path = entry.expect("ui entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        if !(name.ends_with(".js") || name.ends_with(".mjs")) || name == "review-audio-output.js" {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("read script");
+        assert!(!source.contains("new Audio("), "{name} creates an audio element; only the writer may");
+    }
 }
 
 #[test]

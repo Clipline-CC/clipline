@@ -2202,8 +2202,10 @@ const PlayerCore = (() => {
       return { state: next, commands };
     }
     if (type === "discard") {
-      const keys = (Array.isArray(event.keys) ? event.keys : [])
-        .filter((key) => Object.prototype.hasOwnProperty.call(state.instances, key));
+      // Only prepared, never-promoted instances; the active set leaves through
+      // `promote` or `clearSidecars`.
+      const keys = [...new Set(Array.isArray(event.keys) ? event.keys : [])]
+        .filter((key) => state.instances[key] && state.instances[key].role === "pending");
       if (keys.length === 0) return unchangedAudioOutput(state);
       const next = copyAudioOutputState(state);
       for (const key of keys) delete next.instances[key];
@@ -2266,7 +2268,11 @@ const PlayerCore = (() => {
       ...Object.keys((nextMap && nextMap.sidecars) || {}),
     ]);
     for (const key of keys) {
-      record(key, previousMap.sidecars[key], nextMap.sidecars[key]);
+      record(
+        key,
+        previousMap && previousMap.sidecars && previousMap.sidecars[key],
+        nextMap && nextMap.sidecars && nextMap.sidecars[key],
+      );
     }
     return entries;
   };

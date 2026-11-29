@@ -3949,9 +3949,16 @@ fn audio_output_props_context() -> Context {
         const gone = I.reduce(start, { type: 'discard', keys: ['zz'] });
         if (JSON.stringify(gone.state) !== JSON.stringify(start) || gone.commands.length) bad.push('discarding an unknown key was not a no-op');
         const p = fold(I, [{ type: 'register', key: 'p1', trackId: 'mic', path: 'p/p1.m4a' }], start).s;
-        const d = I.reduce(p, { type: 'discard', keys: ['p1'] });
+        const d = I.reduce(p, { type: 'discard', keys: ['p1', 'p1'] });
         if (d.state.instances.p1) bad.push('discard did not remove the instance');
-        if (!d.commands.some((c) => c.type === 'dispose' && c.key === 'p1')) bad.push('discard did not dispose the element');
+        if (d.commands.filter((c) => c.type === 'dispose' && c.key === 'p1').length !== 1) bad.push('discard did not dispose the element exactly once');
+        const activeDiscard = I.reduce(p, { type: 'discard', keys: ['a1'] });
+        if (!activeDiscard.state.instances.a1 || activeDiscard.commands.length) bad.push('discard touched the active set');
+        const two = fold(I, [{ type: 'register', key: 'p2', trackId: 'output', path: 'p/p2.m4a' }], p).s;
+        const promoted = I.reduce(two, { type: 'promote', keys: ['p1', 'p2'] }).state;
+        if (!['p1', 'p2'].every((k) => promoted.instances[k] && promoted.instances[k].role === 'active')) bad.push('multi-key promote did not activate every key');
+        const again = I.reduce(promoted, { type: 'promote', keys: ['p1'] });
+        if (JSON.stringify(again.state) !== JSON.stringify(promoted)) bad.push('promoting an already-active key changed state');
         return bad;
       };
 
@@ -4049,3 +4056,124 @@ audio_property!(
     "auditRecordsBothDirections",
     "AuditMutesOnly"
 );
+
+// --- Review audio executor behavior (#110 Slice 0, against mock media elements) ---
+
+/// Loads player-core and the real `review-audio-output.js` with mock media elements
+/// that record every operation in `Ops.log`.
+fn audio_executor_context() -> Context {
+    let mut ctx = player_core_context();
+    let mocks = r#"
+    globalThis.Ops = { log: [] };
+    const mockMedia = (name) => {
+      let muted = false;
+      let volume = 1;
+      return {
+        name, seeking: false, paused: true, currentTime: 0,
+        get muted() { return muted; },
+        set muted(value) { Ops.log.push(name + (value ? ' mute' : ' unmute')); muted = value; },
+        get volume() { return volume; },
+        set volume(value) { volume = value; if (this.onVolume) this.onVolume(value); },
+        pause() { Ops.log.push(name + ' pause'); },
+        load() { Ops.log.push(name + ' load'); },
+        removeAttribute(attr) { Ops.log.push(name + ' remove ' + attr); },
+        set src(value) { Ops.log.push(name + ' src'); },
+      };
+    };
+    globalThis.video = mockMedia('video');
+    let audioCount = 0;
+    globalThis.Audio = function () { audioCount += 1; return mockMedia('audio' + audioCount); };
+    globalThis.convertFileSrc = (path) => 'asset://' + path;
+    globalThis.performance = { now: () => 0 };
+    globalThis.console = { warn: () => {} };
+    "#;
+    ctx.eval(Source::from_bytes(mocks))
+        .unwrap_or_else(|e| panic!("mocks evaluate: {e}"));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/review-audio-output.js");
+    let source = fs::read_to_string(path).expect("read review-audio-output.js");
+    ctx.eval(Source::from_bytes(&source))
+        .unwrap_or_else(|e| panic!("review-audio-output.js evaluates: {e}"));
+    ctx
+}
+
+#[test]
+fn audio_executor_creates_silent_elements_and_promotes_mute_dispose_unmute() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, r#"(() => {
+      const a1 = createReviewAudioElement('output', 'p/a1.m4a');
+      const created = Ops.log.join(',');
+      dispatchReviewAudioOutput({ type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 });
+      dispatchReviewAudioOutput({ type: 'promote', keys: [a1.key] });
+      const a2 = createReviewAudioElement('output', 'p/a2.m4a');
+      Ops.log = [];
+      dispatchReviewAudioOutput({ type: 'promote', keys: [a2.key] });
+      return created + ' | ' + Ops.log.join(',');
+    })()"#);
+    let (created, promote) = result.split_once(" | ").expect("two parts");
+    assert_eq!(created, "audio1 mute,audio1 src", "a new element is muted before its source");
+    assert_eq!(
+        promote, "audio1 mute,audio1 pause,audio1 remove src,audio1 load,audio2 unmute",
+        "promotion mutes the old set, disposes it, then unmutes the new set"
+    );
+}
+
+#[test]
+fn audio_executor_mutes_orphans_and_never_unmutes_them() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, r#"(() => {
+      const a1 = createReviewAudioElement('output', 'p/a1.m4a');
+      dispatchReviewAudioOutput({ type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 });
+      dispatchReviewAudioOutput({ type: 'promote', keys: [a1.key] });
+      const stray = new Audio();
+      reviewAudioElements.set('stray', stray);
+      stray.muted = false;
+      Ops.log = [];
+      dispatchReviewAudioOutput({ type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 0.5 });
+      return Ops.log.join(',') + ' | ' + stray.muted;
+    })()"#);
+    assert_eq!(result, "audio2 mute | true", "an element the reducer does not know is muted");
+}
+
+#[test]
+fn audio_executor_audits_every_write_in_both_directions() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, r#"(() => {
+      const a1 = createReviewAudioElement('output', 'p/a1.m4a');
+      reviewAudioAuditLog = [];
+      dispatchReviewAudioOutput({ type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 });
+      dispatchReviewAudioOutput({ type: 'promote', keys: [a1.key] });
+      dispatchReviewAudioOutput({ type: 'setOutput', mode: 'sidecars', userMuted: true, volume: 1 });
+      const writes = Ops.log.filter((op) => / (mute|unmute)$/.test(op)).length;
+      return JSON.stringify({
+        entries: reviewAudioAuditLog.map((e) => [e.key, e.from, e.to, e.reason, e.role].join(' ')),
+        writes,
+      });
+    })()"#);
+    assert_eq!(
+        result,
+        r#"{"entries":["video false true setOutput video","sidecar-1 true false promote active","sidecar-1 false true setOutput active"],"writes":4}"#,
+        "every write after the log was enabled is audited, in both directions, with true from/to"
+    );
+}
+
+#[test]
+fn audio_executor_queues_reentrant_dispatches_until_the_transition_completes() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, r#"(() => {
+      const a1 = createReviewAudioElement('output', 'p/a1.m4a');
+      dispatchReviewAudioOutput({ type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 });
+      dispatchReviewAudioOutput({ type: 'promote', keys: [a1.key] });
+      // A handler that dispatches synchronously from inside a transition (here, the
+      // volume write in the mute phase) must not be clobbered by the outer transition.
+      let fired = false;
+      video.onVolume = () => {
+        if (fired) return;
+        fired = true;
+        dispatchReviewAudioOutput({ type: 'setOutput', mode: 'sidecars', userMuted: true, volume: 0.4 });
+      };
+      dispatchReviewAudioOutput({ type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 0.4 });
+      video.onVolume = null;
+      return [a1.element.muted, reviewAudioOutputState.userMuted].join(',');
+    })()"#);
+    assert_eq!(result, "true,true", "the nested mute survives the outer transition");
+}

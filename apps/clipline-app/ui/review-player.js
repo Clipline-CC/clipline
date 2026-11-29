@@ -197,7 +197,6 @@ function clearReviewAudioSidecars(mode = "direct") {
   activeReviewAudioSidecars = [];
   reviewAudioMode = mode;
   dispatchReviewAudioOutput({ type: "clearSidecars", mode });
-  applyReviewAudioOutput();
 }
 
 async function syncReviewAudioSidecarSet(sidecars, options = {}) {
@@ -314,14 +313,19 @@ async function activatePreparedReviewAudioSidecars(prepared, request) {
   if (!previewRequestStillCurrent(request)) throw new Error("stale audio selection");
 
   // Promotion is atomic in the reducer: the previous set is muted, then disposed,
-  // and the prepared set becomes active, in one executor transition.
-  activeReviewAudioSidecars = prepared;
-  reviewAudioMode = "sidecars";
+  // and the prepared set becomes active, in one executor transition. Bookkeeping
+  // follows only a promotion the reducer accepted.
   dispatchReviewAudioOutput({
     type: "promote",
     keys: prepared.map((sidecar) => sidecar.key),
   });
-  applyReviewAudioOutput();
+  const promoted = prepared.length > 0 && prepared.every((sidecar) => {
+    const instance = reviewAudioOutputState.instances[sidecar.key];
+    return instance && instance.role === "active";
+  });
+  if (!promoted) throw new Error("audio sidecars could not be promoted");
+  activeReviewAudioSidecars = prepared;
+  reviewAudioMode = "sidecars";
   refreshReviewAudioDriftTimer();
 }
 
