@@ -261,7 +261,7 @@ stepping on each other:
 - [ ] **Remove startup `reg.exe` spawns, defer startup sweeps & fix icon extraction:**
   - Add failing unit tests for `game_discovery.rs` (registry paths containing consecutive spaces must not be corrupted by `split_whitespace().join(" ")`; icon extraction must not run for already-configured/discarded candidates or twice for running Steam games).
   - Replace `Command::new("reg.exe")` in `app/webview.rs:162-187` and `game_discovery.rs:423-449` with Win32 `RegGetValueW` (via `windows_sys::Win32::System::Registry`).
-  - Defer `SupportState` staging sweep (`app/setup.rs:153`), `prune_audio_preview_cache_on_startup` (`327`), and `ffmpeg_install::sweep_abandoned_staging` (`333`) to background `spawn_blocking` after `open_main_window`.
+  - Defer `SupportState` staging sweep (`app/setup.rs:153`) and `ffmpeg_install::sweep_abandoned_staging` (`333`) to background `spawn_blocking` after `open_main_window`, coordinated under their single-flight controllers (`FfmpegInstallController` and `SupportState` / `bundle.rs`) so any new install or bug-report build waits for (or skips past) the one-time sweep and can never have active staging deleted. Add tests exercising cleanup alongside a concurrent job. **Leave `prune_audio_preview_cache_on_startup` synchronous in Slice 4** — Slice 5 owns adding its mutex/age-gate and deferring it safely.
   - Enter `ComApartment` inside `game_icon.rs` (`extract_exe_icon_png`) and extract icons in `game_discovery.rs` only after candidate matching & deduplication.
 
 ### Verification Gate (Slice 4)
@@ -366,9 +366,10 @@ stepping on each other:
 - `crates/clipline-capture/src/pipeline/{recorder,storage}.rs`
 
 ### TDD Tasks
-- [ ] **Pool BGRA & NV12 VRAM textures + `VideoProcessorView`s (`wgc.rs`, `dxgi_dup.rs`, `nv12.rs`):**
-  - Replace per-frame `d3d11::create_bgra_texture()` in `WgcCapture::on_frame_arrived` and `DxgiDuplicationCapture::copy_frame` with a 2–3 slot reusable texture pool (reallocating only on size change; avoid copying into an extra allocation when overwriting an unconsumed queue slot).
-  - Pool 4–6 NV12 textures alongside cached `ID3D11VideoProcessorOutputView`s in `VideoConverter` (sized for async MFT in-flight depth), cache `InputView`s by input texture pointer identity, and call `VideoProcessorSet*` only when rects/fit/color state changes.
+- [ ] **Pool BGRA & NV12 VRAM textures + `VideoProcessorView`s with explicit release rules (`wgc.rs`, `dxgi_dup.rs`, `nv12.rs`):**
+  - Replace per-frame `d3d11::create_bgra_texture()` in `WgcCapture::on_frame_arrived` and `DxgiDuplicationCapture::copy_frame` with a reusable texture pool (reallocating only on size change) where each slot carries an explicit RAII/refcount release signal (e.g., returned to the pool only when its frame wrapper drops or its COM/owner lease is no longer held — never overwriting a slot still referenced by the consumer/converter). Define overflow behavior explicitly: when every pooled slot is busy, allocate a non-pooled fallback texture (or wait/drop oldest only for unconsumed queue slots) rather than overwriting an in-flight texture.
+  - Pool NV12 textures alongside cached `ID3D11VideoProcessorOutputView`s in `VideoConverter` with the same explicit release-before-reuse contract (since async MFT holds submitted `IMFSample`/texture refs until encode completes: check COM refcount / release callback or pool lease, and allocate a fallback texture if all pooled slots are still held by the encoder). Cache `InputView`s by input texture pointer identity, and call `VideoProcessorSet*` only when rects/fit/color state changes.
+  - Add failing unit/harness tests that hold earlier submitted frames alive while the pool fills, verifying zero reuse/overwrite of in-flight slots and clean reuse once released.
 - [ ] **Eliminate synchronous GPU stalls & multi-MB zero-fills on FFmpeg / SW MFT (`nv12.rs`, `cpu_video.rs`, `mft/software.rs`, `ffmpeg_encoder.rs`):**
   - Replace per-frame staging texture creation + immediate `Map(READ)` in `read_nv12`/`read_bgra` with a 2-slot pipelined staging ring + reusable readback `Vec<u8>`.
   - Borrow `FrameData::Cpu` in `ffmpeg_encoder.rs:319` without `.clone()`.
