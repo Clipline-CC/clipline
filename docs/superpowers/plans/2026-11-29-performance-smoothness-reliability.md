@@ -26,9 +26,9 @@ stepping on each other:
 | **Slice 1** | `perf/ui-review-timeline-smoothness` | Review player, timeline, seek & shortcut bugs | Slices 4, 5, 6, 7, 8 | Touch `ui/main.js`, `ui/review-timeline.js`, `ui/review-player.js`, `ui/player-core.js`, `ui/styles.css` first |
 | **Slice 2** | `fix/ui-audio-reducer-and-clip-races` | Audio sidecar reducer hardening & clip-action async races | Slices 4, 5, 6, 7, 8 | **After Slice 1** (shares `review-player.js`, `player-core.js`, `main.js`) |
 | **Slice 3** | `perf/ui-gallery-settings-smoothness` | Global CSS repaint storm, gallery, settings, first-run & group-rail posters | Slices 4, 5, 6, 7, 8 | **After Slice 1** (or coordinate minor `styles.css` / `main.js` / `library-rails.js` lines) |
-| **Slice 4** | `perf/ffmpeg-verify-cache-and-startup` | FFmpeg verification cache, lazy probe, startup `reg.exe` removal | Slices 1–3, 5, 7, 8 | Minor overlap with Slice 6 in `app/setup.rs` and Slice 7 in `mft/hardware.rs` (land Slice 4 first or rebase) |
-| **Slice 5** | `perf/backend-ipc-locks-and-cloud-cache` | Tauri IPC offloading, `CLIP_MUTATION_LOCK`, library & cloud cache/upload | Slices 1–4, 6, 7, 8 | Disjoint from capture/MP4 crates; keep `library/share.rs` FFmpeg helper change aligned with Slice 4 |
-| **Slice 6** | `fix/service-lifecycle-polling-hotkeys` | Clean recorder shutdown/restart, 500 ms detector, lock-free hotkeys, LoL/osu! | Slices 1–3, 5, 7, 8 | Coordinate `app/setup.rs` with Slice 4 |
+| **Slice 4** | `perf/ffmpeg-verify-cache-and-startup` | FFmpeg manifest cache, lazy probe, startup `reg.exe` removal | Slices 1–3, 5, 7, 8 | Minor overlap with Slice 6 in `app/setup.rs` and Slice 7 in `mft/hardware.rs` (land Slice 4 first or rebase) |
+| **Slice 5** | `perf/backend-ipc-locks-and-cloud-cache` | Tauri IPC offloading, `CLIP_MUTATION_LOCK`, library & cloud cache/upload | Slices 1–4, 7, 8 | **After Slice 6's** `recheck_storage_quota` generation guard & shared exit-hook ownership (or land Slice 6 first, then rebase Slice 5); keep `library/share.rs` aligned with Slice 4 |
+| **Slice 6** | `fix/service-lifecycle-polling-hotkeys` | Clean recorder shutdown/restart, 500 ms detector, lock-free hotkeys, LoL/osu! | Slices 1–3, 7, 8 | Owns shared exit hooks (`app/window.rs`, `app/setup.rs`) and `recheck_storage_quota` generation guard; coordinate `app/setup.rs` with Slice 4 |
 | **Slice 7** | `perf/capture-gpu-pooling-and-safety` | `clipline-capture`: VRAM texture pooling, async staging, MFT events, WASAPI/WGC bugs | Slices 1–6, 8 | Pure `crates/clipline-capture`; coordinate `mft/hardware.rs` probe helper with Slice 4 |
 | **Slice 8** | `fix/mp4-multigib-trim-io-and-storage` | `clipline-mp4`, `clipline-buffer`, `clipline-storage` | Slices 1–7 | Completely disjoint from app & capture crates |
 
@@ -39,11 +39,12 @@ stepping on each other:
 1. **Plan-driven TDD:** Every bug fix and behavioral change starts with a failing unit, Boa
    (`tests/player_core.rs`), or contract (`tests/ui_contract.rs`) test before implementation.
 2. **Existing test contracts to preserve (or update intentionally):**
-   - `apps/clipline-app/tests/ui_contract.rs:3664` asserts `js_function_body(&review, "paintTimeline").contains("reviewPlayheadTime()")`. Keep `paintTimeline()` calling `paintPlayhead()`/`reviewPlayheadTime()` or update the contract test alongside the refactor.
+   - `apps/clipline-app/tests/ui_contract.rs:3664` asserts `js_function_body(&review, "paintTimeline").contains("reviewPlayheadTime()")`. Keep `paintTimeline()` calling `paintPlayhead()`/`reviewPlayheadTime()` or update that literal assertion explicitly in Slice 1.
+   - `apps/clipline-app/tests/ui_contract.rs:3464-3519` (`every_video_seek_goes_through_the_audio_seek_gate`) asserts exact `seekReviewVideo` statements (including `if (!video.seeking) dispatchReviewAudioOutput({ type: "videoSeeked" });`) and exact `reportReviewSourceError` payload (`dispatchReviewAudioOutput({ type: "sourceChanged" });`). Update these assertions intentionally in Slice 1 / Slice 2 while preserving the seek-gate ordering invariant (`videoSeekStart` -> assignment -> immediate-seek reconciliation -> `videoSeeked`).
    - `apps/clipline-app/tests/player_core.rs:2448` stubs `renderRuler`, `renderPlayBlocks`, `renderMarkers`, and `paintTimeline` in Boa. Keep those global function signatures intact.
-   - `apps/clipline-app/tests/ui_contract.rs:4611, 4744, 6623` assert `observePoster(...)` calls; keep `observePoster` as the gallery/rail entry point (pass an optional scope or separate observer internally rather than renaming it).
+   - `apps/clipline-app/tests/ui_contract.rs:4588-4640` (`gallery_releases_off_page_images_and_bounds_poster_state`) asserts `beginBoundedGalleryRender` calls `posterObserver.disconnect()` and `posterWorkQueue = [];`, and `clipCard` calls `observePoster(c.path, thumb)`. Give the group clip rail its own isolated poster observer, queue, and generation counter so gallery teardown stays intact and never cancels group-rail thumbnails.
    - `apps/clipline-app/tests/ui_contract.rs:5734, 5754` assert `fn verify_managed_ffmpeg_runtime(` lives in `apps/clipline-app/src/ffmpeg_runtime.rs` and does **not** appear in `crates/clipline-capture`.
-   - `apps/clipline-app/tests/ui_contract.rs:5822, 5867-5868` assert `ClipboardExportState` is managed and cancelled on exit; add a **separate** `GroupCompilationState` (and cancel both on exit) instead of renaming `ClipboardExportState`.
+   - `apps/clipline-app/tests/ui_contract.rs:5822, 5867-5868` assert `ClipboardExportState` is managed and cancelled on exit; add a **separate** `GroupCompilationState` (and cancel both on exit — Slice 6 owns the shared exit hook wiring, or Slice 5 adds only the `GroupCompilationState::cancel()` line cleanly on top of Slice 6).
    - `ui/review-audio-output.js` must remain the **only** writer of `.muted =` across all UI JS files (enforced by contract tests and the #110 alignment invariant). Never add `.muted =` outside phases 1 and 3 of `review-audio-output.js`.
 3. **Platform & safety discipline:**
    - Neutral Rust logic stays OS-neutral and tested on both Windows and Ubuntu CI.
@@ -87,8 +88,9 @@ stepping on each other:
   - Add `issuedTargetTime` to `createLogicalSeekState()` / `beginLogicalSeek()` / `seekedDecision()` and add `reconcileImmediateSeek()`.
   - Fix `timelineTime`, `fmtDur`, `fmtTenths`, and `trimDrag` zero-duration guard.
   - Export a binary-search fast path for `gameEventActiveIndex` and `playActiveIndex` (operating on cached sorted arrays).
-- [ ] **Wire immediate seek reconciliation in `review-player.js`:**
-  - In `seekReviewVideo(time)` (`review-player.js:194-198`) and `assignReviewVideoSource` (`review-player.js:287-288`), when `!video.seeking` right after assigning `video.currentTime`, reconcile `reviewSeekState` immediately so `reviewPlayheadTime()` tracks live playback instead of freezing on `targetTime`.
+- [ ] **Wire immediate seek reconciliation in `review-player.js` (with real-helper Boa test):**
+  - In `seekReviewVideo(time)` (`review-player.js:194-198`) and `assignReviewVideoSource` (`review-player.js:287-288`), when `!video.seeking` right after assigning `video.currentTime`, reconcile `reviewSeekState` **before** dispatching `videoSeeked` (or `videoMetadata`) so the live sample attached to `videoSeeked` sees the reconciled `playheadTime`, not stale `targetTime`.
+  - Exercise the real `seekReviewVideo` / immediate-seek path in Boa (`tests/player_core.rs`) and update `every_video_seek_goes_through_the_audio_seek_gate` (`tests/ui_contract.rs:3464-3474`) to pin the exact order (`videoSeekStart` -> assignment -> immediate reconciliation -> `videoSeeked`).
 - [ ] **Add failing contract tests (`tests/ui_contract.rs`) & implement 60 fps compositor-driven timeline:**
   - Contract test: `#ruler` has no separate `wheel` listener (only `.timeline-stack` binds `onTimelineWheel`); `main.js` keyboard shortcut dispatch ignores `ev.ctrlKey || ev.altKey || ev.metaKey`; `review-timeline.js` uses `requestAnimationFrame` while playing and `ResizeObserver`-cached timeline rect during drags.
   - Remove `$("ruler").addEventListener("wheel", ...)` at `main.js:887`.
@@ -146,7 +148,7 @@ stepping on each other:
   - Remove the redundant `cloneAudioOutputState` at `player-core.js:2832` (read `seekTarget` directly without cloning) and short-circuit `instanceReady` when already ready.
   - Attach an `AbortController` per `<audio>` element in `createReviewAudioElement()` (`review-audio-output.js`), pass `{ signal }` to every listener (and `{ once: true, signal }` on `canplay`), and call `controller.abort()` in `disposeReviewAudioElement()` so disposed elements cannot leak or fire late events.
   - Call `refreshReviewAudioDriftTimer()` on `requestFailed` and `ffmpegMissing` inside `onReviewAudioReport` (`review-player.js:236-241`).
-  - Pass `{ type: "sourceChanged", clipPath: null, sourceGeneration: null }` in `reportReviewSourceError()` (`review-player.js:305`).
+  - Pass `{ type: "sourceChanged", clipPath: null, sourceGeneration: null }` in `reportReviewSourceError()` (`review-player.js:305`) and update the corresponding assertion in `every_video_seek_goes_through_the_audio_seek_gate` (`tests/ui_contract.rs:3512-3513`).
   - Short-circuit `driftTick` at `main.js:598` when `reviewAudioElements.size === 0 && !reviewAudioOutputState.request && !reviewAudioOutputState.transport.videoSeeking`.
   - Fix UI-vs-disk audio selection desync (`app-core.js:524`, `review-player.js:223`): when rollback occurs due to playback failure (not intentional save-only without FFmpeg), also revert `clip.markers.selected_audio_track_ids` and persist the reverted selection so exports/copies/reopens match the UI checkboxes.
 - [ ] **Fix async races & listener leaks in `review-clips.js` and `review-player.js`:**
@@ -191,7 +193,8 @@ stepping on each other:
   - Add `contain: layout paint style` (and `content-visibility: auto; contain-intrinsic-size: ...`) on `.card` (`styles.css:3685-3708`); replace `box-shadow` hover transitions with `transform`/opacity where practical; scope universal `*` scrollbar rules (`styles.css:1124-1159`) to `:root` / scrollable containers; remove `.setting-changed` `margin-inline: -10px` layout shift (`styles.css:2303-2304`).
   - Animate `#mic-meter-fill` and `.first-run-mic-meter span` via `transform: scaleX(...)` (`transform-origin: left`) instead of layout `width`.
 - [ ] **Fix group clip rail posters killed by `renderClips()` (`library-gallery.js`, `library-rails.js`, `review-player.js`):**
-  - Keep `observePoster(path, el)` intact for gallery cards, and either use a dedicated observer/queue for group rail thumbnails or have `beginBoundedGalleryRender()` only `unobserve` nodes removed by `releaseGalleryRoot()` instead of calling global `posterObserver.disconnect()` and wiping non-gallery entries.
+  - Keep gallery `beginBoundedGalleryRender()` (`posterObserver.disconnect()`, `posterQueue`, `posterWorkQueue`, `posterRenderGeneration`) and `observePoster(c.path, thumb)` intact so `gallery_releases_off_page_images_and_bounds_poster_state` (`tests/ui_contract.rs:4588-4640`) continues to enforce bounded gallery teardown.
+  - Give the group clip rail its own isolated poster observer, queue (`WeakMap` + work queue), and generation counter (e.g., `observeGroupRailPoster(clip.path, poster)`), resetting only the group-rail scope when `renderGroupClipRail()` or `closeReview()` runs so gallery renders never cancel group-rail thumbnails.
   - Skip calling `renderClips()` inside `openClip()` while `#gallery-view` is hidden; set a `galleryRenderDirty = true` flag (or update only the active card class) and flush on `closeReview()`.
 - [ ] **Eliminate gallery render/search bottlenecks & card path bugs (`library-gallery.js`, `library-cards.js`, `library.js`, `cloud.js`):**
   - Debounce `onGallerySearchInput()` (~120 ms).
@@ -218,7 +221,7 @@ stepping on each other:
 
 ---
 
-## Slice 4 — FFmpeg Verification Caching, Lazy Encoder Probing & Startup Latency
+## Slice 4 — FFmpeg Manifest Cache, Lazy Encoder Probing & Startup Latency
 
 **Branch:** `perf/ffmpeg-verify-cache-and-startup`
 **Primary files:**
@@ -232,24 +235,23 @@ stepping on each other:
 - `crates/clipline-capture/src/ffmpeg.rs`
 - `crates/clipline-capture/src/windows/mft/hardware.rs` (share one `ID3D11Device` across vendor probes)
 
-### Security & Architecture Invariant for FFmpeg Verification Caching
-- `spawn_verified()` must **still** prevent executing tampered or unverified managed FFmpeg binaries.
-- Rather than re-reading and SHA-256 hashing ~150 MB of `ffmpeg.exe` + DLLs on every single `Command::spawn()`:
-  1. Cache `committed_manifest()` in a `OnceLock`.
-  2. In `ffmpeg_runtime.rs`, maintain a process-local verified-tree cache (`Mutex<Option<VerifiedRuntimeCache>>`) storing `(canonical_dir, manifest_hash, Vec<(rel_path, len, modified, volume_serial, file_index)>)` — using Win32 `GetFileInformationByHandle` (`dwVolumeSerialNumber`, `nFileIndexHigh/Low`, `nFileSizeHigh/Low`, `ftLastWriteTime`) on every allowlisted file in the directory (and verifying no unexpected `.dll`/`.exe` files appeared via a fast `read_dir`).
-  3. On a cache hit where the directory file list and every file's `(volume_serial, file_index, size, mtime)` match, skip the ~150 MB SHA-256 read (~0.5 ms vs ~300 ms); on **any** mismatch, missing file, extra binary, or after `ffmpeg_install` completes, invalidate and run the full SHA-256 `verify_managed_ffmpeg_runtime()`.
-  4. Keep `fn verify_managed_ffmpeg_runtime(...)` intact in `ffmpeg_runtime.rs` so `ui_contract.rs:5734` stays green.
+### Security & Architecture Invariant for FFmpeg Verification
+- **Keep full SHA-256 verification on every managed launch from a user-writable tree.** On Windows, file IDs, file sizes, and timestamps (`SetFileTime`) can all match after in-place byte modification, so metadata caching MUST NOT bypass SHA-256 verification before `spawn_verified()`.
+- Eliminate waste **without** weakening the security boundary:
+  1. Cache `committed_manifest()` (JSON parse + manifest SHA-256 of compile-time constant `FFMPEG_RUNTIME_MANIFEST_JSON`) in a `OnceLock`.
+  2. Eliminate **redundant back-to-back** verifications within a single status/identity check (`service/encoders.rs:63-65` and `ffmpeg_install/status.rs:81-85` currently verify twice in a row, and `build_encoder` calls `ffmpeg::locate()` again right after `encoder_capabilities()`).
+  3. Avoid spawning/probing FFmpeg at all when MFT H.264 satisfies `VideoEncoder::Auto` + H.264 target.
+  4. Route `library/share.rs::available_h264_encoders` through `service::encoders::ffmpeg_capabilities_cached()` instead of running 11 uncached `ffmpeg::probe()` subprocesses per compilation/export.
+  5. Filter `ffmpeg::probe_report()` hardware tests by present DXGI vendor IDs (so non-present vendor codecs never spawn/hash FFmpeg) and run remaining probe subprocesses concurrently.
+  6. Keep `fn verify_managed_ffmpeg_runtime(...)` intact in `ffmpeg_runtime.rs` so `ui_contract.rs:5734` stays green.
 
 ### TDD Tasks
-- [ ] **Failing unit tests for verification cache & invalidation (`ffmpeg_runtime.rs`):**
-  - Verifying a valid staged dir twice computes SHA-256 once; mutating a single byte or adding an unexpected DLL in the dir invalidates the cache and fails verification; explicit cache invalidation forces re-hash.
-- [ ] **Implement manifest `OnceLock` + metadata-validated runtime verification cache:**
+- [ ] **Failing unit tests for manifest `OnceLock` & single-verification status/identity paths (`ffmpeg_runtime.rs`, `ffmpeg_install/status.rs`, `service/encoders.rs`):**
+  - `committed_manifest()` returns cached manifest/hash; full `verify_managed_ffmpeg_runtime()` still rejects any single-byte tamper even if file size and mtime are restored.
+  - `VideoEncoder::Auto` with H.264 target tries MFT before probing FFmpeg.
+- [ ] **Cache `committed_manifest()` and eliminate duplicate back-to-back verifications:**
   - Cache `committed_manifest()` in `OnceLock` (`ffmpeg_install/status.rs:19-26`).
-  - Add `verify_managed_ffmpeg_runtime_cached()` (called by `candidate_allowed()` and `status_snapshot_for_state()`), and call `invalidate_verified_runtime_cache()` on FFmpeg install/uninstall.
-  - Eliminate the duplicate `verify_managed_ffmpeg_runtime()` calls in `service/encoders.rs:63-65` and `ffmpeg_install/status.rs:81-85`.
-- [ ] **Skip FFmpeg probing when MFT H.264 wins & fix uncached share probe:**
-  - Add failing test in `service/encoders.rs` verifying `VideoEncoder::Auto` with H.264 target tries MFT before probing FFmpeg.
-  - In `build_encoder` (`service/encoders.rs:135-156`), attempt MFT candidates first when `Auto` / H.264 is eligible, only invoking `ffmpeg_capabilities_cached()` + `ffmpeg::locate()` when an FFmpeg-only codec/backend is requested or MFT fails.
+  - Refactor `service/encoders.rs:58-84` and `ffmpeg_install/status.rs:75-101` so each identity/status check performs **one** `verify_managed_ffmpeg_runtime()` pass instead of two, and pass the verified path through `build_encoder` instead of calling `ffmpeg::locate()` a second time.
   - Route `library/share.rs:205-220` (`available_h264_encoders`) through `service::encoders::ffmpeg_capabilities_cached()` instead of uncached `ffmpeg::probe()`.
   - Wrap `service::refresh_ffmpeg_encoder_capabilities()` in `tokio::task::spawn_blocking` at `ffmpeg_install.rs:269`.
 - [ ] **Speed up `ffmpeg::probe_report()` & MFT probing (`crates/clipline-capture`):**
@@ -293,7 +295,8 @@ stepping on each other:
   - Move `validate_clip_path()` inside `spawn_blocking` across all async library/cloud commands, validate root once per batch in `delete_clips`/`reorder_group`, and remove `recover_group_order_transaction()` (`CLIP_MUTATION_LOCK`) from read-only `validate_clip_path` callers (`clip_poster`, `reveal_clip`, `copy_clip_to_clipboard`).
   - Cache inferred MP4 audio track counts in memory keyed by `(path, len, mtime)` so `list_clips` does not re-parse MP4s while holding `CLIP_MUTATION_LOCK`.
   - Deduplicate affected groups in `delete_clips_impl` (1 compilation cleanup pass instead of N); combine group member + compilation discovery in `reorder_group_file` into one lightweight `.clipline.json` scan; drop redundant post-rename `sync_all()` on an already-synced file in `metadata.rs:114-119` and `groups.rs:251-256`; merge `media_track_counts_file` + `movie_duration_s_file` in `compilation_snapshot`.
-  - Break the `CLOUD_SETTINGS_SAVE_LOCK` -> `CLIP_MUTATION_LOCK` lock chain in `cloud/upload_command.rs:289-291` by releasing `CLOUD_SETTINGS_SAVE_LOCK` before deleting uploaded local files.
+  - **Ordering with Slice 6:** Land Slice 6's `recording_generation` guard on `recheck_storage_quota` **before** offloading `recheck_storage_quota` to `spawn_blocking` here, and let Slice 6 own the shared app-exit hooks (`app/window.rs`, `app/setup.rs`) — Slice 5 adds only `GroupCompilationState::cancel()` alongside `ClipboardExportState::cancel()`.
+  - **Keep cloud upload cleanup atomic (`cloud/upload_command.rs:289-291`):** Do **not** release `CLOUD_SETTINGS_SAVE_LOCK` between account validation and `delete_uploaded_local_files` (releasing it lets a concurrent `cloud_disconnect` strand the user's only accessible local copy). Solve the UI freeze instead by offloading `save_settings` and `cloud_disconnect` off the main UI thread (above) and eliminating MP4 parsing under `CLIP_MUTATION_LOCK` in `list_clips`.
   - Cache the 5 static system-folder canonical paths (`USERPROFILE`, `SystemRoot`, `ProgramData`, `ProgramFiles`, `ProgramFiles(x86)`) in a `OnceLock` in `settings/persistence.rs`.
 - [ ] **Fix cloud cache blocking/races & upload 4× read amplification:**
   - Add failing tests in `cloud/assets.rs` / `cloud/cache.rs`: cache hit does not run recursive directory prune; concurrent requests for the same asset perform 1 download (single-flight); chunked response with `content_length() == None` reserves an initial increment (e.g. `64 MiB`) instead of `4 GiB` and enforces limits on actual written bytes.
@@ -322,9 +325,9 @@ stepping on each other:
 - `crates/clipline-lol/src/{client,poller}.rs`
 
 ### TDD Tasks
-- [ ] **Fix recorder shutdown & restart serialization (`service.rs`, `app/window.rs`, `app/setup.rs`, `app/commands.rs`, `app/updates.rs`, `app/runtime_restart.rs`, `app/runtime.rs`):**
-  - Failing tests: `service::spawn` returns a joinable handle (or shutdown completion signal); restarting a recorder sends `Cmd::Stop` and waits (bounded) for the retiring recorder thread to exit *before* spawning the replacement; `quit_app` waits (bounded, e.g. 5 s) for `shutdown_recorder` to finish writing `.markers.json` before `app.exit(0)`.
-  - Implement handle retention on `RuntimeInner`, serialized restart stopping in `finish_prepared_restart` / `finish_service_restart`, and bounded graceful shutdown join in `quit_app` / `RunEvent::Exit` / `restart_as_administrator` / `install_update`.
+- [ ] **Fix recorder shutdown & restart serialization (`service.rs`, `app/window.rs`, `app/setup.rs`, `app/commands.rs`, `app/updates.rs`, `app/runtime_restart.rs`, `app/runtime.rs`, `app/runtime_control.rs`):**
+  - Failing tests: `service::spawn` returns a joinable handle (or shutdown completion signal); restarting a recorder sends `Cmd::Stop` and waits (bounded) for the retiring recorder thread to exit *before* spawning the replacement; if a wait times out, **keep the retiring recorder registered until it actually exits** so a concurrent manual start (`app/runtime_control.rs:325`) cannot spawn a second overlapping recorder; `quit_app` waits (bounded, e.g. 5 s) for `shutdown_recorder` to finish writing `.markers.json` before `app.exit(0)`.
+  - Implement retiring-recorder tracking & handle retention on `RuntimeInner`, serialized restart stopping in `finish_prepared_restart` / `finish_service_restart`, guard all manual/auto start paths (`runtime_control.rs:325`) against an active or still-retiring recorder, and add bounded graceful shutdown join in `quit_app` / `RunEvent::Exit` / `restart_as_administrator` / `install_update`. (Slice 6 owns these shared exit hooks.)
 - [ ] **Fix `CadencedCapture` startup desync, stale generation events, quota stop bug & startup resize watch:**
   - Failing test (`service/capture.rs`): when `CadencedCapture::new` receives a `seed` with stale pre-encoder `pts_s`, restamping `seed.pts_s` at creation prevents multi-second frozen lead-in on idle screens.
   - Failing test (`app/events.rs` / `app/runtime.rs`): stale-generation `Event::Status` / `Event::Error` does **not** overwrite `last_recorder_status` or `recent_recorder_error` (while retiring `Event::Saved` is still accepted).
@@ -407,9 +410,11 @@ stepping on each other:
 - `crates/clipline-storage/src/{files,inventory,quota,recovery,empty_sessions}.rs`
 
 ### TDD Tasks
-- [ ] **Fix >2 GiB multi-track trim/remux hard-fail & A/V interleaving (`clipline-mp4/src/trim/mod.rs`):**
-  - Failing test: multi-track trim/remux splits output into GOP-aligned / time-bounded (e.g., ~2 s or byte-capped well below `i32::MAX`) interleaved fragments so `trun.data_offset` never overflows `i32::MAX` even on >2 GiB video tracks, and audio/video remain interleaved.
-  - Update `write_timed_frag_samples`, `write_timed_source_samples`, and `write_timed_source_samples_from_sources` to chunk continuous ranges across all tracks by GOP/time/size boundaries.
+- [ ] **Fix >2 GiB multi-track trim/remux hard-fail & A/V interleaving (`clipline-mp4/src/trim/mod.rs`, `fragment.rs`):**
+  - Failing tests:
+    - Multi-track trim/remux splits output into GOP-aligned / time-bounded interleaved fragments with a strict byte cap that **includes fragment headers (`moof` + `mdat` header overhead)** well below `i32::MAX`, plus a **sample-boundary fallback for oversized GOPs** so even a single >2 GiB GOP cannot overflow `trun.data_offset`.
+    - Tracks are scheduled on a **shared timeline** while preserving per-track `tfdt` and staggered audio/video timestamp gaps through finalization (test oversized GOPs and staggered audio gaps end-to-end through `finalize()` and re-parse!).
+  - Update `write_timed_frag_samples`, `write_timed_source_samples`, and `write_timed_source_samples_from_sources` to emit timeline-interleaved, header-budgeted fragments across all tracks with sample-boundary splitting for oversized GOPs.
 - [ ] **Fix empty-track rejection, `MAX_PARSED_SAMPLES` 5.3 h limit, Opus lookahead tail & interop bugs (`trim/*.rs`):**
   - Failing tests:
     - Clip with a 0-sample audio track (muted/disconnected mic or audio outside trim window) trims and remuxes cleanly.
