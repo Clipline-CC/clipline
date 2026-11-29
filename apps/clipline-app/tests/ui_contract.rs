@@ -3415,39 +3415,90 @@ fn audio_sidecar_transport_prepares_and_releases_hidden_media() {
 fn audio_sidecar_transport_follows_only_the_video_clock() {
     let review = review_js();
     let main = read_ui_js("main.js");
+    // Prepared (pending) sets still use the legacy sync until Slice 3.
     let sync = js_function_body(&review, "syncReviewAudioSidecarSet");
     assert!(sync.contains("PlayerCore.audioSidecarSyncDecision("));
-    assert!(sync.contains("duration: audio.duration"));
-    assert!(sync.contains("ended: audio.ended"));
-    assert!(sync.contains("audio.currentTime = decision.seekTime;"));
-    assert!(sync.contains("audio.playbackRate = decision.playbackRate;"));
     assert!(!sync.contains("video.currentTime ="));
 
-    for event in ["play", "pause", "timeupdate", "ratechange"] {
-        assert!(
-            main.contains(&format!("video.addEventListener(\"{event}\"")),
-            "video {event} must synchronize sidecars"
-        );
+    // The active set follows the video only through the reducer (#110 Slice 1): the
+    // legacy active-set sync, with its forced seeks of audible elements, is gone.
+    assert!(!review.contains("function syncReviewAudioSidecars("));
+    assert!(!main.contains("syncReviewAudioSidecars("));
+    for (event, dispatch) in [
+        ("play", "type: \"videoPlay\""),
+        ("pause", "type: \"videoPause\""),
+        ("timeupdate", "type: \"driftTick\""),
+        ("ratechange", "type: \"videoRate\""),
+    ] {
+        let handler = main
+            .split(&format!("video.addEventListener(\"{event}\""))
+            .nth(1)
+            .and_then(|tail| tail.split("video.addEventListener(").next())
+            .unwrap_or_else(|| panic!("video {event} handler"));
+        assert!(handler.contains(dispatch), "video {event} must dispatch `{dispatch}`");
     }
-    assert!(main.contains("syncReviewAudioSidecars();"));
-    let seeked = review
+    assert!(review.contains("window.setInterval(() => dispatchReviewAudioOutput({ type: \"driftTick\" }), 500)"));
+}
+
+#[test]
+fn every_video_seek_goes_through_the_audio_seek_gate() {
+    // `videoSeekStart` is dispatched before every executed video seek, and the gate
+    // opens only for a seek that really completed.
+    let review = review_js();
+    let main = read_ui_js("main.js");
+    let gate = js_function_body(&review, "seekReviewVideo");
+    let start = gate.find("type: \"videoSeekStart\"").expect("gate dispatches videoSeekStart");
+    let assign = gate.find("video.currentTime = time;").expect("gate assigns the seek");
+    let done = gate.find("if (!video.seeking) dispatchReviewAudioOutput({ type: \"videoSeeked\" });")
+        .expect("a seek that did not start completes at once");
+    assert!(start < assign && assign < done, "videoSeekStart, then the assignment, then the no-seek check");
+
+    // The only other assignment is the clip-start settlement to 0 (PR #109).
+    let mut assignments = Vec::new();
+    for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui")).expect("read ui/") {
+        let path = entry.expect("ui entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("js") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("read script");
+        for line in source.lines() {
+            let code = line.trim();
+            if code.contains("video.currentTime =") && !code.contains("video.currentTime ==") {
+                assignments.push(code.to_string());
+            }
+        }
+    }
+    assignments.sort();
+    assert_eq!(
+        assignments,
+        vec![
+            "else if (decision.applyTime != null) video.currentTime = decision.applyTime;".to_string(),
+            "video.currentTime = time;".to_string(),
+        ],
+        "every other video seek must go through seekReviewVideo"
+    );
+    let metadata = js_function_body(&review, "assignReviewVideoSource");
+    assert!(metadata.contains("if (decision.applyTime > 0) seekReviewVideo(decision.applyTime);"));
+    assert!(metadata.contains("dispatchReviewAudioOutput({ type: \"sourceChanged\" });"));
+
+    let timeline = read_ui_js("review-timeline.js");
+    assert!(js_function_body(&timeline, "seekTo").contains("seekReviewVideo(target);"));
+    let seeked = timeline
         .split("video.addEventListener(\"seeked\"")
         .nth(1)
         .and_then(|tail| tail.split("function seekBy").next())
         .expect("seeked handler");
-    // Deliberately changed: this previously pinned `forceSeek: true`, i.e. *every*
-    // video `seeked` bypassing the drift tolerance. Traced on a warm cache, that
-    // made the initial source settlement re-seek already-audible sidecars backward
-    // ~20 ms for no correction — far inside the tolerance, landing back where it
-    // started — which was the audible repeat at the start of every clip. Forcing is
-    // now driven by seek provenance, so a user reposition still realigns
-    // immediately while settlement does not.
-    assert!(seeked.contains("PlayerCore.sidecarRealignmentForced(decision.confirmedSource)"));
-    assert!(
-        !seeked.contains("forceSeek: true"),
-        "settlement must not bypass the sidecar drift tolerance"
-    );
-    assert!(review.contains("window.setInterval(() => syncReviewAudioSidecars(), 500)"));
+    assert!(seeked.contains("if (decision.applyTime != null) seekReviewVideo(decision.applyTime);"));
+    assert!(seeked.contains("else if (!video.seeking) dispatchReviewAudioOutput({ type: \"videoSeeked\" });"));
+
+    // Browser-initiated seeks enter the gate from the native event, once.
+    let seeking = main
+        .split("video.addEventListener(\"seeking\"")
+        .nth(1)
+        .and_then(|tail| tail.split("video.addEventListener(").next())
+        .expect("seeking handler");
+    assert!(seeking.contains("if (!reviewAudioOutputState.transport.videoSeeking)"));
+    assert!(seeking.contains("type: \"videoSeekStart\""));
 }
 
 #[test]

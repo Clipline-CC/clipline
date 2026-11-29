@@ -14,14 +14,20 @@
         so the sampler can prove a violation but never the absence of one;
       * the writer's audit log (`reviewAudioAuditLog`) records every `muted` write with its
         context, so it is exhaustive over writes. A write that unmutes an element while it is
-        seeking, or because a timer fired, is a violation.
+        seeking, with an outstanding alignment claim, while the video is seeking, outside the
+        active set or sidecar mode, or because a timer fired, is a violation.
 
     Silence fails: a CDP protocol error, a page exception, a missing result, a clip without two
     audio tracks, a track switch that never reaches sidecar mode, or playback that never starts
     are failures, never vacuous passes.
 
-    On today's code (Slice 0, nothing claims alignment yet) the gate is a NEGATIVE CONTROL and is
-    expected to fail on D1: scrubbing during playback seeks audible sidecars.
+    Slice 1 (the seek gate) fixes D1 and D2: scrubs and volume changes no longer unmute a seeking
+    sidecar. Until Slice 3 the gate still fails on D3: a track switch promotes the prepared set
+    and unmutes it before its seeks complete.
+
+.PARAMETER Mutant
+    SkipClaim wraps the reducer in the page so it never holds an alignment claim. The gate must
+    FAIL with it; a gate that passes a reducer which skips the claim proves nothing.
 
 .PARAMETER Exe
     clipline-app.exe to launch with DevTools enabled. Omit with -Attach to use a running instance.
@@ -37,7 +43,9 @@ param(
     [switch]$Attach,
     [int]$DebugPort = 9222,
     [int]$SampleMs = 4,
-    [string]$ClipPath
+    [string]$ClipPath,
+    [ValidateSet('', 'SkipClaim')]
+    [string]$Mutant = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -127,6 +135,14 @@ $INSTALL = @"
 (() => {
   if (window.__alignmentGate) window.__alignmentGate.stop();
   const gate = { samples: 0, violations: [], errors: [], timer: 0, started: performance.now() };
+  const realReduce = PlayerCore.audioOutputReduce;
+  if ('$Mutant' === 'SkipClaim') {
+    PlayerCore.audioOutputReduce = (state, event) => {
+      const out = realReduce(state, event);
+      for (const instance of Object.values(out.state.instances)) instance.alignment = null;
+      return out;
+    };
+  }
   const onError = (event) => gate.errors.push('error: ' + (event.message || String(event.error)));
   const onRejection = (event) => gate.errors.push('unhandledrejection: ' + String(event.reason && (event.reason.stack || event.reason)));
   window.addEventListener('error', onError);
@@ -137,7 +153,7 @@ $INSTALL = @"
       if (element.muted === false && element.seeking === true) {
         const instance = reviewAudioOutputState.instances[key];
         gate.violations.push({
-          ms: Math.round(performance.now() - gate.started), key,
+          ms: Math.round(performance.now() - gate.started), at: performance.now(), key,
           role: instance ? instance.role : 'unregistered',
           t: Math.round(element.currentTime * 1000) / 1000, mode: reviewAudioOutputState.mode,
         });
@@ -145,6 +161,7 @@ $INSTALL = @"
     }
   }, $SampleMs);
   gate.stop = () => {
+    PlayerCore.audioOutputReduce = realReduce;
     window.clearInterval(gate.timer);
     window.removeEventListener('error', onError);
     window.removeEventListener('unhandledrejection', onRejection);
@@ -173,7 +190,7 @@ if (-not $Attach) {
 
 $exitCode = 1
 try {
-    Write-Host "gate: review audio alignment"
+    Write-Host "gate: review audio alignment$(if ($Mutant) { " (mutant: $Mutant, must FAIL)" })"
 
     # --- Pick and open a clip with at least two audio tracks ---------------------------------
     $pick = if ($ClipPath) { ($ClipPath | ConvertTo-Json -Compress) } else { 'null' }
@@ -263,6 +280,17 @@ try {
     $desiredPlaying = $false
     if (Wait-Page 'video.paused' 3000 'pause') { Pass 'paused via the play control' }
 
+    # --- Exercise 7: scrub while paused -------------------------------------------------------
+    $pausedScrubs = 0
+    foreach ($fraction in 0.55, 0.35) {
+        $before = [double](Invoke-Page 'reviewPlayheadTime()')
+        Invoke-ElementClick 'timeline' $fraction
+        Start-Sleep -Milliseconds 650
+        if ([math]::Abs([double](Invoke-Page 'reviewPlayheadTime()') - $before) -gt 0.5) { $pausedScrubs += 1 }
+    }
+    if ($pausedScrubs -eq 2 -and (Invoke-Page 'video.paused') -eq $true) { Pass 'scrubbed twice while paused' }
+    else { Fail "paused scrubs: $pausedScrubs of 2 moved the playhead, paused=$(Invoke-Page 'video.paused')" }
+
     # --- Terminal assertions -----------------------------------------------------------------
     $report = Invoke-Page @"
 (() => {
@@ -270,6 +298,12 @@ try {
   gate.stop();
   const audit = reviewAudioAuditLog || [];
   reviewAudioAuditLog = null;
+  // Attribute each sampler hit to the unmute that preceded it: an element unmuted
+  // legally and then seeked while audible would show a legal reason here.
+  for (const v of gate.violations) {
+    const last = audit.filter((e) => e.key === v.key && e.to === false && e.at <= v.at).pop();
+    v.unmutedBy = last ? last.reason + (last.seeking ? ' (while seeking)' : '') : 'never unmuted';
+  }
   return {
     samples: gate.samples,
     violations: gate.violations,
@@ -277,7 +311,8 @@ try {
     audit: audit.length,
     // An unmute is legal only for an active sidecar, in sidecar mode, not seeking.
     illegalUnmutes: audit.filter((e) => e.to === false && e.key !== 'video'
-      && (e.seeking === true || e.role !== 'active' || e.mode !== 'sidecars')),
+      && (e.seeking === true || e.role !== 'active' || e.mode !== 'sidecars'
+        || e.outstanding === true || e.videoSeeking === true)),
     timerClearings: audit.filter((e) => e.to === false && /timer|timeout/i.test(e.reason)),
     selected: [...selectedAudioTrackIds].sort(),
     current: [...currentReviewAudioTrackIds].sort(),
@@ -302,12 +337,16 @@ try {
     if (@($report.timerClearings).Count -eq 0) { Pass 'no alignment cleared by a timer' }
     else { Fail "$(@($report.timerClearings).Count) unmutes came from a timer" }
     if (@($report.illegalUnmutes).Count -eq 0) { Pass 'audit: every sidecar unmute was legal' }
-    else { Fail "audit: $(@($report.illegalUnmutes).Count) illegal sidecar unmutes, first: $(@($report.illegalUnmutes)[0] | ConvertTo-Json -Compress)" }
+    else {
+        $reasons = (@($report.illegalUnmutes) | Group-Object reason | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', '
+        Fail "audit: $(@($report.illegalUnmutes).Count) illegal sidecar unmutes ($reasons), first: $(@($report.illegalUnmutes)[0] | ConvertTo-Json -Compress)"
+    }
     $violations = @($report.violations)
     if ($violations.Count -eq 0) { Pass 'sampler: no sidecar observed audible while seeking' }
     else {
         $keys = ($violations | ForEach-Object { $_.key } | Sort-Object -Unique) -join ', '
-        Fail "sampler: $($violations.Count) samples with a sidecar audible while seeking ($keys), first: $($violations[0] | ConvertTo-Json -Compress)"
+        $causes = ($violations | Group-Object unmutedBy | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', '
+        Fail "sampler: $($violations.Count) samples with a sidecar audible while seeking ($keys; unmuted by $causes), first: $($violations[0] | ConvertTo-Json -Compress)"
     }
 
     $exitCode = if ($script:failures.Count -eq 0) { 0 } else { 1 }

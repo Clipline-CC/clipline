@@ -223,6 +223,15 @@ async function syncReviewAudioSidecarSet(sidecars, options = {}) {
   await Promise.all(playPromises);
 }
 
+// Seeks the video through the seek gate: the reducer claims (mutes and pauses)
+// every active sidecar before the seek starts, and starts their alignment once the
+// video's seek completes. If the assignment did not start a seek, it completes now.
+function seekReviewVideo(time) {
+  dispatchReviewAudioOutput({ type: "videoSeekStart", target: time });
+  video.currentTime = time;
+  if (!video.seeking) dispatchReviewAudioOutput({ type: "videoSeeked" });
+}
+
 function handleReviewAudioSidecarFailure(generation, error) {
   if (generation !== reviewAudioSidecarGeneration) return;
   clearReviewAudioSidecars("direct");
@@ -233,12 +242,12 @@ function handleReviewAudioSidecarFailure(generation, error) {
   }
 }
 
-function syncReviewAudioSidecars(options = {}) {
-  if (reviewAudioMode !== "sidecars" || activeReviewAudioSidecars.length === 0) return;
-  const generation = reviewAudioSidecarGeneration;
-  void syncReviewAudioSidecarSet(activeReviewAudioSidecars, options)
-    .catch((error) => handleReviewAudioSidecarFailure(generation, error));
-}
+// A rejected play() of an active sidecar falls back to direct playback, as before.
+onReviewAudioPlayRejected = (key, error) => {
+  const instance = reviewAudioOutputState.instances[key];
+  if (!instance || instance.role !== "active") return;
+  handleReviewAudioSidecarFailure(reviewAudioSidecarGeneration, error);
+};
 
 function refreshReviewAudioDriftTimer() {
   const shouldRun = reviewAudioMode === "sidecars"
@@ -250,7 +259,7 @@ function refreshReviewAudioDriftTimer() {
     return;
   }
   if (!reviewAudioDriftTimer) {
-    reviewAudioDriftTimer = window.setInterval(() => syncReviewAudioSidecars(), 500);
+    reviewAudioDriftTimer = window.setInterval(() => dispatchReviewAudioOutput({ type: "driftTick" }), 500);
   }
 }
 
@@ -331,6 +340,7 @@ async function activatePreparedReviewAudioSidecars(prepared, request) {
 
 function assignReviewVideoSource(path, options = {}) {
   clearReviewAudioSidecars("direct");
+  dispatchReviewAudioOutput({ type: "sourceChanged" });
   clearReviewSourceErrorHandler();
   const { resumeTime = 0, onLoadedMetadata = null } = options;
   const assignment = { sourceGeneration: ++reviewSourceGeneration };
@@ -348,7 +358,10 @@ function assignReviewVideoSource(path, options = {}) {
     );
     reviewSeekState = decision.state;
     if (assignment.sourceGeneration !== reviewSourceGeneration) return;
-    if (decision.applyTime != null) video.currentTime = decision.applyTime;
+    // A resume (rename restore, group resume) seeks through the gate; the resume to 0
+    // is the clip-start settlement (PR #109) and is left to the native fallback.
+    if (decision.applyTime > 0) seekReviewVideo(decision.applyTime);
+    else if (decision.applyTime != null) video.currentTime = decision.applyTime;
     if (typeof onLoadedMetadata === "function") onLoadedMetadata(assignment);
   }, { once: true });
   reviewSourceErrorHandler = () => reportReviewSourceError(assignment);

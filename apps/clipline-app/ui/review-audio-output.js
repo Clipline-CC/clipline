@@ -6,8 +6,11 @@
 // applied synchronously, in one task, in three phases:
 //   1. mute every element whose new output is muted (and any element the reducer no
 //      longer knows about),
-//   2. run the reducer's commands (dispose, report),
+//   2. run the reducer's commands (pause, seek, setRate, play, dispose, report),
 //   3. unmute every element whose new output is audible.
+// Before the reducer sees an event, the executor attaches live samples of the video
+// and of every sidecar, taken at apply time: after every earlier transition (and its
+// seeks) has run, so any sample is evidence from after every earlier claim.
 // A dispatch made while a transition is running (from a handler or a command) is
 // queued and applied after it, so no transition ever runs against stale state, and
 // the unmute phase runs only once nothing else is queued.
@@ -54,6 +57,42 @@ function applyReviewAudioOutputPhase(map, phase, reason) {
   }
 }
 
+function sampleReviewVideo() {
+  return {
+    playheadTime: reviewPlayheadTime(),
+    seeking: video.seeking,
+    paused: video.paused,
+    rate: video.playbackRate,
+    readyState: video.readyState,
+  };
+}
+
+function sampleReviewAudioElements() {
+  const sidecars = {};
+  for (const [key, element] of reviewAudioElements) {
+    sidecars[key] = {
+      seeking: element.seeking,
+      paused: element.paused,
+      currentTime: element.currentTime,
+      ended: element.ended,
+      duration: element.duration,
+      readyState: element.readyState,
+    };
+  }
+  return sidecars;
+}
+
+// Set by the review player: called when a sidecar's play() is rejected for any
+// reason other than our own pause or seek aborting it.
+var onReviewAudioPlayRejected = null;
+
+function playReviewAudioElement(key, element) {
+  Promise.resolve(element.play()).catch((error) => {
+    if (error && error.name === "AbortError") return;
+    if (typeof onReviewAudioPlayRejected === "function") onReviewAudioPlayRejected(key, error);
+  });
+}
+
 function disposeReviewAudioElement(key) {
   const element = reviewAudioElements.get(key);
   if (!element) return;
@@ -65,8 +104,17 @@ function disposeReviewAudioElement(key) {
 
 function runReviewAudioOutputCommands(commands) {
   for (const command of commands) {
+    const element = command.key ? reviewAudioElements.get(command.key) : null;
     if (command.type === "dispose") {
       disposeReviewAudioElement(command.key);
+    } else if (command.type === "pause") {
+      if (element) element.pause();
+    } else if (command.type === "seek") {
+      if (element) element.currentTime = command.time;
+    } else if (command.type === "setRate") {
+      if (element) element.playbackRate = command.rate;
+    } else if (command.type === "play") {
+      if (element) playReviewAudioElement(command.key, element);
     } else if (command.type === "report") {
       console.warn(`review audio output: ${command.detail}`);
     }
@@ -74,7 +122,8 @@ function runReviewAudioOutputCommands(commands) {
 }
 
 function applyReviewAudioTransition(event) {
-  const transition = PlayerCore.audioOutputReduce(reviewAudioOutputState, event);
+  const observed = { ...event, video: sampleReviewVideo(), sidecars: sampleReviewAudioElements() };
+  const transition = PlayerCore.audioOutputReduce(reviewAudioOutputState, observed);
   reviewAudioOutputState = transition.state;
   const map = PlayerCore.audioOutputMap(reviewAudioOutputState);
   applyReviewAudioOutputPhase(map, "mute", event.type);
@@ -111,6 +160,12 @@ function createReviewAudioElement(trackId, path) {
   const element = new Audio();
   element.muted = true;
   element.preload = "auto";
+  element.addEventListener("canplay", () => {
+    dispatchReviewAudioOutput({ type: "instanceReady", key, duration: element.duration });
+  });
+  for (const type of ["seeked", "playing", "timeupdate"]) {
+    element.addEventListener(type, () => dispatchReviewAudioOutput({ type: "snapshot", key }));
+  }
   reviewAudioElements.set(key, element);
   dispatchReviewAudioOutput({ type: "register", key, trackId, path });
   element.src = src;

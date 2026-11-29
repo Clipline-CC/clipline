@@ -575,13 +575,13 @@ video.addEventListener("play", () => {
   syncGameEventRail(current);
   syncGamePlayRail(current);
   paintTimeline();
-  syncReviewAudioSidecars();
+  dispatchReviewAudioOutput({ type: "videoPlay" });
   refreshReviewAudioDriftTimer();
   scheduleOverlayIdleCheck();
 });
 video.addEventListener("pause", () => {
   clearTrimBoundaryCheck();
-  syncReviewAudioSidecars();
+  dispatchReviewAudioOutput({ type: "videoPause" });
   refreshReviewAudioDriftTimer();
   syncPlayState();
   clearOverlayIdleCheck();
@@ -595,11 +595,19 @@ video.addEventListener("timeupdate", () => {
   paintTimeline();
   syncGameEventRail(current);
   syncGamePlayRail(current);
-  syncReviewAudioSidecars();
+  dispatchReviewAudioOutput({ type: "driftTick" });
 });
 video.addEventListener("ended", advanceGroupPlayback);
-video.addEventListener("seeking", () => syncReviewAudioSidecars({ forceSeek: true }));
-video.addEventListener("ratechange", () => syncReviewAudioSidecars());
+// Browser-initiated seeks (play() on an ended video seeks to 0 with no assignment)
+// enter the seek gate here when no JS seek already did.
+video.addEventListener("seeking", () => {
+  if (!reviewAudioOutputState.transport.videoSeeking) {
+    dispatchReviewAudioOutput({ type: "videoSeekStart", target: video.currentTime });
+  }
+});
+video.addEventListener("ratechange", () => {
+  dispatchReviewAudioOutput({ type: "videoRate", rate: video.playbackRate });
+});
 video.addEventListener("volumechange", syncVolume);
 video.addEventListener("loadeddata", finishGroupPlaybackBridge);
 video.addEventListener("loadedmetadata", () => {

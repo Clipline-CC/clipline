@@ -520,7 +520,7 @@ function seekTo(time, options = {}) {
   reviewSeekState = PlayerCore.requestLogicalSeek(reviewSeekState, time, clipDuration());
   const target = reviewSeekState.targetTime;
   if (reviewSeekState.metadataGeneration === reviewSourceGeneration && !video.seeking) {
-    video.currentTime = target;
+    seekReviewVideo(target);
   }
   maybeFollow(target);
   paintTimeline();
@@ -536,20 +536,16 @@ video.addEventListener("seeked", () => {
     clipDuration(),
   );
   reviewSeekState = decision.state;
-  if (decision.applyTime != null) video.currentTime = decision.applyTime;
+  // A chained correction is a new seek through the gate; otherwise the seek gate
+  // opens, but only for a seek that really completed (a stale queued `seeked` from an
+  // earlier seek sees `seeking` still true and does nothing).
+  if (decision.applyTime != null) seekReviewVideo(decision.applyTime);
+  else if (!video.seeking) dispatchReviewAudioOutput({ type: "videoSeeked" });
   const current = reviewPlayheadTime();
   maybeFollow(current);
   paintTimeline();
   syncGameEventRail(current);
   syncGamePlayRail(current);
-  // Only an explicit user reposition may bypass the sidecar drift tolerance. The
-  // initial source settlement reaches this handler too, and forcing there
-  // re-seeked already-audible sidecars backward for no correction — the drift it
-  // "fixed" was ~20 ms against a 0.5 s tolerance, and the element landed back
-  // where it started. That was the audible repeat at the start of every clip.
-  syncReviewAudioSidecars({
-    forceSeek: PlayerCore.sidecarRealignmentForced(decision.confirmedSource),
-  });
 });
 
 function seekBy(delta) {
