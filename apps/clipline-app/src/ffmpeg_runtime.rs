@@ -5,19 +5,28 @@
 //! before probing. Ordinary launches also permit an explicit absolute LGPL
 //! replacement through `CLIPLINE_FFMPEG`; elevated launches require pinned bytes.
 
+use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use clipline_capture::ffmpeg::Discovery;
 use clipline_capture::{Codec, EncoderApi, EncoderBackend, EncoderCapability};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub(crate) fn candidate_allowed(path: &Path) -> bool {
+    let Some(dir) = path.parent() else {
+        return false;
+    };
     // Intentional LGPL replacements remain available through an absolute override,
     // but elevated processes only execute the pinned executable and DLL tree.
-    if matches!(crate::windows::current_process_is_elevated(), Ok(false))
-        && std::env::var_os("CLIPLINE_FFMPEG").is_some_and(|value| Path::new(&value) == path)
+    if std::env::var_os("CLIPLINE_FFMPEG").is_some_and(|value| Path::new(&value) == path)
+        && matches!(crate::windows::current_process_is_elevated(), Ok(false))
+        && !managed_ffmpeg_dir_from_local_app_data(
+            std::env::var_os("LOCALAPPDATA").as_deref().map(Path::new),
+        )
+        .is_some_and(|managed| override_points_at_managed_runtime(path, dir, &managed))
     {
         return true;
     }
@@ -25,7 +34,75 @@ pub(crate) fn candidate_allowed(path: &Path) -> bool {
         return false;
     };
     path.file_name().is_some_and(|name| name == "ffmpeg.exe")
-        && path.parent().is_some_and(|dir| verify_managed_ffmpeg_runtime(dir, &manifest, &hash).is_ok())
+        && record_candidate_verification(dir, verify_managed_ffmpeg_runtime(dir, manifest, hash))
+}
+
+fn same_directory(left: &Path, right: &Path) -> bool {
+    left == right
+        || left
+            .canonicalize()
+            .is_ok_and(|left| right.canonicalize().is_ok_and(|right| left == right))
+}
+
+fn override_points_at_managed_runtime(path: &Path, dir: &Path, managed: &Path) -> bool {
+    if dir == managed {
+        return true;
+    }
+    let Ok(managed) = managed.canonicalize() else {
+        return false;
+    };
+    dir.canonicalize().is_ok_and(|dir| dir == managed)
+        || path
+            .canonicalize()
+            .is_ok_and(|target| target.parent() == Some(managed.as_path()))
+}
+
+type ManagedVerification = Result<ManagedRuntimeInfo, ManagedRuntimeVerifyError>;
+
+struct ManagedObservation {
+    dir: PathBuf,
+    verification: Option<ManagedVerification>,
+}
+
+thread_local! {
+    // The candidate policy runs synchronously inside discovery. This records
+    // its result for the status check and is never read to authorize a launch.
+    static MANAGED_OBSERVATION: RefCell<Option<ManagedObservation>> = const { RefCell::new(None) };
+}
+
+fn record_candidate_verification(dir: &Path, verification: ManagedVerification) -> bool {
+    let allowed = verification.is_ok();
+    MANAGED_OBSERVATION.with_borrow_mut(|observation| {
+        if let Some(observation) = observation {
+            if same_directory(&observation.dir, dir) {
+                observation.verification = Some(verification);
+            }
+        }
+    });
+    allowed
+}
+
+pub(crate) fn discover_with_managed_check(
+    managed_dir: Option<&Path>,
+    discover: impl FnOnce() -> Discovery,
+) -> (Discovery, Option<ManagedVerification>) {
+    struct RestoreObservation(Option<ManagedObservation>);
+    impl Drop for RestoreObservation {
+        fn drop(&mut self) {
+            MANAGED_OBSERVATION.replace(self.0.take());
+        }
+    }
+    let _restore = RestoreObservation(MANAGED_OBSERVATION.replace(managed_dir.map(|dir| {
+        ManagedObservation {
+            dir: dir.to_path_buf(),
+            verification: None,
+        }
+    })));
+    let discovery = discover();
+    let checked = MANAGED_OBSERVATION
+        .take()
+        .and_then(|observation| observation.verification);
+    (discovery, checked)
 }
 
 /// Why a Core surface still needs an FFmpeg child process today.
@@ -615,21 +692,16 @@ pub fn managed_ffmpeg_dir_from_local_app_data(local_app_data: Option<&Path>) -> 
     Some(local_app_data?.join("Clipline").join("ffmpeg"))
 }
 
-/// Classify managed vs external for UI/ensure. `locate_path` comes from
-/// `ffmpeg::locate()` (or a test double); managed verification is separate.
+/// Classify managed vs external for UI/ensure using this discovery's verification.
 pub fn ffmpeg_runtime_status(
-    managed_dir: Option<&Path>,
-    manifest: &FfmpegRuntimeManifest,
-    manifest_sha256: &str,
+    managed: Option<ManagedRuntimeInfo>,
     locate_path: Option<&Path>,
 ) -> FfmpegRuntimeStatus {
-    let managed = managed_dir
-        .and_then(|dir| verify_managed_ffmpeg_runtime(dir, manifest, manifest_sha256).ok());
     if let Some(info) = managed {
         return FfmpegRuntimeStatus {
             kind: FfmpegDiscoveryKind::ManagedVerified,
+            locate_path: Some(info.ffmpeg_exe.clone()),
             managed: Some(info),
-            locate_path: locate_path.map(Path::to_path_buf),
         };
     }
     if locate_path.is_some() {
@@ -894,6 +966,47 @@ mod tests {
     }
 
     #[test]
+    fn an_override_cannot_exempt_an_alias_of_the_managed_executable() {
+        let (managed, _, _) = happy_tree();
+        let external = clipline_test_utils::TestDir::new("clipline-ffmpeg", "external-override");
+        let exe = managed.path().join("ffmpeg.exe");
+        assert!(override_points_at_managed_runtime(&exe, managed.path(), managed.path()));
+        let alias = external.path().join("override.exe");
+        match std::os::windows::fs::symlink_file(&exe, &alias) {
+            Ok(()) => {
+                assert!(override_points_at_managed_runtime(&alias, external.path(), managed.path()));
+                fs::remove_file(alias).unwrap();
+            }
+            Err(error)
+                if error.raw_os_error()
+                    == Some(windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD as i32) => {}
+            Err(error) => panic!("create executable alias: {error}"),
+        }
+    }
+
+    #[test]
+    fn discovery_observes_a_failed_managed_check_only_for_that_call() {
+        let (dir, manifest, hash) = happy_tree();
+        let exe = dir.path().join("ffmpeg.exe");
+        fs::write(exe, b"bad").unwrap();
+        let (discovery, verification) = discover_with_managed_check(Some(dir.path()), || {
+            assert!(!record_candidate_verification(
+                dir.path(),
+                verify_managed_ffmpeg_runtime(dir.path(), &manifest, &hash)
+            ));
+            Discovery::Missing
+        });
+        assert_eq!(discovery, Discovery::Missing);
+        assert!(matches!(
+            verification,
+            Some(Err(ManagedRuntimeVerifyError::SizeMismatch { .. }))
+        ));
+        let (_, verification) =
+            discover_with_managed_check(Some(dir.path()), || Discovery::Missing);
+        assert!(verification.is_none());
+    }
+
+    #[test]
     fn verify_rejects_tampered_allowlisted_dll() {
         let (dir, manifest, manifest_sha256) = happy_tree();
         std::fs::write(dir.path().join("avcodec-62.dll"), b"tampered-dll-bytes").unwrap();
@@ -905,6 +1018,27 @@ mod tests {
                 | ManagedRuntimeVerifyError::SizeMismatch { .. }
         ));
         assert!(managed_runtime_needs_repair(&Err(err)));
+    }
+
+    #[test]
+    fn verification_detects_a_single_byte_change_with_original_size_and_mtime() {
+        let (dir, manifest, hash) = happy_tree();
+        let path = dir.path().join("ffmpeg.exe");
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        verify_managed_ffmpeg_runtime(dir.path(), &manifest, &hash).unwrap();
+
+        fs::write(&path, b"Ffmpeg-bytes").unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+        assert!(matches!(
+            verify_managed_ffmpeg_runtime(dir.path(), &manifest, &hash),
+            Err(ManagedRuntimeVerifyError::HashMismatch { .. })
+        ));
     }
 
     #[test]
@@ -938,9 +1072,7 @@ mod tests {
     fn runtime_status_reports_override_or_path_as_external() {
         let (dir, manifest, manifest_sha256) = happy_tree();
         let managed = ffmpeg_runtime_status(
-            Some(dir.path()),
-            &manifest,
-            &manifest_sha256,
+            verify_managed_ffmpeg_runtime(dir.path(), &manifest, &manifest_sha256).ok(),
             Some(Path::new("C:/tools/ffmpeg.exe")),
         );
         assert_eq!(managed.kind, FfmpegDiscoveryKind::ManagedVerified);
@@ -949,9 +1081,7 @@ mod tests {
         // Damaged managed tree + locate hit => external, not managed.
         std::fs::write(dir.path().join("avcodec-62.dll"), b"nope").unwrap();
         let external = ffmpeg_runtime_status(
-            Some(dir.path()),
-            &manifest,
-            &manifest_sha256,
+            verify_managed_ffmpeg_runtime(dir.path(), &manifest, &manifest_sha256).ok(),
             Some(Path::new("C:/tools/ffmpeg.exe")),
         );
         assert_eq!(external.kind, FfmpegDiscoveryKind::ExternalUnmanaged);
@@ -960,7 +1090,7 @@ mod tests {
             &verify_managed_ffmpeg_runtime(dir.path(), &manifest, &manifest_sha256)
         ));
 
-        let missing = ffmpeg_runtime_status(None, &manifest, &manifest_sha256, None);
+        let missing = ffmpeg_runtime_status(None, None);
         assert_eq!(missing.kind, FfmpegDiscoveryKind::Missing);
     }
 

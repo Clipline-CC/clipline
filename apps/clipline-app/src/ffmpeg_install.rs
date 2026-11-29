@@ -15,7 +15,7 @@ mod verify;
 
 pub use controller::FfmpegInstallController;
 pub use download::{has_sufficient_free_space, managed_root, staging_root};
-pub use status::{committed_manifest, runtime_status_for_dirs};
+pub use status::committed_manifest;
 pub use verify::{
     assert_archive_size, install_managed_runtime_from_archive, verify_archive_sha256,
 };
@@ -185,8 +185,6 @@ pub async fn ensure_ffmpeg_runtime(
     let result = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
         let local = local.clone();
-        let manifest = manifest.clone();
-        let manifest_sha256 = manifest_sha256.clone();
         move || -> Result<ManagedRuntimeInfo, String> {
             // The controller is process-managed; re-fetch via app.state in sync context.
             let controller = app.state::<FfmpegInstallController>();
@@ -201,7 +199,7 @@ pub async fn ensure_ffmpeg_runtime(
                 return Err("ffmpeg install cancelled".into());
             }
 
-            let required = free_space_required_bytes(&manifest, FREE_SPACE_MARGIN_BYTES);
+            let required = free_space_required_bytes(manifest, FREE_SPACE_MARGIN_BYTES);
             let free = crate::windows::available_space_bytes(
                 &local,
                 "read free space for FFmpeg runtime install",
@@ -231,7 +229,7 @@ pub async fn ensure_ffmpeg_runtime(
                         total: manifest.archive_size,
                     },
                 );
-                download_ffmpeg_archive(&app, &controller, &staging, &manifest)?
+                download_ffmpeg_archive(&app, &controller, &staging, manifest)?
             };
 
             if controller.is_cancelled() {
@@ -242,8 +240,8 @@ pub async fn ensure_ffmpeg_runtime(
             let result = install_managed_runtime_from_archive(
                 &archive_path,
                 &local,
-                &manifest,
-                &manifest_sha256,
+                manifest,
+                manifest_sha256,
                 &|| controller.is_cancelled(),
                 || {
                     if !controller.begin_publishing()? {
@@ -266,13 +264,14 @@ pub async fn ensure_ffmpeg_runtime(
     match result {
         Ok(info) => {
             controller.end_job(FfmpegInstallState::Ready);
-            let options = crate::service::refresh_ffmpeg_encoder_capabilities();
+            let (options, discovery) = tauri::async_runtime::spawn_blocking(|| {
+                let options = crate::service::refresh_ffmpeg_encoder_capabilities();
+                let discovery = clipline_capture::ffmpeg::discover();
+                (options, discovery)
+            })
+            .await
+            .map_err(|e| format!("ffmpeg refresh worker join: {e}"))?;
             let _ = app2.emit("encoders-changed", &options);
-            // Discovery runs FFmpeg, so keep it off the async runtime.
-            let discovery =
-                tauri::async_runtime::spawn_blocking(clipline_capture::ffmpeg::discover)
-                    .await
-                    .map_err(|e| format!("ffmpeg discovery worker join: {e}"))?;
             let snap = installed_snapshot(info, &discovery);
             let _ = app2.emit(FFMPEG_INSTALL_EVENT, snap.clone());
             Ok(snap)
@@ -556,7 +555,7 @@ mod tests {
         assert!(!manifest.archive_root.is_empty());
         assert_eq!(hash.len(), 64);
         assert!(
-            free_space_required_bytes(&manifest, FREE_SPACE_MARGIN_BYTES) > manifest.archive_size
+            free_space_required_bytes(manifest, FREE_SPACE_MARGIN_BYTES) > manifest.archive_size
         );
     }
 }

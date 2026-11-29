@@ -204,7 +204,7 @@ pub(crate) fn share_video_export_modes(source: &Path) -> Result<Vec<ShareVideoEx
 
 pub(crate) fn available_h264_encoders() -> Vec<(String, EncoderBackend)> {
     let mut encoders = Vec::new();
-    for capability in clipline_capture::ffmpeg::probe() {
+    for capability in crate::service::ffmpeg_capabilities_cached() {
         if !capability.codecs.contains(&Codec::H264) {
             continue;
         }
