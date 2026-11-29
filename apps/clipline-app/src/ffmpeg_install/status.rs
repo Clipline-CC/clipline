@@ -1,5 +1,5 @@
 //! Runtime matrix: committed manifest, managed/external/missing discovery, snapshots.
-use std::path::Path;
+use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
 
@@ -11,31 +11,24 @@ use super::{
 use clipline_capture::ffmpeg::Discovery;
 
 use crate::ffmpeg_runtime::{
-    parse_ffmpeg_runtime_manifest, verify_managed_ffmpeg_runtime, FfmpegBlockedDto,
-    FfmpegDiscoveryKind, FfmpegRuntimeManifest, FfmpegRuntimeStatus, ManagedRuntimeInfo,
-    ManagedRuntimeVerifyError,
+    FfmpegBlockedDto, FfmpegDiscoveryKind, FfmpegRuntimeManifest, FfmpegRuntimeStatus,
+    ManagedRuntimeInfo, ManagedRuntimeVerifyError, discover_with_managed_check,
+    ffmpeg_runtime_status, parse_ffmpeg_runtime_manifest, verify_managed_ffmpeg_runtime,
 };
 
-pub fn committed_manifest() -> Result<(FfmpegRuntimeManifest, String), ManagedRuntimeVerifyError> {
-    let manifest = parse_ffmpeg_runtime_manifest(FFMPEG_RUNTIME_MANIFEST_JSON)?;
-    let hash = {
-        let digest = Sha256::digest(FFMPEG_RUNTIME_MANIFEST_JSON.as_bytes());
-        digest.iter().map(|byte| format!("{byte:02x}")).collect()
-    };
-    Ok((manifest, hash))
-}
-
-pub fn runtime_status_for_dirs(
-    managed_dir: Option<&Path>,
-    locate_path: Option<&Path>,
-) -> Result<FfmpegRuntimeStatus, String> {
-    let (manifest, manifest_sha256) = committed_manifest().map_err(|e| e.to_string())?;
-    Ok(crate::ffmpeg_runtime::ffmpeg_runtime_status(
-        managed_dir,
-        &manifest,
-        &manifest_sha256,
-        locate_path,
-    ))
+pub fn committed_manifest()
+-> Result<(&'static FfmpegRuntimeManifest, &'static str), &'static ManagedRuntimeVerifyError> {
+    static MANIFEST: OnceLock<Result<(FfmpegRuntimeManifest, String), ManagedRuntimeVerifyError>> =
+        OnceLock::new();
+    MANIFEST
+        .get_or_init(|| {
+            let manifest = parse_ffmpeg_runtime_manifest(FFMPEG_RUNTIME_MANIFEST_JSON)?;
+            let digest = Sha256::digest(FFMPEG_RUNTIME_MANIFEST_JSON.as_bytes());
+            let hash = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            Ok((manifest, hash))
+        })
+        .as_ref()
+        .map(|(manifest, hash)| (manifest, hash.as_str()))
 }
 
 pub fn build_install_snapshot(
@@ -78,25 +71,17 @@ pub(super) fn status_snapshot_for_state(state: FfmpegInstallState) -> Result<Ffm
     let (manifest, manifest_sha256) = committed_manifest().map_err(|e| e.to_string())?;
     // Verified bytes are not enough: Windows Application Control can still
     // refuse to load them. Only actually running FFmpeg tells the two apart.
-    let discovery = clipline_capture::ffmpeg::discover();
+    let (discovery, checked) =
+        discover_with_managed_check(managed.as_deref(), clipline_capture::ffmpeg::discover);
     let blocked = discovery.blocked().as_ref().map(FfmpegBlockedDto::from);
-    if let Some(info) = managed
-        .as_deref()
-        .and_then(|dir| verify_managed_ffmpeg_runtime(dir, &manifest, &manifest_sha256).ok())
-    {
-        let status = FfmpegRuntimeStatus {
-            kind: FfmpegDiscoveryKind::ManagedVerified,
-            locate_path: Some(info.ffmpeg_exe.clone()),
-            managed: Some(info),
-        };
-        return Ok(build_install_snapshot(state, &status, blocked));
-    }
-    let status = crate::ffmpeg_runtime::ffmpeg_runtime_status(
-        None,
-        &manifest,
-        &manifest_sha256,
-        discovery.into_path().as_deref(),
-    );
+    // A higher-priority runnable candidate can win before discovery gets to
+    // the managed tree. Status still needs to distinguish Install from Ready.
+    let managed = managed.as_deref().and_then(|dir| {
+        checked
+            .unwrap_or_else(|| verify_managed_ffmpeg_runtime(dir, manifest, manifest_sha256))
+            .ok()
+    });
+    let status = ffmpeg_runtime_status(managed, discovery.into_path().as_deref());
     Ok(build_install_snapshot(state, &status, blocked))
 }
 
@@ -104,4 +89,20 @@ pub(super) async fn status_snapshot_async(state: FfmpegInstallState) -> Result<F
     tauri::async_runtime::spawn_blocking(move || status_snapshot_for_state(state))
         .await
         .map_err(|e| format!("ffmpeg status worker join: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn committed_manifest_and_hash_are_shared() {
+        let (first_manifest, first_hash) = committed_manifest().unwrap();
+        let (second_manifest, second_hash) = committed_manifest().unwrap();
+        assert!(std::ptr::eq(
+            &*first_manifest.allowed_files,
+            &*second_manifest.allowed_files
+        ));
+        assert_eq!(first_hash.as_ptr(), second_hash.as_ptr());
+    }
 }

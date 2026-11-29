@@ -18,6 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICO
 /// The shell's "large" icon is 32x32 — plenty for a list badge.
 pub fn extract_exe_icon_png(exe_path: &str) -> Option<Vec<u8>> {
     let path = validated_local_exe_path(Path::new(exe_path.trim()))?;
+    let _apartment = ComApartment::enter();
     let wide = crate::windows::wide_null(path.as_os_str());
 
     unsafe {

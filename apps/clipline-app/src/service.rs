@@ -77,6 +77,7 @@ pub use self::config::{
     EncoderOption, OutputResolution, OutputResolutionBounds, PlaybackSource, RecordingMode,
     ReplayStorageOptions, VideoEncoder, available_encoder_options, encoder_label,
 };
+pub(crate) use self::encoders::ffmpeg_capabilities_cached;
 pub use self::encoders::refresh_ffmpeg_encoder_capabilities;
 pub use self::replay::DEFAULT_DISK_QUOTA_BYTES;
 

@@ -41,11 +41,32 @@ const HARDWARE_PROBE_FRAMES: u32 = 8;
 ///
 /// Every failure path — no D3D device, no MFT for this backend, a failed encode
 /// or drain — reports "unusable" rather than an error: probing must never fail
-/// startup. All COM objects are released when this returns.
-pub(crate) fn hardware_backend_can_encode(backend: EncoderBackend) -> bool {
-    let Ok((device, _context)) = crate::windows::d3d11::create_device() else {
+/// startup. The shared D3D device stays alive across checks.
+pub(crate) fn hardware_backend_can_encode(
+    shared_device: &mut Option<ID3D11Device>,
+    backend: EncoderBackend,
+) -> bool {
+    if shared_device.is_none() {
+        *shared_device = crate::windows::d3d11::create_device()
+            .ok()
+            .map(|(device, _)| device);
+    }
+    let Some(device) = shared_device.as_ref() else {
         return false;
     };
+    let encoded = probe_hardware_backend(device, backend);
+    let removed = !encoded && {
+        // SAFETY: The device is still held by a live COM reference.
+        unsafe { device.GetDeviceRemovedReason() }.is_err()
+    };
+    if removed {
+        // A removed device cannot validate subsequent vendors.
+        *shared_device = None;
+    }
+    encoded
+}
+
+fn probe_hardware_backend(device: &ID3D11Device, backend: EncoderBackend) -> bool {
     let cfg = MftConfig {
         width: HARDWARE_PROBE_WIDTH,
         height: HARDWARE_PROBE_HEIGHT,
@@ -54,14 +75,14 @@ pub(crate) fn hardware_backend_can_encode(backend: EncoderBackend) -> bool {
         encoder_backend: Some(backend),
     };
     let Ok(mut encoder) =
-        MftH264Encoder::new(&device, HARDWARE_PROBE_WIDTH, HARDWARE_PROBE_HEIGHT, cfg)
+        MftH264Encoder::new(device, HARDWARE_PROBE_WIDTH, HARDWARE_PROBE_HEIGHT, cfg)
     else {
         return false;
     };
     let mut packets = 0usize;
     for frame_index in 0..HARDWARE_PROBE_FRAMES {
         let Ok(texture) = crate::windows::d3d11::create_bgra_texture(
-            &device,
+            device,
             HARDWARE_PROBE_WIDTH,
             HARDWARE_PROBE_HEIGHT,
         ) else {
