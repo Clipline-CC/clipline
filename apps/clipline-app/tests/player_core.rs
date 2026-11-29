@@ -2703,6 +2703,32 @@ fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
 }
 
 #[test]
+fn same_frame_wheel_events_multiply_their_individually_limited_zoom() {
+    let mut ctx = timeline_drag_context();
+    ctx.eval(Source::from_bytes(r#"
+        fields.timeline.getBoundingClientRect = () => ({left: 100, width: 600});
+        var pageWheel = deltaY => onTimelineWheel({
+          deltaX: 0, deltaY, deltaMode: 2, clientX: 400, preventDefault() {}
+        });
+        pageWheel(-1);
+        pageWheel(-1);
+    "#)).unwrap();
+    assert_eq!(eval_json(&mut ctx, "[zoomStart,zoomSpan,frames.size,viewBuilds]"), "[40,20,1,0]");
+    ctx.eval(Source::from_bytes("advance(16);")).unwrap();
+    assert_eq!(
+        eval_json(&mut ctx, "[zoomStart,zoomSpan,frames.size,viewBuilds]"),
+        "[47.5,5,0,1]",
+        "two 0.5 zoom factors combine to 0.25 in one view update",
+    );
+    ctx.eval(Source::from_bytes("pageWheel(1); pageWheel(1); advance(16);")).unwrap();
+    assert_eq!(
+        eval_json(&mut ctx, "[zoomStart,zoomSpan,frames.size,viewBuilds]"),
+        "[40,20,0,2]",
+        "two 2.0 zoom factors combine to 4.0 in one view update",
+    );
+}
+
+#[test]
 fn slide_snap_highlights_both_handles_and_clears_when_unsnapped_or_released() {
     let mut ctx = timeline_drag_context();
     ctx.eval(Source::from_bytes(r#"

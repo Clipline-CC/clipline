@@ -1060,9 +1060,13 @@ function onTimelineWheel(ev) {
   if (!rect.width) return;
   // Normalize line/page wheels (Firefox-style) to roughly pixel scale.
   const unit = ev.deltaMode === 1 ? 33 : ev.deltaMode === 2 ? rect.width : 1;
-  if (!pendingTimelineWheel) pendingTimelineWheel = { deltaX: 0, deltaY: 0 };
+  const deltaY = ev.deltaY * unit;
+  // Limit each event before combining the zoom factors for this frame.
+  const factor = Math.max(0.5, Math.min(2, Math.exp(deltaY * ZOOM_SENSITIVITY)));
+  if (!pendingTimelineWheel) pendingTimelineWheel = { deltaX: 0, deltaY: 0, zoomFactor: 1 };
   pendingTimelineWheel.deltaX += ev.deltaX * unit;
-  pendingTimelineWheel.deltaY += ev.deltaY * unit;
+  pendingTimelineWheel.deltaY += deltaY;
+  pendingTimelineWheel.zoomFactor *= factor;
   pendingTimelineWheel.clientX = ev.clientX;
   pendingTimelineWheel.shiftKey = ev.shiftKey;
   scheduleTimelineInputFrame();
@@ -1083,6 +1087,5 @@ function applyTimelineWheel(wheel) {
     return;
   }
   const anchorFrac = (wheel.clientX - rect.left) / rect.width;
-  const factor = Math.max(0.5, Math.min(2, Math.exp(wheel.deltaY * ZOOM_SENSITIVITY)));
-  applyView(zoomView(view.start, view.span, dur, anchorFrac, factor, MIN_VIEW_SPAN_S));
+  applyView(zoomView(view.start, view.span, dur, anchorFrac, wheel.zoomFactor, MIN_VIEW_SPAN_S));
 }
