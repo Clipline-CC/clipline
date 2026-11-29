@@ -3453,6 +3453,11 @@ fn audio_sidecar_transport_follows_only_the_video_clock() {
     }
     assert!(review.contains("onReviewAudioReport = (command) => {"));
     assert!(review.contains("else if (command.kind === \"rollback\") handleReviewAudioSidecarFailure(command.detail);"));
+    // Report handlers follow the reducer; a dispatch here could undo what the same
+    // transition did (a rollback's clear destroying a set promoted after it).
+    let failure = js_function_body(&review, "handleReviewAudioSidecarFailure");
+    assert!(!failure.contains("dispatchReviewAudioOutput("), "the rollback handler must not dispatch");
+    assert!(!failure.contains("clearReviewAudioSidecars("), "the rollback handler must not clear (that dispatches)");
 }
 
 #[test]

@@ -2289,7 +2289,10 @@ const PlayerCore = (() => {
 
   // An active set that cannot align or play falls back to direct playback; the
   // review player reverts its bookkeeping and the checkboxes on the report.
+  // The rollback also cancels the current request: the review player reverts the
+  // checkboxes to direct playback, so a replacement must not promote behind it.
   const rollbackActiveSet = (next, commands, detail) => {
+    discardRequest(next, commands);
     disposeActiveSet(next, commands);
     next.mode = "direct";
     commands.push({ type: "report", kind: "rollback", detail });

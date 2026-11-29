@@ -261,10 +261,23 @@ try {
     if ($scrubbed -ge 4) { Pass "scrubbed $scrubbed times during playback" } else { Fail "only $scrubbed of 5 timeline clicks moved the playhead" }
 
     # --- Exercise 4: volume change during a scrub ---------------------------------------------
-    Invoke-ElementClick 'timeline' 0.5
-    Invoke-Page "(() => { const s = document.getElementById('volume-slider'); s.value = '0.6'; s.dispatchEvent(new Event('input', { bubbles: true })); return true; })()" | Out-Null
+    # Separate CDP commands cannot guarantee a seek is still in flight, so the seek and the
+    # volume change happen in one task, and the gate checks a claim was outstanding then.
+    $midSeek = Invoke-Page @"
+(() => {
+  seekTo(clipDuration() * 0.5);
+  const claimed = reviewAudioOutputState.transport.videoSeeking
+    || Object.values(reviewAudioOutputState.instances).some((i) => i.role === 'active' && i.alignment);
+  const s = document.getElementById('volume-slider');
+  s.value = '0.6';
+  s.dispatchEvent(new Event('input', { bubbles: true }));
+  return claimed;
+})()
+"@
     Start-Sleep -Milliseconds 600
-    if ([double](Invoke-Page 'reviewAudioVolume') -eq 0.6) { Pass 'volume changed mid-scrub' } else { Fail 'the volume slider did not apply' }
+    if ($midSeek -ne $true) { Fail 'the volume change did not land while a seek was outstanding' }
+    elseif ([double](Invoke-Page 'reviewAudioVolume') -eq 0.6) { Pass 'volume changed while the seek was outstanding' }
+    else { Fail 'the volume slider did not apply' }
 
     # --- Exercise 5: switch between two sidecar sets during playback --------------------------
     # A lone non-direct track always needs sidecars, so this is a sidecars -> sidecars switch.

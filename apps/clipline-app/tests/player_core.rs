@@ -3949,6 +3949,17 @@ fn audio_output_props_context() -> Context {
           }
           return out;
         }),
+        // A rollback leaves the current request alive (it can promote behind the revert).
+        RollbackKeepsRequest: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if (!out.commands.some((c) => c.type === 'report' && c.kind === 'rollback') || !s.request) return out;
+          out.state.request = JSON.parse(JSON.stringify(s.request));
+          for (const k of s.request.keys) {
+            if (s.instances[k] && !out.state.instances[k]) out.state.instances[k] = JSON.parse(JSON.stringify(s.instances[k]));
+          }
+          out.commands = out.commands.filter((c) => !(c.type === 'dispose' && s.request.keys.includes(c.key)));
+          return out;
+        }),
         // A rate change does not re-plan an outstanding claim.
         RateNoReplan: withReduce((s, e) => {
           const out = Real.reduce(s, e);
@@ -4774,7 +4785,28 @@ fn audio_output_props_context() -> Context {
         return bad;
       };
 
+      // A rollback of the active set cancels the request too: the review player reverts
+      // to direct playback, so a replacement must not promote behind that revert, even
+      // when it finishes aligning in the same transition.
+      const rollbackCancelsTheRequest = (I) => {
+        const bad = [];
+        let { s, keys } = prepared(I, source(I), 'k-om', ['output', 'mic'], 12);
+        s = I.reduce(s, at('snapshot', V(12), samplesFor(keys, () => S(12)), { key: keys[0] })).state;
+        const next = prepared(I, s, 'k-m', ['mic'], 12);
+        const [p] = next.keys;
+        // One event: the active set fails (an element error) while the replacement lands.
+        const out = I.reduce(next.s, at('instanceFailed', V(12), Object.assign(samplesFor(keys, () => S(12)), { [p]: S(12) }), { key: keys[0] }));
+        if (out.state.request) bad.push('the request survived the rollback');
+        if (out.state.instances[p]) bad.push('the replacement element survived the rollback');
+        if (out.commands.some((c) => c.type === 'report' && c.kind === 'selectionApplied')) bad.push('a replacement was promoted behind the rollback');
+        if (out.state.mode !== 'direct') bad.push('the rollback did not return to direct playback');
+        const later = I.reduce(out.state, at('snapshot', V(12), { [p]: S(12) }, { key: p }));
+        if (later.state.mode !== 'direct') bad.push('a replacement promoted after the rollback');
+        return bad;
+      };
+
       return {
+        rollbackCancelsTheRequest,
         promotionWaitsForAlignedPendingSet, promotionChecksLiveSamples, staleResultsCreateNothing,
         supersededRequestDiscardsPending, activeSelectionResets, pendingFailureKeepsActive,
         prepareFailureReports, pendingFollowsTransport,
@@ -4982,6 +5014,13 @@ audio_property!(
     audio_end_zone_reopen_property_rejects_a_stranded_end_zone,
     "endZoneReopensWhenRoomReturns",
     "EndZoneNeverReopens"
+);
+
+audio_property!(
+    audio_rollback_cancels_the_request,
+    audio_rollback_property_rejects_a_surviving_request,
+    "rollbackCancelsTheRequest",
+    "RollbackKeepsRequest"
 );
 
 audio_property!(

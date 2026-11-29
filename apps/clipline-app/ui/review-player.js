@@ -197,10 +197,12 @@ function seekReviewVideo(time) {
   if (!video.seeking) dispatchReviewAudioOutput({ type: "videoSeeked" });
 }
 
-// The reducer rolled the active set back to direct (alignment retries exhausted or
-// play() rejected twice): follow it with the bookkeeping and the checkboxes.
+// The reducer rolled the active set back to direct and cancelled any request
+// (alignment retries exhausted, play() rejected twice, element error): follow it
+// with the bookkeeping and the checkboxes. It dispatches nothing, so it cannot undo
+// anything the same transition did.
 function handleReviewAudioSidecarFailure(error) {
-  clearReviewAudioSidecars("direct");
+  clearReviewAudioDriftTimer();
   if (currentClip) {
     currentReviewAudioTrackIds = PlayerCore.directPlaybackAudioTrackIds(clipAudioTracks(currentClip));
     currentReviewAudioKey = audioSelectionKey(currentClip, currentReviewAudioTrackIds);
