@@ -3469,9 +3469,12 @@ fn every_video_seek_goes_through_the_audio_seek_gate() {
     let gate = js_function_body(&review, "seekReviewVideo");
     let start = gate.find("type: \"videoSeekStart\"").expect("gate dispatches videoSeekStart");
     let assign = gate.find("video.currentTime = time;").expect("gate assigns the seek");
-    let done = gate.find("if (!video.seeking) dispatchReviewAudioOutput({ type: \"videoSeeked\" });")
+    let immediate = gate.find("if (!video.seeking) {").expect("check for a seek that did not start");
+    let reconciled = gate.find("reviewSeekState = PlayerCore.reconcileImmediateSeek(")
+        .expect("clear the logical target before sampling the playhead");
+    let done = gate.find("dispatchReviewAudioOutput({ type: \"videoSeeked\" });")
         .expect("a seek that did not start completes at once");
-    assert!(start < assign && assign < done, "videoSeekStart, then the assignment, then the no-seek check");
+    assert!(start < assign && assign < immediate && immediate < reconciled && reconciled < done);
 
     // The only other assignment is the clip-start settlement to 0 (PR #109).
     let mut assignments = Vec::new();
@@ -3492,7 +3495,7 @@ fn every_video_seek_goes_through_the_audio_seek_gate() {
     assert_eq!(
         assignments,
         vec![
-            "else if (decision.applyTime != null) video.currentTime = decision.applyTime;".to_string(),
+            "video.currentTime = decision.applyTime;".to_string(),
             "video.currentTime = time;".to_string(),
         ],
         "every other video seek must go through seekReviewVideo"
@@ -3502,9 +3505,10 @@ fn every_video_seek_goes_through_the_audio_seek_gate() {
     // The source change carries the clip and generation selections are checked against.
     assert!(metadata.contains("type: \"sourceChanged\",\n    clipPath: currentClip ? currentClip.path : null,\n    sourceGeneration: assignment.sourceGeneration,"));
     // A paused clip is woken once its metadata arrives (sidecars may have aligned first).
-    let applied = metadata.find("else if (decision.applyTime != null) video.currentTime = decision.applyTime;").expect("settlement");
+    let applied = metadata.find("video.currentTime = decision.applyTime;").expect("settlement");
+    let reconciled = metadata.find("reviewSeekState = PlayerCore.reconcileImmediateSeek(").expect("reconcile immediate settlement");
     let woke = metadata.find("dispatchReviewAudioOutput({ type: \"videoMetadata\" });").expect("metadata wakes the reducer");
-    assert!(applied < woke);
+    assert!(applied < reconciled && reconciled < woke);
     // Releasing the source and a load error also reset the transport, so a seek in
     // flight cannot leave the gate set.
     assert!(js_function_body(&review, "releaseReviewVideoSource")
@@ -3526,7 +3530,8 @@ fn every_video_seek_goes_through_the_audio_seek_gate() {
         .and_then(|tail| tail.split("function seekBy").next())
         .expect("seeked handler");
     assert!(seeked.contains("if (decision.applyTime != null) seekReviewVideo(decision.applyTime);"));
-    assert!(seeked.contains("else if (!video.seeking) dispatchReviewAudioOutput({ type: \"videoSeeked\" });"));
+    assert!(seeked.contains("if (video.seeking) return;"));
+    assert!(seeked.contains("else dispatchReviewAudioOutput({ type: \"videoSeeked\" });"));
 
     // Browser-initiated seeks enter the gate from the native event, once.
     let seeking = main

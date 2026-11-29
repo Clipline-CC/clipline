@@ -704,6 +704,99 @@ fn logical_seek_ignores_invalid_requests_and_clamps_when_metadata_arrives() {
 }
 
 #[test]
+fn clamped_seek_settles_once_and_a_queued_target_still_chains() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval_json(&mut ctx, r#"
+      (() => {
+        const P = PlayerCore;
+        const assigned = P.beginSourceAssignment(P.createLogicalSeekState(), 1, 100, 100);
+        const metadata = P.metadataSeekDecision(assigned, 1, 100);
+        const issued = P.beginLogicalSeek(metadata.state, metadata.applyTime);
+        const clamped = P.seekedDecision(issued, 1, 99.82, 100);
+        const queued = P.requestLogicalSeek(issued, 50, 100);
+        const chain = P.seekedDecision(queued, 1, 99.82, 100);
+        const landed = P.seekedDecision(P.beginLogicalSeek(chain.state, chain.applyTime), 1, 50, 100);
+        const immediate = P.reconcileImmediateSeek(issued, 99.82, false);
+        return [clamped.applyTime, clamped.state.targetTime,
+          P.logicalPlaybackTime(clamped.state, 99.82, 100),
+          chain.applyTime, chain.state.targetSource, landed.state.targetTime,
+          immediate.targetTime, immediate.targetSource, immediate.issuedTargetTime,
+          P.reconcileImmediateSeek(issued, 99.82, true) === issued];
+      })()
+    "#), r#"[null,null,99.82,50,"user",null,null,null,null,true]"#);
+}
+
+#[test]
+fn immediate_video_seek_samples_the_landed_time_before_waking_sidecars() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(r#"
+        var duration = 100, clipDuration = () => duration, landed = 0, events = [];
+        var video = {
+          seeking: false,
+          get currentTime() { return landed; },
+          set currentTime(value) { landed = Math.max(0.2, Math.min(value, 99.82)); events.push(['assign', value]); },
+          addEventListener(type, callback) { this[type] = callback; },
+        };
+        var currentClip = { path: 'clip.mp4' }, currentReviewMediaPath;
+        var convertFileSrc = path => path;
+        var dispatchReviewAudioOutput = e => events.push([e.type, reviewPlayheadTime()]);
+    "#)).unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/review-player.js");
+    ctx.eval(Source::from_bytes(&fs::read_to_string(path).unwrap())).unwrap();
+    ctx.eval(Source::from_bytes("clearReviewAudioSidecars = () => {};")).unwrap();
+    assert_eq!(eval_json(&mut ctx, r#"
+        (() => {
+          assignReviewVideoSource(currentClip.path);
+          events = [];
+          video.loadedmetadata();
+          reviewSeekState = PlayerCore.requestLogicalSeek(reviewSeekState, 100, duration);
+          seekReviewVideo(100);
+          return [events, reviewSeekState.targetTime, reviewSeekState.targetSource];
+        })()
+    "#), r#"[[["assign",0],["videoMetadata",0.2],["videoSeekStart",100],["assign",100],["videoSeeked",99.82]],null,null]"#);
+}
+
+#[test]
+fn timeline_math_handles_unmeasured_width_and_unknown_duration() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval_json(&mut ctx, r#"
+        [PlayerCore.timelineTime(100, 100, 0, 60), PlayerCore.timelineTime(100, 100, -5, 60),
+         PlayerCore.fmtDur(-1), PlayerCore.fmtTenths(-1), PlayerCore.trimDrag('out', 5, 0, 0, 0)]
+    "#), r#"[0,0,"0:00","0:00.0",{"start":0,"end":0}]"#);
+}
+
+#[test]
+fn indexed_plays_match_a_linear_scan_with_intervals_and_point_events() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval(&mut ctx, r#"
+      (() => {
+        const large = Array.from({length: 500}, (_, i) => ({
+          t_start_s: i * 2, t_end_s: i * 2 + (i % 7 === 0 ? 30 : 1),
+        })).reverse();
+        for (const raw of [[], [{t_start_s: 8}], [
+          {t_start_s: 1, t_end_s: 9}, {t_start_s: 3, t_end_s: 4},
+          {t_start_s: 3, t_end_s: 6}, {t_start_s: 5, t_end_s: 5},
+        ], large]) {
+          const plays = Object.freeze(PlayerCore.normalizedPlays(raw));
+          for (const play of plays) Object.freeze(play);
+          const samples = plays.length > 100 ? plays.filter((_, index) => index % 13 === 0) : plays;
+          for (const {start, end} of [{start: 0, end: 1000}, ...samples]) {
+            for (const time of [start - .06, start - .01, start, start + .01, end, end + .06]) {
+              let wanted = -1;
+              plays.forEach((play, index) => {
+                if (play.hasEnd ? time >= play.start && time <= play.end : Math.abs(time - play.start) <= .05) wanted = index;
+              });
+              if (PlayerCore.playActiveIndex(plays, time, -1, true) !== wanted) return false;
+            }
+          }
+        }
+        const markers = Array.from({length: 500}, (_, i) => ({t_s: Math.floor(i / 2)}));
+        return markers.every(({t_s}) => PlayerCore.gameEventActiveIndex(markers, t_s - .01) === t_s * 2 + 1);
+      })()
+    "#), "true");
+}
+
+#[test]
 fn timeline_time_maps_pointer_x_to_clip_time() {
     let mut ctx = player_core_context();
     assert_eq!(

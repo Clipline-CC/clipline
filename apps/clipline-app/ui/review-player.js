@@ -192,9 +192,13 @@ function clearReviewAudioSidecars(mode = "direct") {
 // every active sidecar before the seek starts, and starts their alignment once the
 // video's seek completes. If the assignment did not start a seek, it completes now.
 function seekReviewVideo(time) {
+  reviewSeekState = PlayerCore.beginLogicalSeek(reviewSeekState, time);
   dispatchReviewAudioOutput({ type: "videoSeekStart", target: time });
   video.currentTime = time;
-  if (!video.seeking) dispatchReviewAudioOutput({ type: "videoSeeked" });
+  if (!video.seeking) {
+    reviewSeekState = PlayerCore.reconcileImmediateSeek(reviewSeekState, video.currentTime, false);
+    dispatchReviewAudioOutput({ type: "videoSeeked" });
+  }
 }
 
 // The reducer rolled the active set back to direct and cancelled any request
@@ -285,7 +289,11 @@ function assignReviewVideoSource(path, options = {}) {
     // `seeking` fallback still gates it, so a sidecar that is somehow already active
     // is muted and realigned rather than left audible across the video's seek.
     if (decision.applyTime > 0) seekReviewVideo(decision.applyTime);
-    else if (decision.applyTime != null) video.currentTime = decision.applyTime;
+    else if (decision.applyTime != null) {
+      reviewSeekState = PlayerCore.beginLogicalSeek(reviewSeekState, decision.applyTime);
+      video.currentTime = decision.applyTime;
+      reviewSeekState = PlayerCore.reconcileImmediateSeek(reviewSeekState, video.currentTime, video.seeking);
+    }
     // A paused clip may have nothing else to wake the reducer once the video has
     // metadata: sidecars that aligned before it can only be promoted now.
     dispatchReviewAudioOutput({ type: "videoMetadata" });

@@ -529,6 +529,7 @@ function seekTo(time, options = {}) {
 }
 
 video.addEventListener("seeked", () => {
+  if (video.seeking) return;
   const decision = PlayerCore.seekedDecision(
     reviewSeekState,
     reviewSourceGeneration,
@@ -540,7 +541,7 @@ video.addEventListener("seeked", () => {
   // opens, but only for a seek that really completed (a stale queued `seeked` from an
   // earlier seek sees `seeking` still true and does nothing).
   if (decision.applyTime != null) seekReviewVideo(decision.applyTime);
-  else if (!video.seeking) dispatchReviewAudioOutput({ type: "videoSeeked" });
+  else dispatchReviewAudioOutput({ type: "videoSeeked" });
   const current = reviewPlayheadTime();
   maybeFollow(current);
   paintTimeline();

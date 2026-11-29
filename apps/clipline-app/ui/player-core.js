@@ -164,7 +164,7 @@ const PlayerCore = (() => {
   // Round the total before splitting so 59.6 carries to "1:00", not "0:60".
   const fmtDur = (s) => {
     if (s == null || !Number.isFinite(s)) return "?";
-    const total = Math.round(s);
+    const total = Math.round(Math.max(0, s));
     const minutes = Math.floor(total / 60);
     const seconds = total - minutes * 60;
     return `${minutes}:${String(seconds).padStart(2, "0")}`;
@@ -173,7 +173,7 @@ const PlayerCore = (() => {
   // m:ss.t — the readout/trim precision. Same carry rule, in tenths.
   const fmtTenths = (s) => {
     if (s == null || !Number.isFinite(s)) return "?";
-    const tenths = Math.round(s * 10);
+    const tenths = Math.round(Math.max(0, s) * 10);
     const minutes = Math.floor(tenths / 600);
     const rest = tenths - minutes * 600;
     const seconds = Math.floor(rest / 10);
@@ -320,6 +320,7 @@ const PlayerCore = (() => {
 
   const createLogicalSeekState = () => ({
     targetTime: null,
+    issuedTargetTime: null,
     sourceGeneration: 0,
     metadataGeneration: null,
     // Provenance of `targetTime`: "user" for an explicit reposition, "assignment"
@@ -332,6 +333,12 @@ const PlayerCore = (() => {
     return { ...state, targetTime: clampTime(time, duration), targetSource: "user" };
   };
 
+  const beginLogicalSeek = (state, time) => ({ ...state, issuedTargetTime: time });
+
+  const reconcileImmediateSeek = (state, _currentTime, seeking) => seeking
+    ? state
+    : { ...state, targetTime: null, issuedTargetTime: null, targetSource: null };
+
   const beginSourceAssignment = (state, sourceGeneration, resumeTime, duration) => {
     const carried = Number.isFinite(state && state.targetTime);
     const requested = carried
@@ -339,6 +346,7 @@ const PlayerCore = (() => {
       : Number.isFinite(resumeTime) ? resumeTime : 0;
     return {
       targetTime: clampTime(requested, duration),
+      issuedTargetTime: null,
       sourceGeneration,
       metadataGeneration: null,
       // A carried user target keeps its provenance across the replacement;
@@ -367,9 +375,12 @@ const PlayerCore = (() => {
       return { state, applyTime: null, confirmed: false, confirmedSource: null };
     }
     const targetTime = clampTime(state.targetTime, duration);
-    if (Math.abs(currentTime - targetTime) <= SEEK_CONFIRM_TOLERANCE_S) {
+    // Browsers can clamp to the seekable range. Only reissue a target that
+    // changed while the previous physical seek was in flight.
+    if (state.targetTime === state.issuedTargetTime
+        || Math.abs(currentTime - targetTime) <= SEEK_CONFIRM_TOLERANCE_S) {
       return {
-        state: { ...state, targetTime: null, targetSource: null },
+        state: reconcileImmediateSeek(state, currentTime, false),
         applyTime: null,
         confirmed: true,
         // Reported so the caller can force a sidecar realignment for a user
@@ -407,6 +418,7 @@ const PlayerCore = (() => {
   };
 
   const timelineTime = (clientX, rectLeft, rectWidth, duration) => {
+    if (!(rectWidth > 0)) return 0;
     const x = Math.max(0, Math.min(rectWidth, clientX - rectLeft));
     return clampTime((x / rectWidth) * duration, duration);
   };
@@ -597,6 +609,7 @@ const PlayerCore = (() => {
     trimMode && !paused && Number.isFinite(currentTime) && currentTime >= trimEnd ? trimEnd : null;
 
   const trimDrag = (kind, time, start, end, duration) => {
+    if (!(duration > 0)) return { start: 0, end: 0 };
     if (kind === "in") {
       return resolveTrim(Math.min(time, end - MIN_TRIM_GAP_S), end, duration);
     }
@@ -795,21 +808,44 @@ const PlayerCore = (() => {
     return parts.join(" · ");
   };
 
-  const playActiveIndex = (plays, currentTime, selectedIndex = -1) => {
-    const list = normalizedPlays(plays, 0);
+  const lastAtOrBefore = (list, time, timeOf) => {
+    let low = 0;
+    let high = list.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (timeOf(list[mid]) <= time) low = mid + 1;
+      else high = mid;
+    }
+    return low - 1;
+  };
+
+  const playEndsThrough = new WeakMap();
+  const playActiveIndex = (plays, currentTime, selectedIndex = -1, preNormalized = false) => {
+    const list = preNormalized ? plays : normalizedPlays(plays);
     const current = Number(currentTime);
     if (!Number.isFinite(current)) return -1;
     const selected = Number(selectedIndex);
     if (Number.isInteger(selected) && selected >= 0 && selected < list.length) return selected;
-    let active = -1;
-    for (let index = 0; index < list.length; index += 1) {
+    let ends = playEndsThrough.get(list);
+    if (!ends) {
+      let maxEnd = -Infinity;
+      ends = list.map((play) => {
+        maxEnd = Math.max(maxEnd, play.hasEnd ? play.end : play.start + MARKER_EPSILON_S);
+        return maxEnd;
+      });
+      playEndsThrough.set(list, ends);
+    }
+    // The latest containing play wins. A shorter overlap may have ended, so
+    // look back only while an earlier play can still cover the playhead.
+    const last = lastAtOrBefore(list, current + MARKER_EPSILON_S, (play) => play.start);
+    for (let index = last; index >= 0 && ends[index] >= current; index -= 1) {
       const play = list[index];
       const contains = play.hasEnd
         ? current >= play.start && current <= play.end
         : Math.abs(current - play.start) <= MARKER_EPSILON_S;
-      if (contains && (active < 0 || play.start >= list[active].start)) active = index;
+      if (contains) return index;
     }
-    return active;
+    return -1;
   };
 
   const gameEventActiveIndex = (markers, currentTime, selectedIndex = -1) => {
@@ -821,12 +857,7 @@ const PlayerCore = (() => {
       const selectedTime = Number(list[selected].t_s) || 0;
       if (t < selectedTime - 0.15) return selected;
     }
-    let active = -1;
-    for (let i = 0; i < list.length; i += 1) {
-      if ((Number(list[i].t_s) || 0) <= t + 0.15) active = i;
-      else break;
-    }
-    return active;
+    return lastAtOrBefore(list, t + 0.15, (marker) => Number(marker.t_s) || 0);
   };
 
   const audioTrackId = (track) => String((track && track.id) || "");
@@ -2962,6 +2993,8 @@ const PlayerCore = (() => {
     captureSettingsForSelection,
     clampTime,
     createLogicalSeekState,
+    beginLogicalSeek,
+    reconcileImmediateSeek,
     requestLogicalSeek,
     beginSourceAssignment,
     metadataSeekDecision,
@@ -2996,6 +3029,7 @@ const PlayerCore = (() => {
     playExportRange,
     playSummary,
     playResultSummary,
+    normalizedPlays,
     playActiveIndex,
     gameEventActiveIndex,
     defaultAudioTrackIds,
