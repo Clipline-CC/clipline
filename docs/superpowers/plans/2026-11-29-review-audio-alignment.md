@@ -308,7 +308,21 @@ slice; (d) an independent review; (e) a short listening check by Dain.
       `selectTracks` through promotion replaces `activatePreparedReviewAudioSidecars`; pending
       instances follow transport; pending rollback and the FFmpeg-missing path; `sourceChanged` with
       clip metadata; `prep.inFlight` lifetime across source changes.
-- [ ] **Slice 4: verify.** Gate passes (zero audit violations, zero timeout-manufactured clearings,
+      *As built (Neon design review adopted):* `selectTracks` carries a `kind` computed DOM-side by the
+      existing pure helpers (`reviewSelectionNeedsPreview`), and the DOM's last-good selection is
+      driven only by the reducer's `selectionApplied` / `requestFailed` / `ffmpegMissing` /
+      `rollback` reports (both departures accepted in review). A pending instance carries `settled`
+      (a claim cleared with evidence); ready, unsettled pending instances are planned whenever the
+      video is not seeking, and promotion requires every member settled, not claimed, and the live
+      samples still on the playhead. The preparation result travels as `files`: every event's
+      `sidecars` field is the executor's live samples. `videoMetadata` (from `loadedmetadata`) wakes
+      a paused clip whose sidecars aligned before the video had metadata.
+- [ ] **Slice 4: verify.** *Calibration item from Slice 3:* a new (or re-seeked while playing)
+      element's clock is wall-clock interpolated and then corrected by the output latency ~60 ms
+      after it starts (traced: +14 ms at promotion, -27 ms from +60 ms on), so switched tracks settle
+      ~-27 ms by `currentTime` while scrubs settle near 0. Whether `currentTime` equality is audible
+      sync is what the loopback correlation must establish; calibrate switch alignment against it
+      (a settle window for pending evidence was prototyped: -12 ms but ~1 s per switch, reverted). Gate passes (zero audit violations, zero timeout-manufactured clearings,
       terminal selection and playback match what the harness requested; the sampler agrees with the
       audit). Loopback waveform check with a correlation gate of 0.85 or better against the clip's own
       preview. Chromium applies `muted` on the audio render thread asynchronously, so only loopback
