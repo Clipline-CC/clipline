@@ -5,6 +5,7 @@
 pub mod d3d11;
 pub mod display;
 pub mod dxgi_dup;
+pub(crate) mod ffmpeg_probe;
 pub mod fullscreen_fallback;
 pub mod mft;
 pub mod mft_probe;

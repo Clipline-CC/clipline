@@ -704,6 +704,133 @@ fn logical_seek_ignores_invalid_requests_and_clamps_when_metadata_arrives() {
 }
 
 #[test]
+fn clamped_seek_settles_once_and_a_queued_target_still_chains() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval_json(&mut ctx, r#"
+      (() => {
+        const P = PlayerCore;
+        const assigned = P.beginSourceAssignment(P.createLogicalSeekState(), 1, 100, 100);
+        const metadata = P.metadataSeekDecision(assigned, 1, 100);
+        const issued = P.beginLogicalSeek(metadata.state, metadata.applyTime);
+        const clamped = P.seekedDecision(issued, 1, 99.82, 100);
+        const queued = P.requestLogicalSeek(issued, 50, 100);
+        const chain = P.seekedDecision(queued, 1, 99.82, 100);
+        const landed = P.seekedDecision(P.beginLogicalSeek(chain.state, chain.applyTime), 1, 50, 100);
+        const immediate = P.reconcileImmediateSeek(issued, 99.82, false);
+        return [clamped.applyTime, clamped.state.targetTime,
+          P.logicalPlaybackTime(clamped.state, 99.82, 100),
+          chain.applyTime, chain.state.targetSource, landed.state.targetTime,
+          immediate.targetTime, immediate.targetSource, immediate.issuedTargetTime,
+          P.reconcileImmediateSeek(issued, 99.82, true) === issued];
+      })()
+    "#), r#"[null,null,99.82,50,"user",null,null,null,null,true]"#);
+}
+
+#[test]
+fn immediate_video_seek_samples_the_landed_time_before_waking_sidecars() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(r#"
+        var duration = 100, clipDuration = () => duration, landed = 0, events = [];
+        var video = {
+          seeking: false,
+          get currentTime() { return landed; },
+          set currentTime(value) { landed = Math.max(0.2, Math.min(value, 99.82)); events.push(['assign', value]); },
+          addEventListener(type, callback) { this[type] = callback; },
+        };
+        var currentClip = { path: 'clip.mp4' }, currentReviewMediaPath;
+        var convertFileSrc = path => path;
+        var dispatchReviewAudioOutput = e => events.push([e.type, reviewPlayheadTime()]);
+    "#)).unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/review-player.js");
+    ctx.eval(Source::from_bytes(&fs::read_to_string(path).unwrap())).unwrap();
+    ctx.eval(Source::from_bytes("clearReviewAudioSidecars = () => {};")).unwrap();
+    assert_eq!(eval_json(&mut ctx, r#"
+        (() => {
+          assignReviewVideoSource(currentClip.path);
+          events = [];
+          video.loadedmetadata();
+          reviewSeekState = PlayerCore.requestLogicalSeek(reviewSeekState, 100, duration);
+          seekReviewVideo(100);
+          return [events, reviewSeekState.targetTime, reviewSeekState.targetSource];
+        })()
+    "#), r#"[[["assign",0],["videoMetadata",0.2],["videoSeekStart",100],["assign",100],["videoSeeked",99.82]],null,null]"#);
+}
+
+#[test]
+fn timeline_math_handles_unmeasured_width_and_unknown_duration() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval_json(&mut ctx, r#"
+        [PlayerCore.timelineTime(100, 100, 0, 60), PlayerCore.timelineTime(100, 100, -5, 60),
+         PlayerCore.fmtDur(-1), PlayerCore.fmtTenths(-1), PlayerCore.trimDrag('out', 5, 0, 0, 0)]
+    "#), r#"[0,0,"0:00","0:00.0",{"start":0,"end":0}]"#);
+}
+
+#[test]
+fn indexed_plays_match_a_linear_scan_with_intervals_and_point_events() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval(&mut ctx, r#"
+      (() => {
+        const large = Array.from({length: 500}, (_, i) => ({
+          t_start_s: i * 2, t_end_s: i * 2 + (i % 7 === 0 ? 30 : 1),
+        })).reverse();
+        for (const raw of [[], [{t_start_s: 8}], [
+          {t_start_s: 1, t_end_s: 9}, {t_start_s: 3, t_end_s: 4},
+          {t_start_s: 3, t_end_s: 6}, {t_start_s: 5, t_end_s: 5},
+        ], large]) {
+          const plays = Object.freeze(PlayerCore.normalizedPlays(raw));
+          for (const play of plays) Object.freeze(play);
+          const samples = plays.length > 100 ? plays.filter((_, index) => index % 13 === 0) : plays;
+          for (const {start, end} of [{start: 0, end: 1000}, ...samples]) {
+            for (const time of [start - .06, start - .01, start, start + .01, end, end + .06]) {
+              let wanted = -1;
+              plays.forEach((play, index) => {
+                if (play.hasEnd ? time >= play.start && time <= play.end : Math.abs(time - play.start) <= .05) wanted = index;
+              });
+              if (PlayerCore.playActiveIndex(plays, time, -1, true) !== wanted) return false;
+            }
+          }
+        }
+        const markers = Array.from({length: 500}, (_, i) => ({t_s: Math.floor(i / 2)}));
+        return markers.every(({t_s}) => PlayerCore.gameEventActiveIndex(markers, t_s - .01) === t_s * 2 + 1);
+      })()
+    "#), "true");
+}
+
+#[test]
+fn rebuilt_play_rail_clears_the_previous_timeline_selection() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(r#"
+      var $ = () => ({hidden: false});
+      var playActiveIndex = PlayerCore.playActiveIndex;
+      var plays = PlayerCore.normalizedPlays([
+        {t_start_s: 1, t_end_s: 10}, {t_start_s: 11, t_end_s: 20},
+      ]);
+      var normalizedReviewPlays = () => plays;
+      var item = active => ({
+        active, scrolled: 0, current: String(active),
+        classList: {},
+        setAttribute(name, value) { if (name === 'aria-current') this.current = value; },
+        scrollIntoView() { this.scrolled++; },
+      });
+      var makeItem = active => {
+        const node = item(active);
+        node.classList.toggle = (_, value) => { node.active = value; };
+        return node;
+      };
+      var oldBlock = makeItem(true), newBlock = makeItem(false), newRow = makeItem(false);
+      var timelinePlayBlocks = new Map([[0, oldBlock], [1, newBlock]]);
+      var activeTimelinePlayIndex = 0, dragging = 'scrub';
+    "#)).unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/library-rails.js");
+    ctx.eval(Source::from_bytes(&fs::read_to_string(path).unwrap())).unwrap();
+    ctx.eval(Source::from_bytes(r#"
+      gamePlayRows = [makeItem(false), newRow];
+      syncGamePlayRail(12, {force: true});
+    "#)).unwrap();
+    assert_eq!(eval_json(&mut ctx, "[oldBlock.active, oldBlock.current, newBlock.active, newRow.current, newRow.scrolled]"), r#"[false,"false",true,"true",0]"#);
+}
+
+#[test]
 fn timeline_time_maps_pointer_x_to_clip_time() {
     let mut ctx = player_core_context();
     assert_eq!(
@@ -1127,7 +1254,18 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
         .unwrap();
     ctx.eval(Source::from_bytes(&main[start..end])).unwrap();
 
-    ctx.eval(Source::from_bytes("renderMarkers(); const checkbox = fields['timeline-marker-list'].querySelectorAll()[0]; checkbox.checked = false; fields['timeline-marker-list'].listeners.change({target:checkbox});")).unwrap();
+    ctx.eval(Source::from_bytes(r#"
+      renderMarkers();
+      const {clipMarkers: unfiltered, timelineMarkers: initialMarkers} = timelineMarkerData();
+      const checkbox = fields['timeline-marker-list'].querySelectorAll()[0];
+      checkbox.checked = false;
+      fields['timeline-marker-list'].listeners.change({target:checkbox});
+    "#)).unwrap();
+    assert_eq!(eval(&mut ctx, r#"
+      timelineMarkerData().clipMarkers === unfiltered &&
+      timelineMarkerData().timelineMarkers !== initialMarkers &&
+      timelineMarkerData().timelineMarkers === timelineMarkerData().timelineMarkers
+    "#), "true", "filter changes invalidate only the filtered marker list");
     assert_eq!(
         eval(
             &mut ctx,
@@ -1162,6 +1300,7 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
     .unwrap();
     assert_eq!(eval(&mut ctx, "timelineMarkers().length"), "2");
     ctx.eval(Source::from_bytes("fields['timeline-markers-bookmarks'].listeners.click(); currentClip = {markers:{markers:[{t_s:1,kind:'ChampionAssist',involves_local_player:true}],bookmarks:[{t_s:3}]}}; renderMarkers();")).unwrap();
+    assert_eq!(eval(&mut ctx, "timelineMarkerData().clipMarkers !== unfiltered"), "true");
     assert_eq!(
         eval_json(&mut ctx, "timelineMarkers().map(m => m.kind)"),
         r#"["Bookmark"]"#
@@ -2411,11 +2550,10 @@ fn trim_edge_pan_preserves_zoom_and_scales_with_elapsed_time() {
     })()"#), "true", "scrolling speed is independent of refresh rate");
 }
 
-#[test]
-fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
+fn timeline_drag_context() -> Context {
     let mut ctx = player_core_context();
     ctx.eval(Source::from_bytes(r#"
-      var {clampView,panView,timelineTimeView,snapTime,snapCandidates,trimDrag,resolveTrim,slideTrim,trimSummary,SNAP_THRESHOLD_PX} = PlayerCore;
+      var {clampView,panView,zoomView,timelineTimeView,snapTime,snapCandidates,trimDrag,resolveTrim,slideTrim,trimSummary,SNAP_THRESHOLD_PX,MIN_VIEW_SPAN_S} = PlayerCore;
       var currentClip = {duration_s:120}, simpleTrimMode=true, dragging=null, zoomStart=40, zoomSpan=20, trimStart=40, trimEnd=60;
       var clock=0, frameId=0, frames=new Map(), markers=[];
       var performance={now:()=>clock};
@@ -2423,21 +2561,32 @@ fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
       var cancelAnimationFrame=id=>frames.delete(id);
       var advance=ms=>{clock+=ms;const batch=[...frames.values()];frames.clear();for(const cb of batch) cb(clock);};
       class Node {
-        constructor(){this.listeners={};this.classList={add(){},remove(){}};this.style={};this.capture=null;}
-        getBoundingClientRect(){return {left:100,width:200};}
+        constructor(){
+          this.listeners={};
+          this.classList=new Set();
+          this.classList.remove=this.classList.delete;
+          this.classList.contains=this.classList.has;
+          this.style={};this.capture=null;
+        }
+        getBoundingClientRect(){rectReads++;return {left:100,width:200};}
         addEventListener(name,cb){this.listeners[name]=cb;}
         setPointerCapture(id){this.capture=id;}
         hasPointerCapture(id){return this.capture===id;}
         releasePointerCapture(){this.capture=null;}
       }
       var fields=Object.fromEntries(['timeline','playhead','handle-in','handle-out','trim-band','trim-summary'].map(id=>[id,new Node()]));
+      var rectReads=0, viewBuilds=0;
       var $=id=>fields[id];
       var document={hidden:false,dialogOpen:false,listeners:{},querySelector(){return this.dialogOpen ? {} : null;},addEventListener(name,cb){this.listeners[name]=cb;}};
       var window={listeners:{},addEventListener(name,cb){this.listeners[name]=cb;}};
       var video={currentTime:60,paused:true,plays:0,addEventListener(){},pause(){this.paused=true;},play(){this.plays++;this.paused=false;return {catch(){}};}};
       var clipDuration=()=>currentClip ? currentClip.duration_s : 0;
+      var reviewPlayheadTime=()=>video.currentTime;
       var timelineMarkers=()=>markers;
       var seekTo=t=>{video.currentTime=t;};
+      var railScrolls=[];
+      var syncGameEventRail=(time, {force})=>railScrolls.push(['event',time,force,dragging]);
+      var syncGamePlayRail=(time, {force})=>railScrolls.push(['play',time,force,dragging]);
       var activeGroup=()=>null;
       var pointer=x=>({clientX:x,pointerId:1,altKey:true});
     "#)).unwrap();
@@ -2445,7 +2594,8 @@ fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
     let timeline = fs::read_to_string(ui.join("review-timeline.js")).unwrap();
     ctx.eval(Source::from_bytes(&timeline)).unwrap();
     ctx.eval(Source::from_bytes(r#"
-      renderRuler=()=>{};renderPlayBlocks=()=>{};renderMarkers=()=>{};paintTimeline=()=>{};
+      renderRuler=()=>{viewBuilds++;};renderPlayBlocks=()=>{};renderMarkers=()=>{};paintTimeline=()=>{};
+      timelineMarkerData=()=>({timelineMarkers:timelineMarkers()});
       applyTimelineEditorPreference=()=>{};
       seekTo=t=>{video.currentTime=t;};
       var setup=(kind,x,alt=true,eventMarkers=[])=>{
@@ -2461,7 +2611,12 @@ fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
     let start = main.find("$(\"timeline\").addEventListener(\"pointerup\"").unwrap();
     let end = main[start..].find("document.addEventListener(\"keydown\", (ev) => {").unwrap() + start;
     ctx.eval(Source::from_bytes(&main[start..end])).unwrap();
+    ctx
+}
 
+#[test]
+fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
+    let mut ctx = timeline_drag_context();
     ctx.eval(Source::from_bytes("setup('out',300);advance(0);")).unwrap();
     assert_eq!(eval_json(&mut ctx, "[zoomStart,trimEnd,frames.size]"), "[40,60,1]", "a callback in the pointer move's clock tick must keep the drag alive");
     ctx.eval(Source::from_bytes("advance(50);advance(50);")).unwrap();
@@ -2526,6 +2681,91 @@ fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
     assert_eq!(eval(&mut ctx, "video.paused && video.plays===0 && !resumeAfterDrag"), "true", "focus loss must not resume playback");
     ctx.eval(Source::from_bytes("video.paused=false;startDrag('out',pointer(300));fields.timeline.listeners.pointerup();")).unwrap();
     assert_eq!(eval(&mut ctx, "video.plays===1 && !resumeAfterDrag"), "true", "normal release preserves playback resumption");
+    ctx.eval(Source::from_bytes("setup('out',300);rectReads=0;viewBuilds=0;moveDrag(pointer(280));moveDrag(pointer(300));advance(50);")).unwrap();
+    assert_eq!(eval_json(&mut ctx, "[rectReads,viewBuilds,frames.size]"), "[0,1,1]", "pointer updates and edge pan share the cached rectangle and frame");
+    ctx.eval(Source::from_bytes(r#"
+      var wheel = (dx, dy) => onTimelineWheel({deltaX:dx,deltaY:dy,clientX:200,preventDefault(){}});
+      wheel(0, -100); advance(50);
+      var dragSpan = zoomSpan;
+      endDrag({resume:false});
+      var beforeWheel = zoomSpan;
+      viewBuilds=0; rectReads=0;
+      wheel(0, -100); wheel(0, -100);
+      fields.timeline.listeners.lostpointercapture({type:'lostpointercapture',pointerId:1});
+    "#)).unwrap();
+    assert_eq!(eval_json(&mut ctx, "[dragSpan,zoomSpan,frames.size,viewBuilds,rectReads]"), "[20,20,1,0,0]", "wheel uses cached geometry and survives a stale release");
+    ctx.eval(Source::from_bytes("advance(50);")).unwrap();
+    assert_eq!(eval(&mut ctx, "Math.abs(zoomSpan - beforeWheel * Math.exp(-0.3)) < 1e-8 && viewBuilds===1 && frames.size===0"), "true");
+    ctx.eval(Source::from_bytes("startDrag('scrub',pointer(150));moveDrag(pointer(180));moveDrag(pointer(190));fields.timeline.listeners.pointerup(pointer(195));")).unwrap();
+    assert_eq!(eval(&mut ctx, "Math.abs(video.currentTime - (zoomStart + zoomSpan * .475)) < 1e-8 && frames.size===0"), "true", "release flushes the final pointer position even before the scheduled frame");
+    ctx.eval(Source::from_bytes("fields.timeline.setPointerCapture=()=>{throw Error('lost pointer');};startDrag('out',pointer(300));")).unwrap();
+    assert_eq!(eval(&mut ctx, "dragging===null && frames.size===0"), "true");
+}
+
+#[test]
+fn same_frame_wheel_events_multiply_their_individually_limited_zoom() {
+    let mut ctx = timeline_drag_context();
+    ctx.eval(Source::from_bytes(r#"
+        fields.timeline.getBoundingClientRect = () => ({left: 100, width: 600});
+        var pageWheel = deltaY => onTimelineWheel({
+          deltaX: 0, deltaY, deltaMode: 2, clientX: 400, preventDefault() {}
+        });
+        pageWheel(-1);
+        pageWheel(-1);
+    "#)).unwrap();
+    assert_eq!(eval_json(&mut ctx, "[zoomStart,zoomSpan,frames.size,viewBuilds]"), "[40,20,1,0]");
+    ctx.eval(Source::from_bytes("advance(16);")).unwrap();
+    assert_eq!(
+        eval_json(&mut ctx, "[zoomStart,zoomSpan,frames.size,viewBuilds]"),
+        "[47.5,5,0,1]",
+        "two 0.5 zoom factors combine to 0.25 in one view update",
+    );
+    ctx.eval(Source::from_bytes("pageWheel(1); pageWheel(1); advance(16);")).unwrap();
+    assert_eq!(
+        eval_json(&mut ctx, "[zoomStart,zoomSpan,frames.size,viewBuilds]"),
+        "[40,20,0,2]",
+        "two 2.0 zoom factors combine to 4.0 in one view update",
+    );
+}
+
+#[test]
+fn slide_snap_highlights_both_handles_and_clears_when_unsnapped_or_released() {
+    let mut ctx = timeline_drag_context();
+    ctx.eval(Source::from_bytes(r#"
+      trimStart=45; trimEnd=49; video.currentTime=40;
+      markers=[{t_s:50,kind:'Bookmark'}];
+      startDrag('slide',{...pointer(170),altKey:false});
+      moveDrag({...pointer(178),altKey:false});
+      advance(16);
+      var snapped=()=>['handle-in','handle-out','trim-band'].map(id=>fields[id].classList.contains('snapped'));
+    "#)).unwrap();
+    assert_eq!(eval_json(&mut ctx, "[trimStart,trimEnd,snapped()]"), "[46,50,[true,true,false]]");
+    ctx.eval(Source::from_bytes("document.listeners.keydown({altKey:true});")).unwrap();
+    assert_eq!(eval_json(&mut ctx, "snapped()"), "[false,false,false]");
+    ctx.eval(Source::from_bytes("document.listeners.keyup({altKey:false});")).unwrap();
+    assert_eq!(eval_json(&mut ctx, "snapped()"), "[true,true,false]");
+    ctx.eval(Source::from_bytes("fields.timeline.listeners.pointerup({pointerId:1,type:'pointerup'});")).unwrap();
+    assert_eq!(eval_json(&mut ctx, "snapped()"), "[false,false,false]");
+}
+
+#[test]
+fn scrub_release_resyncs_both_rails_at_the_final_position() {
+    let mut ctx = timeline_drag_context();
+    ctx.eval(Source::from_bytes(r#"
+      startDrag('scrub',pointer(150));
+      moveDrag(pointer(180));
+      advance(16);
+      moveDrag(pointer(200));
+      var duringDrag = railScrolls.length;
+      fields.timeline.listeners.pointerup({...pointer(220),type:'pointerup'});
+      fields.timeline.listeners.lostpointercapture({pointerId:1,type:'lostpointercapture'});
+      startDrag('scrub',pointer(150));
+      endDrag({resume:false});
+    "#)).unwrap();
+    assert_eq!(
+        eval_json(&mut ctx, "[duringDrag,railScrolls]"),
+        r#"[0,[["event",52,true,null],["play",52,true,null]]]"#
+    );
 }
 
 #[test]

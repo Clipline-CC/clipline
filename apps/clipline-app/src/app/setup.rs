@@ -328,12 +328,6 @@ pub fn run() {
                 tracing::warn!(event = "audio_preview_startup_prune_failed", error = %e);
             }
             spawn_update_poller(app.handle().clone());
-            if let Some(local) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) {
-                let staging = crate::ffmpeg_install::staging_root(&local);
-                if let Err(e) = crate::ffmpeg_install::sweep_abandoned_staging(&staging) {
-                    tracing::warn!(event = "ffmpeg_staging_startup_sweep_failed", error = %e);
-                }
-            }
 
             // Keep release builds in sync with the user's setting. Debug builds
             // share settings and registry state with installed builds, so cargo
@@ -458,6 +452,17 @@ pub fn run() {
             } else {
                 log_diagnostic("autostart launch leaving Destroyed shell without webview");
             }
+
+            let startup_app = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                startup_app.state::<support::SupportState>().sweep_abandoned_staging();
+                if let Some(local) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) {
+                    let staging = crate::ffmpeg_install::staging_root(&local);
+                    if let Err(e) = crate::ffmpeg_install::sweep_staging_if_idle(&staging) {
+                        tracing::warn!(event = "ffmpeg_staging_startup_sweep_failed", error = %e);
+                    }
+                }
+            });
 
             Ok(())
         })

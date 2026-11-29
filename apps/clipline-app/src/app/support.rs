@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Once};
 use std::time::{Duration, Instant, SystemTime};
 
 use regex::Regex;
@@ -43,18 +43,16 @@ static PATH_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 static URL_QUERY_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(https?://[^\s?"']+)\?[^\s"']*"#).expect("URL redaction regex"));
 
+#[derive(Default)]
 pub(super) struct SupportState {
     pub(super) prepared: Mutex<HashMap<String, bundle::PreparedReport>>,
     frontend_rate: Mutex<FrontendRate>,
+    staging_sweep: Arc<Once>,
 }
 
-impl Default for SupportState {
-    fn default() -> Self {
-        prune_abandoned_staging();
-        Self {
-            prepared: Mutex::new(HashMap::new()),
-            frontend_rate: Mutex::new(FrontendRate::default()),
-        }
+impl SupportState {
+    pub(super) fn sweep_abandoned_staging(&self) {
+        self.staging_sweep.call_once(prune_abandoned_staging);
     }
 }
 

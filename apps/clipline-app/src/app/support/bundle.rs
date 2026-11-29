@@ -85,7 +85,9 @@ pub async fn prepare_bug_report(
     let bundle = directory.join("clipline-support.zip");
     let build_directory = directory.clone();
     let build_bundle = bundle.clone();
+    let staging_sweep = state.staging_sweep.clone();
     let build = tauri::async_runtime::spawn_blocking(move || {
+        staging_sweep.call_once(prune_abandoned_staging);
         build_support_bundle(
             &build_directory,
             &build_bundle,
