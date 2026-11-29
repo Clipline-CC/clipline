@@ -823,7 +823,7 @@ var dragMoved = false;
 var dragPanFrame = 0;
 var dragPanLastMs = 0;
 var pendingTimelineWheel = null;
-var snapFeedback = null;
+var snapFeedback = [];
 // Sliding the whole selection: offset from pointer to selection start, the click
 // time, and whether the pointer moved enough to count as a drag (vs a seek).
 var slideGrab = 0;
@@ -832,11 +832,11 @@ var slideStartX = 0;
 var slideMoved = false;
 const SLIDE_THRESHOLD_PX = 4;
 
-function setSnapFeedback(node) {
-  if (snapFeedback === node) return;
-  snapFeedback?.classList.remove("snapped");
-  snapFeedback = node;
-  snapFeedback?.classList.add("snapped");
+function setSnapFeedback(nodes = []) {
+  if (nodes.length === snapFeedback.length && nodes.every((node, index) => node === snapFeedback[index])) return;
+  for (const node of snapFeedback) node.classList.remove("snapped");
+  for (const node of nodes) node.classList.add("snapped");
+  snapFeedback = nodes;
 }
 
 function startDrag(kind, ev) {
@@ -981,7 +981,7 @@ function updateDrag(ev, rect) {
     }
     const next = slideTrim(trimStart, trimEnd, newStart, dur);
     setTrim(next.start, next.end);
-    setSnapFeedback(snapped ? $("trim-band") : null);
+    setSnapFeedback(snapped ? [$("handle-in"), $("handle-out")] : []);
     return;
   }
 
@@ -993,10 +993,10 @@ function updateDrag(ev, rect) {
     snapped = res.snapped;
   }
   if (dragging === "scrub") {
-    setSnapFeedback(snapped ? $("playhead") : null);
+    setSnapFeedback(snapped ? [$("playhead")] : []);
     seekTo(t);
   } else {
-    setSnapFeedback(snapped ? $(dragging === "in" ? "handle-in" : "handle-out") : null);
+    setSnapFeedback(snapped ? [$(dragging === "in" ? "handle-in" : "handle-out")] : []);
     const next = trimDrag(dragging, t, trimStart, trimEnd, dur);
     setTrim(next.start, next.end, { paint: false });
     // The playhead rides the dragged edge — you trim on the frame you see.
@@ -1025,13 +1025,19 @@ function endDrag({ resume = true, pointerId, type, clientX, altKey } = {}) {
   const clickSeek = dragging === "slide" && !slideMoved;
   dragging = null;
   dragCandidates = [];
-  setSnapFeedback(null);
+  setSnapFeedback();
   $("trim-band").classList.remove("grabbing");
   const shouldResume = resume && resumeAfterDrag;
   resumeAfterDrag = false;
   const timeline = $("timeline");
   if (pointer && timeline.hasPointerCapture(pointer.pointerId)) timeline.releasePointerCapture(pointer.pointerId);
-  if (clickSeek && resume) seekTo(slideClickT);
+  if (clickSeek && resume) {
+    seekTo(slideClickT);
+  } else if (resume && currentClip) {
+    const current = reviewPlayheadTime();
+    syncGameEventRail(current, { force: true });
+    syncGamePlayRail(current, { force: true });
+  }
   if (shouldResume) {
     video.play().catch(() => syncPlayState());
   }

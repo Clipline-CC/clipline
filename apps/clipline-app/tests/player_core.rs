@@ -2550,8 +2550,7 @@ fn trim_edge_pan_preserves_zoom_and_scales_with_elapsed_time() {
     })()"#), "true", "scrolling speed is independent of refresh rate");
 }
 
-#[test]
-fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
+fn timeline_drag_context() -> Context {
     let mut ctx = player_core_context();
     ctx.eval(Source::from_bytes(r#"
       var {clampView,panView,zoomView,timelineTimeView,snapTime,snapCandidates,trimDrag,resolveTrim,slideTrim,trimSummary,SNAP_THRESHOLD_PX,MIN_VIEW_SPAN_S} = PlayerCore;
@@ -2562,7 +2561,13 @@ fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
       var cancelAnimationFrame=id=>frames.delete(id);
       var advance=ms=>{clock+=ms;const batch=[...frames.values()];frames.clear();for(const cb of batch) cb(clock);};
       class Node {
-        constructor(){this.listeners={};this.classList={add(){},remove(){}};this.style={};this.capture=null;}
+        constructor(){
+          this.listeners={};
+          this.classList=new Set();
+          this.classList.remove=this.classList.delete;
+          this.classList.contains=this.classList.has;
+          this.style={};this.capture=null;
+        }
         getBoundingClientRect(){rectReads++;return {left:100,width:200};}
         addEventListener(name,cb){this.listeners[name]=cb;}
         setPointerCapture(id){this.capture=id;}
@@ -2579,6 +2584,9 @@ fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
       var reviewPlayheadTime=()=>video.currentTime;
       var timelineMarkers=()=>markers;
       var seekTo=t=>{video.currentTime=t;};
+      var railScrolls=[];
+      var syncGameEventRail=(time, {force})=>railScrolls.push(['event',time,force,dragging]);
+      var syncGamePlayRail=(time, {force})=>railScrolls.push(['play',time,force,dragging]);
       var activeGroup=()=>null;
       var pointer=x=>({clientX:x,pointerId:1,altKey:true});
     "#)).unwrap();
@@ -2603,7 +2611,12 @@ fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
     let start = main.find("$(\"timeline\").addEventListener(\"pointerup\"").unwrap();
     let end = main[start..].find("document.addEventListener(\"keydown\", (ev) => {").unwrap() + start;
     ctx.eval(Source::from_bytes(&main[start..end])).unwrap();
+    ctx
+}
 
+#[test]
+fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
+    let mut ctx = timeline_drag_context();
     ctx.eval(Source::from_bytes("setup('out',300);advance(0);")).unwrap();
     assert_eq!(eval_json(&mut ctx, "[zoomStart,trimEnd,frames.size]"), "[40,60,1]", "a callback in the pointer move's clock tick must keep the drag alive");
     ctx.eval(Source::from_bytes("advance(50);advance(50);")).unwrap();
@@ -2687,6 +2700,46 @@ fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
     assert_eq!(eval(&mut ctx, "Math.abs(video.currentTime - (zoomStart + zoomSpan * .475)) < 1e-8 && frames.size===0"), "true", "release flushes the final pointer position even before the scheduled frame");
     ctx.eval(Source::from_bytes("fields.timeline.setPointerCapture=()=>{throw Error('lost pointer');};startDrag('out',pointer(300));")).unwrap();
     assert_eq!(eval(&mut ctx, "dragging===null && frames.size===0"), "true");
+}
+
+#[test]
+fn slide_snap_highlights_both_handles_and_clears_when_unsnapped_or_released() {
+    let mut ctx = timeline_drag_context();
+    ctx.eval(Source::from_bytes(r#"
+      trimStart=45; trimEnd=49; video.currentTime=40;
+      markers=[{t_s:50,kind:'Bookmark'}];
+      startDrag('slide',{...pointer(170),altKey:false});
+      moveDrag({...pointer(178),altKey:false});
+      advance(16);
+      var snapped=()=>['handle-in','handle-out','trim-band'].map(id=>fields[id].classList.contains('snapped'));
+    "#)).unwrap();
+    assert_eq!(eval_json(&mut ctx, "[trimStart,trimEnd,snapped()]"), "[46,50,[true,true,false]]");
+    ctx.eval(Source::from_bytes("document.listeners.keydown({altKey:true});")).unwrap();
+    assert_eq!(eval_json(&mut ctx, "snapped()"), "[false,false,false]");
+    ctx.eval(Source::from_bytes("document.listeners.keyup({altKey:false});")).unwrap();
+    assert_eq!(eval_json(&mut ctx, "snapped()"), "[true,true,false]");
+    ctx.eval(Source::from_bytes("fields.timeline.listeners.pointerup({pointerId:1,type:'pointerup'});")).unwrap();
+    assert_eq!(eval_json(&mut ctx, "snapped()"), "[false,false,false]");
+}
+
+#[test]
+fn scrub_release_resyncs_both_rails_at_the_final_position() {
+    let mut ctx = timeline_drag_context();
+    ctx.eval(Source::from_bytes(r#"
+      startDrag('scrub',pointer(150));
+      moveDrag(pointer(180));
+      advance(16);
+      moveDrag(pointer(200));
+      var duringDrag = railScrolls.length;
+      fields.timeline.listeners.pointerup({...pointer(220),type:'pointerup'});
+      fields.timeline.listeners.lostpointercapture({pointerId:1,type:'lostpointercapture'});
+      startDrag('scrub',pointer(150));
+      endDrag({resume:false});
+    "#)).unwrap();
+    assert_eq!(
+        eval_json(&mut ctx, "[duringDrag,railScrolls]"),
+        r#"[0,[["event",52,true,null],["play",52,true,null]]]"#
+    );
 }
 
 #[test]
