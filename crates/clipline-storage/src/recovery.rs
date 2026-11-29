@@ -5,12 +5,21 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::empty_sessions::sweep_emptied_session_dirs;
-use crate::files::{clip_sidecars, is_link_or_reparse_point, is_mp4, is_recording_mp4, recording_final_path, remove_file_if_exists, visit_media_dirs};
-use crate::inventory::{collect_clips, delete_inventoried_clip};
-use crate::ownership::{
-    clip_ownership_marker_path, ensure_clip_owned, is_managed_clip, remove_clip_ownership_marker,
+use crate::empty_sessions::{
+    remove_emptied_session_dir_after_clip_in_root, sweep_emptied_session_dirs,
 };
+use crate::files::{
+    clip_sidecars, is_cloud_placeholder, is_link_or_reparse_point, is_mp4, is_recording_mp4,
+    recording_final_path, remove_file_if_exists, visit_media_dirs,
+};
+use crate::inventory::{collect_clips, delete_inventoried_clip_with};
+use crate::ownership::{
+    clip_ownership_marker_path, ensure_clip_owned, is_managed_clip_with, remove_clip_ownership_marker,
+};
+
+fn has_ownership_sidecar(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingRecoveryReport {
@@ -56,11 +65,12 @@ pub fn recover_recording_files(
             if !recording && !is_mp4(&path) {
                 continue;
             }
-            if !is_managed_clip(&path) {
-                continue;
-            }
             let meta = entry.metadata()?;
-            if !meta.is_file() {
+            if !meta.is_file()
+                || is_cloud_placeholder(&meta)
+                || meta.file_type().is_symlink()
+                || !is_managed_clip_with(&path, has_ownership_sidecar)
+            {
                 continue;
             }
             if !recording {
@@ -72,9 +82,6 @@ pub fn recover_recording_files(
                 continue;
             }
             let old_marker = clip_ownership_marker_path(&path)?;
-            if !old_marker.is_file() {
-                ensure_clip_owned(&path)?;
-            }
             let finalized = if meta.len() == 0 {
                 Ok(RecordingFinalization::NoMedia)
             } else {
@@ -94,6 +101,9 @@ pub fn recover_recording_files(
                     continue;
                 }
                 Ok(_) => {}
+            }
+            if !has_ownership_sidecar(&old_marker) {
+                ensure_clip_owned(&path)?;
             }
             let final_path = recording_final_path(&path)
                 .map(|candidate| unique_recovered_path(&candidate, &old_marker))
@@ -168,6 +178,7 @@ pub fn delete_all_managed_media(dir: &Path) -> io::Result<()> {
         }
     }
 
+    let canonical_root = dir.canonicalize()?;
     for mut clip in clips {
         if clip.recording {
             let sidecar_clip =
@@ -182,7 +193,11 @@ pub fn delete_all_managed_media(dir: &Path) -> io::Result<()> {
                 }
             }
         }
-        if let Err(error) = delete_inventoried_clip(&clip, dir) {
+        if let Err(error) = delete_inventoried_clip_with(
+            &clip,
+            &canonical_root,
+            remove_emptied_session_dir_after_clip_in_root,
+        ) {
             first_error.get_or_insert(error);
         }
     }
@@ -274,16 +289,32 @@ fn recovery_ignores_unmarked_recording_files() {
 
     let report = recover_recording_files(dir.path(), finalize_with_mp4).unwrap();
 
-    assert!(unrelated.exists());
-    assert!(!owned.exists());
-    assert_eq!(report.recovered.len(), 1);
-    assert_eq!(
-        report.recovered[0]
-            .file_name()
-            .and_then(|name| name.to_str()),
-        Some("session_1.mp4")
-    );
-}
+        assert!(unrelated.exists());
+        assert!(!owned.exists());
+        assert_eq!(report.recovered.len(), 1);
+        assert_eq!(
+            report.recovered[0]
+                .file_name()
+                .and_then(|name| name.to_str()),
+            Some("session_1.mp4")
+        );
+    }
+
+    #[test]
+    fn failed_recovery_does_not_adopt_an_unmarked_legacy_recording() {
+        let dir = TestDir::new("clipline-storage", "recovery-marker-order");
+        let recording = dir.write("clip_1234567890.mp4.recording", 20);
+        let marker = clip_ownership_marker_path(&recording).unwrap();
+        let report = recover_recording_files(dir.path(), |path| {
+            assert_eq!(path, recording);
+            assert!(!marker.exists());
+            Err(io::Error::other("finalize failed"))
+        })
+        .unwrap();
+        assert_eq!(report.unfinalized.len(), 1);
+        assert!(recording.exists());
+        assert!(!marker.exists());
+    }
 
 #[test]
 fn recovery_adopts_unmarked_legacy_clipline_recording() {

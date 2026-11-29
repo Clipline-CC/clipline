@@ -139,11 +139,15 @@ pub fn remove_clip_ownership_marker(path: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn is_managed_clip(path: &Path) -> bool {
+    is_managed_clip_with(path, |proof| {
+        fs::symlink_metadata(proof).is_ok_and(|meta| crate::files::is_regular_sidecar(&meta))
+    })
+}
+
+pub(crate) fn is_managed_clip_with(path: &Path, is_regular_proof: impl Fn(&Path) -> bool) -> bool {
     let Ok(marker) = clip_ownership_marker_path(path) else {
         return false;
     };
-    let is_regular_proof = |proof: &Path| fs::symlink_metadata(proof)
-        .is_ok_and(|metadata| metadata.is_file() && !crate::files::is_link_or_reparse_point(&metadata));
     if is_regular_proof(&marker) {
         return true;
     }

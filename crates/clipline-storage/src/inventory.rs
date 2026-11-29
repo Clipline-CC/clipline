@@ -1,15 +1,20 @@
 //! Clip inventory, deletion, and storage accounting.
 
+use std::collections::HashMap;
+#[cfg(windows)]
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::empty_sessions::remove_emptied_session_dir_after_clip;
+#[cfg(test)]
+use crate::empty_sessions::remove_emptied_session_dir_after_clip_in_root;
 use crate::files::{
-    clip_sidecars, is_mp4, is_recording_mp4, remove_file_if_exists, same_path, visit_media_dirs,
+    clip_sidecar_path, is_cloud_placeholder, is_mp4, is_recording_mp4, is_regular_sidecar,
+    remove_file_if_exists, visit_media_dirs, CLIP_SIDECAR_SUFFIXES,
 };
-use crate::ownership::is_managed_clip;
+use crate::ownership::is_managed_clip_with;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageStatus {
@@ -42,6 +47,7 @@ pub(crate) struct ClipFile {
     pub(crate) sidecar_bytes: u64,
     pub(crate) modified: SystemTime,
     pub(crate) recording: bool,
+    protected: bool,
 }
 
 impl ClipFile {
@@ -49,43 +55,107 @@ impl ClipFile {
         self.mp4_bytes + self.sidecar_bytes
     }
 
-    pub(crate) fn can_delete(&self, protect: Option<&Path>, additionally_protected: bool) -> bool {
-        !self.recording
-            && !protect.is_some_and(|protected| same_path(&self.path, protected))
-            && !additionally_protected
+    pub(crate) fn can_delete(&self, additionally_protected: bool) -> bool {
+        !self.recording && !self.protected && !additionally_protected
     }
 }
 
 /// Clips live at the root (legacy) or one level down in session folders.
 pub(crate) fn inventory(dir: &Path, include: Option<&Path>) -> io::Result<Vec<ClipFile>> {
     let mut clips = Vec::new();
+    let canonical = include.and_then(resolve_clip_path);
     visit_media_dirs(dir, |media_dir| {
-        collect_clips(media_dir, include, &mut clips)
+        collect_clips(
+            media_dir,
+            include.map(|path| (path, canonical.as_deref().unwrap_or(path))),
+            &mut clips,
+        )
     })?;
     Ok(clips)
 }
 
-pub(crate) fn collect_clips(dir: &Path, include: Option<&Path>, clips: &mut Vec<ClipFile>) -> io::Result<()> {
+pub(crate) fn collect_clips(
+    dir: &Path,
+    protect: Option<(&Path, &Path)>,
+    clips: &mut Vec<ClipFile>,
+) -> io::Result<()> {
+    let mut entries = Vec::new();
+    let mut sidecar_candidates = HashMap::new();
+    #[cfg(windows)]
+    let mut possible_aliases = HashSet::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        let path = entry.path();
-        let recording = is_recording_mp4(&path);
-        if !is_mp4(&path) && !recording {
-            continue;
-        }
-        if !is_managed_clip(&path) && !include.is_some_and(|candidate| same_path(&path, candidate))
+        let name = entry.file_name();
+        let path = Path::new(&name);
+        let clip = is_mp4(path) || is_recording_mp4(path);
+        let name_bytes = name.as_encoded_bytes();
+        if !clip
+            && !CLIP_SIDECAR_SUFFIXES.iter().any(|suffix| {
+                name_bytes[name_bytes.len().saturating_sub(suffix.len())..]
+                    .eq_ignore_ascii_case(suffix.as_bytes())
+            })
         {
             continue;
         }
-        let meta = entry.metadata()?;
-        if !meta.is_file() {
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() {
             continue;
         }
-        let (sidecars, sidecar_bytes) = if recording {
-            (Vec::new(), 0)
+        if clip {
+            entries.push((entry.path(), meta));
         } else {
-            clip_sidecars(&path)?
-        };
+            // A cloud marker can prove ownership by name alone. Only
+            // regular sidecars participate in byte totals and deletion.
+            let bytes = is_regular_sidecar(&meta).then_some(meta.len());
+            #[cfg(windows)]
+            possible_aliases.insert(name.to_string_lossy().to_uppercase());
+            sidecar_candidates.insert(name, bytes);
+        }
+    }
+    let sidecar = |path: &Path| {
+        let name = path.file_name()?;
+        if let Some(&bytes) = sidecar_candidates.get(name) {
+            return Some(bytes);
+        }
+        #[cfg(windows)]
+        if possible_aliases.contains(&name.to_string_lossy().to_uppercase()) {
+            // The directory controls case sensitivity. A folded spelling
+            // only tells us whether the filesystem lookup is worth doing.
+            let meta = fs::symlink_metadata(path).ok()?;
+            if meta.is_file() && !meta.file_type().is_symlink() {
+                return Some(is_regular_sidecar(&meta).then_some(meta.len()));
+            }
+        }
+        None
+    };
+    let canonical_dir = protect.and_then(|_| dir.canonicalize().ok());
+    for (path, meta) in entries {
+        let recording = is_recording_mp4(&path);
+        let protected = protect.is_some_and(|(original, canonical)| {
+            path == original
+                || canonical_dir.as_ref().is_some_and(|dir| {
+                    Some(dir.as_path()) == canonical.parent()
+                        && canonical.file_name() == path.file_name()
+                })
+        });
+        if !protected && !is_managed_clip_with(&path, |proof| sidecar(proof).is_some()) {
+            continue;
+        }
+        let mut sidecars = Vec::new();
+        let mut sidecar_bytes = 0;
+        if !recording {
+            for suffix in CLIP_SIDECAR_SUFFIXES {
+                let candidate = clip_sidecar_path(&path, suffix);
+                if let Some(Some(bytes)) = sidecar(&candidate) {
+                    sidecar_bytes += bytes;
+                    sidecars.push(candidate);
+                }
+            }
+        }
         clips.push(ClipFile {
             path,
             sidecars,
@@ -93,9 +163,18 @@ pub(crate) fn collect_clips(dir: &Path, include: Option<&Path>, clips: &mut Vec<
             sidecar_bytes,
             modified: meta.modified().unwrap_or(UNIX_EPOCH),
             recording,
+            protected,
         });
     }
     Ok(())
+}
+
+fn resolve_clip_path(path: &Path) -> Option<PathBuf> {
+    if fs::symlink_metadata(path).is_ok_and(|meta| is_cloud_placeholder(&meta)) {
+        Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+    } else {
+        path.canonicalize().ok()
+    }
 }
 
 pub(crate) fn status_from_clips(clips: &[ClipFile], quota_bytes: Option<u64>) -> StorageStatus {
@@ -117,18 +196,20 @@ pub(crate) enum DeletedClip {
     Skipped,
 }
 
-pub(crate) fn delete_inventoried_clip(clip: &ClipFile, media_root: &Path) -> io::Result<DeletedClip> {
-    delete_inventoried_clip_with(clip, media_root, remove_emptied_session_dir_after_clip)
+#[cfg(test)]
+fn delete_inventoried_clip(clip: &ClipFile, media_root: &Path) -> io::Result<DeletedClip> {
+    let root = media_root.canonicalize()?;
+    delete_inventoried_clip_with(clip, &root, remove_emptied_session_dir_after_clip_in_root)
 }
 
 pub(crate) fn delete_inventoried_clip_with(
     clip: &ClipFile,
-    media_root: &Path,
+    canonical_root: &Path,
     cleanup: impl Fn(&Path, &Path) -> io::Result<bool>,
 ) -> io::Result<DeletedClip> {
     // Never delete through a directory symlink/junction that escaped the
     // configured media root (or any path that no longer resolves under it).
-    if !is_within_media_root(&clip.path, media_root) {
+    if !is_within_media_root(&clip.path, canonical_root) {
         return Ok(DeletedClip::Skipped);
     }
 
@@ -146,12 +227,14 @@ pub(crate) fn delete_inventoried_clip_with(
     // The MP4 is gone; clip-attached sidecars are best-effort so a transient
     // sidecar error cannot abort collection of remaining over-quota clips.
     for sidecar in &clip.sidecars {
-        let _ = remove_file_if_exists(sidecar);
+        if fs::symlink_metadata(sidecar).is_ok_and(|meta| is_regular_sidecar(&meta)) {
+            let _ = remove_file_if_exists(sidecar);
+        }
     }
     // The primary deletion succeeded. Session cleanup is diagnostic only: it
     // must not turn a removed clip into a failed deletion or abort quota GC.
     let cleanup_error = clip.path.parent().and_then(|parent| {
-        cleanup(parent, media_root)
+        cleanup(parent, canonical_root)
             .err()
             .map(|error| error.to_string())
     });
@@ -159,11 +242,8 @@ pub(crate) fn delete_inventoried_clip_with(
 }
 
 pub(crate) fn is_within_media_root(path: &Path, media_root: &Path) -> bool {
-    let Ok(root) = media_root.canonicalize() else {
-        return false;
-    };
-    if let Ok(path) = path.canonicalize() {
-        return path.starts_with(&root);
+    if let Some(path) = resolve_clip_path(path) {
+        return path.starts_with(media_root);
     }
     // The inventoried MP4 may already be gone (rename/delete race). Fall back
     // to the parent directory so containment still holds for AlreadyGone.
@@ -171,7 +251,7 @@ pub(crate) fn is_within_media_root(path: &Path, media_root: &Path) -> bool {
         return false;
     };
     match parent.canonicalize() {
-        Ok(parent) => parent.starts_with(&root) || parent == root,
+        Ok(parent) => parent.starts_with(media_root),
         Err(_) => false,
     }
 }
@@ -181,6 +261,57 @@ mod tests {
     use super::*;
     use clipline_test_utils::TestDir;
     use crate::ownership::clip_ownership_marker_path;
+
+#[test]
+fn inventory_excludes_directories_named_like_sidecars() {
+    let dir = TestDir::new("clipline-storage", "sidecar-directory");
+    let clip = write_owned(&dir, "clip.mp4", 17);
+    let fake_sidecar = crate::clip_sidecar_path(&clip, crate::MARKERS_SUFFIX);
+    fs::create_dir(&fake_sidecar).unwrap();
+    let clips = inventory(dir.path(), None).unwrap();
+    assert_eq!(clips.len(), 1);
+    assert!(!clips[0].sidecars.contains(&fake_sidecar));
+    assert!(!crate::files::clip_sidecars(&clip).unwrap().0.contains(&fake_sidecar));
+}
+
+#[cfg(windows)]
+#[test]
+fn quota_respects_sidecar_case_in_a_case_sensitive_directory() {
+    let dir = TestDir::new("clipline-storage", "case-sensitive-sidecar");
+    let enabled = std::process::Command::new("fsutil")
+        .args(["file", "setCaseSensitiveInfo"])
+        .arg(dir.path())
+        .arg("enable")
+        .output()
+        .is_ok_and(|result| result.status.success());
+    if !enabled {
+        eprintln!("case-sensitive directories are unavailable");
+        return;
+    }
+    let owned = write_owned(&dir, "Match.mp4", 17);
+    let unrelated = dir.write("match.mp4", 29);
+    assert_ne!(
+        fs::metadata(&owned).unwrap().len(),
+        fs::metadata(&unrelated).unwrap().len()
+    );
+
+    let report = crate::enforce_quota(dir.path(), Some(0), None).unwrap();
+    assert_eq!(report.deleted_clips, 1);
+    assert!(!owned.exists());
+    assert!(unrelated.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_and_direct_sidecar_probe_exclude_links_to_external_files() {
+    let dir = TestDir::new("clipline-storage", "sidecar-links");
+    let outside = TestDir::new("clipline-storage", "outside-sidecar");
+    let clip = write_owned(&dir, "clip.mp4", 17);
+    let link = crate::clip_sidecar_path(&clip, crate::MARKERS_SUFFIX);
+    std::os::unix::fs::symlink(outside.write("external", 200), &link).unwrap();
+    assert_eq!(inventory(dir.path(), None).unwrap()[0].total_bytes(), 17);
+    assert!(!crate::files::clip_sidecars(&clip).unwrap().0.contains(&link));
+}
 
 #[test]
 fn status_counts_clip_metadata_and_other_sidecars() {
@@ -292,6 +423,7 @@ fn delete_inventoried_clip_skips_sidecars_when_mp4_already_gone() {
         sidecar_bytes: 3,
         modified: UNIX_EPOCH,
         recording: false,
+        protected: false,
     };
 
     // Concurrent rename already moved the MP4; inventoried sidecar paths
@@ -317,9 +449,10 @@ fn deleted_clip_reports_session_cleanup_error_without_becoming_a_failure() {
         sidecar_bytes: 2,
         modified: UNIX_EPOCH,
         recording: false,
+        protected: false,
     };
 
-    let outcome = delete_inventoried_clip_with(&clip, dir.path(), |_, _| {
+    let outcome = delete_inventoried_clip_with(&clip, &dir.path().canonicalize().unwrap(), |_, _| {
         Err(io::Error::other("simulated cleanup failure"))
     })
     .unwrap();
@@ -345,6 +478,7 @@ fn enforce_quota_skips_clips_outside_canonical_media_root() {
         sidecar_bytes: 0,
         modified: UNIX_EPOCH,
         recording: false,
+        protected: false,
     };
 
     let outcome = delete_inventoried_clip(&clip, root.path()).unwrap();

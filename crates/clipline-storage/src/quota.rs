@@ -2,8 +2,11 @@
 use std::io;
 use std::path::Path;
 
-use crate::empty_sessions::remove_emptied_session_dir_after_clip;
-use crate::inventory::{ClipFile, DeletedClip, StorageStatus, delete_inventoried_clip_with, inventory, status_from_clips};
+use crate::empty_sessions::remove_emptied_session_dir_after_clip_in_root;
+use crate::inventory::{
+    delete_inventoried_clip_with, inventory, status_from_clips, ClipFile, DeletedClip,
+    StorageStatus,
+};
 use crate::storage_status;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +50,7 @@ pub fn enforce_quota_with_policy(
         quota_bytes,
         protect,
         policy,
-        remove_emptied_session_dir_after_clip,
+        remove_emptied_session_dir_after_clip_in_root,
     )
 }
 
@@ -90,7 +93,7 @@ fn enforce_quota_with_policy_and_cleanup(
 
     let undeletable_bytes = clips
         .iter()
-        .filter(|(policy, clip)| !clip.can_delete(protect, policy.protected))
+        .filter(|(policy, clip)| !clip.can_delete(policy.protected))
         .map(|(_, clip)| clip.total_bytes())
         .sum::<u64>();
     if undeletable_bytes > quota {
@@ -111,18 +114,21 @@ fn enforce_quota_with_policy_and_cleanup(
             .then_with(|| a.path.file_name().cmp(&b.path.file_name()))
     });
 
+    let canonical_root = dir.canonicalize()?;
+    let mut clip_count = clips.iter().filter(|(_, clip)| !clip.recording).count();
     for (policy, clip) in clips {
         if total_bytes <= quota {
             break;
         }
-        if !clip.can_delete(protect, policy.protected) {
+        if !clip.can_delete(policy.protected) {
             continue;
         }
 
         let clip_bytes = clip.total_bytes();
-        match delete_inventoried_clip_with(&clip, dir, &cleanup)? {
+        match delete_inventoried_clip_with(&clip, &canonical_root, &cleanup)? {
             DeletedClip::Removed { cleanup_error } => {
                 total_bytes = total_bytes.saturating_sub(clip_bytes);
+                clip_count -= 1;
                 freed_bytes += clip_bytes;
                 deleted_clips += 1;
                 if let Some(error) = cleanup_error {
@@ -134,6 +140,7 @@ fn enforce_quota_with_policy_and_cleanup(
             // not keep deleting the next-oldest clip against a stale sum.
             DeletedClip::AlreadyGone => {
                 total_bytes = total_bytes.saturating_sub(clip_bytes);
+                clip_count -= 1;
             }
             DeletedClip::Skipped => {}
         }
@@ -143,7 +150,11 @@ fn enforce_quota_with_policy_and_cleanup(
         deleted_clips,
         freed_bytes,
         cleanup_errors,
-        status: status_from_clips(&inventory(dir, protect)?, quota_bytes),
+        status: StorageStatus {
+            clip_count,
+            total_bytes,
+            quota_bytes,
+        },
     })
 }
 
@@ -383,6 +394,23 @@ fn enforce_quota_evaluates_policy_once_per_clip() {
 
     assert_eq!(report.deleted_clips, 1);
     assert_eq!(checks.get(), 2, "policy must be computed once per clip");
+}
+
+#[test]
+fn quota_reports_the_remaining_inventory_after_deletion() {
+    let dir = TestDir::new("clipline-storage", "quota-snapshot");
+    write_owned(&dir, "old.mp4", 100);
+    let report = enforce_quota_with_policy_and_cleanup(
+        dir.path(), Some(0), None, |_| ClipGcPolicy::default(),
+        |_, _| {
+            write_owned(&dir, "concurrent.mp4", 35);
+            Ok(false)
+        },
+    ).unwrap();
+    assert_eq!(report.deleted_clips, 1);
+    assert_eq!(report.status.total_bytes, 0);
+    assert_eq!(report.status.clip_count, 0);
+    assert_eq!(storage_status(dir.path(), Some(0)).unwrap().total_bytes, 35);
 }
 
 #[test]
