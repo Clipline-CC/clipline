@@ -25,6 +25,7 @@ use status::{installed_snapshot, status_snapshot_async};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError, TryLockError};
 
 use serde::Serialize;
 use tauri::{Emitter, Manager};
@@ -91,7 +92,7 @@ impl From<&ManagedRuntimeInfo> for ManagedRuntimeInfoDto {
 }
 
 /// Remove abandoned staging artifacts (crash recovery / cancel cleanup).
-pub fn sweep_abandoned_staging(staging: &Path) -> io::Result<Vec<PathBuf>> {
+fn sweep_abandoned_staging(staging: &Path) -> io::Result<Vec<PathBuf>> {
     let mut removed = Vec::new();
     if !staging.exists() {
         return Ok(removed);
@@ -107,6 +108,18 @@ pub fn sweep_abandoned_staging(staging: &Path) -> io::Result<Vec<PathBuf>> {
         removed.push(path);
     }
     Ok(removed)
+}
+
+// The install worker holds this for its full staging lifetime.
+static STAGING_ACCESS: Mutex<()> = Mutex::new(());
+
+pub(crate) fn sweep_staging_if_idle(staging: &Path) -> io::Result<()> {
+    let _access = match STAGING_ACCESS.try_lock() {
+        Ok(access) => access,
+        Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(TryLockError::WouldBlock) => return Ok(()),
+    };
+    sweep_abandoned_staging(staging).map(|_| ())
 }
 
 fn install_progress_snapshot(state: FfmpegInstallState) -> FfmpegInstallSnapshot {
@@ -189,11 +202,10 @@ pub async fn ensure_ffmpeg_runtime(
             // The controller is process-managed; re-fetch via app.state in sync context.
             let controller = app.state::<FfmpegInstallController>();
             let staging = staging_root(&local);
-            fs::create_dir_all(staging.join("download"))
-                .map_err(|e| format!("create ffmpeg staging: {e}"))?;
+            let _staging_access = STAGING_ACCESS.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = sweep_abandoned_staging(&staging);
             fs::create_dir_all(staging.join("download"))
-                .map_err(|e| format!("recreate ffmpeg staging download: {e}"))?;
+                .map_err(|e| format!("create ffmpeg staging download: {e}"))?;
 
             if controller.is_cancelled() {
                 return Err("ffmpeg install cancelled".into());
@@ -557,5 +569,18 @@ mod tests {
         assert!(
             free_space_required_bytes(manifest, FREE_SPACE_MARGIN_BYTES) > manifest.archive_size
         );
+    }
+
+    #[test]
+    fn startup_sweep_leaves_staging_in_use_by_an_installer() {
+        let dir = clipline_test_utils::TestDir::new("clipline-ffmpeg", "stage-in-use");
+        let download = dir.path().join("active.download");
+        fs::write(&download, b"in progress").unwrap();
+        let active = STAGING_ACCESS.lock().unwrap();
+        sweep_staging_if_idle(dir.path()).unwrap();
+        assert!(download.exists());
+        drop(active);
+        sweep_staging_if_idle(dir.path()).unwrap();
+        assert!(!download.exists());
     }
 }
