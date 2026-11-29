@@ -12,10 +12,16 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(test, not(windows)))]
+use std::time::Instant;
 
 use crate::app_control::AppControlBlock;
 use crate::probe::{Codec, EncoderApi, EncoderBackend, EncoderCapability};
+
+#[cfg(windows)]
+#[path = "windows/ffmpeg_probe.rs"]
+mod windows_probe;
 
 /// Stop Windows from flashing a console window for each `ffmpeg` child we
 /// spawn (startup probing alone launches ~11 of them). No-op off Windows.
@@ -329,26 +335,36 @@ pub(crate) enum ChildWait {
 /// Wait for a child without ever leaving it running past `timeout`. Timeout
 /// and `try_wait` failure paths both attempt to kill and reap before returning.
 pub(crate) fn wait_for_child(child: &mut Child, timeout: Duration) -> io::Result<ChildWait> {
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .unwrap_or_else(Instant::now);
+    let result = wait_for_exit(child, timeout);
+    if let Ok(Some(status)) = result {
+        return Ok(ChildWait::Exited(status));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    result.map(|_| ChildWait::TimedOut)
+}
+
+#[cfg(windows)]
+fn wait_for_exit(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+    if windows_probe::wait_for_exit(child, timeout)? {
+        child.wait().map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_for_exit(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+    let started = Instant::now();
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(ChildWait::Exited(status)),
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Ok(ChildWait::TimedOut);
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
         }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(25)));
     }
 }
 
@@ -492,12 +508,76 @@ pub struct FfmpegProbe {
     pub blocked: Option<AppControlBlock>,
 }
 
+/// A failed enumeration leaves all vendors eligible for a test encode.
+pub fn adapter_vendors() -> Option<Vec<u32>> {
+    #[cfg(windows)]
+    {
+        windows_probe::adapter_vendors().ok()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+fn vendor_present(backend: EncoderBackend, vendors: Option<&[u32]>) -> bool {
+    let vendor = match backend {
+        EncoderBackend::Nvenc => 0x10de,
+        EncoderBackend::Amf => 0x1002,
+        EncoderBackend::QuickSync => 0x8086,
+        EncoderBackend::MfSoftware | EncoderBackend::SvtAv1 => return true,
+    };
+    vendors.is_none_or(|vendors| vendors.contains(&vendor))
+}
+
+pub fn potential_encoder_capabilities(vendors: Option<&[u32]>) -> Vec<EncoderCapability> {
+    group_capabilities(
+        KNOWN_ENCODERS
+            .iter()
+            .filter(|(_, backend, _)| vendor_present(*backend, vendors))
+            .map(|&(_, backend, codec)| (backend, codec))
+            .collect(),
+    )
+}
+
+fn probe_backend(
+    mut capability: EncoderCapability,
+    test: &impl Fn(&str, EncoderBackend) -> TestEncode,
+    blocked: &std::sync::atomic::AtomicBool,
+) -> Result<EncoderCapability, AppControlBlock> {
+    use std::sync::atomic::Ordering;
+    let backend = capability.backend;
+    if !requires_test_encode(backend) {
+        return Ok(capability);
+    }
+    let mut failure = None;
+    capability.codecs.retain(|&codec| {
+        if blocked.load(Ordering::Relaxed) {
+            return false;
+        }
+        match test(
+            encoder_name(backend, codec).expect("listed encoder"),
+            backend,
+        ) {
+            TestEncode::Works => true,
+            TestEncode::Fails => false,
+            TestEncode::Blocked(block) => {
+                blocked.store(true, Ordering::Relaxed);
+                failure = Some(block);
+                false
+            }
+        }
+    });
+    failure.map_or(Ok(capability), Err)
+}
+
 /// List compiled encoders, then confirm each hardware encoder with a test
-/// encode (SVT-AV1 is trusted). The first blocked child stops the probe: a
-/// runtime Windows refuses to load is unusable as a whole.
+/// encode (SVT-AV1 is trusted). Each GPU vendor gets its own sequential
+/// worker so test encodes do not compete for that vendor's sessions.
 fn probe_with(
     list_encoders: impl FnOnce() -> ProbeRun,
-    mut test: impl FnMut(&str, EncoderBackend) -> TestEncode,
+    test: impl Fn(&str, EncoderBackend) -> TestEncode + Sync,
+    vendors: Option<&[u32]>,
 ) -> FfmpegProbe {
     let output = match list_encoders() {
         ProbeRun::Exited(output) if output.status.success() => output,
@@ -509,35 +589,48 @@ fn probe_with(
         }
         ProbeRun::Exited(_) | ProbeRun::Failed => return FfmpegProbe::default(),
     };
-    let listed = parse_available_encoders(&String::from_utf8_lossy(&output.stdout));
-    let mut usable = Vec::with_capacity(listed.len());
-    for (backend, codec) in listed {
-        if !requires_test_encode(backend) {
-            usable.push((backend, codec));
-            continue;
+    let mut listed = parse_available_encoders(&String::from_utf8_lossy(&output.stdout));
+    listed.retain(|&(backend, _)| vendor_present(backend, vendors));
+    let (hardware, software): (Vec<_>, Vec<_>) = group_capabilities(listed)
+        .into_iter()
+        .partition(|cap| cap.backend.is_hardware());
+    let blocked = std::sync::atomic::AtomicBool::new(false);
+    let confirm = |cap| probe_backend(cap, &test, &blocked);
+    let confirmed = std::thread::scope(|scope| {
+        let workers: Vec<_> = hardware
+            .iter()
+            .map(|cap| std::thread::Builder::new().spawn_scoped(scope, || confirm(cap.clone())))
+            .collect();
+        workers
+            .into_iter()
+            .zip(&hardware)
+            .map(|(worker, cap)| match worker {
+                Ok(worker) => worker.join().expect("hardware probe worker"),
+                Err(_) => confirm(cap.clone()),
+            })
+            .collect::<Result<Vec<_>, _>>()
+    });
+    let confirmed = confirmed.and_then(|mut capabilities| {
+        for cap in software {
+            capabilities.push(confirm(cap)?);
         }
-        let Some(name) = encoder_name(backend, codec) else {
-            continue;
-        };
-        match test(name, backend) {
-            TestEncode::Works => usable.push((backend, codec)),
-            TestEncode::Fails => {}
-            TestEncode::Blocked(block) => {
-                return FfmpegProbe {
-                    capabilities: Vec::new(),
-                    blocked: Some(block),
-                };
-            }
-        }
-    }
-    FfmpegProbe {
-        capabilities: group_capabilities(usable),
-        blocked: None,
+        capabilities.retain(|cap| !cap.codecs.is_empty());
+        Ok(capabilities)
+    });
+    match confirmed {
+        Ok(capabilities) => FfmpegProbe {
+            capabilities,
+            blocked: None,
+        },
+        Err(block) => FfmpegProbe {
+            capabilities: Vec::new(),
+            blocked: Some(block),
+        },
     }
 }
 
 /// Probe one located `ffmpeg` binary.
-fn probe_ffmpeg(ffmpeg: &Path) -> FfmpegProbe {
+fn probe_ffmpeg(ffmpeg: &Path, vendors: Option<&[u32]>) -> FfmpegProbe {
     probe_with(
         || {
             let mut cmd = Command::new(ffmpeg);
@@ -545,6 +638,7 @@ fn probe_ffmpeg(ffmpeg: &Path) -> FfmpegProbe {
             run_bounded(cmd)
         },
         |name, backend| test_encode(ffmpeg, name, backend),
+        vendors,
     )
 }
 
@@ -552,11 +646,16 @@ fn probe_ffmpeg(ffmpeg: &Path) -> FfmpegProbe {
 /// FFmpeg is present (the app falls back to the MFT-only matrix), and
 /// `blocked` says when that is because Windows refused to load it.
 pub fn probe_report() -> FfmpegProbe {
-    match discover() {
-        Discovery::Found(ffmpeg) => probe_ffmpeg(&ffmpeg),
+    probe_report_for_discovery(&discover(), adapter_vendors().as_deref())
+}
+
+/// Reuse discovery's executable path. Each test subprocess still verifies it.
+pub fn probe_report_for_discovery(discovery: &Discovery, vendors: Option<&[u32]>) -> FfmpegProbe {
+    match discovery {
+        Discovery::Found(ffmpeg) => probe_ffmpeg(ffmpeg, vendors),
         Discovery::Blocked { block, .. } => FfmpegProbe {
             capabilities: Vec::new(),
-            blocked: Some(block),
+            blocked: Some(*block),
         },
         Discovery::Missing => FfmpegProbe::default(),
     }
@@ -680,25 +779,39 @@ mod tests {
 
     #[test]
     fn blocked_encoder_listing_yields_one_blocked_state() {
-        let mut tests = 0;
         let report = probe_with(
             || ProbeRun::Blocked(blocked()),
-            |_, _| {
-                tests += 1;
-                TestEncode::Works
-            },
+            |_, _| panic!("no test encodes after a blocked listing"),
+            None,
         );
         assert_eq!(report.blocked, Some(blocked()));
         assert!(report.capabilities.is_empty());
-        assert_eq!(tests, 0, "no test encodes after a blocked listing");
+    }
+
+    #[test]
+    fn hybrid_adapters_keep_both_vendors_and_skip_absent_vendors() {
+        let report = probe_with(
+            || ProbeRun::Exited(listing_output(ENCODERS)),
+            |_, backend| {
+                assert_ne!(backend, EncoderBackend::Amf);
+                TestEncode::Works
+            },
+            Some(&[0x10de, 0x8086]),
+        );
+        let backends: Vec<_> = report.capabilities.iter().map(|cap| cap.backend).collect();
+        assert!(backends.contains(&EncoderBackend::Nvenc));
+        assert!(backends.contains(&EncoderBackend::QuickSync));
+        assert!(backends.contains(&EncoderBackend::MfSoftware));
+        assert!(!backends.contains(&EncoderBackend::Amf));
     }
 
     #[test]
     fn first_blocked_test_encode_stops_the_probe() {
-        let mut tested = Vec::new();
+        let tested = std::sync::Mutex::new(Vec::new());
         let report = probe_with(
-            || ProbeRun::Exited(listing_output(LISTING)),
+            || ProbeRun::Exited(listing_output(ENCODERS)),
             |name, _| {
+                let mut tested = tested.lock().unwrap();
                 tested.push(name.to_string());
                 if tested.len() == 2 {
                     TestEncode::Blocked(blocked())
@@ -706,13 +819,14 @@ mod tests {
                     TestEncode::Works
                 }
             },
+            Some(&[0x10de]),
         );
         assert_eq!(report.blocked, Some(blocked()));
         assert!(
             report.capabilities.is_empty(),
             "a blocked runtime offers no FFmpeg encoders"
         );
-        assert_eq!(tested.len(), 2, "probing stops at the first block");
+        assert_eq!(tested.into_inner().unwrap(), ["h264_nvenc", "hevc_nvenc"]);
     }
 
     #[test]
@@ -726,12 +840,47 @@ mod tests {
                     TestEncode::Works
                 }
             },
+            None,
         );
         assert_eq!(report.blocked, None);
         let backends: Vec<_> = report.capabilities.iter().map(|c| c.backend).collect();
         assert!(backends.contains(&EncoderBackend::Nvenc));
         assert!(backends.contains(&EncoderBackend::SvtAv1));
         assert!(!backends.contains(&EncoderBackend::Amf));
+    }
+
+    #[test]
+    fn hardware_probes_use_one_worker_per_vendor() {
+        let calls = std::sync::Mutex::new(std::collections::BTreeMap::new());
+        let report = probe_with(
+            || ProbeRun::Exited(listing_output(ENCODERS)),
+            |name, backend| {
+                calls
+                    .lock()
+                    .unwrap()
+                    .entry(backend)
+                    .or_insert_with(Vec::new)
+                    .push((name.to_string(), std::thread::current().id()));
+                TestEncode::Works
+            },
+            None,
+        );
+        assert_eq!(report.capabilities.len(), 5);
+        let calls = calls.into_inner().unwrap();
+        let hardware_threads: std::collections::HashSet<_> = [
+            EncoderBackend::Nvenc,
+            EncoderBackend::Amf,
+            EncoderBackend::QuickSync,
+        ]
+        .into_iter()
+        .map(|backend| {
+            let vendor = &calls[&backend];
+            assert_eq!(vendor.len(), 3);
+            assert!(vendor.iter().all(|(_, thread)| *thread == vendor[0].1));
+            vendor[0].1
+        })
+        .collect();
+        assert_eq!(hardware_threads.len(), 3);
     }
 
     fn listing_output(listing: &str) -> Output {
