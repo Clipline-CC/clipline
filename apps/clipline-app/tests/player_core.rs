@@ -3960,6 +3960,20 @@ fn audio_output_props_context() -> Context {
           out.commands = out.commands.filter((c) => !(c.type === 'dispose' && s.request.keys.includes(c.key)));
           return out;
         }),
+        // An aligned sidecar that ran out just ahead of the playhead is played directly.
+        PlaysEndedElement: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if ((e.type !== 'driftTick' && e.type !== 'snapshot' && e.type !== 'videoPlay') || !e.sidecars) return out;
+          for (const [k, v] of Object.entries(e.sidecars)) {
+            const inst = s.instances[k];
+            if (inst && inst.role === 'active' && !inst.alignment && v.ended && out.state.transport.playing) {
+              out.state.instances[k].alignment = null;
+              out.commands = out.commands.filter((c) => c.key !== k);
+              out.commands.push({ type: 'play', key: k, playId: 99 });
+            }
+          }
+          return out;
+        }),
         // A rate change does not re-plan an outstanding claim.
         RateNoReplan: withReduce((s, e) => {
           const out = Real.reduce(s, e);
@@ -4564,6 +4578,10 @@ fn audio_output_props_context() -> Context {
         const retry = cmds(first, 'play', 'a1')[0];
         if (!retry || retry.playId === play.playId) bad.push('the first rejection did not retry with a new play');
         if (!first.state.instances.a1 || audible(I, first.state, 'a1')) bad.push('the first rejection did not keep a1 claimed');
+        // A user pause and play in between restores the retry.
+        const cycled = I.reduce(I.reduce(first.state, at('videoPause', V(16), { a1: S(16), a2: S(16) })).state,
+          at('videoPlay', V(16, { paused: false }), { a1: S(16), a2: S(16) })).state;
+        if (cycled.instances.a1 && cycled.instances.a1.playRetried) bad.push('a user pause and play did not restore the play retry');
         const second = I.reduce(first.state, at('playRejected', V(16, { paused: false }), { a1: S(16), a2: S(16, { paused: false }) }, { key: 'a1', playId: retry ? retry.playId : 0, errorName: 'NotAllowedError' }));
         if (second.state.instances.a1 || second.state.mode !== 'direct') bad.push('the second rejection did not roll back');
         if (!second.commands.some((c) => c.type === 'report' && c.kind === 'rollback')) bad.push('rollback not reported');
@@ -4805,7 +4823,34 @@ fn audio_output_props_context() -> Context {
         return bad;
       };
 
+      // play() on an ended element restarts it from 0: a sidecar that ran out a few ms
+      // ahead of the playhead is re-planned (seek, then play), never played directly.
+      const endedSidecarIsNeverRestarted = (I) => {
+        const bad = [];
+        let s = fold(I, [
+          { type: 'register', key: 'b1', trackId: 'mic', path: 'p/b1.m4a' },
+          { type: 'instanceReady', key: 'b1', duration: 4.46 },
+          { type: 'promote', keys: ['b1'] },
+          { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 },
+          at('videoPlay', V(4.2, { paused: false }), { b1: S(4.2, { paused: false, duration: 4.46 }) }),
+        ]).s;
+        const ended = S(4.46, { ended: true, paused: true, duration: 4.46 });
+        const tick = I.reduce(s, at('driftTick', V(4.45, { paused: false }), { b1: ended }));
+        const plays = cmds(tick, 'play', 'b1');
+        const seeks = cmds(tick, 'seek', 'b1');
+        if (plays.length && !seeks.length) bad.push('an ended sidecar was played without a seek (restarts it from 0)');
+        // After the playhead passes its end it is exhausted: left alone.
+        const past = I.reduce(s, at('driftTick', V(4.47, { paused: false }), { b1: ended }));
+        if (cmds(past, 'play', 'b1').length) bad.push('an exhausted sidecar was played');
+        // A resume while it sits ended inside its span seeks it first.
+        const paused = I.reduce(s, at('videoPause', V(4.3), { b1: S(4.3, { duration: 4.46 }) })).state;
+        const resume = I.reduce(paused, at('videoPlay', V(4.3, { paused: false }), { b1: S(4.46, { ended: true, paused: true, duration: 4.46 }) }));
+        if (cmds(resume, 'play', 'b1').length && !cmds(resume, 'seek', 'b1').length) bad.push('a resume played an ended sidecar without a seek');
+        return bad;
+      };
+
       return {
+        endedSidecarIsNeverRestarted,
         rollbackCancelsTheRequest,
         promotionWaitsForAlignedPendingSet, promotionChecksLiveSamples, staleResultsCreateNothing,
         supersededRequestDiscardsPending, activeSelectionResets, pendingFailureKeepsActive,
@@ -5014,6 +5059,13 @@ audio_property!(
     audio_end_zone_reopen_property_rejects_a_stranded_end_zone,
     "endZoneReopensWhenRoomReturns",
     "EndZoneNeverReopens"
+);
+
+audio_property!(
+    audio_ended_sidecar_is_never_restarted,
+    audio_ended_sidecar_property_rejects_playing_an_ended_element,
+    "endedSidecarIsNeverRestarted",
+    "PlaysEndedElement"
 );
 
 audio_property!(

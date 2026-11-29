@@ -2401,7 +2401,7 @@ const PlayerCore = (() => {
       if (Math.abs(error) <= tolerance) {
         instance.alignment = null;
         instance.settled = true;
-        if (alignment.kind === "playing") instance.playRetried = false;
+        instance.playRetried = false;
       } else if (own && !retryAlignment(next, key, event, commands, "could not align")) {
         return;
       }
@@ -2422,6 +2422,12 @@ const PlayerCore = (() => {
       const sample = sidecarSample(event, key);
       if (!sample || sample.seeking || !(Number(sample.readyState) >= MEDIA_HAVE_CURRENT_DATA)) continue;
       if (sidecarExhausted(instance, sample, playhead)) continue;
+      if (sample.ended) {
+        // It ran out a little ahead of the playhead; play() would restart it from 0.
+        // Re-plan it (seek, then play) while the playhead is still inside it.
+        if (next.transport.playing) planAlignment(next, key, event, commands);
+        continue;
+      }
       const trigger = next.transport.playing ? AUDIO_ALIGN_DRIFT_TRIGGER_S : AUDIO_ALIGN_PAUSED_DEADBAND_S;
       if (Math.abs(Number(sample.currentTime) - playhead) > trigger) {
         planAlignment(next, key, event, commands);
@@ -2444,7 +2450,12 @@ const PlayerCore = (() => {
       // A prepared instance that has never aligned gets its one initial claim from
       // planPendingClaims, not a play or pause here.
       if (instance.role === "pending" && !instance.settled && !instance.alignment) continue;
+      // A user transport change restores the one play-rejection retry.
+      instance.playRetried = false;
       if (instance.alignment) {
+        planAlignment(next, key, event, commands);
+      } else if (next.transport.playing && sample && sample.ended && !sidecarExhausted(instance, sample, playhead)) {
+        // play() on an ended element restarts it from 0: seek it back first.
         planAlignment(next, key, event, commands);
       } else if (next.transport.playing) {
         commands.push({ type: "setRate", key, rate: next.transport.rate });
