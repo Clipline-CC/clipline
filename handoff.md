@@ -63,9 +63,19 @@ Sharp edges and follow-ups:
   interpolated, then corrected by output latency about 60 ms later (traced +14 ms, then
   -27 ms). Pending evidence is therefore slightly optimistic. A settle window was
   prototyped (-12 ms, but about 1 s per switch) and reverted pending loopback ground truth.
-- **The weakest case** is the switch from direct playback into sidecars: about -50 ms by
-  `currentTime`, -16 to -40 ms by frames. It is within lip-sync tolerance; worth a
-  follow-up issue.
+- **Muting the video moves its clock.** The switch from direct playback into sidecars lands
+  about -50 ms by `currentTime` (-16 to -40 ms by presented frames). Traced cause: the
+  promotion mutes the video. Chromium then stops timing it by its audio renderer, which
+  compensates for output latency, so `video.currentTime` jumps ~30 ms ahead of the wall
+  clock while presented frames (`requestVideoFrameCallback`) do not move. The prepared set
+  aligned to the pre-mute clock, so it lands ~30 ms behind and stays under `DRIFT_TRIGGER`.
+  `volume = 0` jumps the clock the same way; unmuting reverts only partly, and a seek
+  restores the original basis.
+  Accepted (Neon concurred): 16-40 ms late against frames is far below late-audio
+  detectability. Every mute-based fix adds a 50-300 ms audible dropout. A high-latency
+  output (Bluetooth) would exceed the 0.10 s trigger and be re-aligned anyway.
+  A playbackRate nudge closed only 7 of 30 ms. If it is ever revisited, the preferred fix
+  is pre-compensation: measure the jump on the first direct-to-sidecars mute (#303).
 - **Payload field name.** Every event's `sidecars` field is the live samples, so payloads
   must not reuse that name (`prepareFinished` carries `files`).
 - **Not driven by automation:** hide-to-tray/restore, cancelling a switch, and Play during
