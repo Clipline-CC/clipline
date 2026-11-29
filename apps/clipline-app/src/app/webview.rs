@@ -146,33 +146,8 @@ pub(crate) fn webview2_runtime_registry_keys() -> [String; 3] {
     ]
 }
 
-pub(crate) fn parse_reg_pv_output(output: &str) -> Option<String> {
-    output.lines().find_map(|line| {
-        let mut fields = line.split_whitespace();
-        let name = fields.next()?;
-        let kind = fields.next()?;
-        if !name.eq_ignore_ascii_case("pv") || !kind.eq_ignore_ascii_case("REG_SZ") {
-            return None;
-        }
-        let value = fields.collect::<Vec<_>>().join(" ");
-        (!value.is_empty()).then_some(value)
-    })
-}
-
 pub(crate) fn query_registry_pv(key: &str) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let output = std::process::Command::new("reg.exe")
-        .args(["query", key, "/v", "pv"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_reg_pv_output(&String::from_utf8_lossy(&output.stdout))
+    crate::windows::registry::read_string(key, "pv")
 }
 
 pub(crate) fn webview2_runtime_diagnostic() -> String {
@@ -294,19 +269,6 @@ mod tests {
         assert_eq!(
             classify_webview_getter_error(&err),
             WebviewRepairNoticeReason::GetterFailedToReceiveMessage
-        );
-    }
-
-    #[test]
-    fn parses_webview2_runtime_version_from_reg_output() {
-        let output = r#"
-HKEY_CURRENT_USER\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}
-    pv    REG_SZ    120.0.2210.55
-"#;
-
-        assert_eq!(
-            parse_reg_pv_output(output).as_deref(),
-            Some("120.0.2210.55")
         );
     }
 }

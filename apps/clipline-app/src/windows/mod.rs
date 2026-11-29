@@ -2,6 +2,7 @@
 
 mod credential_store;
 mod error_mode;
+pub(crate) mod registry;
 mod webview_memory;
 
 use std::ffi::{c_void, OsStr};
