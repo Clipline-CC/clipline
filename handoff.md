@@ -4,6 +4,14 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-11-29) — offline clip quota protection in PR #307
+
+Quota protection resolves an offline clip's stored Windows path through its reparse point
+using a metadata-only handle. The Windows Cloud Files tests cover both a differently cased
+alias that must stay protected and two case-distinct entries that quota can handle separately.
+If Windows cannot resolve a known offline clip's path, quota cleanup returns an error before
+deleting clips.
+
 ## Checkpoint (2026-11-28): review audio alignment (#110) on `feat/review-audio-alignment`
 
 Review audio sidecars are never audible while out of alignment with the video, on every

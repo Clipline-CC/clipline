@@ -19,6 +19,9 @@ use crate::ownership::is_managed_clip_with;
 #[cfg(all(test, windows))]
 #[path = "windows/cloud_fixture.rs"]
 mod cloud_fixture;
+#[cfg(windows)]
+#[path = "windows/placeholder_path.rs"]
+mod placeholder_path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageStatus {
@@ -67,13 +70,9 @@ impl ClipFile {
 /// Clips live at the root (legacy) or one level down in session folders.
 pub(crate) fn inventory(dir: &Path, include: Option<&Path>) -> io::Result<Vec<ClipFile>> {
     let mut clips = Vec::new();
-    let canonical = include.and_then(resolve_clip_path);
+    let canonical = include.map(resolve_protected_clip).transpose()?;
     visit_media_dirs(dir, |media_dir| {
-        collect_clips(
-            media_dir,
-            include.map(|path| (path, canonical.as_deref().unwrap_or(path))),
-            &mut clips,
-        )
+        collect_clips(media_dir, include.zip(canonical.as_deref()), &mut clips)
     })?;
     Ok(clips)
 }
@@ -168,12 +167,14 @@ pub(crate) fn collect_clips(
     Ok(())
 }
 
-fn resolve_clip_path(path: &Path) -> Option<PathBuf> {
+fn resolve_protected_clip(path: &Path) -> io::Result<PathBuf> {
+    #[cfg(windows)]
     if fs::symlink_metadata(path).is_ok_and(|meta| is_cloud_placeholder(&meta)) {
-        Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
-    } else {
-        path.canonicalize().ok()
+        // If the stored spelling cannot be determined, stop before quota GC
+        // can mistake the protected clip for a deletion candidate.
+        return placeholder_path::canonicalize(path);
     }
+    Ok(path.canonicalize().unwrap_or_else(|_| path.to_owned()))
 }
 
 pub(crate) fn status_from_clips(clips: &[ClipFile], quota_bytes: Option<u64>) -> StorageStatus {
@@ -241,11 +242,13 @@ pub(crate) fn delete_inventoried_clip_with(
 }
 
 pub(crate) fn is_within_media_root(path: &Path, media_root: &Path) -> bool {
-    if let Some(path) = resolve_clip_path(path) {
-        return path.starts_with(media_root);
+    if !fs::symlink_metadata(path).is_ok_and(|meta| is_cloud_placeholder(&meta)) {
+        if let Ok(path) = path.canonicalize() {
+            return path.starts_with(media_root);
+        }
     }
-    // The inventoried MP4 may already be gone (rename/delete race). Fall back
-    // to the parent directory so containment still holds for AlreadyGone.
+    // Use the parent for offline clips and clips that may have already moved
+    // or vanished since inventory.
     let Some(parent) = path.parent() else {
         return false;
     };
@@ -284,20 +287,73 @@ fn inventory_excludes_directories_named_like_sidecars() {
 
 #[cfg(windows)]
 #[test]
+fn quota_protects_offline_clip_with_differently_cased_path() {
+    let dir = TestDir::new("clipline-storage", "protect-offline-clip");
+    let Some(_sync_root) = register_test_sync_root(dir.path()) else {
+        return;
+    };
+    let clip = write_owned(&dir, "clips/Clip.mp4", 17);
+    cloud_fixture::convert_to_placeholder(&clip, true).unwrap();
+    let protect = clip.with_file_name("clip.mp4");
+    assert!(is_cloud_placeholder(&fs::symlink_metadata(&protect).unwrap()));
+
+    let report = crate::enforce_quota(clip.parent().unwrap(), Some(0), Some(&protect)).unwrap();
+
+    assert_eq!(report.deleted_clips, 0, "the offline clip is protected");
+    assert!(report.status.is_over_quota());
+    assert!(is_cloud_placeholder(&fs::symlink_metadata(&clip).unwrap()));
+}
+
+#[cfg(windows)]
+#[test]
+fn quota_distinguishes_offline_clips_that_differ_only_by_case() {
+    let dir = TestDir::new("clipline-storage", "protect-offline-case-sensitive");
+    let Some(_sync_root) = register_test_sync_root(dir.path()) else {
+        return;
+    };
+    let library = dir.path().join("clips");
+    fs::create_dir(&library).unwrap();
+    if !enable_case_sensitivity(&library) {
+        return;
+    }
+    let other = write_owned(&dir, "clips/Clip.mp4", 29);
+    let protect = write_owned(&dir, "clips/clip.mp4", 17);
+    for clip in [&other, &protect] {
+        cloud_fixture::convert_to_placeholder(clip, true).unwrap();
+        assert!(is_cloud_placeholder(&fs::symlink_metadata(clip).unwrap()));
+    }
+
+    let report = crate::enforce_quota(&library, Some(17), Some(&protect)).unwrap();
+
+    assert_eq!(report.deleted_clips, 1);
+    assert_eq!(report.freed_bytes, 29);
+    assert!(!other.exists());
+    assert!(is_cloud_placeholder(&fs::symlink_metadata(&protect).unwrap()));
+}
+
+#[cfg(windows)]
+fn register_test_sync_root(path: &Path) -> Option<cloud_fixture::SyncRoot> {
+    match cloud_fixture::SyncRoot::register(path) {
+        Ok(root) => Some(root),
+        // CI hosts may have a temporary volume without Cloud Files support.
+        Err(0x8007_0001 | 0x8007_0032 | 0x8007_017b) => {
+            eprintln!("Cloud Files is unavailable on the temporary volume");
+            None
+        }
+        Err(result) => panic!("CfRegisterSyncRoot failed: {result:#010x}"),
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn reparse_sidecars_prove_ownership_count_toward_quota_and_are_deleted() {
     use std::os::windows::fs::MetadataExt;
 
     const REPARSE: u32 = 0x400;
     const ARCHIVE: u32 = 0x20;
     let dir = TestDir::new("clipline-storage", "cloud-sidecars");
-    let _sync_root = match cloud_fixture::SyncRoot::register(dir.path()) {
-        Ok(root) => root,
-        // CI hosts may have a temporary volume without Cloud Files support.
-        Err(0x8007_0001 | 0x8007_0032 | 0x8007_017b) => {
-            eprintln!("Cloud Files is unavailable on the temporary volume");
-            return;
-        }
-        Err(result) => panic!("CfRegisterSyncRoot failed: {result:#010x}"),
+    let Some(_sync_root) = register_test_sync_root(dir.path()) else {
+        return;
     };
     let library = dir.path().join("clips");
     fs::create_dir(&library).unwrap();
@@ -384,14 +440,7 @@ fn inventory_and_wipe_exclude_junctions_named_like_sidecars() {
 #[test]
 fn quota_respects_sidecar_case_in_a_case_sensitive_directory() {
     let dir = TestDir::new("clipline-storage", "case-sensitive-sidecar");
-    let enabled = std::process::Command::new("fsutil")
-        .args(["file", "setCaseSensitiveInfo"])
-        .arg(dir.path())
-        .arg("enable")
-        .output()
-        .is_ok_and(|result| result.status.success());
-    if !enabled {
-        eprintln!("case-sensitive directories are unavailable");
+    if !enable_case_sensitivity(dir.path()) {
         return;
     }
     let owned = write_owned(&dir, "Match.mp4", 17);
@@ -405,6 +454,20 @@ fn quota_respects_sidecar_case_in_a_case_sensitive_directory() {
     assert_eq!(report.deleted_clips, 1);
     assert!(!owned.exists());
     assert!(unrelated.exists());
+}
+
+#[cfg(windows)]
+fn enable_case_sensitivity(path: &Path) -> bool {
+    let enabled = std::process::Command::new("fsutil")
+        .args(["file", "setCaseSensitiveInfo"])
+        .arg(path)
+        .arg("enable")
+        .output()
+        .is_ok_and(|result| result.status.success());
+    if !enabled {
+        eprintln!("case-sensitive directories are unavailable");
+    }
+    enabled
 }
 
 #[cfg(any(unix, windows))]
