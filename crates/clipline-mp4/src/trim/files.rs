@@ -1,4 +1,6 @@
 use std::fs::{File, OpenOptions};
+use std::io::BufReader;
+#[cfg(test)]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -128,12 +130,15 @@ pub fn remux_with_mixed_audio_track_file(
 
     let selected_audio = selected_audio_tracks(&movie, &selected);
     let mut spool = OwnedTempFile::create_near(target, "mix")?;
+    let mut audio_sources = selected_audio
+        .iter()
+        .map(|_| File::open(source).map(|file| BufReader::with_capacity(64 * 1024, file)))
+        .collect::<Result<Vec<_>, _>>()?;
     let mixed = mix_selected_opus_audio_tracks_to_spool(
-        &mut source_file,
+        &mut audio_sources,
         &selected_audio,
         spool.file_mut(),
     )?;
-    spool.file_mut().flush()?;
 
     let mut tracks = Vec::new();
     let mut per_track = Vec::new();
@@ -157,7 +162,7 @@ pub fn remux_with_mixed_audio_track_file(
             );
         }
     }
-    if !mixed.samples.is_empty() {
+    if !mixed.samples.is_empty() || tracks.is_empty() {
         tracks.push(TrackConfig::Audio(mixed.cfg));
         per_track.push(mixed.samples);
         starts.push(mixed.start_ticks);

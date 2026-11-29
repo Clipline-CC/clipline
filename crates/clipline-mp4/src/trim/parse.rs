@@ -3,8 +3,8 @@ use std::io::{Read, Seek, SeekFrom};
 use crate::walker::{BoxInfo, children, find, walk};
 use crate::{AudioTrackConfig, TrackConfig, VideoCodecParams, VideoTrackConfig};
 use super::model::{
-    MediaTrackCounts, MediaVideoCodec, ParsedMovie, ParsedTrack, SampleRecord, TrimError,
-    rescale_ticks,
+    rescale_ticks_nearest, MediaTrackCounts, MediaVideoCodec, ParsedMovie, ParsedTrack,
+    SampleRecord, TrimError,
 };
 use super::tables::{
     MAX_PARSED_SAMPLES,
@@ -149,9 +149,6 @@ fn parse_track(
     let stbl = require_child(input, &minf, b"stbl")?;
     let samples = parse_sample_table(input, &stbl, source_len)?;
     let samples = apply_track_edit_list(input, trak, samples, timescale, movie_timescale)?;
-    if samples.is_empty() {
-        return Err(TrimError::Unsupported("track has no samples".into()));
-    }
     Ok(ParsedTrack {
         cfg,
         timescale,
@@ -168,10 +165,13 @@ struct ParsedEdit {
 fn apply_track_edit_list(
     input: &[u8],
     trak: &BoxInfo,
-    samples: Vec<SampleRecord>,
+    mut samples: Vec<SampleRecord>,
     track_timescale: u32,
     movie_timescale: u32,
 ) -> Result<Vec<SampleRecord>, TrimError> {
+    if samples.is_empty() {
+        return Ok(samples);
+    }
     let Some(edts) = child(input, trak, b"edts") else {
         return Ok(samples);
     };
@@ -181,14 +181,15 @@ fn apply_track_edit_list(
         return Err(TrimError::Corrupt("empty elst".into()));
     }
 
-    let mut output = Vec::with_capacity(samples.len());
+    let mut output_len = 0;
+    let mut output_end = 0;
     let mut presentation_cursor_movie = 0_u64;
     let mut previous_media_end = 0_u64;
     let mut saw_media = false;
     let mut sample_cursor = 0_usize;
     for edit in edits {
         let presentation_start =
-            rescale_ticks(presentation_cursor_movie, movie_timescale, track_timescale)?;
+            rescale_ticks_nearest(presentation_cursor_movie, movie_timescale, track_timescale)?;
         presentation_cursor_movie = presentation_cursor_movie
             .checked_add(edit.duration_movie_ts)
             .ok_or_else(|| TrimError::Corrupt("edit-list duration overflow".into()))?;
@@ -202,56 +203,71 @@ fn apply_track_edit_list(
                 "overlapping or backward edit-list media ranges".into(),
             ));
         }
-        let first = sample_cursor + samples[sample_cursor..]
-            .iter()
-            .position(|sample| sample.start_ticks == media_start)
-            .ok_or_else(|| {
-                TrimError::Unsupported("edit-list media time begins within a sample".into())
-            })?;
+        let first = sample_cursor
+            + samples[sample_cursor..]
+                .binary_search_by_key(&media_start, |sample| sample.start_ticks)
+                .map_err(|_| {
+                    TrimError::Unsupported("edit-list media time begins within a sample".into())
+                })?;
         let duration_scaled = u128::from(edit.duration_movie_ts) * u128::from(track_timescale);
-        let duration_scale = u128::from(movie_timescale);
-        let mut copied = 0_usize;
-        for sample in samples.iter().skip(first) {
-            let relative_start = sample
-                .start_ticks
-                .checked_sub(media_start)
-                .ok_or_else(|| TrimError::Unsupported("backward edit-list media range".into()))?;
-            if u128::from(relative_start) * duration_scale >= duration_scaled {
-                break;
-            }
-            let mut mapped = sample.clone();
-            mapped.start_ticks = presentation_start
-                .checked_add(relative_start)
+        let end_scaled = |sample: &SampleRecord| {
+            let relative_end = (sample.start_ticks - media_start) + u64::from(sample.duration);
+            u128::from(relative_end) * u128::from(movie_timescale)
+        };
+        let suffix = &samples[first..];
+        let before = suffix.partition_point(|sample| end_scaled(sample) < duration_scaled);
+        // Successive edit endpoints can each be rounded in the movie clock.
+        // Choose the nearest sample boundary within one movie tick of error.
+        let (last, _) = [before.checked_sub(1), Some(before)]
+            .into_iter()
+            .flatten()
+            .filter_map(|index| {
+                suffix
+                    .get(index)
+                    .map(|sample| (first + index, end_scaled(sample).abs_diff(duration_scaled)))
+            })
+            .min_by_key(|&(_, error)| error)
+            .filter(|&(_, error)| error < u128::from(track_timescale))
+            .ok_or_else(|| {
+                TrimError::Unsupported(
+                    "edit-list media segment must end on a sample boundary".into(),
+                )
+            })?;
+        previous_media_end = samples[last].start_ticks + u64::from(samples[last].duration);
+        let presentation_start = if presentation_start < output_end
+            && u128::from(output_end - presentation_start) * u128::from(movie_timescale)
+                <= u128::from(track_timescale)
+        {
+            output_end
+        } else {
+            presentation_start
+        };
+        if presentation_start < output_end {
+            return Err(TrimError::Unsupported(
+                "overlapping edit-list presentation ranges".into(),
+            ));
+        }
+        for index in first..=last {
+            let mut sample = samples[index].clone();
+            sample.start_ticks = presentation_start
+                .checked_add(sample.start_ticks - media_start)
                 .ok_or_else(|| TrimError::Corrupt("mapped sample time overflow".into()))?;
-            output.push(mapped);
-            copied += 1;
+            samples[output_len] = sample;
+            output_len += 1;
         }
-        if copied == 0 {
-            return Err(TrimError::Unsupported(
-                "edit-list media segment contains no complete sample start".into(),
-            ));
-        }
-        previous_media_end = samples[first + copied - 1]
-            .start_ticks
-            .checked_add(u64::from(samples[first + copied - 1].duration))
-            .ok_or_else(|| TrimError::Corrupt("sample end overflow".into()))?;
-        let presented_media = previous_media_end
-            .checked_sub(media_start)
-            .ok_or_else(|| TrimError::Unsupported("backward edit-list media range".into()))?;
-        if u128::from(presented_media) * u128::from(movie_timescale) != duration_scaled {
-            return Err(TrimError::Unsupported(
-                "edit-list media segment must end on a sample boundary".into(),
-            ));
-        }
+        output_end = presentation_start
+            .checked_add(previous_media_end - media_start)
+            .ok_or_else(|| TrimError::Corrupt("mapped sample time overflow".into()))?;
         saw_media = true;
-        sample_cursor = first + copied;
+        sample_cursor = last + 1;
     }
-    if output.is_empty() {
+    if output_len == 0 {
         return Err(TrimError::Unsupported(
             "edit list presents no track samples".into(),
         ));
     }
-    Ok(output)
+    samples.truncate(output_len);
+    Ok(samples)
 }
 
 fn parse_elst(input: &[u8], elst: &BoxInfo) -> Result<Vec<ParsedEdit>, TrimError> {
@@ -358,7 +374,7 @@ fn parse_stsd(
     let entry = read_box_at(input, p + 8, stsd_end)?;
     match &handler {
         b"vide" => parse_video_stsd(input, &entry, timescale),
-        b"soun" => parse_audio_stsd(input, &entry),
+        b"soun" => parse_audio_stsd(input, &entry, timescale),
         _ => Err(TrimError::Unsupported(format!(
             "unsupported handler {}",
             fourcc_str(&handler)
@@ -416,7 +432,11 @@ fn parse_video_stsd(
     }))
 }
 
-fn parse_audio_stsd(input: &[u8], entry: &BoxInfo) -> Result<TrackConfig, TrimError> {
+fn parse_audio_stsd(
+    input: &[u8],
+    entry: &BoxInfo,
+    timescale: u32,
+) -> Result<TrackConfig, TrimError> {
     if &entry.fourcc != b"Opus" {
         return Err(TrimError::Unsupported(format!(
             "unsupported audio sample entry {}",
@@ -434,10 +454,10 @@ fn parse_audio_stsd(input: &[u8], entry: &BoxInfo) -> Result<TrackConfig, TrimEr
     let dp = dops.payload_offset as usize;
     let dops_end = box_end(&dops)?;
     let pre_skip = read_u16_bounded(input, dp + 2, dops_end, "dOps")?;
-    let sample_rate = read_u32_bounded(input, dp + 4, dops_end, "dOps")?;
+    let _input_sample_rate = read_u32_bounded(input, dp + 4, dops_end, "dOps")?;
     Ok(TrackConfig::Audio(AudioTrackConfig {
         channels,
-        sample_rate,
+        sample_rate: timescale,
         pre_skip,
     }))
 }
@@ -581,8 +601,14 @@ mod tests {
         use crate::boxes::mp4_box;
         let mut stsz = vec![0; 4];
         stsz.extend_from_slice(&1_u32.to_be_bytes());
-        stsz.extend_from_slice(&2_000_001_u32.to_be_bytes());
-        let trak = mp4_box(*b"trak", mp4_box(*b"mdia", mp4_box(*b"minf", mp4_box(*b"stbl", mp4_box(*b"stsz", stsz)))));
+        stsz.extend_from_slice(&(MAX_PARSED_SAMPLES as u32 / 2 + 1).to_be_bytes());
+        let trak = mp4_box(
+            *b"trak",
+            mp4_box(
+                *b"mdia",
+                mp4_box(*b"minf", mp4_box(*b"stbl", mp4_box(*b"stsz", stsz))),
+            ),
+        );
         let bytes = mp4_box(*b"moov", trak.repeat(2));
         let top = walk(&bytes);
         let kids = children(&bytes, &top[0]);

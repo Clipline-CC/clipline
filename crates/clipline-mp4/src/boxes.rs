@@ -2,10 +2,30 @@
 pub fn mp4_box(fourcc: [u8; 4], payload: Vec<u8>) -> Vec<u8> {
     let size = checked_box_size(payload.len()).expect("MP4 box payload exceeds 32-bit box size");
     let mut out = Vec::with_capacity(size as usize);
-    out.extend_from_slice(&size.to_be_bytes());
-    out.extend_from_slice(&fourcc);
-    out.extend_from_slice(&payload);
+    append_box(&mut out, fourcc, |out| out.extend(payload));
     out
+}
+
+pub(crate) fn append_box(out: &mut Vec<u8>, fourcc: [u8; 4], payload: impl FnOnce(&mut Vec<u8>)) {
+    let start = out.len();
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&fourcc);
+    payload(out);
+    let size =
+        checked_box_size(out.len() - start - 8).expect("MP4 box payload exceeds 32-bit box size");
+    out[start..start + 4].copy_from_slice(&size.to_be_bytes());
+}
+
+pub(crate) fn append_full_box(
+    out: &mut Vec<u8>,
+    fourcc: [u8; 4],
+    version_flags: u32,
+    payload: impl FnOnce(&mut Vec<u8>),
+) {
+    append_box(out, fourcc, |out| {
+        out.extend_from_slice(&version_flags.to_be_bytes());
+        payload(out);
+    });
 }
 
 fn checked_box_size(payload_len: usize) -> Result<u32, &'static str> {
@@ -17,11 +37,12 @@ fn checked_box_size(payload_len: usize) -> Result<u32, &'static str> {
 
 /// Build a "full box": version byte + 24-bit flags precede the payload.
 pub fn full_box(fourcc: [u8; 4], version: u8, flags: u32, payload: Vec<u8>) -> Vec<u8> {
-    let mut p = Vec::with_capacity(4 + payload.len());
-    p.push(version);
-    p.extend_from_slice(&flags.to_be_bytes()[1..4]);
-    p.extend_from_slice(&payload);
-    mp4_box(fourcc, p)
+    let size = checked_box_size(payload.len().saturating_add(4))
+        .expect("MP4 full-box payload exceeds 32-bit box size");
+    let mut out = Vec::with_capacity(size as usize);
+    let version_flags = u32::from(version) << 24 | (flags & 0x00ff_ffff);
+    append_full_box(&mut out, fourcc, version_flags, |out| out.extend(payload));
+    out
 }
 
 /// Chainable big-endian byte builder for box payloads.
