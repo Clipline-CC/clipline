@@ -4764,6 +4764,13 @@ fn audio_output_props_context() -> Context {
         if (early.state.mode === 'sidecars') bad.push('promoted before the video had metadata');
         const woke = I.reduce(early.state, at('videoMetadata', V(40), samplesFor(keys, () => S(40))));
         if (woke.state.mode !== 'sidecars') bad.push('videoMetadata did not wake the aligned set into promotion');
+        // A prepared element first seen playable at a play gets exactly one initial
+        // claim (one seek, one play), not an extra unsought play from the transport.
+        let fresh = I.reduce(source(I), sel('k-m', ['mic']));
+        fresh = I.reduce(fresh.state, at('prepareFinished', V(5), {}, { requestId: startCmd(fresh).requestId, files: files(['mic']) }));
+        const [m] = createdKeys(fresh);
+        const played = I.reduce(fresh.state, at('videoPlay', V(5, { paused: false }), { [m]: S(0, { readyState: 4 }) }));
+        if (cmds(played, 'play', m).length !== 1 || cmds(played, 'seek', m).length !== 1) bad.push('a newly ready prepared element got ' + cmds(played, 'play', m).length + ' plays and ' + cmds(played, 'seek', m).length + ' seeks at a play');
         return bad;
       };
 

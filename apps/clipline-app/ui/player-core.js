@@ -2344,6 +2344,8 @@ const PlayerCore = (() => {
         // pause or a seek re-plans it, and so does room opening up again (the trim
         // end moved or simple trim turned off while playing).
         if (sample && sample.paused && sidecarExhausted(instance, sample, playhead)) {
+          // Deliberately not `settled`: a pending short track is then planned once
+          // more, which seeks it to its end, and it settles there with evidence.
           instance.alignment = null;
         } else if (next.transport.playing && !sidecarExhausted(instance, sample, playhead)
           && playhead + seekLeadOf(instance) * next.transport.rate
@@ -2436,6 +2438,9 @@ const PlayerCore = (() => {
     for (const key of alignableKeys(next)) {
       const instance = next.instances[key];
       const sample = sidecarSample(event, key);
+      // A prepared instance that has never aligned gets its one initial claim from
+      // planPendingClaims, not a play or pause here.
+      if (instance.role === "pending" && !instance.settled && !instance.alignment) continue;
       if (instance.alignment) {
         planAlignment(next, key, event, commands);
       } else if (next.transport.playing) {
@@ -2698,7 +2703,9 @@ const PlayerCore = (() => {
       // While the video seeks, claims wait for `videoSeeked`.
       if (next.transport.videoSeeking) return { state: next, commands };
       for (const key of alignableKeys(next)) {
-        if (next.instances[key].alignment) planAlignment(next, key, event, commands);
+        const instance = next.instances[key];
+        if (instance.role === "pending" && !instance.settled && !instance.alignment) continue;
+        if (instance.alignment) planAlignment(next, key, event, commands);
         else commands.push({ type: "setRate", key, rate });
       }
       return { state: next, commands };
