@@ -1630,7 +1630,7 @@ fn review_player_owns_all_controls() {
     );
     assert!(
         main_js().contains("function setSimpleTrimMode(active)")
-            && main_js().contains("function applyTimelineEditorPreference()")
+            && main_js().contains("function applyTimelineEditorPreference(")
             && main_js().contains("quickTrimRange(")
             && styles_css().contains("#trim-mode-toggle.active"),
         "review timeline must use the simple trim mode"
@@ -2058,7 +2058,7 @@ fn review_player_owns_all_controls() {
             && !styles_css().contains(".game-event-rail ol button.marker-kill .game-event-kind-icon img")
             && !styles_css().contains(".game-event-rail ol button.marker-death .game-event-kind-icon img")
             && styles_css().contains("border: 0;\n  border-radius: 0;\n  background: transparent;")
-            && styles_css().contains("filter:\n    drop-shadow(1px 0 0 rgba(var(--scrim-a-rgb), 0.9))")
+            && styles_css().contains("filter: drop-shadow(0 1px 1px rgba(var(--scrim-a-rgb), 0.9));")
             && styles_css().contains(".game-event-name")
             && styles_css().contains(".game-event-rail:hover .game-event-rail-tab")
             && styles_css().contains("--game-event-rail-pad: 10px;")
@@ -2678,8 +2678,8 @@ fn osu_play_rail_click_holds_selected_play_during_seek() {
             && js.contains("selectGamePlay(index, play.start, play.end);")
             && js.contains("seekTo(play.start, { keepGamePlaySelection: true });")
             && js.contains("if (!options.keepGamePlaySelection) clearGamePlaySelection();")
-            && js.contains("syncGamePlayRail(target, { keepGamePlaySelection: options.keepGamePlaySelection });")
-            && js.contains("playActiveIndex(clipPlays(), currentTime, selectedIndex)"),
+            && js.contains("syncGamePlayRail(current, { keepGamePlaySelection: options.keepGamePlaySelection });")
+            && js.contains("playActiveIndex(normalizedReviewPlays(), currentTime, selectedIndex, true)"),
         "Set plays clicks should highlight the clicked play immediately instead of waiting for the video seek to settle"
     );
 }
@@ -2830,30 +2830,133 @@ fn game_event_rail_does_not_run_on_every_animation_frame() {
 }
 
 #[test]
+fn timeline_frames_only_paint_the_playhead_and_follow_playback() {
+    let timeline = read_ui_js("review-timeline.js");
+    let main = read_ui_js("main.js");
+    let review = read_ui_js("review-player.js");
+    let css = styles_css();
+    let start = js_function_body(&timeline, "startPlayheadLoop");
+    let stop = js_function_body(&timeline, "stopPlayheadLoop");
+    assert!(start.contains("requestAnimationFrame") && stop.contains("cancelAnimationFrame"));
+    let paint = js_function_body(&timeline, "paintPlayhead");
+    assert!(paint.contains(".style.transform") && paint.contains("translate3d("));
+    assert!(paint.contains("readout.textContent !=="));
+    for body in [start, paint] {
+        for forbidden in ["getBoundingClientRect", ".style.left", ".style.width", ".style.display", "paintTimeline(", "syncGame", "stopAtTrimEnd"] {
+            assert!(!body.contains(forbidden), "{forbidden} on a playback frame");
+        }
+    }
+    assert!(start.contains("reviewPlayheadTime()") && start.contains("maybeFollow("));
+    assert!(main.contains("video.addEventListener(\"play\", () => {\n  startPlayheadLoop();"));
+    for event in ["ended", "emptied"] {
+        assert!(main.contains(&format!("video.addEventListener(\"{event}\", stopPlayheadLoop);")));
+    }
+    assert!(main.contains("video.addEventListener(\"pause\", () => {\n  stopPlayheadLoop();"));
+    assert!(main.contains("document.addEventListener(\"visibilitychange\", () => {\n  if (document.hidden) {\n    stopPlayheadLoop();"));
+    for name in ["closeReview", "suspendReviewPlayback"] {
+        assert!(js_function_body(&review, name).contains("stopPlayheadLoop();"));
+    }
+    let trim = js_function_body(&timeline, "paintTrim");
+    assert!(trim.contains("!simpleTrimMode") && trim.contains(".style.transform"));
+    for forbidden in [".style.left", ".style.width", ".style.display"] {
+        assert!(!trim.contains(forbidden));
+    }
+    assert_eq!(css_decl_value(css_rule_body(&css, "#playhead"), "will-change"), Some("transform"));
+    for selector in ["#timeline", ".timeline-main"] {
+        assert_eq!(css_decl_value(css_rule_body(&css, selector), "contain"), Some("layout style paint"));
+    }
+}
+
+#[test]
+fn timeline_batches_input_and_builds_layers_off_dom() {
+    let timeline = read_ui_js("review-timeline.js");
+    let main = read_ui_js("main.js");
+    let review = read_ui_js("review-player.js");
+    assert_eq!(main.matches(".addEventListener(\"wheel\", onTimelineWheel").count(), 1);
+    assert!(!main.contains("$(\"ruler\").addEventListener(\"wheel\""));
+    assert!(timeline.contains("typeof ResizeObserver === \"function\""));
+    for name in ["moveDrag", "updateDrag", "panDragFrame"] {
+        assert!(!js_function_body(&timeline, name).contains("getBoundingClientRect"));
+    }
+    for name in ["renderRuler", "renderPlayBlocks", "renderMarkers"] {
+        let body = js_function_body(&timeline, name);
+        assert!(body.contains("createDocumentFragment()") && body.contains("replaceChildren("));
+        assert!(!body.contains("addEventListener("));
+    }
+    assert!(js_function_body(&timeline, "renderMarkers")
+        .contains("if (markers !== renderedMarkerPanel) renderTimelineMarkerPanel(data);"));
+    let bindings = js_function_body(&timeline, "bindTimelineButtons");
+    assert!(bindings.contains("pointerover") && bindings.contains("layer.onclick"));
+    let plays = js_function_body(&timeline, "renderPlayBlocks");
+    assert!(plays.contains("activeGamePlayIndex"));
+    assert!(plays.contains("timeline.appendChild(layer)"), "play blocks share the trim handles' stacking context");
+    let open = js_function_body(&review, "openClip");
+    assert!(open.contains("setTrim(0,") && open.contains("{ paint: false }"));
+    assert_eq!(open.matches("applyView(").count(), 1);
+    let metadata = main.split("video.addEventListener(\"loadedmetadata\",").nth(1).unwrap()
+        .split("$(\"play-toggle\")").next().unwrap();
+    assert!(metadata.contains("video.duration !== timelineViewDuration"), "matching duration metadata reuses the initial timeline build");
+    let rails = read_ui_js("library-rails.js");
+    for name in ["syncGameEventRail", "syncGamePlayRail"] {
+        let sync = js_function_body(&rails, name);
+        assert!(!sync.contains(".forEach(") && !sync.contains("querySelectorAll("));
+        assert!(sync.contains("if (!dragging) row?.scrollIntoView"));
+    }
+    let css = styles_css();
+    for selector in [".marker .glyph.img", ".game-event-rail .game-event-kind-icon img"] {
+        assert_eq!(css_rule_body(&css, selector).matches("drop-shadow(").count(), 1);
+    }
+}
+
+#[test]
+fn player_shortcuts_use_the_logical_playhead_and_respect_group_controls() {
+    let main = read_ui_js("main.js");
+    assert!(main.contains("if (ev.ctrlKey || ev.altKey || ev.metaKey) return;\n  const intent = keyIntent("));
+    for edge in ["set-in", "set-out"] {
+        let intent = main.split(&format!("case \"{edge}\":")).nth(1).unwrap();
+        assert!(intent.starts_with("\n      if (activeGroup()) break;"));
+        assert!(intent.split("break;").nth(1).unwrap().contains("reviewPlayheadTime()"));
+    }
+    let rails = read_ui_js("library-rails.js");
+    let reorder = rails.split("if (!event.altKey || ![\"ArrowUp\", \"ArrowDown\"].includes(event.key)) return;").nth(1).unwrap();
+    assert!(reorder.starts_with("\n      event.stopPropagation();"));
+    let timeline = read_ui_js("review-timeline.js");
+    for name in ["jumpMarker", "zoomAtPlayhead", "setSimpleTrimMode", "startDrag"] {
+        assert!(js_function_body(&timeline, name).contains("reviewPlayheadTime()"));
+    }
+    let play = js_function_body(&timeline, "togglePlay");
+    assert!(play.contains("reviewPlayheadTime() >= trimEnd - 0.05"));
+    assert!(play.find("seekTo(trimStart").unwrap() < play.find("video.play()").unwrap());
+}
+
+#[test]
 fn trim_mode_playback_stops_at_the_out_point() {
     let js = main_js();
     let stop = js_function_body(&js, "stopAtTrimEnd");
     let schedule = js_function_body(&js, "scheduleTrimBoundaryCheck");
+    let pending = js_function_body(&js, "trimBoundarySeekPending");
     let clear = js_function_body(&js, "clearTrimBoundaryCheck");
 
     assert!(
-        js.contains("if (stopAtTrimEnd(current)) return;")
-            && stop.contains(
+        stop.contains(
                 "trimPlaybackStopTime(simpleTrimMode, video.paused, current, trimEnd)",
             )
             && stop.contains("video.pause();")
             && stop.contains("seekTo(stopTime,"),
-        "the shared playback tick should pause and settle exactly on the trim out-point"
+        "trim playback should pause and settle exactly on the trim out-point"
     );
     assert!(
         schedule.contains("video.requestVideoFrameCallback")
             && schedule.contains("stopAtTrimEnd(metadata.mediaTime)")
+            && schedule.contains("trimBoundarySeekPending()")
+            && pending.contains("video.seeking")
+            && pending.contains("reviewSeekState.targetTime < trimEnd")
             && schedule.contains("scheduleTrimBoundaryCheck();")
             && clear.contains("video.cancelVideoFrameCallback(trimBoundaryFrameCallback);")
             && js.contains(
-                "video.addEventListener(\"play\", () => {\n  const current = reviewPlayheadTime();\n  scheduleTrimBoundaryCheck();",
+                "video.addEventListener(\"play\", () => {\n  startPlayheadLoop();\n  const current = reviewPlayheadTime();\n  scheduleTrimBoundaryCheck();",
             )
-            && js.contains("video.addEventListener(\"pause\", () => {\n  clearTrimBoundaryCheck();"),
+            && js.contains("video.addEventListener(\"pause\", () => {\n  stopPlayheadLoop();\n  clearTrimBoundaryCheck();"),
         "trim playback should check every presented video frame instead of relying on coarse timeupdate events"
     );
 }
@@ -4031,15 +4134,10 @@ fn player_metadata_is_in_the_header_and_marker_filters_are_recoverable() {
         );
     }
     let timeline = read_ui_js("review-timeline.js");
-    assert!(timeline.contains("editPoints(timelineMarkers()"));
-    assert_eq!(
-        timeline
-            .matches("const markers = timelineMarkers();")
-            .count(),
-        2,
-        "rendering and marker jumps use the same selection"
-    );
-    assert!(timeline.contains("snapCandidates(clipDuration(), timelineMarkers()"));
+    assert!(timeline.contains("editPoints(timelineMarkerData().timelineMarkers"));
+    assert!(js_function_body(&timeline, "renderMarkers").contains("const data = timelineMarkerData();"));
+    assert!(js_function_body(&timeline, "jumpMarker").contains("timelineMarkerData().timelineMarkers"));
+    assert!(timeline.contains("snapCandidates(clipDuration(), timelineMarkerData().timelineMarkers"));
 }
 
 #[test]
@@ -4245,7 +4343,7 @@ fn timeline_view_and_trim_controls_are_wired() {
     assert!(
         js.contains("MARKER_LEAD_S = 1")
             && js.contains("seekTo(markerTime - MARKER_LEAD_S, { keepGameEventSelection: true });")
-            && js.contains("seekTo(m.t_s - MARKER_LEAD_S);"),
+            && js.contains("seekTo(Number(button.dataset.markerTime) - MARKER_LEAD_S);"),
         "clicking timeline and event-rail markers must start one second before the event"
     );
     assert!(
@@ -4254,8 +4352,8 @@ fn timeline_view_and_trim_controls_are_wired() {
     );
     assert!(
         css.contains(".marker .glyph.img")
-            && css.contains("mask: var(--marker-img) center / contain no-repeat;\n  filter:\n    drop-shadow(1px 0 0 rgba(var(--scrim-a-rgb), 0.9))"),
-        "timeline marker image glyphs must use the same black alpha-outline as event rail icons"
+            && css.contains("mask: var(--marker-img) center / contain no-repeat;\n  filter: drop-shadow(0 1px 1px rgba(var(--scrim-a-rgb), 0.9));"),
+        "timeline marker image glyphs must use the same single shadow as event rail icons"
     );
 }
 

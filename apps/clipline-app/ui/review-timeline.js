@@ -81,12 +81,12 @@ function toggleSettings(open = !settingsOpen) {
   renderVisibleSettingsSection();
 }
 
-function setTrim(start, end) {
+function setTrim(start, end, { paint = true } = {}) {
   const next = resolveTrim(start, end, clipDuration());
   trimStart = next.start;
   trimEnd = next.end;
   $("trim-summary").textContent = trimSummary(trimStart, trimEnd);
-  paintTimeline();
+  if (paint) paintTimeline();
 }
 
 function stopAtTrimEnd(current) {
@@ -111,11 +111,16 @@ function scheduleTrimBoundaryCheck() {
       || typeof video.requestVideoFrameCallback !== "function") return;
   trimBoundaryFrameCallback = video.requestVideoFrameCallback((_now, metadata) => {
     trimBoundaryFrameCallback = 0;
-    if (!stopAtTrimEnd(metadata.mediaTime)) scheduleTrimBoundaryCheck();
+    if (trimBoundarySeekPending() || !stopAtTrimEnd(metadata.mediaTime)) scheduleTrimBoundaryCheck();
   });
 }
 
-function applyTimelineEditorPreference() {
+function trimBoundarySeekPending() {
+  return video.seeking
+    || (reviewSeekState.targetTime !== null && reviewSeekState.targetTime < trimEnd);
+}
+
+function applyTimelineEditorPreference({ paint = true } = {}) {
   const deck = document.querySelector(".deck");
   if (!deck) return;
   const group = Boolean(activeGroup());
@@ -138,7 +143,7 @@ function applyTimelineEditorPreference() {
   $("timeline").title = simpleTrimMode
     ? "Drag the handles to trim · drag the selection to slide · click to seek"
     : "Click to seek · press Clip to create a clip";
-  paintTimeline();
+  if (paint) paintTimeline();
 }
 
 // Zoom and pan follow Clip mode, except in group review: that mode has no
@@ -158,7 +163,7 @@ function setSimpleTrimMode(active) {
   simpleTrimMode = !!active;
   if (simpleTrimMode && currentClip) {
     const dur = clipDuration();
-    const range = quickTrimRange(video.currentTime || 0, dur);
+    const range = quickTrimRange(reviewPlayheadTime(), dur);
     setTrim(range.start, range.end);
     if (dur > 0) {
       noteViewActivity();
@@ -180,6 +185,11 @@ function timelineView() {
 
 function resetZoom() {
   endDrag({ resume: false });
+  timelinePlayBlocks.clear();
+  if (!currentClip) {
+    cachedReviewTimelineData = null;
+    renderedMarkerPanel = null;
+  }
   zoomStart = 0;
   zoomSpan = 0;
 }
@@ -188,15 +198,18 @@ function resetZoom() {
 // span back to the zoomed-out sentinel), then re-render everything the window
 // affects. Every zoom/pan/fit/follow path routes through here so the ruler,
 // markers, track, and navigator can never drift out of sync.
-function applyView(next) {
+var timelineViewDuration = null;
+
+function applyView(next, { paint = true } = {}) {
   const dur = clipDuration();
   const v = clampView(next.start, next.span, dur);
+  timelineViewDuration = dur;
   zoomStart = v.start;
   zoomSpan = dur > 0 && v.span >= dur ? 0 : v.span;
   renderRuler();
   renderPlayBlocks();
   renderMarkers();
-  paintTimeline();
+  if (paint) paintTimeline();
 }
 
 // After a manual view change (wheel zoom/pan, zoom buttons, navigator drag) hold
@@ -219,6 +232,7 @@ function maybeFollow(playhead) {
   const next = followView(v.start, v.span, clipDuration(), playhead, DEFAULT_FOLLOW_MODE);
   if (Math.abs(next.start - v.start) > 1e-3 || Math.abs(next.span - v.span) > 1e-3) {
     applyView(next);
+    return true;
   }
 }
 
@@ -230,7 +244,7 @@ function zoomAtPlayhead(factor) {
   if (!(dur > 0)) return;
   noteViewActivity();
   const v = timelineView();
-  const ph = clampTime(video.currentTime || 0, dur);
+  const ph = reviewPlayheadTime();
   const frac = v.span > 0 ? Math.max(0, Math.min(1, (ph - v.start) / v.span)) : 0.5;
   applyView(zoomView(v.start, v.span, dur, frac, factor, MIN_VIEW_SPAN_S));
 }
@@ -263,35 +277,86 @@ function stepFrame(dir) {
 
 // Jump to the previous/next edit point (clip ends, trim edges, markers).
 function jumpEdit(direction) {
-  const points = editPoints(timelineMarkers(), trimStart, trimEnd, clipDuration());
+  const points = editPoints(timelineMarkerData().timelineMarkers, trimStart, trimEnd, clipDuration());
   const current = reviewPlayheadTime();
   const target = direction > 0 ? nextMarker(points, current) : prevMarker(points, current);
   if (target) seekTo(target.t_s);
 }
 
-function paintTimeline() {
+var timelineRect = null;
+var timelineResizeObserver = null;
+var paintedTrim = null;
+var playheadFrame = 0;
+
+function refreshTimelineRect() {
+  const timeline = $("timeline");
+  timelineRect = timeline.getBoundingClientRect();
+  if (!timelineResizeObserver && typeof ResizeObserver === "function") {
+    timelineResizeObserver = new ResizeObserver(() => {
+      refreshTimelineRect();
+      if (currentClip) paintTimeline();
+    });
+    timelineResizeObserver.observe(timeline);
+  }
+  return timelineRect;
+}
+
+function paintPlayhead(current) {
+  const view = timelineView();
+  const width = timelineRect?.width || 0;
+  const x = percentForView(current, view.start, view.span) * width / 100;
+  $("playhead").style.transform = `translate3d(${x}px, 0, 0)`;
+  const readout = $("time-readout");
+  const text = `${fmtTenths(current)} / ${fmtTenths(clipDuration())}`;
+  if (readout.textContent !== text) readout.textContent = text;
+}
+
+function paintTrim() {
+  if (!simpleTrimMode) {
+    paintedTrim = null;
+    return;
+  }
   const dur = clipDuration();
   const view = timelineView();
-  const current = dur ? clampTime(reviewPlayheadTime(), dur) : 0;
-  // Off-window positions fall outside 0–100% and are clipped by the track; the
-  // dimmed trim ends are clamped so they fill the visible side they cover.
-  const pct = (t) => percentForView(t, view.start, view.span);
-  const edge = (t) => Math.max(0, Math.min(100, pct(t)));
-  $("time-readout").textContent = `${fmtTenths(current)} / ${fmtTenths(dur)}`;
-  $("playhead").style.left = `${pct(current)}%`;
-  $("dim-in").style.width = `${edge(trimStart)}%`;
-  $("dim-out").style.width = `${100 - edge(trimEnd)}%`;
-  $("handle-in").style.left = `${pct(trimStart)}%`;
-  $("handle-out").style.left = `${pct(trimEnd)}%`;
-  // The slide strip only appears when there's an actual selection to move (not
-  // the whole clip), so the top of the track still scrubs by default.
-  const band = $("trim-band");
+  const width = timelineRect?.width || 0;
+  const key = `${trimStart}|${trimEnd}|${view.start}|${view.span}|${dur}|${width}`;
+  if (key === paintedTrim) return;
+  paintedTrim = key;
+  const inFrac = percentForView(trimStart, view.start, view.span) / 100;
+  const outFrac = percentForView(trimEnd, view.start, view.span) / 100;
+  const left = Math.max(0, Math.min(1, inFrac));
+  const right = Math.max(0, Math.min(1, outFrac));
+  $("dim-in").style.transform = `scaleX(${left})`;
+  $("dim-out").style.transform = `scaleX(${1 - right})`;
+  $("handle-in").style.transform = `translate3d(${inFrac * width}px, 0, 0)`;
+  $("handle-out").style.transform = `translate3d(${outFrac * width}px, 0, 0)`;
   const full = !dur || (trimStart <= 0.05 && trimEnd >= dur - 0.05);
-  band.style.display = full ? "none" : "block";
-  if (!full) {
-    band.style.left = `${pct(trimStart)}%`;
-    band.style.width = `${Math.max(0, pct(trimEnd) - pct(trimStart))}%`;
+  $("trim-band").style.transform = `translate3d(${left * width}px, 0, 0) scaleX(${full ? 0 : right - left})`;
+}
+
+function paintTimeline() {
+  if (!timelineRect) refreshTimelineRect();
+  const current = reviewPlayheadTime();
+  paintPlayhead(current);
+  paintTrim();
+}
+
+function startPlayheadLoop() {
+  if (playheadFrame || !currentClip || video.paused || video.ended || document.hidden) return;
+  if (!timelineRect) refreshTimelineRect();
+  function frame() {
+    playheadFrame = 0;
+    if (!currentClip || video.paused || video.ended || document.hidden) return;
+    const current = reviewPlayheadTime();
+    if (!maybeFollow(current)) paintPlayhead(current);
+    playheadFrame = requestAnimationFrame(frame);
   }
+  playheadFrame = requestAnimationFrame(frame);
+}
+
+function stopPlayheadLoop() {
+  if (playheadFrame) cancelAnimationFrame(playheadFrame);
+  playheadFrame = 0;
 }
 
 // Per-event glyphs for the marker pins, keyed by EventKind. Kept here (DOM
@@ -344,17 +409,95 @@ function markerImageForKind(kind, presentation) {
   return PlayerCore.safeMarkerImage(configured) || PlayerCore.safeMarkerImage(fallback);
 }
 
+var cachedReviewTimelineData = null;
+var renderedMarkerPanel = null;
+var timelinePlayBlocks = new Map();
+
+function reviewTimelineData() {
+  const path = currentClip?.path;
+  const markers = currentClip?.markers;
+  const settings = gamePluginSettings[currentClip?.game?.id]?.review;
+  const presentation = currentPluginPresentation();
+  const cached = cachedReviewTimelineData;
+  if (cached && cached.path === path && cached.markers === markers
+      && cached.settings === settings && cached.presentation === presentation) return cached;
+  cachedReviewTimelineData = { path, markers, settings, presentation };
+  return cachedReviewTimelineData;
+}
+
+function timelineMarkerData() {
+  const data = reviewTimelineData();
+  const filterKey = JSON.stringify([timelineMarkerFilter.defaultVisible, [...timelineMarkerFilter.categories]]);
+  if (data.filterKey !== filterKey) {
+    data.clipMarkers ??= clipMarkers();
+    data.timelineMarkers = PlayerCore.filterTimelineMarkers(data.clipMarkers, timelineMarkerFilter, data.presentation);
+    data.filterKey = filterKey;
+  }
+  return data;
+}
+
+function cachedMatchEventMarkers() {
+  const data = reviewTimelineData();
+  return data.matchEventMarkers ??= clipMatchEventMarkers();
+}
+
+function normalizedReviewPlays() {
+  const data = reviewTimelineData();
+  // Match the rail's index order even when metadata later corrects the duration.
+  const duration = Number.isFinite(currentClip?.duration_s)
+    ? currentClip.duration_s
+    : currentClip?.markers?.duration_s || 0;
+  if (data.playDuration !== duration) {
+    data.plays = PlayerCore.normalizedPlays(clipPlays(), duration);
+    data.playDuration = duration;
+  }
+  return data.plays;
+}
+
+function bindTimelineButtons(layer, selector, activate) {
+  if (layer.onclick) return;
+  layer.addEventListener("pointerdown", (ev) => {
+    if (ev.target.closest(selector)) ev.stopPropagation();
+  });
+  layer.addEventListener("pointerover", (ev) => {
+    const button = ev.target.closest(selector);
+    if (button && !button.title) button.title = button.getAttribute("aria-label");
+  });
+  layer.onclick = (ev) => {
+    const button = ev.target.closest(selector);
+    if (!button) return;
+    ev.stopPropagation();
+    activate(button);
+  };
+}
+
+function playTimelineBlock(button) {
+  const index = Number(button.dataset.gamePlayIndex);
+  const play = normalizedReviewPlays()[index];
+  if (!play) return;
+  selectGamePlay(index, play.start, play.end);
+  seekTo(play.start, { keepGamePlaySelection: true });
+  video.play().catch(() => syncPlayState());
+}
+
 function renderPlayBlocks() {
   const layer = $("play-block-layer");
   if (!layer) return;
-  layer.replaceChildren();
+  // Keep handles above play blocks inside the timeline's paint containment.
+  const timeline = $("timeline");
+  if (layer.parentElement !== timeline) timeline.appendChild(layer);
+  bindTimelineButtons(layer, ".play-block", playTimelineBlock);
+  timelinePlayBlocks.clear();
+  const fragment = document.createDocumentFragment();
   const dur = clipDuration();
-  const plays = clipPlays();
-  if (!(dur > 0) || !plays.length) return;
+  if (!(dur > 0)) {
+    layer.replaceChildren();
+    return;
+  }
   const view = timelineView();
-  playBlocks(plays, dur).forEach((play, index) => {
-    const left = percentForView(play.start, view.start, view.span);
-    const right = percentForView(play.end, view.start, view.span);
+  normalizedReviewPlays().forEach((play, index) => {
+    const left = percentForView(clampTime(play.start, dur), view.start, view.span);
+    const right = percentForView(clampTime(play.end, dur), view.start, view.span);
     if (right < -2 || left > 102) return;
     const block = document.createElement("button");
     block.type = "button";
@@ -365,22 +508,21 @@ function renderPlayBlocks() {
     block.setAttribute("data-game-play-index", String(index));
     block.style.left = `${left}%`;
     block.style.width = `${Math.max(0.4, right - left)}%`;
-    block.title = `${play.title}\n${play.details}\n${fmtTenths(play.start)}-${fmtTenths(play.end)}`;
-    block.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-    block.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      selectGamePlay(index, play.start, play.end);
-      seekTo(play.start, { keepGamePlaySelection: true });
-      video.play().catch(() => syncPlayState());
-    });
-    layer.appendChild(block);
+    block.setAttribute("aria-label", `${play.title}\n${play.details}\n${fmtTenths(play.start)}-${fmtTenths(play.end)}`);
+    if (index === activeGamePlayIndex) {
+      block.classList.add("active");
+      block.setAttribute("aria-current", "true");
+    }
+    timelinePlayBlocks.set(index, block);
+    fragment.appendChild(block);
   });
+  layer.replaceChildren(fragment);
 }
 
-function renderTimelineMarkerPanel() {
+function renderTimelineMarkerPanel(data = timelineMarkerData()) {
   const panel = $("timeline-marker-panel");
   const list = $("timeline-marker-list");
-  const options = PlayerCore.timelineMarkerOptions(clipMarkers(), timelineMarkerFilter, currentPluginPresentation());
+  const options = PlayerCore.timelineMarkerOptions(data.clipMarkers, timelineMarkerFilter, data.presentation);
   panel.hidden = !options.length;
   if (panel.hidden) panel.open = false;
   // Preserve checkbox focus when toggling filters or repainting the zoomed timeline.
@@ -414,6 +556,7 @@ function renderTimelineMarkerPanel() {
   const bookmarks = $("timeline-markers-bookmarks");
   bookmarks.setAttribute("aria-pressed", String(bookmarksOnly));
   bookmarks.title = bookmarksOnly ? "Show all markers" : "Show bookmarks only";
+  renderedMarkerPanel = data.timelineMarkers;
 }
 
 function setTimelineMarkerMode(mode) {
@@ -424,12 +567,14 @@ function setTimelineMarkerMode(mode) {
 }
 
 function renderMarkers() {
-  renderTimelineMarkerPanel();
+  const data = timelineMarkerData();
+  const markers = data.timelineMarkers;
+  if (markers !== renderedMarkerPanel) renderTimelineMarkerPanel(data);
   const layer = $("marker-layer");
-  layer.replaceChildren();
+  bindTimelineButtons(layer, ".marker", playTimelineMarker);
+  const fragment = document.createDocumentFragment();
   const view = timelineView();
-  const markers = timelineMarkers();
-  const presentation = currentPluginPresentation();
+  const presentation = data.presentation;
   for (const m of markers) {
     const left = percentForView(m.t_s, view.start, view.span);
     // The marker band isn't clipped like the track, so drop glyphs that would
@@ -437,12 +582,14 @@ function renderMarkers() {
     if (left < -2 || left > 102) continue;
     const style = markerStyle(m.kind, presentation);
     const marker = document.createElement("button");
+    marker.type = "button";
     marker.className = `marker marker-${style.cls}`;
+    marker.dataset.markerTime = m.t_s;
     marker.style.left = `${left}%`;
     // A bookmark has no actor or victim to describe — only when it happened.
-    marker.title = PlayerCore.isBookmarkMarker(m)
+    marker.setAttribute("aria-label", PlayerCore.isBookmarkMarker(m)
       ? `Bookmark @ ${m.t_s.toFixed(1)}s`
-      : `${m.kind}${m.subtype ? ` (${m.subtype})` : ""} — ${m.actor}${m.victim ? " → " + m.victim : ""} @ ${m.t_s.toFixed(1)}s`;
+      : `${m.kind}${m.subtype ? ` (${m.subtype})` : ""} — ${m.actor}${m.victim ? " → " + m.victim : ""} @ ${m.t_s.toFixed(1)}s`);
 
     const glyph = document.createElement("span");
     glyph.className = "glyph";
@@ -459,25 +606,27 @@ function renderMarkers() {
     hair.className = "hair";
     marker.append(glyph, hair);
 
-    marker.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-    marker.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      // Start a beat before the event so its lead-up plays, then roll.
-      seekTo(m.t_s - MARKER_LEAD_S);
-      video.play().catch(() => syncPlayState());
-    });
-    layer.appendChild(marker);
+    fragment.appendChild(marker);
   }
+  layer.replaceChildren(fragment);
   $("marker-count").textContent = markerSummary(markers);
   $("prev-marker").disabled = !markers.length;
   $("next-marker").disabled = !markers.length;
 }
 
+function playTimelineMarker(button) {
+  seekTo(Number(button.dataset.markerTime) - MARKER_LEAD_S);
+  video.play().catch(() => syncPlayState());
+}
+
 function renderRuler() {
   const root = $("ruler");
-  root.replaceChildren();
+  const fragment = document.createDocumentFragment();
   const view = timelineView();
-  if (!(view.span > 0)) return;
+  if (!(view.span > 0)) {
+    root.replaceChildren();
+    return;
+  }
   const viewEnd = view.start + view.span;
   const pct = (t) => percentForView(t, view.start, view.span);
   const marks = rulerMarksRange(view.start, view.span, 8);
@@ -495,22 +644,23 @@ function renderRuler() {
       const isHalf = divisionsFromFirst % 5 === 0;
       tick.className = isHalf ? "tick minor" : "tick micro";
       tick.style.left = `${pct(t)}%`;
-      root.appendChild(tick);
+      fragment.appendChild(tick);
     }
   }
   marks.forEach((mark) => {
     const tick = document.createElement("i");
     tick.className = "tick major";
     tick.style.left = `${pct(mark.t)}%`;
-    root.appendChild(tick);
+    fragment.appendChild(tick);
     const lab = document.createElement("span");
     // The 0:00 label hugs the left edge (no centering) only when it sits there.
     const atLeftEdge = view.start === 0 && mark.t <= 1e-6;
     lab.className = atLeftEdge ? "lab first" : "lab";
     lab.style.left = `${pct(mark.t)}%`;
     lab.textContent = mark.label;
-    root.appendChild(lab);
+    fragment.appendChild(lab);
   });
+  root.replaceChildren(fragment);
 }
 
 function seekTo(time, options = {}) {
@@ -522,10 +672,10 @@ function seekTo(time, options = {}) {
   if (reviewSeekState.metadataGeneration === reviewSourceGeneration && !video.seeking) {
     seekReviewVideo(target);
   }
-  maybeFollow(target);
-  paintTimeline();
-  syncGameEventRail(target);
-  syncGamePlayRail(target, { keepGamePlaySelection: options.keepGamePlaySelection });
+  const current = reviewPlayheadTime();
+  if (!maybeFollow(current)) paintTimeline();
+  syncGameEventRail(current);
+  syncGamePlayRail(current, { keepGamePlaySelection: options.keepGamePlaySelection });
 }
 
 video.addEventListener("seeked", () => {
@@ -543,8 +693,7 @@ video.addEventListener("seeked", () => {
   if (decision.applyTime != null) seekReviewVideo(decision.applyTime);
   else dispatchReviewAudioOutput({ type: "videoSeeked" });
   const current = reviewPlayheadTime();
-  maybeFollow(current);
-  paintTimeline();
+  if (!maybeFollow(current)) paintTimeline();
   syncGameEventRail(current);
   syncGamePlayRail(current);
 });
@@ -560,8 +709,10 @@ function seekBy(delta) {
 
 function togglePlay() {
   if (!currentClip) return;
-  if (video.paused) video.play().catch(() => syncPlayState());
-  else video.pause();
+  if (video.paused) {
+    if (simpleTrimMode && reviewPlayheadTime() >= trimEnd - 0.05) seekTo(trimStart);
+    video.play().catch(() => syncPlayState());
+  } else video.pause();
 }
 
 function syncPlayState() {
@@ -651,8 +802,8 @@ function toggleMute() {
 }
 
 function jumpMarker(direction) {
-  const markers = timelineMarkers();
-  const current = video.currentTime || 0;
+  const markers = timelineMarkerData().timelineMarkers;
+  const current = reviewPlayheadTime();
   const target = direction > 0 ? nextMarker(markers, current) : prevMarker(markers, current);
   if (target) seekTo(target.t_s);
 }
@@ -664,10 +815,13 @@ var resumeAfterDrag = false;
 // moving position (the dragged edge and the playhead are excluded up front).
 var dragCandidates = [];
 var dragPointer = null;
+var dragPointerDirty = false;
 var dragStartX = 0;
 var dragMoved = false;
 var dragPanFrame = 0;
 var dragPanLastMs = 0;
+var pendingTimelineWheel = null;
+var snapFeedback = null;
 // Sliding the whole selection: offset from pointer to selection start, the click
 // time, and whether the pointer moved enough to count as a drag (vs a seek).
 var slideGrab = 0;
@@ -676,15 +830,22 @@ var slideStartX = 0;
 var slideMoved = false;
 const SLIDE_THRESHOLD_PX = 4;
 
-function clearSnapFeedback() {
-  $("playhead").classList.remove("snapped");
-  $("handle-in").classList.remove("snapped");
-  $("handle-out").classList.remove("snapped");
-  $("trim-band").classList.remove("snapped");
+function setSnapFeedback(node) {
+  if (snapFeedback === node) return;
+  snapFeedback?.classList.remove("snapped");
+  snapFeedback = node;
+  snapFeedback?.classList.add("snapped");
 }
 
 function startDrag(kind, ev) {
   if (!currentClip || dragging) return;
+  try {
+    $("timeline").setPointerCapture(ev.pointerId);
+  } catch {
+    return;
+  }
+  if (pendingTimelineWheel) endDrag({ resume: false });
+  const rect = refreshTimelineRect();
   dragging = kind;
   dragStartX = ev.clientX;
   dragMoved = false;
@@ -692,7 +853,7 @@ function startDrag(kind, ev) {
   resumeAfterDrag = !video.paused;
   if (resumeAfterDrag) video.pause();
   // Exclude the element(s) being moved so a drag never snaps to itself.
-  const playhead = video.currentTime || 0;
+  const playhead = reviewPlayheadTime();
   let exclude;
   if (kind === "scrub") {
     exclude = ["playhead"]; // the playhead rides the pointer
@@ -704,16 +865,14 @@ function startDrag(kind, ev) {
     // the edge (else the handle would stick to its own start) — a playhead parked
     // elsewhere stays a useful snap target.
     exclude = [kind];
-    const rect = $("timeline").getBoundingClientRect();
     const v = timelineView();
     const pps = rect.width && v.span > 0 ? rect.width / v.span : 0;
     const tol = pps > 0 ? SNAP_THRESHOLD_PX / pps : 0.05;
     const edge = kind === "in" ? trimStart : trimEnd;
     if (Math.abs(playhead - edge) <= tol) exclude.push("playhead");
   }
-  dragCandidates = snapCandidates(clipDuration(), timelineMarkers(), playhead, trimStart, trimEnd, exclude);
+  dragCandidates = snapCandidates(clipDuration(), timelineMarkerData().timelineMarkers, playhead, trimStart, trimEnd, exclude);
   if (kind === "slide") {
-    const rect = $("timeline").getBoundingClientRect();
     const v = timelineView();
     const t = timelineTimeView(ev.clientX, rect.left, rect.width, v.start, v.span, clipDuration());
     slideGrab = t - trimStart;
@@ -722,19 +881,16 @@ function startDrag(kind, ev) {
     slideMoved = false;
     $("trim-band").classList.add("grabbing");
   }
-  $("timeline").setPointerCapture(ev.pointerId);
-  moveDrag(ev);
+  dragPointer = { clientX: ev.clientX, altKey: ev.altKey, pointerId: ev.pointerId };
+  updateDrag(dragPointer, rect);
 }
 
 function moveDrag(ev) {
-  if (!dragging || (dragPointer && ev.pointerId !== dragPointer.pointerId)) return;
+  if (!dragPointer || ev.pointerId !== dragPointer.pointerId) return;
   if (Math.abs(ev.clientX - dragStartX) > SLIDE_THRESHOLD_PX) dragMoved = true;
   dragPointer = { clientX: ev.clientX, altKey: ev.altKey, pointerId: ev.pointerId };
-  updateDrag(dragPointer);
-  if (dragMoved && simpleTrimMode && (dragging === "in" || dragging === "out") && !dragPanFrame) {
-    dragPanLastMs = performance.now();
-    dragPanFrame = requestAnimationFrame(panDragFrame);
-  }
+  dragPointerDirty = true;
+  scheduleTimelineInputFrame();
 }
 
 function updateDragModifiers(ev) {
@@ -742,27 +898,46 @@ function updateDragModifiers(ev) {
   if (document.querySelector("dialog[open]")) { endDrag({ resume: false }); return; }
   if (dragPointer.altKey === ev.altKey) return;
   dragPointer.altKey = ev.altKey;
-  updateDrag(dragPointer);
+  dragPointerDirty = false;
+  updateDrag(dragPointer, timelineRect || refreshTimelineRect());
+}
+
+function scheduleTimelineInputFrame() {
+  if (dragPanFrame) return;
+  dragPanLastMs = performance.now();
+  dragPanFrame = requestAnimationFrame(panDragFrame);
 }
 
 function panDragFrame() {
   dragPanFrame = 0;
-  if (!dragPointer || !currentClip || !simpleTrimMode || settingsOpen || document.hidden
-      || document.querySelector("dialog[open]")
-      || (dragging !== "in" && dragging !== "out")) {
+  if (!currentClip || settingsOpen || document.hidden || document.querySelector("dialog[open]")) {
     endDrag({ resume: false });
     return;
   }
-  const rect = $("timeline").getBoundingClientRect();
+  if (!dragPointer) {
+    const wheel = pendingTimelineWheel;
+    pendingTimelineWheel = null;
+    if (wheel && timelineZoomEnabled()) applyTimelineWheel(wheel);
+    return;
+  }
+  const rect = timelineRect || refreshTimelineRect();
+  if (dragMoved && simpleTrimMode && (dragging === "in" || dragging === "out")) {
+    panTrimEdge(rect);
+  }
+  if (dragPointerDirty) {
+    dragPointerDirty = false;
+    updateDrag(dragPointer, rect);
+  }
+}
+
+function panTrimEdge(rect) {
   const view = timelineView();
   const dur = clipDuration();
-  const now = performance.now();
-  const elapsedSeconds = (now - dragPanLastMs) / 1000;
-  dragPanLastMs = now;
+  const elapsedSeconds = (performance.now() - dragPanLastMs) / 1000;
   // The first callback can share the pointer move's clock tick. Wait for time
   // to advance instead of treating that zero delta as the end of scrolling.
   if (!(elapsedSeconds > 0)) {
-    dragPanFrame = requestAnimationFrame(panDragFrame);
+    scheduleTimelineInputFrame();
     return;
   }
   const next = PlayerCore.edgePanView(dragPointer.clientX, rect.left, rect.width,
@@ -773,20 +948,17 @@ function panDragFrame() {
   // Stop at the opposite handle, not at a previously snapped point.
   if (dragging === "in" ? time > trim.start : time < trim.end) return;
   noteViewActivity();
-  applyView(next);
-  updateDrag(dragPointer);
-  dragPanFrame = requestAnimationFrame(panDragFrame);
+  applyView(next, { paint: false });
+  dragPointerDirty = true;
+  scheduleTimelineInputFrame();
 }
 
-function updateDrag(ev) {
-  if (!dragging) return;
-  const rect = $("timeline").getBoundingClientRect();
+function updateDrag(ev, rect) {
   const view = timelineView();
   const dur = clipDuration();
   const rawT = timelineTimeView(ev.clientX, rect.left, rect.width, view.start, view.span, dur);
   const pps = rect.width && view.span > 0 ? rect.width / view.span : 0;
   const doSnap = !ev.altKey && pps > 0;
-  clearSnapFeedback();
 
   if (dragging === "slide") {
     // Hold still and release to seek; move past the threshold to start sliding.
@@ -807,7 +979,7 @@ function updateDrag(ev) {
     }
     const next = slideTrim(trimStart, trimEnd, newStart, dur);
     setTrim(next.start, next.end);
-    if (snapped) $("trim-band").classList.add("snapped");
+    setSnapFeedback(snapped ? $("trim-band") : null);
     return;
   }
 
@@ -819,30 +991,39 @@ function updateDrag(ev) {
     snapped = res.snapped;
   }
   if (dragging === "scrub") {
-    if (snapped) $("playhead").classList.add("snapped");
+    setSnapFeedback(snapped ? $("playhead") : null);
     seekTo(t);
   } else {
-    if (snapped) $(dragging === "in" ? "handle-in" : "handle-out").classList.add("snapped");
+    setSnapFeedback(snapped ? $(dragging === "in" ? "handle-in" : "handle-out") : null);
     const next = trimDrag(dragging, t, trimStart, trimEnd, dur);
-    setTrim(next.start, next.end);
+    setTrim(next.start, next.end, { paint: false });
     // The playhead rides the dragged edge — you trim on the frame you see.
     seekTo(dragging === "in" ? next.start : next.end);
   }
 }
 
-function endDrag({ resume = true, pointerId } = {}) {
-  if (dragPointer && pointerId != null && pointerId !== dragPointer.pointerId) return;
+function endDrag({ resume = true, pointerId, type, clientX, altKey } = {}) {
+  if (pointerId != null && pointerId !== dragPointer?.pointerId) return;
   const pointer = dragPointer;
   if (dragPanFrame) cancelAnimationFrame(dragPanFrame);
   dragPanFrame = 0;
   dragPanLastMs = 0;
+  pendingTimelineWheel = null;
+  // A release may precede the queued frame. Settle its position before resuming.
+  if (pointer && resume && (!type || type === "pointerup") && currentClip) {
+    const finalPointer = Number.isFinite(clientX) ? { clientX, altKey } : pointer;
+    if (dragPointerDirty || finalPointer.clientX !== pointer.clientX || finalPointer.altKey !== pointer.altKey) {
+      updateDrag(finalPointer, timelineRect || refreshTimelineRect());
+    }
+  }
+  dragPointerDirty = false;
   dragPointer = null;
   if (!dragging) return;
   // A press-and-release on the selection without dragging just seeks there.
   const clickSeek = dragging === "slide" && !slideMoved;
   dragging = null;
   dragCandidates = [];
-  clearSnapFeedback();
+  setSnapFeedback(null);
   $("trim-band").classList.remove("grabbing");
   const shouldResume = resume && resumeAfterDrag;
   resumeAfterDrag = false;
@@ -865,22 +1046,35 @@ function onTimelineWheel(ev) {
   if (!currentClip || !(dur > 0)) return;
   if (!timelineZoomEnabled()) return;
   ev.preventDefault();
+  if (dragging) return;
   noteViewActivity();
-  const rect = $("timeline").getBoundingClientRect();
+  const rect = timelineRect?.width ? timelineRect : refreshTimelineRect();
   if (!rect.width) return;
   // Normalize line/page wheels (Firefox-style) to roughly pixel scale.
   const unit = ev.deltaMode === 1 ? 33 : ev.deltaMode === 2 ? rect.width : 1;
+  if (!pendingTimelineWheel) pendingTimelineWheel = { deltaX: 0, deltaY: 0 };
+  pendingTimelineWheel.deltaX += ev.deltaX * unit;
+  pendingTimelineWheel.deltaY += ev.deltaY * unit;
+  pendingTimelineWheel.clientX = ev.clientX;
+  pendingTimelineWheel.shiftKey = ev.shiftKey;
+  scheduleTimelineInputFrame();
+}
+
+function applyTimelineWheel(wheel) {
+  const rect = timelineRect;
+  const dur = clipDuration();
+  if (!rect.width || !(dur > 0)) return;
   const view = timelineView();
   // Shift+wheel, or a genuinely horizontal trackpad gesture, pans instead of
   // zooming. Requiring |deltaX| > |deltaY| keeps trackpad noise during a
   // vertical scroll from misfiring a pan.
-  if (ev.shiftKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) {
-    const raw = ev.shiftKey ? ev.deltaY || ev.deltaX : ev.deltaX;
-    const seconds = ((raw * unit) / rect.width) * view.span;
+  if (wheel.shiftKey || Math.abs(wheel.deltaX) > Math.abs(wheel.deltaY)) {
+    const raw = wheel.shiftKey ? wheel.deltaY || wheel.deltaX : wheel.deltaX;
+    const seconds = (raw / rect.width) * view.span;
     applyView(panView(view.start, view.span, dur, seconds));
     return;
   }
-  const anchorFrac = (ev.clientX - rect.left) / rect.width;
-  const factor = Math.max(0.5, Math.min(2, Math.exp(ev.deltaY * unit * ZOOM_SENSITIVITY)));
+  const anchorFrac = (wheel.clientX - rect.left) / rect.width;
+  const factor = Math.max(0.5, Math.min(2, Math.exp(wheel.deltaY * ZOOM_SENSITIVITY)));
   applyView(zoomView(view.start, view.span, dur, anchorFrac, factor, MIN_VIEW_SPAN_S));
 }

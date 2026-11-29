@@ -1220,7 +1220,18 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
         .unwrap();
     ctx.eval(Source::from_bytes(&main[start..end])).unwrap();
 
-    ctx.eval(Source::from_bytes("renderMarkers(); const checkbox = fields['timeline-marker-list'].querySelectorAll()[0]; checkbox.checked = false; fields['timeline-marker-list'].listeners.change({target:checkbox});")).unwrap();
+    ctx.eval(Source::from_bytes(r#"
+      renderMarkers();
+      const {clipMarkers: unfiltered, timelineMarkers: initialMarkers} = timelineMarkerData();
+      const checkbox = fields['timeline-marker-list'].querySelectorAll()[0];
+      checkbox.checked = false;
+      fields['timeline-marker-list'].listeners.change({target:checkbox});
+    "#)).unwrap();
+    assert_eq!(eval(&mut ctx, r#"
+      timelineMarkerData().clipMarkers === unfiltered &&
+      timelineMarkerData().timelineMarkers !== initialMarkers &&
+      timelineMarkerData().timelineMarkers === timelineMarkerData().timelineMarkers
+    "#), "true", "filter changes invalidate only the filtered marker list");
     assert_eq!(
         eval(
             &mut ctx,
@@ -1255,6 +1266,7 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
     .unwrap();
     assert_eq!(eval(&mut ctx, "timelineMarkers().length"), "2");
     ctx.eval(Source::from_bytes("fields['timeline-markers-bookmarks'].listeners.click(); currentClip = {markers:{markers:[{t_s:1,kind:'ChampionAssist',involves_local_player:true}],bookmarks:[{t_s:3}]}}; renderMarkers();")).unwrap();
+    assert_eq!(eval(&mut ctx, "timelineMarkerData().clipMarkers !== unfiltered"), "true");
     assert_eq!(
         eval_json(&mut ctx, "timelineMarkers().map(m => m.kind)"),
         r#"["Bookmark"]"#
@@ -2508,7 +2520,7 @@ fn trim_edge_pan_preserves_zoom_and_scales_with_elapsed_time() {
 fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
     let mut ctx = player_core_context();
     ctx.eval(Source::from_bytes(r#"
-      var {clampView,panView,timelineTimeView,snapTime,snapCandidates,trimDrag,resolveTrim,slideTrim,trimSummary,SNAP_THRESHOLD_PX} = PlayerCore;
+      var {clampView,panView,zoomView,timelineTimeView,snapTime,snapCandidates,trimDrag,resolveTrim,slideTrim,trimSummary,SNAP_THRESHOLD_PX,MIN_VIEW_SPAN_S} = PlayerCore;
       var currentClip = {duration_s:120}, simpleTrimMode=true, dragging=null, zoomStart=40, zoomSpan=20, trimStart=40, trimEnd=60;
       var clock=0, frameId=0, frames=new Map(), markers=[];
       var performance={now:()=>clock};
@@ -2517,18 +2529,20 @@ fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
       var advance=ms=>{clock+=ms;const batch=[...frames.values()];frames.clear();for(const cb of batch) cb(clock);};
       class Node {
         constructor(){this.listeners={};this.classList={add(){},remove(){}};this.style={};this.capture=null;}
-        getBoundingClientRect(){return {left:100,width:200};}
+        getBoundingClientRect(){rectReads++;return {left:100,width:200};}
         addEventListener(name,cb){this.listeners[name]=cb;}
         setPointerCapture(id){this.capture=id;}
         hasPointerCapture(id){return this.capture===id;}
         releasePointerCapture(){this.capture=null;}
       }
       var fields=Object.fromEntries(['timeline','playhead','handle-in','handle-out','trim-band','trim-summary'].map(id=>[id,new Node()]));
+      var rectReads=0, viewBuilds=0;
       var $=id=>fields[id];
       var document={hidden:false,dialogOpen:false,listeners:{},querySelector(){return this.dialogOpen ? {} : null;},addEventListener(name,cb){this.listeners[name]=cb;}};
       var window={listeners:{},addEventListener(name,cb){this.listeners[name]=cb;}};
       var video={currentTime:60,paused:true,plays:0,addEventListener(){},pause(){this.paused=true;},play(){this.plays++;this.paused=false;return {catch(){}};}};
       var clipDuration=()=>currentClip ? currentClip.duration_s : 0;
+      var reviewPlayheadTime=()=>video.currentTime;
       var timelineMarkers=()=>markers;
       var seekTo=t=>{video.currentTime=t;};
       var activeGroup=()=>null;
@@ -2538,7 +2552,8 @@ fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
     let timeline = fs::read_to_string(ui.join("review-timeline.js")).unwrap();
     ctx.eval(Source::from_bytes(&timeline)).unwrap();
     ctx.eval(Source::from_bytes(r#"
-      renderRuler=()=>{};renderPlayBlocks=()=>{};renderMarkers=()=>{};paintTimeline=()=>{};
+      renderRuler=()=>{viewBuilds++;};renderPlayBlocks=()=>{};renderMarkers=()=>{};paintTimeline=()=>{};
+      timelineMarkerData=()=>({timelineMarkers:timelineMarkers()});
       applyTimelineEditorPreference=()=>{};
       seekTo=t=>{video.currentTime=t;};
       var setup=(kind,x,alt=true,eventMarkers=[])=>{
@@ -2619,6 +2634,25 @@ fn trim_edge_drag_scrolls_while_held_and_stops_on_release_or_teardown() {
     assert_eq!(eval(&mut ctx, "video.paused && video.plays===0 && !resumeAfterDrag"), "true", "focus loss must not resume playback");
     ctx.eval(Source::from_bytes("video.paused=false;startDrag('out',pointer(300));fields.timeline.listeners.pointerup();")).unwrap();
     assert_eq!(eval(&mut ctx, "video.plays===1 && !resumeAfterDrag"), "true", "normal release preserves playback resumption");
+    ctx.eval(Source::from_bytes("setup('out',300);rectReads=0;viewBuilds=0;moveDrag(pointer(280));moveDrag(pointer(300));advance(50);")).unwrap();
+    assert_eq!(eval_json(&mut ctx, "[rectReads,viewBuilds,frames.size]"), "[0,1,1]", "pointer updates and edge pan share the cached rectangle and frame");
+    ctx.eval(Source::from_bytes(r#"
+      var wheel = (dx, dy) => onTimelineWheel({deltaX:dx,deltaY:dy,clientX:200,preventDefault(){}});
+      wheel(0, -100); advance(50);
+      var dragSpan = zoomSpan;
+      endDrag({resume:false});
+      var beforeWheel = zoomSpan;
+      viewBuilds=0; rectReads=0;
+      wheel(0, -100); wheel(0, -100);
+      fields.timeline.listeners.lostpointercapture({type:'lostpointercapture',pointerId:1});
+    "#)).unwrap();
+    assert_eq!(eval_json(&mut ctx, "[dragSpan,zoomSpan,frames.size,viewBuilds,rectReads]"), "[20,20,1,0,0]", "wheel uses cached geometry and survives a stale release");
+    ctx.eval(Source::from_bytes("advance(50);")).unwrap();
+    assert_eq!(eval(&mut ctx, "Math.abs(zoomSpan - beforeWheel * Math.exp(-0.3)) < 1e-8 && viewBuilds===1 && frames.size===0"), "true");
+    ctx.eval(Source::from_bytes("startDrag('scrub',pointer(150));moveDrag(pointer(180));moveDrag(pointer(190));fields.timeline.listeners.pointerup(pointer(195));")).unwrap();
+    assert_eq!(eval(&mut ctx, "Math.abs(video.currentTime - (zoomStart + zoomSpan * .475)) < 1e-8 && frames.size===0"), "true", "release flushes the final pointer position even before the scheduled frame");
+    ctx.eval(Source::from_bytes("fields.timeline.setPointerCapture=()=>{throw Error('lost pointer');};startDrag('out',pointer(300));")).unwrap();
+    assert_eq!(eval(&mut ctx, "dragging===null && frames.size===0"), "true");
 }
 
 #[test]

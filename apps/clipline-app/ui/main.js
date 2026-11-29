@@ -569,17 +569,18 @@ $("settings-save").addEventListener("click", async () => {
 
 video.addEventListener("click", togglePlay);
 video.addEventListener("play", () => {
+  startPlayheadLoop();
   const current = reviewPlayheadTime();
   scheduleTrimBoundaryCheck();
   syncPlayState();
   syncGameEventRail(current);
   syncGamePlayRail(current);
-  paintTimeline();
   dispatchReviewAudioOutput({ type: "videoPlay" });
   refreshReviewAudioDriftTimer();
   scheduleOverlayIdleCheck();
 });
 video.addEventListener("pause", () => {
+  stopPlayheadLoop();
   clearTrimBoundaryCheck();
   dispatchReviewAudioOutput({ type: "videoPause" });
   refreshReviewAudioDriftTimer();
@@ -590,13 +591,15 @@ video.addEventListener("pause", () => {
 });
 video.addEventListener("timeupdate", () => {
   const current = reviewPlayheadTime();
-  if (stopAtTrimEnd(current)) return;
-  maybeFollow(current);
-  paintTimeline();
+  if (typeof video.requestVideoFrameCallback !== "function"
+      && !trimBoundarySeekPending() && stopAtTrimEnd(current)) return;
+  if (video.paused) paintTimeline();
   syncGameEventRail(current);
   syncGamePlayRail(current);
   dispatchReviewAudioOutput({ type: "driftTick" });
 });
+video.addEventListener("ended", stopPlayheadLoop);
+video.addEventListener("emptied", stopPlayheadLoop);
 video.addEventListener("ended", advanceGroupPlayback);
 // Browser-initiated seeks (play() on an ended video seeks to 0 with no assignment)
 // enter the seek gate here when no JS seek already did.
@@ -618,9 +621,10 @@ video.addEventListener("loadedmetadata", () => {
     $("pmeta").textContent = group
       ? groupReviewMeta(group, video.duration)
       : `${fmtDur(video.duration)} · ${fmtMegabytes(currentClip.size_mb)} · ${PlayerCore.clipFileLabel(currentClip)}`;
-    setTrim(0, video.duration);
-    // Duration is now exact: re-render the view.
-    applyView({ start: zoomStart, span: zoomSpan });
+    if (video.duration !== timelineViewDuration) {
+      setTrim(0, video.duration, { paint: false });
+      applyView({ start: zoomStart, span: zoomSpan });
+    }
   }
 });
 $("play-toggle").addEventListener("click", togglePlay);
@@ -879,12 +883,11 @@ $("timeline").addEventListener("pointerdown", (ev) => {
 $("timeline").addEventListener("pointermove", moveDrag);
 
 // Scroll to zoom. Bound on the stack (covers the track and the marker band
-// above it via bubbling) and the ruler below; passive:false so we can stop the
+// above it and the ruler below via bubbling); passive:false so we can stop the
 // page from scrolling instead.
 document
   .querySelector(".timeline-stack")
   .addEventListener("wheel", onTimelineWheel, { passive: false });
-$("ruler").addEventListener("wheel", onTimelineWheel, { passive: false });
 
 stage.addEventListener("pointermove", noteActivity);
 stage.addEventListener("pointerdown", noteActivity);
@@ -945,6 +948,7 @@ document.addEventListener("keydown", (ev) => {
   }
   if (!currentClip) return;
   if (ev.code === "Escape" && reviewFullscreenActive()) return;
+  if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
   const intent = keyIntent(ev.code, ev.shiftKey);
   if (!intent) return;
   ev.preventDefault();
@@ -956,12 +960,14 @@ document.addEventListener("keydown", (ev) => {
     case "seek-to": seekTo(intent.seconds); break;
     case "seek-to-end": seekTo(clipDuration()); break;
     case "set-in":
+      if (activeGroup()) break;
       if (!simpleTrimMode) setSimpleTrimMode(true);
-      setTrim(video.currentTime || 0, trimEnd);
+      setTrim(reviewPlayheadTime(), trimEnd);
       break;
     case "set-out":
+      if (activeGroup()) break;
       if (!simpleTrimMode) setSimpleTrimMode(true);
-      setTrim(trimStart, video.currentTime || 0);
+      setTrim(trimStart, reviewPlayheadTime());
       break;
     case "next-marker": jumpMarker(1); break;
     case "prev-marker": jumpMarker(-1); break;
@@ -1153,6 +1159,11 @@ setInterval(() => {
   if (!document.hidden && captureForegroundWork()) refreshMemoryUsage();
 }, 2000);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) endDrag({ resume: false });
+  if (document.hidden) {
+    stopPlayheadLoop();
+    endDrag({ resume: false });
+  } else {
+    startPlayheadLoop();
+  }
   if (!document.hidden && captureForegroundWork()) refreshMemoryUsage();
 });

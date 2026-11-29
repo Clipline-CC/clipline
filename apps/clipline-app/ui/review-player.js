@@ -410,6 +410,7 @@ function reviewAsyncWorkStillCurrent(
 }
 
 function suspendReviewPlayback({ renderGallery = true } = {}) {
+  stopPlayheadLoop();
   setClipTitleEditing(false);
   clearReviewAudioSidecars("direct");
   clearOverlayIdleCheck();
@@ -662,12 +663,12 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
   assignReviewVideoSource(clip.path, { resumeTime: 0 });
   video.playbackRate = Number($("rate-select").value);
   resetZoom();
-  setTrim(0, clip.duration_s ?? (clip.markers ? clip.markers.duration_s : 0));
-  applyView({ start: 0, span: 0 });
-  applyTimelineEditorPreference();
+  setTrim(0, clip.duration_s ?? (clip.markers ? clip.markers.duration_s : 0), { paint: false });
+  applyTimelineEditorPreference({ paint: false });
   renderAudioTrackPanel();
   renderGameEventRail(clip);
   renderGamePlayRail(clip);
+  applyView({ start: 0, span: 0 });
   renderGameMetadataPanel(clip);
   renderClips();
   noteActivity();
@@ -680,6 +681,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
 }
 
 function closeReview() {
+  stopPlayheadLoop();
   setClipTitleEditing(false);
   clearReviewAudioSidecars("direct");
   clearOverlayIdleCheck();
