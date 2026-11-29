@@ -3438,6 +3438,19 @@ fn audio_sidecar_transport_follows_only_the_video_clock() {
         assert!(handler.contains(dispatch), "video {event} must dispatch `{dispatch}`");
     }
     assert!(review.contains("window.setInterval(() => dispatchReviewAudioOutput({ type: \"driftTick\" }), 500)"));
+
+    // Play rejections and rollbacks go through the reducer (#110 Slice 2).
+    let writer = read_ui_js("review-audio-output.js");
+    let play = js_function_body(&writer, "playReviewAudioElement");
+    assert!(play.contains("type: \"playRejected\""), "a rejected play() is a reducer event");
+    assert!(play.contains("playId"), "the rejection carries its playId");
+    assert!(!play.contains("AbortError"), "the reducer, not the executor, ignores AbortError");
+    let sample = js_function_body(&writer, "sampleReviewVideo");
+    for field in ["duration: video.duration", "trimEnd: simpleTrimMode ? trimEnd : null", "now: performance.now()"] {
+        assert!(sample.contains(field), "the video sample carries `{field}`");
+    }
+    assert!(review.contains("onReviewAudioReport = (command) => {"));
+    assert!(review.contains("handleReviewAudioSidecarFailure(reviewAudioSidecarGeneration, command.detail);"));
 }
 
 #[test]

@@ -64,6 +64,10 @@ function sampleReviewVideo() {
     paused: video.paused,
     rate: video.playbackRate,
     readyState: video.readyState,
+    duration: video.duration,
+    // Playback stops at the trim end only in simple trim mode.
+    trimEnd: simpleTrimMode ? trimEnd : null,
+    now: performance.now(),
   };
 }
 
@@ -82,14 +86,20 @@ function sampleReviewAudioElements() {
   return sidecars;
 }
 
-// Set by the review player: called when a sidecar's play() is rejected for any
-// reason other than our own pause or seek aborting it.
-var onReviewAudioPlayRejected = null;
+// Set by the review player: receives the reducer's reports (a `rollback` reverts
+// its bookkeeping and the checkboxes).
+var onReviewAudioReport = null;
 
-function playReviewAudioElement(key, element) {
+// A rejected play() goes back to the reducer, which ignores stale plays and our own
+// aborts, retries once, then rolls back.
+function playReviewAudioElement(key, element, playId) {
   Promise.resolve(element.play()).catch((error) => {
-    if (error && error.name === "AbortError") return;
-    if (typeof onReviewAudioPlayRejected === "function") onReviewAudioPlayRejected(key, error);
+    dispatchReviewAudioOutput({
+      type: "playRejected",
+      key,
+      playId,
+      errorName: (error && error.name) || "Error",
+    });
   });
 }
 
@@ -119,9 +129,10 @@ function runReviewAudioOutputCommands(commands) {
     } else if (command.type === "setRate") {
       if (element) element.playbackRate = command.rate;
     } else if (command.type === "play") {
-      if (element) playReviewAudioElement(command.key, element);
+      if (element) playReviewAudioElement(command.key, element, command.playId);
     } else if (command.type === "report") {
       console.warn(`review audio output: ${command.detail}`);
+      if (typeof onReviewAudioReport === "function") onReviewAudioReport(command);
     }
   }
 }

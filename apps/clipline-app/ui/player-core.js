@@ -2142,9 +2142,19 @@ const PlayerCore = (() => {
   // the sidecar on the playhead. Nothing else, no timer and no retry limit, clears it.
   const AUDIO_OUTPUT_MODES = ["direct", "muted", "sidecars"];
   const AUDIO_ALIGN_PAUSED_DEADBAND_S = AUDIO_SIDECAR_DRIFT_DEADBAND_S;
-  // Interim playing tolerance (today's hard-seek tolerance); Slice 2's rendezvous
-  // replaces it with a tight clearing tolerance and a wider drift trigger.
-  const AUDIO_ALIGN_PLAYING_TOLERANCE_S = AUDIO_SIDECAR_HARD_SEEK_TOLERANCE_S;
+  // Playing claims (plan revision 5, from WebView2 measurements: seeks 1-40 ms,
+  // play() to a moving clock 2-3 ms, no steady-state drift). A playing claim seeks
+  // ahead of the playhead by the instance's own adaptive lead and clears within
+  // 0.04 s; an aligned sidecar is re-claimed only past 0.10 s, so a borderline one
+  // cannot flap between muted and audible.
+  const AUDIO_ALIGN_PLAYING_TOLERANCE_S = 0.04;
+  const AUDIO_ALIGN_DRIFT_TRIGGER_S = 0.1;
+  const AUDIO_ALIGN_SEEK_LEAD_SEED_S = 0.015;
+  const AUDIO_ALIGN_LEAD_ALPHA = 0.35;
+  const AUDIO_ALIGN_LEAD_STEP_MAX_S = 0.08;
+  const AUDIO_ALIGN_LEAD_MAX_S = 0.25;
+  const AUDIO_ALIGN_END_MARGIN_S = 0.05;
+  const AUDIO_ALIGN_SEEK_STALL_MS = 1000;
   const AUDIO_ALIGN_END_EPS_S = 0.001;
   const AUDIO_ALIGN_MAX_RETRIES = 5;
   const MEDIA_HAVE_METADATA = 1;
@@ -2178,44 +2188,122 @@ const PlayerCore = (() => {
     return Number.isFinite(target) ? target : 0;
   };
 
+  const sampledNow = (event) => {
+    const now = Number(event && event.video && event.video.now);
+    return Number.isFinite(now) ? now : null;
+  };
+
   const sidecarSample = (event, key) => (event && event.sidecars && event.sidecars[key]) || null;
+
+  const finitePositive = (value) => {
+    const number = Number(value);
+    return value !== null && value !== undefined && Number.isFinite(number) && number > 0 ? number : null;
+  };
+
+  const sidecarDuration = (instance, sample) => {
+    const live = Number(sample && sample.duration);
+    const duration = Number.isFinite(live) ? live : Number(instance.duration);
+    return Number.isFinite(duration) && duration >= 0 ? duration : null;
+  };
 
   // A track shorter than the video is exhausted once the playhead reaches its end:
   // it is aligned there (paused) and must never be played, which would restart it.
   const sidecarExhausted = (instance, sample, playhead) => {
-    const duration = Number(sample && Number.isFinite(Number(sample.duration))
-      ? sample.duration
-      : instance.duration);
-    return Number.isFinite(duration) && duration >= 0 && playhead >= duration - AUDIO_ALIGN_END_EPS_S;
+    const duration = sidecarDuration(instance, sample);
+    return duration !== null && playhead >= duration - AUDIO_ALIGN_END_EPS_S;
   };
+
+  // Where a playing seek may land: the video's end, the track's end, or the end of
+  // the simple trim, whichever comes first (live values from the event's sample).
+  const alignmentEndLimit = (instance, sample, event) => {
+    const video = (event && event.video) || {};
+    const limits = [sidecarDuration(instance, sample), finitePositive(video.duration), finitePositive(video.trimEnd)]
+      .filter((limit) => limit !== null);
+    return limits.length ? Math.min(...limits) : Infinity;
+  };
+
+  const seekLeadOf = (instance) => (
+    Number.isFinite(instance.seekLead) ? instance.seekLead : AUDIO_ALIGN_SEEK_LEAD_SEED_S
+  );
 
   const alignableKeys = (state) => Object.entries(state.instances)
     .filter(([, instance]) => instance.role === "active" && instance.ready)
     .map(([key]) => key);
 
   // Issues a fresh claim. `phase` is "held" while the video seeks (no sidecar seek
-  // yet) and "seeking" once a sidecar seek has been commanded.
-  const claimAlignment = (next, key, phase, playhead, retries = 0) => {
+  // yet), "seeking" once a sidecar seek has been commanded, and "endzone" when a
+  // playing claim has no room to seek before the end.
+  const claimAlignment = (next, key, phase, target, event, retries = 0) => {
     next.instances[key].alignment = {
       claimId: next.nextClaimId,
       kind: next.transport.playing ? "playing" : "paused",
       phase,
-      target: playhead,
+      target,
+      issuedAt: sampledNow(event),
+      measured: false,
       retries,
     };
     next.nextClaimId += 1;
   };
 
-  // Seeks a claimed sidecar to the playhead and sets it running or paused to match
-  // the transport: pause before seek, seek before play.
-  const commandAlignmentSeek = (next, key, playhead, sample, commands) => {
+  // Every play carries a playId, so a rejection of an earlier play is recognized as stale.
+  const issuePlay = (next, key, commands) => {
     const instance = next.instances[key];
-    if (!next.transport.playing) commands.push({ type: "pause", key });
-    commands.push({ type: "seek", key, time: playhead });
-    commands.push({ type: "setRate", key, rate: next.transport.rate });
-    if (next.transport.playing && !sidecarExhausted(instance, sample, playhead)) {
-      commands.push({ type: "play", key });
+    instance.lastPlayId = (instance.lastPlayId || 0) + 1;
+    commands.push({ type: "play", key, playId: instance.lastPlayId });
+  };
+
+  // Plans a claim for the current transport and commands it. Paused (or with
+  // nothing left to play): seek straight to the playhead and stay paused. Playing:
+  // seek ahead by the instance's lead and run, or wait in the end zone when there
+  // is no room; the target is never clamped, so the lead never learns from a clamp.
+  const planAlignment = (next, key, event, commands, retries = 0) => {
+    const instance = next.instances[key];
+    const sample = sidecarSample(event, key);
+    const playhead = sampledPlayhead(event, next);
+    const { playing, rate } = next.transport;
+    if (!playing || sidecarExhausted(instance, sample, playhead)) {
+      claimAlignment(next, key, "seeking", playhead, event, retries);
+      commands.push({ type: "pause", key });
+      commands.push({ type: "seek", key, time: playhead });
+      commands.push({ type: "setRate", key, rate });
+      return;
     }
+    const target = playhead + seekLeadOf(instance) * rate;
+    if (target >= alignmentEndLimit(instance, sample, event) - AUDIO_ALIGN_END_MARGIN_S) {
+      claimAlignment(next, key, "endzone", playhead, event, retries);
+      commands.push({ type: "pause", key });
+      return;
+    }
+    claimAlignment(next, key, "seeking", target, event, retries);
+    commands.push({ type: "seek", key, time: target });
+    commands.push({ type: "setRate", key, rate });
+    if (!sample || sample.paused) issuePlay(next, key, commands);
+  };
+
+  // An active set that cannot align or play falls back to direct playback; the
+  // review player reverts its bookkeeping and the checkboxes on the report.
+  const rollbackActiveSet = (next, commands, detail) => {
+    for (const [key, instance] of Object.entries(next.instances)) {
+      if (instance.role === "active") {
+        delete next.instances[key];
+        commands.push({ type: "dispose", key });
+      }
+    }
+    next.mode = "direct";
+    commands.push({ type: "report", kind: "rollback", detail });
+  };
+
+  // Re-plans a claim as an internal retry, or rolls the active set back past the
+  // limit. Returns false after a rollback.
+  const retryAlignment = (next, key, event, commands, reason) => {
+    const retries = next.instances[key].alignment.retries + 1;
+    if (retries > AUDIO_ALIGN_MAX_RETRIES) {
+      rollbackActiveSet(next, commands, `audio sidecar ${key} ${reason} after ${AUDIO_ALIGN_MAX_RETRIES} retries`);
+      return false;
+    }
+    planAlignment(next, key, event, commands, retries);
+    return true;
   };
 
   // The video finished seeking: every active ready sidecar gets a fresh claim for
@@ -2223,56 +2311,76 @@ const PlayerCore = (() => {
   const startAlignmentClaims = (next, event, commands) => {
     next.transport.videoSeeking = false;
     next.transport.seekTarget = null;
-    const playhead = sampledPlayhead(event, next);
-    for (const key of alignableKeys(next)) {
-      claimAlignment(next, key, "seeking", playhead);
-      commandAlignmentSeek(next, key, playhead, sidecarSample(event, key), commands);
-    }
+    for (const key of alignableKeys(next)) planAlignment(next, key, event, commands);
   };
 
-  // Clears, retries or stalls every claim issued before this transition, from the
-  // event's live samples. A claim issued in this transition is never evaluated: its
-  // samples predate its own seek.
+  // Clears, retries or rolls back every claim issued before this transition, from
+  // the event's live samples. A claim issued in this transition is never evaluated:
+  // its samples predate its own seek. A miss counts only on the sidecar's own
+  // observation (its `seeked`, `playing`, `timeupdate`) or a drift tick, never on
+  // unrelated events such as a volume drag or another sidecar's snapshot.
   const evaluateAlignment = (next, event, firstNewClaimId, commands) => {
     const video = event && event.video;
     const type = event && event.type;
     if (!video || next.transport.videoSeeking || video.seeking) return;
     if (!(Number(video.readyState) >= MEDIA_HAVE_METADATA)) return;
     const playhead = sampledPlayhead(event, next);
-    for (const [key, instance] of Object.entries(next.instances)) {
-      const alignment = instance.alignment;
+    const now = sampledNow(event);
+    for (const key of Object.keys(next.instances)) {
+      const instance = next.instances[key];
+      const alignment = instance && instance.alignment;
       if (!alignment || alignment.phase === "held" || alignment.claimId >= firstNewClaimId) continue;
       const sample = sidecarSample(event, key);
-      if (!sample || sample.seeking || !(Number(sample.readyState) >= MEDIA_HAVE_CURRENT_DATA)) continue;
-      const tolerance = alignment.kind === "playing"
-        ? AUDIO_ALIGN_PLAYING_TOLERANCE_S
-        : AUDIO_ALIGN_PAUSED_DEADBAND_S;
-      const drift = Math.abs(Number(sample.currentTime) - playhead);
+      if (alignment.phase === "endzone") {
+        // Waits muted, without a timeout, until the track is exhausted; a pause or
+        // a seek re-plans it.
+        if (sidecarExhausted(instance, sample, playhead)) instance.alignment = null;
+        continue;
+      }
+      if (!sample) continue;
+      const own = type === "driftTick" || (type === "snapshot" && event.key === key);
+      const stalled = type === "driftTick" && alignment.kind === "playing"
+        && now !== null && alignment.issuedAt !== null
+        && now - alignment.issuedAt > AUDIO_ALIGN_SEEK_STALL_MS;
+      if (sample.seeking) {
+        // No evidence yet; a playing claim whose seek stalls is retried.
+        if (stalled && !retryAlignment(next, key, event, commands, "stalled")) return;
+        continue;
+      }
+      if (!(Number(sample.readyState) >= MEDIA_HAVE_CURRENT_DATA)) continue;
       // At its end: `ended`, or within the deadband of its duration (a clamped seek
-      // can stop a frame short without reporting `ended`).
-      const duration = Number(Number.isFinite(Number(sample.duration)) ? sample.duration : instance.duration);
+      // can stop a frame short without reporting `ended`). An exhausted track stays
+      // paused, so this comes before the playing claim's running check.
+      const duration = sidecarDuration(instance, sample);
       const atEnd = Boolean(sample.ended)
-        || (Number.isFinite(duration) && Number(sample.currentTime) >= duration - AUDIO_ALIGN_PAUSED_DEADBAND_S);
-      const exhausted = atEnd && sidecarExhausted(instance, sample, playhead);
-      if (exhausted || drift <= tolerance) {
+        || (duration !== null && Number(sample.currentTime) >= duration - AUDIO_ALIGN_PAUSED_DEADBAND_S);
+      if (atEnd && sidecarExhausted(instance, sample, playhead)) {
         instance.alignment = null;
-      } else if (alignment.phase === "seeking"
-        && (type === "driftTick" || (type === "snapshot" && event.key === key))) {
-        // A miss counts only on the sidecar's own observation (its `seeked`,
-        // `playing`, `timeupdate`) or a drift tick, never on unrelated events such
-        // as a volume drag or another sidecar's snapshot.
-        const retries = alignment.retries + 1;
-        if (retries > AUDIO_ALIGN_MAX_RETRIES) {
-          instance.alignment = { ...alignment, phase: "stalled", retries };
-          commands.push({
-            type: "report",
-            kind: "audio-alignment",
-            detail: `audio sidecar ${key} could not align after ${AUDIO_ALIGN_MAX_RETRIES} retries`,
-          });
-        } else {
-          instance.alignment = { ...alignment, target: playhead, retries };
-          commands.push({ type: "seek", key, time: playhead });
+        continue;
+      }
+      if (alignment.kind === "playing" && sample.paused) {
+        // Not running yet; a playing claim whose start stalls is retried.
+        if (stalled && !retryAlignment(next, key, event, commands, "stalled")) return;
+        continue;
+      }
+      const error = Number(sample.currentTime) - playhead;
+      let tolerance = AUDIO_ALIGN_PAUSED_DEADBAND_S;
+      if (alignment.kind === "playing") {
+        tolerance = AUDIO_ALIGN_PLAYING_TOLERANCE_S;
+        if (!alignment.measured) {
+          // Learn this instance's lead from where its seek landed, once per seek.
+          const rate = next.transport.rate || 1;
+          const step = Math.max(-AUDIO_ALIGN_LEAD_STEP_MAX_S, Math.min(AUDIO_ALIGN_LEAD_STEP_MAX_S, error / rate));
+          instance.seekLead = Math.max(0, Math.min(AUDIO_ALIGN_LEAD_MAX_S,
+            seekLeadOf(instance) - AUDIO_ALIGN_LEAD_ALPHA * step));
+          alignment.measured = true;
         }
+      }
+      if (Math.abs(error) <= tolerance) {
+        instance.alignment = null;
+        if (alignment.kind === "playing") instance.playRetried = false;
+      } else if (own && !retryAlignment(next, key, event, commands, "could not align")) {
+        return;
       }
     }
   };
@@ -2290,40 +2398,37 @@ const PlayerCore = (() => {
       const sample = sidecarSample(event, key);
       if (!sample || sample.seeking || !(Number(sample.readyState) >= MEDIA_HAVE_CURRENT_DATA)) continue;
       if (sidecarExhausted(instance, sample, playhead)) continue;
-      const tolerance = next.transport.playing
-        ? AUDIO_ALIGN_PLAYING_TOLERANCE_S
-        : AUDIO_ALIGN_PAUSED_DEADBAND_S;
-      if (Math.abs(Number(sample.currentTime) - playhead) > tolerance) {
-        claimAlignment(next, key, "seeking", playhead);
-        commandAlignmentSeek(next, key, playhead, sample, commands);
+      const trigger = next.transport.playing ? AUDIO_ALIGN_DRIFT_TRIGGER_S : AUDIO_ALIGN_PAUSED_DEADBAND_S;
+      if (Math.abs(Number(sample.currentTime) - playhead) > trigger) {
+        planAlignment(next, key, event, commands);
       } else if (next.transport.playing && sample.paused) {
-        commands.push({ type: "play", key });
+        issuePlay(next, key, commands);
       } else if (!next.transport.playing && !sample.paused) {
         commands.push({ type: "pause", key });
       }
     }
   };
 
-  // A play or pause that changes the transport: outstanding claims are re-planned for
-  // the new transport (fresh claimId, retries reset), aligned sidecars follow.
+  // A play, pause or rate change that changes the transport: outstanding claims are
+  // re-planned for the new transport (fresh claimId, retries reset), aligned
+  // sidecars follow.
   const applyTransportChange = (next, event, commands) => {
     const playhead = sampledPlayhead(event, next);
     for (const key of alignableKeys(next)) {
       const instance = next.instances[key];
       const sample = sidecarSample(event, key);
       if (instance.alignment) {
-        claimAlignment(next, key, "seeking", playhead);
-        commandAlignmentSeek(next, key, playhead, sample, commands);
+        planAlignment(next, key, event, commands);
       } else if (next.transport.playing) {
         commands.push({ type: "setRate", key, rate: next.transport.rate });
-        if (!sidecarExhausted(instance, sample, playhead)) commands.push({ type: "play", key });
+        if (!sidecarExhausted(instance, sample, playhead)) issuePlay(next, key, commands);
       } else {
-        commands.push({ type: "pause", key });
         const time = Number(sample && sample.currentTime);
         if (Number.isFinite(time) && Math.abs(time - playhead) > AUDIO_ALIGN_PAUSED_DEADBAND_S
           && !sidecarExhausted(instance, sample, playhead)) {
-          claimAlignment(next, key, "seeking", playhead);
-          commands.push({ type: "seek", key, time: playhead });
+          planAlignment(next, key, event, commands);
+        } else {
+          commands.push({ type: "pause", key });
         }
       }
     }
@@ -2354,7 +2459,10 @@ const PlayerCore = (() => {
         role: "pending",
         ready: false,
         duration: null,
+        seekLead: AUDIO_ALIGN_SEEK_LEAD_SEED_S,
         alignment: null,
+        lastPlayId: 0,
+        playRetried: false,
       };
       return { state: next, commands: [] };
     }
@@ -2400,12 +2508,39 @@ const PlayerCore = (() => {
       return { state: next, commands };
     }
     if (type === "videoRate") {
-      const rate = Number(event.rate);
+      const value = Number(event.rate);
+      const rate = Number.isFinite(value) && value > 0 ? value : 1;
+      if (state.transport && state.transport.rate === rate) return unchangedAudioOutput(state);
       const next = copyAudioOutputState(state);
-      next.transport.rate = Number.isFinite(rate) && rate > 0 ? rate : 1;
-      const commands = Object.entries(next.instances)
-        .filter(([, instance]) => instance.role === "active")
-        .map(([key]) => ({ type: "setRate", key, rate: next.transport.rate }));
+      const commands = [];
+      next.transport.rate = rate;
+      // While the video seeks, claims wait for `videoSeeked`.
+      if (next.transport.videoSeeking) return { state: next, commands };
+      for (const key of alignableKeys(next)) {
+        if (next.instances[key].alignment) planAlignment(next, key, event, commands);
+        else commands.push({ type: "setRate", key, rate });
+      }
+      return { state: next, commands };
+    }
+    if (type === "playRejected") {
+      // Our own pause or seek aborting a pending play() is normal, and a rejection of
+      // an earlier play is stale. A real rejection retries once, then rolls back.
+      const instance = state.instances[event.key];
+      if (!instance || instance.role !== "active" || event.playId !== instance.lastPlayId
+        || event.errorName === "AbortError") {
+        return unchangedAudioOutput(state);
+      }
+      const next = copyAudioOutputState(state);
+      const commands = [];
+      if (next.instances[event.key].playRetried) {
+        rollbackActiveSet(next, commands, `audio sidecar ${event.key} could not play (${event.errorName})`);
+        return { state: next, commands };
+      }
+      next.instances[event.key].playRetried = true;
+      if (!next.transport.videoSeeking) {
+        const retries = next.instances[event.key].alignment ? next.instances[event.key].alignment.retries : 0;
+        planAlignment(next, event.key, event, commands, retries);
+      }
       return { state: next, commands };
     }
     if (type === "sourceChanged") {

@@ -242,11 +242,11 @@ function handleReviewAudioSidecarFailure(generation, error) {
   }
 }
 
-// A rejected play() of an active sidecar falls back to direct playback, as before.
-onReviewAudioPlayRejected = (key, error) => {
-  const instance = reviewAudioOutputState.instances[key];
-  if (!instance || instance.role !== "active") return;
-  handleReviewAudioSidecarFailure(reviewAudioSidecarGeneration, error);
+// The reducer rolled the active set back to direct (alignment retries exhausted or
+// play() rejected twice): follow it with the bookkeeping and the checkboxes.
+onReviewAudioReport = (command) => {
+  if (command.kind !== "rollback") return;
+  handleReviewAudioSidecarFailure(reviewAudioSidecarGeneration, command.detail);
 };
 
 function refreshReviewAudioDriftTimer() {
