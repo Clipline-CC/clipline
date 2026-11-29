@@ -3912,7 +3912,8 @@ fn audio_output_props_context() -> Context {
         }),
         // Every event counts toward a claim's retries, as an unrelated drift tick would.
         RetriesOnAnyEvent: withReduce((s, e) => {
-          if (e.type !== 'setOutput' || !e.video) return Real.reduce(s, e);
+          const unrelated = e.type === 'setOutput' || (e.type === 'snapshot' && e.key !== 'a1');
+          if (!unrelated || !e.video) return Real.reduce(s, e);
           const first = Real.reduce(s, e);
           const second = Real.reduce(first.state, Object.assign({}, e, { type: 'driftTick' }));
           return { state: second.state, commands: first.commands.concat(second.commands) };
@@ -3930,6 +3931,24 @@ fn audio_output_props_context() -> Context {
             sidecars[k] = (s.instances[k] && !s.instances[k].ready) ? Object.assign({}, v, { readyState: Math.min(v.readyState, 2) }) : v;
           }
           return Real.reduce(s, Object.assign({}, e, { sidecars }));
+        }),
+        // Only `ended` proves a track exhausted (the rule before the clamped-end fix):
+        // a sample at its end without `ended` is moved just outside the deadband.
+        ExhaustedNeedsEnded: withReduce((s, e) => {
+          if (!e.sidecars) return Real.reduce(s, e);
+          const sidecars = {};
+          for (const [k, v] of Object.entries(e.sidecars)) {
+            sidecars[k] = (!v.ended && v.currentTime >= v.duration - 0.025) ? Object.assign({}, v, { currentTime: v.duration - 0.03 }) : v;
+          }
+          return Real.reduce(s, Object.assign({}, e, { sidecars }));
+        }),
+        // A source change drops claims in place, leaving the old active set audible.
+        SourceChangeClearsClaims: withReduce((s, e) => {
+          if (e.type !== 'sourceChanged') return Real.reduce(s, e);
+          const next = JSON.parse(JSON.stringify(s));
+          next.transport = Object.assign({}, next.transport, { videoSeeking: false, seekTarget: null, playing: false });
+          for (const inst of Object.values(next.instances)) inst.alignment = null;
+          return { state: next, commands: [] };
         }),
         // A transport change keeps the stale claim (its kind and tolerance) instead of re-planning.
         KeepsStaleClaim: withReduce((s, e) => {
@@ -4332,7 +4351,43 @@ fn audio_output_props_context() -> Context {
         return bad;
       };
 
+      // A source change disposes the old active set; it never unmutes a claimed
+      // (possibly still seeking) sidecar by dropping its claim.
+      const sourceChangeNeverUnmutesAClaim = (I) => {
+        const bad = [];
+        let s = readyA1(I, false);
+        s = I.reduce(s, at('videoSeekStart', V(10), { a1: S(10) }, { target: 20 })).state;
+        s = I.reduce(s, at('videoSeeked', V(20), { a1: S(10) })).state;
+        const out = I.reduce(s, at('sourceChanged', V(20), { a1: S(14, { seeking: true }) }));
+        if (audible(I, out.state, 'a1')) bad.push('sourceChanged unmuted a claimed sidecar');
+        if (out.state.instances.a1) bad.push('the old active set survived the source change');
+        if (!cmds(out, 'dispose', 'a1').length) bad.push('the old active set was not disposed');
+        if (out.state.transport.videoSeeking) bad.push('sourceChanged left the gate set');
+        return bad;
+      };
+
+      // A track shorter than the playhead that stopped within the deadband of its end
+      // without reporting `ended` is exhausted, not a failed seek.
+      const clampedEndClearsAsExhausted = (I) => {
+        const bad = [];
+        let s = fold(I, [
+          { type: 'register', key: 'b1', trackId: 'mic', path: 'p/b1.m4a' },
+          { type: 'instanceReady', key: 'b1', duration: 5 },
+          { type: 'promote', keys: ['b1'] },
+          { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 },
+        ]).s;
+        s = I.reduce(s, at('videoSeekStart', V(2), { b1: S(2, { duration: 5 }) }, { target: 30 })).state;
+        s = I.reduce(s, at('videoSeeked', V(30), { b1: S(2, { duration: 5 }) })).state;
+        const out = I.reduce(s, at('snapshot', V(30), { b1: S(4.996, { duration: 5 }) }, { key: 'b1' }));
+        if (out.state.instances.b1.alignment) bad.push('a track clamped at its end did not clear as exhausted');
+        if (cmds(out, 'seek', 'b1').length) bad.push('a track clamped at its end was re-seeked');
+        const short = I.reduce(s, at('snapshot', V(30), { b1: S(4.9, { duration: 5 }) }, { key: 'b1' }));
+        if (!short.state.instances.b1.alignment) bad.push('a track 0.1 s short of its end cleared as exhausted');
+        return bad;
+      };
+
       return {
+        sourceChangeNeverUnmutesAClaim, clampedEndClearsAsExhausted,
         unrelatedEventsDoNotRetry, unseenVideoSeekEntersTheGate, playableSampleMakesAnInstanceReady,
         outputMatchesLegacyDecision, promotionIsAtomic, clearingSidecarsDisposesTheActiveSet,
         registrationRejectsDuplicates, auditRecordsBothDirections,
@@ -4470,6 +4525,20 @@ audio_property!(
     audio_replan_property_rejects_a_stale_claim,
     "transportChangeReplansClaims",
     "KeepsStaleClaim"
+);
+
+audio_property!(
+    audio_source_change_never_unmutes_a_claim,
+    audio_source_change_property_rejects_clearing_claims_in_place,
+    "sourceChangeNeverUnmutesAClaim",
+    "SourceChangeClearsClaims"
+);
+
+audio_property!(
+    audio_clamped_end_clears_as_exhausted,
+    audio_clamped_end_property_rejects_an_ended_only_rule,
+    "clampedEndClearsAsExhausted",
+    "ExhaustedNeedsEnded"
 );
 
 audio_property!(

@@ -3488,6 +3488,12 @@ fn every_video_seek_goes_through_the_audio_seek_gate() {
             "{function} must reset the audio transport"
         );
     }
+    // A load error disposes the sidecars first; dropping their claims in place would
+    // unmute a sidecar that may still be seeking.
+    let error = js_function_body(&review, "reportReviewSourceError");
+    let clear = error.find("clearReviewAudioSidecars(\"direct\");").expect("a load error clears the sidecars");
+    let reset = error.find("type: \"sourceChanged\"").expect("a load error resets the transport");
+    assert!(clear < reset);
 
     let timeline = read_ui_js("review-timeline.js");
     assert!(js_function_body(&timeline, "seekTo").contains("seekReviewVideo(target);"));

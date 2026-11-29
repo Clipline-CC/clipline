@@ -358,8 +358,10 @@ function assignReviewVideoSource(path, options = {}) {
     );
     reviewSeekState = decision.state;
     if (assignment.sourceGeneration !== reviewSourceGeneration) return;
-    // A resume (rename restore, group resume) seeks through the gate; the resume to 0
-    // is the clip-start settlement (PR #109) and is left to the native fallback.
+    // A resume (rename restore, group resume) seeks through the gate. The resume to 0
+    // is the clip-start settlement (PR #109): it is not a user seek, but the native
+    // `seeking` fallback still gates it, so a sidecar that is somehow already active
+    // is muted and realigned rather than left audible across the video's seek.
     if (decision.applyTime > 0) seekReviewVideo(decision.applyTime);
     else if (decision.applyTime != null) video.currentTime = decision.applyTime;
     if (typeof onLoadedMetadata === "function") onLoadedMetadata(assignment);
@@ -374,6 +376,7 @@ function assignReviewVideoSource(path, options = {}) {
 function reportReviewSourceError(assignment) {
   if (assignment.sourceGeneration !== reviewSourceGeneration) return;
   const error = video.error;
+  clearReviewAudioSidecars("direct");
   dispatchReviewAudioOutput({ type: "sourceChanged" });
   $("stage-note").textContent = `load error ${error ? error.code : "?"}`;
 }

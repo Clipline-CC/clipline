@@ -2248,7 +2248,12 @@ const PlayerCore = (() => {
         ? AUDIO_ALIGN_PLAYING_TOLERANCE_S
         : AUDIO_ALIGN_PAUSED_DEADBAND_S;
       const drift = Math.abs(Number(sample.currentTime) - playhead);
-      const exhausted = Boolean(sample.ended) && sidecarExhausted(instance, sample, playhead);
+      // At its end: `ended`, or within the deadband of its duration (a clamped seek
+      // can stop a frame short without reporting `ended`).
+      const duration = Number(Number.isFinite(Number(sample.duration)) ? sample.duration : instance.duration);
+      const atEnd = Boolean(sample.ended)
+        || (Number.isFinite(duration) && Number(sample.currentTime) >= duration - AUDIO_ALIGN_PAUSED_DEADBAND_S);
+      const exhausted = atEnd && sidecarExhausted(instance, sample, playhead);
       if (exhausted || drift <= tolerance) {
         instance.alignment = null;
       } else if (alignment.phase === "seeking"
@@ -2410,8 +2415,17 @@ const PlayerCore = (() => {
         ...createAudioOutputState().transport,
         rate: Number.isFinite(rate) && rate > 0 ? rate : next.transport.rate,
       };
-      for (const instance of Object.values(next.instances)) instance.alignment = null;
-      return { state: next, commands: [] };
+      // The active set belongs to the old source: it is disposed, never unmuted by
+      // dropping its claims. Pending sets keep their own request flow.
+      const commands = [];
+      for (const [key, instance] of Object.entries(next.instances)) {
+        if (instance.role === "active") {
+          delete next.instances[key];
+          commands.push({ type: "dispose", key });
+        }
+      }
+      if (next.mode === "sidecars") next.mode = "direct";
+      return { state: next, commands };
     }
     if (type === "snapshot" || type === "driftTick") {
       return { state: copyAudioOutputState(state), commands: [] };
