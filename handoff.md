@@ -47,7 +47,7 @@ Verification:
 - On the 2.6 h session, scrubs clear in 32-77 ms and land within ±7 ms by `currentTime`;
   switches apply in 240-330 ms.
 - **Loopback** (WASAPI loopback of the default output, analysed against the clip's own
-  previews; tooling kept out of the repo in `C:	mp\loopback`, Python
+  previews; tooling kept out of the repo in `C:/tmp/loopback`, Python
   `numpy` + `soundcard`):
   - Steady-window correlation passes the 0.85 gate; the lowest window was 0.857.
   - After a scrub, old-position audio never outlasts the first 50 ms chunk, which is the
