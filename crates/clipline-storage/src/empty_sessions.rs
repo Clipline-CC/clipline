@@ -28,16 +28,10 @@ const IN_PROGRESS_MARKER_GRACE: Duration = Duration::from_secs(60 * 60);
 /// nested directories, media temps, and any unrecognized file keep the folder.
 /// The media root itself is never removed.
 pub fn remove_emptied_session_dir(session_dir: &Path, media_root: &Path) -> io::Result<bool> {
-    let _guard = crate::lock_session_mutations();
-    remove_emptied_session_dir_with_evidence(session_dir, media_root, false, |dir| {
-        fs::remove_dir(dir).map(|_| ())
-    })
-    .map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("clean emptied session folder {session_dir:?}: {error}"),
-        )
-    })
+    let Ok(root) = media_root.canonicalize() else {
+        return Ok(false);
+    };
+    cleanup_session_dir(session_dir, &root, false)
 }
 
 /// Remove a now-empty session folder immediately after a managed clip was
@@ -47,8 +41,26 @@ pub fn remove_emptied_session_dir_after_clip(
     session_dir: &Path,
     media_root: &Path,
 ) -> io::Result<bool> {
+    let Ok(root) = media_root.canonicalize() else {
+        return Ok(false);
+    };
+    remove_emptied_session_dir_after_clip_in_root(session_dir, &root)
+}
+
+pub(crate) fn remove_emptied_session_dir_after_clip_in_root(
+    session_dir: &Path,
+    canonical_root: &Path,
+) -> io::Result<bool> {
+    cleanup_session_dir(session_dir, canonical_root, true)
+}
+
+fn cleanup_session_dir(
+    session_dir: &Path,
+    canonical_root: &Path,
+    allow_empty: bool,
+) -> io::Result<bool> {
     let _guard = crate::lock_session_mutations();
-    remove_emptied_session_dir_with_evidence(session_dir, media_root, true, |dir| {
+    remove_emptied_session_dir_with_evidence(session_dir, canonical_root, allow_empty, |dir| {
         fs::remove_dir(dir).map(|_| ())
     })
     .map_err(|error| {
@@ -67,12 +79,15 @@ pub(crate) fn remove_emptied_session_dir_with(
     media_root: &Path,
     remove_dir: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<bool> {
-    remove_emptied_session_dir_with_evidence(session_dir, media_root, false, remove_dir)
+    let Ok(root) = media_root.canonicalize() else {
+        return Ok(false);
+    };
+    remove_emptied_session_dir_with_evidence(session_dir, &root, false, remove_dir)
 }
 
 fn remove_emptied_session_dir_with_evidence(
     session_dir: &Path,
-    media_root: &Path,
+    canonical_root: &Path,
     allow_empty: bool,
     remove_dir: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<bool> {
@@ -82,7 +97,7 @@ fn remove_emptied_session_dir_with_evidence(
     if !is_session_dir_name(name) {
         return Ok(false);
     }
-    if !is_direct_session_child(session_dir, media_root)? {
+    if !is_direct_session_child(session_dir, canonical_root)? {
         return Ok(false);
     }
 
@@ -121,8 +136,21 @@ fn remove_emptied_session_dir_with_evidence(
         Err(_) => {
             // The folder survived (a save landed mid-cleanup); put the
             // metadata back unless a fresh one replaced it.
-            if let Some(bytes) = meta_bytes.filter(|_| !session_meta.exists()) {
-                fs::write(&session_meta, bytes)?;
+            if let Some(bytes) = meta_bytes {
+                use std::io::Write;
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&session_meta)
+                {
+                    Ok(mut file) => file.write_all(&bytes)?,
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                        if !is_regular_file(&session_meta) {
+                            return Err(error);
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Ok(false)
         }
@@ -140,6 +168,7 @@ pub fn sweep_emptied_session_dirs(media_root: &Path) -> io::Result<usize> {
         return Ok(0);
     }
 
+    let canonical_root = media_root.canonicalize()?;
     let mut removed = 0usize;
     let entries = fs::read_dir(media_root).map_err(|error| {
         io::Error::new(
@@ -152,14 +181,14 @@ pub fn sweep_emptied_session_dirs(media_root: &Path) -> io::Result<usize> {
             Ok(entry) => entry.path(),
             Err(_) => continue,
         };
-        if remove_emptied_session_dir(&path, media_root)? {
+        if cleanup_session_dir(&path, &canonical_root, false)? {
             removed += 1;
         }
     }
     Ok(removed)
 }
 
-fn is_direct_session_child(session_dir: &Path, media_root: &Path) -> io::Result<bool> {
+fn is_direct_session_child(session_dir: &Path, canonical_root: &Path) -> io::Result<bool> {
     let metadata = match fs::symlink_metadata(session_dir) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
@@ -168,13 +197,10 @@ fn is_direct_session_child(session_dir: &Path, media_root: &Path) -> io::Result<
     if !metadata.is_dir() || is_link_or_reparse_point(&metadata) {
         return Ok(false);
     }
-    let Ok(root) = media_root.canonicalize() else {
-        return Ok(false);
-    };
     let Ok(dir) = session_dir.canonicalize() else {
         return Ok(false);
     };
-    Ok(dir.parent().is_some_and(|parent| parent == root))
+    Ok(dir.parent().is_some_and(|parent| parent == canonical_root))
 }
 
 fn collect_disposable_leftovers(session_dir: &Path) -> io::Result<Option<Vec<PathBuf>>> {
@@ -374,6 +400,24 @@ mod tests {
             restored, "attribution",
             "session metadata must be written back so game attribution survives"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_removal_does_not_restore_through_a_new_dangling_link() {
+        let dir = TestDir::new("clipline-storage", "restore-no-follow");
+        let session = dir.path().join("2026-07-18 12-00");
+        fs::create_dir(&session).unwrap();
+        let meta = session.join(SESSION_META_FILE);
+        fs::write(&meta, b"old metadata").unwrap();
+        let outside = dir.path().join("outside.json");
+        remove_emptied_session_dir_with(&session, dir.path(), |_| {
+            std::os::unix::fs::symlink(&outside, &meta)?;
+            Err(io::Error::other("session still exists"))
+        })
+        .unwrap_err();
+        assert!(!outside.exists());
+        assert!(fs::symlink_metadata(meta).unwrap().file_type().is_symlink());
     }
 
     #[test]

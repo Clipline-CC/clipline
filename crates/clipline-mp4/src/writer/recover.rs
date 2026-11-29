@@ -9,7 +9,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use super::track_state::TrackState;
 use super::{validate_track_configs, HybridMp4Writer};
 use crate::fragment::{fragment_moof_multi, mdat_header, FragSampleInfo, TrackRunInfo};
 use crate::init::{free_placeholder, ftyp, moov_init_multi, TrackConfig};
@@ -76,14 +75,20 @@ impl RecoveryTarget for Cursor<Vec<u8>> {
 pub fn finalize_interrupted_recording<T: RecoveryTarget>(
     target: &mut T,
 ) -> io::Result<InterruptedRecording> {
-    let Some(header) = probe(target)? else {
+    if probe(target)?.is_none() {
         return Ok(InterruptedRecording::NotInterrupted);
-    };
+    }
     let file_len = target.seek(SeekFrom::End(0))?;
     let ftyp = ftyp();
 
     // Everything is read and validated before the first byte is written.
-    let init = match read_box(target, HEADER_LEN, file_len, MAX_INIT_MOOV_BYTES)? {
+    let init_header = read_box_header(target, HEADER_LEN, file_len)?;
+    let init = match read_box(
+        target,
+        init_header,
+        file_len - HEADER_LEN,
+        MAX_INIT_MOOV_BYTES,
+    )? {
         // Died while writing the init moov: nothing was recorded.
         BoxRead::Torn(None | Some(MOOV)) => return Ok(InterruptedRecording::Empty),
         BoxRead::Complete(init) if init.fourcc == MOOV => init,
@@ -91,16 +96,17 @@ pub fn finalize_interrupted_recording<T: RecoveryTarget>(
     };
     let tracks = parse_init_moov(&init.bytes)?;
     let track_count = tracks.len();
-    let mut writer = HybridMp4Writer {
-        w: &mut *target,
-        tracks: tracks.into_iter().map(TrackState::new).collect(),
-        free_offset: ftyp.len() as u64,
-        next_sequence: 1,
-    };
+    let mut writer = HybridMp4Writer::from_parts(&mut *target, tracks, ftyp.len() as u64);
 
     let mut end = HEADER_LEN + init.len;
     let mut fragments = 0_u32;
-    while let Some(fragment) = read_fragment(writer.w, end, file_len, track_count, writer.next_sequence)? {
+    while let Some(fragment) = read_fragment(
+        writer.w.as_mut().unwrap().get_mut(),
+        end,
+        file_len,
+        track_count,
+        writer.next_sequence,
+    )? {
         let mut infos = vec![Vec::new(); track_count];
         for run in fragment.runs {
             let track_index = run.track_id as usize - 1;
@@ -118,18 +124,13 @@ pub fn finalize_interrupted_recording<T: RecoveryTarget>(
     if fragments == 0 {
         return Ok(InterruptedRecording::Empty);
     }
-    if let Header::Flipped { moov_offset } = header {
-        if moov_offset != end {
-            return Err(invalid_data("finalized header does not match the fragments"));
-        }
-    }
-
     let discarded_tail_bytes = file_len - end;
     if discarded_tail_bytes > 0 {
-        writer.w.set_len(end)?;
-        writer.w.sync_data()?;
+        let target = writer.w.as_mut().unwrap().get_mut();
+        target.set_len(end)?;
+        target.sync_data()?;
     }
-    writer.w.seek(SeekFrom::Start(end))?;
+    writer.w.as_mut().unwrap().seek(SeekFrom::Start(end))?;
     writer.finalize_with_sync(|w| w.sync_data())?;
     Ok(InterruptedRecording::Finalized {
         fragments,
@@ -168,7 +169,7 @@ enum Header {
     /// The free placeholder: `finalize()` never started its header flip.
     Placeholder,
     /// The header was flipped but the moov it points at never fully landed.
-    Flipped { moov_offset: u64 },
+    Flipped,
 }
 
 fn probe<R: Read + Seek>(r: &mut R) -> io::Result<Option<Header>> {
@@ -188,16 +189,19 @@ fn probe<R: Read + Seek>(r: &mut R) -> io::Result<Option<Header>> {
         return Ok(None);
     }
     let span = u64::from_be_bytes(rest[8..].try_into().expect("16-byte mdat header"));
-    let Some(moov_offset) = span.checked_add(ftyp_bytes.len() as u64) else {
-        return Ok(None);
-    };
-    if moov_offset > file_len {
+    let moov_offset = span.saturating_add(ftyp_bytes.len() as u64);
+    let header = read_box_header(r, moov_offset, file_len)?;
+    if header.is_some_and(|header| {
+        header.fourcc == MOOV
+            && header
+                .len
+                .is_some_and(|len| len >= header.width as u64 && len <= file_len - moov_offset)
+    }) {
         return Ok(None);
     }
-    match read_box_header(r, moov_offset, file_len)? {
-        Some((MOOV, len)) if len <= file_len - moov_offset => Ok(None),
-        _ => Ok(Some(Header::Flipped { moov_offset })),
-    }
+    // The offset in a flipped header describes the intended commit, which
+    // may be beyond the durable bytes. Replay the complete fragment prefix.
+    Ok(Some(Header::Flipped))
 }
 
 /// Rebuild the track list, insisting it re-encodes to the same init moov so
@@ -243,12 +247,29 @@ fn read_fragment<R: Read + Seek>(
     // Only what a crash can leave behind may end the fragments: a torn moof,
     // the moov of an interrupted finalize(), or a zero-filled tail. Anything
     // else is unexplained data that recovery must not truncate.
-    let moof = match read_box(r, pos, file_len, MAX_MOOF_BYTES)? {
-        BoxRead::Complete(b) if b.fourcc == *b"moof" => b,
-        BoxRead::Complete(b) if b.fourcc == *b"moov" => return Ok(None),
-        BoxRead::Torn(None | Some(MOOF | MOOV)) => return Ok(None),
-        _ if is_zero_fill(r, pos, file_len)? => return Ok(None),
-        _ => return Err(invalid_data(format!("unexpected data after fragment at byte {pos}"))),
+    let header = read_box_header(r, pos, file_len)?;
+    if let Some(header) = header {
+        if header.fourcc == MOOV {
+            return Ok(None);
+        }
+        if header.fourcc != MOOF {
+            return if is_zero_fill(r, pos, file_len)? {
+                Ok(None)
+            } else {
+                Err(invalid_data(format!(
+                    "unexpected data after fragment at byte {pos}"
+                )))
+            };
+        }
+    }
+    let moof = match read_box(r, header, file_len - pos, MAX_MOOF_BYTES)? {
+        BoxRead::Complete(b) if b.fourcc == MOOF => b,
+        BoxRead::Torn(None | Some(MOOF)) => return Ok(None),
+        _ => {
+            return Err(invalid_data(format!(
+                "unexpected data after fragment at byte {pos}"
+            )))
+        }
     };
     let runs = parse_moof(&moof.bytes, track_count)?;
     let infos: Vec<TrackRunInfo<'_>> = runs
@@ -293,7 +314,11 @@ fn parse_moof(moof: &[u8], track_count: usize) -> io::Result<Vec<Run>> {
         return Err(invalid_data("moof is not a single box"));
     };
     let mut runs = Vec::new();
-    for traf in children(moof, moof_box).iter().filter(|b| &b.fourcc == b"traf") {
+    let mut previous_track = 0;
+    for traf in children(moof, moof_box)
+        .iter()
+        .filter(|b| &b.fourcc == b"traf")
+    {
         let parts = children(moof, traf);
         let [tfhd, tfdt, trun] = parts.as_slice() else {
             return Err(invalid_data("traf must hold tfhd, tfdt and trun"));
@@ -302,9 +327,17 @@ fn parse_moof(moof: &[u8], track_count: usize) -> io::Result<Vec<Run>> {
         if track_id == 0 || track_id as usize > track_count {
             return Err(invalid_data(format!("fragment names unknown track {track_id}")));
         }
+        if track_id <= previous_track {
+            return Err(invalid_data("fragment tracks must be unique and ascending"));
+        }
+        previous_track = track_id;
         let base_decode_time = read_u64(moof, tfdt.payload_offset + 4)?;
         let sample_count = read_u32(moof, trun.payload_offset + 4)?;
-        let mut samples = Vec::new();
+        let entries_size = u64::from(sample_count) * 12;
+        if sample_count == 0 || trun.payload_offset + 12 + entries_size != trun.offset + trun.size {
+            return Err(invalid_data("invalid fragment sample count"));
+        }
+        let mut samples = Vec::with_capacity(sample_count as usize);
         for index in 0..u64::from(sample_count) {
             let entry = trun.payload_offset + 12 + index * 12;
             let flags = read_u32(moof, entry + 8)?;
@@ -346,50 +379,78 @@ enum BoxRead {
     Foreign,
 }
 
-fn read_box<R: Read + Seek>(r: &mut R, pos: u64, file_len: u64, max_len: u64) -> io::Result<BoxRead> {
-    let Some((fourcc, len)) = read_box_header(r, pos, file_len)? else {
+#[derive(Clone, Copy)]
+struct BoxHeader {
+    fourcc: [u8; 4],
+    len: Option<u64>,
+    width: usize,
+    bytes: [u8; 16],
+}
+
+// The reader is positioned immediately after the bytes in the header.
+fn read_box<R: Read>(
+    r: &mut R,
+    header: Option<BoxHeader>,
+    remaining: u64,
+    max_len: u64,
+) -> io::Result<BoxRead> {
+    let Some(header) = header else {
         return Ok(BoxRead::Torn(None));
     };
-    if len == u64::MAX {
-        return Ok(BoxRead::Torn(Some(fourcc)));
-    }
-    if len < 8 || len > max_len {
+    let Some(len) = header.len else {
+        return Ok(BoxRead::Torn(Some(header.fourcc)));
+    };
+    if len < header.width as u64 || len > max_len {
         return Ok(BoxRead::Foreign);
     }
-    if len > file_len - pos {
-        return Ok(BoxRead::Torn(Some(fourcc)));
+    if len > remaining {
+        return Ok(BoxRead::Torn(Some(header.fourcc)));
     }
+    let mut bytes = vec![0; len as usize];
+    bytes[..header.width].copy_from_slice(&header.bytes[..header.width]);
+    r.read_exact(&mut bytes[header.width..])?;
     Ok(BoxRead::Complete(ReadBox {
-        fourcc,
+        fourcc: header.fourcc,
         len,
-        bytes: read_at(r, pos, len)?,
+        bytes,
     }))
 }
 
-/// The fourcc and total size of the box at `pos`, or `None` when fewer than
-/// 8 bytes remain. A large-size header cut off by the end of the file reports
-/// `u64::MAX`, which is longer than any file.
 fn read_box_header<R: Read + Seek>(
     r: &mut R,
     pos: u64,
     file_len: u64,
-) -> io::Result<Option<([u8; 4], u64)>> {
-    let remaining = file_len - pos;
+) -> io::Result<Option<BoxHeader>> {
+    let remaining = file_len.saturating_sub(pos);
     if remaining < 8 {
         return Ok(None);
     }
-    let head = read_at(r, pos, 8)?;
-    let fourcc: [u8; 4] = head[4..8].try_into().expect("8-byte header");
-    let len = match u32::from_be_bytes(head[..4].try_into().expect("8-byte header")) {
-        1 if remaining < 16 => u64::MAX,
-        1 => u64::from_be_bytes(read_at(r, pos + 8, 8)?.try_into().expect("8-byte size")),
-        len => u64::from(len),
+    let mut bytes = [0; 16];
+    r.seek(SeekFrom::Start(pos))?;
+    r.read_exact(&mut bytes[..8])?;
+    let fourcc = bytes[4..8].try_into().expect("8-byte header");
+    let (width, len) = match u32::from_be_bytes(bytes[..4].try_into().expect("8-byte header")) {
+        0 => (8, Some(remaining)),
+        1 if remaining < 16 => (8, None),
+        1 => {
+            r.read_exact(&mut bytes[8..])?;
+            (
+                16,
+                Some(u64::from_be_bytes(
+                    bytes[8..].try_into().expect("8-byte size"),
+                )),
+            )
+        }
+        len => (8, Some(u64::from(len))),
     };
-    Ok(Some((fourcc, len)))
+    Ok(Some(BoxHeader {
+        fourcc,
+        len,
+        width,
+        bytes,
+    }))
 }
 
-/// A crash can leave a zero-filled tail where the OS extended the file
-/// before the data landed.
 fn is_zero_fill<R: Read + Seek>(r: &mut R, pos: u64, file_len: u64) -> io::Result<bool> {
     r.seek(SeekFrom::Start(pos))?;
     let mut chunk = vec![0; 64 * 1024];
@@ -564,6 +625,87 @@ mod tests {
             let (outcome, bytes) = recover(torn);
             assert_eq!(outcome.unwrap(), finalized(5, landed as u64));
             assert!(bytes == clean, "{landed} moov bytes landed");
+        }
+    }
+
+    #[test]
+    fn recovers_a_flipped_header_pointing_past_eof_or_to_an_invalid_moov_size() {
+        let killed = session(5, false);
+        let clean = session(5, true);
+        let mut beyond_eof = clean[..killed.len()].to_vec();
+        beyond_eof[36..44].copy_from_slice(&((killed.len() as u64) + 100).to_be_bytes());
+        assert!(matches!(
+            probe(&mut Cursor::new(&beyond_eof)).unwrap(),
+            Some(Header::Flipped)
+        ));
+        let (result, bytes) = recover(beyond_eof);
+        assert_eq!(result.unwrap(), finalized(5, 0));
+        assert_eq!(bytes, clean);
+
+        let mut invalid_size = clean[..killed.len() + 8].to_vec();
+        invalid_size[killed.len()..killed.len() + 4].copy_from_slice(&4_u32.to_be_bytes());
+        assert!(matches!(
+            probe(&mut Cursor::new(&invalid_size)).unwrap(),
+            Some(Header::Flipped)
+        ));
+        let (result, bytes) = recover(invalid_size);
+        assert_eq!(result.unwrap(), finalized(5, 8));
+        assert_eq!(bytes, clean);
+    }
+
+    #[test]
+    fn recovery_skips_oversized_trailing_moov_headers() {
+        let killed = session(1, false);
+        for declared in [0, 1, (MAX_MOOF_BYTES as u32) + 1] {
+            let mut bytes = killed.clone();
+            bytes.extend(declared.to_be_bytes());
+            bytes.extend(b"moov");
+            if declared == 1 {
+                bytes.extend((MAX_MOOF_BYTES + 1).to_be_bytes());
+            }
+            let file_len = killed.len() as u64 + MAX_MOOF_BYTES + 1;
+            let mut reader = CountingCursor {
+                inner: Cursor::new(bytes),
+                bytes_read: 0,
+            };
+            assert!(
+                read_fragment(&mut reader, killed.len() as u64, file_len, 2, 2)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(reader.bytes_read <= 16);
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_descending_and_empty_fragment_runs() {
+        let samples = [FragSampleInfo {
+            size: 1,
+            duration: 1,
+            is_sync: true,
+        }];
+        for (first, second, tail) in [(1, 1, &samples[..]), (2, 1, &samples[..]), (1, 2, &[][..])] {
+            let moof = fragment_moof_multi(
+                1,
+                &[
+                    TrackRunInfo {
+                        track_id: first,
+                        base_decode_time: 0,
+                        samples: &samples,
+                    },
+                    TrackRunInfo {
+                        track_id: second,
+                        base_decode_time: 0,
+                        samples: tail,
+                    },
+                ],
+            )
+            .unwrap();
+            assert!(
+                parse_moof(&moof, 2).is_err(),
+                "tracks {first}, {second} with {} tail samples",
+                tail.len()
+            );
         }
     }
 

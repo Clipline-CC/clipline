@@ -1,4 +1,4 @@
-use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 
 use shiguredo_opus::{Decoder, DecoderConfig, Encoder, EncoderConfig};
 use crate::{AudioTrackConfig, FragSample, SourceSample, TrackConfig};
@@ -29,6 +29,7 @@ struct DecodedAudioSample {
 
 struct AudioMixTrackState {
     next_sample: usize,
+    source_position: u64,
     pending: Option<DecodedAudioSample>,
     previous_source_end: Option<u64>,
     output_cursor: Option<u64>,
@@ -36,7 +37,7 @@ struct AudioMixTrackState {
 }
 
 pub(crate) fn mix_selected_opus_audio_tracks_to_spool<R: Read + Seek, W: Write + Seek>(
-    input: &mut R,
+    inputs: &mut [BufReader<R>],
     selected_audio_tracks: &[&ParsedTrack],
     spool: &mut W,
 ) -> Result<MixedAudioSource, TrimError> {
@@ -59,6 +60,7 @@ pub(crate) fn mix_selected_opus_audio_tracks_to_spool<R: Read + Seek, W: Write +
         .iter()
         .map(|track| AudioMixTrackState {
             next_sample: 0,
+            source_position: 0,
             pending: None,
             previous_source_end: None,
             output_cursor: None,
@@ -71,49 +73,88 @@ pub(crate) fn mix_selected_opus_audio_tracks_to_spool<R: Read + Seek, W: Write +
     let mut samples = Vec::new();
     let mut start_ticks = Vec::new();
     let mut next_frame_start = None;
+    let mut tail_pending = false;
+    let mut offset = spool.stream_position()?;
+    let mut spool = BufWriter::with_capacity(64 * 1024, spool);
+    let mut packet = Vec::new();
+    let mut mixed = vec![0.0; OPUS_MIX_FRAME_TICKS as usize * 2];
+    let mut active_counts = vec![0_u32; OPUS_MIX_FRAME_TICKS as usize];
+    let mut write_packet = |encoder: &mut Encoder, pcm: &[f32], start| {
+        let data = encoder
+            .encode_f32(pcm)
+            .map_err(|e| TrimError::Unsupported(format!("encode mixed Opus audio: {e}")))?;
+        let size = u32::try_from(data.len())
+            .map_err(|_| TrimError::Corrupt("mixed Opus packet is too large".into()))?;
+        spool.write_all(&data)?;
+        samples.push(SourceSample {
+            offset,
+            size,
+            duration: OPUS_MIX_FRAME_TICKS,
+            is_sync: true,
+        });
+        start_ticks.push(start);
+        offset = offset
+            .checked_add(u64::from(size))
+            .ok_or_else(|| TrimError::Corrupt("mixed Opus spool offset overflow".into()))?;
+        Ok::<_, TrimError>(())
+    };
     loop {
         if states.iter().all(|state| state.pending.is_none()) {
             for (track_index, track) in selected_audio_tracks.iter().enumerate() {
                 load_next_audio_mix_sample(
-                    input,
+                    &mut inputs[track_index],
+                    &mut packet,
                     track,
                     &mut decoders[track_index],
                     &mut states[track_index],
                 )?;
             }
         }
-        let Some(earliest_pending) = states
+        let earliest_pending = states
             .iter()
             .filter_map(|state| state.pending.as_ref().map(|decoded| decoded.start_ticks))
-            .min()
-        else {
+            .min();
+        if let Some(cursor) = next_frame_start.filter(|&cursor| {
+            tail_pending
+                && earliest_pending.is_none_or(|next| {
+                    next.saturating_sub(cursor) >= u64::from(OPUS_MIX_FRAME_TICKS)
+                })
+        }) {
+            // The padding in the last packet can absorb only part of the
+            // codec's lookahead. Drain the rest before EOF or a long gap.
+            mixed.fill(0.0);
+            write_packet(&mut encoder, &mixed, cursor)?;
+            tail_pending = false;
+            next_frame_start = None;
+            encoder.reset().map_err(|e| {
+                TrimError::Unsupported(format!("reset Opus encoder after gap: {e}"))
+            })?;
+        }
+        let Some(earliest_pending) = earliest_pending else {
             break;
         };
         let frame_start = match next_frame_start {
-            Some(cursor)
-                if states.iter().any(|state| {
-                    state
-                        .pending
-                        .as_ref()
-                        .is_some_and(|decoded| decoded.start_ticks < cursor)
-                }) =>
-            {
-                cursor
+            Some(cursor) if earliest_pending <= cursor || tail_pending => cursor,
+            Some(_) => {
+                encoder.reset().map_err(|e| {
+                    TrimError::Unsupported(format!("reset Opus encoder after gap: {e}"))
+                })?;
+                earliest_pending
             }
-            Some(cursor) => cursor.max(earliest_pending),
             None => earliest_pending,
         };
         let frame_end = frame_start
             .checked_add(u64::from(OPUS_MIX_FRAME_TICKS))
             .ok_or_else(|| TrimError::Corrupt("audio mix timeline overflow".into()))?;
-        let mut mixed = vec![0.0; OPUS_MIX_FRAME_TICKS as usize * 2];
-        let mut active_counts = vec![0_u32; OPUS_MIX_FRAME_TICKS as usize];
+        mixed.fill(0.0);
+        active_counts.fill(0);
 
         for (track_index, track) in selected_audio_tracks.iter().enumerate() {
             loop {
                 if states[track_index].pending.is_none()
                     && !load_next_audio_mix_sample(
-                        input,
+                        &mut inputs[track_index],
+                        &mut packet,
                         track,
                         &mut decoders[track_index],
                         &mut states[track_index],
@@ -154,21 +195,16 @@ pub(crate) fn mix_selected_opus_audio_tracks_to_spool<R: Read + Seek, W: Write +
             }
         }
         normalize_mixed_pcm(&mut mixed, &active_counts)?;
-        let data = encoder
-            .encode_f32(&mixed)
-            .map_err(|e| TrimError::Unsupported(format!("encode mixed Opus audio: {e}")))?;
-        let offset = spool.stream_position()?;
-        spool.write_all(&data)?;
-        samples.push(SourceSample {
-            offset,
-            size: u32::try_from(data.len())
-                .map_err(|_| TrimError::Corrupt("mixed Opus packet is too large".into()))?,
-            duration: OPUS_MIX_FRAME_TICKS,
-            is_sync: true,
-        });
-        start_ticks.push(frame_start);
+        write_packet(&mut encoder, &mixed, frame_start)?;
         next_frame_start = Some(frame_end);
+        let padding = active_counts
+            .iter()
+            .rev()
+            .take_while(|&&count| count == 0)
+            .count();
+        tail_pending = padding < usize::from(pre_skip);
     }
+    spool.flush()?;
     Ok(MixedAudioSource {
         cfg: AudioTrackConfig {
             channels: 2,
@@ -181,7 +217,8 @@ pub(crate) fn mix_selected_opus_audio_tracks_to_spool<R: Read + Seek, W: Write +
 }
 
 fn load_next_audio_mix_sample<R: Read + Seek>(
-    input: &mut R,
+    input: &mut BufReader<R>,
+    packet: &mut Vec<u8>,
     track: &ParsedTrack,
     decoder: &mut Decoder,
     state: &mut AudioMixTrackState,
@@ -190,7 +227,16 @@ fn load_next_audio_mix_sample<R: Read + Seek>(
         let Some(sample) = track.samples.get(state.next_sample) else {
             return Ok(false);
         };
-        let pcm = decode_opus_sample_reader(input, sample, decoder)?;
+        if state
+            .previous_source_end
+            .is_some_and(|end| sample.start_ticks > end)
+        {
+            decoder.reset().map_err(|e| {
+                TrimError::Unsupported(format!("reset Opus decoder after gap: {e}"))
+            })?;
+        }
+        let pcm =
+            decode_opus_sample_reader(input, sample, decoder, packet, &mut state.source_position)?;
         state.next_sample += 1;
         state.pending = prepare_decoded_audio_sample(sample, pcm, state)?;
     }
@@ -271,10 +317,13 @@ pub(crate) fn mix_selected_opus_audio_tracks(
     input: &[u8],
     selected_audio_tracks: &[&ParsedTrack],
 ) -> Result<MixedAudioTrack, TrimError> {
-    let mut source = Cursor::new(input);
+    let mut sources: Vec<_> = selected_audio_tracks
+        .iter()
+        .map(|_| BufReader::new(Cursor::new(input)))
+        .collect();
     let mut spool = Cursor::new(Vec::new());
     let mixed =
-        mix_selected_opus_audio_tracks_to_spool(&mut source, selected_audio_tracks, &mut spool)?;
+        mix_selected_opus_audio_tracks_to_spool(&mut sources, selected_audio_tracks, &mut spool)?;
     let encoded = spool.into_inner();
     let out = mixed
         .samples
@@ -321,9 +370,11 @@ fn ensure_mixable_audio_track(track: &ParsedTrack) -> Result<(), TrimError> {
 }
 
 fn decode_opus_sample_reader<R: Read + Seek>(
-    input: &mut R,
+    input: &mut BufReader<R>,
     sample: &SampleRecord,
     decoder: &mut Decoder,
+    packet: &mut Vec<u8>,
+    position: &mut u64,
 ) -> Result<Vec<f32>, TrimError> {
     if sample.size > MAX_OPUS_PACKET_BYTES {
         return Err(TrimError::Corrupt(format!(
@@ -331,11 +382,22 @@ fn decode_opus_sample_reader<R: Read + Seek>(
             MAX_OPUS_PACKET_BYTES
         )));
     }
-    let mut packet = vec![0_u8; sample.size as usize];
-    input.seek(SeekFrom::Start(sample.offset as u64))?;
-    input.read_exact(&mut packet)?;
+    let offset = sample.offset as u64;
+    let delta = i128::from(offset) - i128::from(*position);
+    if delta != 0 {
+        if let Ok(relative) = i64::try_from(delta) {
+            input.seek_relative(relative)?;
+        } else {
+            input.seek(SeekFrom::Start(offset))?;
+        }
+    }
+    packet.resize(sample.size as usize, 0);
+    input.read_exact(packet)?;
+    *position = offset
+        .checked_add(u64::from(sample.size))
+        .ok_or_else(|| TrimError::Corrupt("Opus packet offset overflow".into()))?;
     decoder
-        .decode_f32(&packet)
+        .decode_f32(packet)
         .map_err(|e| TrimError::Unsupported(format!("decode Opus audio for mix: {e}")))
 }
 
@@ -417,9 +479,32 @@ mod tests {
                 .find(|track| matches!(track.cfg, TrackConfig::Audio(_)))
                 .unwrap();
     
-            assert_eq!(audio.samples.len(), 2);
+            assert_eq!(audio.samples.len(), 3);
             assert_eq!(audio.samples[0].start_ticks, 0);
             assert_eq!(audio.samples[1].start_ticks, 480_000 - 312);
+            assert_eq!(audio.samples[2].start_ticks, audio.samples[1].start_ticks + 960);
+        }
+
+        #[test]
+        fn mixer_drains_lookahead_when_the_last_pcm_frame_is_full() {
+            let TrackConfig::Audio(mut cfg) = audio_track() else { unreachable!() };
+            cfg.pre_skip = 0;
+            let mut encoder = Encoder::new(EncoderConfig::new(48_000, 2)).unwrap();
+            let packet = encoder.encode_f32(&vec![0.5; 1920]).unwrap();
+            let track = ParsedTrack {
+                cfg: TrackConfig::Audio(cfg),
+                timescale: 48_000,
+                samples: vec![SampleRecord {
+                    offset: 0,
+                    size: packet.len() as u32,
+                    duration: 960,
+                    is_sync: true,
+                    start_ticks: 0,
+                }],
+            };
+            let mixed = mix_selected_opus_audio_tracks(&packet, &[&track]).unwrap();
+            let decoded_ticks = mixed.samples.iter().map(|p| p.duration).sum::<u32>();
+            assert!(decoded_ticks - u32::from(mixed.cfg.pre_skip) >= 960);
         }
 
         #[test]
@@ -437,6 +522,7 @@ mod tests {
         fn decoded_audio_consumes_per_track_pre_skip_and_quantized_durations() {
             let mut state = AudioMixTrackState {
                 next_sample: 0,
+                source_position: 0,
                 pending: None,
                 previous_source_end: None,
                 output_cursor: None,
@@ -490,6 +576,7 @@ mod tests {
             };
             let mut oversized_state = AudioMixTrackState {
                 next_sample: 0,
+                source_position: 0,
                 pending: None,
                 previous_source_end: None,
                 output_cursor: None,
@@ -511,6 +598,7 @@ mod tests {
             };
             let mut mismatched_state = AudioMixTrackState {
                 next_sample: 0,
+                source_position: 0,
                 pending: None,
                 previous_source_end: None,
                 output_cursor: None,

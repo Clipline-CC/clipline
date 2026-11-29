@@ -1,4 +1,4 @@
-use crate::boxes::{full_box, mp4_box, Payload};
+use crate::boxes::{append_box, full_box, mp4_box, Payload};
 
 /// Movie-header timescale. 720 kHz is the least common multiple of Clipline's
 /// 90 kHz video and 48 kHz Opus clocks, so edit-list gaps stay exact integers.
@@ -214,42 +214,48 @@ pub fn video_trak_with_tables(
     duration_media_ts: u64,
     stbl_tail: Vec<u8>,
 ) -> Vec<u8> {
-    video_trak_with_tables_and_edits(
+    let mut out = Vec::with_capacity(1024 + stbl_tail.len());
+    append_video_trak(
+        &mut out,
         cfg,
         track_id,
         duration_movie_ts,
         duration_media_ts,
-        stbl_tail,
         &[],
-    )
+        |out| {
+            out.extend(stbl_tail);
+        },
+    );
+    out
 }
 
-pub(crate) fn video_trak_with_tables_and_edits(
+pub(crate) fn append_video_trak(
+    out: &mut Vec<u8>,
     cfg: &VideoTrackConfig,
     track_id: u32,
     duration_movie_ts: u64,
     duration_media_ts: u64,
-    stbl_tail: Vec<u8>,
     edits: &[EditListEntry],
-) -> Vec<u8> {
+    append_tables: impl FnOnce(&mut Vec<u8>),
+) {
     let mut v = Payload::new();
     v.u16(0).u16(0).u16(0).u16(0); // graphicsmode + opcolor
     let vmhd = full_box(*b"vmhd", 0, 1, v.into_vec());
 
-    let mut t = tkhd(track_id, duration_movie_ts, 0, cfg.width, cfg.height);
-    if !edits.is_empty() {
-        t.extend(edts(edits));
-    }
-    t.extend(mdia_generic(
-        cfg.timescale,
-        duration_media_ts,
-        *b"vide",
-        b"Clipline Video\0",
-        vmhd,
-        stsd(cfg),
-        stbl_tail,
-    ));
-    mp4_box(*b"trak", t)
+    append_box(out, *b"trak", |out| {
+        out.extend(tkhd(track_id, duration_movie_ts, 0, cfg.width, cfg.height));
+        if !edits.is_empty() {
+            out.extend(edts(edits));
+        }
+        append_mdia(
+            out,
+            mdhd(cfg.timescale, duration_media_ts),
+            (*b"vide", b"Clipline Video\0"),
+            vmhd,
+            stsd(cfg),
+            append_tables,
+        );
+    });
 }
 
 pub fn audio_trak_with_tables(
@@ -259,42 +265,48 @@ pub fn audio_trak_with_tables(
     duration_media_ts: u64,
     stbl_tail: Vec<u8>,
 ) -> Vec<u8> {
-    audio_trak_with_tables_and_edits(
+    let mut out = Vec::with_capacity(1024 + stbl_tail.len());
+    append_audio_trak(
+        &mut out,
         cfg,
         track_id,
         duration_movie_ts,
         duration_media_ts,
-        stbl_tail,
         &[],
-    )
+        |out| {
+            out.extend(stbl_tail);
+        },
+    );
+    out
 }
 
-pub(crate) fn audio_trak_with_tables_and_edits(
+pub(crate) fn append_audio_trak(
+    out: &mut Vec<u8>,
     cfg: &AudioTrackConfig,
     track_id: u32,
     duration_movie_ts: u64,
     duration_media_ts: u64,
-    stbl_tail: Vec<u8>,
     edits: &[EditListEntry],
-) -> Vec<u8> {
+    append_tables: impl FnOnce(&mut Vec<u8>),
+) {
     let mut s = Payload::new();
     s.u16(0).u16(0); // balance + reserved
     let smhd = full_box(*b"smhd", 0, 0, s.into_vec());
 
-    let mut t = tkhd(track_id, duration_movie_ts, 0x0100, 0, 0);
-    if !edits.is_empty() {
-        t.extend(edts(edits));
-    }
-    t.extend(mdia_generic(
-        cfg.sample_rate,
-        duration_media_ts,
-        *b"soun",
-        b"Clipline Audio\0",
-        smhd,
-        audio_stsd(cfg),
-        stbl_tail,
-    ));
-    mp4_box(*b"trak", t)
+    append_box(out, *b"trak", |out| {
+        out.extend(tkhd(track_id, duration_movie_ts, 0x0100, 0, 0));
+        if !edits.is_empty() {
+            out.extend(edts(edits));
+        }
+        append_mdia(
+            out,
+            mdhd(cfg.sample_rate, duration_media_ts),
+            (*b"soun", b"Clipline Audio\0"),
+            smhd,
+            audio_stsd(cfg),
+            append_tables,
+        );
+    });
 }
 
 fn edts(entries: &[EditListEntry]) -> Vec<u8> {
@@ -365,17 +377,14 @@ fn mdhd(timescale: u32, duration_media_ts: u64) -> Vec<u8> {
     full_box(*b"mdhd", version, 0, p.into_vec())
 }
 
-fn mdia_generic(
-    timescale: u32,
-    duration_media_ts: u64,
-    handler: [u8; 4],
-    handler_name: &[u8],
-    media_header_box: Vec<u8>,
-    stsd_box: Vec<u8>,
-    stbl_tail: Vec<u8>,
-) -> Vec<u8> {
-    let mdhd = mdhd(timescale, duration_media_ts);
-
+fn append_mdia(
+    out: &mut Vec<u8>,
+    mdhd: Vec<u8>,
+    (handler, handler_name): ([u8; 4], &[u8]),
+    media_header: Vec<u8>,
+    stsd: Vec<u8>,
+    append_tables: impl FnOnce(&mut Vec<u8>),
+) {
     let mut h = Payload::new();
     h.u32(0)
         .bytes(&handler)
@@ -393,17 +402,18 @@ fn mdia_generic(
     let dref = full_box(*b"dref", 0, 0, dref_payload);
     let dinf = mp4_box(*b"dinf", dref);
 
-    let mut stbl = stsd_box;
-    stbl.extend(stbl_tail);
-
-    let mut minf = media_header_box;
-    minf.extend(dinf);
-    minf.extend(mp4_box(*b"stbl", stbl));
-
-    let mut m = mdhd;
-    m.extend(hdlr);
-    m.extend(mp4_box(*b"minf", minf));
-    mp4_box(*b"mdia", m)
+    append_box(out, *b"mdia", |out| {
+        out.extend(mdhd);
+        out.extend(hdlr);
+        append_box(out, *b"minf", |out| {
+            out.extend(media_header);
+            out.extend(dinf);
+            append_box(out, *b"stbl", |out| {
+                out.extend(stsd);
+                append_tables(out);
+            });
+        });
+    });
 }
 
 fn audio_stsd(cfg: &AudioTrackConfig) -> Vec<u8> {

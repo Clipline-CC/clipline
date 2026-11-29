@@ -129,7 +129,11 @@ impl DiskReplayRing {
                 .segments
                 .front()
                 .expect("non-empty ring has a front segment");
-            fs::remove_file(&front.path)?;
+            match fs::remove_file(&front.path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
             let front = self.segments.pop_front().expect("front segment exists");
             self.bytes = self.bytes.saturating_sub(front.byte_len);
         }
@@ -341,6 +345,19 @@ mod tests {
         let error = stored.open_payload().unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn eviction_recovers_when_the_oldest_payload_was_deleted_externally() {
+        let dir = TestDir::new("clipline-disk-ring", "evict-missing");
+        let mut ring = DiskReplayRing::new(150, dir.path().to_path_buf()).unwrap();
+        ring.push(seg(0.0, 1.0, 100, true)).unwrap();
+        fs::remove_file(ring.segments().next().unwrap().path()).unwrap();
+
+        ring.push_ref(&seg(1.0, 1.0, 100, true)).unwrap();
+        assert_eq!(ring.len(), 1);
+        assert_eq!(ring.bytes(), 150);
+        assert!(ring.segments().next().unwrap().path().exists());
     }
 
     #[test]

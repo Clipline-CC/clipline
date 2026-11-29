@@ -1,4 +1,4 @@
-use crate::{FragSample, SourceSample, TrackConfig};
+use crate::{FragSampleRef, SourceSample, TrackConfig};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrimInfo {
@@ -93,16 +93,18 @@ impl SampleRecord {
         (self.start_ticks + self.duration as u64) as f64 / timescale as f64
     }
 
-    pub(crate) fn to_frag_sample(&self, input: &[u8]) -> Result<FragSample, TrimError> {
+    pub(crate) fn to_frag_sample_ref<'a>(
+        &self,
+        input: &'a [u8],
+    ) -> Result<FragSampleRef<'a>, TrimError> {
         let start = self.offset;
         let end = start
             .checked_add(self.size as usize)
             .ok_or_else(|| TrimError::Corrupt("sample byte range overflow".into()))?;
         let data = input
             .get(start..end)
-            .ok_or_else(|| TrimError::Corrupt("sample byte range is outside file".into()))?
-            .to_vec();
-        Ok(FragSample {
+            .ok_or_else(|| TrimError::Corrupt("sample byte range is outside file".into()))?;
+        Ok(FragSampleRef {
             data,
             duration: self.duration,
             is_sync: self.is_sync,
@@ -159,7 +161,7 @@ pub(crate) fn select_trim_range(
     let video_idx = movie
         .tracks
         .iter()
-        .position(|t| matches!(t.cfg, TrackConfig::Video(_)))
+        .position(|t| matches!(t.cfg, TrackConfig::Video(_)) && !t.samples.is_empty())
         .ok_or_else(|| TrimError::Unsupported("missing video track".into()))?;
     let video = &movie.tracks[video_idx];
     let video_end_s = video.track_end_s();
@@ -236,12 +238,14 @@ pub(crate) fn seconds_to_ticks_ceil(seconds: f64, timescale: u32) -> Result<u64,
     Ok(ticks.ceil() as u64)
 }
 
-pub(crate) fn rescale_ticks(
+pub(crate) fn rescale_ticks_nearest(
     value: u64,
     source_timescale: u32,
     target_timescale: u32,
 ) -> Result<u64, TrimError> {
-    let scaled = u128::from(value) * u128::from(target_timescale) / u128::from(source_timescale);
+    let scaled = (u128::from(value) * u128::from(target_timescale)
+        + u128::from(source_timescale / 2))
+        / u128::from(source_timescale);
     u64::try_from(scaled).map_err(|_| TrimError::Corrupt("timestamp rescale overflow".into()))
 }
 
@@ -388,8 +392,8 @@ pub(crate) mod fixtures {
             let mut decoder = Decoder::new(DecoderConfig::new(48_000, 2)).unwrap();
             let mut pcm = Vec::new();
             for sample in &audio.samples {
-                let sample = sample.to_frag_sample(input).unwrap();
-                let decoded = decoder.decode_f32(sample.data.as_slice()).unwrap();
+                let sample = sample.to_frag_sample_ref(input).unwrap();
+                let decoded = decoder.decode_f32(sample.data).unwrap();
                 pcm.extend(decoded);
             }
             let skip = cfg.pre_skip as usize * cfg.channels as usize;

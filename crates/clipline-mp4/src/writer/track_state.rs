@@ -1,10 +1,11 @@
 use std::io;
 
+use crate::boxes::append_full_box;
+#[cfg(test)]
 use crate::boxes::{full_box, Payload};
 use crate::fragment::FragSampleInfo;
 use crate::init::{
-    audio_trak_with_tables_and_edits, video_trak_with_tables_and_edits, EditListEntry,
-    TrackConfig, MOVIE_TIMESCALE,
+    append_audio_trak, append_video_trak, EditListEntry, TrackConfig, MOVIE_TIMESCALE,
 };
 
 use super::invalid_config;
@@ -37,7 +38,7 @@ enum SyncSampleTable {
 
 /// Per-track bookkeeping for the final moov.
 pub(super) struct TrackState {
-    cfg: TrackConfig,
+    pub(super) cfg: TrackConfig,
     pub(super) next_decode_time: u64,
     media_duration: u64,
     sample_count: u32,
@@ -308,74 +309,90 @@ impl TrackState {
         }
     }
 
-    pub(super) fn trak(&self, track_id: u32) -> Vec<u8> {
-        let mut tail = self.stts();
-        if let Some(stss) = self.stss() {
-            tail.extend(stss);
-        }
-        tail.extend(self.stsc());
-        tail.extend(self.stsz());
-        tail.extend(self.co64());
+    pub(super) fn moov_capacity_hint(&self) -> usize {
+        let sync_count = match &self.sync_samples {
+            SyncSampleTable::All => 0,
+            SyncSampleTable::Listed(samples) => samples.len(),
+        };
+        1024 + self.duration_runs.len() * 8
+            + sync_count * 4
+            + self.stsc_runs.len() * 12
+            + self.sizes.len() * 4
+            + self.chunk_offsets.len() * 8
+            + self.timeline_runs.len() * 40
+    }
+
+    pub(super) fn append_trak(&self, out: &mut Vec<u8>, track_id: u32) {
+        let append_tables = |out: &mut Vec<u8>| {
+            self.append_stts(out);
+            self.append_stss(out);
+            self.append_stsc(out);
+            self.append_stsz(out);
+            self.append_co64(out);
+        };
         let media = self.duration_media_ts();
-        let duration_movie = self.duration_movie_ts();
+        let movie = self.duration_movie_ts();
         let edits = self.edit_list();
         match &self.cfg {
-            TrackConfig::Video(v) => {
-                video_trak_with_tables_and_edits(v, track_id, duration_movie, media, tail, &edits)
+            TrackConfig::Video(cfg) => {
+                append_video_trak(out, cfg, track_id, movie, media, &edits, append_tables)
             }
-            TrackConfig::Audio(a) => {
-                audio_trak_with_tables_and_edits(a, track_id, duration_movie, media, tail, &edits)
+            TrackConfig::Audio(cfg) => {
+                append_audio_trak(out, cfg, track_id, movie, media, &edits, append_tables)
             }
         }
     }
 
-    fn stts(&self) -> Vec<u8> {
-        let mut p = Payload::new();
-        p.u32(self.duration_runs.len() as u32);
-        for run in &self.duration_runs {
-            p.u32(run.sample_count).u32(run.sample_delta);
-        }
-        full_box(*b"stts", 0, 0, p.into_vec())
+    fn append_stts(&self, out: &mut Vec<u8>) {
+        append_full_box(out, *b"stts", 0, |out| {
+            out.extend((self.duration_runs.len() as u32).to_be_bytes());
+            for run in &self.duration_runs {
+                out.extend(run.sample_count.to_be_bytes());
+                out.extend(run.sample_delta.to_be_bytes());
+            }
+        });
     }
 
-    /// None when every sample is sync (spec: absent stss ⇒ all sync).
-    fn stss(&self) -> Option<Vec<u8>> {
-        let SyncSampleTable::Listed(sync_samples) = &self.sync_samples else {
-            return None;
-        };
-        let mut p = Payload::new();
-        p.u32(sync_samples.len() as u32);
-        for &sample_number in sync_samples {
-            p.u32(sample_number);
+    /// Omit stss when every sample is sync.
+    fn append_stss(&self, out: &mut Vec<u8>) {
+        if let SyncSampleTable::Listed(sync_samples) = &self.sync_samples {
+            append_full_box(out, *b"stss", 0, |out| {
+                out.extend((sync_samples.len() as u32).to_be_bytes());
+                for &sample_number in sync_samples {
+                    out.extend(sample_number.to_be_bytes());
+                }
+            });
         }
-        Some(full_box(*b"stss", 0, 0, p.into_vec()))
     }
 
-    fn stsc(&self) -> Vec<u8> {
-        let mut p = Payload::new();
-        p.u32(self.stsc_runs.len() as u32);
-        for run in &self.stsc_runs {
-            p.u32(run.first_chunk).u32(run.samples_per_chunk).u32(1); // sample_description_index
-        }
-        full_box(*b"stsc", 0, 0, p.into_vec())
+    fn append_stsc(&self, out: &mut Vec<u8>) {
+        append_full_box(out, *b"stsc", 0, |out| {
+            out.extend((self.stsc_runs.len() as u32).to_be_bytes());
+            for run in &self.stsc_runs {
+                out.extend(run.first_chunk.to_be_bytes());
+                out.extend(run.samples_per_chunk.to_be_bytes());
+                out.extend(1_u32.to_be_bytes()); // sample_description_index
+            }
+        });
     }
 
-    fn stsz(&self) -> Vec<u8> {
-        let mut p = Payload::new();
-        p.u32(0).u32(self.sample_count);
-        for &s in &self.sizes {
-            p.u32(s);
-        }
-        full_box(*b"stsz", 0, 0, p.into_vec())
+    fn append_stsz(&self, out: &mut Vec<u8>) {
+        append_full_box(out, *b"stsz", 0, |out| {
+            out.extend(0_u32.to_be_bytes());
+            out.extend(self.sample_count.to_be_bytes());
+            for &size in &self.sizes {
+                out.extend(size.to_be_bytes());
+            }
+        });
     }
 
-    fn co64(&self) -> Vec<u8> {
-        let mut p = Payload::new();
-        p.u32(self.chunk_offsets.len() as u32);
-        for &offset in &self.chunk_offsets {
-            p.u64(offset);
-        }
-        full_box(*b"co64", 0, 0, p.into_vec())
+    fn append_co64(&self, out: &mut Vec<u8>) {
+        append_full_box(out, *b"co64", 0, |out| {
+            out.extend((self.chunk_offsets.len() as u32).to_be_bytes());
+            for &offset in &self.chunk_offsets {
+                out.extend(offset.to_be_bytes());
+            }
+        });
     }
 }
 
@@ -482,9 +499,14 @@ pub(crate) mod support {
 mod tests {
     use super::support::*;
     use super::*;
-    use crate::boxes::{full_box, Payload};
     use crate::init::MOVIE_TIMESCALE;
     use crate::walker::walk;
+
+    fn table(append: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        append(&mut bytes);
+        bytes
+    }
 
     #[test]
     fn stts_run_length_encodes_equal_durations() {
@@ -498,7 +520,7 @@ mod tests {
                 (100, 6000, false),
             ],
         );
-        let stts = state.stts();
+        let stts = table(|out| state.append_stts(out));
         // full_box header: 12 bytes; payload: entry_count(4) + 2 runs * 8
         let boxes = walk(&stts);
         assert_eq!(&boxes[0].fourcc, b"stts");
@@ -571,7 +593,7 @@ mod tests {
             .u32(3000);
         let expected = full_box(*b"stts", 0, 0, expected_payload.into_vec());
 
-        assert_eq!(state.stts(), expected);
+        assert_eq!(table(|out| state.append_stts(out)), expected);
     }
 
     #[test]
@@ -580,7 +602,10 @@ mod tests {
             TrackConfig::Audio(audio_cfg()),
             &[(50, 960, true), (50, 960, true), (50, 960, true)],
         );
-        assert!(state.stss().is_none(), "all-sync track omits stss per spec");
+        assert!(
+            table(|out| state.append_stss(out)).is_empty(),
+            "all-sync track omits stss per spec"
+        );
     }
 
     #[test]
@@ -594,7 +619,7 @@ mod tests {
                 (100, 3000, true),
             ],
         );
-        let stss = state.stss().expect("should have stss");
+        let stss = table(|out| state.append_stss(out));
         let boxes = walk(&stss);
         let p = boxes[0].payload_offset as usize;
         let n = u32::from_be_bytes(stss[p + 4..p + 8].try_into().unwrap());
@@ -652,7 +677,7 @@ mod tests {
         expected_payload.u32(2).u32(1).u32(4);
         let expected = full_box(*b"stss", 0, 0, expected_payload.into_vec());
 
-        assert_eq!(state.stss(), Some(expected));
+        assert_eq!(table(|out| state.append_stss(out)), expected);
     }
 
     #[test]
@@ -662,7 +687,7 @@ mod tests {
         state.record_chunk(0, 3).unwrap();
         state.record_chunk(100, 3).unwrap();
         state.record_chunk(200, 2).unwrap();
-        let stsc = state.stsc();
+        let stsc = table(|out| state.append_stsc(out));
         let boxes = walk(&stsc);
         let p = boxes[0].payload_offset as usize;
         let entry_count = u32::from_be_bytes(stsc[p + 4..p + 8].try_into().unwrap());
@@ -745,8 +770,14 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(state.stsc(), legacy_stsc(&legacy_chunks));
-        assert_eq!(state.co64(), legacy_co64(&legacy_chunks));
+        assert_eq!(
+            table(|out| state.append_stsc(out)),
+            legacy_stsc(&legacy_chunks)
+        );
+        assert_eq!(
+            table(|out| state.append_co64(out)),
+            legacy_co64(&legacy_chunks)
+        );
     }
 
     #[test]
@@ -755,7 +786,7 @@ mod tests {
             TrackConfig::Video(video_cfg()),
             &[(100, 3000, true), (80, 3000, false), (90, 3000, false)],
         );
-        let stsz = state.stsz();
+        let stsz = table(|out| state.append_stsz(out));
         let boxes = walk(&stsz);
         let p = boxes[0].payload_offset as usize;
         let sample_size = u32::from_be_bytes(stsz[p + 4..p + 8].try_into().unwrap());
@@ -781,7 +812,7 @@ mod tests {
         let mut state = make_track_state(TrackConfig::Video(video_cfg()), &[]);
         state.record_chunk(1000, 3).unwrap();
         state.record_chunk(5000, 2).unwrap();
-        let co64 = state.co64();
+        let co64 = table(|out| state.append_co64(out));
         let boxes = walk(&co64);
         let p = boxes[0].payload_offset as usize;
         let count = u32::from_be_bytes(co64[p + 4..p + 8].try_into().unwrap());

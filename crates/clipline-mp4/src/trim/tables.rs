@@ -6,10 +6,10 @@ use super::model::{SampleRecord, TrimError};
 /// Conservative upper bound for a finalized `moov` box that this metadata
 /// reader will load into memory. Real Clipline sample tables are far smaller;
 /// this rejects corrupt or hostile declarations before allocation.
-const MAX_FINALIZED_MOOV_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_FINALIZED_MOOV_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Movie-wide sample budget, also enforced on individual expanded tables.
-pub(crate) const MAX_PARSED_SAMPLES: usize = 4_000_000;
+pub(crate) const MAX_PARSED_SAMPLES: usize = 20_000_000;
 const MAX_TOP_LEVEL_BOXES: usize = 4096;
 
 pub(crate) fn parse_sample_table(
@@ -18,224 +18,196 @@ pub(crate) fn parse_sample_table(
     source_len: usize,
 ) -> Result<Vec<SampleRecord>, TrimError> {
     let stsz = require_child(input, stbl, b"stsz")?;
-    let sizes = parse_stsz(input, &stsz)?;
+    let (sample_count, fixed_size, sizes) = parse_stsz(input, &stsz)?;
     let stts = require_child(input, stbl, b"stts")?;
-    let durations = parse_stts(input, &stts, sizes.len())?;
-    let sync = match child(input, stbl, b"stss") {
-        Some(stss) => parse_stss(input, &stss, sizes.len())?,
-        None => vec![true; sizes.len()],
-    };
-    let stsc = require_child(input, stbl, b"stsc")?;
-    let chunk_offsets = if let Some(co64) = child(input, stbl, b"co64") {
-        parse_co64(input, &co64)?
+    let mut durations = parse_stts(input, &stts, sample_count)?;
+    let stss = child(input, stbl, b"stss");
+    let (offsets, offset_width) = if let Some(co64) = child(input, stbl, b"co64") {
+        (parse_offsets(input, &co64, 8, "co64")?, 8)
     } else {
         let stco = require_child(input, stbl, b"stco")?;
-        parse_stco(input, &stco)?
+        (parse_offsets(input, &stco, 4, "stco")?, 4)
     };
-    let samples_per_chunk = parse_stsc(input, &stsc, chunk_offsets.len())?;
-    records_from_tables(
-        source_len,
-        &sizes,
-        &durations,
-        &sync,
-        &chunk_offsets,
-        &samples_per_chunk,
-    )
-}
-
-fn parse_stts(
-    input: &[u8],
-    stts: &BoxInfo,
-    expected_sample_count: usize,
-) -> Result<Vec<u32>, TrimError> {
-    let p = stts.payload_offset as usize;
-    let count = read_u32(input, p + 4)? as usize;
-    let end = box_end(stts)?;
-    let mut pos = p + 8;
-    validate_table_entries(count, pos, end, 8, "stts")?;
-    validate_sample_count(expected_sample_count, "stts")?;
-    let mut out = Vec::with_capacity(expected_sample_count);
-    for _ in 0..count {
-        let sample_count = read_u32(input, pos)? as usize;
-        let delta = read_u32(input, pos + 4)?;
-        let expanded = out
-            .len()
-            .checked_add(sample_count)
-            .ok_or_else(|| TrimError::Corrupt("stts sample count overflow".into()))?;
-        if expanded > expected_sample_count || expanded > MAX_PARSED_SAMPLES {
-            return Err(TrimError::Corrupt(
-                "stts sample count exceeds limit or stsz count".into(),
-            ));
-        }
-        out.extend(std::iter::repeat_n(delta, sample_count));
-        pos += 8;
-    }
-    if out.len() != expected_sample_count {
+    let stsc = require_child(input, stbl, b"stsc")?;
+    let chunk_count = offsets.len() / offset_width;
+    let chunk_runs = parse_stsc(input, &stsc, chunk_count)?;
+    let count = chunk_runs
+        .clone()
+        .map(|(chunks, samples_per_chunk)| chunks as u64 * u64::from(samples_per_chunk))
+        .sum::<u64>();
+    if count != sample_count as u64 {
         return Err(TrimError::Corrupt(format!(
-            "stts/stsz sample count mismatch: {} vs {expected_sample_count}",
-            out.len()
+            "stsc sample count {count} does not match stsz count {sample_count}"
         )));
     }
-    Ok(out)
+    let mut offsets = offsets.chunks_exact(offset_width);
+    let mut sizes = sizes.as_chunks::<4>().0.iter();
+    let mut records = Vec::with_capacity(sample_count);
+    let mut start_ticks = 0_u64;
+    for (chunk_count, samples_per_chunk) in chunk_runs {
+        for _ in 0..chunk_count {
+            let entry = offsets.next().expect("validated chunk count");
+            let offset = if offset_width == 8 {
+                u64::from_be_bytes(entry.try_into().expect("8-byte co64 entry"))
+            } else {
+                u64::from(table_u32(entry))
+            };
+            let mut offset = usize::try_from(offset)
+                .map_err(|_| TrimError::Corrupt("chunk offset too large".into()))?;
+            for _ in 0..samples_per_chunk {
+                let size = sizes
+                    .next()
+                    .map_or(fixed_size, |entry| u32::from_be_bytes(*entry));
+                let duration = durations.next().expect("validated duration count");
+                let end = offset
+                    .checked_add(size as usize)
+                    .filter(|&end| end <= source_len)
+                    .ok_or_else(|| {
+                        TrimError::Corrupt("sample points outside source file".into())
+                    })?;
+                records.push(SampleRecord {
+                    offset,
+                    size,
+                    duration,
+                    is_sync: stss.is_none(),
+                    start_ticks,
+                });
+                start_ticks += u64::from(duration);
+                offset = end;
+            }
+        }
+    }
+    if let Some(stss) = stss {
+        let p = stss.payload_offset as usize;
+        let end = box_end(&stss)?;
+        let count = read_u32_bounded(input, p + 4, end, "stss")? as usize;
+        if count > records.len() {
+            return Err(TrimError::Corrupt(
+                "stss entry count exceeds sample count".into(),
+            ));
+        }
+        for entry in table_bytes(input, p + 8, end, count, 4, "stss")?
+            .as_chunks::<4>()
+            .0
+        {
+            let index = table_u32(entry) as usize;
+            let sample = index
+                .checked_sub(1)
+                .and_then(|index| records.get_mut(index))
+                .ok_or_else(|| TrimError::Corrupt("stss sample number out of range".into()))?;
+            sample.is_sync = true;
+        }
+    }
+    Ok(records)
 }
 
-fn parse_stsz(input: &[u8], stsz: &BoxInfo) -> Result<Vec<u32>, TrimError> {
-    let p = stsz.payload_offset as usize;
-    let sample_size = read_u32(input, p + 4)?;
-    let sample_count = read_u32(input, p + 8)? as usize;
-    validate_sample_count(sample_count, "stsz")?;
-    if sample_size != 0 {
-        return Ok(vec![sample_size; sample_count]);
-    }
-    let end = box_end(stsz)?;
-    let mut pos = p + 12;
-    validate_table_entries(sample_count, pos, end, 4, "stsz")?;
-    let mut out = Vec::with_capacity(sample_count);
-    for _ in 0..sample_count {
-        out.push(read_u32(input, pos)?);
-        pos += 4;
-    }
-    Ok(out)
-}
-
-fn parse_stss(input: &[u8], stss: &BoxInfo, sample_count: usize) -> Result<Vec<bool>, TrimError> {
-    let p = stss.payload_offset as usize;
-    let entry_count = read_u32(input, p + 4)? as usize;
-    let end = box_end(stss)?;
-    let mut pos = p + 8;
-    validate_table_entries(entry_count, pos, end, 4, "stss")?;
-    if entry_count > sample_count {
+fn parse_stts<'a>(
+    input: &'a [u8],
+    stts: &BoxInfo,
+    expected: usize,
+) -> Result<impl Iterator<Item = u32> + 'a, TrimError> {
+    let p = stts.payload_offset as usize;
+    let end = box_end(stts)?;
+    let count = read_u32_bounded(input, p + 4, end, "stts")? as usize;
+    validate_sample_count(count, "stts")?;
+    validate_sample_count(expected, "stts")?;
+    let runs = table_bytes(input, p + 8, end, count, 8, "stts")?
+        .as_chunks::<8>()
+        .0
+        .iter();
+    let expanded = runs
+        .clone()
+        .map(|entry| u64::from(table_u32(entry)))
+        .sum::<u64>();
+    if expanded > expected as u64 {
         return Err(TrimError::Corrupt(
-            "stss entry count exceeds sample count".into(),
+            "stts sample count exceeds limit or stsz count".into(),
         ));
     }
-    let mut sync = vec![false; sample_count];
-    for _ in 0..entry_count {
-        let n = read_u32(input, pos)? as usize;
-        if n == 0 || n > sample_count {
-            return Err(TrimError::Corrupt("stss sample number out of range".into()));
-        }
-        sync[n - 1] = true;
-        pos += 4;
+    if expanded != expected as u64 {
+        return Err(TrimError::Corrupt(format!(
+            "stts/stsz sample count mismatch: {expanded} vs {expected}",
+        )));
     }
-    Ok(sync)
+    Ok(runs
+        .flat_map(|entry| std::iter::repeat_n(table_u32(&entry[4..]), table_u32(entry) as usize)))
 }
 
-fn parse_co64(input: &[u8], co64: &BoxInfo) -> Result<Vec<u64>, TrimError> {
-    let p = co64.payload_offset as usize;
-    let count = read_u32(input, p + 4)? as usize;
-    let end = box_end(co64)?;
-    let mut pos = p + 8;
-    validate_sample_count(count, "co64")?;
-    validate_table_entries(count, pos, end, 8, "co64")?;
-    let mut out = Vec::with_capacity(count);
-    for _ in 0..count {
-        out.push(read_u64(input, pos)?);
-        pos += 8;
-    }
-    Ok(out)
+fn parse_stsz<'a>(input: &'a [u8], stsz: &BoxInfo) -> Result<(usize, u32, &'a [u8]), TrimError> {
+    let p = stsz.payload_offset as usize;
+    let end = box_end(stsz)?;
+    let fixed_size = read_u32_bounded(input, p + 4, end, "stsz")?;
+    let count = read_u32_bounded(input, p + 8, end, "stsz")? as usize;
+    validate_sample_count(count, "stsz")?;
+    let entries = if fixed_size == 0 {
+        table_bytes(input, p + 12, end, count, 4, "stsz")?
+    } else {
+        &[]
+    };
+    Ok((count, fixed_size, entries))
 }
 
-fn parse_stco(input: &[u8], stco: &BoxInfo) -> Result<Vec<u64>, TrimError> {
-    let p = stco.payload_offset as usize;
-    let count = read_u32(input, p + 4)? as usize;
-    let end = box_end(stco)?;
-    let mut pos = p + 8;
-    validate_sample_count(count, "stco")?;
-    validate_table_entries(count, pos, end, 4, "stco")?;
-    let mut out = Vec::with_capacity(count);
-    for _ in 0..count {
-        out.push(read_u32(input, pos)? as u64);
-        pos += 4;
-    }
-    Ok(out)
+fn parse_offsets<'a>(
+    input: &'a [u8],
+    atom: &BoxInfo,
+    width: usize,
+    label: &str,
+) -> Result<&'a [u8], TrimError> {
+    let p = atom.payload_offset as usize;
+    let end = box_end(atom)?;
+    let count = read_u32_bounded(input, p + 4, end, label)? as usize;
+    validate_sample_count(count, label)?;
+    table_bytes(input, p + 8, end, count, width, label)
 }
 
-fn parse_stsc(input: &[u8], stsc: &BoxInfo, chunk_count: usize) -> Result<Vec<u32>, TrimError> {
+fn parse_stsc<'a>(
+    input: &'a [u8],
+    stsc: &BoxInfo,
+    chunk_count: usize,
+) -> Result<impl Iterator<Item = (usize, u32)> + Clone + 'a, TrimError> {
     let p = stsc.payload_offset as usize;
-    let entry_count = read_u32(input, p + 4)? as usize;
-    if entry_count == 0 && chunk_count > 0 {
-        return Err(TrimError::Corrupt("stsc has no entries".into()));
-    }
     let end = box_end(stsc)?;
-    let mut pos = p + 8;
-    validate_sample_count(entry_count, "stsc")?;
-    validate_table_entries(entry_count, pos, end, 12, "stsc")?;
-    let mut entries = Vec::with_capacity(entry_count);
-    for _ in 0..entry_count {
-        let first_chunk = read_u32(input, pos)?;
-        let samples_per_chunk = read_u32(input, pos + 4)?;
-        if first_chunk == 0 || samples_per_chunk == 0 {
+    let count = read_u32_bounded(input, p + 4, end, "stsc")? as usize;
+    validate_sample_count(count, "stsc")?;
+    let entries = table_bytes(input, p + 8, end, count, 12, "stsc")?
+        .as_chunks::<12>()
+        .0;
+    let mut previous = 0;
+    for entry in entries {
+        let first = table_u32(entry) as usize;
+        if first <= previous || first > chunk_count || table_u32(&entry[4..]) == 0 {
             return Err(TrimError::Corrupt("invalid stsc entry".into()));
         }
-        entries.push((first_chunk, samples_per_chunk));
-        pos += 12;
+        previous = first;
     }
-    if chunk_count == 0 {
-        return Ok(Vec::new());
-    }
-    if entries.first().map(|e| e.0) != Some(1) {
+    if chunk_count != 0 && (entries.is_empty() || table_u32(&entries[0]) != 1) {
         return Err(TrimError::Corrupt(
             "first stsc entry must start at chunk 1".into(),
         ));
     }
-
-    let mut out = Vec::with_capacity(chunk_count);
-    let mut entry_idx = 0usize;
-    for chunk_number in 1..=chunk_count as u32 {
-        while entry_idx + 1 < entries.len() && entries[entry_idx + 1].0 <= chunk_number {
-            entry_idx += 1;
-        }
-        out.push(entries[entry_idx].1);
-    }
-    Ok(out)
+    Ok(entries.iter().enumerate().map(move |(index, entry)| {
+        let first = table_u32(entry) as usize;
+        let next = entries
+            .get(index + 1)
+            .map_or(chunk_count + 1, |entry| table_u32(entry) as usize);
+        (next - first, table_u32(&entry[4..]))
+    }))
 }
 
-fn records_from_tables(
-    source_len: usize,
-    sizes: &[u32],
-    durations: &[u32],
-    sync: &[bool],
-    chunk_offsets: &[u64],
-    samples_per_chunk: &[u32],
-) -> Result<Vec<SampleRecord>, TrimError> {
-    let expected: usize = samples_per_chunk.iter().map(|&n| n as usize).sum();
-    if expected != sizes.len() {
-        return Err(TrimError::Corrupt(format!(
-            "stsc sample count {expected} does not match stsz count {}",
-            sizes.len()
-        )));
-    }
+fn table_bytes<'a>(
+    input: &'a [u8],
+    start: usize,
+    end: usize,
+    count: usize,
+    width: usize,
+    label: &str,
+) -> Result<&'a [u8], TrimError> {
+    validate_table_entries(count, start, end, width, label)?;
+    read_slice(input, start, count * width, end)
+}
 
-    let mut out = Vec::with_capacity(sizes.len());
-    let mut sample_index = 0usize;
-    let mut start_ticks = 0u64;
-    for (&chunk_offset, &chunk_samples) in chunk_offsets.iter().zip(samples_per_chunk) {
-        let mut offset = usize::try_from(chunk_offset)
-            .map_err(|_| TrimError::Corrupt("chunk offset too large".into()))?;
-        for _ in 0..chunk_samples {
-            let size = sizes[sample_index];
-            let end = offset
-                .checked_add(size as usize)
-                .ok_or_else(|| TrimError::Corrupt("sample offset overflow".into()))?;
-            if end > source_len {
-                return Err(TrimError::Corrupt(
-                    "sample points outside source file".into(),
-                ));
-            }
-            out.push(SampleRecord {
-                offset,
-                size,
-                duration: durations[sample_index],
-                is_sync: sync[sample_index],
-                start_ticks,
-            });
-            start_ticks += durations[sample_index] as u64;
-            offset = end;
-            sample_index += 1;
-        }
-    }
-    Ok(out)
+fn table_u32(entry: &[u8]) -> u32 {
+    u32::from_be_bytes(entry[..4].try_into().expect("4-byte table field"))
 }
 
 pub(crate) fn child(input: &[u8], parent: &BoxInfo, fourcc: &[u8; 4]) -> Option<BoxInfo> {
@@ -620,20 +592,26 @@ mod tests {
         fn stts_rejects_an_excessive_expanded_sample_count() {
             let mut payload = vec![0_u8; 4];
             payload.extend(1_u32.to_be_bytes());
-            payload.extend(4_000_001_u32.to_be_bytes());
+            payload.extend((MAX_PARSED_SAMPLES as u32 + 1).to_be_bytes());
             payload.extend(1_500_u32.to_be_bytes());
             let input = crate::boxes::mp4_box(*b"stts", payload);
             let info = walk(&input).remove(0);
     
-            let err = parse_stts(&input, &info, 4_000_000).unwrap_err();
+            let err = parse_stts(&input, &info, MAX_PARSED_SAMPLES).err().unwrap();
             assert!(err.to_string().contains("sample count exceeds limit"));
+        }
+
+        #[test]
+        fn sample_budget_allows_twelve_hours_of_240_fps_video_and_three_audio_tracks() {
+            let count = 12 * 3600 * (240 + 3 * 50);
+            assert!(validate_sample_count(count, "movie").is_ok());
         }
 
         #[test]
         fn fixed_stsz_rejects_an_excessive_sample_count() {
             let mut payload = vec![0_u8; 4];
             payload.extend(1_u32.to_be_bytes());
-            payload.extend(4_000_001_u32.to_be_bytes());
+            payload.extend((MAX_PARSED_SAMPLES as u32 + 1).to_be_bytes());
             let input = crate::boxes::mp4_box(*b"stsz", payload);
             let info = walk(&input).remove(0);
     
@@ -645,27 +623,28 @@ mod tests {
         fn offset_and_chunk_tables_reject_excessive_entry_counts() {
             fn table(fourcc: [u8; 4]) -> (Vec<u8>, BoxInfo) {
                 let mut payload = vec![0_u8; 4];
-                payload.extend(4_000_001_u32.to_be_bytes());
+                payload.extend((MAX_PARSED_SAMPLES as u32 + 1).to_be_bytes());
                 let input = crate::boxes::mp4_box(fourcc, payload);
                 let info = walk(&input).remove(0);
                 (input, info)
             }
     
             let (co64, co64_info) = table(*b"co64");
-            assert!(parse_co64(&co64, &co64_info)
+            assert!(parse_offsets(&co64, &co64_info, 8, "co64")
                 .unwrap_err()
                 .to_string()
                 .contains("sample count exceeds limit"));
     
             let (stco, stco_info) = table(*b"stco");
-            assert!(parse_stco(&stco, &stco_info)
+            assert!(parse_offsets(&stco, &stco_info, 4, "stco")
                 .unwrap_err()
                 .to_string()
                 .contains("sample count exceeds limit"));
     
             let (stsc, stsc_info) = table(*b"stsc");
             assert!(parse_stsc(&stsc, &stsc_info, 1)
-                .unwrap_err()
+                .err()
+                .unwrap()
                 .to_string()
                 .contains("sample count exceeds limit"));
         }

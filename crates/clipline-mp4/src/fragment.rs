@@ -1,4 +1,4 @@
-use crate::boxes::{full_box, mp4_box, Payload};
+use crate::boxes::{append_box, append_full_box};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FragmentError {
@@ -150,30 +150,42 @@ pub fn fragment_moof_multi(
             })?;
     let mdat_header_len = mdat_header_len(total_payload)?;
 
-    // Two-pass: data offsets depend on the moof's size, which is stable.
-    let zeros = vec![0i32; runs.len()];
-    let moof = build_moof_multi(sequence, runs, &zeros);
-    let mut offsets = Vec::with_capacity(runs.len());
-    let first_offset = moof
-        .len()
-        .checked_add(mdat_header_len)
+    let sample_count = runs.iter().map(|run| run.samples.len()).sum();
+    let moof_len = fragment_moof_len(runs.len(), sample_count);
+    let first_offset = moof_len
+        .checked_add(mdat_header_len as u64)
         .ok_or(FragmentError::PayloadSizeOverflow)?;
-    let mut acc = i32::try_from(first_offset).map_err(|_| FragmentError::DataOffsetExceedsI32)?;
-    for (index, run) in runs.iter().enumerate() {
-        offsets.push(acc);
-        if index + 1 < runs.len() {
-            let run_size = run.samples.iter().try_fold(0_u64, |total, sample| {
-                total
-                    .checked_add(sample.size as u64)
-                    .ok_or(FragmentError::PayloadSizeOverflow)
-            })?;
-            let next = (acc as u64)
-                .checked_add(run_size)
-                .ok_or(FragmentError::PayloadSizeOverflow)?;
-            acc = i32::try_from(next).map_err(|_| FragmentError::DataOffsetExceedsI32)?;
+    let mut offset = first_offset;
+    let mut moof = Vec::new();
+    i32::try_from(first_offset).map_err(|_| FragmentError::DataOffsetExceedsI32)?;
+    moof.try_reserve_exact(moof_len as usize)
+        .map_err(|_| FragmentError::PayloadSizeOverflow)?;
+    let mut offsets = Vec::with_capacity(runs.len());
+    append_box(&mut moof, *b"moof", |moof| {
+        append_full_box(moof, *b"mfhd", 0, |out| out.extend(sequence.to_be_bytes()));
+        for run in runs {
+            offsets.push(append_traf(moof, run));
         }
+    });
+    debug_assert_eq!(moof.len() as u64, moof_len);
+    for (run, position) in runs.iter().zip(offsets) {
+        let data_offset = i32::try_from(offset).map_err(|_| FragmentError::DataOffsetExceedsI32)?;
+        moof[position..position + 4].copy_from_slice(&data_offset.to_be_bytes());
+        let run_size = run
+            .samples
+            .iter()
+            .map(|sample| u64::from(sample.size))
+            .sum::<u64>();
+        offset = offset
+            .checked_add(run_size)
+            .ok_or(FragmentError::PayloadSizeOverflow)?;
     }
-    Ok(build_moof_multi(sequence, runs, &offsets))
+    Ok(moof)
+}
+
+// moof/mfhd, then one traf/tfhd/tfdt/trun and three u32 fields per sample.
+pub(crate) fn fragment_moof_len(runs: usize, samples: usize) -> u64 {
+    24 + 64 * runs as u64 + 12 * samples as u64
 }
 
 /// Single-track fragment (track 1) — the original API.
@@ -210,7 +222,7 @@ pub fn mdat_header(payload_len: u64) -> Vec<u8> {
     }
 }
 
-fn mdat_header_len(payload_len: u64) -> Result<usize, FragmentError> {
+pub(crate) fn mdat_header_len(payload_len: u64) -> Result<usize, FragmentError> {
     if payload_len <= u32::MAX as u64 - 8 {
         Ok(8)
     } else {
@@ -221,41 +233,33 @@ fn mdat_header_len(payload_len: u64) -> Result<usize, FragmentError> {
     }
 }
 
-fn build_moof_multi(sequence: u32, runs: &[TrackRunInfo<'_>], data_offsets: &[i32]) -> Vec<u8> {
-    let mut mfhd_p = Payload::new();
-    mfhd_p.u32(sequence);
-    let mut moof = full_box(*b"mfhd", 0, 0, mfhd_p.into_vec());
-    for (run, &off) in runs.iter().zip(data_offsets) {
-        moof.extend(traf(run, off));
-    }
-    mp4_box(*b"moof", moof)
-}
-
-fn traf(run: &TrackRunInfo<'_>, data_offset: i32) -> Vec<u8> {
-    let mut tfhd_p = Payload::new();
-    tfhd_p.u32(run.track_id);
-    let tfhd = full_box(*b"tfhd", 0, 0x020000, tfhd_p.into_vec()); // default-base-is-moof
-
-    let mut tfdt_p = Payload::new();
-    tfdt_p.u64(run.base_decode_time);
-    let tfdt = full_box(*b"tfdt", 1, 0, tfdt_p.into_vec());
-
-    // flags: data-offset(0x1) | sample-duration(0x100) | sample-size(0x200)
-    //        | sample-flags(0x400)
-    let mut trun_p = Payload::new();
-    trun_p.u32(run.samples.len() as u32).i32(data_offset);
-    for s in run.samples {
-        trun_p
-            .u32(s.duration)
-            .u32(s.size)
-            .u32(if s.is_sync { FLAG_SYNC } else { FLAG_NON_SYNC });
-    }
-    let trun = full_box(*b"trun", 0, 0x000701, trun_p.into_vec());
-
-    let mut t = tfhd;
-    t.extend(tfdt);
-    t.extend(trun);
-    mp4_box(*b"traf", t)
+fn append_traf(moof: &mut Vec<u8>, run: &TrackRunInfo<'_>) -> usize {
+    let mut offset_pos = 0;
+    append_box(moof, *b"traf", |out| {
+        append_full_box(out, *b"tfhd", 0x020000, |out| {
+            out.extend(run.track_id.to_be_bytes())
+        });
+        append_full_box(out, *b"tfdt", 1 << 24, |out| {
+            out.extend(run.base_decode_time.to_be_bytes())
+        });
+        // data-offset | sample-duration | sample-size | sample-flags
+        append_full_box(out, *b"trun", 0x000701, |out| {
+            out.extend((run.samples.len() as u32).to_be_bytes());
+            offset_pos = out.len();
+            out.extend([0; 4]);
+            for sample in run.samples {
+                out.extend(sample.duration.to_be_bytes());
+                out.extend(sample.size.to_be_bytes());
+                let flags = if sample.is_sync {
+                    FLAG_SYNC
+                } else {
+                    FLAG_NON_SYNC
+                };
+                out.extend(flags.to_be_bytes());
+            }
+        });
+    });
+    offset_pos
 }
 
 #[cfg(test)]

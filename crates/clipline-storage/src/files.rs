@@ -74,22 +74,46 @@ pub(crate) fn clip_sidecars(clip: &Path) -> io::Result<(Vec<PathBuf>, u64)> {
     let mut bytes = 0u64;
     for suffix in &CLIP_SIDECAR_SUFFIXES {
         let candidate = clip_sidecar_path(clip, suffix);
-        let len = optional_file_len(&candidate)?;
-        if len > 0 || candidate.exists() {
-            bytes += len;
-            sidecars.push(candidate);
+        match fs::symlink_metadata(&candidate) {
+            Ok(meta) if is_regular_sidecar(&meta) => {
+                bytes += meta.len();
+                sidecars.push(candidate);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
     }
     Ok((sidecars, bytes))
 }
 
-pub(crate) fn optional_file_len(path: &Path) -> io::Result<u64> {
-    match fs::metadata(path) {
-        Ok(meta) if meta.is_file() => Ok(meta.len()),
-        Ok(_) => Ok(0),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
-        Err(e) => Err(e),
-    }
+pub(crate) fn is_regular_sidecar(meta: &fs::Metadata) -> bool {
+    // Cloud reparse points are still files and their metadata can be read
+    // without hydrating their contents.
+    meta.is_file() && !meta.file_type().is_symlink()
+}
+
+#[cfg(windows)]
+pub(crate) fn is_cloud_placeholder(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    is_cloud_placeholder_attributes(meta.file_attributes())
+}
+
+#[cfg(windows)]
+fn is_cloud_placeholder_attributes(attributes: u32) -> bool {
+    const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+    const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x40000;
+    const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x400000;
+    attributes
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        != 0
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_cloud_placeholder(_meta: &fs::Metadata) -> bool {
+    false
 }
 
 pub(crate) fn remove_file_if_exists(path: &Path) -> io::Result<()> {
@@ -100,6 +124,7 @@ pub(crate) fn remove_file_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
@@ -123,4 +148,19 @@ pub(crate) fn visit_media_dirs(dir: &Path, mut f: impl FnMut(&Path) -> io::Resul
         f(&path)?;
     }
     Ok(())
+}
+
+#[cfg(all(windows, test))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recall_attributes_distinguish_placeholders_from_hydrated_cloud_files() {
+        const REPARSE: u32 = 0x400;
+        const ARCHIVE: u32 = 0x20;
+        assert!(!is_cloud_placeholder_attributes(REPARSE | ARCHIVE));
+        for recall in [0x1000, 0x40000, 0x400000] {
+            assert!(is_cloud_placeholder_attributes(REPARSE | recall));
+        }
+    }
 }
