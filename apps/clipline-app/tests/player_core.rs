@@ -3999,6 +3999,18 @@ fn audio_output_props_context() -> Context {
           if (e.type !== 'playRejected' || !s.instances[e.key]) return Real.reduce(s, e);
           return Real.reduce(s, Object.assign({}, e, { playId: s.instances[e.key].lastPlayId }));
         }),
+        // An end-zone claim never re-opens, even when room opens up again.
+        EndZoneNeverReopens: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          for (const [k, inst] of Object.entries(out.state.instances)) {
+            const before = s.instances[k] && s.instances[k].alignment;
+            if (before && before.phase === 'endzone' && inst.alignment && inst.alignment.phase !== 'endzone' && e.type !== 'videoPause' && e.type !== 'videoSeekStart') {
+              inst.alignment = Object.assign({}, before);
+              out.commands = out.commands.filter((c) => c.key !== k);
+            }
+          }
+          return out;
+        }),
         // A rate change does not re-plan an outstanding claim.
         RateNoReplan: withReduce((s, e) => {
           const out = Real.reduce(s, e);
@@ -4507,6 +4519,9 @@ fn audio_output_props_context() -> Context {
         // A later drift claim seeks with the learned lead.
         const drift = I.reduce(s, at('driftTick', V(30, { paused: false }), { a1: S(30.5, { paused: false }), a2: S(30, { paused: false }) }));
         if (!near(seekTime(drift, 'a1'), 30 + l1)) bad.push('drift claim did not use a1 learned lead');
+        // A non-finite sample never poisons the lead.
+        const nan = I.reduce(playingScrub(I, 16, 1).state, at('snapshot', V(16, { paused: false }), { a1: S(NaN, { paused: false }), a2: S(16, { paused: false }) }, { key: 'a1' })).state;
+        if (!nan.instances.a1 || !Number.isFinite(nan.instances.a1.seekLead)) bad.push('a NaN sample made the lead non-finite');
         // One huge miss moves the lead by at most alpha * 0.08 s.
         let t = playingScrub(I, 16, 1).state;
         t = I.reduce(t, at('snapshot', V(16, { paused: false }), { a1: S(15.7, { paused: false }), a2: S(16, { paused: false }) }, { key: 'a1' })).state;
@@ -4542,6 +4557,32 @@ fn audio_output_props_context() -> Context {
         return bad;
       };
 
+      // Room opening up again (the trim end moved, or simple trim turned off) while
+      // playing re-plans an end-zone claim instead of stranding it muted.
+      const endZoneReopensWhenRoomReturns = (I) => {
+        const bad = [];
+        const s = playingScrub(I, 19.97, 1, { duration: 60, trimEnd: 20 }).state;
+        if (!s.instances.a1.alignment || s.instances.a1.alignment.phase !== 'endzone') { bad.push('setup: no end zone'); return bad; }
+        const still = I.reduce(s, at('driftTick', V(19.99, { paused: false, duration: 60, trimEnd: 20 }), { a1: S(19.9), a2: S(19.9) }));
+        if (!still.state.instances.a1.alignment || still.state.instances.a1.alignment.phase !== 'endzone') bad.push('left the end zone with no room');
+        const out = I.reduce(s, at('driftTick', V(20.1, { paused: false, duration: 60, trimEnd: null }), { a1: S(19.9), a2: S(19.9) }));
+        const a = out.state.instances.a1.alignment;
+        if (!a || a.phase !== 'seeking') bad.push('the end zone did not re-plan once the trim end was gone');
+        if (!near(seekTime(out, 'a1'), 20.1 + 0.015)) bad.push('re-opened claim did not seek ahead of the playhead: ' + seekTime(out, 'a1'));
+        if (!cmds(out, 'play', 'a1').length) bad.push('re-opened claim did not play the parked sidecar');
+        // An exhausted track clears the end zone only once it is actually paused.
+        let b = fold(I, [
+          { type: 'register', key: 'b1', trackId: 'mic', path: 'p/b1.m4a' },
+          { type: 'instanceReady', key: 'b1', duration: 10 },
+        ], readyA1(I, true)).s;
+        b = I.reduce(b, { type: 'promote', keys: ['b1'] }).state;
+        b = I.reduce(b, at('videoSeekStart', V(5, { paused: false }), { b1: S(5, { duration: 10 }) }, { target: 9.97 })).state;
+        b = I.reduce(b, at('videoSeeked', V(9.97, { paused: false }), { b1: S(5, { duration: 10 }) })).state;
+        const running = I.reduce(b, at('driftTick', V(10.2, { paused: false }), { b1: S(9.9, { duration: 10, paused: false }) })).state;
+        if (!running.instances.b1.alignment) bad.push('cleared the end zone of a track that was still running');
+        return bad;
+      };
+
       // A sidecar seek that never finishes is retried on a drift tick after the
       // stall timeout, never cleared.
       const stalledSeekRetries = (I) => {
@@ -4567,6 +4608,9 @@ fn audio_output_props_context() -> Context {
         if (JSON.stringify(stale.state) !== JSON.stringify(s)) bad.push('a stale rejection changed state');
         const abort = I.reduce(s, at('playRejected', V(16, { paused: false }), {}, { key: 'a1', playId: play.playId, errorName: 'AbortError' }));
         if (JSON.stringify(abort.state) !== JSON.stringify(s)) bad.push('an AbortError changed state');
+        const pausedFirst = I.reduce(s, at('videoPause', V(16), { a1: S(16), a2: S(16) })).state;
+        const late = I.reduce(pausedFirst, at('playRejected', V(16), { a1: S(16), a2: S(16) }, { key: 'a1', playId: pausedFirst.instances.a1.lastPlayId, errorName: 'NotAllowedError' }));
+        if (late.state.instances.a1 && late.state.instances.a1.playRetried) bad.push('a rejection after a pause used up the retry');
         const first = I.reduce(s, at('playRejected', V(16, { paused: false }), { a1: S(16), a2: S(16, { paused: false }) }, { key: 'a1', playId: play.playId, errorName: 'NotAllowedError' }));
         const retry = cmds(first, 'play', 'a1')[0];
         if (!retry || retry.playId === play.playId) bad.push('the first rejection did not retry with a new play');
@@ -4597,7 +4641,7 @@ fn audio_output_props_context() -> Context {
       return {
         flyingSeekLeadsThePlayhead, playingClearToleranceIsTight, leadAdaptsPerInstance,
         endZoneWaitsInsteadOfClamping, stalledSeekRetries, playRejectionRetriesOnceThenRollsBack,
-        rateChangeReplans,
+        rateChangeReplans, endZoneReopensWhenRoomReturns,
         sourceChangeNeverUnmutesAClaim, clampedEndClearsAsExhausted,
         unrelatedEventsDoNotRetry, unseenVideoSeekEntersTheGate, playableSampleMakesAnInstanceReady,
         outputMatchesLegacyDecision, promotionIsAtomic, clearingSidecarsDisposesTheActiveSet,
@@ -4792,6 +4836,13 @@ audio_property!(
     audio_rate_change_property_rejects_no_replan,
     "rateChangeReplans",
     "RateNoReplan"
+);
+
+audio_property!(
+    audio_end_zone_reopens_when_room_returns,
+    audio_end_zone_reopen_property_rejects_a_stranded_end_zone,
+    "endZoneReopensWhenRoomReturns",
+    "EndZoneNeverReopens"
 );
 
 audio_property!(

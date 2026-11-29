@@ -2332,9 +2332,16 @@ const PlayerCore = (() => {
       if (!alignment || alignment.phase === "held" || alignment.claimId >= firstNewClaimId) continue;
       const sample = sidecarSample(event, key);
       if (alignment.phase === "endzone") {
-        // Waits muted, without a timeout, until the track is exhausted; a pause or
-        // a seek re-plans it.
-        if (sidecarExhausted(instance, sample, playhead)) instance.alignment = null;
+        // Waits muted, without a timeout, until the (paused) track is exhausted; a
+        // pause or a seek re-plans it, and so does room opening up again (the trim
+        // end moved or simple trim turned off while playing).
+        if (sample && sample.paused && sidecarExhausted(instance, sample, playhead)) {
+          instance.alignment = null;
+        } else if (next.transport.playing && !sidecarExhausted(instance, sample, playhead)
+          && playhead + seekLeadOf(instance) * next.transport.rate
+            < alignmentEndLimit(instance, sample, event) - AUDIO_ALIGN_END_MARGIN_S) {
+          planAlignment(next, key, event, commands, alignment.retries);
+        }
         continue;
       }
       if (!sample) continue;
@@ -2364,6 +2371,7 @@ const PlayerCore = (() => {
         continue;
       }
       const error = Number(sample.currentTime) - playhead;
+      if (!Number.isFinite(error)) continue;
       let tolerance = AUDIO_ALIGN_PAUSED_DEADBAND_S;
       if (alignment.kind === "playing") {
         tolerance = AUDIO_ALIGN_PLAYING_TOLERANCE_S;
@@ -2526,8 +2534,9 @@ const PlayerCore = (() => {
       // Our own pause or seek aborting a pending play() is normal, and a rejection of
       // an earlier play is stale. A real rejection retries once, then rolls back.
       const instance = state.instances[event.key];
+      // A rejection that arrives after the user paused is moot: nothing should play.
       if (!instance || instance.role !== "active" || event.playId !== instance.lastPlayId
-        || event.errorName === "AbortError") {
+        || event.errorName === "AbortError" || !(state.transport && state.transport.playing)) {
         return unchangedAudioOutput(state);
       }
       const next = copyAudioOutputState(state);
