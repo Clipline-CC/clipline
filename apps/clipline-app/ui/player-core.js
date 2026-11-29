@@ -2235,6 +2235,7 @@ const PlayerCore = (() => {
   // samples predate its own seek.
   const evaluateAlignment = (next, event, firstNewClaimId, commands) => {
     const video = event && event.video;
+    const type = event && event.type;
     if (!video || next.transport.videoSeeking || video.seeking) return;
     if (!(Number(video.readyState) >= MEDIA_HAVE_METADATA)) return;
     const playhead = sampledPlayhead(event, next);
@@ -2250,7 +2251,11 @@ const PlayerCore = (() => {
       const exhausted = Boolean(sample.ended) && sidecarExhausted(instance, sample, playhead);
       if (exhausted || drift <= tolerance) {
         instance.alignment = null;
-      } else if (alignment.phase === "seeking") {
+      } else if (alignment.phase === "seeking"
+        && (type === "driftTick" || (type === "snapshot" && event.key === key))) {
+        // A miss counts only on the sidecar's own observation (its `seeked`,
+        // `playing`, `timeupdate`) or a drift tick, never on unrelated events such
+        // as a volume drag or another sidecar's snapshot.
         const retries = alignment.retries + 1;
         if (retries > AUDIO_ALIGN_MAX_RETRIES) {
           instance.alignment = { ...alignment, phase: "stalled", retries };
@@ -2400,7 +2405,11 @@ const PlayerCore = (() => {
     }
     if (type === "sourceChanged") {
       const next = copyAudioOutputState(state);
-      next.transport = { ...createAudioOutputState().transport, rate: next.transport.rate };
+      const rate = Number(event.video && event.video.rate);
+      next.transport = {
+        ...createAudioOutputState().transport,
+        rate: Number.isFinite(rate) && rate > 0 ? rate : next.transport.rate,
+      };
       for (const instance of Object.values(next.instances)) instance.alignment = null;
       return { state: next, commands: [] };
     }
@@ -2452,11 +2461,38 @@ const PlayerCore = (() => {
 
   const audioOutputReduce = (state, event) => {
     const firstNewClaimId = (state && state.nextClaimId) || 1;
-    const base = reduceAudioOutputEvent(state, event);
     const type = event && event.type;
-    if (!event || (!event.video && !event.sidecars)) return base;
+    if (!event || (!event.video && !event.sidecars)) return reduceAudioOutputEvent(state, event);
+    let current = state;
+    const preCommands = [];
+    // An element the sample shows playable is ready even if its `canplay` was missed.
+    const promotedReady = Object.keys(current.instances).filter((key) => {
+      const sample = sidecarSample(event, key);
+      return !current.instances[key].ready && sample && Number(sample.readyState) >= 3;
+    });
+    if (promotedReady.length) {
+      current = copyAudioOutputState(current);
+      for (const key of promotedReady) {
+        current.instances[key].ready = true;
+        const duration = Number(sidecarSample(event, key).duration);
+        if (Number.isFinite(duration)) current.instances[key].duration = duration;
+      }
+    }
+    // A seek the gate did not see (play() on an ended video seeks to 0 with no JS
+    // assignment, and its `play` can be handled before its `seeking`) enters the
+    // gate before this event is applied, so nothing is played or unmuted against it.
+    if (event.video && event.video.seeking === true && !(current.transport && current.transport.videoSeeking)
+      && type !== "videoSeekStart" && type !== "sourceChanged") {
+      const entered = reduceAudioOutputEvent(current, {
+        type: "videoSeekStart",
+        target: sampledPlayhead(event, copyAudioOutputState(current)),
+      });
+      current = entered.state;
+      preCommands.push(...entered.commands);
+    }
+    const base = reduceAudioOutputEvent(current, event);
     const next = copyAudioOutputState(base.state);
-    const commands = [...base.commands];
+    const commands = [...preCommands, ...base.commands];
     // A missed `seeked` is recovered from evidence: a sample showing the video not
     // seeking closes the gate. `videoSeekStart` samples before its own assignment.
     if (next.transport.videoSeeking && event.video && event.video.seeking === false

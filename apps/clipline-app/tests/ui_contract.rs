@@ -3480,6 +3480,14 @@ fn every_video_seek_goes_through_the_audio_seek_gate() {
     let metadata = js_function_body(&review, "assignReviewVideoSource");
     assert!(metadata.contains("if (decision.applyTime > 0) seekReviewVideo(decision.applyTime);"));
     assert!(metadata.contains("dispatchReviewAudioOutput({ type: \"sourceChanged\" });"));
+    // Releasing the source and a load error also reset the transport, so a seek in
+    // flight cannot leave the gate set.
+    for function in ["releaseReviewVideoSource", "reportReviewSourceError"] {
+        assert!(
+            js_function_body(&review, function).contains("dispatchReviewAudioOutput({ type: \"sourceChanged\" });"),
+            "{function} must reset the audio transport"
+        );
+    }
 
     let timeline = read_ui_js("review-timeline.js");
     assert!(js_function_body(&timeline, "seekTo").contains("seekReviewVideo(target);"));

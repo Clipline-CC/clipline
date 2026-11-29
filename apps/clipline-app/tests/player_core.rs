@@ -3910,6 +3910,27 @@ fn audio_output_props_context() -> Context {
           }
           return out;
         }),
+        // Every event counts toward a claim's retries, as an unrelated drift tick would.
+        RetriesOnAnyEvent: withReduce((s, e) => {
+          if (e.type !== 'setOutput' || !e.video) return Real.reduce(s, e);
+          const first = Real.reduce(s, e);
+          const second = Real.reduce(first.state, Object.assign({}, e, { type: 'driftTick' }));
+          return { state: second.state, commands: first.commands.concat(second.commands) };
+        }),
+        // A seek the gate did not see (video sampled seeking, gate open) is not entered.
+        NoUnseenSeekEntry: withReduce((s, e) => {
+          if (!e.video || (s.transport && s.transport.videoSeeking)) return Real.reduce(s, e);
+          return Real.reduce(s, Object.assign({}, e, { video: Object.assign({}, e.video, { seeking: false }) }));
+        }),
+        // Readiness comes only from `instanceReady`; a playable sample is not trusted.
+        ReadyOnlyFromEvent: withReduce((s, e) => {
+          if (!e.sidecars) return Real.reduce(s, e);
+          const sidecars = {};
+          for (const [k, v] of Object.entries(e.sidecars)) {
+            sidecars[k] = (s.instances[k] && !s.instances[k].ready) ? Object.assign({}, v, { readyState: Math.min(v.readyState, 2) }) : v;
+          }
+          return Real.reduce(s, Object.assign({}, e, { sidecars }));
+        }),
         // A transport change keeps the stale claim (its kind and tolerance) instead of re-planning.
         KeepsStaleClaim: withReduce((s, e) => {
           const out = Real.reduce(s, e);
@@ -4253,7 +4274,66 @@ fn audio_output_props_context() -> Context {
         return bad;
       };
 
+      // Only the claimed sidecar's own observation or a drift tick counts as a miss:
+      // a volume drag or another sidecar's snapshot never burns retries.
+      const unrelatedEventsDoNotRetry = (I) => {
+        const bad = [];
+        let s = fold(I, [
+          { type: 'register', key: 'a2', trackId: 'mic', path: 'p/a2.m4a' },
+          { type: 'instanceReady', key: 'a2', duration: 60 },
+        ], readyA1(I, false)).s;
+        s = I.reduce(s, { type: 'promote', keys: ['a1', 'a2'] }).state;
+        s = I.reduce(s, at('videoSeekStart', V(10), { a1: S(10), a2: S(10) }, { target: 20 })).state;
+        s = I.reduce(s, at('videoSeeked', V(20), { a1: S(10), a2: S(10) })).state;
+        let seeks = 0;
+        for (let i = 0; i < 8; i++) {
+          const out = I.reduce(s, at('setOutput', V(20), { a1: S(19), a2: S(20) }, { mode: 'sidecars', userMuted: false, volume: 0.5 + i / 20 }));
+          seeks += cmds(out, 'seek', 'a1').length;
+          s = out.state;
+          const other = I.reduce(s, at('snapshot', V(20), { a1: S(19), a2: S(20) }, { key: 'a2' }));
+          seeks += cmds(other, 'seek', 'a1').length;
+          s = other.state;
+        }
+        if (seeks) bad.push(seeks + ' retry seeks from unrelated events');
+        if (!s.instances.a1.alignment || s.instances.a1.alignment.retries !== 0) bad.push('unrelated events counted as retries');
+        const own = I.reduce(s, at('snapshot', V(20), { a1: S(19), a2: S(20) }, { key: 'a1' }));
+        if (cmds(own, 'seek', 'a1').length !== 1) bad.push("a1's own miss did not retry");
+        return bad;
+      };
+
+      // play() on an ended video seeks to 0 with no JS assignment, and its `play` can be
+      // handled before its `seeking`: the sampled seek enters the gate first.
+      const unseenVideoSeekEntersTheGate = (I) => {
+        const bad = [];
+        const s = readyA1(I, false);
+        const out = I.reduce(s, at('videoPlay', V(0, { seeking: true, paused: false }), { a1: S(60, { ended: true }) }));
+        if (!out.state.transport.videoSeeking) bad.push('a sampled video seek did not enter the gate');
+        if (audible(I, out.state, 'a1')) bad.push('a1 audible during an unseen video seek');
+        if (cmds(out, 'play', 'a1').length) bad.push('a1 played against an unseen video seek');
+        if (!out.state.transport.playing) bad.push('the play itself was lost');
+        const seeked = I.reduce(out.state, at('videoSeeked', V(0, { paused: false }), { a1: S(60, { ended: true }) }));
+        if (!cmds(seeked, 'seek', 'a1').length || !cmds(seeked, 'play', 'a1').length) bad.push('videoSeeked did not re-seek and play a1');
+        return bad;
+      };
+
+      // An active element that is playable but whose `canplay` was missed is still
+      // claimed by the seek gate.
+      const playableSampleMakesAnInstanceReady = (I) => {
+        const bad = [];
+        const s = fold(I, [
+          { type: 'register', key: 'a1', trackId: 'output', path: 'p/a1.m4a' },
+          { type: 'promote', keys: ['a1'] },
+          { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 },
+        ]).s;
+        const out = I.reduce(s, at('videoSeekStart', V(10), { a1: S(10, { readyState: 4 }) }, { target: 20 }));
+        if (!out.state.instances.a1.alignment) bad.push('a playable active element was not claimed');
+        const seeked = I.reduce(out.state, at('videoSeeked', V(20), { a1: S(10) }));
+        if (audible(I, seeked.state, 'a1') || !cmds(seeked, 'seek', 'a1').length) bad.push('a playable active element was not re-seeked under a claim');
+        return bad;
+      };
+
       return {
+        unrelatedEventsDoNotRetry, unseenVideoSeekEntersTheGate, playableSampleMakesAnInstanceReady,
         outputMatchesLegacyDecision, promotionIsAtomic, clearingSidecarsDisposesTheActiveSet,
         registrationRejectsDuplicates, auditRecordsBothDirections,
         seekGateMutesUntilEvidence, playingScrubNeedsLandedSeek, outputChangesCannotUnmuteAClaim,
@@ -4393,6 +4473,27 @@ audio_property!(
 );
 
 audio_property!(
+    audio_unrelated_events_do_not_retry,
+    audio_retry_property_rejects_retrying_on_any_event,
+    "unrelatedEventsDoNotRetry",
+    "RetriesOnAnyEvent"
+);
+
+audio_property!(
+    audio_unseen_video_seek_enters_the_gate,
+    audio_unseen_seek_property_rejects_an_open_gate,
+    "unseenVideoSeekEntersTheGate",
+    "NoUnseenSeekEntry"
+);
+
+audio_property!(
+    audio_playable_sample_makes_an_instance_ready,
+    audio_ready_property_rejects_event_only_readiness,
+    "playableSampleMakesAnInstanceReady",
+    "ReadyOnlyFromEvent"
+);
+
+audio_property!(
     audio_audit_records_both_directions_with_context,
     audio_audit_property_rejects_a_mutes_only_audit,
     "auditRecordsBothDirections",
@@ -4416,7 +4517,7 @@ fn audio_executor_context() -> Context {
         name, seeking: false, paused: true, ended: false, duration: 60, readyState: 4, playbackRate: 1,
         get currentTime() { return time; },
         // A seek on a loaded element is in flight until the test fires `seeked`.
-        set currentTime(value) { Ops.log.push(name + ' seek ' + value); time = value; this.seeking = true; },
+        set currentTime(value) { Ops.log.push(name + ' seek ' + value); time = value; this.seeking = !this.noSeek; },
         get muted() { return muted; },
         set muted(value) { Ops.log.push(name + (value ? ' mute' : ' unmute')); muted = value; },
         get volume() { return volume; },
@@ -4638,4 +4739,19 @@ fn audio_executor_playing_scrub_plays_the_sidecar_after_its_seek() {
         "audio1 mute,audio1 pause,video seek 40,audio1 seek 40,audio1 play | false",
         "a playing scrub mutes, seeks then plays, and unmutes once the seek lands"
     );
+}
+
+#[test]
+fn audio_executor_observes_a_sidecar_seek_that_never_starts() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, &format!(r#"(() => {{
+      {READY_SIDECAR}
+      // The sidecar seek does not start (no `seeked` will come): it is observed at
+      // once instead of leaving a paused claim muted with nothing to wake it.
+      a1.element.noSeek = true;
+      seekVideo(30);
+      videoSeeked();
+      return [a1.element.muted, reviewAudioOutputState.instances[a1.key].alignment].join(',');
+    }})()"#));
+    assert_eq!(result, "false,", "the landed no-op seek cleared the claim without a `seeked`");
 }

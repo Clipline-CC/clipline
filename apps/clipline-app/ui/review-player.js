@@ -374,6 +374,7 @@ function assignReviewVideoSource(path, options = {}) {
 function reportReviewSourceError(assignment) {
   if (assignment.sourceGeneration !== reviewSourceGeneration) return;
   const error = video.error;
+  dispatchReviewAudioOutput({ type: "sourceChanged" });
   $("stage-note").textContent = `load error ${error ? error.code : "?"}`;
 }
 
@@ -385,6 +386,7 @@ function clearReviewSourceErrorHandler() {
 
 function releaseReviewVideoSource() {
   clearReviewAudioSidecars("direct");
+  dispatchReviewAudioOutput({ type: "sourceChanged" });
   clearReviewSourceErrorHandler();
   const sourceGeneration = ++reviewSourceGeneration;
   reviewSeekState = PlayerCore.beginSourceAssignment(

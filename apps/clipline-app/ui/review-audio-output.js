@@ -110,7 +110,12 @@ function runReviewAudioOutputCommands(commands) {
     } else if (command.type === "pause") {
       if (element) element.pause();
     } else if (command.type === "seek") {
-      if (element) element.currentTime = command.time;
+      if (element) {
+        element.currentTime = command.time;
+        // No seek started (nothing to seek): observe it now rather than wait for a
+        // `seeked` that will not come. Queued, so it runs after this transition.
+        if (!element.seeking) dispatchReviewAudioOutput({ type: "snapshot", key: command.key });
+      }
     } else if (command.type === "setRate") {
       if (element) element.playbackRate = command.rate;
     } else if (command.type === "play") {
