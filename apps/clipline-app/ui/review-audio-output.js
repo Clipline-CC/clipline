@@ -95,6 +95,9 @@ function dispatchReviewAudioOutput(event) {
       applyReviewAudioTransition(reviewAudioDispatchQueue.shift());
     }
   } finally {
+    // A transition that threw must not leave events behind for an unrelated later
+    // dispatch; anything it did not get to unmute stays muted, the safe direction.
+    reviewAudioDispatchQueue.length = 0;
     reviewAudioDispatching = false;
   }
 }

@@ -4177,3 +4177,29 @@ fn audio_executor_queues_reentrant_dispatches_until_the_transition_completes() {
     })()"#);
     assert_eq!(result, "true,true", "the nested mute survives the outer transition");
 }
+
+#[test]
+fn audio_executor_drops_queued_events_when_a_transition_throws() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, r#"(() => {
+      // A handler queues an event, then the transition throws: the queued event must
+      // not be replayed by a later, unrelated dispatch.
+      video.onVolume = () => {
+        video.onVolume = null;
+        dispatchReviewAudioOutput({ type: 'setOutput', mode: 'direct', userMuted: true, volume: 0.3 });
+        throw new Error('boom');
+      };
+      let threw = false;
+      try {
+        dispatchReviewAudioOutput({ type: 'setOutput', mode: 'direct', userMuted: false, volume: 0.7 });
+      } catch (e) { threw = true; }
+      const left = reviewAudioDispatchQueue.length;
+      const replayed = [];
+      const reduce = PlayerCore.audioOutputReduce;
+      PlayerCore.audioOutputReduce = (state, event) => { replayed.push(event.volume); return reduce(state, event); };
+      dispatchReviewAudioOutput({ type: 'setOutput', mode: 'direct', userMuted: false, volume: 0.9 });
+      PlayerCore.audioOutputReduce = reduce;
+      return [threw, left, replayed.join('/'), video.volume].join(',');
+    })()"#);
+    assert_eq!(result, "true,0,0.9,0.9", "the stale queued event was dropped, not replayed");
+}

@@ -186,7 +186,8 @@ try {
   const clip = candidates[0];
   if (!clip) return { error: 'no clip with at least two audio tracks' };
   openClip(clip);
-  return { path: clip.path, tracks: clipAudioTracks(clip).map((t) => t.id) };
+  const tracks = clipAudioTracks(clip);
+  return { path: clip.path, tracks: tracks.map((t) => t.id), direct: PlayerCore.directPlaybackAudioTrackIds(tracks) };
 })()
 "@
     if ($clip.error) { Fail $clip.error; throw "setup failed" }
@@ -245,10 +246,13 @@ try {
     if ([double](Invoke-Page 'reviewAudioVolume') -eq 0.6) { Pass 'volume changed mid-scrub' } else { Fail 'the volume slider did not apply' }
 
     # --- Exercise 5: switch between two sidecar sets during playback --------------------------
-    $subset = @($all | Select-Object -Last 1)
+    # A lone non-direct track always needs sidecars, so this is a sidecars -> sidecars switch.
+    $direct = @($clip.direct)
+    $subset = @($all | Where-Object { $direct -notcontains $_ } | Select-Object -First 1)
+    if ($subset.Count -eq 0) { Fail 'the clip has no track outside direct playback'; throw "setup failed" }
     $mode = Select-Tracks $subset
     if ($mode -eq 'sidecars') { Pass "switched to $($subset -join ', ') in sidecar mode" }
-    else { Write-Host "  note  $($subset -join ', ') alone plays in $mode mode; the switch back still exercises activation" }
+    else { Fail "$($subset -join ', ') alone did not play in sidecar mode ($mode)" }
     $mode = Select-Tracks $all
     if ($mode -eq 'sidecars') { Pass 'switched back to every track in sidecar mode' } else { Fail "switching back did not re-enter sidecar mode ($mode)" }
     Invoke-ElementClick 'timeline' 0.2
@@ -271,7 +275,9 @@ try {
     violations: gate.violations,
     errors: gate.errors,
     audit: audit.length,
-    unmutedWhileSeeking: audit.filter((e) => e.to === false && e.seeking === true && e.key !== 'video'),
+    // An unmute is legal only for an active sidecar, in sidecar mode, not seeking.
+    illegalUnmutes: audit.filter((e) => e.to === false && e.key !== 'video'
+      && (e.seeking === true || e.role !== 'active' || e.mode !== 'sidecars')),
     timerClearings: audit.filter((e) => e.to === false && /timer|timeout/i.test(e.reason)),
     selected: [...selectedAudioTrackIds].sort(),
     current: [...currentReviewAudioTrackIds].sort(),
@@ -280,6 +286,9 @@ try {
 })()
 "@
     Write-Host "  info  $($report.samples) samples, $($report.audit) audited writes"
+    # Nothing measured is not a pass.
+    if ([int]$report.samples -le 0) { Fail 'the sampler took no samples' }
+    if ([int]$report.audit -le 0) { Fail 'the audit recorded no writes' }
     $requested = @($all | Sort-Object)
     if ((ConvertTo-Json @($report.selected) -Compress) -eq (ConvertTo-Json $requested -Compress) -and
         (ConvertTo-Json @($report.current) -Compress) -eq (ConvertTo-Json $requested -Compress)) {
@@ -292,8 +301,8 @@ try {
     else { Fail "page errors: $(@($report.errors) -join ' | ')" }
     if (@($report.timerClearings).Count -eq 0) { Pass 'no alignment cleared by a timer' }
     else { Fail "$(@($report.timerClearings).Count) unmutes came from a timer" }
-    if (@($report.unmutedWhileSeeking).Count -eq 0) { Pass 'audit: no sidecar unmuted while seeking' }
-    else { Fail "audit: $(@($report.unmutedWhileSeeking).Count) unmutes of a seeking sidecar, first: $(@($report.unmutedWhileSeeking)[0] | ConvertTo-Json -Compress)" }
+    if (@($report.illegalUnmutes).Count -eq 0) { Pass 'audit: every sidecar unmute was legal' }
+    else { Fail "audit: $(@($report.illegalUnmutes).Count) illegal sidecar unmutes, first: $(@($report.illegalUnmutes)[0] | ConvertTo-Json -Compress)" }
     $violations = @($report.violations)
     if ($violations.Count -eq 0) { Pass 'sampler: no sidecar observed audible while seeking' }
     else {
