@@ -159,6 +159,7 @@ function renderGroupClipRail() {
     open.addEventListener("click", () => openGroupMember(clip));
     open.addEventListener("keydown", (event) => {
       if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+      event.stopPropagation();
       const direction = event.key === "ArrowUp" ? "up" : "down";
       if ((direction === "up" && index === 0)
           || (direction === "down" && index === group.members.length - 1)) return;
@@ -317,24 +318,24 @@ function setGameEventRailCollapsed(collapsed) {
 
 function syncGameEventRail(currentTime = video.currentTime || 0, options = {}) {
   const rail = $("game-event-rail");
-  if (!rail || rail.hidden || rail.classList.contains("is-collapsed")) return;
+  if (!rail || rail.hidden || rail.classList.contains("is-collapsed")
+      || rail.classList.contains("group-clip-rail")) return;
   if (!gameEventRows.length) return;
-  const eventRail = eventRailPolicy(currentClip);
-  if (eventRail && eventRail.group) {
-    syncGroupClipRail();
-    return;
-  }
-  const markers = clipMatchEventMarkers();
+  const markers = cachedMatchEventMarkers();
   const selectedIndex = selectedGameEventIndexForTime(currentTime);
   const next = gameEventActiveIndex(markers, currentTime, selectedIndex);
   if (next === activeGameEventIndex && !options.force) return;
+  if (next !== activeGameEventIndex) setReviewItemActive(gameEventRows[activeGameEventIndex], false);
   activeGameEventIndex = next;
-  gameEventRows.forEach((row) => {
-    const active = Number(row.dataset.gameEventIndex) === next;
-    row.classList.toggle("active", active);
-    row.setAttribute("aria-current", active ? "true" : "false");
-    if (active) row.scrollIntoView({ block: "nearest", inline: "nearest" });
-  });
+  const row = gameEventRows[next];
+  setReviewItemActive(row, true);
+  if (!dragging) row?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function setReviewItemActive(item, active) {
+  if (!item) return;
+  item.classList.toggle("active", active);
+  item.setAttribute("aria-current", String(active));
 }
 
 function renderGamePlayRail(clip = currentClip) {
@@ -440,20 +441,18 @@ function syncGamePlayRail(currentTime = video.currentTime || 0, options = {}) {
   const rail = $("game-play-rail");
   if (!rail || rail.hidden) return;
   const selectedIndex = selectedGamePlayIndexForTime(currentTime, options);
-  const next = playActiveIndex(clipPlays(), currentTime, selectedIndex);
+  const next = playActiveIndex(normalizedReviewPlays(), currentTime, selectedIndex, true);
   if (next === activeGamePlayIndex && !options.force) return;
+  if (next !== activeGamePlayIndex) setReviewItemActive(gamePlayRows[activeGamePlayIndex], false);
+  if (next !== activeTimelinePlayIndex) {
+    setReviewItemActive(timelinePlayBlocks.get(activeTimelinePlayIndex), false);
+    activeTimelinePlayIndex = next;
+  }
   activeGamePlayIndex = next;
-  gamePlayRows.forEach((row) => {
-    const active = Number(row.dataset.gamePlayIndex) === next;
-    row.classList.toggle("active", active);
-    row.setAttribute("aria-current", active ? "true" : "false");
-    if (active) row.scrollIntoView({ block: "nearest", inline: "nearest" });
-  });
-  document.querySelectorAll(".play-block").forEach((block) => {
-    const active = Number(block.dataset.gamePlayIndex) === next;
-    block.classList.toggle("active", active);
-    block.setAttribute("aria-current", active ? "true" : "false");
-  });
+  const row = gamePlayRows[next];
+  setReviewItemActive(row, true);
+  setReviewItemActive(timelinePlayBlocks.get(next), true);
+  if (!dragging) row?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 function metadataIconFallbackText(value) {
