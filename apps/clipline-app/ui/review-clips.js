@@ -9,7 +9,11 @@ async function exportRangeAsClip(startS, endS, {
   group = "",
 } = {}) {
   const sourceClip = currentClip;
-  if (!sourceClip) return;
+  if (!sourceClip || button?.disabled) return;
+  const lifecycleWork = captureForegroundWork();
+  if (!lifecycleWork) return;
+  const sourceGeneration = reviewSourceGeneration;
+  const workIsCurrent = () => reviewAsyncWorkStillCurrent(lifecycleWork, sourceClip.path, sourceGeneration);
   $("error").textContent = "";
   if (button) button.disabled = true;
   setDeckStatus("exporting…");
@@ -25,8 +29,6 @@ async function exportRangeAsClip(startS, endS, {
     if (title) request.title = title;
     if (group) request.group = group;
     const exported = await invoke("export_clip", request);
-    const exportedLabel = label ? `${label} ${exported.name}` : exported.name;
-    setDeckStatus(`exported ${exportedLabel} · keyframe-aligned ${fmtTenths(exported.aligned_start_s)} – ${fmtTenths(exported.aligned_end_s)}`, { transient: true });
     const exportedClip = {
       path: exported.path,
       name: exported.name,
@@ -40,22 +42,28 @@ async function exportRangeAsClip(startS, endS, {
       game: sourceClip.game || null,
       group: exported.group || null,
     };
-    invalidateLocalClipsRefresh();
-    clipsCache = [exportedClip, ...clipsCache.filter((clip) => clip.path !== exportedClip.path)];
+    if (exportedClip.group) forgetGroupCompilations(exportedClip.group.name);
+    else invalidateLocalClipsRefresh();
+    clipsCache = [exportedClip, ...clipsCache.filter((clip) => !PlayerCore.sameClipPath(clip.path, exportedClip.path))];
+    if (!workIsCurrent()) return exportedClip;
+    const exportedLabel = label ? `${label} ${exported.name}` : exported.name;
+    setDeckStatus(`exported ${exportedLabel} · keyframe-aligned ${fmtTenths(exported.aligned_start_s)} – ${fmtTenths(exported.aligned_end_s)}`, { transient: true });
     renderClips();
     if (exportedClip.group) {
       setDeckStatusAction("Open group", () => openGroupView(exportedClip.group.name));
     } else {
       setDeckStatusAction("Open clip", () => openClip(exportedClip));
     }
-    await refreshStorage();
+    await refreshStorage(lifecycleWork);
     return exportedClip;
   } catch (e) {
-    setDeckStatus("");
-    $("error").textContent = e;
+    if (workIsCurrent()) {
+      setDeckStatus("");
+      $("error").textContent = e;
+    }
     return null;
   } finally {
-    if (button) button.disabled = false;
+    if (button && workIsCurrent()) button.disabled = false;
   }
 }
 
@@ -63,14 +71,21 @@ async function exportTrim() {
   await exportRangeAsClip(trimStart, trimEnd, { button: $("export-clip") });
 }
 
+var exportPlayInFlight = false;
+
 async function exportPlayClip() {
   const target = gamePlayContextTarget;
-  if (!target || !target.range) return;
-  await exportRangeAsClip(target.range.start, target.range.end, {
-    label: "play",
-    title: target.title,
-    includeMarkers: false,
-  });
+  if (!target || !target.range || exportPlayInFlight) return;
+  exportPlayInFlight = true;
+  try {
+    await exportRangeAsClip(target.range.start, target.range.end, {
+      label: "play",
+      title: target.title,
+      includeMarkers: false,
+    });
+  } finally {
+    exportPlayInFlight = false;
+  }
 }
 
 const DEFAULT_DELETE_CONFIRM_TITLE = $("confirm-title").textContent;
@@ -85,19 +100,27 @@ function confirmBulkDelete(count) {
 }
 
 function confirmDeleteDialog(title, detail) {
+  const dlg = $("confirm-dialog");
+  if (dlg.open) return Promise.resolve(false);
   return new Promise((resolve) => {
-    const dlg = $("confirm-dialog");
     const titleEl = $("confirm-title");
     titleEl.textContent = title;
     $("confirm-detail").textContent = detail;
     const finish = (ok) => {
       dlg.removeEventListener("close", onClose);
+      dlg.removeEventListener("click", onBackdrop);
       if (dlg.open) dlg.close();
       titleEl.textContent = DEFAULT_DELETE_CONFIRM_TITLE;
       resolve(ok);
     };
-    const onClose = () => finish(false); // Esc / backdrop paths
+    const onClose = () => {
+      if (!dlg.open) finish(false);
+    };
+    const onBackdrop = (event) => {
+      if (event.target === dlg) finish(false);
+    };
     dlg.addEventListener("close", onClose);
+    dlg.addEventListener("click", onBackdrop);
     $("confirm-cancel").onclick = () => finish(false);
     $("confirm-accept").onclick = () => finish(true);
     dlg.showModal();
@@ -142,21 +165,35 @@ async function applyDeletion(removedPaths) {
   } else if (wasCurrent) closeReview();
   else {
     renderClips();
-    if (groupBefore) renderGameEventRail();
+    if (groupBefore) {
+      renderGameEventRail();
+      if (groupBefore.members.some((clip) => removed.has(GalleryWindowCore.clipPathKey(clip.path)))) {
+        syncGroupReviewHeader();
+        preloadNextGroupMember();
+      }
+    }
   }
   await refreshStorage();
 }
 
 function confirmQuit() {
+  const dlg = $("quit-dialog");
+  if (dlg.open) return Promise.resolve(false);
   return new Promise((resolve) => {
-    const dlg = $("quit-dialog");
     const finish = (ok) => {
       dlg.removeEventListener("close", onClose);
+      dlg.removeEventListener("click", onBackdrop);
       if (dlg.open) dlg.close();
       resolve(ok);
     };
-    const onClose = () => finish(false); // Esc / backdrop paths
+    const onClose = () => {
+      if (!dlg.open) finish(false);
+    };
+    const onBackdrop = (event) => {
+      if (event.target === dlg) finish(false);
+    };
     dlg.addEventListener("close", onClose);
+    dlg.addEventListener("click", onBackdrop);
     $("quit-cancel").onclick = () => finish(false);
     $("quit-accept").onclick = () => finish(true);
     dlg.showModal();
@@ -268,17 +305,25 @@ async function deleteClip(path = currentClip && currentClip.path) {
   }
 }
 
+var clipFavoritesInFlight = new Set();
+
 async function toggleClipFavorite(clip) {
   if (!clip || !clip.path) return;
   if (isCloudOnlyReviewClip(clip)) return;
+  const pathKey = GalleryWindowCore.clipPathKey(clip.path);
+  if (clipFavoritesInFlight.has(pathKey)) return;
+  clipFavoritesInFlight.add(pathKey);
   try {
+    const cachedClip = clipsCache.find((candidate) => PlayerCore.sameClipPath(candidate.path, clip.path));
     const result = await invoke("set_clip_favorite", {
       path: clip.path,
-      favorite: !clip.favorite,
+      favorite: !(cachedClip || clip).favorite,
     });
-    const updated = { ...clip, favorite: !!result.favorite };
+    const latestClip = clipsCache.find((candidate) => PlayerCore.sameClipPath(candidate.path, clip.path));
+    if (!latestClip) return;
+    const updated = { ...latestClip, favorite: !!result.favorite };
     replaceClipInCache(clip.path, updated);
-    if (currentClip && currentClip.path === clip.path) currentClip = updated;
+    if (PlayerCore.sameClipPath(currentClip?.path, clip.path)) currentClip = updated;
     syncFavoriteButton();
     renderClips();
     setNotice(result.favorite ? "added to favorites" : "removed from favorites", {
@@ -287,6 +332,8 @@ async function toggleClipFavorite(clip) {
     $("error").textContent = "";
   } catch (e) {
     $("error").textContent = e;
+  } finally {
+    clipFavoritesInFlight.delete(pathKey);
   }
 }
 
@@ -300,10 +347,20 @@ async function openFolder() {
   }
 }
 
+var latestReviewClipCopy = null;
+
 async function copyClipToClipboard(event, clip = currentClip, originalOverride = null) {
   if (!clip) return;
   if (isCloudOnlyReviewClip(clip)) return;
-  const reviewingClip = currentClip && PlayerCore.sameClipPath(currentClip.path, clip.path);
+  const lifecycleWork = captureForegroundWork();
+  if (!lifecycleWork) return;
+  const sourceGeneration = reviewSourceGeneration;
+  const reviewingClip = PlayerCore.sameClipPath(currentClip?.path, clip.path);
+  const copy = Symbol();
+  if (reviewingClip) latestReviewClipCopy = copy;
+  const workIsCurrent = () => reviewingClip
+    ? latestReviewClipCopy === copy && reviewAsyncWorkStillCurrent(lifecycleWork, clip.path, sourceGeneration)
+    : isForegroundWorkCurrent(lifecycleWork) && reviewSourceGeneration === sourceGeneration;
   const original = originalOverride ?? Boolean(event?.shiftKey);
   const audioTrackIds = reviewingClip
     ? selectedAudioTrackIdsForClip(clip)
@@ -329,12 +386,14 @@ async function copyClipToClipboard(event, clip = currentClip, originalOverride =
         original,
       },
     });
+    if (!workIsCurrent()) return;
     const message = original ? "original clip copied" : "shareable clip copied";
     if (reviewingClip) {
       setDeckStatus(message, { transient: true });
     }
     setNotice(message, { transient: true });
   } catch (e) {
+    if (!workIsCurrent()) return;
     const error = String(e);
     if (error === "shareable clipboard export cancelled") {
       if (reviewingClip) setDeckStatus("");
@@ -342,7 +401,9 @@ async function copyClipToClipboard(event, clip = currentClip, originalOverride =
     } else if (reviewingClip && !original && ffmpegRuntimeUnavailable(error)) {
       setDeckStatus("FFmpeg is needed to prepare a shareable clip.");
       setDeckStatusAction("Install FFmpeg", () => {
-        void ensureFfmpegRuntime(() => copyClipToClipboard(null, clip, false)).catch(() => {});
+        void ensureFfmpegRuntime(() => {
+          if (workIsCurrent()) return copyClipToClipboard(null, clip, false);
+        }).catch(() => {});
       });
     } else {
       if (reviewingClip) setDeckStatus("");
@@ -350,7 +411,7 @@ async function copyClipToClipboard(event, clip = currentClip, originalOverride =
       $("error").textContent = error;
     }
   } finally {
-    if (reviewingClip) $("copy-clip").disabled = false;
+    if (reviewingClip && workIsCurrent()) $("copy-clip").disabled = false;
   }
 }
 

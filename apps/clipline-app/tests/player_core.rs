@@ -736,7 +736,9 @@ fn immediate_video_seek_samples_the_landed_time_before_waking_sidecars() {
           get currentTime() { return landed; },
           set currentTime(value) { landed = Math.max(0.2, Math.min(value, 99.82)); events.push(['assign', value]); },
           addEventListener(type, callback) { this[type] = callback; },
+          removeEventListener(type, callback) { if (this[type] === callback) delete this[type]; },
         };
+        var $ = () => ({});
         var currentClip = { path: 'clip.mp4' }, currentReviewMediaPath;
         var convertFileSrc = path => path;
         var dispatchReviewAudioOutput = e => events.push([e.type, reviewPlayheadTime()]);
@@ -754,6 +756,42 @@ fn immediate_video_seek_samples_the_landed_time_before_waking_sidecars() {
           return [events, reviewSeekState.targetTime, reviewSeekState.targetSource];
         })()
     "#), r#"[[["assign",0],["videoMetadata",0.2],["videoSeekStart",100],["assign",100],["videoSeeked",99.82]],null,null]"#);
+}
+
+#[test]
+fn review_source_removes_pending_metadata_listeners_on_switch_error_and_release() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(r#"
+      var currentClip = { path: 'clip.mp4' }, currentReviewMediaPath;
+      var clipDuration = () => 60, convertFileSrc = path => path, $ = () => ({});
+      var dispatchReviewAudioOutput = () => {};
+      var listeners = { loadedmetadata: new Set(), error: new Set() };
+      var video = {
+        currentTime: 0, duration: 60,
+        addEventListener(type, fn) { listeners[type].add(fn); },
+        removeEventListener(type, fn) { listeners[type].delete(fn); },
+        load() {}, removeAttribute() {},
+      };
+    "#)).unwrap();
+    ctx.eval(Source::from_bytes(include_str!("../ui/review-player.js"))).unwrap();
+    assert_eq!(eval_json(&mut ctx, r#"
+      (() => {
+        clearReviewAudioSidecars = () => {};
+        const seen = [];
+        video.addEventListener('loadedmetadata', () => seen.push('global'));
+        const load = (path) => assignReviewVideoSource(path, { onLoadedMetadata: () => seen.push(path) });
+        load('first.mp4');
+        load('second.mp4');
+        const afterSwitch = listeners.loadedmetadata.size;
+        for (const fn of [...listeners.loadedmetadata]) fn();
+        load('broken.mp4');
+        for (const fn of [...listeners.error]) fn();
+        const afterError = listeners.loadedmetadata.size;
+        load('released.mp4');
+        releaseReviewVideoSource();
+        return [afterSwitch, seen, afterError, listeners.loadedmetadata.size];
+      })()
+    "#), r#"[2,["global","second.mp4"],1,1]"#);
 }
 
 #[test]
@@ -800,6 +838,84 @@ fn review_audio_reports_restore_saved_selection_only_for_the_current_source() {
           [...selectedAudioTrackIds], currentClip.markers.selected_audio_track_ids];
       })()
     "#), r#"[0,[["clip.mp4",["mic"]],["clip.mp4",["mic"]],["clip.mp4",["new"]],["clip.mp4",[]],["clip.mp4",[]]],["new"],1,3,[],[]]"#);
+}
+
+#[test]
+fn clip_rename_does_not_release_a_new_source_and_restores_the_original_trim() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(r#"
+      var currentClip = { path: 'first.mp4' }, renamePending = false;
+      var trimStart = 3, trimEnd = 17, invokes = 0, releases = 0, restored = [], rejectRename;
+      var video = { paused: true, ended: false, playbackRate: 1.5 };
+      var isCloudOnlyReviewClip = () => false, $ = () => ({ value: 'new title' });
+      var captureForegroundWork = () => 1, isForegroundWorkCurrent = (work) => work === 1;
+      var setDeckStatus = () => {}, setNotice = () => {}, renderClips = () => {};
+      var afterNextPaint = () => Promise.resolve();
+      var invoke = () => {
+        invokes++;
+        return invokes === 1 || invokes === 2
+          ? new Promise((_, reject) => { rejectRename = reject; })
+          : Promise.resolve({});
+      };
+    "#)).unwrap();
+    ctx.eval(Source::from_bytes(include_str!("../ui/review-player.js"))).unwrap();
+    eval(&mut ctx, r#"
+      reviewPlayheadTime = () => 12;
+      releaseVideoFileHandle = async () => { releases++; return ++reviewSourceGeneration; };
+      applyRenamedClip = (clip) => clip;
+      setReviewVideoSource = (path, options) => restored.push([path, options]);
+      requestSelectedAudioPreview = () => {};
+      var save = () => saveClipRename({ preventDefault() {} }).catch((error) => { throw error; });
+      save();
+    "#);
+    ctx.run_jobs().unwrap();
+    eval(&mut ctx, r#"
+      currentClip = { path: 'second.mp4' };
+      reviewSourceGeneration++;
+      rejectRename('os error 5');
+    "#);
+    ctx.run_jobs().unwrap();
+    assert_eq!(eval_json(&mut ctx, "[invokes, releases, restored]"), "[1,0,[]]");
+    eval(&mut ctx, "save(); trimStart = 0; trimEnd = 60;");
+    ctx.run_jobs().unwrap();
+    eval(&mut ctx, "rejectRename('os error 5');");
+    ctx.run_jobs().unwrap();
+    assert_eq!(
+        eval_json(&mut ctx, "[releases, restored]"),
+        r#"[1,[["second.mp4",{"resumeTime":12,"shouldResume":false,"rate":1.5,"trimRange":{"start":3,"end":17}}]]]"#
+    );
+}
+
+#[test]
+fn superseded_review_copy_cannot_clear_the_newer_copy_feedback() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(r#"
+      var currentClip = { path: 'clip.mp4' }, elements = {}, status = '', notice = '', copies = [];
+      var $ = (id) => elements[id] ??= {};
+      var isCloudOnlyReviewClip = () => false;
+      var captureForegroundWork = () => 1, isForegroundWorkCurrent = (work) => work === 1;
+      var setDeckStatus = (value) => { status = value; }, setNotice = (value) => { notice = value; };
+      var selectedAudioTrackIdsForClip = () => [], clipAudioTracks = () => [];
+      var flushAudioSelectionSave = async () => {};
+      var invoke = () => new Promise((resolve, reject) => copies.push({ resolve, reject }));
+    "#)).unwrap();
+    for source in [include_str!("../ui/review-player.js"), include_str!("../ui/review-clips.js")] {
+        ctx.eval(Source::from_bytes(source)).unwrap();
+    }
+    eval(&mut ctx, "copyClipToClipboard(null); copyClipToClipboard(null);");
+    ctx.run_jobs().unwrap();
+    eval(&mut ctx, "copies[0].reject('shareable clipboard export cancelled');");
+    ctx.run_jobs().unwrap();
+    assert_eq!(
+        eval_json(&mut ctx, "[status, $('copy-clip').disabled]"),
+        r#"["preparing shareable clip...",true]"#
+    );
+    eval(&mut ctx, "copies[1].resolve();");
+    ctx.run_jobs().unwrap();
+    assert_eq!(
+        eval_json(&mut ctx, "[status, notice, $('copy-clip').disabled]"),
+        r#"["shareable clip copied","shareable clip copied",false]"#
+    );
 }
 
 #[test]

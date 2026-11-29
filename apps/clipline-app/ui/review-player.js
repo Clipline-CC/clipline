@@ -135,11 +135,12 @@ function renamedClipFromResult(oldClip, result) {
   };
 }
 
-function applyRenamedClip(oldClip, result) {
-  const renamed = renamedClipFromResult(oldClip, result);
+function applyRenamedClip(oldClip, result, updateReview) {
+  const latestClip = clipsCache.find((clip) => PlayerCore.sameClipPath(clip.path, oldClip.path));
+  const renamed = renamedClipFromResult(latestClip || oldClip, result);
   replaceClipInCache(oldClip.path, renamed);
   replaceCloudRecordPath(result && result.old_path || oldClip.path, renamed.path);
-  if (currentClip && currentClip.path === oldClip.path) {
+  if (updateReview) {
     currentClip = renamed;
     $("pname").textContent = clipDisplayTitle(renamed) || renamed.name;
     const shownDuration = clipDuration();
@@ -151,6 +152,7 @@ function applyRenamedClip(oldClip, result) {
 
 var reviewSourceGeneration = 0;
 var reviewSourceErrorHandler = null;
+var reviewSourceMetadataHandler = null;
 var reviewSeekState = PlayerCore.createLogicalSeekState();
 
 function reviewPlayheadTime() {
@@ -267,9 +269,16 @@ function refreshReviewAudioDriftTimer() {
   }
 }
 
+function resetReviewClipActionButtons() {
+  $("export-clip").disabled = false;
+  $("copy-clip").disabled = false;
+}
+
 function assignReviewVideoSource(path, options = {}) {
   clearReviewAudioSidecars("direct");
   clearReviewSourceErrorHandler();
+  clearReviewSourceMetadataHandler();
+  resetReviewClipActionButtons();
   const { resumeTime = 0, onLoadedMetadata = null } = options;
   const assignment = { sourceGeneration: ++reviewSourceGeneration };
   // Selections and preparation results are current only for this clip and source.
@@ -284,14 +293,15 @@ function assignReviewVideoSource(path, options = {}) {
     resumeTime,
     clipDuration(),
   );
-  video.addEventListener("loadedmetadata", () => {
+  reviewSourceMetadataHandler = () => {
+    if (assignment.sourceGeneration !== reviewSourceGeneration) return;
+    clearReviewSourceMetadataHandler();
     const decision = PlayerCore.metadataSeekDecision(
       reviewSeekState,
       assignment.sourceGeneration,
       video.duration,
     );
     reviewSeekState = decision.state;
-    if (assignment.sourceGeneration !== reviewSourceGeneration) return;
     // A resume (rename restore, group resume) seeks through the gate. The resume to 0
     // is the clip-start settlement (PR #109): it is not a user seek, but the native
     // `seeking` fallback still gates it, so a sidecar that is somehow already active
@@ -306,7 +316,8 @@ function assignReviewVideoSource(path, options = {}) {
     // metadata: sidecars that aligned before it can only be promoted now.
     dispatchReviewAudioOutput({ type: "videoMetadata" });
     if (typeof onLoadedMetadata === "function") onLoadedMetadata(assignment);
-  }, { once: true });
+  };
+  video.addEventListener("loadedmetadata", reviewSourceMetadataHandler, { once: true });
   reviewSourceErrorHandler = () => reportReviewSourceError(assignment);
   video.addEventListener("error", reviewSourceErrorHandler);
   currentReviewMediaPath = path;
@@ -317,6 +328,7 @@ function assignReviewVideoSource(path, options = {}) {
 function reportReviewSourceError(assignment) {
   if (assignment.sourceGeneration !== reviewSourceGeneration) return;
   const error = video.error;
+  clearReviewSourceMetadataHandler();
   clearReviewAudioSidecars("direct");
   dispatchReviewAudioOutput({ type: "sourceChanged", clipPath: null, sourceGeneration: null });
   $("stage-note").textContent = `load error ${error ? error.code : "?"}`;
@@ -328,9 +340,17 @@ function clearReviewSourceErrorHandler() {
   reviewSourceErrorHandler = null;
 }
 
+function clearReviewSourceMetadataHandler() {
+  if (!reviewSourceMetadataHandler) return;
+  video.removeEventListener("loadedmetadata", reviewSourceMetadataHandler);
+  reviewSourceMetadataHandler = null;
+}
+
 function releaseReviewVideoSource() {
   clearReviewAudioSidecars("direct");
   clearReviewSourceErrorHandler();
+  clearReviewSourceMetadataHandler();
+  resetReviewClipActionButtons();
   const sourceGeneration = ++reviewSourceGeneration;
   dispatchReviewAudioOutput({ type: "sourceChanged", clipPath: null, sourceGeneration });
   reviewSeekState = PlayerCore.beginSourceAssignment(
@@ -343,8 +363,8 @@ function releaseReviewVideoSource() {
   video.load();
 }
 
-function restoreVideoAfterRename(path, time, shouldResume, rate) {
-  setReviewVideoSource(path, { resumeTime: time, shouldResume, rate });
+function restoreVideoAfterRename(path, time, shouldResume, rate, trimRange) {
+  setReviewVideoSource(path, { resumeTime: time, shouldResume, rate, trimRange });
   currentReviewAudioKey = null;
   requestSelectedAudioPreview();
 }
@@ -472,6 +492,7 @@ async function saveClipRename(ev) {
   }
 
   const resumeTime = reviewPlayheadTime();
+  const trimRange = { start: trimStart, end: trimEnd };
   const shouldResume = !video.paused && !video.ended;
   const rate = video.playbackRate;
   renamePending = true;
@@ -479,50 +500,41 @@ async function saveClipRename(ev) {
   $("error").textContent = "";
   setDeckStatus("renaming clip...");
   let expectedSourceGeneration = reviewSourceGeneration;
+  const workIsCurrent = () => reviewAsyncWorkStillCurrent(lifecycleWork, oldPath, expectedSourceGeneration);
   await afterNextPaint();
 
   let mediaReleased = false;
   try {
-    if (!reviewAsyncWorkStillCurrent(lifecycleWork, oldPath, expectedSourceGeneration)) return;
+    if (!workIsCurrent()) return;
     let result;
     try {
       result = await invoke("rename_clip", { path: oldPath, name: nextName });
     } catch (error) {
       if (!isRenameFileLockError(error)) throw error;
+      if (!workIsCurrent()) return;
       mediaReleased = true;
       expectedSourceGeneration = await releaseVideoFileHandle();
+      if (!workIsCurrent()) return;
       result = await invoke("rename_clip", { path: oldPath, name: nextName });
     }
-    const renamed = applyRenamedClip(oldClip, result);
+    const updateReview = workIsCurrent();
+    const renamed = applyRenamedClip(oldClip, result, updateReview);
+    if (!updateReview) return;
     setClipTitleEditing(false);
     renderClips();
     setDeckStatus("clip renamed", { transient: true });
     setNotice("clip renamed", { transient: true });
-    if (
-      mediaReleased
-      && reviewAsyncWorkStillCurrent(
-        lifecycleWork,
-        renamed.path,
-        expectedSourceGeneration,
-      )
-    ) {
-      restoreVideoAfterRename(renamed.path, resumeTime, shouldResume, rate);
-    }
+    if (mediaReleased) restoreVideoAfterRename(renamed.path, resumeTime, shouldResume, rate, trimRange);
   } catch (e) {
+    if (!workIsCurrent()) return;
     $("error").textContent = String(e);
-    if (
-      mediaReleased
-      && reviewAsyncWorkStillCurrent(
-        lifecycleWork,
-        oldPath,
-        expectedSourceGeneration,
-      )
-    ) {
-      restoreVideoAfterRename(oldPath, resumeTime, shouldResume, rate);
+    if (mediaReleased) {
+      setClipRenameControlsDisabled(false);
+      restoreVideoAfterRename(oldPath, resumeTime, shouldResume, rate, trimRange);
     }
   } finally {
     renamePending = false;
-    setClipRenameControlsDisabled(false);
+    if (workIsCurrent()) setClipRenameControlsDisabled(false);
   }
 }
 
@@ -566,7 +578,7 @@ async function submitRenameFileDialog() {
   }
 
   const oldPath = oldClip.path;
-  const isCurrent = currentClip && currentClip.path === oldPath;
+  const isCurrent = PlayerCore.sameClipPath(currentClip?.path, oldPath);
   const resumeTime = isCurrent ? reviewPlayheadTime() : 0;
   const shouldResume = isCurrent && !video.paused && !video.ended;
   const rate = video.playbackRate;
@@ -575,58 +587,42 @@ async function submitRenameFileDialog() {
   setRenameFileControlsDisabled(true);
   $("rename-file-status").textContent = "Renaming...";
   let expectedSourceGeneration = reviewSourceGeneration;
+  const workIsCurrent = () => reviewAsyncWorkStillCurrent(lifecycleWork, oldPath, expectedSourceGeneration);
   await afterNextPaint();
 
   let mediaReleased = false;
   try {
     if (!isForegroundWorkCurrent(lifecycleWork)) return;
-    if (
-      isCurrent
-      && !reviewAsyncWorkStillCurrent(
-        lifecycleWork,
-        oldPath,
-        expectedSourceGeneration,
-      )
-    ) {
-      return;
-    }
+    if (isCurrent && !workIsCurrent()) return;
     let result;
     try {
       result = await invoke("rename_clip_file", { path: oldPath, name: nextName });
     } catch (error) {
       if (!isCurrent || !isRenameFileLockError(error)) throw error;
+      if (!workIsCurrent()) return;
       mediaReleased = true;
       expectedSourceGeneration = await releaseVideoFileHandle();
+      if (!workIsCurrent()) return;
       result = await invoke("rename_clip_file", { path: oldPath, name: nextName });
     }
-    const renamed = applyRenamedClip(oldClip, result);
+    const restoreIsCurrent = isCurrent && workIsCurrent();
+    const renamed = applyRenamedClip(oldClip, result, restoreIsCurrent);
     closeRenameFileDialog(true);
+    if (!isForegroundWorkCurrent(lifecycleWork) || (isCurrent && !restoreIsCurrent)) return;
     renderClips();
     setDeckStatus("file renamed", { transient: true });
     setNotice("file renamed", { transient: true });
-    const restoreIsCurrent = reviewAsyncWorkStillCurrent(
-      lifecycleWork,
-      renamed.path,
-      expectedSourceGeneration,
-    );
-    if (isCurrent && renamed.path !== oldPath && restoreIsCurrent) {
+    if (restoreIsCurrent && renamed.path !== oldPath) {
       setReviewVideoSource(renamed.path, { resumeTime, shouldResume, rate, trimRange });
       currentReviewAudioKey = null;
       requestSelectedAudioPreview();
     } else if (mediaReleased && restoreIsCurrent) {
-      restoreVideoAfterRename(renamed.path, resumeTime, shouldResume, rate);
+      restoreVideoAfterRename(renamed.path, resumeTime, shouldResume, rate, trimRange);
     }
   } catch (e) {
     $("rename-file-status").textContent = String(e);
-    if (
-      mediaReleased
-      && reviewAsyncWorkStillCurrent(
-        lifecycleWork,
-        oldPath,
-        expectedSourceGeneration,
-      )
-    ) {
-      restoreVideoAfterRename(oldPath, resumeTime, shouldResume, rate);
+    if (mediaReleased && workIsCurrent()) {
+      restoreVideoAfterRename(oldPath, resumeTime, shouldResume, rate, trimRange);
     }
   } finally {
     renameFilePending = false;

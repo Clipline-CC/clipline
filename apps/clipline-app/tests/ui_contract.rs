@@ -3394,6 +3394,41 @@ fn review_drift_ticks_keep_a_pending_seek_gate_alive() {
 }
 
 #[test]
+fn review_clip_actions_protect_the_foreground_and_current_clip() {
+    let actions = read_ui_js("review-clips.js");
+    for name in ["exportRangeAsClip", "copyClipToClipboard"] {
+        let action = js_function_body(&actions, name);
+        let capture = action.find("captureForegroundWork()").unwrap();
+        let dispatch = action.find("await invoke(").unwrap();
+        assert!(capture < dispatch && action.contains("reviewAsyncWorkStillCurrent("));
+    }
+    let export = js_function_body(&actions, "exportRangeAsClip");
+    assert!(export.contains("!PlayerCore.sameClipPath(clip.path, exportedClip.path)"));
+    assert!(export.contains("forgetGroupCompilations("));
+    let play = js_function_body(&actions, "exportPlayClip");
+    assert!(play.contains("exportPlayInFlight") && play.contains("finally"));
+    let favorite = js_function_body(&actions, "toggleClipFavorite");
+    assert!(favorite.contains("GalleryWindowCore.clipPathKey(clip.path)"));
+    assert!(favorite.contains("{ ...latestClip, favorite:"));
+    assert!(js_function_body(&read_ui_js("library.js"), "replaceClipInCache")
+        .contains("PlayerCore.sameClipPath(clip.path, oldPath)"));
+    let deletion = js_function_body(&actions, "applyDeletion");
+    assert!(deletion.contains("syncGroupReviewHeader();") && deletion.contains("preloadNextGroupMember();"));
+}
+
+#[test]
+fn confirmation_dialogs_reject_overlap_and_dismiss_on_backdrop_click() {
+    let actions = read_ui_js("review-clips.js");
+    for name in ["confirmDeleteDialog", "confirmQuit"] {
+        let confirm = js_function_body(&actions, name);
+        assert!(confirm.contains("if (dlg.open) return Promise.resolve(false);"));
+        assert!(confirm.contains("if (event.target === dlg) finish(false);"));
+        assert!(confirm.contains("dlg.addEventListener(\"click\", onBackdrop);"));
+        assert!(confirm.contains("dlg.removeEventListener(\"click\", onBackdrop);"));
+    }
+}
+
+#[test]
 fn review_audio_pruning_preserves_fallback_and_muted_selection() {
     let app_core = read_ui_js("app-core.js");
     let prune = js_function_body(&app_core, "pruneSelectedAudioTracks");
