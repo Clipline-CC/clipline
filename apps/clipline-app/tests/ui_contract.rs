@@ -27,6 +27,7 @@ const APP_UI_JS: &[&str] = &[
     "library-gallery.js",
     "library-rails.js",
     "cloud.js",
+    "review-audio-output.js",
     "review-player.js",
     "review-clips.js",
     "review-timeline.js",
@@ -3349,20 +3350,27 @@ fn audio_sidecar_preparation_consumes_validated_hits_once() {
 
 #[test]
 fn explicit_audio_preview_uses_one_pure_coalescing_queue() {
+    // Preparation is single-flight and coalescing inside the reducer (#110 Slice 3):
+    // the executor runs the one `startPrepare` it is given, protecting the paths the
+    // reducer computed at that moment.
     let review = review_js();
-    assert!(review.contains("var audioPreviewQueue = PlayerCore.emptyAudioPreviewQueue();"));
-    assert!(review.contains("PlayerCore.queueAudioPreviewRequest("));
-    assert!(review.contains("PlayerCore.finishAudioPreviewRequest("));
-    assert_eq!(
-        review
-            .matches("await invoke(\"prepare_clip_audio_sidecars\"")
-            .count(),
-        1
-    );
+    let writer = read_ui_js("review-audio-output.js");
+    let prepare = js_function_body(&writer, "startReviewAudioPrepare");
+    assert_eq!(writer.matches("invoke(\"prepare_clip_audio_sidecars\"").count(), 1);
+    assert!(prepare.contains("protectedPreviewPaths: command.protectedPaths"));
+    assert!(prepare.contains("type: \"prepareFinished\""));
+    assert!(prepare.contains("type: \"prepareFailed\""));
+    assert!(prepare.contains("files: (sidecars || []).map("), "the result travels as `files`, not the samples' `sidecars`");
+    assert!(!review.contains("invoke(\"prepare_clip_audio_sidecars\""), "only the executor prepares");
     assert!(!review.contains("invoke(\"preview_clip_audio_tracks\""));
-    assert!(review.contains("protectedPreviewPaths"));
-    assert!(review.contains("activeReviewAudioSidecars.map((sidecar) => sidecar.path)"));
-    assert!(!review.contains("audioPreviewSeq"));
+    for legacy in ["audioPreviewQueue", "runAudioPreviewRequest", "audioPreviewSeq"] {
+        assert!(!review.contains(legacy), "the legacy preview queue `{legacy}` is gone");
+    }
+    let core = player_core_js();
+    assert!(core.contains("const startPrepareIfIdle = "));
+    for legacy in ["queueAudioPreviewRequest", "finishAudioPreviewRequest", "emptyAudioPreviewQueue"] {
+        assert!(!core.contains(legacy), "the legacy queue `{legacy}` is gone");
+    }
 }
 
 #[test]
@@ -3370,34 +3378,40 @@ fn audio_sidecar_transport_prepares_and_releases_hidden_media() {
     let app_core = read_ui_js("app-core.js");
     let review = review_js();
     for state in [
-        "var reviewAudioMode = \"direct\";",
         "var reviewAudioMuted = false;",
         "var reviewAudioVolume = 1;",
-        "var activeReviewAudioSidecars = [];",
-        "var reviewAudioSidecarGeneration = 0;",
         "var reviewAudioDriftTimer = 0;",
     ] {
-        assert!(
-            app_core.contains(state),
-            "missing sidecar transport state `{state}`"
-        );
+        assert!(app_core.contains(state), "missing sidecar transport state `{state}`");
+    }
+    // The reducer owns the mode, the active set and request currentness (#110 Slice 3).
+    for legacy in ["var reviewAudioMode", "var activeReviewAudioSidecars", "var reviewAudioSidecarGeneration"] {
+        assert!(!app_core.contains(legacy), "`{legacy}` duplicates reducer state");
     }
 
-    let prepare = js_function_body(&review, "prepareReviewAudioSidecars");
-    assert!(prepare.contains("new Audio()"));
-    assert!(prepare.contains("audio.preload = \"auto\";"));
-    assert!(prepare.contains("audio.muted = true;"));
-    assert!(prepare.contains("audio.src = convertFileSrc(sidecar.path);"));
-    assert!(prepare.contains("audio.addEventListener(\"canplay\""));
-    assert!(prepare.contains("audio.addEventListener(\"error\""));
+    // Elements are created (on the reducer's `create`) and disposed by the output
+    // writer: muted with auto preload, every listener attached before `src`.
+    let writer = read_ui_js("review-audio-output.js");
+    let commands = js_function_body(&writer, "runReviewAudioOutputCommands");
+    assert!(commands.contains("createReviewAudioElement(command.key, command.path);"));
+    let create = js_function_body(&writer, "createReviewAudioElement");
+    assert!(create.contains("new Audio()"));
+    assert!(create.contains("element.preload = \"auto\";"));
+    assert!(create.contains("element.muted = true;"));
+    assert!(create.contains("src = convertFileSrc(path);"));
+    let src = create.find("element.src = src;").expect("the element gets its source");
+    for listener in ["\"canplay\"", "\"error\"", "type: \"instanceReady\"", "type: \"instanceFailed\""] {
+        let at = create.find(listener).unwrap_or_else(|| panic!("createReviewAudioElement wires {listener}"));
+        assert!(at < src, "{listener} is wired before `src`");
+    }
+    assert!(!create.contains("type: \"register\""), "the reducer registers prepared sidecars itself");
 
-    let dispose = js_function_body(&review, "disposeReviewAudioSidecarSet");
-    assert!(dispose.contains("audio.pause();"));
-    assert!(dispose.contains("audio.removeAttribute(\"src\");"));
-    assert!(dispose.contains("audio.load();"));
+    let release = js_function_body(&writer, "disposeReviewAudioElement");
+    assert!(release.contains("element.pause();"));
+    assert!(release.contains("element.removeAttribute(\"src\");"));
+    assert!(release.contains("element.load();"));
     let clear = js_function_body(&review, "clearReviewAudioSidecars");
-    assert!(clear.contains("reviewAudioSidecarGeneration += 1;"));
-    assert!(clear.contains("activeReviewAudioSidecars = [];"));
+    assert!(clear.contains("type: \"clearSidecars\""));
     assert!(clear.contains("clearReviewAudioDriftTimer();"));
 }
 
@@ -3405,49 +3419,147 @@ fn audio_sidecar_transport_prepares_and_releases_hidden_media() {
 fn audio_sidecar_transport_follows_only_the_video_clock() {
     let review = review_js();
     let main = read_ui_js("main.js");
-    let sync = js_function_body(&review, "syncReviewAudioSidecarSet");
-    assert!(sync.contains("PlayerCore.audioSidecarSyncDecision("));
-    assert!(sync.contains("duration: audio.duration"));
-    assert!(sync.contains("ended: audio.ended"));
-    assert!(sync.contains("audio.currentTime = decision.seekTime;"));
-    assert!(sync.contains("audio.playbackRate = decision.playbackRate;"));
-    assert!(!sync.contains("video.currentTime ="));
-
-    for event in ["play", "pause", "timeupdate", "ratechange"] {
-        assert!(
-            main.contains(&format!("video.addEventListener(\"{event}\"")),
-            "video {event} must synchronize sidecars"
-        );
+    // Every sidecar, prepared or active, follows the video only through the reducer:
+    // the legacy syncs, with their forced seeks of audible elements, are gone.
+    for legacy in ["function syncReviewAudioSidecars(", "function syncReviewAudioSidecarSet(", "audioSidecarSyncDecision"] {
+        assert!(!review.contains(legacy), "legacy sync `{legacy}` is gone");
     }
-    assert!(main.contains("syncReviewAudioSidecars();"));
-    let seeked = review
+    assert!(!main.contains("syncReviewAudioSidecars("));
+    assert!(!player_core_js().contains("audioSidecarSyncDecision"));
+    for (event, dispatch) in [
+        ("play", "type: \"videoPlay\""),
+        ("pause", "type: \"videoPause\""),
+        ("timeupdate", "type: \"driftTick\""),
+        ("ratechange", "type: \"videoRate\""),
+    ] {
+        let handler = main
+            .split(&format!("video.addEventListener(\"{event}\""))
+            .nth(1)
+            .and_then(|tail| tail.split("video.addEventListener(").next())
+            .unwrap_or_else(|| panic!("video {event} handler"));
+        assert!(handler.contains(dispatch), "video {event} must dispatch `{dispatch}`");
+    }
+    assert!(review.contains("window.setInterval(() => dispatchReviewAudioOutput({ type: \"driftTick\" }), 500)"));
+
+    // Play rejections and rollbacks go through the reducer (#110 Slice 2).
+    let writer = read_ui_js("review-audio-output.js");
+    let play = js_function_body(&writer, "playReviewAudioElement");
+    assert!(play.contains("type: \"playRejected\""), "a rejected play() is a reducer event");
+    assert!(play.contains("playId"), "the rejection carries its playId");
+    assert!(!play.contains("AbortError"), "the reducer, not the executor, ignores AbortError");
+    let sample = js_function_body(&writer, "sampleReviewVideo");
+    for field in ["duration: video.duration", "trimEnd: simpleTrimMode ? trimEnd : null", "now: performance.now()"] {
+        assert!(sample.contains(field), "the video sample carries `{field}`");
+    }
+    assert!(review.contains("onReviewAudioReport = (command) => {"));
+    assert!(review.contains("else if (command.kind === \"rollback\") handleReviewAudioSidecarFailure(command.detail);"));
+    // Report handlers follow the reducer; a dispatch here could undo what the same
+    // transition did (a rollback's clear destroying a set promoted after it).
+    let failure = js_function_body(&review, "handleReviewAudioSidecarFailure");
+    assert!(!failure.contains("dispatchReviewAudioOutput("), "the rollback handler must not dispatch");
+    assert!(!failure.contains("clearReviewAudioSidecars("), "the rollback handler must not clear (that dispatches)");
+}
+
+#[test]
+fn every_video_seek_goes_through_the_audio_seek_gate() {
+    // `videoSeekStart` is dispatched before every executed video seek, and the gate
+    // opens only for a seek that really completed.
+    let review = review_js();
+    let main = read_ui_js("main.js");
+    let gate = js_function_body(&review, "seekReviewVideo");
+    let start = gate.find("type: \"videoSeekStart\"").expect("gate dispatches videoSeekStart");
+    let assign = gate.find("video.currentTime = time;").expect("gate assigns the seek");
+    let done = gate.find("if (!video.seeking) dispatchReviewAudioOutput({ type: \"videoSeeked\" });")
+        .expect("a seek that did not start completes at once");
+    assert!(start < assign && assign < done, "videoSeekStart, then the assignment, then the no-seek check");
+
+    // The only other assignment is the clip-start settlement to 0 (PR #109).
+    let mut assignments = Vec::new();
+    for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui")).expect("read ui/") {
+        let path = entry.expect("ui entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("js") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("read script");
+        for line in source.lines() {
+            let code = line.trim();
+            if code.contains("video.currentTime =") && !code.contains("video.currentTime ==") {
+                assignments.push(code.to_string());
+            }
+        }
+    }
+    assignments.sort();
+    assert_eq!(
+        assignments,
+        vec![
+            "else if (decision.applyTime != null) video.currentTime = decision.applyTime;".to_string(),
+            "video.currentTime = time;".to_string(),
+        ],
+        "every other video seek must go through seekReviewVideo"
+    );
+    let metadata = js_function_body(&review, "assignReviewVideoSource");
+    assert!(metadata.contains("if (decision.applyTime > 0) seekReviewVideo(decision.applyTime);"));
+    // The source change carries the clip and generation selections are checked against.
+    assert!(metadata.contains("type: \"sourceChanged\",\n    clipPath: currentClip ? currentClip.path : null,\n    sourceGeneration: assignment.sourceGeneration,"));
+    // A paused clip is woken once its metadata arrives (sidecars may have aligned first).
+    let applied = metadata.find("else if (decision.applyTime != null) video.currentTime = decision.applyTime;").expect("settlement");
+    let woke = metadata.find("dispatchReviewAudioOutput({ type: \"videoMetadata\" });").expect("metadata wakes the reducer");
+    assert!(applied < woke);
+    // Releasing the source and a load error also reset the transport, so a seek in
+    // flight cannot leave the gate set.
+    assert!(js_function_body(&review, "releaseReviewVideoSource")
+        .contains("dispatchReviewAudioOutput({ type: \"sourceChanged\", clipPath: null, sourceGeneration });"));
+    assert!(js_function_body(&review, "reportReviewSourceError")
+        .contains("dispatchReviewAudioOutput({ type: \"sourceChanged\" });"));
+    // A load error disposes the sidecars first; dropping their claims in place would
+    // unmute a sidecar that may still be seeking.
+    let error = js_function_body(&review, "reportReviewSourceError");
+    let clear = error.find("clearReviewAudioSidecars(\"direct\");").expect("a load error clears the sidecars");
+    let reset = error.find("type: \"sourceChanged\"").expect("a load error resets the transport");
+    assert!(clear < reset);
+
+    let timeline = read_ui_js("review-timeline.js");
+    assert!(js_function_body(&timeline, "seekTo").contains("seekReviewVideo(target);"));
+    let seeked = timeline
         .split("video.addEventListener(\"seeked\"")
         .nth(1)
         .and_then(|tail| tail.split("function seekBy").next())
         .expect("seeked handler");
-    // Deliberately changed: this previously pinned `forceSeek: true`, i.e. *every*
-    // video `seeked` bypassing the drift tolerance. Traced on a warm cache, that
-    // made the initial source settlement re-seek already-audible sidecars backward
-    // ~20 ms for no correction — far inside the tolerance, landing back where it
-    // started — which was the audible repeat at the start of every clip. Forcing is
-    // now driven by seek provenance, so a user reposition still realigns
-    // immediately while settlement does not.
-    assert!(seeked.contains("PlayerCore.sidecarRealignmentForced(decision.confirmedSource)"));
-    assert!(
-        !seeked.contains("forceSeek: true"),
-        "settlement must not bypass the sidecar drift tolerance"
-    );
-    assert!(review.contains("window.setInterval(() => syncReviewAudioSidecars(), 500)"));
+    assert!(seeked.contains("if (decision.applyTime != null) seekReviewVideo(decision.applyTime);"));
+    assert!(seeked.contains("else if (!video.seeking) dispatchReviewAudioOutput({ type: \"videoSeeked\" });"));
+
+    // Browser-initiated seeks enter the gate from the native event, once.
+    let seeking = main
+        .split("video.addEventListener(\"seeking\"")
+        .nth(1)
+        .and_then(|tail| tail.split("video.addEventListener(").next())
+        .expect("seeking handler");
+    assert!(seeking.contains("if (!reviewAudioOutputState.transport.videoSeeking)"));
+    assert!(seeking.contains("type: \"videoSeekStart\""));
 }
 
 #[test]
 fn audio_sidecar_transport_owns_logical_mute_volume_and_lifecycle() {
     let review = review_js();
     let main = read_ui_js("main.js");
+    // Output is decided by the reducer from its own mode and the user's mute and
+    // volume, and applied to the video and the sidecars by the single writer.
     let output = js_function_body(&review, "applyReviewAudioOutput");
-    assert!(output.contains("PlayerCore.reviewAudioOutputDecision("));
-    assert!(output.contains("video.muted = decision.videoMuted;"));
-    assert!(output.contains("audio.muted = decision.sidecarMuted;"));
+    assert!(output.contains("type: \"setOutput\""));
+    for field in ["userMuted: reviewAudioMuted", "volume: reviewAudioVolume"] {
+        assert!(output.contains(field), "applyReviewAudioOutput must pass `{field}`");
+    }
+    assert!(!output.contains("mode:"), "the mode belongs to the reducer");
+    let core = player_core_js();
+    let map = core
+        .split("const audioOutputMap = ")
+        .nth(1)
+        .and_then(|tail| tail.split("const audioOutputAuditEntry").next())
+        .expect("audioOutputMap is defined");
+    assert!(map.contains("reviewAudioOutputDecision("), "the output map uses the logical decision");
+    let writer = read_ui_js("review-audio-output.js");
+    let phase = js_function_body(&writer, "applyReviewAudioOutputPhase");
+    assert!(phase.contains("apply(\"video\", video, map.video);"), "the writer applies the video's output");
 
     let sync_volume = js_function_body(&review, "syncVolume");
     assert!(sync_volume.contains("reviewAudioMuted"));
@@ -3485,66 +3597,46 @@ fn preview_failure_keeps_source_and_reverts_controls_to_audible_selection() {
 
 #[test]
 fn valid_sidecar_activation_reads_latest_player_state_without_swapping_video() {
+    // A selection is a reducer request; the prepared set is aligned against the live
+    // player state and promoted by the reducer (#110 Slice 3). The video source is
+    // never touched by an audio selection.
     let review = review_js();
-    let run = js_function_body(&review, "runAudioPreviewRequest");
-    let await_preview = run
-        .find("await invoke(\"prepare_clip_audio_sidecars\"")
-        .unwrap();
-    let prepare = run[await_preview..]
-        .find("await prepareReviewAudioSidecars(")
-        .unwrap();
-    assert!(await_preview < prepare);
-    assert!(!run.contains("setReviewVideoSource"));
-    assert!(!run.contains("assignReviewVideoSource"));
-    assert!(!run.contains("video.src"));
-
-    let activate = js_function_body(&review, "activatePreparedReviewAudioSidecars");
-    assert!(activate.contains("currentTime: reviewPlayheadTime()"));
-    assert!(activate.contains("playbackRate: video.playbackRate"));
-    assert!(activate.contains("paused: video.paused"));
-    assert!(activate.contains("ended: video.ended"));
-    let await_play = activate
-        .find("await syncReviewAudioSidecarSet(")
-        .expect("activation waits for every muted sidecar play promise");
-    let install = activate
-        .find("activeReviewAudioSidecars = prepared;")
-        .expect("complete prepared set is installed atomically");
-    let switch_output = activate
-        .find("reviewAudioMode = \"sidecars\";")
-        .expect("sidecar output becomes audible only after readiness/play succeeds");
-    assert!(await_play < install && install < switch_output);
-    assert!(activate[install..].contains("applyReviewAudioOutput();"));
+    let request = js_function_body(&review, "requestSelectedAudioPreview");
+    assert!(request.contains("type: \"selectTracks\""));
+    for field in ["clipPath: clip.path", "sourceGeneration: reviewSourceGeneration", "selectionKey", "kind"] {
+        assert!(request.contains(field), "selectTracks carries `{field}`");
+    }
+    for forbidden in ["setReviewVideoSource", "assignReviewVideoSource", "video.src", "await "] {
+        assert!(!request.contains(forbidden), "requestSelectedAudioPreview must not use `{forbidden}`");
+    }
+    for legacy in ["function activatePreparedReviewAudioSidecars(", "function prepareReviewAudioSidecars(", "type: \"promote\""] {
+        assert!(!review.contains(legacy), "the async activation chain `{legacy}` is gone");
+    }
+    let core = player_core_js();
+    assert!(core.contains("const tryPromoteRequest = "), "promotion happens in the reducer");
+    let applied = js_function_body(&review, "handleReviewAudioSelectionApplied");
+    assert!(applied.contains("currentReviewAudioTrackIds = [...report.trackIds];"));
+    assert!(applied.contains("currentReviewAudioKey = report.selectionKey;"));
+    assert!(applied.contains("refreshReviewAudioDriftTimer();"));
 }
 
 #[test]
 fn audio_sidecar_activation_is_generation_gated_and_disposes_stale_sets() {
+    // Currentness lives in the reducer: a selection or preparation result for
+    // another clip or source generation is stale (properties pin the behavior).
     let review = review_js();
-    let run = js_function_body(&review, "runAudioPreviewRequest");
-    assert!(run.contains("previewRequestStillCurrent(request)"));
-    assert!(run.contains("PlayerCore.finishAudioPreviewRequest("));
-    assert!(run.contains("transition.apply"));
-    assert!(run.contains("disposeReviewAudioSidecarSet(prepared);"));
-    assert!(run.contains("if (transition.start) void runAudioPreviewRequest(transition.start);"));
-
-    let current = js_function_body(&review, "previewRequestStillCurrent");
-    assert!(current.contains("request.sourceGeneration === reviewSourceGeneration"));
-    assert!(current.contains("request.sidecarGeneration === reviewAudioSidecarGeneration"));
-    let activate = js_function_body(&review, "activatePreparedReviewAudioSidecars");
-    assert!(
-        activate
-            .matches("previewRequestStillCurrent(request)")
-            .count()
-            >= 2
-    );
+    assert!(!review.contains("previewRequestStillCurrent"));
+    assert!(!review.contains("reviewAudioSidecarGeneration"));
+    let core = player_core_js();
+    assert!(core.contains("const requestIsCurrent = "));
+    assert!(core.contains("event.clipPath !== state.source.clipPath || event.sourceGeneration !== state.source.generation"));
 }
 
 #[test]
 fn direct_and_muted_audio_selections_clear_sidecars_without_changing_video_source() {
     let review = review_js();
     let request = js_function_body(&review, "requestSelectedAudioPreview");
-    assert!(request.contains("if (selected.length === 0)"));
-    assert!(request.contains("clearReviewAudioSidecars(\"muted\");"));
-    assert!(request.contains("clearReviewAudioSidecars(\"direct\");"));
+    assert!(request.contains("const kind = selected.length === 0\n    ? \"muted\"\n    : PlayerCore.reviewSelectionNeedsPreview(tracks, selected) ? \"sidecars\" : \"direct\";"));
     assert!(!request.contains("setReviewVideoSource"));
     assert!(!request.contains("assignReviewVideoSource"));
     assert!(!request.contains("video.src"));
@@ -3552,19 +3644,17 @@ fn direct_and_muted_audio_selections_clear_sidecars_without_changing_video_sourc
 
 #[test]
 fn returning_to_fallback_invalidates_an_inflight_audio_preview() {
-    let review = review_js();
-    let request = js_function_body(&review, "requestSelectedAudioPreview");
-    let needs_preview = request
-        .find("if (!PlayerCore.reviewSelectionNeedsPreview(tracks, selected)) {")
-        .expect("fallback selection is gated on reviewSelectionNeedsPreview");
-    let cancel = request[needs_preview..]
-        .find("cancelDesiredAudioPreview();")
-        .map(|offset| needs_preview + offset)
-        .expect("returning to fallback playback must cancel queued preview work");
-    assert!(
-        needs_preview < cancel,
-        "a fallback selection must cancel an in-flight/queued preview before falling back to direct playback"
-    );
+    // Selecting direct or muted cancels the request in the reducer (its prepared
+    // elements are disposed; an in-flight result arrives stale). Pinned by the
+    // `supersededRequestDiscardsPending` property; here, only the wiring.
+    let core = player_core_js();
+    let select = core
+        .split("if (type === \"selectTracks\") {")
+        .nth(1)
+        .and_then(|tail| tail.split("if (type === \"prepareFinished\"").next())
+        .expect("selectTracks branch");
+    let direct = select.find("if (event.kind === \"muted\" || event.kind === \"direct\") {").expect("fallback branch");
+    assert!(select[direct..].contains("discardRequest(next, commands);"), "a fallback discards the request");
 }
 
 #[test]
@@ -3659,7 +3749,7 @@ fn native_background_lifecycle_releases_heavy_frontend_state() {
         "the durable snapshot must be requested only after lifecycle events can be received"
     );
     assert!(
-        suspend_helper.contains("cancelDesiredAudioPreview();")
+        suspend_helper.contains("clearReviewAudioSidecars(\"direct\");")
             && suspend_helper.contains("clearOverlayIdleCheck();")
             && suspend_helper.contains("video.pause();")
             && suspend_helper.contains("releaseReviewVideoSource();"),
@@ -6732,28 +6822,17 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
 
 #[test]
 fn returning_to_no_preview_selection_clears_stale_audio_status() {
+    // Every applied selection (muted, direct, the playing set, a promotion) reports
+    // `selectionApplied`, which updates the key and then clears any stale
+    // "switching audio tracks" status with the selection's label.
     let review = review_js();
-    let request = js_function_body(&review, "requestSelectedAudioPreview");
-    // The no-preview branch sits between the reviewSelectionNeedsPreview guard and the
-    // selectionKey == currentReviewAudioKey early-exit that follows it.
-    let no_preview_block = request
-        .split("if (!PlayerCore.reviewSelectionNeedsPreview(tracks, selected)) {")
-        .nth(1)
-        .and_then(|rest| {
-            rest.split("if (selectionKey === currentReviewAudioKey)")
-                .next()
-        })
-        .expect("no-preview branch must sit between the two guards in requestSelectedAudioPreview");
-    let key_assign = no_preview_block
-        .find("currentReviewAudioKey = selectionKey;")
-        .expect("no-preview branch must assign currentReviewAudioKey before returning");
-    let status_clear = no_preview_block
-        .find("setDeckStatus(audioSelectionLabel(clip), { transient: true });")
-        .expect("no-preview branch must call setDeckStatus(audioSelectionLabel(clip), { transient: true }) to clear any stale switching-audio-tracks status");
-    assert!(
-        key_assign < status_clear,
-        "setDeckStatus must appear after currentReviewAudioKey is updated so the label reflects the new selection"
-    );
+    let applied = js_function_body(&review, "handleReviewAudioSelectionApplied");
+    let key_assign = applied.find("currentReviewAudioKey = report.selectionKey;").expect("key updated");
+    let status = applied
+        .find("setDeckStatus(audioSelectionLabel(currentClip), { transient: true });")
+        .expect("status reset to the selection label");
+    assert!(key_assign < status, "the label reflects the new selection");
+    assert!(review.contains("if (command.kind === \"selectionApplied\") handleReviewAudioSelectionApplied(command);"));
 }
 
 #[test]
@@ -7235,4 +7314,108 @@ fn rail_shows_the_build_version_with_a_nightly_moon_above_the_profile() {
     ] {
         assert!(main.contains(required), "main.js is missing {required}");
     }
+}
+
+// --- Review audio output: single writer and phased executor (#110, Slice 0) ---
+
+/// Every assignment of `.muted` (excluding comparisons) in a script.
+fn muted_assignments(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for (index, _) in source.match_indices(".muted") {
+        let rest = source[index + ".muted".len()..].trim_start();
+        if rest.starts_with('=') && !rest.starts_with("==") {
+            let line_start = source[..index].rfind('\n').map_or(0, |i| i + 1);
+            let line_end = source[index..].find('\n').map_or(source.len(), |i| index + i);
+            found.push(source[line_start..line_end].trim().to_string());
+        }
+    }
+    found
+}
+
+#[test]
+fn review_audio_output_is_the_only_writer_of_muted() {
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let mut offenders = Vec::new();
+    for entry in fs::read_dir(&ui).expect("read ui/") {
+        let path = entry.expect("ui entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        if !(name.ends_with(".js") || name.ends_with(".mjs")) || name == "review-audio-output.js" {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("read script");
+        for line in muted_assignments(&source) {
+            offenders.push(format!("{name}: {line}"));
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "only review-audio-output.js may write `.muted`; found:\n{}",
+        offenders.join("\n")
+    );
+
+    let writer = read_ui_js("review-audio-output.js");
+    let write_fn = js_function_body(&writer, "writeReviewAudioMuted");
+    let create_fn = js_function_body(&writer, "createReviewAudioElement");
+    assert_eq!(
+        muted_assignments(&writer).len(),
+        2,
+        "the writer has exactly two `.muted` writes: the audited write and the silent creation"
+    );
+    assert_eq!(muted_assignments(write_fn).len(), 1, "writeReviewAudioMuted writes `.muted` once");
+    assert_eq!(muted_assignments(create_fn).len(), 1, "createReviewAudioElement writes `.muted` once");
+    // A new element is silent before it gets a source.
+    let muted_at = create_fn.find(".muted = true").expect("new elements start muted");
+    let src_at = create_fn.find(".src =").expect("new elements get a source");
+    assert!(muted_at < src_at, "a sidecar must be muted before its source is assigned");
+}
+
+#[test]
+fn review_audio_executor_mutes_then_runs_commands_then_unmutes_without_awaiting() {
+    let writer = read_ui_js("review-audio-output.js");
+    assert!(
+        !writer.contains("async function dispatchReviewAudioOutput"),
+        "the executor must be synchronous"
+    );
+    let dispatch = js_function_body(&writer, "dispatchReviewAudioOutput");
+    assert!(!dispatch.contains("await"), "the executor must not await");
+    assert!(
+        dispatch.contains("reviewAudioDispatching") && dispatch.contains("reviewAudioDispatchQueue"),
+        "re-entrant dispatches are queued, not applied mid-transition"
+    );
+    let body = js_function_body(&writer, "applyReviewAudioTransition");
+    assert!(!body.contains("await"), "a transition must not await between phases");
+    let reduce = body.find("PlayerCore.audioOutputReduce(").expect("the executor reduces");
+    let mute = body.find("applyReviewAudioOutputPhase(map, \"mute\"").expect("mute phase");
+    let commands = body.find("runReviewAudioOutputCommands(").expect("command phase");
+    let unmute = body.find("applyReviewAudioOutputPhase(map, \"unmute\"").expect("unmute phase");
+    assert!(
+        reduce < mute && mute < commands && commands < unmute,
+        "transitions apply in order: reduce, mute, commands, unmute"
+    );
+    let commands_fn = js_function_body(&writer, "runReviewAudioOutputCommands");
+    assert!(!commands_fn.contains("await"), "commands run synchronously");
+    let player = read_ui_js("review-player.js");
+    assert!(player.contains("dispatchReviewAudioOutput("), "the review player routes sidecar output through the executor");
+    assert!(!player.contains("createReviewAudioElement("), "elements are created only on the reducer's `create`");
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+    for entry in fs::read_dir(&ui).expect("read ui/") {
+        let path = entry.expect("ui entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        if !(name.ends_with(".js") || name.ends_with(".mjs")) || name == "review-audio-output.js" {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("read script");
+        assert!(!source.contains("new Audio("), "{name} creates an audio element; only the writer may");
+    }
+}
+
+#[test]
+fn review_audio_output_loads_between_player_core_and_the_review_player() {
+    let html = index_html();
+    let core = html.find(r#"<script src="player-core.js"></script>"#).expect("player core loads");
+    let writer = html
+        .find(r#"<script src="review-audio-output.js"></script>"#)
+        .expect("the audio output writer loads");
+    let player = html.find(r#"<script src="review-player.js"></script>"#).expect("review player loads");
+    assert!(core < writer && writer < player, "player-core, then the writer, then the review player");
 }

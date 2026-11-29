@@ -3482,140 +3482,6 @@ fn display_map_height_scales_with_virtual_desktop_shape() {
 }
 
 #[test]
-fn audio_preview_queue_serializes_and_coalesces_to_latest_request() {
-    let mut ctx = player_core_context();
-    assert_eq!(
-        eval_json(
-            &mut ctx,
-            r#"
-            (() => {
-              const one = { clipPath: 'a.mp4', trackIds: ['mic'], selectionKey: 'one', sourceGeneration: 4 };
-              const two = { clipPath: 'a.mp4', trackIds: ['game'], selectionKey: 'two', sourceGeneration: 4 };
-              const three = { clipPath: 'b.mp4', trackIds: ['output'], selectionKey: 'three', sourceGeneration: 5 };
-              let state = PlayerCore.emptyAudioPreviewQueue();
-              const first = PlayerCore.queueAudioPreviewRequest(state, one);
-              state = first.state;
-              state = PlayerCore.queueAudioPreviewRequest(state, two).state;
-              state = PlayerCore.queueAudioPreviewRequest(state, three).state;
-              const finished = PlayerCore.finishAudioPreviewRequest(state, first.start.revision, true);
-              return {
-                firstStart: first.start.selectionKey,
-                firstApply: finished.apply,
-                nextStart: finished.start.selectionKey,
-                active: finished.state.active.selectionKey,
-              };
-            })()
-            "#,
-        ),
-        r#"{"firstStart":"one","firstApply":null,"nextStart":"three","active":"three"}"#
-    );
-}
-
-#[test]
-fn audio_preview_queue_applies_only_current_success_and_cancel_keeps_worker_slot() {
-    let mut ctx = player_core_context();
-    assert_eq!(
-        eval_json(
-            &mut ctx,
-            r#"
-            (() => {
-              const request = { clipPath: 'a.mp4', trackIds: ['mic'], selectionKey: 'mic', sourceGeneration: 2 };
-              const queued = PlayerCore.queueAudioPreviewRequest(PlayerCore.emptyAudioPreviewQueue(), request);
-              const applied = PlayerCore.finishAudioPreviewRequest(queued.state, queued.start.revision, true);
-              const second = PlayerCore.queueAudioPreviewRequest(PlayerCore.emptyAudioPreviewQueue(), request);
-              const cancelled = PlayerCore.cancelAudioPreviewRequest(second.state);
-              const ignored = PlayerCore.finishAudioPreviewRequest(cancelled, second.start.revision, true);
-              return {
-                apply: applied.apply.selectionKey,
-                activeAfterApply: applied.state.active,
-                cancelledStillActive: cancelled.active.selectionKey,
-                applyAfterCancel: ignored.apply,
-              };
-            })()
-            "#,
-        ),
-        r#"{"apply":"mic","activeAfterApply":null,"cancelledStillActive":"mic","applyAfterCancel":null}"#
-    );
-}
-
-#[test]
-fn audio_sidecar_sync_keeps_requested_rate_and_hard_seeks_discontinuities() {
-    let mut ctx = player_core_context();
-    assert_eq!(
-        eval_json(
-            &mut ctx,
-            r#"
-            (() => ({
-              forced: PlayerCore.audioSidecarSyncDecision(
-                { currentTime: 12.5, playbackRate: 1.5, paused: false, ended: false },
-                { currentTime: 12.49 },
-                { forceSeek: true },
-              ),
-              inSync: PlayerCore.audioSidecarSyncDecision(
-                { currentTime: 10, playbackRate: 1, paused: false, ended: false },
-                { currentTime: 9.99 },
-              ),
-              behind: PlayerCore.audioSidecarSyncDecision(
-                { currentTime: 10, playbackRate: 1, paused: false, ended: false },
-                { currentTime: 9.9 },
-              ),
-              ahead: PlayerCore.audioSidecarSyncDecision(
-                { currentTime: 10, playbackRate: 1, paused: false, ended: false },
-                { currentTime: 10.1 },
-              ),
-              discontinuity: PlayerCore.audioSidecarSyncDecision(
-                { currentTime: 10, playbackRate: 1, paused: false, ended: false },
-                { currentTime: 9.49 },
-              ),
-              pausedDrift: PlayerCore.audioSidecarSyncDecision(
-                { currentTime: 10, playbackRate: 1, paused: true, ended: false },
-                { currentTime: 9.9 },
-              ),
-              invalidSidecar: PlayerCore.audioSidecarSyncDecision(
-                { currentTime: 4, playbackRate: 0, paused: true, ended: false },
-                { currentTime: NaN },
-              ),
-              invalidVideo: PlayerCore.audioSidecarSyncDecision(
-                { currentTime: Infinity, playbackRate: NaN, paused: false, ended: false },
-                { currentTime: 3 },
-                { forceSeek: true },
-              ),
-              ended: PlayerCore.audioSidecarSyncDecision(
-                { currentTime: 8, playbackRate: 2, paused: false, ended: true },
-                { currentTime: 8 },
-              ),
-            }))()
-            "#,
-        ),
-        r#"{"forced":{"seekTime":12.5,"playbackRate":1.5,"shouldPlay":true},"inSync":{"seekTime":null,"playbackRate":1,"shouldPlay":true},"behind":{"seekTime":null,"playbackRate":1,"shouldPlay":true},"ahead":{"seekTime":null,"playbackRate":1,"shouldPlay":true},"discontinuity":{"seekTime":10,"playbackRate":1,"shouldPlay":true},"pausedDrift":{"seekTime":10,"playbackRate":1,"shouldPlay":false},"invalidSidecar":{"seekTime":4,"playbackRate":1,"shouldPlay":false},"invalidVideo":{"seekTime":null,"playbackRate":1,"shouldPlay":true},"ended":{"seekTime":null,"playbackRate":2,"shouldPlay":false}}"#
-    );
-}
-
-#[test]
-fn audio_sidecar_sync_does_not_restart_a_track_that_ends_before_video() {
-    let mut ctx = player_core_context();
-    assert_eq!(
-        eval_json(
-            &mut ctx,
-            r#"
-            (() => ({
-              exhausted: PlayerCore.audioSidecarSyncDecision(
-                { currentTime: 29.8, playbackRate: 1, paused: false, ended: false },
-                { currentTime: 29.64, duration: 29.64, ended: true },
-              ),
-              seekBack: PlayerCore.audioSidecarSyncDecision(
-                { currentTime: 10, playbackRate: 1, paused: false, ended: false },
-                { currentTime: 29.64, duration: 29.64, ended: true },
-                { forceSeek: true },
-              ),
-            }))()
-            "#,
-        ),
-        r#"{"exhausted":{"seekTime":null,"playbackRate":1,"shouldPlay":false},"seekBack":{"seekTime":10,"playbackRate":1,"shouldPlay":true}}"#
-    );
-}
-
-#[test]
 fn audio_sidecar_output_routes_only_the_selected_logical_source() {
     let mut ctx = player_core_context();
     assert_eq!(
@@ -3691,7 +3557,7 @@ fn region_helpers_set_align_and_clamp_to_display() {
 /// A `seeked` from the initial source assignment must not be treated as a user
 /// reposition. Traced on a warm cache, the settlement's forced sidecar seek
 /// re-seeked already-audible sidecars backward ~20 ms for no correction: the drift
-/// was far inside `AUDIO_SIDECAR_HARD_SEEK_TOLERANCE_S` and the element landed
+/// was far inside the old 0.5 s hard-seek tolerance and the element landed
 /// back where it started. That was the audible repeat at the start of every clip.
 #[test]
 fn settlement_seeks_are_distinguished_from_user_repositions() {
@@ -3772,23 +3638,1838 @@ fn a_stale_seek_completion_cannot_confirm_a_newer_user_target() {
     );
 }
 
-/// Only a user reposition forces past the drift tolerance. Settlement falls
-/// through to the ordinary tolerance path, which — measured — assigned no seek at
-/// all for the ~20 ms it was "correcting".
-#[test]
-fn only_user_repositions_force_a_sidecar_realignment() {
+
+// --- Audio output reducer (plan 2026-11-29-review-audio-alignment, Slice 0) ---
+//
+// Every property runs twice: against the real reducer (must hold) and against one
+// targeted mutant that breaks exactly the behavior the property exists to pin (must
+// be rejected). A property that a deliberately-wrong reducer passes proves nothing.
+
+/// Loads player-core plus `AudioProps` (the properties) and `AudioImpls` (the real
+/// reducer surface and one mutant per property).
+fn audio_output_props_context() -> Context {
     let mut ctx = player_core_context();
+    let harness = r#"
+    globalThis.AudioImpls = (() => {
+      const Real = {
+        create: () => PlayerCore.createAudioOutputState(),
+        reduce: (s, e) => PlayerCore.audioOutputReduce(s, e),
+        map: (s) => PlayerCore.audioOutputMap(s),
+        audit: (p, n, ctx) => PlayerCore.audioOutputAudit(p, n, ctx),
+      };
+      const withReduce = (reduce) => Object.assign({}, Real, { reduce });
+      const withMap = (map) => Object.assign({}, Real, { map });
+      return {
+        Real,
+        // A pending (prepared, unpromoted) instance follows the active decision.
+        PendingAudible: withMap((s) => {
+          const m = Real.map(s);
+          const active = Object.keys(m.sidecars).find((k) => s.instances[k].role === 'active');
+          for (const [k, inst] of Object.entries(s.instances)) {
+            if (inst.role === 'pending' && active) m.sidecars[k] = Object.assign({}, m.sidecars[active]);
+          }
+          return m;
+        }),
+        // Promotion keeps the previous active set alive and audible.
+        NonAtomicPromote: withReduce((s, e) => {
+          if (e.type !== 'promote') return Real.reduce(s, e);
+          const keep = Object.entries(s.instances).filter(([, i]) => i.role === 'active');
+          const out = Real.reduce(s, e);
+          for (const [k, i] of keep) out.state.instances[k] = Object.assign({}, i);
+          out.commands = out.commands.filter((c) => c.type !== 'dispose');
+          return out;
+        }),
+        // Clearing sidecars changes the mode but leaves the active elements alive.
+        ClearLeaksActive: withReduce((s, e) => {
+          if (e.type !== 'clearSidecars') return Real.reduce(s, e);
+          const out = Real.reduce(s, e);
+          for (const [k, i] of Object.entries(s.instances)) {
+            if (i.role === 'active') out.state.instances[k] = Object.assign({}, i);
+          }
+          out.commands = out.commands.filter((c) => c.type !== 'dispose');
+          return out;
+        }),
+        // Registering an existing key silently replaces the instance.
+        RegisterOverwrites: withReduce((s, e) => {
+          if (e.type !== 'register' || !s.instances[e.key]) return Real.reduce(s, e);
+          const next = JSON.parse(JSON.stringify(s));
+          next.instances[e.key] = { trackId: e.trackId, path: e.path, role: 'pending' };
+          return { state: next, commands: [] };
+        }),
+        // The audit records mutes only.
+        AuditMutesOnly: Object.assign({}, Real, {
+          audit: (p, n, ctx) => Real.audit(p, n, ctx).filter((entry) => entry.to === true),
+        }),
+        // --- Slice 1 mutants ---
+        // The seek gate never claims: every alignment is dropped after each transition.
+        SkipClaim: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          for (const inst of Object.values(out.state.instances)) inst.alignment = null;
+          return out;
+        }),
+        // The clearing rule trusts a sidecar that is still seeking.
+        IgnoresSidecarSeeking: withReduce((s, e) => {
+          if (!e.sidecars) return Real.reduce(s, e);
+          const sidecars = {};
+          for (const [k, v] of Object.entries(e.sidecars)) sidecars[k] = Object.assign({}, v, { seeking: false });
+          return Real.reduce(s, Object.assign({}, e, { sidecars }));
+        }),
+        // The output map ignores claims and the video's seek, as today's code does.
+        MapIgnoresClaims: withMap((s) => {
+          const plain = Object.assign({}, s, {
+            transport: Object.assign({}, s.transport, { videoSeeking: false }),
+            instances: Object.fromEntries(Object.entries(s.instances)
+              .map(([k, i]) => [k, Object.assign({}, i, { alignment: null })])),
+          });
+          return Real.map(plain);
+        }),
+        // A sample taken in the claim's own transition clears it (pre-claim evidence).
+        SameTransitionClear: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if (e.type !== 'videoSeeked' || !e.video || !e.sidecars) return out;
+          for (const [k, inst] of Object.entries(out.state.instances)) {
+            const sc = e.sidecars[k];
+            if (inst.alignment && sc && !sc.seeking && Math.abs(sc.currentTime - e.video.playheadTime) <= 0.025) inst.alignment = null;
+          }
+          return out;
+        }),
+        // The tolerance is effectively 1 ms wider than the rule (samples nudged closer).
+        OffByBoundary: withReduce((s, e) => {
+          if (!e.sidecars || !e.video) return Real.reduce(s, e);
+          const sidecars = {};
+          for (const [k, v] of Object.entries(e.sidecars)) {
+            const d = v.currentTime - e.video.playheadTime;
+            sidecars[k] = Object.assign({}, v, { currentTime: v.currentTime - Math.sign(d) * Math.min(Math.abs(d), 0.001) });
+          }
+          return Real.reduce(s, Object.assign({}, e, { sidecars }));
+        }),
+        // Recovering a missed `seeked` also clears claims from that same sample.
+        RecoveryClears: withReduce((s, e) => {
+          const recovering = s.transport && s.transport.videoSeeking && e.video && e.video.seeking === false && e.type !== 'videoSeekStart';
+          const out = Real.reduce(s, e);
+          if (recovering) for (const inst of Object.values(out.state.instances)) inst.alignment = null;
+          return out;
+        }),
+        // Transport follow restarts an exhausted (ended, shorter) track.
+        PlaysExhausted: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if (e.type !== 'videoPlay' && e.type !== 'videoSeeked') return out;
+          for (const [k, inst] of Object.entries(out.state.instances)) {
+            if (inst.role === 'active' && !out.commands.some((c) => c.type === 'play' && c.key === k)) out.commands.push({ type: 'play', key: k });
+          }
+          return out;
+        }),
+        // A drift correction seeks the element without claiming it (audible seek).
+        DriftSeeksAudible: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if (e.type !== 'driftTick' && e.type !== 'snapshot') return out;
+          for (const [k, inst] of Object.entries(out.state.instances)) {
+            if (inst.alignment && !(s.instances[k] && s.instances[k].alignment)) inst.alignment = null;
+          }
+          return out;
+        }),
+        // Running out of retries clears the claim (unmuting it) instead of rolling back.
+        RetryClears: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if (!out.commands.some((c) => c.type === 'report' && c.kind === 'rollback')) return out;
+          const kept = JSON.parse(JSON.stringify(s));
+          for (const inst of Object.values(kept.instances)) inst.alignment = null;
+          return { state: kept, commands: [] };
+        }),
+        // Every event counts toward a claim's retries, as an unrelated drift tick would.
+        RetriesOnAnyEvent: withReduce((s, e) => {
+          const unrelated = e.type === 'setOutput' || (e.type === 'snapshot' && e.key !== 'a1');
+          if (!unrelated || !e.video) return Real.reduce(s, e);
+          const first = Real.reduce(s, e);
+          const second = Real.reduce(first.state, Object.assign({}, e, { type: 'driftTick' }));
+          return { state: second.state, commands: first.commands.concat(second.commands) };
+        }),
+        // A seek the gate did not see (video sampled seeking, gate open) is not entered.
+        NoUnseenSeekEntry: withReduce((s, e) => {
+          if (!e.video || (s.transport && s.transport.videoSeeking)) return Real.reduce(s, e);
+          return Real.reduce(s, Object.assign({}, e, { video: Object.assign({}, e.video, { seeking: false }) }));
+        }),
+        // Readiness comes only from `instanceReady`; a playable sample is not trusted.
+        ReadyOnlyFromEvent: withReduce((s, e) => {
+          if (!e.sidecars) return Real.reduce(s, e);
+          const sidecars = {};
+          for (const [k, v] of Object.entries(e.sidecars)) {
+            sidecars[k] = (s.instances[k] && !s.instances[k].ready) ? Object.assign({}, v, { readyState: Math.min(v.readyState, 2) }) : v;
+          }
+          return Real.reduce(s, Object.assign({}, e, { sidecars }));
+        }),
+        // Only `ended` proves a track exhausted (the rule before the clamped-end fix):
+        // a sample at its end without `ended` is moved just outside the deadband.
+        ExhaustedNeedsEnded: withReduce((s, e) => {
+          if (!e.sidecars) return Real.reduce(s, e);
+          const sidecars = {};
+          for (const [k, v] of Object.entries(e.sidecars)) {
+            sidecars[k] = (!v.ended && v.currentTime >= v.duration - 0.025) ? Object.assign({}, v, { currentTime: v.duration - 0.03 }) : v;
+          }
+          return Real.reduce(s, Object.assign({}, e, { sidecars }));
+        }),
+        // A source change drops claims in place, leaving the old active set audible.
+        SourceChangeClearsClaims: withReduce((s, e) => {
+          if (e.type !== 'sourceChanged') return Real.reduce(s, e);
+          const next = JSON.parse(JSON.stringify(s));
+          next.transport = Object.assign({}, next.transport, { videoSeeking: false, seekTarget: null, playing: false });
+          for (const inst of Object.values(next.instances)) inst.alignment = null;
+          return { state: next, commands: [] };
+        }),
+        // --- Slice 2 mutants ---
+        // A playing claim seeks to the playhead itself, with no lead.
+        NoLead: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if (!e.video) return out;
+          out.commands = out.commands.map((c) => c.type === 'seek' ? Object.assign({}, c, { time: e.video.playheadTime }) : c);
+          return out;
+        }),
+        // A playing sidecar that is still paused counts as landed.
+        IgnoresSidecarPaused: withReduce((s, e) => {
+          if (!e.sidecars) return Real.reduce(s, e);
+          const sidecars = {};
+          for (const [k, v] of Object.entries(e.sidecars)) sidecars[k] = Object.assign({}, v, { paused: false });
+          return Real.reduce(s, Object.assign({}, e, { sidecars }));
+        }),
+        // One lead shared by every instance (the first instance's).
+        SharedLead: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          const insts = Object.values(out.state.instances);
+          if (insts.length) for (const inst of insts) inst.seekLead = insts[0].seekLead;
+          return out;
+        }),
+        // No end zone: the seek target is clamped short of the end instead.
+        ClampsIntoEnd: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          for (const [k, inst] of Object.entries(out.state.instances)) {
+            if (inst.alignment && inst.alignment.phase === 'endzone') {
+              inst.alignment.phase = 'seeking';
+              out.commands.push({ type: 'seek', key: k, time: (e.video ? e.video.playheadTime : 0) });
+            }
+          }
+          return out;
+        }),
+        // A sidecar seek that never finishes is never retried.
+        NoStallRetry: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if (e.type !== 'driftTick' || !e.sidecars) return out;
+          out.commands = out.commands.filter((c) => !(c.type === 'seek' && e.sidecars[c.key] && e.sidecars[c.key].seeking));
+          for (const [k, inst] of Object.entries(out.state.instances)) {
+            const before = s.instances[k] && s.instances[k].alignment;
+            if (before && e.sidecars[k] && e.sidecars[k].seeking) inst.alignment = Object.assign({}, before);
+          }
+          return out;
+        }),
+        // A rejection is acted on whatever its playId (stale rejections included).
+        IgnoresPlayId: withReduce((s, e) => {
+          if (e.type !== 'playRejected' || !s.instances[e.key]) return Real.reduce(s, e);
+          return Real.reduce(s, Object.assign({}, e, { playId: s.instances[e.key].lastPlayId }));
+        }),
+        // An end-zone claim never re-opens, even when room opens up again.
+        EndZoneNeverReopens: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          for (const [k, inst] of Object.entries(out.state.instances)) {
+            const before = s.instances[k] && s.instances[k].alignment;
+            if (before && before.phase === 'endzone' && inst.alignment && inst.alignment.phase !== 'endzone' && e.type !== 'videoPause' && e.type !== 'videoSeekStart') {
+              inst.alignment = Object.assign({}, before);
+              out.commands = out.commands.filter((c) => c.key !== k);
+            }
+          }
+          return out;
+        }),
+        // --- Slice 3 mutants ---
+        // Promotion as soon as every pending instance is ready, aligned or not (D3).
+        PromoteOnReady: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          const r = out.state.request;
+          if (!r || r.phase !== 'aligning' || !r.keys.length) return out;
+          if (!r.keys.every((k) => out.state.instances[k] && out.state.instances[k].ready)) return out;
+          return Real.reduce(out.state, { type: 'promote', keys: r.keys.slice() });
+        }),
+        // Promotion trusts the claim state and ignores the live samples.
+        PromoteIgnoresSamples: withReduce((s, e) => {
+          const r = s.request;
+          if (!r || !e.sidecars || !e.video) return Real.reduce(s, e);
+          const sidecars = Object.assign({}, e.sidecars);
+          for (const k of r.keys) {
+            const inst = s.instances[k];
+            if (inst && inst.settled && !inst.alignment) {
+              sidecars[k] = { seeking: false, paused: !s.transport.playing, currentTime: e.video.playheadTime, ended: false, duration: 60, readyState: 4 };
+            }
+          }
+          return Real.reduce(s, Object.assign({}, e, { sidecars, video: Object.assign({}, e.video, { seeking: false }) }));
+        }),
+        // A stale preparation result is treated as current (creates elements).
+        CreatesForStale: withReduce((s, e) => {
+          if (e.type !== 'prepareFinished' || !s.request) return Real.reduce(s, e);
+          return Real.reduce(Object.assign({}, s, { prep: { inFlight: s.request.id } }), Object.assign({}, e, { requestId: s.request.id }));
+        }),
+        // A superseded request's prepared elements are kept alive.
+        KeepsSupersededPending: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if (e.type !== 'selectTracks') return out;
+          for (const [k, inst] of Object.entries(s.instances)) {
+            if (inst.role === 'pending' && !out.state.instances[k]) {
+              out.state.instances[k] = JSON.parse(JSON.stringify(inst));
+              out.commands = out.commands.filter((c) => !(c.type === 'dispose' && c.key === k));
+            }
+          }
+          return out;
+        }),
+        // The remembered active selection survives rollback, source changes and clears.
+        StickyActiveSelection: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if (s.activeSelection && !out.state.activeSelection) out.state.activeSelection = Object.assign({}, s.activeSelection);
+          return out;
+        }),
+        // A failed pending request also takes the active set down.
+        PendingFailureRollsBackActive: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if (!out.commands.some((c) => c.type === 'report' && c.kind === 'requestFailed')) return out;
+          for (const [k, inst] of Object.entries(out.state.instances)) {
+            if (inst.role === 'active') { delete out.state.instances[k]; out.commands.push({ type: 'dispose', key: k }); }
+          }
+          out.state.mode = 'direct';
+          return out;
+        }),
+        // A stale preparation failure is reported as the current request's.
+        ReportsStaleFailure: withReduce((s, e) => {
+          if (e.type !== 'prepareFailed' || !s.request) return Real.reduce(s, e);
+          return Real.reduce(s, Object.assign({}, e, { requestId: s.request.id }));
+        }),
+        // Pending instances are not re-aligned after a video seek.
+        PendingIgnoresSeek: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if (e.type !== 'videoSeeked') return out;
+          for (const [k, inst] of Object.entries(out.state.instances)) {
+            if (inst.role === 'pending') {
+              inst.alignment = null;
+              out.commands = out.commands.filter((c) => c.key !== k);
+            }
+          }
+          return out;
+        }),
+        // A rollback leaves the current request alive (it can promote behind the revert).
+        RollbackKeepsRequest: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if (!out.commands.some((c) => c.type === 'report' && c.kind === 'rollback') || !s.request) return out;
+          out.state.request = JSON.parse(JSON.stringify(s.request));
+          for (const k of s.request.keys) {
+            if (s.instances[k] && !out.state.instances[k]) out.state.instances[k] = JSON.parse(JSON.stringify(s.instances[k]));
+          }
+          out.commands = out.commands.filter((c) => !(c.type === 'dispose' && s.request.keys.includes(c.key)));
+          return out;
+        }),
+        // An aligned sidecar that ran out just ahead of the playhead is played directly.
+        PlaysEndedElement: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if ((e.type !== 'driftTick' && e.type !== 'snapshot' && e.type !== 'videoPlay') || !e.sidecars) return out;
+          for (const [k, v] of Object.entries(e.sidecars)) {
+            const inst = s.instances[k];
+            if (inst && inst.role === 'active' && !inst.alignment && v.ended && out.state.transport.playing) {
+              out.state.instances[k].alignment = null;
+              out.commands = out.commands.filter((c) => c.key !== k);
+              out.commands.push({ type: 'play', key: k, playId: 99 });
+            }
+          }
+          return out;
+        }),
+        // A rate change does not re-plan an outstanding claim.
+        RateNoReplan: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if (e.type !== 'videoRate') return out;
+          for (const [k, inst] of Object.entries(out.state.instances)) {
+            const before = s.instances[k] && s.instances[k].alignment;
+            if (before && inst.alignment) inst.alignment = Object.assign({}, before);
+          }
+          out.commands = out.commands.filter((c) => c.type !== 'seek');
+          return out;
+        }),
+        // A transport change keeps the stale claim (its kind and tolerance) instead of re-planning.
+        KeepsStaleClaim: withReduce((s, e) => {
+          const out = Real.reduce(s, e);
+          if (e.type !== 'videoPause' && e.type !== 'videoPlay') return out;
+          for (const [k, inst] of Object.entries(out.state.instances)) {
+            const before = s.instances[k] && s.instances[k].alignment;
+            if (before && inst.alignment && before.phase !== 'held') inst.alignment = Object.assign({}, before);
+          }
+          out.commands = out.commands.filter((c) => c.type !== 'seek');
+          return out;
+        }),
+      };
+    })();
+
+    globalThis.AudioProps = (() => {
+      const fold = (I, events, s0) => {
+        let s = s0 || I.create();
+        const commands = [];
+        for (const e of events) {
+          const out = I.reduce(s, e);
+          s = out.state;
+          commands.push(...out.commands);
+        }
+        return { s, commands };
+      };
+      const activeA1 = (I) => fold(I, [
+        { type: 'register', key: 'a1', trackId: 'output', path: 'p/a1.m4a' },
+        { type: 'promote', keys: ['a1'] },
+      ]).s;
+
+      // Slice 0 changes no behavior: the output map reproduces today's decision for
+      // the video and the active set, and a pending instance is always muted.
+      const outputMatchesLegacyDecision = (I) => {
+        const bad = [];
+        for (const mode of ['direct', 'muted', 'sidecars']) {
+          for (const userMuted of [false, true]) {
+            for (const volume of [0, 0.4, 1, 1.5, NaN]) {
+              const { s } = fold(I, [
+                { type: 'register', key: 'p1', trackId: 'mic', path: 'p/p1.m4a' },
+                { type: 'setOutput', mode, userMuted, volume },
+              ], activeA1(I));
+              const d = PlayerCore.reviewAudioOutputDecision(mode, userMuted, volume);
+              const m = I.map(s);
+              const tag = mode + '/' + userMuted + '/' + volume;
+              if (m.video.muted !== d.videoMuted) bad.push('video muted ' + tag);
+              if (m.video.volume !== d.volume) bad.push('video volume ' + tag);
+              if (!m.sidecars.a1 || m.sidecars.a1.muted !== d.sidecarMuted) bad.push('active muted ' + tag);
+              if (!m.sidecars.p1 || m.sidecars.p1.muted !== true) bad.push('pending audible ' + tag);
+            }
+          }
+        }
+        return bad;
+      };
+
+      // Promotion is atomic: the new set becomes active and the old one is removed
+      // and disposed in the same transition, so two sets can never both be audible.
+      const promotionIsAtomic = (I) => {
+        const bad = [];
+        const start = fold(I, [
+          { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 },
+          { type: 'register', key: 'a2', trackId: 'output', path: 'p/a2.m4a' },
+        ], activeA1(I)).s;
+        const out = I.reduce(start, { type: 'promote', keys: ['a2'] });
+        const m = I.map(out.state);
+        if (!out.state.instances.a2 || out.state.instances.a2.role !== 'active') bad.push('new set not active');
+        if (out.state.instances.a1) bad.push('old set still registered');
+        if (m.sidecars.a1) bad.push('old set still in the output map');
+        if (out.commands.filter((c) => c.type === 'dispose' && c.key === 'a1').length !== 1) bad.push('old set not disposed exactly once');
+        if (!m.sidecars.a2 || m.sidecars.a2.muted !== false) bad.push('new set not audible in sidecars mode');
+        if (out.state.mode !== 'sidecars') bad.push('promotion did not enter sidecars mode');
+        const unknown = I.reduce(start, { type: 'promote', keys: ['zz'] });
+        if (JSON.stringify(unknown.state) !== JSON.stringify(start)) bad.push('promoting an unknown key changed state');
+        if (!unknown.commands.some((c) => c.type === 'report')) bad.push('promoting an unknown key was not reported');
+        return bad;
+      };
+
+      // Leaving sidecars mode disposes the active set (as today) and keeps a pending
+      // set registered and muted for its own request flow to finish or discard.
+      const clearingSidecarsDisposesTheActiveSet = (I) => {
+        const bad = [];
+        const start = fold(I, [
+          { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 },
+          { type: 'register', key: 'p1', trackId: 'mic', path: 'p/p1.m4a' },
+        ], activeA1(I)).s;
+        for (const mode of ['direct', 'muted']) {
+          const out = I.reduce(start, { type: 'clearSidecars', mode });
+          if (out.state.instances.a1) bad.push(mode + ': active set still registered');
+          if (!out.commands.some((c) => c.type === 'dispose' && c.key === 'a1')) bad.push(mode + ': active set not disposed');
+          if (out.state.mode !== mode) bad.push(mode + ': mode not applied');
+          if (!out.state.instances.p1 || out.state.instances.p1.role !== 'pending') bad.push(mode + ': pending set dropped');
+          if (Object.values(I.map(out.state).sidecars).some((o) => o.muted === false)) bad.push(mode + ': a sidecar is audible');
+        }
+        return bad;
+      };
+
+      // Keys are opaque and unique: a duplicate registration is rejected and
+      // reported, and discarding an unknown key is a no-op.
+      const registrationRejectsDuplicates = (I) => {
+        const bad = [];
+        const start = activeA1(I);
+        const dup = I.reduce(start, { type: 'register', key: 'a1', trackId: 'mic', path: 'p/x.m4a' });
+        if (JSON.stringify(dup.state) !== JSON.stringify(start)) bad.push('duplicate registration changed state');
+        if (!dup.commands.some((c) => c.type === 'report')) bad.push('duplicate registration not reported');
+        const gone = I.reduce(start, { type: 'discard', keys: ['zz'] });
+        if (JSON.stringify(gone.state) !== JSON.stringify(start) || gone.commands.length) bad.push('discarding an unknown key was not a no-op');
+        const p = fold(I, [{ type: 'register', key: 'p1', trackId: 'mic', path: 'p/p1.m4a' }], start).s;
+        const d = I.reduce(p, { type: 'discard', keys: ['p1', 'p1'] });
+        if (d.state.instances.p1) bad.push('discard did not remove the instance');
+        if (d.commands.filter((c) => c.type === 'dispose' && c.key === 'p1').length !== 1) bad.push('discard did not dispose the element exactly once');
+        const activeDiscard = I.reduce(p, { type: 'discard', keys: ['a1'] });
+        if (!activeDiscard.state.instances.a1 || activeDiscard.commands.length) bad.push('discard touched the active set');
+        const two = fold(I, [{ type: 'register', key: 'p2', trackId: 'output', path: 'p/p2.m4a' }], p).s;
+        const promoted = I.reduce(two, { type: 'promote', keys: ['p1', 'p2'] }).state;
+        if (!['p1', 'p2'].every((k) => promoted.instances[k] && promoted.instances[k].role === 'active')) bad.push('multi-key promote did not activate every key');
+        const again = I.reduce(promoted, { type: 'promote', keys: ['p1'] });
+        if (JSON.stringify(again.state) !== JSON.stringify(promoted)) bad.push('promoting an already-active key changed state');
+        return bad;
+      };
+
+      // The audit records both directions with exact context. An audit of mutes
+      // only would satisfy later invariants while being useless as a gate.
+      const auditRecordsBothDirections = (I) => {
+        const bad = [];
+        const s0 = fold(I, [{ type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 }], activeA1(I)).s;
+        const muteEvent = { type: 'setOutput', mode: 'sidecars', userMuted: true, volume: 1 };
+        const s1 = I.reduce(s0, muteEvent).state;
+        const muted = I.audit(I.map(s0), I.map(s1), { reason: 'setOutput', state: s1 });
+        const m = muted.find((e) => e.key === 'a1');
+        if (!m) bad.push('mute not recorded');
+        else if (m.from !== false || m.to !== true || m.reason !== 'setOutput' || m.mode !== 'sidecars' || m.role !== 'active') bad.push('mute recorded with wrong context ' + JSON.stringify(m));
+        const s2 = I.reduce(s1, { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 }).state;
+        const unmuted = I.audit(I.map(s1), I.map(s2), { reason: 'setOutput', state: s2 });
+        const u = unmuted.find((e) => e.key === 'a1');
+        if (!u) bad.push('unmute not recorded');
+        else if (u.from !== true || u.to !== false || u.role !== 'active') bad.push('unmute recorded with wrong context ' + JSON.stringify(u));
+        const s3 = I.reduce(s2, { type: 'clearSidecars', mode: 'direct' }).state;
+        const video = I.audit(I.map(s2), I.map(s3), { reason: 'clearSidecars', state: s3 }).find((e) => e.key === 'video');
+        if (!video || video.from !== true || video.to !== false || video.mode !== 'direct') bad.push('video unmute not recorded with context');
+        if (I.audit(I.map(s2), I.map(s2), { reason: 'noop', state: s2 }).length) bad.push('audit recorded a non-change');
+        // Slice 1 context: a claim-induced mute records the claim and the video seek.
+        const r = fold(I, [{ type: 'instanceReady', key: 'a1', duration: 60 }], s0).s;
+        const seeking = I.reduce(r, { type: 'videoSeekStart', target: 5, video: { playheadTime: 0, seeking: false, paused: true, rate: 1, readyState: 4 }, sidecars: {} }).state;
+        const claimed = I.audit(I.map(r), I.map(seeking), { reason: 'videoSeekStart', state: seeking }).find((e) => e.key === 'a1');
+        if (!claimed || claimed.to !== true || claimed.outstanding !== true || claimed.videoSeeking !== true) bad.push('claim-induced mute recorded without outstanding/videoSeeking ' + JSON.stringify(claimed));
+        return bad;
+      };
+
+      // --- Slice 1: the seek gate and claims ---
+      // Live samples, as the executor attaches them to every event at apply time.
+      const V = (playheadTime, o) => Object.assign({ playheadTime, seeking: false, paused: true, rate: 1, readyState: 4 }, o || {});
+      const S = (currentTime, o) => Object.assign({ seeking: false, paused: true, currentTime, ended: false, duration: 60, readyState: 4 }, o || {});
+      const at = (type, video, sidecars, extra) => Object.assign({ type, video, sidecars }, extra || {});
+      const audible = (I, s, k) => { const o = I.map(s).sidecars[k]; return Boolean(o) && o.muted === false; };
+      const cmds = (out, type, k) => out.commands.filter((c) => c.type === type && (k === undefined || c.key === k));
+      // An active, ready, audible a1 (60 s track) in sidecars mode; playing if asked.
+      const readyA1 = (I, playing) => {
+        const events = [
+          { type: 'register', key: 'a1', trackId: 'output', path: 'p/a1.m4a' },
+          { type: 'instanceReady', key: 'a1', duration: 60 },
+          { type: 'promote', keys: ['a1'] },
+          { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 },
+        ];
+        if (playing) events.push(at('videoPlay', V(10, { paused: false }), { a1: S(10, { paused: false }) }));
+        return fold(I, events).s;
+      };
+
+      // A paused scrub: muted from videoSeekStart, still muted after videoSeeked issues
+      // the seek, and audible only on a later sample that shows the seek landed.
+      const seekGateMutesUntilEvidence = (I) => {
+        const bad = [];
+        let s = readyA1(I, false);
+        if (!audible(I, s, 'a1')) bad.push('setup: a1 not audible');
+        let out = I.reduce(s, at('videoSeekStart', V(10), { a1: S(10) }, { target: 30 }));
+        s = out.state;
+        if (audible(I, s, 'a1')) bad.push('audible after videoSeekStart');
+        if (!cmds(out, 'pause', 'a1').length) bad.push('videoSeekStart did not pause a1');
+        out = I.reduce(s, at('videoSeeked', V(30), { a1: S(10) }));
+        s = out.state;
+        const seek = cmds(out, 'seek', 'a1')[0];
+        if (!seek || seek.time !== 30) bad.push('videoSeeked did not seek a1 to the playhead');
+        if (audible(I, s, 'a1')) bad.push('audible right after videoSeeked, before the sidecar seek landed');
+        s = I.reduce(s, at('snapshot', V(30), { a1: S(10, { seeking: true }) }, { key: 'a1' })).state;
+        if (audible(I, s, 'a1')) bad.push('audible while the sidecar is seeking');
+        s = I.reduce(s, at('snapshot', V(30), { a1: S(30) }, { key: 'a1' })).state;
+        if (!audible(I, s, 'a1')) bad.push('not audible after the seek landed on the playhead');
+        return bad;
+      };
+
+      // A playing scrub: the interim rule clears only when the sidecar is not seeking
+      // and within 0.5 s, and the sidecar is played again with the video.
+      const playingScrubNeedsLandedSeek = (I) => {
+        const bad = [];
+        let s = readyA1(I, true);
+        s = I.reduce(s, at('videoSeekStart', V(10, { paused: false }), { a1: S(10, { paused: false }) }, { target: 40 })).state;
+        const out = I.reduce(s, at('videoSeeked', V(40, { paused: false }), { a1: S(10, { paused: true }) }));
+        s = out.state;
+        const order = out.commands.filter((c) => c.key === 'a1').map((c) => c.type).join(',');
+        if (!/seek.*play/.test(order)) bad.push('playing scrub did not seek then play a1: ' + order);
+        s = I.reduce(s, at('snapshot', V(40.1, { paused: false }), { a1: S(40.09, { seeking: true, paused: false }) }, { key: 'a1' })).state;
+        if (audible(I, s, 'a1')) bad.push('audible while its seek is still in flight');
+        s = I.reduce(s, at('snapshot', V(40.2, { paused: false }), { a1: S(40.215, { paused: false }) }, { key: 'a1' })).state;
+        if (!audible(I, s, 'a1')) bad.push('not audible once landed within the playing tolerance');
+        return bad;
+      };
+
+      // Volume and user mute changes cannot unmute an element mid-seek or mid-claim.
+      const outputChangesCannotUnmuteAClaim = (I) => {
+        const bad = [];
+        let s = readyA1(I, false);
+        s = I.reduce(s, at('videoSeekStart', V(10), { a1: S(10) }, { target: 20 })).state;
+        for (const [label, e] of [
+          ['volume', { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 0.6 }],
+          ['unmute', { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 }],
+        ]) {
+          if (audible(I, I.reduce(s, e).state, 'a1')) bad.push(label + ' during the video seek made a1 audible');
+        }
+        s = I.reduce(s, at('videoSeeked', V(20), { a1: S(10) })).state;
+        const v = I.reduce(s, { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 0.6 }).state;
+        if (audible(I, v, 'a1')) bad.push('volume change with an outstanding claim made a1 audible');
+        return bad;
+      };
+
+      // Clearing needs evidence taken after the claim, and the paused deadband is
+      // inclusive: 0.025 s clears, more does not.
+      const clearingNeedsPostClaimEvidence = (I) => {
+        const bad = [];
+        let s = readyA1(I, false);
+        s = I.reduce(s, at('videoSeekStart', V(10), { a1: S(10) }, { target: 20 })).state;
+        // The pre-claim sample already sits on the target: it must not clear the claim.
+        const pre = I.reduce(s, at('videoSeeked', V(20), { a1: S(20) })).state;
+        if (audible(I, pre, 'a1')) bad.push('cleared by a sample taken in the claim transition');
+        const edge = I.reduce(pre, at('snapshot', V(20), { a1: S(20.025) }, { key: 'a1' })).state;
+        if (!audible(I, edge, 'a1')) bad.push('0.025 s did not clear (deadband must be inclusive)');
+        const over = I.reduce(pre, at('snapshot', V(20), { a1: S(20.0255) }, { key: 'a1' })).state;
+        if (audible(I, over, 'a1')) bad.push('0.0255 s cleared (outside the deadband)');
+        const notReady = I.reduce(pre, at('snapshot', V(20), { a1: S(20, { readyState: 1 }) }, { key: 'a1' })).state;
+        if (audible(I, notReady, 'a1')) bad.push('cleared from a sidecar without current data');
+        const videoSeeking = I.reduce(pre, at('snapshot', V(20, { seeking: true }), { a1: S(20) }, { key: 'a1' })).state;
+        if (audible(I, videoSeeking, 'a1')) bad.push('cleared while the video is seeking');
+        return bad;
+      };
+
+      // A missed `seeked` is recovered from a sample with the video not seeking: the
+      // gate closes and claims start, but that same sample cannot clear them.
+      const missedSeekedRecoversWithoutClearing = (I) => {
+        const bad = [];
+        let s = readyA1(I, false);
+        s = I.reduce(s, at('videoSeekStart', V(10), { a1: S(10) }, { target: 20 })).state;
+        const out = I.reduce(s, at('snapshot', V(20), { a1: S(20) }, { key: 'a1' }));
+        if (out.state.transport.videoSeeking) bad.push('a sample with the video not seeking did not close the gate');
+        if (!cmds(out, 'seek', 'a1').length) bad.push('recovery did not start the claim (no seek)');
+        if (audible(I, out.state, 'a1')) bad.push('recovery cleared the claim from its own sample');
+        const later = I.reduce(out.state, at('snapshot', V(20), { a1: S(20) }, { key: 'a1' })).state;
+        if (!audible(I, later, 'a1')) bad.push('a later landed sample did not clear the recovered claim');
+        // videoSeekStart's own sample is pre-assignment (video not yet seeking) and is not a recovery.
+        const start = I.reduce(readyA1(I, false), at('videoSeekStart', V(10), { a1: S(10) }, { target: 20 })).state;
+        if (!start.transport.videoSeeking) bad.push('videoSeekStart treated its own pre-assignment sample as a recovery');
+        return bad;
+      };
+
+      // Transport follow plays aligned tracks with the video, never an exhausted one.
+      const transportNeverPlaysAnExhaustedTrack = (I) => {
+        const bad = [];
+        let s = fold(I, [
+          { type: 'register', key: 'b1', trackId: 'mic', path: 'p/b1.m4a' },
+          { type: 'instanceReady', key: 'b1', duration: 5 },
+          { type: 'register', key: 'a2', trackId: 'output', path: 'p/a2.m4a' },
+          { type: 'instanceReady', key: 'a2', duration: 60 },
+        ], readyA1(I, false)).s;
+        s = I.reduce(s, { type: 'promote', keys: ['a2', 'b1'] }).state;
+        const ended = S(5, { ended: true, duration: 5 });
+        const out = I.reduce(s, at('videoPlay', V(30, { paused: false }), { a2: S(30), b1: ended }));
+        if (!cmds(out, 'play', 'a2').length) bad.push('aligned a2 did not start with the video');
+        if (cmds(out, 'play', 'b1').length) bad.push('exhausted b1 was played (restarts it from 0)');
+        const t = I.reduce(out.state, at('videoSeekStart', V(30, { paused: false }), { a2: S(30), b1: ended }, { target: 45 })).state;
+        const seeked = I.reduce(t, at('videoSeeked', V(45, { paused: false }), { a2: S(30), b1: ended }));
+        if (cmds(seeked, 'play', 'b1').length) bad.push('exhausted b1 was played after a seek past its end');
+        const settled = I.reduce(seeked.state, at('snapshot', V(45.1, { paused: false }), { a2: S(45.05, { paused: false }), b1: ended }, { key: 'b1' })).state;
+        if (settled.instances.b1.alignment) bad.push('an exhausted track never clears its claim');
+        return bad;
+      };
+
+      // Drift corrections claim (mute) the element before seeking it, and only past
+      // the 0.10 s drift trigger while playing (hysteresis over the 0.04 s clear).
+      const driftCorrectionsClaim = (I) => {
+        const bad = [];
+        const s = readyA1(I, true);
+        const over = I.reduce(s, at('driftTick', V(16, { paused: false }), { a1: S(16.125, { paused: false }) }));
+        if (!cmds(over, 'seek', 'a1').length) bad.push('0.125 s drift was not corrected');
+        if (audible(I, over.state, 'a1')) bad.push('drift correction seeks an audible element');
+        const edge = I.reduce(s, at('driftTick', V(16, { paused: false }), { a1: S(16.09375, { paused: false }) }));
+        if (cmds(edge, 'seek', 'a1').length || !audible(I, edge.state, 'a1')) bad.push('0.094 s drift was corrected (inside the drift trigger)');
+        const paused = readyA1(I, false);
+        const pd = I.reduce(paused, at('snapshot', V(20), { a1: S(20.05) }, { key: 'a1' }));
+        if (!cmds(pd, 'seek', 'a1').length || audible(I, pd.state, 'a1')) bad.push('paused drift past the deadband was not claimed');
+        return bad;
+      };
+
+      // A claim that keeps missing retries a bounded number of times, then rolls the
+      // active set back to direct (reported once); nothing but evidence clears it.
+      const exhaustedRetriesStayMuted = (I) => {
+        const bad = [];
+        let s = readyA1(I, false);
+        s = I.reduce(s, at('videoSeekStart', V(10), { a1: S(10) }, { target: 20 })).state;
+        s = I.reduce(s, at('videoSeeked', V(20), { a1: S(10) })).state;
+        let seeks = 0;
+        let reports = 0;
+        for (let i = 0; i < 12; i++) {
+          const out = I.reduce(s, at('snapshot', V(20), { a1: S(19) }, { key: 'a1' }));
+          seeks += cmds(out, 'seek', 'a1').length;
+          reports += out.commands.filter((c) => c.type === 'report' && c.kind === 'rollback').length;
+          s = out.state;
+          if (audible(I, s, 'a1')) { bad.push('audible after ' + (i + 1) + ' misses'); break; }
+        }
+        if (seeks === 0 || seeks > 6) bad.push('retries not bounded: ' + seeks + ' seeks');
+        if (reports !== 1) bad.push('rollback reported ' + reports + ' times');
+        if (s.instances.a1) bad.push('the active set was not rolled back');
+        if (s.mode !== 'direct') bad.push('rollback did not return to direct playback');
+        return bad;
+      };
+
+      // A transport change re-plans an outstanding claim for the new transport: a
+      // playing claim becomes a paused one (re-seeked, with the paused deadband).
+      const transportChangeReplansClaims = (I) => {
+        const bad = [];
+        let s = readyA1(I, true);
+        s = I.reduce(s, at('videoSeekStart', V(10, { paused: false }), { a1: S(10, { paused: false }) }, { target: 30 })).state;
+        s = I.reduce(s, at('videoSeeked', V(30, { paused: false }), { a1: S(10) })).state;
+        const claim = s.instances.a1.alignment;
+        const out = I.reduce(s, at('videoPause', V(30.2), { a1: S(30.05, { paused: false }) }));
+        const next = out.state.instances.a1.alignment;
+        if (!claim || !next || next.claimId === claim.claimId || next.kind !== 'paused') bad.push('pause did not re-plan the claim as paused');
+        if (!cmds(out, 'pause', 'a1').length || !cmds(out, 'seek', 'a1').length) bad.push('re-plan did not pause and re-seek a1');
+        const loose = I.reduce(out.state, at('snapshot', V(30.2), { a1: S(30.0) }, { key: 'a1' })).state;
+        if (audible(I, loose, 'a1')) bad.push('paused claim cleared 0.2 s off (kept the playing tolerance)');
+        if (next) {
+          const dup = I.reduce(out.state, at('videoPause', V(30.2), { a1: S(30.0) }));
+          const after = dup.state.instances.a1.alignment;
+          if (!after || after.claimId !== next.claimId) bad.push('a duplicate pause re-planned (no-op transport changes must not starve claims)');
+        }
+        return bad;
+      };
+
+      // Only the claimed sidecar's own observation or a drift tick counts as a miss:
+      // a volume drag or another sidecar's snapshot never burns retries.
+      const unrelatedEventsDoNotRetry = (I) => {
+        const bad = [];
+        let s = fold(I, [
+          { type: 'register', key: 'a2', trackId: 'mic', path: 'p/a2.m4a' },
+          { type: 'instanceReady', key: 'a2', duration: 60 },
+        ], readyA1(I, false)).s;
+        s = I.reduce(s, { type: 'promote', keys: ['a1', 'a2'] }).state;
+        s = I.reduce(s, at('videoSeekStart', V(10), { a1: S(10), a2: S(10) }, { target: 20 })).state;
+        s = I.reduce(s, at('videoSeeked', V(20), { a1: S(10), a2: S(10) })).state;
+        let seeks = 0;
+        for (let i = 0; i < 8; i++) {
+          const out = I.reduce(s, at('setOutput', V(20), { a1: S(19), a2: S(20) }, { mode: 'sidecars', userMuted: false, volume: 0.5 + i / 20 }));
+          seeks += cmds(out, 'seek', 'a1').length;
+          s = out.state;
+          const other = I.reduce(s, at('snapshot', V(20), { a1: S(19), a2: S(20) }, { key: 'a2' }));
+          seeks += cmds(other, 'seek', 'a1').length;
+          s = other.state;
+        }
+        if (seeks) bad.push(seeks + ' retry seeks from unrelated events');
+        if (!s.instances.a1 || !s.instances.a1.alignment || s.instances.a1.alignment.retries !== 0) {
+          bad.push('unrelated events counted as retries');
+          return bad;
+        }
+        const own = I.reduce(s, at('snapshot', V(20), { a1: S(19), a2: S(20) }, { key: 'a1' }));
+        if (cmds(own, 'seek', 'a1').length !== 1) bad.push("a1's own miss did not retry");
+        return bad;
+      };
+
+      // play() on an ended video seeks to 0 with no JS assignment, and its `play` can be
+      // handled before its `seeking`: the sampled seek enters the gate first.
+      const unseenVideoSeekEntersTheGate = (I) => {
+        const bad = [];
+        const s = readyA1(I, false);
+        const out = I.reduce(s, at('videoPlay', V(0, { seeking: true, paused: false }), { a1: S(60, { ended: true }) }));
+        if (!out.state.transport.videoSeeking) bad.push('a sampled video seek did not enter the gate');
+        if (audible(I, out.state, 'a1')) bad.push('a1 audible during an unseen video seek');
+        if (cmds(out, 'play', 'a1').length) bad.push('a1 played against an unseen video seek');
+        if (!out.state.transport.playing) bad.push('the play itself was lost');
+        const seeked = I.reduce(out.state, at('videoSeeked', V(0, { paused: false }), { a1: S(60, { ended: true }) }));
+        if (!cmds(seeked, 'seek', 'a1').length || !cmds(seeked, 'play', 'a1').length) bad.push('videoSeeked did not re-seek and play a1');
+        return bad;
+      };
+
+      // An active element that is playable but whose `canplay` was missed is still
+      // claimed by the seek gate.
+      const playableSampleMakesAnInstanceReady = (I) => {
+        const bad = [];
+        const s = fold(I, [
+          { type: 'register', key: 'a1', trackId: 'output', path: 'p/a1.m4a' },
+          { type: 'promote', keys: ['a1'] },
+          { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 },
+        ]).s;
+        const out = I.reduce(s, at('videoSeekStart', V(10), { a1: S(10, { readyState: 4 }) }, { target: 20 }));
+        if (!out.state.instances.a1.alignment) bad.push('a playable active element was not claimed');
+        const seeked = I.reduce(out.state, at('videoSeeked', V(20), { a1: S(10) }));
+        if (audible(I, seeked.state, 'a1') || !cmds(seeked, 'seek', 'a1').length) bad.push('a playable active element was not re-seeked under a claim');
+        return bad;
+      };
+
+      // A source change disposes the old active set; it never unmutes a claimed
+      // (possibly still seeking) sidecar by dropping its claim.
+      const sourceChangeNeverUnmutesAClaim = (I) => {
+        const bad = [];
+        let s = readyA1(I, false);
+        s = I.reduce(s, at('videoSeekStart', V(10), { a1: S(10) }, { target: 20 })).state;
+        s = I.reduce(s, at('videoSeeked', V(20), { a1: S(10) })).state;
+        const out = I.reduce(s, at('sourceChanged', V(20), { a1: S(14, { seeking: true }) }));
+        if (audible(I, out.state, 'a1')) bad.push('sourceChanged unmuted a claimed sidecar');
+        if (out.state.instances.a1) bad.push('the old active set survived the source change');
+        if (!cmds(out, 'dispose', 'a1').length) bad.push('the old active set was not disposed');
+        if (out.state.transport.videoSeeking) bad.push('sourceChanged left the gate set');
+        return bad;
+      };
+
+      // A track shorter than the playhead that stopped within the deadband of its end
+      // without reporting `ended` is exhausted, not a failed seek.
+      const clampedEndClearsAsExhausted = (I) => {
+        const bad = [];
+        let s = fold(I, [
+          { type: 'register', key: 'b1', trackId: 'mic', path: 'p/b1.m4a' },
+          { type: 'instanceReady', key: 'b1', duration: 5 },
+          { type: 'promote', keys: ['b1'] },
+          { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 },
+        ]).s;
+        s = I.reduce(s, at('videoSeekStart', V(2), { b1: S(2, { duration: 5 }) }, { target: 30 })).state;
+        s = I.reduce(s, at('videoSeeked', V(30), { b1: S(2, { duration: 5 }) })).state;
+        const out = I.reduce(s, at('snapshot', V(30), { b1: S(4.996, { duration: 5 }) }, { key: 'b1' }));
+        if (out.state.instances.b1.alignment) bad.push('a track clamped at its end did not clear as exhausted');
+        if (cmds(out, 'seek', 'b1').length) bad.push('a track clamped at its end was re-seeked');
+        const short = I.reduce(s, at('snapshot', V(30), { b1: S(4.9, { duration: 5 }) }, { key: 'b1' }));
+        if (!short.state.instances.b1.alignment) bad.push('a track 0.1 s short of its end cleared as exhausted');
+        return bad;
+      };
+
+      // --- Slice 2: flying seek, adaptive lead, end zone, stalls, play rejection ---
+      // Two ready active tracks, playing at `rate`, scrubbed to `to`; returns the state
+      // right after videoSeeked and its transition.
+      const playingScrub = (I, to, rate, extra) => {
+        let s = fold(I, [
+          { type: 'register', key: 'a1', trackId: 'output', path: 'p/a1.m4a' },
+          { type: 'instanceReady', key: 'a1', duration: 60 },
+          { type: 'register', key: 'a2', trackId: 'mic', path: 'p/a2.m4a' },
+          { type: 'instanceReady', key: 'a2', duration: 60 },
+          { type: 'promote', keys: ['a1', 'a2'] },
+          { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 },
+          at('videoPlay', V(10, { paused: false }), { a1: S(10, { paused: false }), a2: S(10, { paused: false }) }),
+        ]).s;
+        if (rate && rate !== 1) s = I.reduce(s, at('videoRate', V(10, Object.assign({ paused: false, rate }, extra)), { a1: S(10, { paused: false }), a2: S(10, { paused: false }) }, { rate })).state;
+        s = I.reduce(s, at('videoSeekStart', V(10, { paused: false, rate: rate || 1 }), { a1: S(10, { paused: false }), a2: S(10, { paused: false }) }, { target: to })).state;
+        const out = I.reduce(s, at('videoSeeked', V(to, Object.assign({ paused: false, rate: rate || 1 }, extra)), { a1: S(10), a2: S(10) }));
+        return out;
+      };
+      const seekTime = (out, k) => { const c = cmds(out, 'seek', k)[0]; return c ? c.time : null; };
+      const near = (a, b) => a !== null && Math.abs(a - b) < 1e-9;
+
+      // A playing claim seeks ahead of the playhead by the instance's lead (scaled
+      // by the rate), and clears at 0.04 s only with the sidecar running.
+      const flyingSeekLeadsThePlayhead = (I) => {
+        const bad = [];
+        const out = playingScrub(I, 16, 1);
+        if (!near(seekTime(out, 'a1'), 16.015)) bad.push('rate 1 seek target ' + seekTime(out, 'a1') + ', expected 16.015');
+        const fast = playingScrub(I, 16, 2);
+        if (!near(seekTime(fast, 'a1'), 16.03)) bad.push('rate 2 seek target ' + seekTime(fast, 'a1') + ', expected 16.03');
+        return bad;
+      };
+
+      const playingClearToleranceIsTight = (I) => {
+        const bad = [];
+        const s = playingScrub(I, 16, 1).state;
+        const ok = I.reduce(s, at('snapshot', V(16, { paused: false }), { a1: S(16.0390625, { paused: false }), a2: S(16, { paused: false }) }, { key: 'a1' })).state;
+        if (!audible(I, ok, 'a1')) bad.push('0.039 s error did not clear');
+        const over = I.reduce(s, at('snapshot', V(16, { paused: false }), { a1: S(16.0400390625, { paused: false }), a2: S(16, { paused: false }) }, { key: 'a1' })).state;
+        if (audible(I, over, 'a1')) bad.push('0.04004 s error cleared (outside the tolerance)');
+        const paused = I.reduce(s, at('snapshot', V(16, { paused: false }), { a1: S(16, { paused: true }), a2: S(16, { paused: false }) }, { key: 'a1' })).state;
+        if (audible(I, paused, 'a1')) bad.push('a playing claim cleared on a still-paused sidecar');
+        return bad;
+      };
+
+      // Each instance learns its own lead from where its seek landed, with a capped
+      // step, and the next claim uses it.
+      const leadAdaptsPerInstance = (I) => {
+        const bad = [];
+        let s = playingScrub(I, 16, 1).state;
+        s = I.reduce(s, at('snapshot', V(16, { paused: false }), { a1: S(15.987, { paused: false }), a2: S(15.9985, { paused: false }) }, { key: 'a1' })).state;
+        const l1 = s.instances.a1.seekLead;
+        const l2 = s.instances.a2.seekLead;
+        if (!(Math.abs(l1 - (0.015 + 0.35 * 0.013)) < 1e-9)) bad.push('a1 lead ' + l1 + ', expected ' + (0.015 + 0.35 * 0.013));
+        if (!(Math.abs(l2 - (0.015 + 0.35 * 0.0015)) < 1e-9)) bad.push('a2 lead ' + l2 + ', expected ' + (0.015 + 0.35 * 0.0015));
+        if (!audible(I, s, 'a1') || !audible(I, s, 'a2')) bad.push('both landed within tolerance but did not clear');
+        // A later drift claim seeks with the learned lead.
+        const drift = I.reduce(s, at('driftTick', V(30, { paused: false }), { a1: S(30.5, { paused: false }), a2: S(30, { paused: false }) }));
+        if (!near(seekTime(drift, 'a1'), 30 + l1)) bad.push('drift claim did not use a1 learned lead');
+        // A non-finite sample never poisons the lead.
+        const nan = I.reduce(playingScrub(I, 16, 1).state, at('snapshot', V(16, { paused: false }), { a1: S(NaN, { paused: false }), a2: S(16, { paused: false }) }, { key: 'a1' })).state;
+        if (!nan.instances.a1 || !Number.isFinite(nan.instances.a1.seekLead)) bad.push('a NaN sample made the lead non-finite');
+        // One huge miss moves the lead by at most alpha * 0.08 s.
+        let t = playingScrub(I, 16, 1).state;
+        t = I.reduce(t, at('snapshot', V(16, { paused: false }), { a1: S(15.7, { paused: false }), a2: S(16, { paused: false }) }, { key: 'a1' })).state;
+        if (t.instances.a1 && t.instances.a1.seekLead > 0.015 + 0.35 * 0.08 + 1e-9) bad.push('a 0.3 s miss moved the lead past the step cap: ' + t.instances.a1.seekLead);
+        return bad;
+      };
+
+      // Near the end there is no room to seek: the claim waits muted in the end zone
+      // (no clamped seek), and ends when the track is exhausted or a pause re-plans it.
+      const endZoneWaitsInsteadOfClamping = (I) => {
+        const bad = [];
+        const out = playingScrub(I, 29.97, 1, { duration: 30 });
+        const a = out.state.instances.a1.alignment;
+        if (!a || a.phase !== 'endzone') bad.push('no end zone 30 ms before the video end');
+        if (cmds(out, 'seek', 'a1').length) bad.push('end zone issued a clamped seek');
+        if (audible(I, out.state, 'a1')) bad.push('audible in the end zone');
+        const paused = I.reduce(out.state, at('videoPause', V(30, { duration: 30 }), { a1: S(10), a2: S(10) }));
+        const p = paused.state.instances.a1.alignment;
+        if (!p || p.kind !== 'paused' || !cmds(paused, 'seek', 'a1').length) bad.push('the video end did not re-plan the end zone as a paused claim');
+        const trim = playingScrub(I, 19.97, 1, { duration: 30, trimEnd: 20 });
+        if (!trim.state.instances.a1.alignment || trim.state.instances.a1.alignment.phase !== 'endzone') bad.push('no end zone before the trim end');
+        // A track shorter than the video: the end zone ends once the playhead passes it.
+        let b = fold(I, [
+          { type: 'register', key: 'b1', trackId: 'mic', path: 'p/b1.m4a' },
+          { type: 'instanceReady', key: 'b1', duration: 10 },
+        ], readyA1(I, true)).s;
+        b = I.reduce(b, { type: 'promote', keys: ['b1'] }).state;
+        b = I.reduce(b, at('videoSeekStart', V(5, { paused: false }), { b1: S(5, { duration: 10 }) }, { target: 9.97 })).state;
+        b = I.reduce(b, at('videoSeeked', V(9.97, { paused: false }), { b1: S(5, { duration: 10 }) })).state;
+        if (!b.instances.b1.alignment || b.instances.b1.alignment.phase !== 'endzone') bad.push('no end zone before a shorter track ends');
+        b = I.reduce(b, at('driftTick', V(10.2, { paused: false }), { b1: S(9.9, { duration: 10, paused: true }) })).state;
+        if (b.instances.b1.alignment) bad.push('the end zone did not end once the track was exhausted');
+        return bad;
+      };
+
+      // Room opening up again (the trim end moved, or simple trim turned off) while
+      // playing re-plans an end-zone claim instead of stranding it muted.
+      const endZoneReopensWhenRoomReturns = (I) => {
+        const bad = [];
+        const s = playingScrub(I, 19.97, 1, { duration: 60, trimEnd: 20 }).state;
+        if (!s.instances.a1.alignment || s.instances.a1.alignment.phase !== 'endzone') { bad.push('setup: no end zone'); return bad; }
+        const still = I.reduce(s, at('driftTick', V(19.99, { paused: false, duration: 60, trimEnd: 20 }), { a1: S(19.9), a2: S(19.9) }));
+        if (!still.state.instances.a1.alignment || still.state.instances.a1.alignment.phase !== 'endzone') bad.push('left the end zone with no room');
+        const out = I.reduce(s, at('driftTick', V(20.1, { paused: false, duration: 60, trimEnd: null }), { a1: S(19.9), a2: S(19.9) }));
+        const a = out.state.instances.a1.alignment;
+        if (!a || a.phase !== 'seeking') bad.push('the end zone did not re-plan once the trim end was gone');
+        if (!near(seekTime(out, 'a1'), 20.1 + 0.015)) bad.push('re-opened claim did not seek ahead of the playhead: ' + seekTime(out, 'a1'));
+        if (!cmds(out, 'play', 'a1').length) bad.push('re-opened claim did not play the parked sidecar');
+        // An exhausted track clears the end zone only once it is actually paused.
+        let b = fold(I, [
+          { type: 'register', key: 'b1', trackId: 'mic', path: 'p/b1.m4a' },
+          { type: 'instanceReady', key: 'b1', duration: 10 },
+        ], readyA1(I, true)).s;
+        b = I.reduce(b, { type: 'promote', keys: ['b1'] }).state;
+        b = I.reduce(b, at('videoSeekStart', V(5, { paused: false }), { b1: S(5, { duration: 10 }) }, { target: 9.97 })).state;
+        b = I.reduce(b, at('videoSeeked', V(9.97, { paused: false }), { b1: S(5, { duration: 10 }) })).state;
+        const running = I.reduce(b, at('driftTick', V(10.2, { paused: false }), { b1: S(9.9, { duration: 10, paused: false }) })).state;
+        if (!running.instances.b1.alignment) bad.push('cleared the end zone of a track that was still running');
+        return bad;
+      };
+
+      // A sidecar seek that never finishes is retried on a drift tick after the
+      // stall timeout, never cleared.
+      const stalledSeekRetries = (I) => {
+        const bad = [];
+        const s = playingScrub(I, 16, 1, { now: 1000 }).state;
+        const early = I.reduce(s, at('driftTick', V(16.5, { paused: false, now: 1500 }), { a1: S(16, { seeking: true, paused: false }), a2: S(16.5, { paused: false }) }));
+        if (cmds(early, 'seek', 'a1').length) bad.push('retried a seek after only 500 ms');
+        const late = I.reduce(s, at('driftTick', V(17.2, { paused: false, now: 2200 }), { a1: S(16, { seeking: true, paused: false }), a2: S(17.2, { paused: false }) }));
+        if (!cmds(late, 'seek', 'a1').length) bad.push('a seek stalled 1.2 s was not retried');
+        if (audible(I, late.state, 'a1')) bad.push('a stalled seek became audible');
+        return bad;
+      };
+
+      // play() rejections: only the latest play of an active instance counts, AbortError
+      // is ignored, the first real rejection retries, the second rolls back.
+      const playRejectionRetriesOnceThenRollsBack = (I) => {
+        const bad = [];
+        const out = playingScrub(I, 16, 1);
+        let s = out.state;
+        const play = cmds(out, 'play', 'a1')[0];
+        if (!play || !play.playId) { bad.push('play commands carry no playId'); return bad; }
+        const stale = I.reduce(s, at('playRejected', V(16, { paused: false }), {}, { key: 'a1', playId: play.playId - 1, errorName: 'NotAllowedError' }));
+        if (JSON.stringify(stale.state) !== JSON.stringify(s)) bad.push('a stale rejection changed state');
+        const abort = I.reduce(s, at('playRejected', V(16, { paused: false }), {}, { key: 'a1', playId: play.playId, errorName: 'AbortError' }));
+        if (JSON.stringify(abort.state) !== JSON.stringify(s)) bad.push('an AbortError changed state');
+        const pausedFirst = I.reduce(s, at('videoPause', V(16), { a1: S(16), a2: S(16) })).state;
+        const late = I.reduce(pausedFirst, at('playRejected', V(16), { a1: S(16), a2: S(16) }, { key: 'a1', playId: pausedFirst.instances.a1.lastPlayId, errorName: 'NotAllowedError' }));
+        if (late.state.instances.a1 && late.state.instances.a1.playRetried) bad.push('a rejection after a pause used up the retry');
+        const first = I.reduce(s, at('playRejected', V(16, { paused: false }), { a1: S(16), a2: S(16, { paused: false }) }, { key: 'a1', playId: play.playId, errorName: 'NotAllowedError' }));
+        const retry = cmds(first, 'play', 'a1')[0];
+        if (!retry || retry.playId === play.playId) bad.push('the first rejection did not retry with a new play');
+        if (!first.state.instances.a1 || audible(I, first.state, 'a1')) bad.push('the first rejection did not keep a1 claimed');
+        // A user pause and play in between restores the retry.
+        const cycled = I.reduce(I.reduce(first.state, at('videoPause', V(16), { a1: S(16), a2: S(16) })).state,
+          at('videoPlay', V(16, { paused: false }), { a1: S(16), a2: S(16) })).state;
+        if (cycled.instances.a1 && cycled.instances.a1.playRetried) bad.push('a user pause and play did not restore the play retry');
+        const second = I.reduce(first.state, at('playRejected', V(16, { paused: false }), { a1: S(16), a2: S(16, { paused: false }) }, { key: 'a1', playId: retry ? retry.playId : 0, errorName: 'NotAllowedError' }));
+        if (second.state.instances.a1 || second.state.mode !== 'direct') bad.push('the second rejection did not roll back');
+        if (!second.commands.some((c) => c.type === 'report' && c.kind === 'rollback')) bad.push('rollback not reported');
+        return bad;
+      };
+
+      // A rate change re-plans an outstanding claim for the new rate; during a video
+      // seek it only updates the transport.
+      const rateChangeReplans = (I) => {
+        const bad = [];
+        const s = playingScrub(I, 16, 1).state;
+        const before = s.instances.a1.alignment.claimId;
+        const out = I.reduce(s, at('videoRate', V(16.1, { paused: false, rate: 2 }), { a1: S(16.02, { paused: false }), a2: S(16.1, { paused: false }) }, { rate: 2 }));
+        const a = out.state.instances.a1.alignment;
+        if (!a || a.claimId === before) bad.push('rate change did not re-plan the claim');
+        if (!near(seekTime(out, 'a1'), 16.1 + 0.015 * 2)) bad.push('re-planned seek ignored the new rate: ' + seekTime(out, 'a1'));
+        let g = readyA1(I, true);
+        g = I.reduce(g, at('videoSeekStart', V(10, { paused: false }), { a1: S(10, { paused: false }) }, { target: 20 })).state;
+        const during = I.reduce(g, at('videoRate', V(20, { paused: false, rate: 2, seeking: true }), { a1: S(10) }, { rate: 2 }));
+        if (cmds(during, 'seek').length || during.state.transport.rate !== 2) bad.push('rate change during a video seek did more than update the transport');
+        return bad;
+      };
+
+      // --- Slice 3: requests, preparation and promotion ---
+      const CLIP = 'c.mp4';
+      const sel = (selectionKey, trackIds, kind, o) => Object.assign({ type: 'selectTracks', clipPath: CLIP, sourceGeneration: 1, trackIds, selectionKey, kind: kind || 'sidecars' }, o || {});
+      const source = (I, s0) => fold(I, [
+        { type: 'sourceChanged', clipPath: CLIP, sourceGeneration: 1 },
+        { type: 'setOutput', userMuted: false, volume: 1 },
+      ], s0).s;
+      const files = (ids) => ids.map((id) => ({ trackId: id, path: 'p/' + id + '.m4a' }));
+      const startCmd = (out) => out.commands.find((c) => c.type === 'startPrepare');
+      const createdKeys = (out) => out.commands.filter((c) => c.type === 'create').map((c) => c.key);
+      const reports = (out, kind) => out.commands.filter((c) => c.type === 'report' && c.kind === kind);
+      // Selects `ids`, finishes their preparation and marks them ready (paused at
+      // `ph`); returns the state and the pending keys.
+      const prepared = (I, s0, key, ids, ph) => {
+        let out = I.reduce(s0, sel(key, ids));
+        const start = startCmd(out);
+        out = I.reduce(out.state, at('prepareFinished', V(ph), {}, { requestId: start.requestId, files: files(ids) }));
+        const keys = createdKeys(out);
+        let st = out.state;
+        for (const k of keys) {
+          const samples = {};
+          for (const q of keys) samples[q] = S(0);
+          st = I.reduce(st, at('instanceReady', V(ph), samples, { key: k, duration: 60 })).state;
+        }
+        return { s: st, keys };
+      };
+      const samplesFor = (keys, f) => Object.fromEntries(keys.map((k) => [k, f(k)]));
+
+      // D3: a switch promotes only once every prepared track has been aligned with
+      // evidence, and then atomically (the old set keeps playing until the swap).
+      const promotionWaitsForAlignedPendingSet = (I) => {
+        const bad = [];
+        let { s, keys } = prepared(I, source(I), 'k-om', ['output', 'mic'], 12);
+        const [k1, k2] = keys;
+        if (keys.length !== 2) { bad.push('prepareFinished did not create both tracks'); return bad; }
+        if (!s.instances[k1].alignment || !s.instances[k2].alignment) bad.push('ready pending tracks were not claimed');
+        if (s.mode === 'sidecars') bad.push('promoted before any evidence');
+        let out = I.reduce(s, at('snapshot', V(12), { [k1]: S(12), [k2]: S(0, { seeking: true }) }, { key: k1 }));
+        if (out.state.mode === 'sidecars' || out.state.instances[k1].role !== 'pending') bad.push('promoted with one track still seeking');
+        out = I.reduce(out.state, at('snapshot', V(12), { [k1]: S(12), [k2]: S(12) }, { key: k2 }));
+        const st = out.state;
+        if (st.mode !== 'sidecars' || st.instances[k1].role !== 'active' || st.instances[k2].role !== 'active') bad.push('did not promote once both tracks aligned');
+        if (st.request) bad.push('request survived its promotion');
+        const applied = reports(out, 'selectionApplied')[0];
+        if (!applied || applied.selectionKey !== 'k-om') bad.push('promotion not reported as selectionApplied');
+        if (!audible(I, st, k1) || !audible(I, st, k2)) bad.push('promoted set not audible');
+        return bad;
+      };
+
+      // Promotion re-checks the live samples: a track seeking or drifted at the
+      // moment of promotion blocks it, and an empty preparation fails the request.
+      const promotionChecksLiveSamples = (I) => {
+        const bad = [];
+        let { s, keys } = prepared(I, source(I), 'k-om', ['output', 'mic'], 12);
+        const [k1, k2] = keys;
+        s = I.reduce(s, at('snapshot', V(12), { [k1]: S(12), [k2]: S(11) }, { key: k1 })).state;
+        // k1 settled; now k2 lands while k1 is seen seeking again.
+        const out = I.reduce(s, at('snapshot', V(12), { [k1]: S(12, { seeking: true }), [k2]: S(12) }, { key: k2 }));
+        if (out.state.mode === 'sidecars') bad.push('promoted while a prepared track was seeking');
+        const empty = I.reduce(source(I), sel('k-x', ['output', 'mic']));
+        const failed = I.reduce(empty.state, at('prepareFinished', V(0), {}, { requestId: startCmd(empty).requestId, files: [] }));
+        if (failed.state.request || !reports(failed, 'requestFailed').length) bad.push('an empty preparation did not fail the request');
+        return bad;
+      };
+
+      // D4: a stale preparation result creates nothing; the latest selection is
+      // prepared next with the live protected paths; single-flight throughout.
+      const staleResultsCreateNothing = (I) => {
+        const bad = [];
+        const one = I.reduce(source(I), sel('k-1', ['output', 'mic']));
+        const r1 = startCmd(one);
+        const two = I.reduce(one.state, sel('k-2', ['mic']));
+        if (startCmd(two)) bad.push('started a second preparation while one is in flight');
+        const done = I.reduce(two.state, at('prepareFinished', V(0), {}, { requestId: r1.requestId, files: files(['output', 'mic']) }));
+        if (createdKeys(done).length) bad.push('a stale result created elements');
+        if (reports(done, 'selectionApplied').length || reports(done, 'requestFailed').length) bad.push('a stale result reported');
+        const r2 = startCmd(done);
+        if (!r2 || JSON.stringify(r2.trackIds) !== JSON.stringify(['mic'])) bad.push('the latest selection was not prepared next');
+        const unknown = I.reduce(done.state, at('prepareFinished', V(0), {}, { requestId: 999, files: files(['mic']) }));
+        if (createdKeys(unknown).length) bad.push('an unknown result created elements');
+        if (r2) {
+          const made = I.reduce(done.state, at('prepareFinished', V(0), {}, { requestId: r2.requestId, files: files(['mic']) }));
+          if (createdKeys(made).length !== 1) bad.push('the current result did not create its element');
+        }
+        return bad;
+      };
+
+      // A new selection discards the previous request's prepared elements; direct,
+      // muted and re-selecting the active set cancel it; a duplicate is a no-op.
+      const supersededRequestDiscardsPending = (I) => {
+        const bad = [];
+        const { s, keys } = prepared(I, source(I), 'k-om', ['output', 'mic'], 12);
+        const next = I.reduce(s, sel('k-m', ['mic']));
+        for (const k of keys) {
+          if (next.state.instances[k]) bad.push('superseded pending ' + k + ' survived');
+          if (!next.commands.some((c) => c.type === 'dispose' && c.key === k)) bad.push('superseded pending ' + k + ' not disposed');
+        }
+        const startNext = startCmd(next);
+        if (!startNext) bad.push('the new selection was not prepared');
+        else if (startNext.protectedPaths.some((path) => keys.some((k) => s.instances[k].path === path))) bad.push('discarded paths still protected');
+        const dup = I.reduce(next.state, sel('k-m', ['mic']));
+        if (JSON.stringify(dup.state) !== JSON.stringify(next.state) || dup.commands.length) bad.push('a duplicate selection was not a no-op');
+        const direct = I.reduce(s, at('selectTracks', V(12), {}, { clipPath: CLIP, sourceGeneration: 1, trackIds: ['output'], selectionKey: 'k-o', kind: 'direct' }));
+        if (direct.state.request || keys.some((k) => direct.state.instances[k]) || direct.state.mode !== 'direct') bad.push('direct did not cancel the request');
+        if (!reports(direct, 'selectionApplied').length) bad.push('direct not reported as applied');
+        return bad;
+      };
+
+      // The remembered active selection resets on rollback, source change and clear,
+      // so selecting it again prepares it instead of being swallowed as a no-op.
+      const activeSelectionResets = (I) => {
+        const bad = [];
+        let { s, keys } = prepared(I, source(I), 'k-om', ['output', 'mic'], 12);
+        s = I.reduce(s, at('snapshot', V(12), samplesFor(keys, () => S(12)), { key: keys[0] })).state;
+        if (s.mode !== 'sidecars') { bad.push('setup: not promoted'); return bad; }
+        const same = I.reduce(s, sel('k-om', ['output', 'mic']));
+        if (startCmd(same)) bad.push('re-selecting the live active set started a preparation');
+        for (const [label, e] of [
+          ['clearSidecars', { type: 'clearSidecars', mode: 'direct' }],
+          ['sourceChanged', { type: 'sourceChanged', clipPath: CLIP, sourceGeneration: 1 }],
+          ['instanceFailed', at('instanceFailed', V(12), {}, { key: keys[0] })],
+        ]) {
+          const after = I.reduce(s, e).state;
+          if (after.activeSelection) bad.push('after ' + label + ', the active selection was remembered');
+          const again = I.reduce(after, sel('k-om', ['output', 'mic']));
+          if (!startCmd(again)) bad.push('after ' + label + ', re-selecting the old set was swallowed');
+        }
+        return bad;
+      };
+
+      // A prepared request that fails (element error, retries, play rejected twice)
+      // leaves the active set playing and reports requestFailed.
+      const pendingFailureKeepsActive = (I) => {
+        const bad = [];
+        let { s, keys } = prepared(I, source(I), 'k-om', ['output', 'mic'], 12);
+        s = I.reduce(s, at('snapshot', V(12), samplesFor(keys, () => S(12)), { key: keys[0] })).state;
+        const active = keys;
+        const second = prepared(I, s, 'k-m', ['mic'], 12);
+        const [p1] = second.keys;
+        const failed = I.reduce(second.s, at('instanceFailed', V(12), {}, { key: p1 }));
+        if (failed.state.request || failed.state.instances[p1]) bad.push('a failed pending element did not fail its request');
+        if (!reports(failed, 'requestFailed').length) bad.push('requestFailed not reported');
+        if (!active.every((k) => failed.state.instances[k] && failed.state.instances[k].role === 'active' && audible(I, failed.state, k))) bad.push('the active set did not survive a pending failure');
+        if (failed.state.mode !== 'sidecars') bad.push('a pending failure changed the mode');
+        let r = second.s;
+        let gone = false;
+        for (let i = 0; i < 10 && !gone; i++) {
+          const out = I.reduce(r, at('snapshot', V(12), Object.assign(samplesFor(active, () => S(12)), { [p1]: S(5) }), { key: p1 }));
+          r = out.state;
+          gone = reports(out, 'requestFailed').length > 0;
+        }
+        if (!gone) bad.push('pending retries never failed the request');
+        if (!active.every((k) => r.instances[k] && audible(I, r, k))) bad.push('pending retries took the active set down');
+        return bad;
+      };
+
+      // Preparation failures: FFmpeg missing is its own report (with the clip for the
+      // retry guard), stale failures report nothing and start the queued request.
+      const prepareFailureReports = (I) => {
+        const bad = [];
+        const one = I.reduce(source(I), sel('k-1', ['output', 'mic']));
+        const r1 = startCmd(one);
+        const ff = I.reduce(one.state, at('prepareFailed', V(0), {}, { requestId: r1.requestId, kind: 'ffmpeg-missing', error: 'no ffmpeg' }));
+        const missing = reports(ff, 'ffmpegMissing')[0];
+        if (!missing || missing.clipPath !== CLIP || JSON.stringify(missing.trackIds) !== JSON.stringify(['output', 'mic'])) bad.push('ffmpeg-missing not reported with its clip and tracks');
+        if (ff.state.request) bad.push('ffmpeg-missing left the request alive');
+        const two = I.reduce(one.state, sel('k-2', ['mic']));
+        const stale = I.reduce(two.state, at('prepareFailed', V(0), {}, { requestId: r1.requestId, kind: 'error', error: 'boom' }));
+        if (stale.commands.some((c) => c.type === 'report' && c.kind !== 'audio-output')) bad.push('a stale failure reported');
+        if (!startCmd(stale) || !stale.state.request) bad.push('a stale failure did not start the queued request');
+        return bad;
+      };
+
+      // A prepared set follows the user: held by a video seek, re-aligned after it,
+      // and woken by the video's metadata when it was not ready before.
+      const pendingFollowsTransport = (I) => {
+        const bad = [];
+        let { s, keys } = prepared(I, source(I), 'k-om', ['output', 'mic'], 12);
+        const seekStart = I.reduce(s, at('videoSeekStart', V(12), samplesFor(keys, () => S(12)), { target: 40 }));
+        if (!keys.every((k) => seekStart.state.instances[k].alignment && seekStart.state.instances[k].alignment.phase === 'held')) bad.push('a video seek did not hold the prepared set');
+        const seeked = I.reduce(seekStart.state, at('videoSeeked', V(40), samplesFor(keys, () => S(12))));
+        if (!keys.every((k) => cmds(seeked, 'seek', k).length)) bad.push('videoSeeked did not re-align the prepared set');
+        if (seeked.state.mode === 'sidecars') bad.push('promoted right after a video seek');
+        // The video has no metadata yet: evidence cannot clear, so the metadata event wakes it.
+        const early = I.reduce(seeked.state, at('snapshot', V(40, { readyState: 0 }), samplesFor(keys, () => S(40)), { key: keys[0] }));
+        if (early.state.mode === 'sidecars') bad.push('promoted before the video had metadata');
+        const woke = I.reduce(early.state, at('videoMetadata', V(40), samplesFor(keys, () => S(40))));
+        if (woke.state.mode !== 'sidecars') bad.push('videoMetadata did not wake the aligned set into promotion');
+        // A prepared element first seen playable at a play gets exactly one initial
+        // claim (one seek, one play), not an extra unsought play from the transport.
+        let fresh = I.reduce(source(I), sel('k-m', ['mic']));
+        fresh = I.reduce(fresh.state, at('prepareFinished', V(5), {}, { requestId: startCmd(fresh).requestId, files: files(['mic']) }));
+        const [m] = createdKeys(fresh);
+        const played = I.reduce(fresh.state, at('videoPlay', V(5, { paused: false }), { [m]: S(0, { readyState: 4 }) }));
+        if (cmds(played, 'play', m).length !== 1 || cmds(played, 'seek', m).length !== 1) bad.push('a newly ready prepared element got ' + cmds(played, 'play', m).length + ' plays and ' + cmds(played, 'seek', m).length + ' seeks at a play');
+        return bad;
+      };
+
+      // A rollback of the active set cancels the request too: the review player reverts
+      // to direct playback, so a replacement must not promote behind that revert, even
+      // when it finishes aligning in the same transition.
+      const rollbackCancelsTheRequest = (I) => {
+        const bad = [];
+        let { s, keys } = prepared(I, source(I), 'k-om', ['output', 'mic'], 12);
+        s = I.reduce(s, at('snapshot', V(12), samplesFor(keys, () => S(12)), { key: keys[0] })).state;
+        const next = prepared(I, s, 'k-m', ['mic'], 12);
+        const [p] = next.keys;
+        // One event: the active set fails (an element error) while the replacement lands.
+        const out = I.reduce(next.s, at('instanceFailed', V(12), Object.assign(samplesFor(keys, () => S(12)), { [p]: S(12) }), { key: keys[0] }));
+        if (out.state.request) bad.push('the request survived the rollback');
+        if (out.state.instances[p]) bad.push('the replacement element survived the rollback');
+        if (out.commands.some((c) => c.type === 'report' && c.kind === 'selectionApplied')) bad.push('a replacement was promoted behind the rollback');
+        if (out.state.mode !== 'direct') bad.push('the rollback did not return to direct playback');
+        const later = I.reduce(out.state, at('snapshot', V(12), { [p]: S(12) }, { key: p }));
+        if (later.state.mode !== 'direct') bad.push('a replacement promoted after the rollback');
+        return bad;
+      };
+
+      // play() on an ended element restarts it from 0: a sidecar that ran out a few ms
+      // ahead of the playhead is re-planned (seek, then play), never played directly.
+      const endedSidecarIsNeverRestarted = (I) => {
+        const bad = [];
+        let s = fold(I, [
+          { type: 'register', key: 'b1', trackId: 'mic', path: 'p/b1.m4a' },
+          { type: 'instanceReady', key: 'b1', duration: 4.46 },
+          { type: 'promote', keys: ['b1'] },
+          { type: 'setOutput', mode: 'sidecars', userMuted: false, volume: 1 },
+          at('videoPlay', V(4.2, { paused: false }), { b1: S(4.2, { paused: false, duration: 4.46 }) }),
+        ]).s;
+        const ended = S(4.46, { ended: true, paused: true, duration: 4.46 });
+        const tick = I.reduce(s, at('driftTick', V(4.45, { paused: false }), { b1: ended }));
+        const plays = cmds(tick, 'play', 'b1');
+        const seeks = cmds(tick, 'seek', 'b1');
+        if (plays.length && !seeks.length) bad.push('an ended sidecar was played without a seek (restarts it from 0)');
+        // After the playhead passes its end it is exhausted: left alone.
+        const past = I.reduce(s, at('driftTick', V(4.47, { paused: false }), { b1: ended }));
+        if (cmds(past, 'play', 'b1').length) bad.push('an exhausted sidecar was played');
+        // A resume while it sits ended inside its span seeks it first.
+        const paused = I.reduce(s, at('videoPause', V(4.3), { b1: S(4.3, { duration: 4.46 }) })).state;
+        const resume = I.reduce(paused, at('videoPlay', V(4.3, { paused: false }), { b1: S(4.46, { ended: true, paused: true, duration: 4.46 }) }));
+        if (cmds(resume, 'play', 'b1').length && !cmds(resume, 'seek', 'b1').length) bad.push('a resume played an ended sidecar without a seek');
+        return bad;
+      };
+
+      return {
+        endedSidecarIsNeverRestarted,
+        rollbackCancelsTheRequest,
+        promotionWaitsForAlignedPendingSet, promotionChecksLiveSamples, staleResultsCreateNothing,
+        supersededRequestDiscardsPending, activeSelectionResets, pendingFailureKeepsActive,
+        prepareFailureReports, pendingFollowsTransport,
+        flyingSeekLeadsThePlayhead, playingClearToleranceIsTight, leadAdaptsPerInstance,
+        endZoneWaitsInsteadOfClamping, stalledSeekRetries, playRejectionRetriesOnceThenRollsBack,
+        rateChangeReplans, endZoneReopensWhenRoomReturns,
+        sourceChangeNeverUnmutesAClaim, clampedEndClearsAsExhausted,
+        unrelatedEventsDoNotRetry, unseenVideoSeekEntersTheGate, playableSampleMakesAnInstanceReady,
+        outputMatchesLegacyDecision, promotionIsAtomic, clearingSidecarsDisposesTheActiveSet,
+        registrationRejectsDuplicates, auditRecordsBothDirections,
+        seekGateMutesUntilEvidence, playingScrubNeedsLandedSeek, outputChangesCannotUnmuteAClaim,
+        clearingNeedsPostClaimEvidence, missedSeekedRecoversWithoutClearing,
+        transportNeverPlaysAnExhaustedTrack, driftCorrectionsClaim, exhaustedRetriesStayMuted,
+        transportChangeReplansClaims,
+      };
+    })();
+    "#;
+    ctx.eval(Source::from_bytes(harness))
+        .unwrap_or_else(|e| panic!("audio output harness evaluates: {e}"));
+    ctx
+}
+
+fn audio_prop(ctx: &mut Context, name: &str, impl_name: &str) -> String {
+    eval(ctx, &format!("AudioProps.{name}(AudioImpls.{impl_name}).join('\\n')"))
+}
+
+macro_rules! audio_property {
+    ($holds:ident, $rejects:ident, $prop:literal, $mutant:literal) => {
+        #[test]
+        fn $holds() {
+            let mut ctx = audio_output_props_context();
+            assert_eq!(audio_prop(&mut ctx, $prop, "Real"), "");
+        }
+
+        /// The property must reject its targeted mutant, or it pins nothing.
+        #[test]
+        fn $rejects() {
+            let mut ctx = audio_output_props_context();
+            assert!(
+                !audio_prop(&mut ctx, $prop, $mutant).is_empty(),
+                "property `{}` passed the `{}` mutant and so proves nothing",
+                $prop,
+                $mutant
+            );
+        }
+    };
+}
+
+audio_property!(
+    audio_output_map_reproduces_the_legacy_decision,
+    audio_output_map_property_rejects_an_audible_pending_set,
+    "outputMatchesLegacyDecision",
+    "PendingAudible"
+);
+
+audio_property!(
+    audio_promotion_is_atomic,
+    audio_promotion_property_rejects_a_non_atomic_promote,
+    "promotionIsAtomic",
+    "NonAtomicPromote"
+);
+
+audio_property!(
+    audio_clearing_sidecars_disposes_the_active_set,
+    audio_clearing_property_rejects_a_leaked_active_set,
+    "clearingSidecarsDisposesTheActiveSet",
+    "ClearLeaksActive"
+);
+
+audio_property!(
+    audio_registration_rejects_duplicate_keys,
+    audio_registration_property_rejects_an_overwriting_register,
+    "registrationRejectsDuplicates",
+    "RegisterOverwrites"
+);
+
+audio_property!(
+    audio_seek_gate_mutes_until_post_claim_evidence,
+    audio_seek_gate_property_rejects_a_skipped_claim,
+    "seekGateMutesUntilEvidence",
+    "SkipClaim"
+);
+
+audio_property!(
+    audio_playing_scrub_needs_a_landed_sidecar_seek,
+    audio_playing_scrub_property_rejects_trusting_a_seeking_sidecar,
+    "playingScrubNeedsLandedSeek",
+    "IgnoresSidecarSeeking"
+);
+
+audio_property!(
+    audio_output_changes_cannot_unmute_a_claim,
+    audio_output_change_property_rejects_a_map_ignoring_claims,
+    "outputChangesCannotUnmuteAClaim",
+    "MapIgnoresClaims"
+);
+
+audio_property!(
+    audio_clearing_needs_post_claim_evidence,
+    audio_clearing_property_rejects_same_transition_evidence,
+    "clearingNeedsPostClaimEvidence",
+    "SameTransitionClear"
+);
+
+/// The deadband boundary is pinned too: a tolerance 1 ms too wide must fail.
+#[test]
+fn audio_clearing_property_rejects_an_off_by_boundary_tolerance() {
+    let mut ctx = audio_output_props_context();
+    assert!(!audio_prop(&mut ctx, "clearingNeedsPostClaimEvidence", "OffByBoundary").is_empty());
+}
+
+audio_property!(
+    audio_missed_seeked_recovers_without_clearing,
+    audio_missed_seeked_property_rejects_clearing_on_recovery,
+    "missedSeekedRecoversWithoutClearing",
+    "RecoveryClears"
+);
+
+audio_property!(
+    audio_transport_never_plays_an_exhausted_track,
+    audio_transport_property_rejects_playing_an_exhausted_track,
+    "transportNeverPlaysAnExhaustedTrack",
+    "PlaysExhausted"
+);
+
+audio_property!(
+    audio_drift_corrections_claim_before_seeking,
+    audio_drift_property_rejects_an_audible_seek,
+    "driftCorrectionsClaim",
+    "DriftSeeksAudible"
+);
+
+audio_property!(
+    audio_exhausted_retries_stay_muted,
+    audio_retry_property_rejects_a_timeout_clearing,
+    "exhaustedRetriesStayMuted",
+    "RetryClears"
+);
+
+audio_property!(
+    audio_transport_change_replans_claims,
+    audio_replan_property_rejects_a_stale_claim,
+    "transportChangeReplansClaims",
+    "KeepsStaleClaim"
+);
+
+audio_property!(
+    audio_flying_seek_leads_the_playhead,
+    audio_flying_seek_property_rejects_a_leadless_seek,
+    "flyingSeekLeadsThePlayhead",
+    "NoLead"
+);
+
+audio_property!(
+    audio_playing_clear_tolerance_is_tight,
+    audio_playing_tolerance_property_rejects_a_paused_sidecar,
+    "playingClearToleranceIsTight",
+    "IgnoresSidecarPaused"
+);
+
+/// The 0.04 s playing boundary is pinned too: a tolerance 1 ms too wide must fail.
+#[test]
+fn audio_playing_tolerance_property_rejects_an_off_by_boundary_tolerance() {
+    let mut ctx = audio_output_props_context();
+    assert!(!audio_prop(&mut ctx, "playingClearToleranceIsTight", "OffByBoundary").is_empty());
+}
+
+audio_property!(
+    audio_lead_adapts_per_instance,
+    audio_lead_property_rejects_a_shared_lead,
+    "leadAdaptsPerInstance",
+    "SharedLead"
+);
+
+audio_property!(
+    audio_end_zone_waits_instead_of_clamping,
+    audio_end_zone_property_rejects_a_clamped_seek,
+    "endZoneWaitsInsteadOfClamping",
+    "ClampsIntoEnd"
+);
+
+audio_property!(
+    audio_stalled_seek_retries,
+    audio_stalled_seek_property_rejects_no_retry,
+    "stalledSeekRetries",
+    "NoStallRetry"
+);
+
+audio_property!(
+    audio_play_rejection_retries_once_then_rolls_back,
+    audio_play_rejection_property_rejects_ignoring_play_ids,
+    "playRejectionRetriesOnceThenRollsBack",
+    "IgnoresPlayId"
+);
+
+audio_property!(
+    audio_rate_change_replans,
+    audio_rate_change_property_rejects_no_replan,
+    "rateChangeReplans",
+    "RateNoReplan"
+);
+
+audio_property!(
+    audio_end_zone_reopens_when_room_returns,
+    audio_end_zone_reopen_property_rejects_a_stranded_end_zone,
+    "endZoneReopensWhenRoomReturns",
+    "EndZoneNeverReopens"
+);
+
+audio_property!(
+    audio_ended_sidecar_is_never_restarted,
+    audio_ended_sidecar_property_rejects_playing_an_ended_element,
+    "endedSidecarIsNeverRestarted",
+    "PlaysEndedElement"
+);
+
+audio_property!(
+    audio_rollback_cancels_the_request,
+    audio_rollback_property_rejects_a_surviving_request,
+    "rollbackCancelsTheRequest",
+    "RollbackKeepsRequest"
+);
+
+audio_property!(
+    audio_promotion_waits_for_an_aligned_pending_set,
+    audio_promotion_property_rejects_promoting_on_ready,
+    "promotionWaitsForAlignedPendingSet",
+    "PromoteOnReady"
+);
+
+audio_property!(
+    audio_promotion_checks_live_samples,
+    audio_promotion_samples_property_rejects_ignoring_samples,
+    "promotionChecksLiveSamples",
+    "PromoteIgnoresSamples"
+);
+
+audio_property!(
+    audio_stale_results_create_nothing,
+    audio_stale_results_property_rejects_creating_for_stale,
+    "staleResultsCreateNothing",
+    "CreatesForStale"
+);
+
+audio_property!(
+    audio_superseded_request_discards_pending,
+    audio_superseded_property_rejects_kept_pending,
+    "supersededRequestDiscardsPending",
+    "KeepsSupersededPending"
+);
+
+audio_property!(
+    audio_active_selection_resets,
+    audio_active_selection_property_rejects_a_sticky_selection,
+    "activeSelectionResets",
+    "StickyActiveSelection"
+);
+
+audio_property!(
+    audio_pending_failure_keeps_the_active_set,
+    audio_pending_failure_property_rejects_rolling_back_active,
+    "pendingFailureKeepsActive",
+    "PendingFailureRollsBackActive"
+);
+
+audio_property!(
+    audio_prepare_failures_report_correctly,
+    audio_prepare_failure_property_rejects_stale_reports,
+    "prepareFailureReports",
+    "ReportsStaleFailure"
+);
+
+audio_property!(
+    audio_pending_set_follows_transport,
+    audio_pending_transport_property_rejects_ignoring_seeks,
+    "pendingFollowsTransport",
+    "PendingIgnoresSeek"
+);
+
+audio_property!(
+    audio_source_change_never_unmutes_a_claim,
+    audio_source_change_property_rejects_clearing_claims_in_place,
+    "sourceChangeNeverUnmutesAClaim",
+    "SourceChangeClearsClaims"
+);
+
+audio_property!(
+    audio_clamped_end_clears_as_exhausted,
+    audio_clamped_end_property_rejects_an_ended_only_rule,
+    "clampedEndClearsAsExhausted",
+    "ExhaustedNeedsEnded"
+);
+
+audio_property!(
+    audio_unrelated_events_do_not_retry,
+    audio_retry_property_rejects_retrying_on_any_event,
+    "unrelatedEventsDoNotRetry",
+    "RetriesOnAnyEvent"
+);
+
+audio_property!(
+    audio_unseen_video_seek_enters_the_gate,
+    audio_unseen_seek_property_rejects_an_open_gate,
+    "unseenVideoSeekEntersTheGate",
+    "NoUnseenSeekEntry"
+);
+
+audio_property!(
+    audio_playable_sample_makes_an_instance_ready,
+    audio_ready_property_rejects_event_only_readiness,
+    "playableSampleMakesAnInstanceReady",
+    "ReadyOnlyFromEvent"
+);
+
+audio_property!(
+    audio_audit_records_both_directions_with_context,
+    audio_audit_property_rejects_a_mutes_only_audit,
+    "auditRecordsBothDirections",
+    "AuditMutesOnly"
+);
+
+// --- Review audio executor behavior (#110 Slice 0, against mock media elements) ---
+
+/// Loads player-core and the real `review-audio-output.js` with mock media elements
+/// that record every operation in `Ops.log`.
+fn audio_executor_context() -> Context {
+    let mut ctx = player_core_context();
+    let mocks = r#"
+    globalThis.Ops = { log: [] };
+    const mockMedia = (name) => {
+      let muted = false;
+      let volume = 1;
+      let time = 0;
+      const listeners = {};
+      return {
+        name, seeking: false, paused: true, ended: false, duration: 60, readyState: 4, playbackRate: 1,
+        get currentTime() { return time; },
+        // A seek on a loaded element is in flight until the test fires `seeked`.
+        set currentTime(value) { Ops.log.push(name + ' seek ' + value); time = value; this.seeking = !this.noSeek; },
+        get muted() { return muted; },
+        set muted(value) { Ops.log.push(name + (value ? ' mute' : ' unmute')); muted = value; },
+        get volume() { return volume; },
+        set volume(value) { volume = value; if (this.onVolume) this.onVolume(value); },
+        pause() { Ops.log.push(name + ' pause'); this.paused = true; },
+        play() { Ops.log.push(name + ' play'); this.paused = false; return Promise.resolve(); },
+        load() { Ops.log.push(name + ' load'); },
+        removeAttribute(attr) { Ops.log.push(name + ' remove ' + attr); },
+        set src(value) { Ops.log.push(name + ' src'); },
+        addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+        fire(type) {
+          if (type === 'seeked') this.seeking = false;
+          for (const fn of listeners[type] || []) fn();
+        },
+      };
+    };
+    globalThis.video = mockMedia('video');
+    globalThis.reviewPlayheadTime = () => video.currentTime;
+    globalThis.simpleTrimMode = false;
+    globalThis.trimEnd = 0;
+    globalThis.Invokes = [];
+    globalThis.invoke = (name, args) => { Invokes.push([name, args]); return new Promise(() => {}); };
+    globalThis.ffmpegRuntimeUnavailable = () => false;
+    // Drives a selection through the real reducer and executor: select, finish the
+    // preparation, fire canplay (claims seek the paused sidecars to the playhead),
+    // then optionally `seeked` (evidence; the last one promotes the set).
+    let selectionSeq = 0;
+    globalThis.selectAndPrepare = (ids) => {
+      if (reviewAudioOutputState.source.clipPath !== 'c.mp4') {
+        dispatchReviewAudioOutput({ type: 'sourceChanged', clipPath: 'c.mp4', sourceGeneration: 1 });
+        dispatchReviewAudioOutput({ type: 'setOutput', userMuted: false, volume: 1 });
+      }
+      selectionSeq += 1;
+      dispatchReviewAudioOutput({ type: 'selectTracks', clipPath: 'c.mp4', sourceGeneration: 1, trackIds: ids, selectionKey: ids.join('+') + '#' + selectionSeq, kind: 'sidecars' });
+      const id = reviewAudioOutputState.request.id;
+      dispatchReviewAudioOutput({ type: 'prepareFinished', requestId: id, files: ids.map((t) => ({ trackId: t, path: 'p/' + t + '.m4a' })) });
+      const keys = reviewAudioOutputState.request.keys.slice();
+      return keys.map((key) => ({ key, element: reviewAudioElements.get(key) }));
+    };
+    globalThis.makeActive = (ids) => {
+      const set = selectAndPrepare(ids);
+      for (const s of set) s.element.fire('canplay');
+      for (const s of set) s.element.fire('seeked');
+      return set;
+    };
+    let audioCount = 0;
+    globalThis.Audio = function () { audioCount += 1; return mockMedia('audio' + audioCount); };
+    globalThis.convertFileSrc = (path) => 'asset://' + path;
+    globalThis.performance = { now: () => 0 };
+    globalThis.console = { warn: () => {} };
+    "#;
+    ctx.eval(Source::from_bytes(mocks))
+        .unwrap_or_else(|e| panic!("mocks evaluate: {e}"));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/review-audio-output.js");
+    let source = fs::read_to_string(path).expect("read review-audio-output.js");
+    ctx.eval(Source::from_bytes(&source))
+        .unwrap_or_else(|e| panic!("review-audio-output.js evaluates: {e}"));
+    ctx
+}
+
+#[test]
+fn audio_executor_creates_silent_elements_and_promotes_mute_dispose_unmute() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, r#"(() => {
+      const [a1] = selectAndPrepare(['output']);
+      const created = Ops.log.join(',');
+      a1.element.fire('canplay');
+      a1.element.fire('seeked');
+      const [a2] = selectAndPrepare(['mic']);
+      a2.element.fire('canplay');
+      Ops.log = [];
+      a2.element.fire('seeked');
+      return created + ' | ' + Ops.log.join(',') + ' | ' + Invokes.map((i) => i[0]).join(',');
+    })()"#);
+    let parts: Vec<&str> = result.split(" | ").collect();
+    assert_eq!(parts[0], "audio1 mute,audio1 src", "a new element is muted before its source");
     assert_eq!(
-        eval(&mut ctx, "PlayerCore.sidecarRealignmentForced('user')"),
-        "true"
+        parts[1], "audio1 mute,audio1 pause,audio1 remove src,audio1 load,audio2 unmute",
+        "promotion (on the new set's evidence) mutes the old set, disposes it, then unmutes the new set"
     );
     assert_eq!(
-        eval(&mut ctx, "PlayerCore.sidecarRealignmentForced('assignment')"),
-        "false"
+        parts[2], "prepare_clip_audio_sidecars,prepare_clip_audio_sidecars",
+        "each selection is prepared through the Rust command"
     );
-    // Nothing confirmed: an incidental `seeked` forces nothing.
+}
+
+#[test]
+fn audio_executor_keeps_a_switch_muted_until_its_seek_lands() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, r#"(() => {
+      const [a1] = makeActive(['output']);
+      const [a2] = selectAndPrepare(['mic']);
+      a2.element.fire('canplay');
+      // The prepared sidecar is seeking: the old set still plays, the new one is silent.
+      const mid = [a1.element.muted, a2.element.muted, reviewAudioOutputState.instances[a2.key].role].join(',');
+      a2.element.fire('seeked');
+      const after = [reviewAudioElements.has(a1.key), a2.element.muted, reviewAudioOutputState.instances[a2.key].role].join(',');
+      return mid + ' | ' + after;
+    })()"#);
     assert_eq!(
-        eval(&mut ctx, "PlayerCore.sidecarRealignmentForced(null)"),
-        "false"
+        result, "false,true,pending | false,false,active",
+        "D3: the switch promotes only once the prepared sidecar's seek landed"
     );
+}
+
+#[test]
+fn audio_executor_mutes_orphans_and_never_unmutes_them() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, r#"(() => {
+      makeActive(['output']);
+      const stray = new Audio();
+      reviewAudioElements.set('stray', stray);
+      stray.muted = false;
+      Ops.log = [];
+      dispatchReviewAudioOutput({ type: 'setOutput', userMuted: false, volume: 0.5 });
+      return Ops.log.join(',') + ' | ' + stray.muted;
+    })()"#);
+    assert_eq!(result, "audio2 mute | true", "an element the reducer does not know is muted");
+}
+
+#[test]
+fn audio_executor_audits_every_write_in_both_directions() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, r#"(() => {
+      const [a1] = selectAndPrepare(['output']);
+      a1.element.fire('canplay');
+      Ops.log = [];
+      reviewAudioAuditLog = [];
+      a1.element.fire('seeked');
+      dispatchReviewAudioOutput({ type: 'setOutput', userMuted: true, volume: 1 });
+      const writes = Ops.log.filter((op) => / (mute|unmute)$/.test(op)).length;
+      return JSON.stringify({
+        entries: reviewAudioAuditLog.map((e) => [e.key, e.from, e.to, e.reason, e.role].join(' ')),
+        writes,
+      });
+    })()"#);
+    assert_eq!(
+        result,
+        r#"{"entries":["video false true snapshot video","sidecar-1 true false snapshot active","sidecar-1 false true setOutput active"],"writes":3}"#,
+        "every write after the log was enabled is audited, in both directions, with true from/to"
+    );
+}
+
+#[test]
+fn audio_executor_queues_reentrant_dispatches_until_the_transition_completes() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, r#"(() => {
+      const [a1] = makeActive(['output']);
+      // A handler that dispatches synchronously from inside a transition (here, the
+      // volume write in the mute phase) must not be clobbered by the outer transition.
+      let fired = false;
+      video.onVolume = () => {
+        if (fired) return;
+        fired = true;
+        dispatchReviewAudioOutput({ type: 'setOutput', userMuted: true, volume: 0.4 });
+      };
+      dispatchReviewAudioOutput({ type: 'setOutput', userMuted: false, volume: 0.4 });
+      video.onVolume = null;
+      return [a1.element.muted, reviewAudioOutputState.userMuted].join(',');
+    })()"#);
+    assert_eq!(result, "true,true", "the nested mute survives the outer transition");
+}
+
+#[test]
+fn audio_executor_drops_queued_events_when_a_transition_throws() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, r#"(() => {
+      // A handler queues an event, then the transition throws: the queued event must
+      // not be replayed by a later, unrelated dispatch.
+      video.onVolume = () => {
+        video.onVolume = null;
+        dispatchReviewAudioOutput({ type: 'setOutput', mode: 'direct', userMuted: true, volume: 0.3 });
+        throw new Error('boom');
+      };
+      let threw = false;
+      try {
+        dispatchReviewAudioOutput({ type: 'setOutput', mode: 'direct', userMuted: false, volume: 0.7 });
+      } catch (e) { threw = true; }
+      const left = reviewAudioDispatchQueue.length;
+      const replayed = [];
+      const reduce = PlayerCore.audioOutputReduce;
+      PlayerCore.audioOutputReduce = (state, event) => { replayed.push(event.volume); return reduce(state, event); };
+      dispatchReviewAudioOutput({ type: 'setOutput', mode: 'direct', userMuted: false, volume: 0.9 });
+      PlayerCore.audioOutputReduce = reduce;
+      return [threw, left, replayed.join('/'), video.volume].join(',');
+    })()"#);
+    assert_eq!(result, "true,0,0.9,0.9", "the stale queued event was dropped, not replayed");
+}
+
+// --- Review audio executor, Slice 1: the seek gate through the real executor ---
+
+/// A ready, promoted, audible sidecar in sidecars mode, with the op log cleared.
+const READY_SIDECAR: &str = r#"
+  const [a1] = makeActive(['output']);
+  const seekVideo = (t) => {
+    dispatchReviewAudioOutput({ type: 'videoSeekStart', target: t });
+    video.currentTime = t;
+  };
+  const videoSeeked = () => {
+    video.seeking = false;
+    dispatchReviewAudioOutput({ type: 'videoSeeked' });
+  };
+  Ops.log = [];
+"#;
+
+#[test]
+fn audio_executor_paused_scrub_unmutes_only_after_the_sidecar_seek_lands() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, &format!(r#"(() => {{
+      {READY_SIDECAR}
+      reviewAudioAuditLog = [];
+      seekVideo(30);
+      const atSeekStart = Ops.log.join(',');
+      Ops.log = [];
+      videoSeeked();
+      const atSeeked = Ops.log.join(',');
+      Ops.log = [];
+      a1.element.fire('seeked');
+      const atLanded = Ops.log.join(',');
+      const unmute = reviewAudioAuditLog.find((e) => e.key === a1.key && e.to === false);
+      return [atSeekStart, atSeeked, atLanded, unmute.seeking, unmute.outstanding, unmute.videoSeeking].join(' | ');
+    }})()"#));
+    assert_eq!(
+        result,
+        "audio1 mute,audio1 pause,video seek 30 | audio1 pause,audio1 seek 30 | audio1 unmute | false | false | false",
+        "muted and paused before the video seeks, re-seeked on videoSeeked, unmuted only on the sidecar's own seeked"
+    );
+}
+
+#[test]
+fn audio_executor_volume_change_mid_seek_does_not_unmute() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, &format!(r#"(() => {{
+      {READY_SIDECAR}
+      seekVideo(30);
+      dispatchReviewAudioOutput({{ type: 'setOutput', userMuted: false, volume: 0.6 }});
+      const midVideoSeek = a1.element.muted;
+      videoSeeked();
+      dispatchReviewAudioOutput({{ type: 'setOutput', userMuted: false, volume: 0.5 }});
+      const midSidecarSeek = a1.element.muted;
+      a1.element.fire('seeked');
+      return [midVideoSeek, midSidecarSeek, a1.element.muted, a1.element.volume].join(',');
+    }})()"#));
+    assert_eq!(result, "true,true,false,0.5");
+}
+
+#[test]
+fn audio_executor_playing_scrub_plays_the_sidecar_after_its_seek() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, &format!(r#"(() => {{
+      {READY_SIDECAR}
+      video.paused = false;
+      dispatchReviewAudioOutput({{ type: 'videoPlay' }});
+      a1.element.fire('playing');
+      Ops.log = [];
+      seekVideo(40);
+      videoSeeked();
+      const ops = Ops.log.join(',');
+      a1.element.fire('seeked');
+      return ops + ' | ' + a1.element.muted;
+    }})()"#));
+    assert_eq!(
+        result,
+        "audio1 mute,audio1 pause,video seek 40,audio1 seek 40.015,audio1 play | false",
+        "a playing scrub mutes, seeks ahead by the lead then plays, and unmutes once the seek lands"
+    );
+}
+
+#[test]
+fn audio_executor_observes_a_sidecar_seek_that_never_starts() {
+    let mut ctx = audio_executor_context();
+    let result = eval(&mut ctx, &format!(r#"(() => {{
+      {READY_SIDECAR}
+      // The sidecar seek does not start (no `seeked` will come): it is observed at
+      // once instead of leaving a paused claim muted with nothing to wake it.
+      a1.element.noSeek = true;
+      seekVideo(30);
+      videoSeeked();
+      return [a1.element.muted, reviewAudioOutputState.instances[a1.key].alignment].join(',');
+    }})()"#));
+    assert_eq!(result, "false,", "the landed no-op seek cleared the claim without a `seeked`");
 }

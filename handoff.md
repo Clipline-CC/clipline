@@ -4,6 +4,83 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-11-28): review audio alignment (#110) on `feat/review-audio-alignment`
+
+Review audio sidecars are never audible while out of alignment with the video, on every
+path the July attempt failed: scrubs during playback (D1), volume/mute mid-seek (D2),
+track switches (D3) and overlapping switches (D4). Plan:
+`docs/superpowers/plans/2026-11-29-review-audio-alignment.md` (revision 5); every slice
+had a Gemini 4 Neon design review and code review, findings tabled in the plan.
+
+- **Architecture.** One pure reducer, `PlayerCore.audioOutputReduce` in
+  `ui/player-core.js`, owns every audio decision: output mode, the active and prepared
+  sets, transport, seek gate, per-sidecar alignment claims, the track-selection request
+  and single-flight preparation. `ui/review-audio-output.js` is the only writer of
+  `.muted` and applies each transition synchronously in three phases (mute, commands,
+  unmute), attaching **live samples** of the video and every sidecar to each event at
+  apply time. That makes every later event post-claim evidence, so a claim only clears
+  on evidence, never on a timer. `review-player.js` dispatches events and follows the
+  reducer's reports (`selectionApplied`, `requestFailed`, `ffmpegMissing`, `rollback`).
+- **Seek gate.** `seekReviewVideo` dispatches `videoSeekStart` before every executed video
+  seek. The native `seeking` event, or any sample showing the video seeking, covers
+  browser-initiated seeks (Play on an ended clip). `videoSeeked` re-plans every sidecar.
+- **Playing claims** seek ahead by a per-instance adaptive lead and clear within 0.04 s;
+  aligned sidecars re-claim only past 0.10 s. There is an end zone, stalled-seek retries,
+  play-rejection retry with `playId`, and rollback to direct.
+- **Switches.** Measured: seeks take 1-40 ms and `play()` starts in 2-3 ms in WebView2.
+  The old set plays until the prepared set has aligned with evidence and is promoted
+  atomically. Stale results create nothing; superseded requests dispose their elements.
+- **Removed:** the async activation chain, the preview queue, the legacy sidecar sync,
+  `sidecarRealignmentForced`, `reviewAudioMode`, `activeReviewAudioSidecars` and
+  `reviewAudioSidecarGeneration`.
+
+Verification:
+
+- Workspace tests are green and fresh-cache Clippy is clean. Each reducer property in
+  `tests/player_core.rs` is paired with a targeted mutant it must reject; executor tests
+  drive the real `review-audio-output.js` against mock media.
+- `scripts/gate-review-audio-alignment.ps1 -Attach` **passes** on the dev build: the
+  audit (every unmute legal) and the sampler (no sidecar audible while seeking) both
+  hold across playing and paused scrubs, volume mid-scrub, sidecar switches and
+  overlapping switches. With `-Mutant SkipClaim` it fails in the audit, which is the
+  negative control.
+- On the 2.6 h session, scrubs clear in 32-77 ms and land within ±7 ms by `currentTime`;
+  switches apply in 240-330 ms.
+- **Loopback** (WASAPI loopback of the default output, analysed against the clip's own
+  previews; tooling kept out of the repo in `C:/tmp/loopback`, Python
+  `numpy` + `soundcard`):
+  - Steady-window correlation passes the 0.85 gate; the lowest window was 0.857.
+  - After a scrub, old-position audio never outlasts the first 50 ms chunk, which is the
+    device-buffered audio when the mute lands; then silence, then the new position.
+  - Lip-sync relative to native direct playback stays within -52..+24 ms across scrubs,
+    switches and resume, measured against `currentTime` and against presented frames
+    (`requestVideoFrameCallback`; the two references differ by up to ~36 ms).
+- Dain's listening check passed ("pretty seamless").
+
+Sharp edges and follow-ups:
+
+- **Clock correction.** A cold or re-seeked playing element's clock is wall-clock
+  interpolated, then corrected by output latency about 60 ms later (traced +14 ms, then
+  -27 ms). Pending evidence is therefore slightly optimistic. A settle window was
+  prototyped (-12 ms, but about 1 s per switch) and reverted pending loopback ground truth.
+- **Muting the video moves its clock.** The switch from direct playback into sidecars lands
+  about -50 ms by `currentTime` (-16 to -40 ms by presented frames). Traced cause: the
+  promotion mutes the video. Chromium then stops timing it by its audio renderer, which
+  compensates for output latency, so `video.currentTime` jumps ~30 ms ahead of the wall
+  clock while presented frames (`requestVideoFrameCallback`) do not move. The prepared set
+  aligned to the pre-mute clock, so it lands ~30 ms behind and stays under `DRIFT_TRIGGER`.
+  `volume = 0` jumps the clock the same way; unmuting reverts only partly, and a seek
+  restores the original basis.
+  Accepted (Neon concurred): 16-40 ms late against frames is far below late-audio
+  detectability. Every mute-based fix adds a 50-300 ms audible dropout. A high-latency
+  output (Bluetooth) would exceed the 0.10 s trigger and be re-aligned anyway.
+  A playbackRate nudge closed only 7 of 30 ms. If it is ever revisited, the preferred fix
+  is pre-compensation: measure the jump on the first direct-to-sidecars mute (#303).
+- **Payload field name.** Every event's `sidecars` field is the live samples, so payloads
+  must not reuse that name (`prepareFinished` carries `files`).
+- **Not driven by automation:** hide-to-tray/restore, cancelling a switch, and Play during
+  a switch are covered by properties only.
+
 ## Checkpoint (2026-11-28): Nightly 1.0.12 published
 
 Published [Nightly 1.0.12](https://github.com/Clipline-CC/clipline/releases/tag/nightly)
