@@ -29,7 +29,7 @@ pub(super) fn ffmpeg_capability_slot(
     probe: impl FnOnce() -> ffmpeg::FfmpegProbe,
 ) -> FfmpegCapabilitySlot {
     if let Some(existing) = existing {
-        if existing.identity == identity && !existing.blocked && !existing.caps.is_empty() {
+        if existing.identity == identity && !existing.blocked {
             return existing.clone();
         }
     }
@@ -396,18 +396,13 @@ mod tests {
     }
 
     #[test]
-    fn empty_probe_can_recover_for_the_same_identity() {
+    fn empty_probe_is_cached_for_the_same_identity() {
         let identity = "external";
         let first = ffmpeg_capability_slot(None, identity, ffmpeg::FfmpegProbe::default);
-        let next = ffmpeg_capability_slot(Some(&first), identity, || ffmpeg::FfmpegProbe {
-            capabilities: vec![capability(
-                EncoderApi::Ffmpeg,
-                EncoderBackend::Amf,
-                Codec::H264,
-            )],
-            blocked: None,
+        let next = ffmpeg_capability_slot(Some(&first), identity, || {
+            panic!("an empty capability result should be cached");
         });
-        assert_eq!(next.caps.len(), 1);
+        assert!(next.caps.is_empty());
     }
 
     #[test]

@@ -19,10 +19,6 @@ use std::time::Instant;
 use crate::app_control::AppControlBlock;
 use crate::probe::{Codec, EncoderApi, EncoderBackend, EncoderCapability};
 
-#[cfg(windows)]
-#[path = "windows/ffmpeg_probe.rs"]
-mod windows_probe;
-
 /// Stop Windows from flashing a console window for each `ffmpeg` child we
 /// spawn (startup probing alone launches ~11 of them). No-op off Windows.
 #[cfg(windows)]
@@ -346,7 +342,7 @@ pub(crate) fn wait_for_child(child: &mut Child, timeout: Duration) -> io::Result
 
 #[cfg(windows)]
 fn wait_for_exit(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
-    if windows_probe::wait_for_exit(child, timeout)? {
+    if crate::windows::ffmpeg_probe::wait_for_exit(child, timeout)? {
         child.wait().map(Some)
     } else {
         Ok(None)
@@ -512,7 +508,7 @@ pub struct FfmpegProbe {
 pub fn adapter_vendors() -> Option<Vec<u32>> {
     #[cfg(windows)]
     {
-        windows_probe::adapter_vendors().ok()
+        crate::windows::ffmpeg_probe::adapter_vendors().ok()
     }
     #[cfg(not(windows))]
     {

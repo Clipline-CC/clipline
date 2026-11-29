@@ -41,7 +41,7 @@ const HARDWARE_PROBE_FRAMES: u32 = 8;
 ///
 /// Every failure path — no D3D device, no MFT for this backend, a failed encode
 /// or drain — reports "unusable" rather than an error: probing must never fail
-/// startup. All COM objects are released when this returns.
+/// startup. The shared D3D device stays alive across checks.
 pub(crate) fn hardware_backend_can_encode(
     shared_device: &mut Option<ID3D11Device>,
     backend: EncoderBackend,
@@ -55,7 +55,11 @@ pub(crate) fn hardware_backend_can_encode(
         return false;
     };
     let encoded = probe_hardware_backend(device, backend);
-    if !encoded && unsafe { device.GetDeviceRemovedReason() }.is_err() {
+    let removed = !encoded && {
+        // SAFETY: The device is still held by a live COM reference.
+        unsafe { device.GetDeviceRemovedReason() }.is_err()
+    };
+    if removed {
         // A removed device cannot validate subsequent vendors.
         *shared_device = None;
     }

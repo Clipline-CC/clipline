@@ -22,6 +22,8 @@ pub(crate) fn read_string(key: &str, value_name: &str) -> Option<String> {
     }
     let mut bytes = 0;
     // Query the byte count first so registry values can exceed MAX_PATH.
+    // SAFETY: Both strings are NUL-terminated and bytes is writable. The data
+    // and type outputs may be null for a size query.
     let status = unsafe {
         RegGetValueW(
             root,
@@ -38,6 +40,7 @@ pub(crate) fn read_string(key: &str, value_name: &str) -> Option<String> {
     }
     let mut value = vec![0u16; (bytes as usize).div_ceil(2) + 1];
     bytes = u32::try_from(value.len() * 2).ok()?;
+    // SAFETY: The strings remain live and bytes is the writable buffer's size.
     let status = unsafe {
         RegGetValueW(
             root,
@@ -74,10 +77,11 @@ mod tests {
         let wide_value = wide_null(OsStr::new(value));
         let name = wide_null(OsStr::new("SteamPath"));
         let mut handle = null_mut();
-        assert_eq!(
-            unsafe { RegCreateKeyW(HKEY_CURRENT_USER, key.as_ptr(), &mut handle) },
-            ERROR_SUCCESS
-        );
+        // SAFETY: The key is NUL-terminated and handle is a writable out parameter.
+        let created = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, key.as_ptr(), &mut handle) };
+        assert_eq!(created, ERROR_SUCCESS);
+        // SAFETY: Creation returned an open key. The name and value buffers are
+        // live and their lengths match what the registry call reads.
         let written = unsafe {
             let status = RegSetValueExW(
                 handle,
@@ -91,6 +95,7 @@ mod tests {
             status
         };
         let actual = read_string(&format!(r"HKCU\{subkey}"), "SteamPath");
+        // SAFETY: The NUL-terminated key path remains live.
         unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, key.as_ptr()) };
         assert_eq!(written, ERROR_SUCCESS);
         assert_eq!(actual.as_deref(), Some(value));
