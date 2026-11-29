@@ -390,3 +390,19 @@ slice; (d) an independent review; (e) a short listening check by Dain.
 | P2-3 clamping `T` pollutes the lead; cold-cache outliers | End zone instead of clamping; alpha 0.35 and a 0.08 s step cap |
 | P2-4 `endLimit` inputs, paused stall coverage, `playRejected` and rollback outside the reducer | Live `duration`/`trimEnd` in the sample; drift ticks guard playing claims; `playRejected` and `rollback` are reducer event and report |
 | (e) `videoRate` must not seek while the video is seeking | Transport-only update while seeking |
+
+## Slice 4 results (2026-11-28)
+
+- Gate: `scripts/gate-review-audio-alignment.ps1 -Attach` passes; `-Mutant SkipClaim` fails in
+  the audit (scoped to active sidecars so it cannot fail at setup instead).
+- Loopback (WASAPI loopback of the default output against the clip's previews, two runs):
+  - Steady-window correlation passed the 0.85 gate (lowest 0.857; one transient 0.753 window
+    right after a direct-to-sidecars switch in the first run).
+  - After every playing scrub, old-position audio never outlasts the first 50 ms (device
+    buffer); then silence, then the new position. Paused scrubs stay silent.
+  - Lip-sync relative to native direct playback stays within -52..+24 ms by `currentTime`
+    and by presented frames.
+  - Switch calibration: sidecar-to-sidecar switches -12 to -25 ms; direct-to-sidecars about
+    -50 ms by `currentTime` (-16 to -40 by frames). Left as a follow-up; within tolerance.
+- Dain's listening pass: scrubs, switches, rapid switching and replay from the end were
+  "pretty seamless".
