@@ -20,6 +20,7 @@
 var reviewAudioOutputState = PlayerCore.createAudioOutputState();
 // Element keys are issued by the reducer.
 var reviewAudioElements = new Map();
+var reviewAudioElementControllers = new WeakMap();
 // Set to an array (from DevTools or the alignment gate) to record every `muted`
 // write with its context; null in normal use.
 var reviewAudioAuditLog = null;
@@ -107,6 +108,8 @@ function playReviewAudioElement(key, element, playId) {
 function disposeReviewAudioElement(key) {
   const element = reviewAudioElements.get(key);
   if (!element) return;
+  const controller = reviewAudioElementControllers.get(element);
+  if (controller) controller.abort();
   reviewAudioElements.delete(key);
   element.pause();
   element.removeAttribute("src");
@@ -209,15 +212,18 @@ function createReviewAudioElement(key, path) {
     return;
   }
   const element = new Audio();
-  element.muted = true;
   element.preload = "auto";
+  element.muted = true;
+  const controller = new AbortController();
+  const { signal } = controller;
   element.addEventListener("canplay", () => {
     dispatchReviewAudioOutput({ type: "instanceReady", key, duration: element.duration });
-  });
-  element.addEventListener("error", () => dispatchReviewAudioOutput({ type: "instanceFailed", key }));
+  }, { once: true, signal });
+  element.addEventListener("error", () => dispatchReviewAudioOutput({ type: "instanceFailed", key }), { signal });
   for (const type of ["seeked", "playing", "timeupdate"]) {
-    element.addEventListener(type, () => dispatchReviewAudioOutput({ type: "snapshot", key }));
+    element.addEventListener(type, () => dispatchReviewAudioOutput({ type: "snapshot", key }), { signal });
   }
+  reviewAudioElementControllers.set(element, controller);
   reviewAudioElements.set(key, element);
   element.src = src;
 }

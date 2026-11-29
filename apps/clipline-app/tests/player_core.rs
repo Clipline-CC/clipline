@@ -757,6 +757,52 @@ fn immediate_video_seek_samples_the_landed_time_before_waking_sidecars() {
 }
 
 #[test]
+fn review_audio_reports_restore_saved_selection_only_for_the_current_source() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(r#"
+      var currentClip = { path: 'clip.mp4', markers: {} };
+      var reviewAudioOutputState = { source: { generation: 2 } };
+      var currentReviewAudioTrackIds = ['mic'], currentReviewAudioKey, selectedAudioTrackIds;
+      var clipAudioTracks = () => [], audioSelectionKey = (_, ids) => ids.join('+');
+      var setDeckStatus = () => {}, renderAudioTrackPanel = () => {};
+      var retry, setDeckStatusAction = (_, fn) => { retry = fn; };
+      var ensureFfmpegRuntime = async (fn) => fn();
+      var saves = [], previews = 0, timerRefreshes = 0;
+      var selectedAudioTrackIdsForClip = () => [...selectedAudioTrackIds];
+      var queueAudioSelectionSave = (clip, ids) => {
+        clip.markers.selected_audio_track_ids = [...ids];
+        saves.push([clip.path, [...ids]]);
+      };
+    "#)).unwrap();
+    ctx.eval(Source::from_bytes(include_str!("../ui/review-player.js"))).unwrap();
+    assert_eq!(eval_json(&mut ctx, r#"
+      (() => {
+        clearReviewAudioDriftTimer = () => {};
+        refreshReviewAudioDriftTimer = () => { timerRefreshes++; };
+        requestSelectedAudioPreview = () => { previews++; };
+        reviewSourceGeneration = 2;
+        const report = { clipPath: 'clip.mp4', sourceGeneration: 2, trackIds: ['new'] };
+        const failures = ['requestFailed', 'ffmpegMissing', 'rollback'];
+        for (const kind of failures) {
+          onReviewAudioReport({ ...report, kind, clipPath: 'other.mp4' });
+          onReviewAudioReport({ ...report, kind, sourceGeneration: 1 });
+        }
+        const staleSaves = saves.length;
+        onReviewAudioReport({ ...report, kind: 'requestFailed' });
+        onReviewAudioReport({ ...report, kind: 'ffmpegMissing' });
+        retry();
+        const installed = [...selectedAudioTrackIds];
+        onReviewAudioReport({ ...report, kind: 'rollback' });
+        onReviewAudioReport({ ...report, kind: 'ffmpegMissing' });
+        reviewAudioOutputState.source.generation = null;
+        retry();
+        return [staleSaves, saves, installed, previews, timerRefreshes,
+          [...selectedAudioTrackIds], currentClip.markers.selected_audio_track_ids];
+      })()
+    "#), r#"[0,[["clip.mp4",["mic"]],["clip.mp4",["mic"]],["clip.mp4",["new"]],["clip.mp4",[]],["clip.mp4",[]]],["new"],1,3,[],[]]"#);
+}
+
+#[test]
 fn timeline_math_handles_unmeasured_width_and_unknown_duration() {
     let mut ctx = player_core_context();
     assert_eq!(eval_json(&mut ctx, r#"
@@ -5413,6 +5459,108 @@ audio_property!(
     "AuditMutesOnly"
 );
 
+#[test]
+fn audio_claim_with_no_current_data_retries_then_rolls_back() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval_json(&mut ctx, r#"
+      (() => {
+        const reduce = PlayerCore.audioOutputReduce;
+        let state = PlayerCore.createAudioOutputState();
+        const clipPath = 'clip.mp4', sourceGeneration = 4;
+        for (const event of [
+          { type: 'sourceChanged', clipPath, sourceGeneration },
+          { type: 'register', key: 'a1', trackId: 'mic' },
+          { type: 'instanceReady', key: 'a1', duration: 60 },
+          { type: 'promote', keys: ['a1'] },
+        ]) state = reduce(state, event).state;
+        const observe = (type, now) => reduce(state, {
+          type, target: 10,
+          video: { playheadTime: 10, paused: false, seeking: false, readyState: 4, now },
+          sidecars: { a1: { currentTime: 10, paused: false, seeking: false, readyState: 1, duration: 60 } },
+        });
+        state = observe('videoPlay', 0).state;
+        state = observe('videoSeekStart', 0).state;
+        state = observe('videoSeeked', 0).state;
+        const early = observe('driftTick', 1000);
+        const retries = [];
+        let failure;
+        for (let i = 1; i <= 6; i++) {
+          const result = observe('driftTick', i * 1001);
+          state = result.state;
+          if (state.instances.a1) retries.push(state.instances.a1.alignment.retries);
+          failure = result.commands.find((command) => command.kind === 'rollback');
+        }
+        return [early.commands.length, retries, state.mode, Object.keys(state.instances),
+          failure?.detail.includes('stalled'), failure?.clipPath, failure?.sourceGeneration];
+      })()
+    "#), r#"[0,[1,2,3,4,5],"direct",[],true,"clip.mp4",4]"#);
+}
+
+#[test]
+fn audio_ready_events_only_update_readiness_or_new_finite_duration() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval_json(&mut ctx, r#"
+      (() => {
+        const reduce = PlayerCore.audioOutputReduce;
+        const state = reduce(PlayerCore.createAudioOutputState(), { type: 'register', key: 'a1' }).state;
+        const ready = (s, duration) => reduce(s, {
+          type: 'instanceReady', key: 'a1', duration,
+          video: { seeking: false, readyState: 4 }, sidecars: {},
+        });
+        const first = ready(state, Infinity).state;
+        const repeated = ready(first, NaN);
+        const finite = ready(first, 60).state;
+        return [first.instances.a1.ready, repeated.state === first, repeated.commands,
+          finite.instances.a1.duration, ready(finite, 60).state === finite,
+          ready(finite, NaN).state === finite, ready(finite, 62).state.instances.a1.duration];
+      })()
+    "#), "[true,true,[],60,true,true,62]");
+}
+
+#[test]
+fn duplicate_ready_event_can_settle_an_existing_claim_from_live_evidence() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval(&mut ctx, r#"
+      (() => {
+        const reduce = PlayerCore.audioOutputReduce;
+        let state = PlayerCore.createAudioOutputState();
+        for (const event of [
+          { type: 'register', key: 'a1', trackId: 'mic' },
+          { type: 'instanceReady', key: 'a1', duration: 60 },
+          { type: 'promote', keys: ['a1'] },
+          { type: 'videoSeekStart', target: 10 },
+        ]) state = reduce(state, event).state;
+        const video = { playheadTime: 10, paused: true, seeking: false, readyState: 4 };
+        state = reduce(state, { type: 'videoSeeked', video, sidecars: {} }).state;
+        if (!state.instances.a1.alignment) throw new Error('missing seek claim');
+        return reduce(state, {
+          type: 'instanceReady', key: 'a1', duration: 60, video,
+          sidecars: { a1: { currentTime: 10, paused: true, seeking: false, duration: 60, readyState: 4 } },
+        }).state.instances.a1.alignment === null;
+      })()
+    "#), "true");
+}
+
+#[test]
+fn audio_selection_cannot_prepare_without_a_live_source() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval_json(&mut ctx, r#"
+      (() => {
+        const reduce = PlayerCore.audioOutputReduce;
+        const clipPath = 'broken.mp4', sourceGeneration = 1;
+        const active = reduce(PlayerCore.createAudioOutputState(),
+          { type: 'sourceChanged', clipPath, sourceGeneration }).state;
+        const cleared = reduce(active, { type: 'sourceChanged', clipPath: null, sourceGeneration: null }).state;
+        const select = (clipPath, sourceGeneration) => reduce(cleared, {
+          type: 'selectTracks', clipPath, sourceGeneration, trackIds: ['mic'],
+          selectionKey: 'mic', kind: 'sidecars',
+        });
+        return [cleared.source.clipPath, cleared.source.generation,
+          select(clipPath, sourceGeneration).commands, select(null, null).commands];
+      })()
+    "#), "[null,null,[],[]]");
+}
+
 // --- Review audio executor behavior (#110 Slice 0, against mock media elements) ---
 
 /// Loads player-core and the real `review-audio-output.js` with mock media elements
@@ -5421,6 +5569,10 @@ fn audio_executor_context() -> Context {
     let mut ctx = player_core_context();
     let mocks = r#"
     globalThis.Ops = { log: [] };
+    globalThis.AbortController = class {
+      signal = { aborted: false };
+      abort() { this.signal.aborted = true; }
+    };
     const mockMedia = (name) => {
       let muted = false;
       let volume = 1;
@@ -5438,12 +5590,19 @@ fn audio_executor_context() -> Context {
         pause() { Ops.log.push(name + ' pause'); this.paused = true; },
         play() { Ops.log.push(name + ' play'); this.paused = false; return Promise.resolve(); },
         load() { Ops.log.push(name + ' load'); },
-        removeAttribute(attr) { Ops.log.push(name + ' remove ' + attr); },
+        removeAttribute(attr) { Ops.log.push(name + ' remove ' + attr); this.fire('error'); },
         set src(value) { Ops.log.push(name + ' src'); },
-        addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+        addEventListener(type, fn, options = {}) {
+          (listeners[type] = listeners[type] || []).push({ fn, options });
+        },
         fire(type) {
           if (type === 'seeked') this.seeking = false;
-          for (const fn of listeners[type] || []) fn();
+          for (const listener of [...(listeners[type] || [])]) {
+            const { fn, options } = listener;
+            if (options.signal?.aborted) continue;
+            if (options.once) listeners[type].splice(listeners[type].indexOf(listener), 1);
+            fn();
+          }
         },
       };
     };
@@ -5515,6 +5674,23 @@ fn audio_executor_creates_silent_elements_and_promotes_mute_dispose_unmute() {
         parts[2], "prepare_clip_audio_sidecars,prepare_clip_audio_sidecars",
         "each selection is prepared through the Rust command"
     );
+}
+
+#[test]
+fn audio_executor_observes_canplay_once_and_aborts_listeners_before_disposal() {
+    let mut ctx = audio_executor_context();
+    assert_eq!(eval_json(&mut ctx, r#"
+      (() => {
+        const [track] = selectAndPrepare(['mic']);
+        const forwarded = [];
+        dispatchReviewAudioOutput = (event) => forwarded.push(event.type);
+        track.element.fire('canplay');
+        track.element.fire('canplay');
+        disposeReviewAudioElement(track.key);
+        for (const type of ['error', 'seeked', 'playing', 'timeupdate', 'canplay']) track.element.fire(type);
+        return forwarded;
+      })()
+    "#), r#"["instanceReady"]"#);
 }
 
 #[test]

@@ -205,13 +205,11 @@ function seekReviewVideo(time) {
 // (alignment retries exhausted, play() rejected twice, element error): follow it
 // with the bookkeeping and the checkboxes. It dispatches nothing, so it cannot undo
 // anything the same transition did.
-function handleReviewAudioSidecarFailure(error) {
+function handleReviewAudioSidecarFailure(report) {
   clearReviewAudioDriftTimer();
-  if (currentClip) {
-    currentReviewAudioTrackIds = PlayerCore.directPlaybackAudioTrackIds(clipAudioTracks(currentClip));
-    currentReviewAudioKey = audioSelectionKey(currentClip, currentReviewAudioTrackIds);
-    restoreAudibleAudioSelection(`audio playback failed: ${String(error)}`);
-  }
+  currentReviewAudioTrackIds = PlayerCore.directPlaybackAudioTrackIds(clipAudioTracks(currentClip));
+  currentReviewAudioKey = audioSelectionKey(currentClip, currentReviewAudioTrackIds);
+  restoreAudibleAudioSelection(`audio playback failed: ${report.detail}`);
 }
 
 // A selection took effect: muted, direct, or a prepared set promoted after it
@@ -223,14 +221,19 @@ function handleReviewAudioSelectionApplied(report) {
   refreshReviewAudioDriftTimer();
 }
 
+function reviewAudioReportMatchesSource(report) {
+  return PlayerCore.sameClipPath(currentClip?.path, report.clipPath)
+    && reviewAudioOutputState.source.generation === report.sourceGeneration;
+}
+
 function handleReviewAudioFfmpegMissing(report) {
-  selectedAudioTrackIds = new Set(currentReviewAudioTrackIds);
-  renderAudioTrackPanel();
-  setDeckStatus("FFmpeg is needed to preview this audio selection.");
+  restoreAudibleAudioSelection("FFmpeg is needed to preview this audio selection.", { transient: false });
+  const restoredSelection = selectedAudioTrackIds;
   setDeckStatusAction("Install FFmpeg", () => {
     void ensureFfmpegRuntime(() => {
-      if (!currentClip || currentClip.path !== report.clipPath) return;
+      if (!reviewAudioReportMatchesSource(report) || selectedAudioTrackIds !== restoredSelection) return;
       selectedAudioTrackIds = new Set(report.trackIds);
+      queueAudioSelectionSave(currentClip, selectedAudioTrackIdsForClip());
       renderAudioTrackPanel();
       requestSelectedAudioPreview();
     }).catch(() => {});
@@ -238,10 +241,15 @@ function handleReviewAudioFfmpegMissing(report) {
 }
 
 onReviewAudioReport = (command) => {
+  if (command.kind !== "selectionApplied" && !reviewAudioReportMatchesSource(command)) return;
   if (command.kind === "selectionApplied") handleReviewAudioSelectionApplied(command);
-  else if (command.kind === "requestFailed") restoreAudibleAudioSelection(`audio preview failed: ${command.detail}`);
-  else if (command.kind === "ffmpegMissing") handleReviewAudioFfmpegMissing(command);
-  else if (command.kind === "rollback") handleReviewAudioSidecarFailure(command.detail);
+  else if (command.kind === "requestFailed") {
+    restoreAudibleAudioSelection(`audio preview failed: ${command.detail}`);
+    refreshReviewAudioDriftTimer();
+  } else if (command.kind === "ffmpegMissing") {
+    handleReviewAudioFfmpegMissing(command);
+    refreshReviewAudioDriftTimer();
+  } else if (command.kind === "rollback") handleReviewAudioSidecarFailure(command);
 };
 
 // Drift ticks run while the video plays with an active set or a prepared set
@@ -310,7 +318,7 @@ function reportReviewSourceError(assignment) {
   if (assignment.sourceGeneration !== reviewSourceGeneration) return;
   const error = video.error;
   clearReviewAudioSidecars("direct");
-  dispatchReviewAudioOutput({ type: "sourceChanged" });
+  dispatchReviewAudioOutput({ type: "sourceChanged", clipPath: null, sourceGeneration: null });
   $("stage-note").textContent = `load error ${error ? error.code : "?"}`;
 }
 
@@ -358,10 +366,11 @@ function setReviewVideoSource(path, options = {}) {
   video.playbackRate = rate;
 }
 
-function restoreAudibleAudioSelection(message) {
+function restoreAudibleAudioSelection(message, { transient = true } = {}) {
   selectedAudioTrackIds = new Set(currentReviewAudioTrackIds);
+  queueAudioSelectionSave(currentClip, selectedAudioTrackIdsForClip());
   renderAudioTrackPanel();
-  setDeckStatus(message, { transient: true });
+  setDeckStatus(message, { transient });
 }
 
 // Asks the reducer for the selected tracks. It decides from the kind (computed here
