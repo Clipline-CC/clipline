@@ -77,7 +77,6 @@ where
     for app in &steam_apps {
         if let (Some(exe_name), Some(process_path)) = (&app.exe_name, &app.process_path) {
             let process_path = process_path.to_string_lossy().into_owned();
-            let icon = icon_for_path(&process_path);
             candidates.push(DetectedGameCandidate {
                 id_hint: format!("steam-{}", app.app_id),
                 name: app.name.clone(),
@@ -87,7 +86,7 @@ where
                 exe_name: exe_name.clone(),
                 process_path: Some(process_path),
                 window_title: String::new(),
-                icon,
+                icon: None,
                 confidence: 75,
             });
         }
@@ -97,7 +96,7 @@ where
         .into_iter()
         .filter(|window| !is_noise_window(window))
     {
-        let Some(window_candidate) = candidate_from_window(&window, &icon_for_path) else {
+        let Some(window_candidate) = candidate_from_window(&window) else {
             continue;
         };
         let window_path = window_candidate.process_path.as_deref();
@@ -113,24 +112,18 @@ where
                 .iter()
                 .find(|app| is_path_within(path, &app.install_dir))
         }) {
-            candidates.push(candidate_from_steam_window(
-                app,
-                &window_candidate,
-                &icon_for_path,
-            ));
+            candidates.push(candidate_from_steam_window(app, &window_candidate));
         }
     }
 
-    dedupe_candidates(candidates, existing_custom_games)
+    let mut candidates = dedupe_candidates(candidates, existing_custom_games);
+    for candidate in &mut candidates {
+        candidate.icon = candidate.process_path.as_deref().and_then(&icon_for_path);
+    }
+    candidates
 }
 
-fn candidate_from_window<F>(
-    window: &CapturableWindow,
-    icon_for_path: &F,
-) -> Option<DetectedGameCandidate>
-where
-    F: Fn(&str) -> Option<String>,
-{
+fn candidate_from_window(window: &CapturableWindow) -> Option<DetectedGameCandidate> {
     let name = game_name_from_window(window);
     let exe_name = window.exe_name.trim().to_owned();
     let process_path = window
@@ -150,7 +143,6 @@ where
                 normalized_name_key(&format!("{name}{exe_name}{window_title}"))
             )
         });
-    let icon = process_path.as_deref().and_then(icon_for_path);
     let confidence = if process_path.is_some() { 90 } else { 60 };
     let candidate = DetectedGameCandidate {
         id_hint,
@@ -161,25 +153,16 @@ where
         exe_name,
         process_path,
         window_title,
-        icon,
+        icon: None,
         confidence,
     };
     has_match_identity(&candidate).then_some(candidate)
 }
 
-fn candidate_from_steam_window<F>(
+fn candidate_from_steam_window(
     app: &SteamApp,
     window: &DetectedGameCandidate,
-    icon_for_path: &F,
-) -> DetectedGameCandidate
-where
-    F: Fn(&str) -> Option<String>,
-{
-    let process_path = window.process_path.clone();
-    let icon = process_path
-        .as_deref()
-        .and_then(icon_for_path)
-        .or_else(|| window.icon.clone());
+) -> DetectedGameCandidate {
     DetectedGameCandidate {
         id_hint: format!("steam-{}", app.app_id),
         name: app.name.clone(),
@@ -191,9 +174,9 @@ where
             .clone()
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| window.exe_name.clone()),
-        process_path,
+        process_path: window.process_path.clone(),
         window_title: window.window_title.clone(),
-        icon,
+        icon: None,
         confidence: 95,
     }
 }
@@ -213,9 +196,6 @@ fn upgrade_candidate_with_window(
     }
     if candidate.process_path.is_none() {
         candidate.process_path = window.process_path.clone();
-    }
-    if candidate.icon.is_none() {
-        candidate.icon = window.icon.clone();
     }
     candidate.confidence = candidate.confidence.max(95);
 }
@@ -408,8 +388,10 @@ pub(crate) fn is_noise_window(window: &CapturableWindow) -> bool {
 
 pub(crate) fn steam_install_roots() -> Result<Vec<PathBuf>, String> {
     let mut roots = Vec::new();
-    if let Some(path) = query_reg_sz(r"HKCU\Software\Valve\Steam", "SteamPath") {
-        add_unique_path(&mut roots, PathBuf::from(path.replace('/', "\\")));
+    let steam_path =
+        crate::windows::registry::read_string(r"HKCU\Software\Valve\Steam", "SteamPath");
+    if let Some(path) = steam_path {
+        add_unique_path(&mut roots, steam_registry_path(&path));
     }
     if let Some(program_files_x86) = std::env::var_os("ProgramFiles(x86)") {
         add_unique_path(&mut roots, PathBuf::from(program_files_x86).join("Steam"));
@@ -420,32 +402,8 @@ pub(crate) fn steam_install_roots() -> Result<Vec<PathBuf>, String> {
     Ok(roots.into_iter().filter(|path| path.exists()).collect())
 }
 
-fn query_reg_sz(key: &str, value_name: &str) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let output = std::process::Command::new("reg.exe")
-        .args(["query", key, "/v", value_name])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_reg_sz_output(&String::from_utf8_lossy(&output.stdout), value_name)
-}
-
-fn parse_reg_sz_output(output: &str, value_name: &str) -> Option<String> {
-    output.lines().find_map(|line| {
-        let mut fields = line.split_whitespace();
-        let name = fields.next()?;
-        let kind = fields.next()?;
-        if !name.eq_ignore_ascii_case(value_name) || !kind.eq_ignore_ascii_case("REG_SZ") {
-            return None;
-        }
-        let value = fields.collect::<Vec<_>>().join(" ");
-        (!value.is_empty()).then_some(value)
-    })
+fn steam_registry_path(value: &str) -> PathBuf {
+    PathBuf::from(value.replace('/', "\\"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -885,3 +843,74 @@ fn find_pair<'a>(entries: &'a [VdfEntry], key: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod discovery_regressions {
+    use super::*;
+
+    #[test]
+    fn steam_registry_preserves_consecutive_spaces() {
+        assert_eq!(
+            steam_registry_path("C:/My  Games/Steam"),
+            PathBuf::from(r"C:\My  Games\Steam")
+        );
+    }
+
+    #[test]
+    fn only_final_candidates_get_an_icon() {
+        let running_path = r"C:\Steam\common\Hades\bin\Hades.exe";
+        let configured_path = r"C:\Steam\common\Configured\Configured.exe";
+        let apps = vec![
+            SteamApp {
+                app_id: 1,
+                name: "Hades".into(),
+                install_dir: PathBuf::from(r"C:\Steam\common\Hades"),
+                exe_name: None,
+                process_path: None,
+            },
+            SteamApp {
+                app_id: 2,
+                name: "Configured".into(),
+                install_dir: PathBuf::from(r"C:\Steam\common\Configured"),
+                exe_name: Some("Configured.exe".into()),
+                process_path: Some(PathBuf::from(configured_path)),
+            },
+        ];
+        let window = |name: &str, path: &str| CapturableWindow {
+            handle: 1,
+            title: name.into(),
+            process_id: 1,
+            exe_name: format!("{name}.exe"),
+            exe_path: Some(path.into()),
+            pickable: true,
+        };
+        let existing = CustomGameSettings {
+            id: "configured".into(),
+            legacy_ids: Vec::new(),
+            name: "Configured".into(),
+            enabled: true,
+            exe_name: "Configured.exe".into(),
+            process_path: Some(configured_path.into()),
+            window_title: "Configured".into(),
+            recording_mode: crate::settings::GameRecordingMode::ReplaysOnly,
+            icon: None,
+        };
+        let extracted = std::cell::RefCell::new(Vec::new());
+        let candidates = candidates_from_sources(
+            apps,
+            vec![
+                window("Hades", running_path),
+                window("Hades", running_path),
+                window("Other", r"C:\Other\Other.exe"),
+            ],
+            &[existing],
+            |path| {
+                extracted.borrow_mut().push(path.to_string());
+                Some("icon".into())
+            },
+        );
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].icon.as_deref(), Some("icon"));
+        assert_eq!(extracted.into_inner(), [running_path]);
+    }
+}

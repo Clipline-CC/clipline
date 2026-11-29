@@ -55,32 +55,49 @@ pub fn ffmpeg_capability_identity(
     "missing".to_string()
 }
 
-pub(super) fn current_ffmpeg_capability_identity() -> String {
+fn ffmpeg_capabilities_with_path(
+    vendors: Option<&[u32]>,
+) -> (Option<PathBuf>, Vec<EncoderCapability>) {
     let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
     let managed_dir = local
         .as_ref()
         .map(|path| crate::ffmpeg_install::managed_root(path));
-    let locate = ffmpeg::locate();
-    let status =
-        crate::ffmpeg_install::runtime_status_for_dirs(managed_dir.as_deref(), locate.as_deref())
-            .unwrap_or_else(|_| crate::ffmpeg_runtime::FfmpegRuntimeStatus {
-                kind: crate::ffmpeg_runtime::FfmpegDiscoveryKind::Missing,
-                managed: None,
-                locate_path: locate.clone(),
-            });
-    ffmpeg_capability_identity(status.managed.as_ref(), status.locate_path.as_deref())
-}
-
-pub(super) fn ffmpeg_capabilities_cached() -> Vec<EncoderCapability> {
-    let identity = current_ffmpeg_capability_identity();
+    let (discovery, checked) = crate::ffmpeg_runtime::discover_with_managed_check(
+        managed_dir.as_deref(),
+        ffmpeg::discover,
+    );
+    let path = match &discovery {
+        ffmpeg::Discovery::Found(path) => Some(path.as_path()),
+        _ => None,
+    };
+    let managed = checked
+        .and_then(Result::ok)
+        .filter(|info| path == Some(info.ffmpeg_exe.as_path()));
+    let identity = match &discovery {
+        ffmpeg::Discovery::Blocked { path, .. } => format!("blocked:{}", path.display()),
+        _ => ffmpeg_capability_identity(managed.as_ref(), path),
+    };
+    // External replacements can change in place. This stamp only invalidates
+    // capability data. Execution always takes the full candidate check.
+    let external_revision = path
+        .filter(|_| managed.is_none())
+        .and_then(|path| path.metadata().ok())
+        .map(|meta| (meta.len(), meta.created().ok(), meta.modified().ok()));
+    let identity = format!("{identity}:dxgi={vendors:?}:external_revision={external_revision:?}");
     let slot_lock = ffmpeg_caps_slot();
     let mut guard = match slot_lock.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    let next = ffmpeg_capability_slot(guard.as_ref(), &identity, ffmpeg::probe_report);
+    let next = ffmpeg_capability_slot(guard.as_ref(), &identity, || {
+        ffmpeg::probe_report_for_discovery(&discovery, vendors)
+    });
     *guard = Some(next.clone());
-    next.caps
+    (discovery.into_path(), next.caps)
+}
+
+pub(crate) fn ffmpeg_capabilities_cached() -> Vec<EncoderCapability> {
+    ffmpeg_capabilities_with_path(ffmpeg::adapter_vendors().as_deref()).1
 }
 
 /// Drop the FFmpeg capability slot and re-probe against the current runtime identity.
@@ -127,6 +144,32 @@ pub(super) fn output_dimensions_with_bounds(
     )
 }
 
+fn lazy_ranked_encoders<'a>(
+    mft: &'a [EncoderCapability],
+    decodable: &'a [Codec],
+    preference: EncoderPreference,
+    mut possible_ffmpeg: Vec<EncoderCapability>,
+    probe: impl FnOnce() -> Vec<EncoderCapability> + 'a,
+) -> impl Iterator<Item = EncoderCandidate> + 'a {
+    // An MFT head that wins even with every possible FFmpeg encoder present
+    // also wins with any subset reported by the actual probe.
+    possible_ffmpeg.extend_from_slice(mft);
+    let head = rank_encoders(&possible_ffmpeg, decodable, preference)
+        .first()
+        .copied()
+        .filter(|candidate| candidate.api == EncoderApi::Mft);
+    head.into_iter().chain(
+        std::iter::once_with(move || {
+            let mut actual = probe();
+            actual.extend_from_slice(mft);
+            rank_encoders(&actual, decodable, preference)
+                .into_iter()
+                .filter(move |candidate| Some(*candidate) != head)
+        })
+        .flatten(),
+    )
+}
+
 /// Build the recorder's video encoder by walking the ranked candidate list
 /// until one opens. Returns the boxed encoder and the candidate that won so
 /// the caller can report it. Warns the user once if an explicit choice could
@@ -142,9 +185,22 @@ pub(super) fn build_encoder(
     events: &Sender<Event>,
 ) -> Result<(Box<dyn Encoder>, EncoderCandidate), String> {
     let preference = opts.video_encoder.preference();
-    let capabilities = encoder_capabilities();
-    let candidates = rank_encoders(&capabilities, &opts.decodable_codecs, preference);
-    if candidates.is_empty() {
+    let vendors = ffmpeg::adapter_vendors();
+    let ffmpeg = std::cell::OnceCell::new();
+    let mut candidates = lazy_ranked_encoders(
+        mft_capabilities_cached(),
+        &opts.decodable_codecs,
+        preference,
+        ffmpeg::potential_encoder_capabilities(vendors.as_deref()),
+        || {
+            ffmpeg
+                .get_or_init(|| ffmpeg_capabilities_with_path(vendors.as_deref()))
+                .1
+                .clone()
+        },
+    )
+    .peekable();
+    if candidates.peek().is_none() {
         return Err("init: no usable video encoder found on this system".into());
     }
 
@@ -152,18 +208,17 @@ pub(super) fn build_encoder(
         EncoderPreference::Explicit { backend, codec } => Some((backend, codec)),
         EncoderPreference::Auto => None,
     };
-    let ffmpeg_path = ffmpeg::locate();
     let mut last_err = String::new();
-    for candidate in &candidates {
+    for candidate in candidates {
         match open_candidate(
-            *candidate,
+            candidate,
             device,
             opts,
             in_w,
             in_h,
             enc_w,
             enc_h,
-            &ffmpeg_path,
+            ffmpeg.get().and_then(|(path, _)| path.as_deref()),
         ) {
             Ok(encoder) => {
                 // If the user forced a specific encoder/codec and we ended up
@@ -182,12 +237,12 @@ pub(super) fn build_encoder(
                             format!(
                                 "{:?} encoder unavailable ({reason}); using {} instead",
                                 opts.video_encoder,
-                                encoder_label(*candidate)
+                                encoder_label(candidate)
                             ),
                         );
                     }
                 }
-                return Ok((encoder, *candidate));
+                return Ok((encoder, candidate));
             }
             Err(e) => last_err = e,
         }
@@ -237,7 +292,7 @@ pub(super) fn open_candidate(
     in_h: u32,
     enc_w: u32,
     enc_h: u32,
-    ffmpeg_path: &Option<PathBuf>,
+    ffmpeg_path: Option<&std::path::Path>,
 ) -> Result<Box<dyn Encoder>, String> {
     match candidate.api {
         EncoderApi::Mft => {
@@ -258,9 +313,7 @@ pub(super) fn open_candidate(
             }
         }
         EncoderApi::Ffmpeg => {
-            let ffmpeg = ffmpeg_path
-                .as_deref()
-                .ok_or_else(|| "ffmpeg not located".to_string())?;
+            let ffmpeg = ffmpeg_path.ok_or_else(|| "ffmpeg not located".to_string())?;
             let encoder = match ffmpeg_conversion_path(candidate.backend) {
                 FfmpegConversionPath::Gpu => FfmpegVideoEncoder::new_on(
                     device,
@@ -292,6 +345,133 @@ pub(super) fn open_candidate(
             encoder
                 .map(|e| Box::new(e) as Box<dyn Encoder>)
                 .map_err(|e| e.to_string())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    const CODECS: [Codec; 3] = [Codec::H264, Codec::Hevc, Codec::Av1];
+    const BACKENDS: [EncoderBackend; 5] = [
+        EncoderBackend::Nvenc,
+        EncoderBackend::Amf,
+        EncoderBackend::QuickSync,
+        EncoderBackend::MfSoftware,
+        EncoderBackend::SvtAv1,
+    ];
+
+    fn capability(api: EncoderApi, backend: EncoderBackend, codec: Codec) -> EncoderCapability {
+        EncoderCapability {
+            api,
+            backend,
+            codecs: vec![codec],
+        }
+    }
+
+    #[test]
+    fn auto_h264_tries_first_ranked_mft_without_probing_ffmpeg() {
+        let mft = [capability(EncoderApi::Mft, EncoderBackend::Amf, Codec::H264)];
+        let possible = ffmpeg::potential_encoder_capabilities(Some(&[0x1002]));
+        let probed = Cell::new(false);
+        let mut ranked = lazy_ranked_encoders(
+            &mft,
+            &[Codec::H264],
+            EncoderPreference::Auto,
+            possible.clone(),
+            || {
+                probed.set(true);
+                possible
+            },
+        );
+
+        assert_eq!(ranked.next().unwrap().api, EncoderApi::Mft);
+        assert!(!probed.get());
+        assert_eq!(ranked.next().unwrap().api, EncoderApi::Ffmpeg);
+        assert!(probed.get());
+        assert_eq!(ranked.next().unwrap().backend, EncoderBackend::MfSoftware);
+        assert_eq!(ranked.next(), None);
+    }
+
+    #[test]
+    fn empty_probe_is_cached_for_the_same_identity() {
+        let identity = "external";
+        let first = ffmpeg_capability_slot(None, identity, ffmpeg::FfmpegProbe::default);
+        let next = ffmpeg_capability_slot(Some(&first), identity, || {
+            panic!("an empty capability result should be cached");
+        });
+        assert!(next.caps.is_empty());
+    }
+
+    #[test]
+    fn lazy_ranking_matches_eager_for_every_supported_capability_matrix() {
+        let possible = BACKENDS
+            .iter()
+            .flat_map(|&backend| {
+                CODECS.into_iter().filter_map(move |codec| {
+                    ffmpeg::encoder_name(backend, codec)
+                        .map(|_| capability(EncoderApi::Ffmpeg, backend, codec))
+                })
+            })
+            .collect::<Vec<_>>();
+        let mft = BACKENDS[..4]
+            .iter()
+            .map(|&backend| capability(EncoderApi::Mft, backend, Codec::H264))
+            .collect::<Vec<_>>();
+        let preferences = std::iter::once(EncoderPreference::Auto)
+            .chain(possible.iter().map(|cap| EncoderPreference::Explicit {
+                backend: cap.backend,
+                codec: cap.codecs[0],
+            }))
+            .collect::<Vec<_>>();
+
+        let subsets = |caps: &[EncoderCapability]| {
+            (0..1 << caps.len())
+                .map(|mask| {
+                    caps.iter()
+                        .enumerate()
+                        .filter(|(index, _)| mask & (1 << index) != 0)
+                        .map(|(_, cap)| cap.clone())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let all_mft = subsets(&mft);
+        for decode_mask in 0..1 << CODECS.len() {
+            let decodable = CODECS
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, codec)| (decode_mask & (1 << index) != 0).then_some(codec))
+                .collect::<Vec<_>>();
+            for &preference in &preferences {
+                // A non-decodable FFmpeg entry can only affect its explicit choice.
+                let relevant = possible
+                    .iter()
+                    .filter(|cap| {
+                        let codec = cap.codecs[0];
+                        decodable.contains(&codec)
+                            || preference == EncoderPreference::Explicit { backend: cap.backend, codec }
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for ffmpeg in subsets(&relevant) {
+                    for mft in &all_mft {
+                        let combined = [mft.as_slice(), ffmpeg.as_slice()].concat();
+                        let expected = rank_encoders(&combined, &decodable, preference);
+                        let actual = lazy_ranked_encoders(
+                            mft,
+                            &decodable,
+                            preference,
+                            possible.clone(),
+                            || ffmpeg.clone(),
+                        )
+                        .collect::<Vec<_>>();
+                        assert_eq!(actual, expected);
+                    }
+                }
+            }
         }
     }
 }
