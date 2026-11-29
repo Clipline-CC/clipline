@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::files::{
     CLIP_OWNERSHIP_MARKER_SUFFIX, OSU_ENRICHMENT_SUFFIX, clip_sidecar_path,
-    is_mp4, is_recording_mp4, recording_final_path,
+    is_mp4, is_recording_mp4, is_regular_sidecar, recording_final_path,
 };
 use crate::files::remove_file_if_exists;
 use crate::lock_session_mutations;
@@ -51,7 +51,7 @@ pub fn ensure_clip_owned(path: &Path) -> io::Result<bool> {
         }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
             let metadata = fs::symlink_metadata(&marker)?;
-            if metadata.is_file() && !crate::files::is_link_or_reparse_point(&metadata) {
+            if is_regular_sidecar(&metadata) {
                 Ok(false)
             } else {
                 Err(io::Error::new(
@@ -140,7 +140,7 @@ pub fn remove_clip_ownership_marker(path: &Path) -> io::Result<()> {
 
 pub(crate) fn is_managed_clip(path: &Path) -> bool {
     is_managed_clip_with(path, |proof| {
-        fs::symlink_metadata(proof).is_ok_and(|meta| crate::files::is_regular_sidecar(&meta))
+        fs::symlink_metadata(proof).is_ok_and(|meta| is_regular_sidecar(&meta))
     })
 }
 

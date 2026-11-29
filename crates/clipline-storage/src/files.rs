@@ -88,7 +88,9 @@ pub(crate) fn clip_sidecars(clip: &Path) -> io::Result<(Vec<PathBuf>, u64)> {
 }
 
 pub(crate) fn is_regular_sidecar(meta: &fs::Metadata) -> bool {
-    meta.is_file() && !is_link_or_reparse_point(meta)
+    // Cloud reparse points are still files and their metadata can be read
+    // without hydrating their contents.
+    meta.is_file() && !meta.file_type().is_symlink()
 }
 
 #[cfg(windows)]

@@ -10,7 +10,7 @@ use crate::empty_sessions::{
 };
 use crate::files::{
     clip_sidecars, is_cloud_placeholder, is_link_or_reparse_point, is_mp4, is_recording_mp4,
-    recording_final_path, remove_file_if_exists, visit_media_dirs,
+    is_regular_sidecar, recording_final_path, remove_file_if_exists, visit_media_dirs,
 };
 use crate::inventory::{collect_clips, delete_inventoried_clip_with};
 use crate::ownership::{
@@ -18,7 +18,7 @@ use crate::ownership::{
 };
 
 fn has_ownership_sidecar(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+    fs::symlink_metadata(path).is_ok_and(|meta| is_regular_sidecar(&meta))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

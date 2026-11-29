@@ -16,6 +16,10 @@ use crate::files::{
 };
 use crate::ownership::is_managed_clip_with;
 
+#[cfg(all(test, windows))]
+#[path = "windows/cloud_fixture.rs"]
+mod cloud_fixture;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageStatus {
     pub clip_count: usize,
@@ -108,12 +112,9 @@ pub(crate) fn collect_clips(
         if clip {
             entries.push((entry.path(), meta));
         } else {
-            // A cloud marker can prove ownership by name alone. Only
-            // regular sidecars participate in byte totals and deletion.
-            let bytes = is_regular_sidecar(&meta).then_some(meta.len());
             #[cfg(windows)]
             possible_aliases.insert(name.to_string_lossy().to_uppercase());
-            sidecar_candidates.insert(name, bytes);
+            sidecar_candidates.insert(name, meta.len());
         }
     }
     let sidecar = |path: &Path| {
@@ -126,9 +127,7 @@ pub(crate) fn collect_clips(
             // The directory controls case sensitivity. A folded spelling
             // only tells us whether the filesystem lookup is worth doing.
             let meta = fs::symlink_metadata(path).ok()?;
-            if meta.is_file() && !meta.file_type().is_symlink() {
-                return Some(is_regular_sidecar(&meta).then_some(meta.len()));
-            }
+            return is_regular_sidecar(&meta).then_some(meta.len());
         }
         None
     };
@@ -150,7 +149,7 @@ pub(crate) fn collect_clips(
         if !recording {
             for suffix in CLIP_SIDECAR_SUFFIXES {
                 let candidate = clip_sidecar_path(&path, suffix);
-                if let Some(Some(bytes)) = sidecar(&candidate) {
+                if let Some(bytes) = sidecar(&candidate) {
                     sidecar_bytes += bytes;
                     sidecars.push(candidate);
                 }
@@ -268,10 +267,117 @@ fn inventory_excludes_directories_named_like_sidecars() {
     let clip = write_owned(&dir, "clip.mp4", 17);
     let fake_sidecar = crate::clip_sidecar_path(&clip, crate::MARKERS_SUFFIX);
     fs::create_dir(&fake_sidecar).unwrap();
+    let unowned = dir.write("unowned.mp4", 29);
+    let fake_marker = clip_ownership_marker_path(&unowned).unwrap();
+    fs::create_dir(&fake_marker).unwrap();
     let clips = inventory(dir.path(), None).unwrap();
     assert_eq!(clips.len(), 1);
     assert!(!clips[0].sidecars.contains(&fake_sidecar));
     assert!(!crate::files::clip_sidecars(&clip).unwrap().0.contains(&fake_sidecar));
+    assert!(!crate::is_clip_owned(&unowned));
+    crate::delete_all_managed_media(dir.path()).unwrap();
+    assert!(!clip.exists());
+    assert!(fake_sidecar.is_dir());
+    assert!(unowned.is_file());
+    assert!(fake_marker.is_dir());
+}
+
+#[cfg(windows)]
+#[test]
+fn reparse_sidecars_prove_ownership_count_toward_quota_and_are_deleted() {
+    use std::os::windows::fs::MetadataExt;
+
+    const REPARSE: u32 = 0x400;
+    const ARCHIVE: u32 = 0x20;
+    let dir = TestDir::new("clipline-storage", "cloud-sidecars");
+    let _sync_root = match cloud_fixture::SyncRoot::register(dir.path()) {
+        Ok(root) => root,
+        // CI hosts may have a temporary volume without Cloud Files support.
+        Err(0x8007_0001 | 0x8007_0032 | 0x8007_017b) => {
+            eprintln!("Cloud Files is unavailable on the temporary volume");
+            return;
+        }
+        Err(result) => panic!("CfRegisterSyncRoot failed: {result:#010x}"),
+    };
+    let library = dir.path().join("clips");
+    fs::create_dir(&library).unwrap();
+    for wipe in [false, true] {
+        let clip = dir.write("clips/match.mp4", 17);
+        let mut sidecars = Vec::new();
+        for (index, suffix) in CLIP_SIDECAR_SUFFIXES.into_iter().enumerate() {
+            let sidecar = dir.write(&format!("clips/match{suffix}"), 100);
+            let offline = (index % 2 == 0) == wipe;
+            cloud_fixture::convert_to_placeholder(&sidecar, offline).unwrap();
+            let meta = fs::symlink_metadata(&sidecar).unwrap();
+            let iterator_meta = fs::read_dir(&library)
+                .unwrap()
+                .map(Result::unwrap)
+                .find(|entry| entry.path() == sidecar)
+                .unwrap()
+                .metadata()
+                .unwrap();
+            assert_eq!(
+                iterator_meta.file_attributes() & (REPARSE | ARCHIVE),
+                REPARSE | ARCHIVE
+            );
+            assert_eq!(is_cloud_placeholder(&meta), offline);
+            assert_eq!(is_cloud_placeholder(&iterator_meta), offline);
+            sidecars.push(sidecar);
+        }
+
+        assert!(crate::is_clip_owned(&clip));
+        assert!(!crate::ensure_clip_owned(&clip).unwrap());
+        assert_eq!(
+            crate::files::clip_sidecars(&clip).unwrap(),
+            (sidecars.clone(), 500)
+        );
+        assert_eq!(storage_status(&library, None).unwrap().total_bytes, 517);
+        if wipe {
+            crate::delete_all_managed_media(&library).unwrap();
+        } else {
+            // The MP4 alone fits. Counting sidecars must trigger quota GC.
+            assert_eq!(
+                crate::enforce_quota(&library, Some(17), None)
+                    .unwrap()
+                    .deleted_clips,
+                1
+            );
+        }
+        for path in sidecars.iter().chain(std::iter::once(&clip)) {
+            assert_eq!(
+                fs::symlink_metadata(path).unwrap_err().kind(),
+                ErrorKind::NotFound
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn inventory_and_wipe_exclude_junctions_named_like_sidecars() {
+    let dir = TestDir::new("clipline-storage", "sidecar-junction");
+    let outside = TestDir::new("clipline-storage", "outside-sidecar-junction");
+    let target = outside.write("external", 200);
+    let clip = write_owned(&dir, "clip.mp4", 17);
+    let junction = crate::clip_sidecar_path(&clip, crate::MARKERS_SUFFIX);
+    let result = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(&junction)
+        .arg(outside.path())
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    assert_eq!(inventory(dir.path(), None).unwrap()[0].total_bytes(), 17);
+    assert!(!crate::files::clip_sidecars(&clip).unwrap().0.contains(&junction));
+    crate::delete_all_managed_media(dir.path()).unwrap();
+    assert!(!clip.exists());
+    assert_eq!(fs::metadata(target).unwrap().len(), 200);
+    fs::remove_dir(junction).unwrap();
 }
 
 #[cfg(windows)]
@@ -301,16 +407,42 @@ fn quota_respects_sidecar_case_in_a_case_sensitive_directory() {
     assert!(unrelated.exists());
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn inventory_and_direct_sidecar_probe_exclude_links_to_external_files() {
     let dir = TestDir::new("clipline-storage", "sidecar-links");
     let outside = TestDir::new("clipline-storage", "outside-sidecar");
     let clip = write_owned(&dir, "clip.mp4", 17);
     let link = crate::clip_sidecar_path(&clip, crate::MARKERS_SUFFIX);
-    std::os::unix::fs::symlink(outside.write("external", 200), &link).unwrap();
+    let target = outside.write("external", 200);
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as symlink_file;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file;
+    #[cfg(windows)]
+    match symlink_file(&target, &link) {
+        // Windows requires Developer Mode or a privilege for file symlinks.
+        Err(error) if error.raw_os_error() == Some(1314) => {
+            eprintln!("file symlinks are unavailable");
+            return;
+        }
+        result => result.unwrap(),
+    }
+    #[cfg(unix)]
+    symlink_file(&target, &link).unwrap();
+    let unowned = dir.write("unowned.mp4", 29);
+    let linked_marker = clip_ownership_marker_path(&unowned).unwrap();
+    symlink_file(&target, &linked_marker).unwrap();
     assert_eq!(inventory(dir.path(), None).unwrap()[0].total_bytes(), 17);
     assert!(!crate::files::clip_sidecars(&clip).unwrap().0.contains(&link));
+    assert!(!crate::is_clip_owned(&unowned));
+    crate::delete_all_managed_media(dir.path()).unwrap();
+    assert!(!clip.exists());
+    assert!(unowned.is_file());
+    for path in [link, linked_marker] {
+        assert!(fs::symlink_metadata(path).unwrap().file_type().is_symlink());
+    }
+    assert_eq!(fs::metadata(target).unwrap().len(), 200);
 }
 
 #[test]
