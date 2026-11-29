@@ -152,28 +152,17 @@ function applyRenamedClip(oldClip, result) {
 var reviewSourceGeneration = 0;
 var reviewSourceErrorHandler = null;
 var reviewSeekState = PlayerCore.createLogicalSeekState();
-var audioPreviewQueue = PlayerCore.emptyAudioPreviewQueue();
 
 function reviewPlayheadTime() {
   return PlayerCore.logicalPlaybackTime(reviewSeekState, video.currentTime, clipDuration());
 }
 
-function reviewAudioTransportState() {
-  return {
-    currentTime: reviewPlayheadTime(),
-    playbackRate: video.playbackRate,
-    paused: video.paused,
-    ended: video.ended,
-  };
-}
-
-// Discards prepared (never promoted) sidecars. The output executor mutes and
-// disposes them; a promoted set is replaced by `promote` or `clearSidecars` instead.
-function disposeReviewAudioSidecarSet(sidecars) {
-  dispatchReviewAudioOutput({
-    type: "discard",
-    keys: (sidecars || []).map((sidecar) => sidecar.key),
-  });
+// The active sidecar keys as the reducer sees them (the drift timer and the
+// alignment gate read this).
+function activeReviewAudioSidecarKeys() {
+  return Object.entries(reviewAudioOutputState.instances)
+    .filter(([, instance]) => instance.role === "active")
+    .map(([key]) => key);
 }
 
 function clearReviewAudioDriftTimer() {
@@ -182,45 +171,21 @@ function clearReviewAudioDriftTimer() {
   reviewAudioDriftTimer = 0;
 }
 
+// The output mode belongs to the reducer (selection, promotion, rollback); the user
+// controls only mute and volume.
 function applyReviewAudioOutput() {
   dispatchReviewAudioOutput({
     type: "setOutput",
-    mode: reviewAudioMode,
     userMuted: reviewAudioMuted,
     volume: reviewAudioVolume,
   });
 }
 
+// Lifecycle clears (open, close, suspend, release): cancels the current request and
+// disposes the active set.
 function clearReviewAudioSidecars(mode = "direct") {
-  reviewAudioSidecarGeneration += 1;
   clearReviewAudioDriftTimer();
-  activeReviewAudioSidecars = [];
-  reviewAudioMode = mode;
   dispatchReviewAudioOutput({ type: "clearSidecars", mode });
-}
-
-async function syncReviewAudioSidecarSet(sidecars, options = {}) {
-  const videoState = options.videoState || reviewAudioTransportState();
-  const playPromises = [];
-  for (const { element: audio } of sidecars || []) {
-    const decision = PlayerCore.audioSidecarSyncDecision(
-      videoState,
-      {
-        currentTime: audio.currentTime,
-        duration: audio.duration,
-        ended: audio.ended,
-      },
-      { forceSeek: options.forceSeek === true },
-    );
-    if (decision.seekTime != null) audio.currentTime = decision.seekTime;
-    audio.playbackRate = decision.playbackRate;
-    if (decision.shouldPlay && options.allowPlayback !== false) {
-      if (audio.paused) playPromises.push(Promise.resolve(audio.play()));
-    } else if (!audio.paused) {
-      audio.pause();
-    }
-  }
-  await Promise.all(playPromises);
 }
 
 // Seeks the video through the seek gate: the reducer claims (mutes and pauses)
@@ -232,8 +197,9 @@ function seekReviewVideo(time) {
   if (!video.seeking) dispatchReviewAudioOutput({ type: "videoSeeked" });
 }
 
-function handleReviewAudioSidecarFailure(generation, error) {
-  if (generation !== reviewAudioSidecarGeneration) return;
+// The reducer rolled the active set back to direct (alignment retries exhausted or
+// play() rejected twice): follow it with the bookkeeping and the checkboxes.
+function handleReviewAudioSidecarFailure(error) {
   clearReviewAudioSidecars("direct");
   if (currentClip) {
     currentReviewAudioTrackIds = PlayerCore.directPlaybackAudioTrackIds(clipAudioTracks(currentClip));
@@ -242,16 +208,40 @@ function handleReviewAudioSidecarFailure(generation, error) {
   }
 }
 
-// The reducer rolled the active set back to direct (alignment retries exhausted or
-// play() rejected twice): follow it with the bookkeeping and the checkboxes.
+// A selection took effect: muted, direct, or a prepared set promoted after it
+// aligned. The DOM's last-good selection follows only these reports.
+function handleReviewAudioSelectionApplied(report) {
+  currentReviewAudioTrackIds = [...report.trackIds];
+  currentReviewAudioKey = report.selectionKey;
+  if (currentClip) setDeckStatus(audioSelectionLabel(currentClip), { transient: true });
+  refreshReviewAudioDriftTimer();
+}
+
+function handleReviewAudioFfmpegMissing(report) {
+  selectedAudioTrackIds = new Set(currentReviewAudioTrackIds);
+  renderAudioTrackPanel();
+  setDeckStatus("FFmpeg is needed to preview this audio selection.");
+  setDeckStatusAction("Install FFmpeg", () => {
+    void ensureFfmpegRuntime(() => {
+      if (!currentClip || currentClip.path !== report.clipPath) return;
+      selectedAudioTrackIds = new Set(report.trackIds);
+      renderAudioTrackPanel();
+      requestSelectedAudioPreview();
+    }).catch(() => {});
+  });
+}
+
 onReviewAudioReport = (command) => {
-  if (command.kind !== "rollback") return;
-  handleReviewAudioSidecarFailure(reviewAudioSidecarGeneration, command.detail);
+  if (command.kind === "selectionApplied") handleReviewAudioSelectionApplied(command);
+  else if (command.kind === "requestFailed") restoreAudibleAudioSelection(`audio preview failed: ${command.detail}`);
+  else if (command.kind === "ffmpegMissing") handleReviewAudioFfmpegMissing(command);
+  else if (command.kind === "rollback") handleReviewAudioSidecarFailure(command.detail);
 };
 
+// Drift ticks run while the video plays with an active set or a prepared set
+// aligning (they wake stalled seeks); the video's own timeupdate also ticks.
 function refreshReviewAudioDriftTimer() {
-  const shouldRun = reviewAudioMode === "sidecars"
-    && activeReviewAudioSidecars.length > 0
+  const shouldRun = (activeReviewAudioSidecarKeys().length > 0 || reviewAudioOutputState.request)
     && !video.paused
     && !video.ended;
   if (!shouldRun) {
@@ -263,87 +253,17 @@ function refreshReviewAudioDriftTimer() {
   }
 }
 
-async function prepareReviewAudioSidecars(sidecars, generation) {
-  const prepared = (sidecars || []).map((sidecar) => {
-    const { key, element } = createReviewAudioElement(sidecar.audioTrackId, sidecar.path);
-    return {
-      key,
-      audioTrackId: sidecar.audioTrackId,
-      path: sidecar.path,
-      element,
-      generation,
-    };
-  });
-
-  try {
-    await Promise.all(prepared.map((sidecar) => new Promise((resolve, reject) => {
-      const { element: audio } = sidecar;
-      const stale = () => generation !== reviewAudioSidecarGeneration;
-      const ready = () => stale() ? reject(new Error("stale audio sidecar")) : resolve();
-      const failed = () => reject(new Error(`could not load audio track ${sidecar.audioTrackId}`));
-      audio.addEventListener("canplay", ready, { once: true });
-      audio.addEventListener("error", failed, { once: true });
-      audio.load();
-      if (audio.readyState >= 3) ready();
-    })));
-    if (generation !== reviewAudioSidecarGeneration) throw new Error("stale audio sidecar");
-    await syncReviewAudioSidecarSet(prepared, { forceSeek: true, allowPlayback: false });
-    return prepared;
-  } catch (error) {
-    disposeReviewAudioSidecarSet(prepared);
-    throw error;
-  }
-}
-
-async function activatePreparedReviewAudioSidecars(prepared, request) {
-  if (!previewRequestStillCurrent(request)) throw new Error("stale audio selection");
-  const activationState = {
-    currentTime: reviewPlayheadTime(),
-    playbackRate: video.playbackRate,
-    paused: video.paused,
-    ended: video.ended,
-  };
-  await syncReviewAudioSidecarSet(prepared, {
-    forceSeek: true,
-    videoState: activationState,
-  });
-  if (!previewRequestStillCurrent(request)) throw new Error("stale audio selection");
-
-  const finalState = {
-    currentTime: reviewPlayheadTime(),
-    playbackRate: video.playbackRate,
-    paused: video.paused,
-    ended: video.ended,
-  };
-  await syncReviewAudioSidecarSet(prepared, {
-    forceSeek: true,
-    videoState: finalState,
-  });
-  if (!previewRequestStillCurrent(request)) throw new Error("stale audio selection");
-
-  // Promotion is atomic in the reducer: the previous set is muted, then disposed,
-  // and the prepared set becomes active, in one executor transition. Bookkeeping
-  // follows only a promotion the reducer accepted.
-  dispatchReviewAudioOutput({
-    type: "promote",
-    keys: prepared.map((sidecar) => sidecar.key),
-  });
-  const promoted = prepared.length > 0 && prepared.every((sidecar) => {
-    const instance = reviewAudioOutputState.instances[sidecar.key];
-    return instance && instance.role === "active";
-  });
-  if (!promoted) throw new Error("audio sidecars could not be promoted");
-  activeReviewAudioSidecars = prepared;
-  reviewAudioMode = "sidecars";
-  refreshReviewAudioDriftTimer();
-}
-
 function assignReviewVideoSource(path, options = {}) {
   clearReviewAudioSidecars("direct");
-  dispatchReviewAudioOutput({ type: "sourceChanged" });
   clearReviewSourceErrorHandler();
   const { resumeTime = 0, onLoadedMetadata = null } = options;
   const assignment = { sourceGeneration: ++reviewSourceGeneration };
+  // Selections and preparation results are current only for this clip and source.
+  dispatchReviewAudioOutput({
+    type: "sourceChanged",
+    clipPath: currentClip ? currentClip.path : null,
+    sourceGeneration: assignment.sourceGeneration,
+  });
   reviewSeekState = PlayerCore.beginSourceAssignment(
     reviewSeekState,
     assignment.sourceGeneration,
@@ -364,6 +284,9 @@ function assignReviewVideoSource(path, options = {}) {
     // is muted and realigned rather than left audible across the video's seek.
     if (decision.applyTime > 0) seekReviewVideo(decision.applyTime);
     else if (decision.applyTime != null) video.currentTime = decision.applyTime;
+    // A paused clip may have nothing else to wake the reducer once the video has
+    // metadata: sidecars that aligned before it can only be promoted now.
+    dispatchReviewAudioOutput({ type: "videoMetadata" });
     if (typeof onLoadedMetadata === "function") onLoadedMetadata(assignment);
   }, { once: true });
   reviewSourceErrorHandler = () => reportReviewSourceError(assignment);
@@ -389,9 +312,9 @@ function clearReviewSourceErrorHandler() {
 
 function releaseReviewVideoSource() {
   clearReviewAudioSidecars("direct");
-  dispatchReviewAudioOutput({ type: "sourceChanged" });
   clearReviewSourceErrorHandler();
   const sourceGeneration = ++reviewSourceGeneration;
+  dispatchReviewAudioOutput({ type: "sourceChanged", clipPath: null, sourceGeneration });
   reviewSeekState = PlayerCore.beginSourceAssignment(
     reviewSeekState,
     sourceGeneration,
@@ -425,129 +348,38 @@ function setReviewVideoSource(path, options = {}) {
   video.playbackRate = rate;
 }
 
-function cancelDesiredAudioPreview() {
-  audioPreviewQueue = PlayerCore.cancelAudioPreviewRequest(audioPreviewQueue);
-  reviewAudioSidecarGeneration += 1;
-}
-
 function restoreAudibleAudioSelection(message) {
   selectedAudioTrackIds = new Set(currentReviewAudioTrackIds);
   renderAudioTrackPanel();
   setDeckStatus(message, { transient: true });
 }
 
-function previewRequestStillCurrent(request) {
-  return Boolean(currentClip)
-    && currentClip.path === request.clipPath
-    && request.selectionKey === audioSelectionKey(currentClip)
-    && request.sourceGeneration === reviewSourceGeneration
-    && request.sidecarGeneration === reviewAudioSidecarGeneration;
-}
-
-async function runAudioPreviewRequest(request) {
-  let prepared = null;
-  let error = null;
-  try {
-    const protectedPreviewPaths = activeReviewAudioSidecars.map((sidecar) => sidecar.path);
-    const sidecars = await invoke("prepare_clip_audio_sidecars", {
-      request: {
-        path: request.clipPath,
-        audioTrackIds: request.trackIds,
-        protectedPreviewPaths,
-      },
-    });
-    if (previewRequestStillCurrent(request)) {
-      prepared = await prepareReviewAudioSidecars(sidecars, request.sidecarGeneration);
-    }
-  } catch (e) {
-    error = String(e);
-  }
-
-  const transition = PlayerCore.finishAudioPreviewRequest(
-    audioPreviewQueue,
-    request.revision,
-    error == null,
-  );
-  audioPreviewQueue = transition.state;
-
-  if (transition.apply && prepared && previewRequestStillCurrent(transition.apply)) {
-    try {
-      await activatePreparedReviewAudioSidecars(prepared, transition.apply);
-      prepared = null;
-      currentReviewAudioTrackIds = [...transition.apply.trackIds];
-      currentReviewAudioKey = transition.apply.selectionKey;
-      setDeckStatus(audioSelectionLabel(currentClip), { transient: true });
-    } catch (e) {
-      error = String(e);
-    }
-  }
-  if (prepared) {
-    disposeReviewAudioSidecarSet(prepared);
-    prepared = null;
-  }
-  if (error && !transition.start && previewRequestStillCurrent(request)) {
-    if (ffmpegRuntimeUnavailable(error)) {
-      selectedAudioTrackIds = new Set(currentReviewAudioTrackIds);
-      renderAudioTrackPanel();
-      setDeckStatus("FFmpeg is needed to preview this audio selection.");
-      setDeckStatusAction("Install FFmpeg", () => {
-        void ensureFfmpegRuntime(() => {
-          if (!currentClip || currentClip.path !== request.clipPath) return;
-          selectedAudioTrackIds = new Set(request.trackIds);
-          renderAudioTrackPanel();
-          requestSelectedAudioPreview();
-        }).catch(() => {});
-      });
-    } else {
-      restoreAudibleAudioSelection(`audio preview failed: ${error}`);
-    }
-  }
-
-  if (transition.start) void runAudioPreviewRequest(transition.start);
-}
-
+// Asks the reducer for the selected tracks. It decides from the kind (computed here
+// by the pure selection helpers) whether to switch at once (muted, direct, the set
+// already playing) or to prepare, align and then promote a new sidecar set.
 function requestSelectedAudioPreview() {
   const clip = currentClip;
   if (!clip) return;
   const tracks = clipAudioTracks(clip);
   const selected = selectedAudioTrackIdsForClip(clip);
+  const kind = selected.length === 0
+    ? "muted"
+    : PlayerCore.reviewSelectionNeedsPreview(tracks, selected) ? "sidecars" : "direct";
   const selectionKey = audioSelectionKey(clip, selected);
-  if (selected.length === 0) {
-    cancelDesiredAudioPreview();
-    clearReviewAudioSidecars("muted");
-    currentReviewAudioTrackIds = [];
-    currentReviewAudioKey = selectionKey;
-    setDeckStatus(audioSelectionLabel(clip), { transient: true });
-    return;
-  }
-  if (!PlayerCore.reviewSelectionNeedsPreview(tracks, selected)) {
-    cancelDesiredAudioPreview();
-    clearReviewAudioSidecars("direct");
-    currentReviewAudioTrackIds = [...selected];
-    currentReviewAudioKey = selectionKey;
-    setDeckStatus(audioSelectionLabel(clip), { transient: true });
-    return;
-  }
-  if (selectionKey === currentReviewAudioKey) {
-    cancelDesiredAudioPreview();
-    setDeckStatus(audioSelectionLabel(clip), { transient: true });
-    return;
-  }
-  const sidecarGeneration = ++reviewAudioSidecarGeneration;
-  const queued = PlayerCore.queueAudioPreviewRequest(audioPreviewQueue, {
+  dispatchReviewAudioOutput({
+    type: "selectTracks",
     clipPath: clip.path,
+    sourceGeneration: reviewSourceGeneration,
     trackIds: [...selected],
     selectionKey,
-    sourceGeneration: reviewSourceGeneration,
-    sidecarGeneration,
+    kind,
   });
-  audioPreviewQueue = queued.state;
-  setDeckStatus("switching audio tracks...");
-  if (queued.start) void runAudioPreviewRequest(queued.start);
+  const request = reviewAudioOutputState.request;
+  if (request && request.selectionKey === selectionKey) setDeckStatus("switching audio tracks...");
+  refreshReviewAudioDriftTimer();
 }
 
 async function releaseVideoFileHandle() {
-  cancelDesiredAudioPreview();
   clearReviewAudioSidecars("direct");
   video.pause();
   releaseReviewVideoSource();
@@ -569,7 +401,6 @@ function reviewAsyncWorkStillCurrent(
 
 function suspendReviewPlayback({ renderGallery = true } = {}) {
   setClipTitleEditing(false);
-  cancelDesiredAudioPreview();
   clearReviewAudioSidecars("direct");
   clearOverlayIdleCheck();
   video.pause();
@@ -796,7 +627,6 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
     activeGroupName = "";
     clearGroupPlaybackPreload();
   }
-  cancelDesiredAudioPreview();
   clearReviewAudioSidecars("direct");
   clearOverlayIdleCheck();
   reviewSeekState = PlayerCore.createLogicalSeekState();
@@ -841,7 +671,6 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
 
 function closeReview() {
   setClipTitleEditing(false);
-  cancelDesiredAudioPreview();
   clearReviewAudioSidecars("direct");
   clearOverlayIdleCheck();
   video.pause();

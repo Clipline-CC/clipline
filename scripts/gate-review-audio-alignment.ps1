@@ -21,13 +21,13 @@
     audio tracks, a track switch that never reaches sidecar mode, or playback that never starts
     are failures, never vacuous passes.
 
-    Slice 1 (the seek gate) fixes D1 and D2: scrubs and volume changes no longer unmute a seeking
-    sidecar. Until Slice 3 the gate still fails on D3: a track switch promotes the prepared set
-    and unmutes it before its seeks complete.
+    Slices 1-3 fix D1-D4: scrubs, volume changes and track switches (overlapping ones included)
+    never unmute a seeking or unaligned sidecar, so on the fixed code the gate must PASS.
 
 .PARAMETER Mutant
-    SkipClaim wraps the reducer in the page so it never holds an alignment claim. The gate must
-    FAIL with it; a gate that passes a reducer which skips the claim proves nothing.
+    SkipClaim wraps the reducer in the page so it never holds an alignment claim on an active
+    sidecar. The gate must FAIL with it, in the audit, not at setup; a gate that passes a reducer
+    which skips the claim proves nothing.
 
 .PARAMETER Exe
     clipline-app.exe to launch with DevTools enabled. Omit with -Attach to use a running instance.
@@ -139,7 +139,11 @@ $INSTALL = @"
   if ('$Mutant' === 'SkipClaim') {
     PlayerCore.audioOutputReduce = (state, event) => {
       const out = realReduce(state, event);
-      for (const instance of Object.values(out.state.instances)) instance.alignment = null;
+      // Active sidecars only: prepared ones must still settle, or the mutant would fail
+      // at setup (never promoting) instead of in the scrub audit it exists to test.
+      for (const instance of Object.values(out.state.instances)) {
+        if (instance.role === 'active') instance.alignment = null;
+      }
       return out;
     };
   }
@@ -229,14 +233,14 @@ try {
 "@
         $settled = Wait-Page "JSON.stringify([...currentReviewAudioTrackIds].sort()) === JSON.stringify($idsJson.slice().sort()) && JSON.stringify([...selectedAudioTrackIds].sort()) === JSON.stringify($idsJson.slice().sort())" 15000 "selection $idsJson to apply"
         if (-not $settled) { return "never applied ($clicked clicks)" }
-        return (Invoke-Page 'reviewAudioMode')
+        return (Invoke-Page 'reviewAudioOutputState.mode')
     }
 
     # --- Exercise 1: enter sidecar mode with every track ------------------------------------
     $all = @($clip.tracks)
     $mode = Select-Tracks $all
     if ($mode -ne 'sidecars') { Fail "selecting every track did not enter sidecar mode ($mode)"; throw "setup failed" }
-    $active = [int](Invoke-Page 'activeReviewAudioSidecars.length')
+    $active = [int](Invoke-Page "Object.values(reviewAudioOutputState.instances).filter((i) => i.role === 'active').length")
     if ($active -lt 2) { Fail "sidecar mode with $active active sidecars: the gate would measure too little"; throw "setup failed" }
     Pass "sidecar mode with $active active sidecars"
 
@@ -275,6 +279,34 @@ try {
     Invoke-ElementClick 'timeline' 0.2
     Start-Sleep -Milliseconds 800
 
+    # --- Exercise 5b: overlapping switches (D4) -----------------------------------------------
+    # Four selections 40 ms apart, with a scrub in the middle, never waiting for one to apply:
+    # every superseded request must be cancelled and only the last one may take effect.
+    $subsetJson = ConvertTo-Json @($subset) -Compress
+    $allJson = ConvertTo-Json @($all) -Compress
+    Invoke-Page @"
+(async () => {
+  const pick = (ids) => {
+    const want = new Set(ids);
+    for (const input of document.querySelectorAll('#audio-track-list input[data-track-id]')) {
+      if (input.checked !== want.has(input.dataset.trackId)) input.click();
+    }
+  };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  pick($subsetJson); await wait(40);
+  pick($allJson); await wait(40);
+  seekTo(clipDuration() * 0.45); await wait(40);
+  pick($subsetJson); await wait(40);
+  pick($allJson);
+  return true;
+})()
+"@ | Out-Null
+    if ((Wait-Page "!reviewAudioOutputState.request && reviewAudioOutputState.mode === 'sidecars' && JSON.stringify([...currentReviewAudioTrackIds].sort()) === JSON.stringify($allJson.slice().sort())" 20000 'overlapping switches to settle on every track')) {
+        Pass 'overlapping switches settled on the last selection'
+    }
+    $orphans = [int](Invoke-Page "[...reviewAudioElements.keys()].filter((k) => !reviewAudioOutputState.instances[k]).length")
+    if ($orphans -eq 0) { Pass 'no superseded sidecar element left behind' } else { Fail "$orphans sidecar elements outlived their request" }
+
     # --- Exercise 6: pause through the real control -------------------------------------------
     Invoke-Page "document.getElementById('play-toggle').click(), true" | Out-Null
     $desiredPlaying = $false
@@ -282,7 +314,7 @@ try {
 
     # --- Exercise 7: scrub while paused -------------------------------------------------------
     $pausedScrubs = 0
-    foreach ($fraction in 0.55, 0.35) {
+    foreach ($fraction in 0.85, 0.15) {
         $before = [double](Invoke-Page 'reviewPlayheadTime()')
         Invoke-ElementClick 'timeline' $fraction
         Start-Sleep -Milliseconds 650

@@ -6,7 +6,8 @@
 // applied synchronously, in one task, in three phases:
 //   1. mute every element whose new output is muted (and any element the reducer no
 //      longer knows about),
-//   2. run the reducer's commands (pause, seek, setRate, play, dispose, report),
+//   2. run the reducer's commands (create, startPrepare, pause, seek, setRate,
+//      play, dispose, report),
 //   3. unmute every element whose new output is audible.
 // Before the reducer sees an event, the executor attaches live samples of the video
 // and of every sidecar, taken at apply time: after every earlier transition (and its
@@ -17,8 +18,8 @@
 // It holds no decision logic of its own.
 
 var reviewAudioOutputState = PlayerCore.createAudioOutputState();
+// Element keys are issued by the reducer.
 var reviewAudioElements = new Map();
-var reviewAudioElementSeq = 0;
 // Set to an array (from DevTools or the alignment gate) to record every `muted`
 // write with its context; null in normal use.
 var reviewAudioAuditLog = null;
@@ -112,10 +113,40 @@ function disposeReviewAudioElement(key) {
   element.load();
 }
 
+// Prepares a selection's sidecar files (single-flight: the reducer starts one only
+// when none is in flight) and reports the result back to the reducer.
+function startReviewAudioPrepare(command) {
+  Promise.resolve(invoke("prepare_clip_audio_sidecars", {
+    request: {
+      path: command.clipPath,
+      audioTrackIds: command.trackIds,
+      protectedPreviewPaths: command.protectedPaths,
+    },
+  })).then((sidecars) => {
+    dispatchReviewAudioOutput({
+      type: "prepareFinished",
+      requestId: command.requestId,
+      files: (sidecars || []).map((sidecar) => ({ trackId: sidecar.audioTrackId, path: sidecar.path })),
+    });
+  }, (error) => {
+    const message = String(error);
+    dispatchReviewAudioOutput({
+      type: "prepareFailed",
+      requestId: command.requestId,
+      kind: ffmpegRuntimeUnavailable(message) ? "ffmpeg-missing" : "error",
+      error: message,
+    });
+  });
+}
+
 function runReviewAudioOutputCommands(commands) {
   for (const command of commands) {
     const element = command.key ? reviewAudioElements.get(command.key) : null;
-    if (command.type === "dispose") {
+    if (command.type === "create") {
+      createReviewAudioElement(command.key, command.path);
+    } else if (command.type === "startPrepare") {
+      startReviewAudioPrepare(command);
+    } else if (command.type === "dispose") {
       disposeReviewAudioElement(command.key);
     } else if (command.type === "pause") {
       if (element) element.pause();
@@ -131,7 +162,7 @@ function runReviewAudioOutputCommands(commands) {
     } else if (command.type === "play") {
       if (element) playReviewAudioElement(command.key, element, command.playId);
     } else if (command.type === "report") {
-      console.warn(`review audio output: ${command.detail}`);
+      if (command.detail) console.warn(`review audio output: ${command.detail}`);
       if (typeof onReviewAudioReport === "function") onReviewAudioReport(command);
     }
   }
@@ -167,23 +198,26 @@ function dispatchReviewAudioOutput(event) {
   }
 }
 
-// Creates a sidecar element, silent before it has a source, and registers it with
-// the reducer as pending. Returns its opaque key and the element.
-function createReviewAudioElement(trackId, path) {
-  // Resolve the source first, so a failure cannot leave a registered element behind.
-  const src = convertFileSrc(path);
-  const key = `sidecar-${++reviewAudioElementSeq}`;
+// Creates the element for a reducer-registered sidecar, silent before it has a
+// source, with every listener attached before `src` so no event can be missed.
+function createReviewAudioElement(key, path) {
+  let src;
+  try {
+    src = convertFileSrc(path);
+  } catch (error) {
+    dispatchReviewAudioOutput({ type: "instanceFailed", key });
+    return;
+  }
   const element = new Audio();
   element.muted = true;
   element.preload = "auto";
   element.addEventListener("canplay", () => {
     dispatchReviewAudioOutput({ type: "instanceReady", key, duration: element.duration });
   });
+  element.addEventListener("error", () => dispatchReviewAudioOutput({ type: "instanceFailed", key }));
   for (const type of ["seeked", "playing", "timeupdate"]) {
     element.addEventListener(type, () => dispatchReviewAudioOutput({ type: "snapshot", key }));
   }
   reviewAudioElements.set(key, element);
-  dispatchReviewAudioOutput({ type: "register", key, trackId, path });
   element.src = src;
-  return { key, element };
 }
