@@ -6,10 +6,9 @@
 //! so recovery only ever completes files this writer produced.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use super::track_state::TrackState;
 use super::{validate_track_configs, HybridMp4Writer};
 use crate::fragment::{fragment_moof_multi, mdat_header, FragSampleInfo, TrackRunInfo};
 use crate::init::{free_placeholder, ftyp, moov_init_multi, TrackConfig};
@@ -97,18 +96,12 @@ pub fn finalize_interrupted_recording<T: RecoveryTarget>(
     };
     let tracks = parse_init_moov(&init.bytes)?;
     let track_count = tracks.len();
-    let mut writer = HybridMp4Writer {
-        w: BufWriter::new(&mut *target),
-        copy_buf: Vec::new(),
-        tracks: tracks.into_iter().map(TrackState::new).collect(),
-        free_offset: ftyp.len() as u64,
-        next_sequence: 1,
-    };
+    let mut writer = HybridMp4Writer::from_parts(&mut *target, tracks, ftyp.len() as u64);
 
     let mut end = HEADER_LEN + init.len;
     let mut fragments = 0_u32;
     while let Some(fragment) = read_fragment(
-        writer.w.get_mut(),
+        writer.w.as_mut().unwrap().get_mut(),
         end,
         file_len,
         track_count,
@@ -133,10 +126,11 @@ pub fn finalize_interrupted_recording<T: RecoveryTarget>(
     }
     let discarded_tail_bytes = file_len - end;
     if discarded_tail_bytes > 0 {
-        writer.w.get_mut().set_len(end)?;
-        writer.w.get_mut().sync_data()?;
+        let target = writer.w.as_mut().unwrap().get_mut();
+        target.set_len(end)?;
+        target.sync_data()?;
     }
-    writer.w.seek(SeekFrom::Start(end))?;
+    writer.w.as_mut().unwrap().seek(SeekFrom::Start(end))?;
     writer.finalize_with_sync(|w| w.sync_data())?;
     Ok(InterruptedRecording::Finalized {
         fragments,

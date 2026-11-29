@@ -19,8 +19,11 @@ use self::track_state::TrackState;
 /// Streaming Hybrid MP4 writer (ddoc §10). While recording the file is a
 /// fragmented MP4 (crash-safe); `finalize()` turns it into a standard
 /// seekable MP4 in place. Supports N tracks (video + audio).
+/// A failed fragment write prevents further writes and finalization. The
+/// complete fragment prefix can still be recovered.
 pub struct HybridMp4Writer<W: Write + Seek> {
-    w: BufWriter<W>,
+    w: Option<BufWriter<W>>,
+    poisoned: bool,
     copy_buf: Vec<u8>,
     tracks: Vec<TrackState>,
     free_offset: u64,
@@ -90,13 +93,27 @@ impl<W: Write + Seek> HybridMp4Writer<W> {
         let free_offset = ftyp.len() as u64;
         w.write_all(&free_placeholder())?;
         w.write_all(&moov_init_multi(&tracks))?;
-        Ok(Self {
-            w: BufWriter::with_capacity(256 * 1024, w),
+        Ok(Self::from_parts(w, tracks, free_offset))
+    }
+
+    fn from_parts(w: W, tracks: Vec<TrackConfig>, free_offset: u64) -> Self {
+        Self {
+            w: Some(BufWriter::with_capacity(256 * 1024, w)),
+            poisoned: false,
             copy_buf: Vec::new(),
             tracks: tracks.into_iter().map(TrackState::new).collect(),
             free_offset,
             next_sequence: 1,
-        })
+        }
+    }
+
+    fn ensure_writable(&self) -> io::Result<()> {
+        if self.poisoned {
+            return Err(io::Error::other(
+                "MP4 writer is poisoned by a previous fragment failure",
+            ));
+        }
+        Ok(())
     }
 
     /// Single-track fragment write (original API; requires exactly 1 track).
@@ -122,6 +139,7 @@ impl<W: Write + Seek> HybridMp4Writer<W> {
         decode_time: u64,
         absorb_video_gap: bool,
     ) -> io::Result<()> {
+        self.ensure_writable()?;
         let state = self
             .tracks
             .get_mut(track_index)
@@ -163,6 +181,7 @@ impl<W: Write + Seek> HybridMp4Writer<W> {
     /// with the track list. Empty slices are allowed (track sat this
     /// fragment out).
     pub fn write_fragment_multi(&mut self, per_track: &[&[FragSample]]) -> io::Result<()> {
+        self.ensure_writable()?;
         let Some(info_storage) = fragment_info_storage(per_track, self.tracks.len())? else {
             return Ok(());
         };
@@ -180,6 +199,7 @@ impl<W: Write + Seek> HybridMp4Writer<W> {
         &mut self,
         per_track: &[&[FragSampleRef<'_>]],
     ) -> io::Result<()> {
+        self.ensure_writable()?;
         let Some(info_storage) = fragment_info_storage(per_track, self.tracks.len())? else {
             return Ok(());
         };
@@ -196,6 +216,7 @@ impl<W: Write + Seek> HybridMp4Writer<W> {
         source: &mut R,
         per_track: &[&[SourceSample]],
     ) -> io::Result<()> {
+        self.ensure_writable()?;
         let Some(info_storage) = fragment_info_storage(per_track, self.tracks.len())? else {
             return Ok(());
         };
@@ -210,6 +231,7 @@ impl<W: Write + Seek> HybridMp4Writer<W> {
         sources: &mut [&mut dyn ReadSeek],
         per_track: &[&[SourceSample]],
     ) -> io::Result<()> {
+        self.ensure_writable()?;
         if per_track.len() != self.tracks.len() || sources.len() != self.tracks.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -260,28 +282,31 @@ impl<W: Write + Seek> HybridMp4Writer<W> {
                 })
             })?;
 
-        let frag_start = self.w.stream_position()?;
         let moof = fragment_moof_multi(self.next_sequence, &runs).map_err(fragment_io_error)?;
         let mdat_header = mdat_header(total_payload);
+        let w = self.w.as_mut().unwrap();
         let result = (|| {
-            self.w.write_all(&moof)?;
-            self.w.write_all(&mdat_header)?;
+            let frag_start = w.stream_position()?;
+            w.write_all(&moof)?;
+            w.write_all(&mdat_header)?;
             for (track, samples) in info_storage.iter().enumerate() {
                 if !samples.is_empty() {
-                    write_payload(&mut self.w, track, &mut self.copy_buf)?;
+                    write_payload(w, track, &mut self.copy_buf)?;
                 }
             }
-            self.w.flush()
+            w.flush()?;
+            Ok(frag_start + moof.len() as u64 + mdat_header.len() as u64)
         })();
-        if let Err(error) = result {
-            let _ = self.w.flush();
-            return Err(error);
+        let result =
+            result.and_then(|payload_start| self.record_fragment(payload_start, info_storage));
+        if result.is_err() {
+            // Preserve the underlying sink for into_inner and discard the
+            // pending fragment bytes before BufWriter can retry them on drop.
+            let (inner, _) = self.w.take().unwrap().into_parts();
+            self.w = Some(BufWriter::with_capacity(0, inner));
+            self.poisoned = true;
         }
-
-        self.record_fragment(
-            frag_start + moof.len() as u64 + mdat_header.len() as u64,
-            info_storage,
-        )
+        result
     }
 
     /// Fold one written fragment into the final-moov bookkeeping. Shared with
@@ -321,26 +346,31 @@ impl<W: Write + Seek> HybridMp4Writer<W> {
         mut self,
         mut sync: impl FnMut(&mut W) -> io::Result<()>,
     ) -> io::Result<W> {
-        let moov_offset = self.w.stream_position()?;
+        self.ensure_writable()?;
         let moov = self.final_moov();
-        self.w.write_all(&moov)?;
-        self.w.flush()?;
-        sync(self.w.get_mut())?;
+        let mut w = self.w.take().unwrap();
+        let result = (|| {
+            let moov_offset = w.stream_position()?;
+            w.write_all(&moov)?;
+            w.flush()?;
+            sync(w.get_mut())?;
 
-        let hidden_span = moov_offset - self.free_offset;
-        self.w.seek(SeekFrom::Start(self.free_offset))?;
-        let mut hdr = Payload::new();
-        hdr.u32(1).bytes(b"mdat").u64(hidden_span);
-        self.w.write_all(&hdr.into_vec())?;
-        self.w.flush()?;
-        sync(self.w.get_mut())?;
-        Ok(self.w.into_parts().0)
+            let hidden_span = moov_offset - self.free_offset;
+            w.seek(SeekFrom::Start(self.free_offset))?;
+            let mut hdr = Payload::new();
+            hdr.u32(1).bytes(b"mdat").u64(hidden_span);
+            w.write_all(&hdr.into_vec())?;
+            w.flush()?;
+            sync(w.get_mut())
+        })();
+        let (inner, _) = w.into_parts();
+        result.map(|()| inner)
     }
 
     /// Abort without finalizing (crash-simulation / tests): hand back the
-    /// underlying writer with the fragmented layout intact.
+    /// underlying writer with the bytes already written to it.
     pub fn into_inner(self) -> W {
-        self.w.into_parts().0
+        self.w.unwrap().into_parts().0
     }
 
     fn final_moov(&self) -> Vec<u8> {
@@ -780,15 +810,16 @@ mod tests {
             vec![TrackConfig::Audio(audio_cfg())],
         )
         .unwrap();
-        let before = writer.w.get_ref().writes;
+        let before = writer.w.as_ref().unwrap().get_ref().writes;
         writer.write_fragment_multi_borrowed(&[&refs]).unwrap();
-        let writes = writer.w.get_ref().writes - before;
+        let sink = writer.w.as_ref().unwrap().get_ref();
+        let writes = sink.writes - before;
         assert!(
             writes < 20,
             "2000 packets should be batched, got {writes} writes"
         );
         assert_eq!(
-            writer.w.get_ref().flushes,
+            sink.flushes,
             1,
             "fragment flush must be explicit"
         );
@@ -813,17 +844,15 @@ mod tests {
             }],
         )
         .unwrap();
-        expected.w.write_all(&moof).unwrap();
-        expected.w.write_all(&mdat_header(2000 * 480)).unwrap();
+        let expected = expected.w.as_mut().unwrap();
+        expected.write_all(&moof).unwrap();
+        expected.write_all(&mdat_header(2000 * 480)).unwrap();
         for sample in &samples {
-            expected.w.write_all(&sample.data).unwrap();
+            expected.write_all(&sample.data).unwrap();
         }
-        expected.w.flush().unwrap();
-        assert_eq!(
-            writer.w.get_ref().data.get_ref(),
-            expected.w.get_ref().get_ref()
-        );
-        let boxes = walk(writer.w.get_ref().data.get_ref());
+        expected.flush().unwrap();
+        assert_eq!(sink.data.get_ref(), expected.get_ref().get_ref());
+        let boxes = walk(sink.data.get_ref());
         assert_eq!(boxes.last().unwrap().fourcc, *b"mdat");
         assert_eq!(writer.track_decode_time(0).unwrap(), 2000 * 960);
     }
@@ -832,8 +861,9 @@ mod tests {
     fn fragment_batch_propagates_write_and_flush_failures_without_advancing() {
         for flush_failure in [false, true] {
             let mut writer = HybridMp4Writer::new(CountedSink::default(), video_cfg()).unwrap();
-            writer.w.get_mut().fail_write = !flush_failure;
-            writer.w.get_mut().fail_flush = flush_failure;
+            let sink = writer.w.as_mut().unwrap().get_mut();
+            sink.fail_write = !flush_failure;
+            sink.fail_flush = flush_failure;
             let error = writer.write_fragment(&gop(0)).unwrap_err();
             assert!(error.to_string().contains(if flush_failure {
                 "fragment flush failure"
@@ -863,6 +893,46 @@ mod tests {
     }
 
     #[test]
+    fn fragment_failure_poisoning_discards_pending_bytes() {
+        for fail_flush in [false, true] {
+            let mut sink = CountedSink::default();
+            let mut writer = HybridMp4Writer::new(&mut sink, video_cfg()).unwrap();
+            let output = writer.w.as_mut().unwrap().get_mut();
+            output.fail_write = !fail_flush;
+            output.fail_flush = fail_flush;
+            assert!(writer.write_fragment(&gop(0)).is_err());
+
+            let output = writer.w.as_mut().unwrap().get_mut();
+            let committed = output.data.get_ref().len();
+            let writes = output.writes;
+            let flushes = output.flushes;
+            output.fail_write = false;
+            output.fail_flush = false;
+            assert!(writer.write_fragment(&[]).is_err());
+            assert!(writer.write_fragment(&gop(1)).is_err());
+            assert!(writer.set_track_decode_time(0, 3_000).is_err());
+            assert!(writer.finalize().is_err());
+            assert_eq!(sink.writes, writes);
+            assert_eq!(sink.flushes, flushes);
+            assert_eq!(sink.data.get_ref().len(), committed);
+        }
+    }
+
+    #[test]
+    fn failed_finalize_does_not_retry_buffered_writes_on_drop() {
+        let mut sink = CountedSink::default();
+        let mut writer = HybridMp4Writer::new(&mut sink, video_cfg()).unwrap();
+        writer.write_fragment(&gop(0)).unwrap();
+        let output = writer.w.as_mut().unwrap().get_mut();
+        let writes = output.writes;
+        let committed = output.data.get_ref().len();
+        output.fail_write = true;
+        assert!(writer.finalize().is_err());
+        assert_eq!(sink.writes, writes + 1);
+        assert_eq!(sink.data.get_ref().len(), committed);
+    }
+
+    #[test]
     fn write_fragment_multi_rejects_track_count_mismatch() {
         let mut w = HybridMp4Writer::new(Cursor::new(Vec::new()), video_cfg()).unwrap();
         let s1 = gop(0);
@@ -874,10 +944,10 @@ mod tests {
     #[test]
     fn write_fragment_multi_no_ops_on_all_empty() {
         let mut w = HybridMp4Writer::new(Cursor::new(Vec::new()), video_cfg()).unwrap();
-        let before = w.w.get_ref().position();
+        let before = w.w.as_ref().unwrap().get_ref().position();
         w.write_fragment_multi(&[&[]]).unwrap();
         assert_eq!(
-            w.w.get_ref().position(),
+            w.w.as_ref().unwrap().get_ref().position(),
             before,
             "nothing written for empty samples"
         );
@@ -916,12 +986,12 @@ mod tests {
             ],
         )
         .unwrap();
-        let before = w.w.get_ref().position();
+        let before = w.w.as_ref().unwrap().get_ref().position();
         let empty_v: &[FragSampleRef<'_>] = &[];
         let empty_a: &[FragSampleRef<'_>] = &[];
         w.write_fragment_multi_borrowed(&[empty_v, empty_a])
             .unwrap();
-        assert_eq!(w.w.get_ref().position(), before);
+        assert_eq!(w.w.as_ref().unwrap().get_ref().position(), before);
     }
 
     #[test]
@@ -943,11 +1013,11 @@ mod tests {
     fn write_fragment_multi_from_source_no_ops_on_all_empty() {
         let mut w = HybridMp4Writer::new(Cursor::new(Vec::new()), video_cfg()).unwrap();
         let mut source = Cursor::new(Vec::<u8>::new());
-        let before = w.w.get_ref().position();
+        let before = w.w.as_ref().unwrap().get_ref().position();
         let empty: &[SourceSample] = &[];
         w.write_fragment_multi_from_source(&mut source, &[empty])
             .unwrap();
-        assert_eq!(w.w.get_ref().position(), before);
+        assert_eq!(w.w.as_ref().unwrap().get_ref().position(), before);
     }
 
     #[test]
