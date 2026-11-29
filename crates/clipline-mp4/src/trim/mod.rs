@@ -264,6 +264,7 @@ pub(crate) fn selected_audio_tracks<'a>(
 
 // Keep even the last track's data comfortably inside a signed trun offset.
 const MAX_FRAGMENT_BYTES: u64 = 1 << 30;
+const MIN_KEYFRAME_FRAGMENT_SECONDS: u64 = 1;
 const MAX_FRAGMENT_SECONDS: u64 = 2;
 
 fn write_timed_frag_samples<W: Write + Seek>(
@@ -369,8 +370,7 @@ fn write_timed_samples<T, W: Write + Seek>(
             })
     };
     while let Some((first_track, first_start)) = next(&ranges) {
-        let time_limit =
-            u128::from(first_start) + u128::from(MAX_FRAGMENT_SECONDS) * scales[first_track];
+        let first_scale = scales[first_track];
         let mut payload = 0_u64;
         let mut run_count = 0;
         let mut sample_count = 0;
@@ -378,9 +378,15 @@ fn write_timed_samples<T, W: Write + Seek>(
             let range = &mut ranges[index];
             let (size, duration, sync) = meta(&samples[index][range.end]);
             let new_run = range.start == range.end;
+            let elapsed = u128::from(start) * first_scale - u128::from(first_start) * scales[index];
+            let ticks_per_second = first_scale * scales[index];
+            let discontinuity = !new_run && run_ends[index] != start;
+            let keyframe_boundary = !new_run && video[index] && sync;
             if sample_count != 0
-                && (u128::from(start) * scales[first_track] >= time_limit * scales[index]
-                    || !new_run && (run_ends[index] != start || video[index] && sync))
+                && (discontinuity
+                    || elapsed >= u128::from(MAX_FRAGMENT_SECONDS) * ticks_per_second
+                    || keyframe_boundary
+                        && elapsed >= u128::from(MIN_KEYFRAME_FRAGMENT_SECONDS) * ticks_per_second)
             {
                 break;
             }
@@ -489,6 +495,47 @@ mod tests {
         assert!(video[0].offset < audio[0].offset);
         assert!(audio[0].offset < video[10].offset);
         assert!(video[20].offset < audio[25].offset);
+    }
+
+    #[test]
+    fn remux_groups_all_keyframe_video_into_second_long_fragments() {
+        use crate::walker::{children, find, walk};
+
+        let TrackConfig::Video(video) = video_track() else {
+            unreachable!()
+        };
+        let samples: Vec<_> = (0..65)
+            .map(|frame| FragSample {
+                data: vec![frame],
+                duration: 3_000,
+                is_sync: true,
+            })
+            .collect();
+        let mut writer = HybridMp4Writer::new(Cursor::new(Vec::new()), video).unwrap();
+        writer.write_fragment(&samples).unwrap();
+        let input = writer.finalize().unwrap().into_inner();
+        let output = remux_with_selected_audio_tracks(&input, &[]).unwrap();
+        let top = walk(&output);
+        let hidden = &output[top[1].payload_offset as usize..top[2].offset as usize];
+        let sample_counts: Vec<_> = walk(hidden)
+            .iter()
+            .filter(|b| b.fourcc == *b"moof")
+            .map(|moof| {
+                let fields = children(hidden, moof);
+                let traf = find(&fields, b"traf").unwrap();
+                let fields = children(hidden, traf);
+                let trun = find(&fields, b"trun").unwrap().payload_offset as usize;
+                u32::from_be_bytes(hidden[trun + 4..trun + 8].try_into().unwrap())
+            })
+            .collect();
+        assert_eq!(sample_counts, [30, 30, 5]);
+        let movie = parse_movie(&output).unwrap();
+        assert_eq!(movie.tracks[0].samples.len(), samples.len());
+        assert!(movie.tracks[0]
+            .samples
+            .iter()
+            .enumerate()
+            .all(|(index, sample)| sample.is_sync && sample.start_ticks == index as u64 * 3_000));
     }
 
     #[test]
