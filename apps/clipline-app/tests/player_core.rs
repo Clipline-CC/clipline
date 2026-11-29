@@ -797,6 +797,40 @@ fn indexed_plays_match_a_linear_scan_with_intervals_and_point_events() {
 }
 
 #[test]
+fn rebuilt_play_rail_clears_the_previous_timeline_selection() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(r#"
+      var $ = () => ({hidden: false});
+      var playActiveIndex = PlayerCore.playActiveIndex;
+      var plays = PlayerCore.normalizedPlays([
+        {t_start_s: 1, t_end_s: 10}, {t_start_s: 11, t_end_s: 20},
+      ]);
+      var normalizedReviewPlays = () => plays;
+      var item = active => ({
+        active, scrolled: 0, current: String(active),
+        classList: {},
+        setAttribute(name, value) { if (name === 'aria-current') this.current = value; },
+        scrollIntoView() { this.scrolled++; },
+      });
+      var makeItem = active => {
+        const node = item(active);
+        node.classList.toggle = (_, value) => { node.active = value; };
+        return node;
+      };
+      var oldBlock = makeItem(true), newBlock = makeItem(false), newRow = makeItem(false);
+      var timelinePlayBlocks = new Map([[0, oldBlock], [1, newBlock]]);
+      var activeTimelinePlayIndex = 0, dragging = 'scrub';
+    "#)).unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/library-rails.js");
+    ctx.eval(Source::from_bytes(&fs::read_to_string(path).unwrap())).unwrap();
+    ctx.eval(Source::from_bytes(r#"
+      gamePlayRows = [makeItem(false), newRow];
+      syncGamePlayRail(12, {force: true});
+    "#)).unwrap();
+    assert_eq!(eval_json(&mut ctx, "[oldBlock.active, oldBlock.current, newBlock.active, newRow.current, newRow.scrolled]"), r#"[false,"false",true,"true",0]"#);
+}
+
+#[test]
 fn timeline_time_maps_pointer_x_to_clip_time() {
     let mut ctx = player_core_context();
     assert_eq!(

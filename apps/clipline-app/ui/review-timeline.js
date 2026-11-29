@@ -412,6 +412,7 @@ function markerImageForKind(kind, presentation) {
 var cachedReviewTimelineData = null;
 var renderedMarkerPanel = null;
 var timelinePlayBlocks = new Map();
+var activeTimelinePlayIndex = -1;
 
 function reviewTimelineData() {
   const path = currentClip?.path;
@@ -488,6 +489,7 @@ function renderPlayBlocks() {
   if (layer.parentElement !== timeline) timeline.appendChild(layer);
   bindTimelineButtons(layer, ".play-block", playTimelineBlock);
   timelinePlayBlocks.clear();
+  activeTimelinePlayIndex = activeGamePlayIndex;
   const fragment = document.createDocumentFragment();
   const dur = clipDuration();
   if (!(dur > 0)) {

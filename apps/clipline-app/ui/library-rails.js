@@ -443,9 +443,10 @@ function syncGamePlayRail(currentTime = video.currentTime || 0, options = {}) {
   const selectedIndex = selectedGamePlayIndexForTime(currentTime, options);
   const next = playActiveIndex(normalizedReviewPlays(), currentTime, selectedIndex, true);
   if (next === activeGamePlayIndex && !options.force) return;
-  if (next !== activeGamePlayIndex) {
-    setReviewItemActive(gamePlayRows[activeGamePlayIndex], false);
-    setReviewItemActive(timelinePlayBlocks.get(activeGamePlayIndex), false);
+  if (next !== activeGamePlayIndex) setReviewItemActive(gamePlayRows[activeGamePlayIndex], false);
+  if (next !== activeTimelinePlayIndex) {
+    setReviewItemActive(timelinePlayBlocks.get(activeTimelinePlayIndex), false);
+    activeTimelinePlayIndex = next;
   }
   activeGamePlayIndex = next;
   const row = gamePlayRows[next];
