@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -393,27 +393,29 @@ fn stream_redacted_log(
 
     let read_error = |error| format!("read diagnostic snapshot {path:?}: {error}");
     let mut reader = BufReader::new(File::open(path).map_err(read_error)?);
-    let mut record = String::new();
+    let mut raw = Vec::new();
     let mut digest = sha2::Sha256::new();
     let mut bytes = 0;
     loop {
-        let limit = (MAX_RECORD_BYTES + 1 - record.len()) as u64;
+        let limit = (MAX_RECORD_BYTES + 1 - raw.len()) as u64;
         let read = (&mut reader)
             .take(limit)
-            .read_line(&mut record)
+            .read_until(b'\n', &mut raw)
             .map_err(read_error)?;
-        if record.len() > MAX_RECORD_BYTES {
+        if raw.len() > MAX_RECORD_BYTES {
             return Err(format!(
                 "diagnostic snapshot {path:?} contains a record over {MAX_RECORD_BYTES} bytes"
             ));
         }
-        if let Some(redacted) = redactor.redact_record(&record, read == 0) {
+        let record = std::str::from_utf8(&raw)
+            .map_err(|error| read_error(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+        if let Some(redacted) = redactor.redact_record(record, read == 0) {
             output
                 .write_all(redacted.as_bytes())
                 .map_err(|error| format!("write diagnostic snapshot {path:?}: {error}"))?;
             digest.update(redacted.as_bytes());
             bytes += redacted.len() as u64;
-            record.clear();
+            raw.clear();
         }
         if read == 0 {
             break;
@@ -625,15 +627,23 @@ mod tests {
     }
 
     #[test]
-    fn slice3_log_stream_caps_unterminated_records() {
+    fn slice3_log_stream_caps_records_before_utf8_decoding() {
+        let limit = 1024 * 1024;
         let directory = TestDir::new("clipline-app", "support-log-record-cap");
         let log = directory.path().join("clipline.log");
-        std::fs::write(&log, vec![b'x'; 1024 * 1024 + 1]).unwrap();
         let redactor = BundleRedactor::from_settings(&AppSettings::default());
-        let mut output = Vec::new();
-        let error = stream_redacted_log(&mut output, &log, &redactor).unwrap_err();
-        assert!(error.contains("record over"));
-        assert!(output.is_empty());
+        let continued = " Authorization:\n";
+        for contents in [
+            "x".repeat(limit + 1),
+            "é".repeat(limit / 2 + 1),
+            "x".repeat(limit - continued.len()) + continued + "é\n",
+        ] {
+            std::fs::write(&log, contents).unwrap();
+            let mut output = Vec::new();
+            let error = stream_redacted_log(&mut output, &log, &redactor).unwrap_err();
+            assert!(error.contains("record over 1048576 bytes"), "{error}");
+            assert!(output.is_empty());
+        }
     }
     #[test]
     fn configured_report_url_is_the_exact_official_intake_route() {

@@ -159,7 +159,11 @@ fn preview_mip_texture(
 
     let format = DXGI_FORMAT_B8G8R8A8_UNORM;
     let source_desc = d3d11::texture_desc(source);
-    if source_desc.Format != format || source_desc.SampleDesc.Count != 1 {
+    if source_desc.Format != format
+        || source_desc.SampleDesc.Count != 1
+        || width > source_desc.Width
+        || height > source_desc.Height
+    {
         return None;
     }
     // SAFETY: capability query on the preview's live device.
@@ -232,6 +236,8 @@ pub fn downscale_image_thumbnail(
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::SHCreateMemStream;
 
+    const MAX_SOURCE_DIMENSION: u32 = 16_384;
+
     u32::try_from(bytes.len()).ok()?;
     let _apartment = init_winrt().ok()?;
     // SAFETY: COM is initialized on this thread and the stream, decoder and
@@ -247,7 +253,12 @@ pub fn downscale_image_thumbnail(
         let frame = decoder.GetFrame(0).ok()?;
         let (mut width, mut height) = (0, 0);
         frame.GetSize(&mut width, &mut height).ok()?;
-        if width == 0 || height == 0 || width.max(height) <= resize_threshold {
+        let source_side = width.max(height);
+        if width == 0
+            || height == 0
+            || source_side <= resize_threshold
+            || source_side > MAX_SOURCE_DIMENSION
+        {
             return None;
         }
         let (width, height) = fit_within(width, height, max_side, max_side);
