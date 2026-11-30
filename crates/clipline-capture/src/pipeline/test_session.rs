@@ -7,7 +7,7 @@ use std::io;
 use std::sync::{Arc, mpsc};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use super::recorder::Recorder;
-use super::session::{WriteSeek, try_reserve_queue_bytes, write_full_session_segment};
+use super::session::{FullSessionTarget, SyncWriteSeek, try_reserve_queue_bytes, write_full_session_segment};
 
     #[test]
     fn full_session_sink_keeps_segments_evicted_from_replay_ring() {
@@ -35,6 +35,77 @@ use super::session::{WriteSeek, try_reserve_queue_bytes, write_full_session_segm
         );
     }
 
+
+
+    #[test]
+    fn full_session_syncs_on_the_writer_thread_and_propagates_sync_failure() {
+        struct SyncWriter {
+            bytes: std::io::Cursor<Vec<u8>>,
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl io::Write for SyncWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.bytes.write(buf)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.bytes.flush()
+            }
+        }
+
+        impl io::Seek for SyncWriter {
+            fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+                self.bytes.seek(pos)
+            }
+        }
+
+        impl SyncWriteSeek for SyncWriter {
+            fn sync_data(&self) -> io::Result<()> {
+                assert_eq!(std::thread::current().name(), Some("clipline-full-session-writer"));
+                if self.calls.fetch_add(1, Ordering::Relaxed) == 1 {
+                    return Err(io::Error::other("test sync failure"));
+                }
+                Ok(())
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut recorder = Recorder::new(MockCapture::new(30, 30), MockEncoder::new(30, 30), usize::MAX);
+        let writer = SyncWriter {
+            bytes: std::io::Cursor::new(Vec::new()),
+            calls: Arc::clone(&calls),
+        };
+        recorder.start_full_session_with_limits(Box::new(writer), usize::MAX, 2).unwrap();
+        recorder.run_to_end().unwrap();
+        assert_eq!(recorder.finish_full_session().unwrap_err().to_string(), "test sync failure");
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_full_session_started_between_gops_uses_midstream_opus_pre_skip() {
+        let dir = TestDir::new("clipline-pipeline", "midstream-full-session");
+        let path = dir.path().join("session.mp4");
+        let mut rec = Recorder::new(MockCapture::new(90, 30), MockEncoder::new(30, 30), usize::MAX)
+            .with_audio(Box::new(MockAudioSource::new(48_000, 20)));
+
+        // Preserve the current GOP at the first start, including stream priming.
+        assert!(rec.step().unwrap());
+        rec.start_full_session(std::fs::File::create(&path).unwrap()).unwrap();
+        for _ in 0..30 {
+            assert!(rec.step().unwrap());
+        }
+        assert_eq!(rec.finish_full_session().unwrap().unwrap().start_s, 0.0);
+        assert_eq!(first_opus_pre_skip(&std::fs::read(&path).unwrap()), 312);
+
+        rec.start_full_session(std::fs::File::create(&path).unwrap()).unwrap();
+        rec.run_to_end().unwrap();
+        assert_eq!(rec.finish_full_session().unwrap().unwrap().start_s, 1.0);
+        assert_eq!(
+            first_opus_pre_skip(&std::fs::read(&path).unwrap()),
+            super::storage::MID_STREAM_REPLAY_OPUS_PRE_SKIP
+        );
+    }
 
     #[test]
     fn a_live_full_session_reports_the_start_its_summary_will_report() {
@@ -76,7 +147,7 @@ use super::session::{WriteSeek, try_reserve_queue_bytes, write_full_session_segm
                 audio: Vec::new(),
             })
         };
-        let mut target: Option<Box<dyn WriteSeek>> =
+        let mut target: Option<Box<dyn SyncWriteSeek>> =
             Some(Box::new(std::io::Cursor::new(Vec::new())));
         let mut writer = None;
         let mut origin = None;
@@ -124,7 +195,7 @@ use super::session::{WriteSeek, try_reserve_queue_bytes, write_full_session_segm
                 audio: Vec::new(),
             })
         };
-        let mut target: Option<Box<dyn WriteSeek>> =
+        let mut target: Option<Box<dyn SyncWriteSeek>> =
             Some(Box::new(std::io::Cursor::new(Vec::new())));
         let mut writer = None;
         let mut origin = None;
@@ -269,7 +340,7 @@ use super::session::{WriteSeek, try_reserve_queue_bytes, write_full_session_segm
             usize::MAX,
         );
 
-        rec.start_full_session_with_limits(std::io::Cursor::new(Vec::new()), 1, 1)
+        rec.start_full_session_with_limits(Box::new(std::io::Cursor::new(Vec::new())), 1, 1)
             .unwrap();
         rec.run_to_end()
             .expect("full-session backpressure must not stop replay capture");
@@ -313,7 +384,7 @@ use super::session::{WriteSeek, try_reserve_queue_bytes, write_full_session_segm
             MockEncoder::new(30, 30),
             usize::MAX,
         );
-        rec.start_full_session_with_limits(writer, usize::MAX, 1)
+        rec.start_full_session_with_limits(Box::new(FullSessionTarget(writer)), usize::MAX, 1)
             .unwrap();
 
         for _ in 0..31 {

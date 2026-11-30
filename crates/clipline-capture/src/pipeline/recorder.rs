@@ -10,9 +10,9 @@ use clipline_mp4::{HybridMp4Writer, TrackConfig};
 use super::mux::{write_disk_replay_segment, write_memory_replay_segment};
 use super::seal::{drop_audio_before_timeline, sealed_video_durations};
 use super::session::{
-    FullSessionSegment, FullSessionSink, FullSessionSummary, FullSessionWriteMsg, WriteSeek,
-    finish_full_session_writer, release_message_reservation, spawn_full_session_writer,
-    try_reserve_queue_bytes,
+    FullSessionSegment, FullSessionSink, FullSessionSummary, FullSessionTarget,
+    FullSessionWriteMsg, SyncWriteSeek, finish_full_session_writer, release_message_reservation,
+    spawn_full_session_writer, try_reserve_queue_bytes,
 };
 use super::storage::{
     FULL_SESSION_QUEUE_MAX_BYTES, FULL_SESSION_QUEUE_MAX_SEGMENTS,
@@ -165,11 +165,11 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         }
         if self.pending.is_empty()
             && self.video_start_pts_s.is_none()
-            && self.pending_payload_bytes() > 0
+            && self.pre_keyframe_bytes > 0
         {
             return Err(EncodeError::Backend(format!(
                 "encoder ended before producing an initial keyframe ({} bytes were dropped before the first keyframe)",
-                self.pending_payload_bytes()
+                self.pre_keyframe_bytes
             ))
             .into());
         }
@@ -234,15 +234,15 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
 
     pub fn start_full_session<W: Write + Seek + Send + 'static>(&mut self, w: W) -> io::Result<()> {
         self.start_full_session_with_limits(
-            w,
+            Box::new(FullSessionTarget(w)),
             FULL_SESSION_QUEUE_MAX_BYTES,
             FULL_SESSION_QUEUE_MAX_SEGMENTS,
         )
     }
 
-    pub(crate) fn start_full_session_with_limits<W: Write + Seek + Send + 'static>(
+    pub(crate) fn start_full_session_with_limits(
         &mut self,
-        w: W,
+        target: Box<dyn SyncWriteSeek>,
         max_queue_bytes: usize,
         max_queue_segments: usize,
     ) -> io::Result<()> {
@@ -263,8 +263,7 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
                 "full session queue limits must be non-zero",
             ));
         }
-        let (tx, join, queued_bytes) =
-            spawn_full_session_writer(Box::new(w) as Box<dyn WriteSeek>, max_queue_segments)?;
+        let (tx, join, queued_bytes) = spawn_full_session_writer(target, max_queue_segments)?;
         self.full_session = Some(FullSessionSink {
             tx,
             join,
@@ -583,6 +582,15 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
             return;
         }
         let start_s = seg.pts_start_s;
+        if sink.start_s.is_none()
+            && self
+                .video_start_pts_s
+                .is_some_and(|origin| (start_s - origin).abs() > 1e-9)
+        {
+            for cfg in &mut sink.audio_cfgs {
+                cfg.pre_skip = MID_STREAM_REPLAY_OPUS_PRE_SKIP;
+            }
+        }
         let end_s = seg.pts_end_s();
         let video_cfg = sink
             .video_cfg

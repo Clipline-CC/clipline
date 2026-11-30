@@ -11,7 +11,7 @@ pub(crate) const MAX_PENDING_GOP_BYTES: usize = 64 * 1024 * 1024;
 /// broken encoder from retaining an arbitrarily long video/audio segment.
 pub(crate) const MAX_PENDING_GOP_DURATION_S: f64 = 10.0;
 pub(crate) const FULL_SESSION_QUEUE_MAX_BYTES: usize = 128 * 1024 * 1024;
-pub(crate) const FULL_SESSION_QUEUE_MAX_SEGMENTS: usize = 8;
+pub(crate) const FULL_SESSION_QUEUE_MAX_SEGMENTS: usize = 32;
 pub(crate) const MID_STREAM_REPLAY_OPUS_PRE_SKIP: u16 = 960; // One 20 ms Opus frame at 48 kHz.
 
 #[derive(Debug, thiserror::Error)]
