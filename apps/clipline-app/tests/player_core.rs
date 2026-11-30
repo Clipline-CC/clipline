@@ -1093,14 +1093,21 @@ fn cloud_review_download_cannot_replace_a_newer_open_request() {
     let mut ctx = player_core_context();
     ctx.eval(Source::from_bytes(r#"
       var reviewOpenGeneration = 0;
-      var clipsCache = [], downloads = [], opened = [], notices = [];
+      var clipsCache = [], downloads = [], opened = [], notices = [], rejects = [];
+      var errorDisplay = { textContent: "" };
+      var $ = () => errorDisplay;
       var captureForegroundWork = () => 1;
       var isForegroundWorkCurrent = () => true;
       var cloudAccountKey = () => "account";
       var setNotice = (message) => notices.push(message);
-      var clearCloudDownloadNotice = () => {};
+      var clearCloudDownloadNotice = () => {
+        if (notices.at(-1) === "downloading cloud clip…") setNotice("");
+      };
       var openClip = (clip) => { reviewOpenGeneration++; opened.push(clip.path); };
-      var invoke = () => new Promise(resolve => downloads.push(resolve));
+      var invoke = () => new Promise((resolve, reject) => {
+        downloads.push(resolve);
+        rejects.push(reject);
+      });
     "#)).unwrap();
     ctx.eval(Source::from_bytes(include_str!("../ui/cloud.js"))).unwrap();
     eval(&mut ctx, r#"
@@ -1123,6 +1130,15 @@ fn cloud_review_download_cannot_replace_a_newer_open_request() {
     "#);
     ctx.run_jobs().unwrap();
     assert_eq!(eval_json(&mut ctx, "opened"), r#"["second.mp4","local.mp4"]"#);
+    eval(&mut ctx, r#"
+      openCloudEntryInApp({ remote_clip_id: "failed" });
+      rejects[3]("network unavailable");
+    "#);
+    ctx.run_jobs().unwrap();
+    assert_eq!(
+        eval_json(&mut ctx, "[errorDisplay.textContent, notices.at(-1)]"),
+        r#"["Could not play cloud clip: network unavailable",""]"#
+    );
 }
 
 #[test]

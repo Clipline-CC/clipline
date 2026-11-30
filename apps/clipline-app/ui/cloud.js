@@ -419,8 +419,8 @@ async function openCloudEntryInApp(entry) {
   } catch (e) {
     if (!isForegroundWorkCurrent(lifecycleWork)) return;
     if (!isCurrent()) return;
-    $("error").textContent = String(e);
-    setNotice("could not play cloud clip", { transient: true });
+    clearCloudDownloadNotice();
+    $("error").textContent = `Could not play cloud clip: ${String(e)}`;
   }
 }
 

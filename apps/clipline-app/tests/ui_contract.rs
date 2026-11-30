@@ -7567,6 +7567,16 @@ fn glows_and_meters_avoid_per_frame_layout_and_paint() {
     let css = styles_css();
     assert_eq!(css_decl_value(css_rule_body(&css, ":root"), "--danger"), Some("var(--rec)"));
     assert_eq!(css_decl_value(css_rule_body(&css, ".error-text"), "color"), Some("var(--rec)"));
+    assert_eq!(
+        css_decl_value(css_rule_body(&css, ".rail-game.active"), "isolation"),
+        Some("isolate"),
+        "the glow needs its own tile stacking context"
+    );
+    assert_eq!(
+        css_decl_value(css_rule_body(&css, ".rail-game.active::before"), "z-index"),
+        Some("-1"),
+        "the glow must paint behind the icon"
+    );
     for (selector, animation, paint) in [
         (".rail-game.active::before", "rail-glow-pulse", "filter:"),
         ("button.primary.settings-save-glow::after", "settings-save-glow", "box-shadow:"),
@@ -7633,7 +7643,9 @@ fn settings_sync_and_region_drag_keep_expensive_work_off_hot_events() {
     assert!(main.contains("scheduleSettingsDraftSync()") && main.contains("closest(\"#settings-panel-support\")"));
     let move_region = js_function_body(&settings, "moveRegionDrag");
     assert!(move_region.contains("requestAnimationFrame("));
-    assert!(!move_region.contains("renderRegionPicker(") && !move_region.contains("syncSettingsDraftFromForm("));
+    for slow_call in ["renderRegionEditor(", "setRegion(", "syncSettingsDraftFromForm("] {
+        assert!(!move_region.contains(slow_call), "region dragging must avoid {slow_call}");
+    }
     assert!(js_function_body(&settings, "endRegionDrag").contains("syncSettingsDraftFromForm()"));
     assert!(js_function_body(&settings, "addCustomGameFromWindow").contains("uniqueCustomGameId(name)"));
     assert!(js_function_body(&settings, "refreshOsuApiStatus").contains("osuStatusGeneration"));

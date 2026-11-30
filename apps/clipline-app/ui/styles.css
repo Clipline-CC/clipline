@@ -1454,6 +1454,7 @@ label span { white-space: nowrap; }
   box-shadow: none;
   color: var(--text);
   overflow: visible;
+  isolation: isolate;
 }
 .rail-game.active > img,
 .rail-game.active > .placeholder {
@@ -1465,6 +1466,7 @@ label span { white-space: nowrap; }
   content: "";
   position: absolute;
   inset: -6px;
+  z-index: -1;
   border-radius: inherit;
   background: radial-gradient(ellipse, rgba(var(--accent-rgb), 0.68), transparent 72%);
   pointer-events: none;
