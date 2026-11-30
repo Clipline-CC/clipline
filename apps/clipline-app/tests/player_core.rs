@@ -919,6 +919,63 @@ fn superseded_review_copy_cannot_clear_the_newer_copy_feedback() {
 }
 
 #[test]
+fn finished_export_refreshes_the_foreground_library_after_leaving_review() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(include_str!("../ui/window-lifecycle-core.js")))
+        .unwrap();
+    ctx.eval(Source::from_bytes(r#"
+      var currentClip, lifecycle, clipsCache, resolveExport, result, effects;
+      var button = {}, error = {};
+      var $ = () => error;
+      var captureForegroundWork = () => WindowLifecycleCore.captureWork(lifecycle);
+      var isForegroundWorkCurrent = (work) => WindowLifecycleCore.isWorkCurrent(lifecycle, work);
+      var setDeckStatus = (message) => effects.push(['deck', message]);
+      var setDeckStatusAction = (label) => effects.push(['action', label]);
+      var afterNextPaint = async () => {}, flushAudioSelectionSave = async () => {};
+      var invoke = () => new Promise((resolve) => { resolveExport = resolve; });
+      var invalidateLocalClipsRefresh = () => {};
+      var renderClips = () => effects.push(['gallery', ...clipsCache.map((clip) => clip.path)]);
+      var refreshStorage = async (work) => effects.push(['storage', isForegroundWorkCurrent(work)]);
+    "#)).unwrap();
+    for source in [include_str!("../ui/review-player.js"), include_str!("../ui/review-clips.js")] {
+        ctx.eval(Source::from_bytes(source)).unwrap();
+    }
+    for (scenario, change, expected_effects) in [
+        ("switched clips", "currentClip = { path: 'other.mp4' };", r#"[["gallery","export.mp4"],["storage",true]]"#),
+        ("closed review", "currentClip = null;", r#"[["gallery","export.mp4"],["storage",true]]"#),
+        ("went to background", "setLifecycle(true, 2); currentClip = null;", "[]"),
+    ] {
+        eval(&mut ctx, r#"
+          var setLifecycle = (backgrounded, revision) => {
+            lifecycle = WindowLifecycleCore.applySnapshot(lifecycle, { backgrounded, revision }).state;
+          };
+          lifecycle = WindowLifecycleCore.initialState();
+          setLifecycle(false, 1);
+          currentClip = { path: 'source.mp4' };
+          clipsCache = [];
+          effects = [];
+          button.disabled = false;
+          result = null;
+          exportRangeAsClip(2, 6, { button }).then((value) => { result = value; });
+        "#);
+        ctx.run_jobs().unwrap();
+        eval(&mut ctx, change);
+        eval(&mut ctx, r#"
+          reviewSourceGeneration++;
+          effects = [];
+          resolveExport({ path: 'export.mp4', name: 'export.mp4' });
+        "#);
+        ctx.run_jobs().unwrap();
+        assert_eq!(eval_json(&mut ctx, "effects"), expected_effects, "{scenario}");
+        assert_eq!(
+            eval_json(&mut ctx, "[result?.path, clipsCache[0]?.path, button.disabled]"),
+            r#"["export.mp4","export.mp4",true]"#,
+            "{scenario}"
+        );
+    }
+}
+
+#[test]
 fn timeline_math_handles_unmeasured_width_and_unknown_duration() {
     let mut ctx = player_core_context();
     assert_eq!(eval_json(&mut ctx, r#"

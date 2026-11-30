@@ -45,16 +45,19 @@ async function exportRangeAsClip(startS, endS, {
     if (exportedClip.group) forgetGroupCompilations(exportedClip.group.name);
     else invalidateLocalClipsRefresh();
     clipsCache = [exportedClip, ...clipsCache.filter((clip) => !PlayerCore.sameClipPath(clip.path, exportedClip.path))];
-    if (!workIsCurrent()) return exportedClip;
-    const exportedLabel = label ? `${label} ${exported.name}` : exported.name;
-    setDeckStatus(`exported ${exportedLabel} · keyframe-aligned ${fmtTenths(exported.aligned_start_s)} – ${fmtTenths(exported.aligned_end_s)}`, { transient: true });
-    renderClips();
-    if (exportedClip.group) {
-      setDeckStatusAction("Open group", () => openGroupView(exportedClip.group.name));
-    } else {
-      setDeckStatusAction("Open clip", () => openClip(exportedClip));
+    if (workIsCurrent()) {
+      const exportedLabel = label ? `${label} ${exported.name}` : exported.name;
+      setDeckStatus(`exported ${exportedLabel} · keyframe-aligned ${fmtTenths(exported.aligned_start_s)} – ${fmtTenths(exported.aligned_end_s)}`, { transient: true });
+      if (exportedClip.group) {
+        setDeckStatusAction("Open group", () => openGroupView(exportedClip.group.name));
+      } else {
+        setDeckStatusAction("Open clip", () => openClip(exportedClip));
+      }
     }
-    await refreshStorage(lifecycleWork);
+    if (isForegroundWorkCurrent(lifecycleWork)) {
+      renderClips();
+      await refreshStorage(lifecycleWork);
+    }
     return exportedClip;
   } catch (e) {
     if (workIsCurrent()) {
