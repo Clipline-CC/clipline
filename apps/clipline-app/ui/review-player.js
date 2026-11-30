@@ -230,10 +230,12 @@ function reviewAudioReportMatchesSource(report) {
 
 function handleReviewAudioFfmpegMissing(report) {
   restoreAudibleAudioSelection("FFmpeg is needed to preview this audio selection.", { transient: false });
-  const restoredSelection = selectedAudioTrackIds;
+  const restoredIds = [...selectedAudioTrackIds];
   setDeckStatusAction("Install FFmpeg", () => {
     void ensureFfmpegRuntime(() => {
-      if (!reviewAudioReportMatchesSource(report) || selectedAudioTrackIds !== restoredSelection) return;
+      if (!reviewAudioReportMatchesSource(report)
+        || selectedAudioTrackIds.size !== restoredIds.length
+        || !restoredIds.every((id) => selectedAudioTrackIds.has(id))) return;
       selectedAudioTrackIds = new Set(report.trackIds);
       queueAudioSelectionSave(currentClip, selectedAudioTrackIdsForClip());
       renderAudioTrackPanel();
@@ -519,9 +521,9 @@ async function saveClipRename(ev) {
     }
     const updateReview = workIsCurrent();
     const renamed = applyRenamedClip(oldClip, result, updateReview);
+    if (updateReview) setClipTitleEditing(false);
+    if (isForegroundWorkCurrent(lifecycleWork)) renderClips();
     if (!updateReview) return;
-    setClipTitleEditing(false);
-    renderClips();
     setDeckStatus("clip renamed", { transient: true });
     setNotice("clip renamed", { transient: true });
     if (mediaReleased) restoreVideoAfterRename(renamed.path, resumeTime, shouldResume, rate, trimRange);

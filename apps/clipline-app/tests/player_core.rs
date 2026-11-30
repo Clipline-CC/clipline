@@ -800,7 +800,7 @@ fn review_audio_reports_restore_saved_selection_only_for_the_current_source() {
     ctx.eval(Source::from_bytes(r#"
       var currentClip = { path: 'clip.mp4', markers: {} };
       var reviewAudioOutputState = { source: { generation: 2 } };
-      var currentReviewAudioTrackIds = ['mic'], currentReviewAudioKey, selectedAudioTrackIds;
+      var currentReviewAudioTrackIds = ['mic', 'system'], currentReviewAudioKey, selectedAudioTrackIds;
       var clipAudioTracks = () => [], audioSelectionKey = (_, ids) => ids.join('+');
       var setDeckStatus = () => {}, renderAudioTrackPanel = () => {};
       var retry, setDeckStatusAction = (_, fn) => { retry = fn; };
@@ -828,16 +828,20 @@ fn review_audio_reports_restore_saved_selection_only_for_the_current_source() {
         const staleSaves = saves.length;
         onReviewAudioReport({ ...report, kind: 'requestFailed' });
         onReviewAudioReport({ ...report, kind: 'ffmpegMissing' });
+        selectedAudioTrackIds = new Set([...selectedAudioTrackIds].reverse());
         retry();
         const installed = [...selectedAudioTrackIds];
         onReviewAudioReport({ ...report, kind: 'rollback' });
         onReviewAudioReport({ ...report, kind: 'ffmpegMissing' });
+        selectedAudioTrackIds = new Set(['user-changed']);
+        retry();
+        selectedAudioTrackIds = new Set();
         reviewAudioOutputState.source.generation = null;
         retry();
         return [staleSaves, saves, installed, previews, timerRefreshes,
           [...selectedAudioTrackIds], currentClip.markers.selected_audio_track_ids];
       })()
-    "#), r#"[0,[["clip.mp4",["mic"]],["clip.mp4",["mic"]],["clip.mp4",["new"]],["clip.mp4",[]],["clip.mp4",[]]],["new"],1,3,[],[]]"#);
+    "#), r#"[0,[["clip.mp4",["mic","system"]],["clip.mp4",["mic","system"]],["clip.mp4",["new"]],["clip.mp4",[]],["clip.mp4",[]]],["new"],1,3,[],[]]"#);
 }
 
 #[test]
@@ -884,6 +888,69 @@ fn clip_rename_does_not_release_a_new_source_and_restores_the_original_trim() {
         eval_json(&mut ctx, "[releases, restored]"),
         r#"[1,[["second.mp4",{"resumeTime":12,"shouldResume":false,"rate":1.5,"trimRange":{"start":3,"end":17}}]]]"#
     );
+}
+
+#[test]
+fn review_title_rename_refreshes_foreground_gallery_after_leaving_review() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(include_str!("../ui/window-lifecycle-core.js")))
+        .unwrap();
+    ctx.eval(Source::from_bytes(r#"
+      var currentClip, clipsCache, lifecycle, resolveRename, effects;
+      var renamePending = false, trimStart = 0, trimEnd = 60;
+      var video = { paused: true, ended: false, playbackRate: 1 };
+      var fields = {}, $ = (id) => fields[id] ??= {};
+      var isCloudOnlyReviewClip = () => false;
+      var captureForegroundWork = () => WindowLifecycleCore.captureWork(lifecycle);
+      var isForegroundWorkCurrent = (work) => WindowLifecycleCore.isWorkCurrent(lifecycle, work);
+      var setLifecycle = (backgrounded, revision) => {
+        lifecycle = WindowLifecycleCore.applySnapshot(lifecycle, { backgrounded, revision }).state;
+      };
+      var setDeckStatus = (message) => effects.push(['deck', message]);
+      var setNotice = (message) => effects.push(['notice', message]);
+      var renderClips = () => effects.push(['gallery', clipsCache[0].title]);
+      var replaceClipInCache = (path, renamed) => {
+        clipsCache = clipsCache.map((clip) => PlayerCore.sameClipPath(clip.path, path) ? renamed : clip);
+      };
+      var replaceCloudRecordPath = () => {};
+      var clipDisplayTitle = (clip) => clip.title, clipDuration = () => 0;
+      var fmtMegabytes = () => '';
+      var afterNextPaint = async () => {};
+      var invoke = () => new Promise((resolve) => { resolveRename = resolve; });
+    "#)).unwrap();
+    ctx.eval(Source::from_bytes(include_str!("../ui/review-player.js"))).unwrap();
+    for (scenario, change, expected) in [
+        ("switched clips", "currentClip = { path: 'other.mp4' };", r#"[["gallery","new title"]]"#),
+        ("closed review", "currentClip = null;", r#"[["gallery","new title"]]"#),
+        ("went to background", "setLifecycle(true, 2); currentClip = null;", "[]"),
+    ] {
+        eval(&mut ctx, r#"
+          lifecycle = WindowLifecycleCore.initialState();
+          setLifecycle(false, 1);
+          currentClip = { path: 'source.mp4', title: 'old title' };
+          clipsCache = [currentClip];
+          effects = [];
+          $('rename-input').value = 'new title';
+          reviewPlayheadTime = () => 0;
+          saveClipRename({ preventDefault() {} });
+        "#);
+        ctx.run_jobs().unwrap();
+        eval(&mut ctx, change);
+        eval(&mut ctx, r#"
+          reviewSourceGeneration++;
+          var nextClip = currentClip;
+          $('rename-input').value = 'next edit';
+          effects = [];
+          resolveRename({ title: 'new title' });
+        "#);
+        ctx.run_jobs().unwrap();
+        assert_eq!(eval_json(&mut ctx, "effects"), expected, "{scenario}");
+        assert_eq!(
+            eval_json(&mut ctx, "[clipsCache[0].title, currentClip === nextClip, $('rename-input').value]"),
+            r#"["new title",true,"next edit"]"#,
+            "{scenario}"
+        );
+    }
 }
 
 #[test]
