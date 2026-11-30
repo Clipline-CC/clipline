@@ -1,5 +1,5 @@
 use super::*;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use windows::Win32::Foundation::E_NOTIMPL;
 use windows::Win32::Media::MediaFoundation::{
     IMFAsyncCallback, IMFAsyncCallback_Impl, IMFAsyncResult, IMFShutdown,
@@ -8,7 +8,7 @@ use windows::core::{Ref, implement};
 
 pub struct MftH264Encoder {
     events: MftEventPump,
-    _activation: IMFActivate,
+    _activation: OwnedMftActivation,
     transform: IMFTransform,
     converter: VideoConverter,
     pool_output: bool,
@@ -65,7 +65,7 @@ impl IMFAsyncCallback_Impl for MftEventCallback_Impl {
                 kind => Ok(kind),
             }
         })();
-        let mut state = self.signal.state.lock().unwrap();
+        let mut state = self.signal.state.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.shutting_down {
             state.completed = Some(completed);
             self.signal.ready.notify_one();
@@ -109,7 +109,7 @@ impl MftEventPump {
             .map_err(backend)?;
             self.outstanding = true;
         }
-        let mut state = self.signal.state.lock().unwrap();
+        let mut state = self.signal.state.lock().unwrap_or_else(PoisonError::into_inner);
         while state.completed.is_none() && !state.shutting_down {
             let Some(deadline) = deadline else {
                 return Ok(None);
@@ -118,7 +118,11 @@ impl MftEventPump {
             if remaining.is_zero() {
                 return Ok(None);
             }
-            (state, _) = self.signal.ready.wait_timeout(state, remaining).unwrap();
+            (state, _) = self
+                .signal
+                .ready
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
         }
         let completed = state.completed.take();
         if completed.is_some() {
@@ -130,7 +134,11 @@ impl MftEventPump {
 
 impl Drop for MftEventPump {
     fn drop(&mut self) {
-        self.signal.state.lock().unwrap().shutting_down = true;
+        self.signal
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .shutting_down = true;
         // SAFETY: this is the live async transform's shutdown interface.
         // Release the outstanding subscription without holding the callback's lock.
         let _ = unsafe { self.shutdown.Shutdown() };
@@ -282,17 +290,11 @@ impl MftH264Encoder {
         })?;
         // SAFETY: activate is a valid IMFActivate from MFTEnumEx.
         let transform: IMFTransform = unsafe { activate.ActivateObject() }.map_err(backend)?;
-        let events = transform
-            .cast()
-            .and_then(|generator| {
-                let shutdown = transform.cast()?;
-                Ok(MftEventPump::new(generator, shutdown))
-            })
-            .map_err(|e| {
-                // The event pump owns shutdown once both required interfaces exist.
-                drop(OwnedMftActivation(activate.clone()));
-                backend(e)
-            })?;
+        let activation = OwnedMftActivation(activate.clone());
+        let events = MftEventPump::new(
+            transform.cast().map_err(backend)?,
+            transform.cast().map_err(backend)?,
+        );
 
         // Hardware encoder MFTs are async: unlock first, everything else after.
         let attrs = unsafe { transform.GetAttributes() }.map_err(backend)?;
@@ -431,7 +433,7 @@ impl MftH264Encoder {
 
         Ok(Self {
             events,
-            _activation: activate.clone(),
+            _activation: activation,
             transform,
             converter,
             pool_output: true,
@@ -698,6 +700,14 @@ mod tests {
         assert!(Instant::now() >= deadline);
         assert_eq!(calls.begin.load(Ordering::Relaxed), 1);
 
+        let signal = Arc::clone(&pump.signal);
+        assert_eq!(Arc::strong_count(&signal), 3);
+        assert!(std::panic::catch_unwind(|| {
+            let _state = signal.state.lock().unwrap();
+            panic!("poison the event state before dispatch");
+        })
+        .is_err());
+
         for ty in [METransformNeedInput, METransformHaveOutput] {
             // SAFETY: queue a valid event type with no payload on a live queue.
             unsafe {
@@ -716,6 +726,7 @@ mod tests {
         assert_eq!(calls.begin.load(Ordering::Relaxed), 3);
         drop(pump);
         assert_eq!(calls.shutdown.load(Ordering::Relaxed), 1);
+        assert_eq!(Arc::strong_count(&signal), 1);
     }
 
     #[test]
