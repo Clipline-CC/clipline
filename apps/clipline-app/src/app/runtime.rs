@@ -24,6 +24,7 @@ pub(crate) struct RuntimeInner {
     pub(crate) recorder: Option<Arc<service::RecorderCompletion>>,
     pub(crate) recorder_may_finalize_session: bool,
     pub(crate) exiting: bool,
+    pub(crate) quit_requested: bool,
     pub(crate) settings_restart_pending: bool,
     pub(crate) recording_generation: u64,
     pub(crate) recording_desired: bool,
@@ -48,6 +49,25 @@ pub(crate) struct RuntimeInner {
     pub(crate) steam_prompt: super::steam_prompt::SteamPromptState,
 }
 
+pub(crate) struct RecorderShutdown {
+    tx: Option<Sender<Cmd>>,
+    recorder: Option<Arc<service::RecorderCompletion>>,
+    timeout: Duration,
+}
+
+impl RecorderShutdown {
+    pub(crate) fn wait(self) -> bool {
+        if let Some(tx) = self.tx {
+            let _ = tx.send(Cmd::Stop { announce: false });
+        }
+        let finished = self.recorder.is_none_or(|recorder| recorder.wait(self.timeout));
+        if !finished {
+            tracing::warn!(event = "recorder_shutdown_timed_out");
+        }
+        finished
+    }
+}
+
 impl RuntimeState {
     pub(crate) fn new(settings: AppSettings, lol_url: Option<String>) -> Self {
         Self::from_parts(None, settings, lol_url)
@@ -64,6 +84,7 @@ impl RuntimeState {
             recorder: None,
             recorder_may_finalize_session: false,
             exiting: false,
+            quit_requested: false,
             settings_restart_pending: false,
             recording_generation: 0,
             recording_desired: false,
@@ -136,39 +157,50 @@ impl RuntimeState {
         })
     }
 
-    /// Returns None for a duplicate exit. The first caller owns the bounded wait.
+    /// Record Quit even when the updater already owns the bounded wait.
+    pub(crate) fn prepare_exit(&self, quit_requested: bool) -> Option<RecorderShutdown> {
+        let mut inner = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.quit_requested |= quit_requested;
+        if inner.exiting {
+            return None;
+        }
+        inner.exiting = true;
+        inner.recording_generation = inner.recording_generation.wrapping_add(1);
+        Self::record_stopped_status(&mut inner);
+        Some(RecorderShutdown {
+            tx: inner.tx.take(),
+            recorder: inner.recorder.clone(),
+            timeout: Self::retirement_deadline(&inner),
+        })
+    }
+
     pub(crate) fn shutdown_for_exit(&self) -> Option<bool> {
-        let (tx, recorder, timeout) = {
-            let mut inner = self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if inner.exiting {
-                return None;
-            }
-            inner.exiting = true;
-            inner.recording_generation = inner.recording_generation.wrapping_add(1);
-            Self::record_stopped_status(&mut inner);
-            (
-                inner.tx.take(),
-                inner.recorder.clone(),
-                Self::retirement_deadline(&inner),
-            )
-        };
-        if let Some(tx) = tx {
-            let _ = tx.send(Cmd::Stop { announce: false });
-        }
-        let finished = recorder.is_none_or(|recorder| recorder.wait(timeout));
-        if !finished {
-            tracing::warn!(event = "recorder_shutdown_timed_out");
-        }
-        Some(finished)
+        self.prepare_exit(true).map(RecorderShutdown::wait)
+    }
+
+    pub(crate) fn quit_requested(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .quit_requested
     }
 
     pub(crate) fn update_exit_failed(
         &self,
+        exit: impl FnOnce(),
     ) -> Option<(Option<Arc<service::RecorderCompletion>>, u64)> {
-        let mut inner = self.0.lock().ok()?;
+        let mut inner = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if inner.quit_requested {
+            drop(inner);
+            exit();
+            return None;
+        }
         inner.exiting = false;
         inner
             .recording_desired
@@ -690,6 +722,30 @@ mod tests {
     }
 
     #[test]
+    fn failed_update_honors_quit_requested_during_recorder_shutdown() {
+        for shutdown_times_out in [true, false] {
+            let (tx, rx) = mpsc::channel();
+            let state = RuntimeState::with_sender(tx, AppSettings::default(), None);
+            let (completion, guard) = service::RecorderCompletion::pair();
+            state.0.lock().unwrap().recorder = Some(completion);
+            let mut shutdown = state.prepare_exit(false).unwrap();
+            assert!(!state.quit_requested());
+
+            assert!(state.prepare_exit(true).is_none());
+            assert!(state.quit_requested());
+            let _pending_recorder = shutdown_times_out.then_some(guard);
+            shutdown.timeout = Duration::ZERO;
+            assert_eq!(shutdown.wait(), !shutdown_times_out);
+            assert!(matches!(rx.recv().unwrap(), Cmd::Stop { announce: false }));
+
+            let mut exited = false;
+            assert!(state.update_exit_failed(|| exited = true).is_none());
+            assert!(exited);
+            assert!(state.0.lock().unwrap().exiting);
+        }
+    }
+
+    #[test]
     fn failed_update_releases_exit_and_keeps_armed_recorder_recovery() {
         let state = RuntimeState::new(AppSettings::default(), None);
         let (completion, _guard) = service::RecorderCompletion::pair();
@@ -701,13 +757,16 @@ mod tests {
             inner.recorder = Some(completion.clone());
         }
 
-        let (retiring, generation) = state.update_exit_failed().expect("recording is armed");
+        let unexpected_exit = || panic!("quit was not requested");
+        let (retiring, generation) = state
+            .update_exit_failed(unexpected_exit)
+            .expect("recording is armed");
         assert_eq!(generation, 5);
         assert!(Arc::ptr_eq(&retiring.unwrap(), &completion));
         assert!(!state.0.lock().unwrap().exiting);
 
         state.stop_recording().unwrap();
-        assert!(state.update_exit_failed().is_none());
+        assert!(state.update_exit_failed(unexpected_exit).is_none());
     }
 
     #[test]
@@ -1062,6 +1121,7 @@ mod tests {
             recorder: None,
             recorder_may_finalize_session: false,
             exiting: false,
+            quit_requested: false,
             settings_restart_pending: false,
             recording_generation: 0,
             recording_desired: false,
@@ -1117,6 +1177,7 @@ mod tests {
             recorder: None,
             recorder_may_finalize_session: false,
             exiting: false,
+            quit_requested: false,
             settings_restart_pending: false,
             recording_generation: 0,
             recording_desired: false,

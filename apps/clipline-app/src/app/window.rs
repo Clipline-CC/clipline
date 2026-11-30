@@ -204,14 +204,16 @@ pub(crate) fn request_webview_memory_target<R: Runtime>(
 
 pub(crate) fn quit_app<R: Runtime>(app: &AppHandle<R>) {
     log_diagnostic("quit app requested");
+    let shutdown = app.state::<RuntimeState>().prepare_exit(true);
     app.state::<MicTestState>().stop();
     app.state::<crate::library::ClipboardExportState>().cancel();
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        if app.state::<RuntimeState>().shutdown_for_exit().is_some() {
+    if let Some(shutdown) = shutdown {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            shutdown.wait();
             app.exit(0);
-        }
-    });
+        });
+    }
 }
 
 #[tauri::command]

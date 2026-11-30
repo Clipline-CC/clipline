@@ -171,21 +171,23 @@ pub(crate) async fn install_update<R: Runtime>(
         .map_err(|e| e.to_string())?;
 
     app.state::<MicTestState>().stop();
-    let worker = app.clone();
-    match tauri::async_runtime::spawn_blocking(move || {
-        worker.state::<RuntimeState>().shutdown_for_exit()
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    {
-        Some(true) => {}
-        Some(false) => {
-            if let Some((completion, generation)) = state.update_exit_failed() {
-                RuntimeState::resume_after_failed_restart(app, completion, generation);
-            }
-            return Err("timed out while finalizing the recording; try installing again".into());
+    let shutdown = state
+        .prepare_exit(false)
+        .ok_or("the app is already shutting down")?;
+    let shutdown_error = match tauri::async_runtime::spawn_blocking(move || shutdown.wait()).await {
+        Ok(true) => None,
+        Ok(false) => Some("timed out while finalizing the recording; try installing again".into()),
+        Err(error) => Some(error.to_string()),
+    };
+    if let Some(error) = shutdown_error {
+        if let Some((completion, generation)) = state.update_exit_failed(|| app.exit(0)) {
+            RuntimeState::resume_after_failed_restart(app, completion, generation);
         }
-        None => return Err("the app is already shutting down".into()),
+        return Err(error);
+    }
+    if state.quit_requested() {
+        app.exit(0);
+        return Ok(());
     }
 
     // The installer relaunches Clipline with this process's argv, so a copy
@@ -203,11 +205,10 @@ pub(crate) async fn install_update<R: Runtime>(
     // only path past it is a failure that leaves the old build running.
     let installed = update.install(package).map_err(|e| e.to_string());
     if installed.is_err() {
-        let recording_was_armed = state.update_exit_failed().is_some();
         if reopen_window {
             crate::updates::clear_update_relaunch_request();
         }
-        if recording_was_armed {
+        if state.update_exit_failed(|| app.exit(0)).is_some() {
             let _ = state.start_recording(app.clone());
         }
     }
