@@ -11,9 +11,9 @@ pub struct ClipboardExportState {
 }
 
 impl ClipboardExportState {
-    pub(crate) fn begin(&self) -> ClipboardExportJob {
+    pub(crate) fn begin(&self) -> ExportJob {
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        ClipboardExportJob {
+        ExportJob {
             generation,
             current: Arc::clone(&self.generation),
         }
@@ -24,12 +24,25 @@ impl ClipboardExportState {
     }
 }
 
-pub(crate) struct ClipboardExportJob {
+#[derive(Default)]
+pub struct GroupCompilationState(ClipboardExportState);
+
+impl GroupCompilationState {
+    pub(crate) fn begin(&self) -> ExportJob {
+        self.0.begin()
+    }
+
+    pub fn cancel(&self) {
+        self.0.cancel();
+    }
+}
+
+pub(crate) struct ExportJob {
     pub(crate) generation: u64,
     pub(crate) current: Arc<AtomicU64>,
 }
 
-impl ClipboardExportJob {
+impl ExportJob {
     pub(crate) fn is_cancelled(&self) -> bool {
         self.current.load(Ordering::Acquire) != self.generation
     }
@@ -83,10 +96,6 @@ impl StorageSettings {
             Ok(mut dir) => *dir = media_dir,
             Err(e) => tracing::error!(event = "media_directory_set_lock_poisoned", error = %e),
         }
-    }
-
-    pub(crate) fn clips_dir(&self) -> Result<PathBuf, String> {
-        clips_dir(&self.media_dir())
     }
 }
 
@@ -196,11 +205,27 @@ pub(crate) const SHARE_H264_BUFSIZE_BITS: u64 = 16_000_000;
 #[cfg(test)]
 mod tests {
     use super::*;
-        #[test]
-        fn clipboard_export_generation_cancels_only_existing_jobs() {
-            let state = ClipboardExportState::default();
-            let first = state.begin();
-            assert!(!first.is_cancelled());
+
+    #[test]
+    fn clipboard_and_compilation_cancel_independently() {
+        let clipboard = ClipboardExportState::default();
+        let compilation = GroupCompilationState::default();
+        let copy = clipboard.begin();
+        let compile = compilation.begin();
+        assert!(!copy.is_cancelled());
+        clipboard.cancel();
+        assert!(!compile.is_cancelled());
+        let next_copy = clipboard.begin();
+        compilation.cancel();
+        assert!(compile.is_cancelled());
+        assert!(!next_copy.is_cancelled());
+    }
+
+    #[test]
+    fn clipboard_export_generation_cancels_only_existing_jobs() {
+        let state = ClipboardExportState::default();
+        let first = state.begin();
+        assert!(!first.is_cancelled());
 
             state.cancel();
             assert!(first.is_cancelled());

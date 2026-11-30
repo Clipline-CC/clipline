@@ -4,7 +4,7 @@ pub(crate) fn clipboard_copy_path(
     source: &Path,
     selected_audio_track_ids: Option<&[String]>,
     original: bool,
-    job: &ClipboardExportJob,
+    job: &ExportJob,
 ) -> Result<PathBuf, String> {
     clipboard_copy_path_with_exporter(
         source,
@@ -120,7 +120,7 @@ pub(crate) fn export_share_compatible_file(
     source: &Path,
     target: &Path,
     audio_mode: Option<&ShareAudioExportMode>,
-    job: &ClipboardExportJob,
+    job: &ExportJob,
 ) -> Result<(), String> {
     job.ensure_active()?;
     let mut intermediate = None;
@@ -161,7 +161,7 @@ pub(crate) fn transcode_share_file_with_ffmpeg(
     input: &Path,
     target: &Path,
     has_audio: bool,
-    job: &ClipboardExportJob,
+    job: &ExportJob,
 ) -> Result<(), String> {
     let ffmpeg = clipline_capture::ffmpeg::discover()
         .require("ffmpeg is not available for a shareable clipboard export")
@@ -523,12 +523,8 @@ pub(crate) fn extract_audio_sidecars_with_ffmpeg(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    let output = clipline_capture::ffmpeg::spawn_verified(&mut cmd)
-        .and_then(|child| child.wait_with_output())
-        .map_err(|e| match clipline_capture::app_control::block_from_io_error(&e) {
-            Some(block) => block.to_string(),
-            None => format!("spawn ffmpeg audio sidecar extraction: {e}"),
-        })?;
+    let timeout = share_export_timeout(source).min(Duration::from_secs(30 * 60));
+    let output = run_export_ffmpeg(&mut cmd, timeout, "audio sidecar extraction", || false)?;
     if let Some(block) = clipline_capture::app_control::block_from_exit_status(&output.status) {
         cleanup_audio_sidecar_temps(outputs);
         return Err(block.to_string());

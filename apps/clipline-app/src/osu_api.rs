@@ -20,6 +20,7 @@ const RECENT_LIMIT: usize = 100;
 const RECENT_SCORE_CEILING: usize = 500;
 const OSU_RECENT_MODE: &str = "osu";
 const CREDENTIAL_PREFIX: &str = "Clipline osu!";
+static OSU_CREDENTIAL_SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 const OSU_CREDENTIALS: CredentialStore = CredentialStore::new("osu! client secret");
 static ENRICHMENT_PASSES: OnceLock<Mutex<HashMap<PathBuf, mpsc::Sender<()>>>> = OnceLock::new();
 
@@ -159,18 +160,40 @@ struct OsuRecentFetch {
 }
 
 #[tauri::command]
-pub fn osu_api_status(
-    state: tauri::State<'_, RuntimeState>,
+pub async fn osu_api_status<R: Runtime>(
+    app: AppHandle<R>,
 ) -> Result<OsuApiConnectionStatus, String> {
-    if let Err(error) = reconcile_osu_credential_cleanup(&state) {
+    tauri::async_runtime::spawn_blocking(move || {
+        osu_api_status_blocking(&app.state::<RuntimeState>())
+    })
+    .await
+    .map_err(|error| format!("osu api status task: {error}"))?
+}
+
+fn osu_api_status_blocking(state: &RuntimeState) -> Result<OsuApiConnectionStatus, String> {
+    let _credentials = OSU_CREDENTIAL_SETTINGS_LOCK
+        .lock()
+        .map_err(|_| "osu! credential lock poisoned")?;
+    if let Err(error) = reconcile_osu_credential_cleanup(state) {
         tracing::warn!(event = "osu_pending_credential_reconcile_failed", error = %error);
     }
     Ok(status_from_settings(&state.settings().osu))
 }
 
 #[tauri::command]
-pub fn save_osu_api_settings(
-    state: tauri::State<'_, RuntimeState>,
+pub async fn save_osu_api_settings<R: Runtime>(
+    app: AppHandle<R>,
+    request: SaveOsuApiSettingsRequest,
+) -> Result<OsuApiConnectionStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        save_osu_api_settings_blocking(&app.state::<RuntimeState>(), request)
+    })
+    .await
+    .map_err(|error| format!("save osu api settings task: {error}"))?
+}
+
+fn save_osu_api_settings_blocking(
+    state: &RuntimeState,
     request: SaveOsuApiSettingsRequest,
 ) -> Result<OsuApiConnectionStatus, String> {
     let client_id = clean_required(&request.client_id, "osu! client id")?;
@@ -184,6 +207,9 @@ pub fn save_osu_api_settings(
         .map(str::trim)
         .filter(|value| !value.is_empty());
 
+    let _credentials = OSU_CREDENTIAL_SETTINGS_LOCK
+        .lock()
+        .map_err(|_| "osu! credential lock poisoned")?;
     let old_target = state.settings().osu.credential_target;
     let old_secret = if secret.is_none() {
         old_target
@@ -204,6 +230,7 @@ pub fn save_osu_api_settings(
             osu.client_id = Some(client_id.clone());
             osu.user = Some(user.clone());
             osu.credential_target = Some(plan.target.clone());
+            osu.credential_cleanup_targets.retain(|old| old != &plan.target);
             if let Some(delete_target) = plan.delete_target.clone() {
                 osu.credential_cleanup_targets.push(delete_target);
             }
@@ -226,7 +253,7 @@ pub fn save_osu_api_settings(
     } else {
         persist()?
     };
-    if let Err(error) = reconcile_osu_credential_cleanup(&state) {
+    if let Err(error) = reconcile_osu_credential_cleanup(state) {
         tracing::warn!(event = "osu_old_credential_reconcile_failed", error = %error);
     }
     Ok(status_from_settings(&settings.osu))

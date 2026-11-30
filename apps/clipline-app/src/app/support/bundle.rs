@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use reqwest::multipart::{Form, Part};
 use serde::Serialize;
+use sha2::Digest;
 use tauri::State;
 use tokio_util::io::ReaderStream;
 use tokio_util::sync::CancellationToken;
@@ -205,7 +206,7 @@ pub async fn submit_bug_report(
         "bug report",
     )
     .await?;
-    if let Err(error) = remove_prepared(&state, &token, true) {
+    if let Err(error) = remove_prepared(&state, &token).await {
         tracing::warn!(
             event = "bug_report_staging_cleanup_failed",
             submission_id = %prepared.submission_id,
@@ -341,15 +342,20 @@ fn build_support_bundle(
             "support bundle is too large ({compressed_bytes} bytes; limit {MAX_BUNDLE_BYTES})"
         ));
     }
-    let bundle_bytes =
-        std::fs::read(bundle).map_err(|error| format!("hash support bundle: {error}"))?;
+    let bundle_file = std::fs::File::open(bundle)
+        .map_err(|error| format!("open support bundle for hashing: {error}"))?;
+    let mut reader = std::io::BufReader::new(bundle_file);
+    let mut digest = sha2::Sha256::new();
+    std::io::copy(&mut reader, &mut digest)
+        .map_err(|error| format!("hash support bundle: {error}"))?;
+    let sha256 = format!("{:x}", digest.finalize());
     let files = entries.into_iter().map(|(name, _)| name).collect();
     let _ = std::fs::remove_dir_all(snapshot);
     staging_guard.preserve();
     Ok(BundleBuild {
         files,
         compressed_bytes,
-        sha256: hex_sha256(&bundle_bytes),
+        sha256,
     })
 }
 pub(super) fn prepared_report(state: &SupportState, token: &str) -> Result<PreparedReport, String> {
@@ -363,18 +369,19 @@ pub(super) fn prepared_report(state: &SupportState, token: &str) -> Result<Prepa
         .ok_or_else(|| "prepared bug report is missing or expired".to_string())
 }
 
-pub(super) fn remove_prepared(state: &SupportState, token: &str, delete: bool) -> Result<(), String> {
+pub(super) async fn remove_prepared(state: &SupportState, token: &str) -> Result<(), String> {
     let report = state
         .prepared
         .lock()
         .map_err(|_| "prepared report state lock was poisoned".to_string())?
         .remove(token)
         .ok_or_else(|| "prepared bug report is missing or expired".to_string())?;
-    if delete {
-        std::fs::remove_dir_all(&report.directory)
-            .map_err(|error| format!("remove prepared support bundle: {error}"))?;
-    }
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::remove_dir_all(report.directory)
+            .map_err(|error| format!("remove prepared support bundle: {error}"))
+    })
+    .await
+    .map_err(|error| format!("remove prepared support bundle task: {error}"))?
 }
 
 pub(super) fn remove_expired_prepared(state: &SupportState) {
@@ -386,10 +393,18 @@ pub(super) fn remove_expired_prepared(state: &SupportState) {
         .iter()
         .filter_map(|(token, report)| (report.expires_at <= now).then_some(token.clone()))
         .collect::<Vec<_>>();
-    for token in expired {
-        if let Some(report) = prepared.remove(&token) {
-            let _ = std::fs::remove_dir_all(report.directory);
-        }
+    let directories: Vec<_> = expired
+        .into_iter()
+        .filter_map(|token| prepared.remove(&token))
+        .map(|report| report.directory)
+        .collect();
+    drop(prepared);
+    if !directories.is_empty() {
+        tauri::async_runtime::spawn_blocking(move || {
+            for directory in directories {
+                let _ = std::fs::remove_dir_all(directory);
+            }
+        });
     }
 }
 

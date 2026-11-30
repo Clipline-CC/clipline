@@ -154,6 +154,18 @@ pub fn media_video_codecs_file(path: &Path) -> Result<Vec<MediaVideoCodec>, Trim
     finalized_movie_video_codecs(&moov)
 }
 
+/// Read finalized movie metadata without reading the media payload.
+pub fn media_track_counts_and_duration_file(
+    path: &Path,
+) -> Result<(MediaTrackCounts, Option<f64>), TrimError> {
+    let mut file = File::open(path)?;
+    let moov = read_finalized_moov_bytes(&mut file)?;
+    Ok((
+        finalized_movie_track_counts(&moov)?,
+        crate::walker::movie_duration_s(&moov),
+    ))
+}
+
 pub fn movie_duration_s_file(path: &Path) -> Result<Option<f64>, TrimError> {
     let mut file = File::open(path)?;
     let moov = read_finalized_moov_bytes(&mut file)?;

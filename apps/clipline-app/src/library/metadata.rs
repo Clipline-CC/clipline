@@ -54,25 +54,35 @@ pub(crate) fn remove_clip_files_unlocked(target: &Path, media_root: &Path) -> Re
     Ok(())
 }
 
-pub(crate) fn validate_clip_path(
-    settings: &StorageSettings,
+pub(crate) fn validate_clip_path(media_dir: &Path, path: &str) -> Result<PathBuf, String> {
+    let clips_dir = clips_dir(media_dir)?;
+    validate_clip_path_in_root(&clips_dir, path)
+}
+
+pub(crate) fn validate_clip_path_in_root(root: &Path, path: &str) -> Result<PathBuf, String> {
+    let canonical = canonical_media_root(root)?;
+    validate_clip_path_from_canonical_root(root, &canonical, path)
+}
+
+pub(crate) fn validate_clip_path_from_canonical_root(
+    clips_dir: &Path,
+    dir: &Path,
     path: &str,
 ) -> Result<PathBuf, String> {
     crate::settings::persistence::require_local_path(Path::new(path))?;
-    let clips_dir = settings.clips_dir()?;
-    let dir = clips_dir.canonicalize().map_err(|e| e.to_string())?;
-    crate::settings::persistence::require_local_path(&dir)?;
-    if (!crate::settings::validation::same_or_nested_path(Path::new(path), &clips_dir)
-        && !crate::settings::validation::same_or_nested_path(Path::new(path), &dir))
-        || Path::new(path).components().any(|component| matches!(component, std::path::Component::ParentDir))
+    crate::settings::persistence::require_local_path(dir)?;
+    if (!crate::settings::validation::same_or_nested_path(Path::new(path), clips_dir)
+        && !crate::settings::validation::same_or_nested_path(Path::new(path), dir))
+        || Path::new(path)
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
     {
         return Err("refusing to access a clip outside the clips directory".into());
     }
-    groups::recover_group_order_transaction(&clips_dir)?;
     let target = Path::new(path).canonicalize().map_err(|e| e.to_string())?;
     // Legacy clips sit at the root; session clips one folder down.
-    let parent_ok = target.parent() == Some(dir.as_path())
-        || target.parent().and_then(Path::parent) == Some(dir.as_path());
+    let parent_ok =
+        target.parent() == Some(dir) || target.parent().and_then(Path::parent) == Some(dir);
     if !parent_ok || target.extension().and_then(|e| e.to_str()) != Some("mp4") {
         return Err("refusing to access a clip outside the clips directory".into());
     }
@@ -110,13 +120,8 @@ pub(crate) fn write_clip_metadata(path: &Path, metadata: &ClipMetadata) -> Resul
             .map_err(|error| format!("write clip metadata: {error}"))?;
         file.sync_all()
             .map_err(|error| format!("sync clip metadata: {error}"))?;
-        replace_clip_metadata(&tmp, &target)?;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&target)
-            .and_then(|file| file.sync_all())
-            .map_err(|error| format!("sync replaced clip metadata: {error}"))
+        drop(file);
+        replace_clip_metadata(&tmp, &target)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(tmp);
@@ -367,9 +372,9 @@ mod tests {
                 .arg(&root).arg(&target).output().unwrap();
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             let settings = StorageSettings::new(None, root.clone());
-            assert!(validate_clip_path(&settings, root.join("clip.mp4").to_str().unwrap()).is_ok());
-            assert!(validate_clip_path(&settings, clip.canonicalize().unwrap().to_str().unwrap()).is_ok());
-            assert!(validate_clip_path(&settings, r"\\attacker\share\clip.mp4").is_err());
+            assert!(validate_clip_path(&settings.media_dir(), root.join("clip.mp4").to_str().unwrap()).is_ok());
+            assert!(validate_clip_path(&settings.media_dir(), clip.canonicalize().unwrap().to_str().unwrap()).is_ok());
+            assert!(validate_clip_path(&settings.media_dir(), r"\\attacker\share\clip.mp4").is_err());
             std::fs::remove_dir(&root).unwrap();
         }
 
@@ -384,8 +389,8 @@ mod tests {
             let session = root.join("2026-06-12").join("clip.mp4");
             touch_mp4(&session);
 
-            assert!(validate_clip_path(&settings, legacy.to_str().unwrap()).is_ok());
-            assert!(validate_clip_path(&settings, session.to_str().unwrap()).is_ok());
+            assert!(validate_clip_path(&settings.media_dir(), legacy.to_str().unwrap()).is_ok());
+            assert!(validate_clip_path(&settings.media_dir(), session.to_str().unwrap()).is_ok());
         }
         #[test]
         fn validate_clip_path_rejects_escapes_and_non_mp4() {
@@ -397,16 +402,16 @@ mod tests {
             // Two folders below the root — deeper than a session clip.
             let too_deep = root.join("a").join("b").join("clip.mp4");
             touch_mp4(&too_deep);
-            assert!(validate_clip_path(&settings, too_deep.to_str().unwrap()).is_err());
+            assert!(validate_clip_path(&settings.media_dir(), too_deep.to_str().unwrap()).is_err());
 
             // A sibling directory outside the configured root.
             let outside = dir.path().join("elsewhere").join("clip.mp4");
             touch_mp4(&outside);
-            assert!(validate_clip_path(&settings, outside.to_str().unwrap()).is_err());
+            assert!(validate_clip_path(&settings.media_dir(), outside.to_str().unwrap()).is_err());
 
             // Correct location, wrong extension.
             let not_mp4 = root.join("clip.txt");
             touch_mp4(&not_mp4);
-            assert!(validate_clip_path(&settings, not_mp4.to_str().unwrap()).is_err());
+            assert!(validate_clip_path(&settings.media_dir(), not_mp4.to_str().unwrap()).is_err());
         }
 }

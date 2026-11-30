@@ -1245,7 +1245,7 @@ fn exported_clips_are_scoped_for_immediate_playback() {
 
     assert!(
         export_command.contains("app: AppHandle<R>")
-            && export_command.contains("let scope_root = settings.clips_dir()?")
+            && export_command.contains("let scope_root = clips_dir(&media_dir)?")
             && export_command.contains("allow_local_clip_asset(")
             && export_command.contains("Path::new(&exported.path)"),
         "a newly exported MP4 must be exact-scoped before its card can open it without a Library rescan"
@@ -5985,6 +5985,20 @@ fn clipboard_copy_distinguishes_shareable_and_original_paths() {
             ),
         "file and text copy should replace clipboard contents with their own formats",
     );
+    let clipboard_command = library
+        .split("pub async fn copy_clip_to_clipboard(")
+        .nth(1)
+        .and_then(|source| source.split("#[tauri::command]").next())
+        .expect("clipboard copy command");
+    assert!(
+        clipboard_command
+            .find("let job = exports.begin();")
+            .expect("start clipboard job")
+            < clipboard_command
+                .find("spawn_blocking")
+                .expect("dispatch clipboard worker"),
+        "clipboard cancellation ordering must follow the requests before workers can run"
+    );
     assert!(
         app.contains("crate::library::copy_clip_to_clipboard"),
         "clipboard command should stay registered with Tauri"
@@ -6959,15 +6973,32 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
         !groups.contains("fn available_h264_encoders"),
         "H.264 encoder discovery must stay shared with normal exports"
     );
+    let journal_writer = groups
+        .split("fn write_group_order_journal")
+        .nth(1)
+        .and_then(|rest| rest.split("fn recover_group_order_transaction_unlocked").next())
+        .expect("group order journal writer");
+    let metadata_writer = library
+        .split("fn write_clip_metadata")
+        .nth(1)
+        .and_then(|rest| rest.split("fn replace_clip_metadata").next())
+        .expect("clip metadata writer");
+    for (writer, publish) in [
+        (journal_writer, "crate::windows::replace_file(&tmp, &target)"),
+        (metadata_writer, "replace_clip_metadata(&tmp, &target)"),
+    ] {
+        assert!(
+            writer.find(".sync_all()").expect("flush staging file")
+                < writer.find(publish).expect("publish staging file"),
+            "the staged sidecar must be flushed before publication"
+        );
+    }
     assert!(
         groups.contains("GROUP_ORDER_JOURNAL_FILE")
             && groups.contains("GROUP_ORDER_COMMITTED_FILE")
             && groups.contains("recover_group_order_transaction_unlocked")
             && groups.contains("let _guard = crate::gc::lock_clip_mutations();")
-            && groups.contains("sync published group order journal")
             && library.contains("groups::recover_group_order_transaction_unlocked(&dir)?;")
-            && library.contains("groups::recover_group_order_transaction(&clips_dir)?;")
-            && library.contains("sync replaced clip metadata")
             && library.contains("crate::windows::replace_file(tmp, target)"),
         "the journal transaction must share the app-wide clip mutation lock and flush before discard"
     );

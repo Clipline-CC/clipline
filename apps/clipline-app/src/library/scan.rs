@@ -5,28 +5,28 @@ pub async fn list_clips<R: Runtime>(
     app: AppHandle<R>,
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<LocalClipScan, String> {
-    let dir = settings.clips_dir()?;
-    let retry_root = dir.clone();
-    let enrichment_app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(e) = crate::osu_api::retry_pending_enrichment(&enrichment_app, retry_root).await
-        {
-            tracing::warn!(event = "library_osu_enrichment_retry_failed", error = %e);
-        }
-    });
-    let scope_root = dir.clone();
-    let scan = tauri::async_runtime::spawn_blocking(move || list_clips_from_dir(dir))
-        .await
-        .map_err(|e| format!("list clips task: {e}"))??;
-    let canonical_scope_root = canonical_media_root(&scope_root)?;
-    for clip in &scan.clips {
-        allow_local_clip_asset_from_canonical_root(
-            &app,
-            &canonical_scope_root,
-            Path::new(&clip.path),
-        )?;
-    }
-    Ok(scan)
+    let media_dir = settings.media_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = clips_dir(&media_dir)?;
+        let retry_root = dir.clone();
+        let enrichment_app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) =
+                crate::osu_api::retry_pending_enrichment(&enrichment_app, retry_root).await
+            {
+                tracing::warn!(event = "library_osu_enrichment_retry_failed", error = %e);
+            }
+        });
+        let scope_root = dir.clone();
+        let mut scan = list_clips_from_dir(dir)?;
+        let canonical_scope_root = canonical_media_root(&scope_root)?;
+        retain_available_clips(&mut scan, |path| {
+            allow_local_clip_asset_from_canonical_root(&app, &canonical_scope_root, path)
+        })?;
+        Ok(scan)
+    })
+    .await
+    .map_err(|e| format!("list clips task: {e}"))?
 }
 
 pub(crate) fn list_clips_from_dir(dir: PathBuf) -> Result<LocalClipScan, String> {
@@ -38,10 +38,30 @@ fn list_clips_from_dir_with_recovery(
     read_child: impl FnMut(&Path, Option<String>, &mut Vec<ClipInfo>) -> Result<(), String>,
 ) -> Result<LocalClipScan, String> {
     // Match export publication so reservations and partial sidecars stay hidden.
-    // ponytail: scans hold the global mutation lock; use per-library locks if scans delay saves.
-    let _guard = crate::gc::lock_clip_mutations();
-    groups::recover_group_order_transaction_unlocked(&dir)?;
-    list_clips_from_dir_with_child_reader(dir, read_child)
+    let mut scan = {
+        let _guard = crate::gc::lock_clip_mutations();
+        groups::recover_group_order_transaction_unlocked(&dir)?;
+        list_clips_from_dir_with_child_reader(dir, read_child)?
+    };
+    for clip in &mut scan.clips {
+        clip.markers =
+            util::markers_with_inferred_audio_tracks(Path::new(&clip.path), clip.markers.take());
+    }
+    Ok(scan)
+}
+
+fn retain_available_clips(
+    scan: &mut LocalClipScan,
+    mut allow: impl FnMut(&Path) -> Result<bool, String>,
+) -> Result<(), String> {
+    let mut clips = Vec::with_capacity(scan.clips.len());
+    for clip in scan.clips.drain(..) {
+        if allow(Path::new(&clip.path))? {
+            clips.push(clip);
+        }
+    }
+    scan.clips = clips;
+    Ok(())
 }
 
 pub(crate) fn list_clips_from_dir_with_child_reader(
@@ -117,7 +137,7 @@ pub(crate) fn push_clips_from(
             .as_ref()
             .map(|markers| markers.duration_s)
             .filter(|duration| duration.is_finite() && *duration >= 0.0);
-        let markers = util::markers_with_inferred_audio_tracks(&path, raw_markers);
+        let markers = raw_markers;
         let title = clip_title_from_metadata(&clip_metadata);
         let kind = clip_kind_from_metadata(&path, &clip_metadata).to_string();
         let group = clip_metadata.group.clone();
@@ -173,6 +193,26 @@ mod tests {
     use super::*;
     use clipline_test_utils::TestDir;
     use clipline_events::ClipMarkers;
+
+    #[test]
+    fn library_scoping_omits_a_clip_deleted_after_the_scan() {
+        let dir = TestDir::new("clipline-library", "scan-vanished-clip");
+        let keep = dir.path().join("keep.mp4");
+        let gone = dir.path().join("gone.mp4");
+        touch_mp4(&keep);
+        touch_mp4(&gone);
+        let mut scan = list_clips_from_dir(dir.path().to_path_buf()).unwrap();
+        assert_eq!(scan.clips.len(), 2);
+        std::fs::remove_file(gone).unwrap();
+
+        let root = canonical_media_root(dir.path()).unwrap();
+        retain_available_clips(&mut scan, |path| {
+            Ok(canonical_media_asset(&root, path, &["mp4"])?.is_some())
+        })
+        .unwrap();
+        assert_eq!(scan.clips.len(), 1);
+        assert_eq!(Path::new(&scan.clips[0].path), keep);
+    }
 
     #[test]
     fn library_scan_excludes_in_progress_export_reservations() {
@@ -395,8 +435,7 @@ mod tests {
             let clip = dir.path().join("legacy.mp4");
             std::fs::write(&clip, two_real_opus_audio_mp4()).unwrap();
 
-            let mut clips = Vec::new();
-            push_clips_from(dir.path(), None, &mut clips).unwrap();
+            let clips = list_clips_from_dir(dir.path().to_path_buf()).unwrap().clips;
 
             assert_eq!(clips[0].duration_s, None);
             let tracks = &clips[0]

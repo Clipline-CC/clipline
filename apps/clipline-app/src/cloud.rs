@@ -21,7 +21,6 @@ use clipline_events::ClipMarkers;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
-use tokio::io::AsyncWriteExt;
 
 use crate::app::RuntimeState;
 use crate::library::{validate_clip_path, StorageSettings};
@@ -32,7 +31,6 @@ use crate::windows::CredentialStore;
 const DEFAULT_DEVICE_NAME: &str = "Clipline Desktop";
 const READY_POLL_ATTEMPTS: usize = 30;
 const READY_POLL_DELAY: Duration = Duration::from_secs(1);
-const READY_MEDIA_PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const READY_MEDIA_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOUD_LIBRARY_PAGE_SIZE: i64 = 100;
 const CLOUD_LIBRARY_MAX_PAGES: i64 = 100;

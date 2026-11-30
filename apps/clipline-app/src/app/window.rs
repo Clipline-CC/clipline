@@ -168,6 +168,8 @@ pub(crate) fn publish_background_window<R: Runtime>(app: &AppHandle<R>, mode: Wi
         WindowLifecycleMode::Destroying | WindowLifecycleMode::Destroyed
     ) {
         app.state::<crate::library::ClipboardExportState>().cancel();
+        app.state::<crate::library::GroupCompilationState>()
+            .cancel();
     }
     publish_window_lifecycle(app, mode);
 }
@@ -207,13 +209,20 @@ pub(crate) fn quit_app<R: Runtime>(app: &AppHandle<R>) {
     let shutdown = app.state::<RuntimeState>().prepare_exit(true);
     app.state::<MicTestState>().stop();
     app.state::<crate::library::ClipboardExportState>().cancel();
+    app.state::<crate::library::GroupCompilationState>()
+        .cancel();
     if let Some(shutdown) = shutdown {
         let app = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
             shutdown.wait();
-            app.exit(0);
+            exit_app(&app);
         });
     }
+}
+
+pub(super) fn exit_app<R: Runtime>(app: &AppHandle<R>) {
+    diagnostics::flush_diagnostics();
+    app.exit(0);
 }
 
 #[tauri::command]

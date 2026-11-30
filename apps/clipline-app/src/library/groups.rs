@@ -37,11 +37,10 @@ pub(crate) struct GroupOrderJournalEntry {
 
 pub(crate) fn group_for_export(root: &Path, requested: &str) -> Result<ClipGroup, String> {
     let name = normalized_group_name(requested)?;
-    let existing: Vec<ClipGroup> = list_clips_from_dir(root.to_path_buf())?
-        .clips
-        .into_iter()
-        .filter_map(|clip| clip.group)
-        .collect();
+    let (members, _) = scan_group(root, &name)?;
+    let mut members = members;
+    members.sort_by_key(|member| std::cmp::Reverse(member.modified_unix));
+    let existing: Vec<ClipGroup> = members.into_iter().map(|member| member.group).collect();
     let (name, order) = canonical_group(&existing, &name);
     Ok(ClipGroup { name, order })
 }
@@ -92,25 +91,93 @@ pub(crate) fn group_members(root: &Path, name: &str) -> Result<Vec<GroupMember>,
 }
 
 pub(crate) fn group_members_unrecovered(root: &Path, name: &str) -> Result<Vec<GroupMember>, String> {
-    let name_key = group_name_key(name);
-    let mut members: Vec<GroupMember> =
-        list_clips_from_dir_with_child_reader(root.to_path_buf(), push_clips_from)?
-            .clips
-            .into_iter()
-            .filter_map(|clip| {
-                let group = clip.group?;
-                if group_name_key(&group.name) != name_key {
-                    return None;
-                }
-                Some(GroupMember {
-                    path: PathBuf::from(clip.path),
-                    group,
-                    modified_unix: clip.modified_unix,
-                })
-            })
-            .collect();
-    sort_group_members(&mut members);
+    let (members, _) = scan_group(root, name)?;
     Ok(members)
+}
+
+fn scan_group(root: &Path, name: &str) -> Result<(Vec<GroupMember>, Vec<PathBuf>), String> {
+    let key = group_name_key(name);
+    let (mut members, mut compilations) =
+        scan_group_metadata(root, |name| group_name_key(name) == key)?;
+    sort_group_members(&mut members);
+    let mut compilations = compilations.remove(&key).unwrap_or_default();
+    compilations.sort();
+    Ok((members, compilations))
+}
+
+type CompilationPathsByGroup = HashMap<String, Vec<PathBuf>>;
+
+fn scan_group_metadata(
+    root: &Path,
+    include_group: impl Fn(&str) -> bool,
+) -> Result<(Vec<GroupMember>, CompilationPathsByGroup), String> {
+    let mut members = Vec::new();
+    let mut compilations: CompilationPathsByGroup = HashMap::new();
+    let mut read = |entry: std::fs::DirEntry| {
+        let sidecar = entry.path();
+        let Some(stem) = sidecar
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(clipline_storage::CLIP_OWNERSHIP_MARKER_SUFFIX))
+        else {
+            return;
+        };
+        let path = sidecar.with_file_name(format!("{stem}.mp4"));
+        let Some(metadata) = read_clip_metadata(&path) else {
+            return;
+        };
+        let is_compilation = clip_kind_from_metadata(&path, &metadata) == "compilation";
+        let compilation_group = metadata
+            .source_group
+            .filter(|name| is_compilation && include_group(name));
+        let group = metadata.group.filter(|group| include_group(&group.name));
+        if compilation_group.is_none() && group.is_none() {
+            return;
+        }
+        let Ok(file) = std::fs::symlink_metadata(&path) else {
+            return;
+        };
+        if !file.is_file() || clipline_storage::is_link_or_reparse_point(&file) {
+            return;
+        }
+        if let Some(name) = compilation_group {
+            compilations
+                .entry(group_name_key(&name))
+                .or_default()
+                .push(path.clone());
+        }
+        if let Some(group) = group {
+            let modified_unix = file
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |duration| duration.as_secs());
+            members.push(GroupMember {
+                path,
+                group,
+                modified_unix,
+            });
+        }
+    };
+    for entry in std::fs::read_dir(root)
+        .map_err(|error| error.to_string())?
+        .flatten()
+    {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && std::fs::symlink_metadata(entry.path())
+                .is_ok_and(|meta| !clipline_storage::is_link_or_reparse_point(&meta))
+        {
+            match std::fs::read_dir(entry.path()) {
+                Ok(entries) => entries.flatten().for_each(&mut read),
+                Err(error) => {
+                    tracing::warn!(event = "group_scan_partial", path = ?entry.path(), %error)
+                }
+            }
+        } else {
+            read(entry);
+        }
+    }
+    Ok((members, compilations))
 }
 
 pub(crate) fn sort_group_members(members: &mut [GroupMember]) {
@@ -190,33 +257,38 @@ pub(crate) fn group_order_committed_path(root: &Path) -> PathBuf {
     root.join(GROUP_ORDER_COMMITTED_FILE)
 }
 
-pub(crate) fn canonical_group_clip(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf), String> {
+fn canonical_group_clip(
+    root: &Path,
+    canonical_root: &Path,
+    path: &Path,
+) -> Result<PathBuf, String> {
     crate::settings::persistence::require_local_path(path)?;
     if !crate::settings::validation::same_or_nested_path(path, root)
         || path.components().any(|component| matches!(component, std::path::Component::ParentDir))
     {
         return Err("group clip escaped its media root".into());
     }
-    let canonical_root = root
-        .canonicalize()
-        .map_err(|error| format!("resolve group root {root:?}: {error}"))?;
     let canonical_path = path
         .canonicalize()
         .map_err(|error| format!("resolve group clip {path:?}: {error}"))?;
     let relative = canonical_path
-        .strip_prefix(&canonical_root)
+        .strip_prefix(canonical_root)
         .map_err(|_| format!("group clip {canonical_path:?} escaped root {canonical_root:?}"))?
         .to_path_buf();
-    let components = relative.components().collect::<Vec<_>>();
-    if !(components.len() == 1 || components.len() == 2)
-        || components
-            .iter()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
-        || canonical_path.extension().and_then(|value| value.to_str()) != Some("mp4")
+    validate_group_relative_clip(&relative)?;
+    Ok(relative)
+}
+
+fn validate_group_relative_clip(relative: &Path) -> Result<(), String> {
+    if !(1..=2).contains(&relative.components().count())
+        || relative
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        || relative.extension().and_then(|value| value.to_str()) != Some("mp4")
     {
         return Err(format!("invalid group journal clip path {relative:?}"));
     }
-    Ok((canonical_path, relative))
+    Ok(())
 }
 
 pub(crate) fn write_group_order_journal(
@@ -227,10 +299,11 @@ pub(crate) fn write_group_order_journal(
     if target.exists() {
         return Err("a group reorder recovery is already pending".into());
     }
+    let canonical_root = canonical_media_root(root)?;
     let entries = entries
         .iter()
         .map(|(path, previous)| {
-            let (_, relative_path) = canonical_group_clip(root, path)?;
+            let relative_path = canonical_group_clip(root, &canonical_root, path)?;
             Ok(GroupOrderJournalEntry {
                 relative_path,
                 previous: previous.clone(),
@@ -246,14 +319,9 @@ pub(crate) fn write_group_order_journal(
             .map_err(|error| format!("write group order journal: {error}"))?;
         file.sync_all()
             .map_err(|error| format!("sync group order journal: {error}"))?;
+        drop(file);
         crate::windows::replace_file(&tmp, &target)
-            .map_err(|error| format!("publish group order journal: {error}"))?;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&target)
-            .and_then(|file| file.sync_all())
-            .map_err(|error| format!("sync published group order journal: {error}"))
+            .map_err(|error| format!("publish group order journal: {error}"))
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(tmp);
@@ -296,10 +364,22 @@ pub(crate) fn recover_group_order_transaction_unlocked(root: &Path) -> Result<()
         Err(error) => return Err(error),
     }
         .ok_or_else(|| "group order journal disappeared during recovery".to_string())?;
-    let entries = journal.entries.into_iter().map(|entry| {
-        let (path, _) = canonical_group_clip(root, &root.join(entry.relative_path))?;
-        Ok((path, entry.previous))
-    }).collect::<Result<Vec<_>, String>>()?;
+    let canonical_root = canonical_media_root(root)?;
+    let mut entries = Vec::new();
+    for entry in journal.entries {
+        validate_group_relative_clip(&entry.relative_path)?;
+        let candidate = canonical_root.join(entry.relative_path);
+        let path = match candidate.canonicalize() {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("resolve group clip {candidate:?}: {error}")),
+        };
+        let relative = path
+            .strip_prefix(&canonical_root)
+            .map_err(|_| format!("group clip {path:?} escaped root {canonical_root:?}"))?;
+        validate_group_relative_clip(relative)?;
+        entries.push((path, entry.previous));
+    }
     for (path, previous) in entries {
         write_clip_metadata(&path, &previous)?;
     }
@@ -307,6 +387,7 @@ pub(crate) fn recover_group_order_transaction_unlocked(root: &Path) -> Result<()
         .map_err(|error| format!("finish group order recovery: {error}"))
 }
 
+#[cfg(test)]
 pub(crate) fn recover_group_order_transaction(root: &Path) -> Result<(), String> {
     let _guard = crate::gc::lock_clip_mutations();
     recover_group_order_transaction_unlocked(root)
@@ -316,15 +397,22 @@ pub(crate) fn recover_group_order_transaction(root: &Path) -> Result<(), String>
 pub(crate) fn persist_group_order(root: &Path, members: &[GroupMember]) -> Result<(), String> {
     let _guard = crate::gc::lock_clip_mutations();
     recover_group_order_transaction_unlocked(root)?;
-    persist_group_order_unlocked(root, members)
-}
-
-pub(crate) fn persist_group_order_unlocked(root: &Path, members: &[GroupMember]) -> Result<(), String> {
     let Some(member) = members.first() else { return Ok(()) };
     let compilations = group_compilation_paths_unrecovered(root, &member.group.name)?;
+    persist_group_order_unlocked(root, members, &compilations)
+}
+
+fn persist_group_order_unlocked(
+    root: &Path,
+    members: &[GroupMember],
+    compilations: &[PathBuf],
+) -> Result<(), String> {
+    if members.is_empty() {
+        return Ok(());
+    }
     // Upload lease registration shares our mutation lock, so no new app lease
     // can appear after this complete preflight and before cleanup.
-    preflight_group_compilations_unlocked(&compilations)?;
+    preflight_group_compilations_unlocked(compilations)?;
     let mut updates = Vec::new();
     for member in members {
         let metadata_path = clip_metadata_path(&member.path);
@@ -338,7 +426,7 @@ pub(crate) fn persist_group_order_unlocked(root: &Path, members: &[GroupMember])
         updates.push((member.path.clone(), previous, next));
     }
     if updates.is_empty() {
-        cleanup_group_compilations_unlocked(root, &compilations);
+        cleanup_group_compilations_unlocked(root, compilations);
         return Ok(());
     }
     let previous = updates
@@ -362,7 +450,7 @@ pub(crate) fn persist_group_order_unlocked(root: &Path, members: &[GroupMember])
             Err(rollback) => Err(format!("{error}; rollback group order: {rollback}")),
         };
     }
-    cleanup_group_compilations_unlocked(root, &compilations);
+    cleanup_group_compilations_unlocked(root, compilations);
     let _ = std::fs::remove_file(committed_path);
     Ok(())
 }
@@ -387,24 +475,30 @@ fn preflight_group_compilations_unlocked(paths: &[PathBuf]) -> Result<(), String
 }
 
 fn group_compilation_paths_unrecovered(root: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
-    let name_key = group_name_key(name);
-    Ok(list_clips_from_dir_with_child_reader(root.to_path_buf(), push_clips_from)?
-        .clips
-        .into_iter()
-        .filter(|clip| {
-            clip.kind == "compilation"
-                && clip.source_group.as_deref()
-                    .is_some_and(|source| group_name_key(source) == name_key)
-        })
-        .map(|clip| PathBuf::from(clip.path))
-        .collect())
+    let (_, compilations) = scan_group(root, name)?;
+    Ok(compilations)
 }
 
-pub(super) fn remove_group_compilations_unlocked(root: &Path, name: &str) -> Result<(), String> {
+pub(crate) fn remove_group_compilations_unlocked(root: &Path, name: &str) -> Result<(), String> {
     let paths = group_compilation_paths_unrecovered(root, name)?;
-    preflight_group_compilations_unlocked(&paths)?;
+    remove_compilation_paths_unlocked(root, &paths)
+}
+
+pub(super) fn group_compilation_paths_by_name(
+    root: &Path,
+    group_keys: &HashSet<String>,
+) -> Result<CompilationPathsByGroup, String> {
+    let (_, paths) = scan_group_metadata(root, |name| group_keys.contains(&group_name_key(name)))?;
+    Ok(paths)
+}
+
+pub(super) fn remove_compilation_paths_unlocked(
+    root: &Path,
+    paths: &[PathBuf],
+) -> Result<(), String> {
+    preflight_group_compilations_unlocked(paths)?;
     for path in paths {
-        remove_clip_files_unlocked(&path, root)
+        remove_clip_files_unlocked(path, root)
             .map_err(|error| format!("remove group compilation {path:?}: {error}"))?;
     }
     Ok(())
@@ -417,8 +511,9 @@ fn reorder_group_file(
 ) -> Result<Vec<GroupOrderUpdate>, String> {
     let _guard = crate::gc::lock_clip_mutations();
     recover_group_order_transaction_unlocked(root)?;
-    let members = reordered_members(group_members_unrecovered(root, name)?, ordered_paths)?;
-    persist_group_order_unlocked(root, &members)?;
+    let (members, compilations) = scan_group(root, name)?;
+    let members = reordered_members(members, ordered_paths)?;
+    persist_group_order_unlocked(root, &members, &compilations)?;
     Ok(members
         .into_iter()
         .map(|member| GroupOrderUpdate {
@@ -430,6 +525,7 @@ fn reorder_group_file(
 
 pub(crate) fn remove_from_group_file(root: &Path, path: &Path) -> Result<(), String> {
     let _guard = crate::gc::lock_clip_mutations();
+    recover_group_order_transaction_unlocked(root)?;
     let mut metadata = read_clip_metadata_checked(path)?.unwrap_or_default();
     let group = metadata.group.take().ok_or("clip is not in a group")?;
     remove_group_compilations_unlocked(root, &group.name)?;
@@ -443,12 +539,16 @@ pub async fn reorder_group(
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<Vec<GroupOrderUpdate>, String> {
     let name = normalized_group_name(&name)?;
-    let ordered_paths = ordered_paths
-        .iter()
-        .map(|path| validate_clip_path(&settings, path))
-        .collect::<Result<Vec<_>, _>>()?;
-    let root = settings.clips_dir()?;
-    tauri::async_runtime::spawn_blocking(move || reorder_group_file(&root, &name, &ordered_paths))
+    let media_dir = settings.media_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = clips_dir(&media_dir)?;
+        let canonical = canonical_media_root(&root)?;
+        let ordered_paths = ordered_paths
+            .iter()
+            .map(|path| validate_clip_path_from_canonical_root(&root, &canonical, path))
+            .collect::<Result<Vec<_>, _>>()?;
+        reorder_group_file(&root, &name, &ordered_paths)
+    })
     .await
     .map_err(|error| format!("reorder group task: {error}"))?
 }
@@ -458,11 +558,14 @@ pub async fn remove_from_group(
     path: String,
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<(), String> {
-    let target = validate_clip_path(&settings, &path)?;
-    let root = settings.clips_dir()?;
-    tauri::async_runtime::spawn_blocking(move || remove_from_group_file(&root, &target))
-        .await
-        .map_err(|error| format!("remove from group task: {error}"))?
+    let media_dir = settings.media_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = clips_dir(&media_dir)?;
+        let target = validate_clip_path_in_root(&root, &path)?;
+        remove_from_group_file(&root, &target)
+    })
+    .await
+    .map_err(|error| format!("remove from group task: {error}"))?
 }
 
 #[tauri::command]
@@ -470,18 +573,19 @@ pub async fn export_group<R: Runtime>(
     app: AppHandle<R>,
     name: String,
     settings: tauri::State<'_, StorageSettings>,
-    exports: tauri::State<'_, ClipboardExportState>,
+    exports: tauri::State<'_, GroupCompilationState>,
 ) -> Result<ClipInfo, String> {
     let name = normalized_group_name(&name)?;
-    let root = settings.clips_dir()?;
-    let scope_root = root.clone();
+    let media_dir = settings.media_dir();
     let job = exports.begin();
-    let exported =
-        tauri::async_runtime::spawn_blocking(move || export_group_file(&root, &name, &job))
-            .await
-            .map_err(|error| format!("export group task: {error}"))??;
-    allow_local_clip_asset(&app, &scope_root, Path::new(&exported.path))?;
-    Ok(exported)
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = clips_dir(&media_dir)?;
+        let exported = export_group_file(&root, &name, &job)?;
+        allow_local_clip_asset(&app, &root, Path::new(&exported.path))?;
+        Ok(exported)
+    })
+    .await
+    .map_err(|error| format!("export group task: {error}"))?
 }
 
 #[cfg(test)]
@@ -727,6 +831,36 @@ mod tests {
             assert!(recover_group_order_transaction(dir.path()).is_err());
             assert_eq!(std::fs::read(clip_metadata_path(&clip)).unwrap(), before);
             assert!(group_order_journal_path(dir.path()).exists());
+        }
+
+        #[test]
+        fn library_recovers_group_order_when_a_journal_member_was_deleted() {
+            let dir = clipline_test_utils::TestDir::new("clipline-groups", "missing-journal-member");
+            let a = dir.path().join("a.mp4");
+            let b = dir.path().join("b.mp4");
+            std::fs::write(&a, b"clip").unwrap();
+            std::fs::write(&b, b"clip").unwrap();
+            let previous = ClipMetadata {
+                group: Some(ClipGroup {
+                    name: "Highlights".into(),
+                    order: 0,
+                }),
+                ..ClipMetadata::default()
+            };
+            write_group_order_journal(
+                dir.path(),
+                &[(a.clone(), previous.clone()), (b.clone(), previous.clone())],
+            )
+            .unwrap();
+            let mut changed = previous.clone();
+            changed.group.as_mut().unwrap().order = 1;
+            write_clip_metadata(&a, &changed).unwrap();
+            std::fs::remove_file(b).unwrap();
+
+            let scan = list_clips_from_dir(dir.path().to_path_buf()).unwrap();
+            assert_eq!(scan.clips.len(), 1);
+            assert_eq!(read_clip_metadata(&a), Some(previous));
+            assert!(!group_order_journal_path(dir.path()).exists());
         }
 
         #[test]

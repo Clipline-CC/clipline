@@ -104,19 +104,7 @@ fn save_settings_blocking<R: Runtime>(
     let tray_items = app.state::<TrayItems<R>>();
     let storage_settings = app.state::<crate::library::StorageSettings>();
     let media_folder_authorization = app.state::<NativeStorageFolderAuthorizations>();
-    settings.hotkey = crate::settings::normalize_hotkey(&settings.hotkey)?;
-    settings.hotkey_secondary = match settings.hotkey_secondary.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(crate::settings::normalize_hotkey(raw)?),
-        _ => None,
-    };
-    settings.recording_hotkey = match settings.recording_hotkey.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(crate::settings::normalize_hotkey(raw)?),
-        _ => None,
-    };
-    settings.recording_hotkey_secondary = match settings.recording_hotkey_secondary.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(crate::settings::normalize_hotkey(raw)?),
-        _ => None,
-    };
+    normalize_settings_hotkeys(&mut settings)?;
     settings.games.normalize();
     settings.validate()?;
     let media_dir = settings.media_dir_path()?;
@@ -272,6 +260,26 @@ fn save_settings_blocking<R: Runtime>(
     Ok(settings)
 }
 
+fn normalize_settings_hotkeys(settings: &mut AppSettings) -> Result<(), String> {
+    use crate::settings::normalize_hotkey;
+
+    settings.hotkey = normalize_hotkey(&settings.hotkey)?;
+    for hotkey in [
+        &mut settings.hotkey_secondary,
+        &mut settings.recording_hotkey,
+        &mut settings.recording_hotkey_secondary,
+        &mut settings.bookmark_hotkey,
+        &mut settings.bookmark_hotkey_secondary,
+    ] {
+        *hotkey = hotkey
+            .as_deref()
+            .filter(|raw| !raw.trim().is_empty())
+            .map(normalize_hotkey)
+            .transpose()?;
+    }
+    Ok(())
+}
+
 fn merge_settings_save(settings: &mut AppSettings, previous: &mut AppSettings, latest: AppSettings) {
     // Steam prompts can add rules while this save waits for recorder retirement.
     // Keep those additions and respect deletions of rules from the earlier snapshot.
@@ -294,6 +302,22 @@ fn merge_settings_save(settings: &mut AppSettings, previous: &mut AppSettings, l
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_save_normalizes_both_bookmark_hotkeys_for_hook_and_commit() {
+        let mut settings = AppSettings {
+            bookmark_hotkey: Some("ctrl+shift+b".into()),
+            bookmark_hotkey_secondary: Some("alt+mouse4".into()),
+            ..AppSettings::default()
+        };
+        normalize_settings_hotkeys(&mut settings).unwrap();
+        assert_eq!(settings.bookmark_hotkeys(), ["Ctrl+Shift+B", "Alt+Mouse4"]);
+        assert_eq!(settings.bookmark_hotkey.as_deref(), Some("Ctrl+Shift+B"));
+        assert_eq!(
+            settings.bookmark_hotkey_secondary.as_deref(),
+            Some("Alt+Mouse4")
+        );
+    }
 
     #[test]
     fn settings_save_preserves_concurrent_steam_additions_and_form_deletions() {

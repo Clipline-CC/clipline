@@ -53,7 +53,7 @@ pub(crate) use league_gate::{automatic_start_allowed, league_gate_allows, league
 #[cfg(test)]
 pub(crate) use league_gate::same_game_window;
 pub(crate) use runtime::{CLOUD_SETTINGS_SAVE_LOCK, RuntimeInner, RuntimeState};
-pub(crate) use commands::{AudioDeviceLists, autostart_should_mutate_for_current_build, is_standalone_install, list_audio_devices, list_displays, parse_quota_gb, probe_encoders, saved_autostart_preference_for_current_build, set_autostart};
+pub(crate) use commands::{AudioDeviceLists, autostart_should_mutate_for_current_build, is_standalone_install, parse_quota_gb, probe_encoders, saved_autostart_preference_for_current_build, set_autostart};
 #[cfg(test)]
 pub(crate) use settings_txn::run_before_releasing_settings_save_lock;
 pub(crate) use hotkeys::{effective_global_hotkeys, global_hotkeys, parse_global_hotkey, resume_hotkeys_after_ui_gone, save_hotkey_label, sync_global_hotkeys};

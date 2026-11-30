@@ -59,6 +59,7 @@ impl Drop for PublishedAudioSidecars {
 pub(crate) struct PreparedAudioSidecarBatch {
     pub(crate) sidecars: Vec<PreparedClipAudioSidecar>,
     publication: Option<PublishedAudioSidecars>,
+    _flight: AudioPreviewFlight,
 }
 
 #[tauri::command]
@@ -67,20 +68,22 @@ pub async fn prepare_clip_audio_sidecars<R: Runtime>(
     request: PrepareClipAudioSidecarsRequest,
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<Vec<PreparedClipAudioSidecar>, String> {
-    let source = validate_clip_path(&settings, &request.path)?;
-    let protected_preview_paths: Vec<PathBuf> = request
-        .protected_preview_paths
-        .into_iter()
-        .map(PathBuf::from)
-        .collect();
-    let sidecars = tauri::async_runtime::spawn_blocking(move || {
-        prepare_clip_audio_sidecars_file(source, request.audio_track_ids, protected_preview_paths)
+    let media_dir = settings.media_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let source = validate_clip_path_in_root(&clips_dir(&media_dir)?, &request.path)?;
+        let protected = request
+            .protected_preview_paths
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        let sidecars =
+            prepare_clip_audio_sidecars_file(source, request.audio_track_ids, protected)?;
+        finalize_prepared_audio_sidecars(sidecars, |sidecar| {
+            allow_audio_preview_asset(&app, Path::new(&sidecar.path))
+        })
     })
     .await
-    .map_err(|e| format!("audio sidecar task: {e}"))??;
-    finalize_prepared_audio_sidecars(sidecars, |sidecar| {
-        allow_audio_preview_asset(&app, Path::new(&sidecar.path))
-    })
+    .map_err(|e| format!("audio sidecar task: {e}"))?
 }
 
 pub(crate) fn allow_audio_preview_asset<R: Runtime>(app: &AppHandle<R>, preview: &Path) -> Result<(), String> {
@@ -168,6 +171,14 @@ pub(crate) fn prepare_clip_audio_sidecars_file_with_extractor_and_limits(
             audio_track_sidecar_path(&preview_dir, &source, &source_meta, &track.audio_track_id)
         })
         .collect();
+    let canonical_dir = preview_dir
+        .canonicalize()
+        .map_err(|error| format!("resolve audio preview cache: {error}"))?;
+    let flight_paths: Vec<_> = requested_final_paths
+        .iter()
+        .map(|path| canonical_dir.join(path.file_name().expect("generated preview filename")))
+        .collect();
+    let flight = AudioPreviewFlight::acquire(&flight_paths)?;
     let protected_before_lookup = [
         currently_active.as_slice(),
         requested_final_paths.as_slice(),
@@ -231,7 +242,6 @@ pub(crate) fn prepare_clip_audio_sidecars_file_with_extractor_and_limits(
         if prepared.is_some() {
             continue;
         }
-        validate_audio_sidecar_file(final_path)?;
         *prepared = Some(PreparedClipAudioSidecar {
             audio_track_id: track.audio_track_id.clone(),
             path: final_path.display().to_string(),
@@ -250,6 +260,7 @@ pub(crate) fn prepare_clip_audio_sidecars_file_with_extractor_and_limits(
     Ok(PreparedAudioSidecarBatch {
         sidecars: ordered,
         publication,
+        _flight: flight,
     })
 }
 
@@ -383,6 +394,40 @@ mod tests {
             let err = util::selected_audio_track_indices(&markers, &["discord".into()]).unwrap_err();
             assert!(err.contains("unknown audio track"), "{err}");
         }
+        #[test]
+        fn overlapping_audio_previews_extract_a_track_once() {
+            let dir = TestDir::new("clipline-library", "audio-sidecar-single-flight");
+            let source = dir.path().join("clip.mp4");
+            let preview_dir = dir.path().join("previews");
+            std::fs::write(&source, two_real_opus_audio_mp4()).unwrap();
+            let barrier = std::sync::Barrier::new(2);
+            let extractions = AtomicU64::new(0);
+            let prepare = || {
+                barrier.wait();
+                let batch = prepare_clip_audio_sidecars_file_with_extractor(
+                    source.clone(),
+                    vec!["audio:0".into()],
+                    Vec::new(),
+                    preview_dir.clone(),
+                    |_, outputs| {
+                        extractions.fetch_add(1, Ordering::Relaxed);
+                        for output in outputs {
+                            std::fs::write(&output.tmp_path, audio_only_opus_mp4_for_stream(0)).unwrap();
+                        }
+                        Ok(())
+                    },
+                ).unwrap();
+                finalize_prepared_audio_sidecars(batch, |_| Ok(())).unwrap()
+            };
+
+            std::thread::scope(|scope| {
+                let a = scope.spawn(prepare);
+                let b = scope.spawn(prepare);
+                assert_eq!(a.join().unwrap(), b.join().unwrap());
+            });
+            assert_eq!(extractions.load(Ordering::Relaxed), 1);
+        }
+
         #[test]
         fn audio_sidecar_uncached_tracks_extract_once_and_return_marker_ordered_paths() {
             let dir = TestDir::new("clipline-library", "audio-sidecar-ordered");

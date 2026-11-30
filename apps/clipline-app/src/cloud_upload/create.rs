@@ -46,22 +46,18 @@ pub(crate) fn normalized_description(description: Option<&str>) -> Option<&str> 
     description.map(str::trim).filter(|value| !value.is_empty())
 }
 
-pub(crate) async fn validate_upload_request_matches_file(
+pub(crate) fn validate_upload_request_matches_file(
     request: &CreateUploadRequest,
-    path: &Path,
+    file_size: u64,
+    checksum: &str,
 ) -> CloudApiResult<()> {
-    let file_size = tokio::fs::metadata(path)
-        .await
-        .map_err(|error| upload_file_error("read upload metadata", path, error))?
-        .len();
     if request.file_size_bytes != file_size {
         return Err(CloudApiError::InvalidUpload(format!(
             "file_size_bytes is {}, but file has {} bytes",
             request.file_size_bytes, file_size
         )));
     }
-    let checksum = sha256_file(path).await?;
-    if request.checksum_sha256.to_ascii_lowercase() != checksum {
+    if !request.checksum_sha256.eq_ignore_ascii_case(checksum) {
         return Err(CloudApiError::InvalidUpload(
             "checksum_sha256 does not match the upload file".to_string(),
         ));

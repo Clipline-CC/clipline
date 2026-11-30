@@ -493,21 +493,26 @@ fn validate_media_scope_root(path: &Path) -> Result<(), String> {
         return Err("media folder cannot be a filesystem or drive root".into());
     }
 
-    for (label, variable) in [
-        ("Windows profile", "USERPROFILE"),
-        ("Windows", "SystemRoot"),
-        ("ProgramData", "ProgramData"),
-        ("Program Files", "ProgramFiles"),
-        ("Program Files (x86)", "ProgramFiles(x86)"),
-    ] {
-        let Some(root) = std::env::var_os(variable).map(PathBuf::from) else {
-            continue;
-        };
-        if require_local_path(&root).is_err() {
-            continue;
-        }
-        let root = root.canonicalize().unwrap_or(root);
-        if same_path(&comparable, &root) {
+    static SYSTEM_ROOTS: std::sync::OnceLock<Vec<(&'static str, PathBuf)>> =
+        std::sync::OnceLock::new();
+    let roots = SYSTEM_ROOTS.get_or_init(|| {
+        [
+            ("Windows profile", "USERPROFILE"),
+            ("Windows", "SystemRoot"),
+            ("ProgramData", "ProgramData"),
+            ("Program Files", "ProgramFiles"),
+            ("Program Files (x86)", "ProgramFiles(x86)"),
+        ]
+        .into_iter()
+        .filter_map(|(label, variable)| {
+            let root = PathBuf::from(std::env::var_os(variable)?);
+            require_local_path(&root).ok()?;
+            Some((label, root.canonicalize().unwrap_or(root)))
+        })
+        .collect()
+    });
+    for (label, root) in roots {
+        if same_path(&comparable, root) {
             return Err(format!("media folder cannot be the {label} root"));
         }
     }

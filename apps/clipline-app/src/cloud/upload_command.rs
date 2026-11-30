@@ -38,36 +38,49 @@ impl Drop for UploadCommandGuard {
 pub async fn upload_clip_to_cloud<R: Runtime>(
     app: AppHandle<R>,
     state: tauri::State<'_, RuntimeState>,
-    storage: tauri::State<'_, StorageSettings>,
     request: UploadClipCommandRequest,
 ) -> Result<CloudUploadResult, String> {
-    let target = validate_clip_path(&storage, &request.path)?;
-    let media_root = storage.media_dir();
-    let settings = state.settings();
-    let cloud = settings.cloud.clone();
-    let _command = UploadCommandGuard::acquire(&cloud, &target)?;
-    // An earlier command may have finished between the snapshot and acquisition.
-    let cloud = state.with_cloud_account(&cloud, || state.settings().cloud)?;
-
-    let meta = std::fs::metadata(&target).map_err(|e| format!("read clip metadata: {e}"))?;
-    if meta.len() == 0 {
-        return Err("clip file is empty".into());
-    }
-    let markers = crate::util::read_markers_raw(&target);
-    let mut payload = upload_payload_for_audio_selection_from_path(
+    let lookup_app = app.clone();
+    let requested_path = request.path.clone();
+    let (target, media_root, cloud, command, meta, markers) =
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = lookup_app.state::<RuntimeState>();
+            let storage = lookup_app.state::<StorageSettings>();
+            let media_root = storage.media_dir();
+            let target = validate_clip_path(&media_root, &requested_path)?;
+            let cloud = state.settings().cloud;
+            let command = UploadCommandGuard::acquire(&cloud, &target)?;
+            // An earlier command may have finished between the snapshot and acquisition.
+            let cloud = state.with_cloud_account(&cloud, || state.settings().cloud)?;
+            let meta =
+                std::fs::metadata(&target).map_err(|e| format!("read clip metadata: {e}"))?;
+            if meta.len() == 0 {
+                return Err("clip file is empty".into());
+            }
+            let markers = crate::util::read_markers_raw(&target);
+            Ok::<_, String>((target, media_root, cloud, command, meta, markers))
+        })
+        .await
+        .map_err(|error| format!("prepare cloud upload task: {error}"))??;
+    let payload = upload_payload_for_audio_selection_from_path(
         &target,
         markers.as_ref(),
         request.audio_track_ids.as_deref(),
     )
     .await?;
-    let payload_meta = tokio::fs::metadata(payload.path())
-        .await
-        .map_err(|e| format!("read upload payload metadata: {e}"))?;
-    let payload_size = payload_meta.len();
-    let checksum = crate::cloud_upload::sha256_file(payload.path())
-        .await
-        .map_err(cloud_error)?;
-    let local_clip_id = local_clip_id(&target, &meta, &checksum)?;
+    let id_path = target.clone();
+    let (prepared, meta, local_clip_id) = tauri::async_runtime::spawn_blocking(move || {
+        let source = crate::cloud_upload::PreparedUploadSource::acquire(payload.path())
+            .map_err(cloud_error)?;
+        let local_clip_id = local_clip_id(&id_path, &meta, &source.checksum)?;
+        // Release the transport lease before dropping a possibly temporary payload.
+        Ok::<_, String>(((source, payload), meta, local_clip_id))
+    })
+    .await
+    .map_err(|error| format!("hash upload source task: {error}"))??;
+    let mut payload = prepared.1;
+    let source = prepared.0;
+    let payload_size = source.size;
     if let Some(record) = existing_uploaded_record(&cloud, Some(&local_clip_id), &request.path) {
         return Ok(CloudUploadResult {
             record,
@@ -108,19 +121,19 @@ pub async fn upload_clip_to_cloud<R: Runtime>(
         meta: &meta,
         file_size_bytes: payload_size,
         duration_ms: clip_duration_ms_file(payload.path(), markers.as_ref()),
-        checksum: &checksum,
+        checksum: &source.checksum,
         visibility: &visibility,
         markers: markers.as_ref(),
         client_clip_id: &local_clip_id,
         title: request.title.as_deref(),
     })?;
     let progress_path = request.path.clone();
-    let upload_result = crate::cloud_upload::upload_mp4_file_with_progress(
+    let upload_result = crate::cloud_upload::upload_prepared_mp4_file_with_progress(
         &client,
         &token,
         &upload_request,
         description.as_deref(),
-        payload.path(),
+        source,
         |progress| {
             let status = if progress.status == "completed" {
                 "processing"
@@ -286,10 +299,19 @@ pub async fn upload_clip_to_cloud<R: Runtime>(
                 local_deleted: false,
             });
         }
-        let cleanup_result = state.with_cloud_account(&cloud, || {
-            delete_uploaded_local_files(&target, &media_root, payload.take_source_lease())
-        })?;
-        let local_deleted = cleanup_result.is_ok() || matches!(target.try_exists(), Ok(false));
+        let cleanup_app = app.clone();
+        let cleanup_cloud = cloud.clone();
+        let (cleanup_result, local_deleted) = tauri::async_runtime::spawn_blocking(move || {
+            let _command = command;
+            let state = cleanup_app.state::<RuntimeState>();
+            let cleanup_result = state.with_cloud_account(&cleanup_cloud, || {
+                delete_uploaded_local_files(&target, &media_root, payload.take_source_lease())
+            })?;
+            let local_deleted = cleanup_result.is_ok() || matches!(target.try_exists(), Ok(false));
+            Ok::<_, String>((cleanup_result, local_deleted))
+        })
+        .await
+        .map_err(|error| format!("cloud upload cleanup task: {error}"))??;
         if let Err(error) = cleanup_result {
             record.error = Some(format!(
                 "cloud upload is ready, but local cleanup failed: {error}"

@@ -47,14 +47,10 @@ pub(crate) async fn verify_ready_cloud_media(
     remote_clip_id: &str,
 ) -> Result<(), String> {
     let url = cloud_clip_asset_url(cloud, remote_clip_id, "media")?;
-    let client = reqwest::Client::builder()
-        .connect_timeout(READY_MEDIA_PROBE_CONNECT_TIMEOUT)
-        .timeout(READY_MEDIA_PROBE_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|error| format!("create media verification client: {error}"))?;
+    let client = crate::bounded_http::authenticated_stream_client()?;
     let mut response = client
         .get(url)
+        .timeout(READY_MEDIA_PROBE_TIMEOUT)
         .bearer_auth(token)
         .header(reqwest::header::RANGE, "bytes=0-0")
         .header(reqwest::header::ACCEPT_ENCODING, "identity")

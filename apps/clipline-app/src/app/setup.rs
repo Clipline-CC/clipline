@@ -78,6 +78,7 @@ impl<R: Runtime> TrayItems<R> {
 }
 
 pub fn run() {
+    crate::library::note_audio_preview_startup();
     let _diagnostics_guard = diagnostics::init().ok();
     if let Err(error) = install_diagnostic_handler(|event| log_diagnostic(event.to_string())) {
         log_diagnostic(format!("capture diagnostic setup: {error}"));
@@ -154,6 +155,7 @@ pub fn run() {
         .manage(NativeStorageFolderAuthorizations::default())
         .manage(crate::library::StorageSettings::new(quota_bytes, media_dir))
         .manage(crate::library::ClipboardExportState::default())
+        .manage(crate::library::GroupCompilationState::default())
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             let launched_by_autostart = args.iter().any(|arg| arg == "--autostart");
             log_diagnostic(format!(
@@ -323,9 +325,6 @@ pub fn run() {
                 tracing::warn!(event = "hotkey_hook_install_failed", message = %message);
                 let _ = app.handle().emit("error", message);
             }
-            if let Err(e) = crate::library::prune_audio_preview_cache_on_startup() {
-                tracing::warn!(event = "audio_preview_startup_prune_failed", error = %e);
-            }
             spawn_update_poller(app.handle().clone());
 
             // Keep release builds in sync with the user's setting. Debug builds
@@ -452,6 +451,11 @@ pub fn run() {
                 log_diagnostic("autostart launch leaving Destroyed shell without webview");
             }
 
+            tauri::async_runtime::spawn_blocking(|| {
+                if let Err(e) = crate::library::prune_audio_preview_cache_on_startup() {
+                    tracing::warn!(event = "audio_preview_startup_prune_failed", error = %e);
+                }
+            });
             let startup_app = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
                 startup_app.state::<support::SupportState>().sweep_abandoned_staging();
@@ -531,7 +535,9 @@ pub fn run() {
                 log_diagnostic("run event: exit");
                 app.state::<MicTestState>().stop();
                 app.state::<crate::library::ClipboardExportState>().cancel();
+                app.state::<crate::library::GroupCompilationState>().cancel();
                 app.state::<RuntimeState>().shutdown_for_exit();
+                diagnostics::flush_diagnostics();
             }
             _ => {}
         });

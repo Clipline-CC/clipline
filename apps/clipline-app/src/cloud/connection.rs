@@ -1,6 +1,8 @@
 //! Cloud connection state, credentials, and bounded API request helpers.
 use super::*;
 
+static CLOUD_CONNECTION_LOCK: Mutex<()> = Mutex::new(());
+
 pub(crate) fn cloud_account_key(cloud: &CloudSettings) -> String {
     format!(
         "{}|{}|{}",
@@ -11,17 +13,24 @@ pub(crate) fn cloud_account_key(cloud: &CloudSettings) -> String {
 }
 
 #[tauri::command]
-pub fn cloud_status(state: tauri::State<RuntimeState>) -> CloudConnectionStatus {
-    if let Err(error) = reconcile_cloud_credential_cleanup(&state) {
-        tracing::warn!(event = "cloud_pending_credential_reconcile_failed", error = %error);
-    }
-    let settings = state.settings();
-    connection_status(&settings.cloud)
+pub async fn cloud_status<R: Runtime>(app: AppHandle<R>) -> Result<CloudConnectionStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _connection = CLOUD_CONNECTION_LOCK
+            .lock()
+            .map_err(|_| "cloud connection lock poisoned")?;
+        let state = app.state::<RuntimeState>();
+        if let Err(error) = reconcile_cloud_credential_cleanup(&state) {
+            tracing::warn!(event = "cloud_pending_credential_reconcile_failed", error = %error);
+        }
+        Ok(connection_status(&state.settings().cloud))
+    })
+    .await
+    .map_err(|error| format!("cloud status task: {error}"))?
 }
 
 #[tauri::command]
-pub async fn cloud_connect(
-    state: tauri::State<'_, RuntimeState>,
+pub async fn cloud_connect<R: Runtime>(
+    app: AppHandle<R>,
     request: CloudConnectRequest,
 ) -> Result<CloudConnectionStatus, String> {
     let visibility = request
@@ -88,63 +97,82 @@ pub async fn cloud_connect(
         .trim()
         .trim_end_matches('/')
         .to_string();
-    let target = credential_target(&host_url, &me.user.id);
-    let old_target = state.settings().cloud.credential_target;
-    let previous_target_secret = read_credential(&target).ok();
-    let settings = crate::credential_transaction::write_then_persist(
-        &target,
-        &me.user.username,
-        &device_token.token,
-        previous_target_secret.as_deref(),
-        write_credential,
-        delete_credential_if_present,
-        || {
-            state.update_cloud(|cloud| {
-                let identity_changed = cloud.host_url != host_url
-                    || cloud.connected_user_id.as_deref() != Some(me.user.id.as_str());
-                cloud.host_url = host_url.clone();
-                cloud.public_url = Some(public_url.clone());
-                cloud.connected_user_id = Some(me.user.id.clone());
-                cloud.connected_username = Some(me.user.username.clone());
-                cloud.connected_display_name = me
-                    .user
-                    .display_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string);
-                cloud.credential_target = Some(target.clone());
-                cloud.default_visibility = visibility.clone();
-                if let Some(old) = old_target.as_deref().filter(|old| *old != target) {
-                    cloud.credential_cleanup_targets.push(old.to_string());
-                }
-                if identity_changed {
-                    cloud.uploads.clear();
-                }
-            })
-        },
-    )?;
-    if let Err(error) = reconcile_cloud_credential_cleanup(&state) {
-        tracing::warn!(event = "cloud_old_credential_reconcile_failed", error = %error);
-    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _connection = CLOUD_CONNECTION_LOCK
+            .lock()
+            .map_err(|_| "cloud connection lock poisoned")?;
+        let state = app.state::<RuntimeState>();
+        let target = credential_target(&host_url, &me.user.id);
+        let previous_target_secret = read_credential(&target).ok();
+        let settings = crate::credential_transaction::write_then_persist(
+            &target,
+            &me.user.username,
+            &device_token.token,
+            previous_target_secret.as_deref(),
+            write_credential,
+            delete_credential_if_present,
+            || {
+                state.update_cloud(|cloud| {
+                    let identity_changed = cloud.host_url != host_url
+                        || cloud.connected_user_id.as_deref() != Some(me.user.id.as_str());
+                    cloud.host_url = host_url.clone();
+                    cloud.public_url = Some(public_url.clone());
+                    cloud.connected_user_id = Some(me.user.id.clone());
+                    cloud.connected_username = Some(me.user.username.clone());
+                    cloud.connected_display_name = me
+                        .user
+                        .display_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string);
+                    if let Some(old) = cloud.credential_target.replace(target.clone()) {
+                        if old != target {
+                            cloud.credential_cleanup_targets.push(old);
+                        }
+                    }
+                    cloud.credential_cleanup_targets.retain(|old| old != &target);
+                    cloud.default_visibility = visibility.clone();
+                    if identity_changed {
+                        cloud.uploads.clear();
+                    }
+                })
+            },
+        )?;
+        if let Err(error) = reconcile_cloud_credential_cleanup(&state) {
+            tracing::warn!(event = "cloud_old_credential_reconcile_failed", error = %error);
+        }
 
-    Ok(connection_status(&settings.cloud))
+        Ok(connection_status(&settings.cloud))
+    })
+    .await
+    .map_err(|error| format!("cloud connection task: {error}"))?
 }
 
 #[tauri::command]
-pub fn cloud_disconnect(
-    state: tauri::State<RuntimeState>,
+pub async fn cloud_disconnect<R: Runtime>(
+    app: AppHandle<R>,
 ) -> Result<CloudConnectionStatus, String> {
-    let old_target = state.settings().cloud.credential_target;
+    tauri::async_runtime::spawn_blocking(move || {
+        cloud_disconnect_blocking(&app.state::<RuntimeState>())
+    })
+    .await
+    .map_err(|error| format!("cloud disconnect task: {error}"))?
+}
+
+fn cloud_disconnect_blocking(state: &RuntimeState) -> Result<CloudConnectionStatus, String> {
+    let _connection = CLOUD_CONNECTION_LOCK
+        .lock()
+        .map_err(|_| "cloud connection lock poisoned")?;
     let settings = state.update_cloud(|cloud| {
         cloud.connected_user_id = None;
         cloud.connected_username = None;
         cloud.connected_display_name = None;
-        if let Some(target) = old_target.clone() {
+        if let Some(target) = cloud.credential_target.clone() {
             cloud.credential_cleanup_targets.push(target);
         }
     })?;
-    if let Err(error) = reconcile_cloud_credential_cleanup(&state) {
+    if let Err(error) = reconcile_cloud_credential_cleanup(state) {
         tracing::warn!(event = "cloud_disconnected_credential_reconcile_failed", error = %error);
     }
     Ok(connection_status(&settings.cloud))

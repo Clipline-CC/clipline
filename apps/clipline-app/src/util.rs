@@ -61,14 +61,32 @@ pub(crate) fn markers_with_inferred_audio_tracks(
     path: &Path,
     markers: Option<ClipMarkers>,
 ) -> Option<ClipMarkers> {
-    if markers
-        .as_ref()
-        .is_some_and(|markers| !markers.audio_tracks.is_empty())
-    {
+    if markers_have_audio_tracks(markers.as_ref()) {
         return markers;
     }
+    let count = infer_audio_track_count(path).unwrap_or_default();
+    markers_with_audio_track_count(markers, count)
+}
 
-    let audio_tracks = infer_audio_tracks_from_file(path).unwrap_or_default();
+fn markers_have_audio_tracks(markers: Option<&ClipMarkers>) -> bool {
+    markers.is_some_and(|markers| !markers.audio_tracks.is_empty())
+}
+
+pub(crate) fn markers_with_audio_track_count(
+    markers: Option<ClipMarkers>,
+    count: usize,
+) -> Option<ClipMarkers> {
+    if markers_have_audio_tracks(markers.as_ref()) {
+        return markers;
+    }
+    let audio_tracks: Vec<_> = (0..count)
+        .map(|index| ClipAudioTrack {
+            id: format!("audio:{index}"),
+            track_index: index as u32,
+            label: format!("Audio Track {}", index + 1),
+            kind: Some("inferred".into()),
+        })
+        .collect();
     if audio_tracks.is_empty() {
         return markers;
     }
@@ -91,18 +109,42 @@ pub(crate) fn markers_with_inferred_audio_tracks(
     })
 }
 
-fn infer_audio_tracks_from_file(path: &Path) -> Result<Vec<ClipAudioTrack>, String> {
-    let count = clipline_mp4::media_track_counts_file(path)
-        .map_err(|e| e.to_string())?
-        .audio;
-    Ok((0..count)
-        .map(|index| ClipAudioTrack {
-            id: format!("audio:{index}"),
-            track_index: index as u32,
-            label: format!("Audio Track {}", index + 1),
-            kind: Some("inferred".into()),
-        })
-        .collect())
+fn infer_audio_track_count(path: &Path) -> Result<usize, String> {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{Mutex, OnceLock};
+
+    type FileStamp = (u64, SystemTime);
+    static COUNTS: OnceLock<Mutex<HashMap<PathBuf, (FileStamp, usize)>>> = OnceLock::new();
+    let stamp = std::fs::metadata(path)
+        .ok()
+        .and_then(|metadata| Some((metadata.len(), metadata.modified().ok()?)));
+    let cache = COUNTS.get_or_init(Mutex::default);
+    let cached_count = stamp.and_then(|stamp| {
+        let counts = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        counts
+            .get(path)
+            .filter(|(stored, _)| *stored == stamp)
+            .map(|(_, count)| *count)
+    });
+    match cached_count {
+        Some(count) => Ok(count),
+        None => {
+            let count = clipline_mp4::media_track_counts_file(path).map(|counts| counts.audio);
+            if let (Some(stamp), Ok(count)) = (stamp, &count) {
+                let mut counts = cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if counts.len() >= 16_384 {
+                    counts.clear();
+                }
+                counts.insert(path.to_path_buf(), (stamp, *count));
+            }
+            count.map_err(|error| error.to_string())
+        }
+    }
 }
 
 /// Current wall-clock time as seconds since the Unix epoch.
@@ -302,7 +344,7 @@ mod tests {
         )
         .unwrap();
         let start = source
-            .find("fn infer_audio_tracks_from_file")
+            .find("fn infer_audio_track_count")
             .expect("inference helper exists");
         let end = source[start..]
             .find("\n/// Current wall-clock")

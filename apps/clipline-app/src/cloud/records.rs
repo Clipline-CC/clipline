@@ -135,9 +135,10 @@ pub(crate) fn delete_uploaded_local_files(
     media_root: &Path,
     source_lease: Option<crate::cloud_upload::UploadSourceLease>,
 ) -> std::io::Result<()> {
-    crate::library::groups::recover_group_order_transaction(media_root)
-        .map_err(std::io::Error::other)?;
     let _guard = crate::gc::lock_clip_mutations();
+    crate::library::groups::recover_group_order_transaction_unlocked(media_root)
+        .map_err(std::io::Error::other)?;
+    let group = crate::library::read_clip_metadata(target).and_then(|metadata| metadata.group);
     // Release only this command's protection, after remote verification, while
     // GC and other mutations are excluded. Another upload still vetoes deletion.
     drop(source_lease);
@@ -150,8 +151,12 @@ pub(crate) fn delete_uploaded_local_files(
             format!("delete uploaded local clip {target:?}: {error}"),
         )
     })?;
+    let mut first_error = group.and_then(|group| {
+        crate::library::groups::remove_group_compilations_unlocked(media_root, &group.name)
+            .err()
+            .map(std::io::Error::other)
+    });
     // Sidecars may not exist — ignore missing-file errors.
-    let mut first_error = None;
     for sidecar in crate::library::clip_sidecar_paths(target) {
         if let Err(error) = std::fs::remove_file(&sidecar) {
             if error.kind() != std::io::ErrorKind::NotFound && first_error.is_none() {
@@ -376,6 +381,34 @@ mod tests {
         assert_eq!(std::fs::read(&clip).unwrap(), b"original");
         delete_uploaded_local_files(&clip, dir.path(), Some(second)).unwrap();
         assert!(!clip.exists());
+    }
+
+    #[test]
+    fn local_cleanup_deletes_uploaded_member_while_its_compilation_is_leased() {
+        let dir = TestDir::new("clipline-cloud", "delete-uploaded-group-member");
+        let clip = dir.path().join("clip.mp4");
+        let compilation = dir.path().join("compilation.mp4");
+        std::fs::write(&clip, b"original").unwrap();
+        std::fs::write(&compilation, b"compilation").unwrap();
+        std::fs::write(
+            clip.with_extension("clipline.json"),
+            br#"{"group":{"name":"Highlights","order":0}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            compilation.with_extension("clipline.json"),
+            br#"{"kind":"compilation","source_group":"Highlights"}"#,
+        )
+        .unwrap();
+
+        let source_lease = crate::cloud_upload::UploadSourceLease::acquire(&clip).unwrap();
+        let compilation_lease =
+            crate::cloud_upload::UploadSourceLease::acquire(&compilation).unwrap();
+        let error = delete_uploaded_local_files(&clip, dir.path(), Some(source_lease)).unwrap_err();
+        assert!(error.to_string().contains("uploading"), "{error}");
+        assert!(!clip.exists());
+        assert!(compilation.exists());
+        drop(compilation_lease);
     }
 
     #[test]

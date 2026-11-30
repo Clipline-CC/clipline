@@ -7,40 +7,49 @@ pub async fn rename_clip(
     settings: tauri::State<'_, StorageSettings>,
     _state: tauri::State<'_, crate::app::RuntimeState>,
 ) -> Result<RenamedClipInfo, String> {
-    let source = validate_clip_path(&settings, &path)?;
+    let media_dir = settings.media_dir();
     let title = normalized_clip_title(&name)?;
-    let old_path = path.clone();
-    tauri::async_runtime::spawn_blocking(move || rename_clip_title(source, old_path, title))
-        .await
-        .map_err(|e| format!("rename clip task: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = clips_dir(&media_dir)?;
+        let source = validate_clip_path_in_root(&root, &path)?;
+        rename_clip_title(source, path, title, &root)
+    })
+    .await
+    .map_err(|e| format!("rename clip task: {e}"))?
 }
 
 #[tauri::command]
-pub async fn rename_clip_file(
+pub async fn rename_clip_file<R: Runtime>(
+    app: AppHandle<R>,
     path: String,
     name: String,
     settings: tauri::State<'_, StorageSettings>,
-    state: tauri::State<'_, crate::app::RuntimeState>,
 ) -> Result<RenamedClipInfo, String> {
-    let source = validate_clip_path(&settings, &path)?;
+    let media_dir = settings.media_dir();
     let target_name = normalized_clip_file_name(&name)?;
-    let old_path = path.clone();
-    let renamed = tauri::async_runtime::spawn_blocking(move || {
-        rename_clip_files(source, old_path, target_name)
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = clips_dir(&media_dir)?;
+        let source = validate_clip_path_in_root(&root, &path)?;
+        let renamed = rename_clip_files_in_root(source, path.clone(), target_name, &root)?;
+        update_cloud_record_paths(
+            &app.state::<crate::app::RuntimeState>(),
+            &path,
+            &renamed.path,
+        );
+        Ok(renamed)
     })
     .await
-    .map_err(|e| format!("rename clip task: {e}"))??;
-
-    update_cloud_record_paths(&state, &path, &renamed.path);
-    Ok(renamed)
+    .map_err(|error| format!("rename clip task: {error}"))?
 }
 
 pub(crate) fn rename_clip_title(
     source: PathBuf,
     old_path: String,
     title: String,
+    root: &Path,
 ) -> Result<RenamedClipInfo, String> {
     let _guard = crate::gc::lock_clip_mutations();
+    groups::recover_group_order_transaction_unlocked(root)?;
     if !source.is_file() {
         return Err("clip no longer exists".into());
     }
@@ -143,12 +152,24 @@ impl Drop for PreparedOsuSidecarMove {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn rename_clip_files(
     source: PathBuf,
     old_path: String,
     target_name: String,
 ) -> Result<RenamedClipInfo, String> {
+    let root = source.parent().unwrap().to_path_buf();
+    rename_clip_files_in_root(source, old_path, target_name, &root)
+}
+
+fn rename_clip_files_in_root(
+    source: PathBuf,
+    old_path: String,
+    target_name: String,
+    root: &Path,
+) -> Result<RenamedClipInfo, String> {
     let _guard = crate::gc::lock_clip_mutations();
+    groups::recover_group_order_transaction_unlocked(root)?;
     if let Some(error) = crate::cloud_upload::active_upload_source_error(&source) {
         return Err(error);
     }
@@ -188,6 +209,7 @@ pub(crate) fn rename_clip_files(
         return Err("a favorite marker with that name already exists".into());
     }
 
+    let group = metadata.group.clone();
     let mut target_metadata_value = read_clip_metadata_checked(&target)?.unwrap_or(metadata);
     let pending_osu_move = PreparedOsuSidecarMove::stage(&source, &target)?;
 
@@ -273,6 +295,13 @@ pub(crate) fn rename_clip_files(
     }
 
     let new_path = display_renamed_clip_path(&old_path, &target_name, parent);
+    if source != target {
+        if let Some(group) = group {
+            if let Err(error) = groups::remove_group_compilations_unlocked(root, &group.name) {
+                tracing::warn!(event = "group_compilation_cleanup_failed", group = %group.name, %error);
+            }
+        }
+    }
     Ok(RenamedClipInfo {
         old_path,
         path: new_path,
@@ -355,6 +384,7 @@ mod tests {
                 clip.clone(),
                 clip.display().to_string(),
                 "Ranked win vs Lux".to_string(),
+                &root,
             )
             .unwrap();
 
