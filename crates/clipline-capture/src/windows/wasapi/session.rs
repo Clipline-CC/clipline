@@ -21,13 +21,15 @@ impl EndpointTarget {
         }
     }
 
-    pub(crate) fn activate(&self) -> Result<ActivatedDevice, CaptureError> {
+    pub(super) fn activate(&self, com: &ComMtaGuard) -> Result<ActivatedDevice, CaptureError> {
+        self.start_client(com)?.into_capture(com)
+    }
+
+    pub(super) fn start_client(&self, _com: &ComMtaGuard) -> Result<StartedClient, CaptureError> {
         match self {
-            Self::OutputLoopback { device_id } => activate_endpoint(
-                eRender,
-                AUDCLNT_STREAMFLAGS_LOOPBACK,
-                device_id.as_deref(),
-            ),
+            Self::OutputLoopback { device_id } => {
+                activate_endpoint(eRender, AUDCLNT_STREAMFLAGS_LOOPBACK, device_id.as_deref())
+            }
             Self::Microphone { device_id, .. } => {
                 activate_endpoint(eCapture, 0, device_id.as_deref())
             }
@@ -37,24 +39,48 @@ impl EndpointTarget {
 
 /// A freshly activated and started WASAPI endpoint.
 pub(crate) struct ActivatedDevice {
-    pub(crate) client: IAudioClient,
     pub(crate) capture: IAudioCaptureClient,
+    client: IAudioClient,
     pub(crate) mix: MixFormat,
 }
 
 impl ActivatedDevice {
     pub(crate) fn stop(self) {
-        // SAFETY: the client was started successfully by `initialize_client`.
+        // SAFETY: the client was started successfully before capture began.
         let _ = unsafe { self.client.Stop() };
     }
 }
 
-pub(crate) fn activate_endpoint(
+/// The audio client can move within the MTA before obtaining its capture service.
+pub(super) struct StartedClient {
+    client: IAudioClient,
+    mix: MixFormat,
+}
+
+// SAFETY: start_client and its receiver run in the same COM MTA. Only the
+// IAudioClient crosses threads, with exclusive ownership. IAudioCaptureClient
+// is created and released on the capture thread, as WASAPI requires.
+unsafe impl Send for StartedClient {}
+
+impl StartedClient {
+    pub(super) fn into_capture(self, _com: &ComMtaGuard) -> Result<ActivatedDevice, CaptureError> {
+        // SAFETY: the current thread is initialized in the MTA and owns the
+        // started client. The resulting service stays on this thread.
+        let capture = unsafe { self.client.GetService() }
+            .map_err(|error| activation_error("GetService", error))?;
+        Ok(ActivatedDevice {
+            capture,
+            client: self.client,
+            mix: self.mix,
+        })
+    }
+}
+
+fn activate_endpoint(
     dataflow: EDataFlow,
     streamflags: u32,
     device_id: Option<&str>,
-) -> Result<ActivatedDevice, CaptureError> {
-    init_com()?;
+) -> Result<StartedClient, CaptureError> {
     // SAFETY: standard MMDevice activation chain; all results checked.
     unsafe {
         let enumerator: IMMDeviceEnumerator =
@@ -70,11 +96,11 @@ pub(crate) fn activate_endpoint(
     }
 }
 
-pub(crate) fn initialize_client(
+fn initialize_client(
     client: IAudioClient,
     streamflags: u32,
     buffer_duration_100ns: i64,
-) -> Result<ActivatedDevice, CaptureError> {
+) -> Result<StartedClient, CaptureError> {
     // SAFETY: IAudioClient initialization follows the WASAPI contract and
     // releases the mix-format allocation after Initialize consumes it.
     unsafe {
@@ -91,7 +117,7 @@ pub(crate) fn initialize_client(
         let ch = format.nChannels;
         let rate = format.nSamplesPerSec;
         let bits = format.wBitsPerSample;
-        let Some(mix) = parse_mix_format(format) else {
+        let Some(mix) = parse_mix_format(format_ptr) else {
             return Err(CaptureError::Init(format!(
                 "unsupported mix format: tag {tag} ch {ch} rate {rate} bits {bits} \
                  (need float32 or signed PCM)"
@@ -110,18 +136,11 @@ pub(crate) fn initialize_client(
             )
             .map_err(|error| activation_error("Initialize", error))?;
 
-        let capture: IAudioCaptureClient = client
-            .GetService()
-            .map_err(|error| activation_error("GetService", error))?;
         client
             .Start()
             .map_err(|error| activation_error("Start", error))?;
 
-        Ok(ActivatedDevice {
-            client,
-            capture,
-            mix,
-        })
+        Ok(StartedClient { client, mix })
     }
 }
 
@@ -198,10 +217,7 @@ mod tests {
         );
         assert!(matches!(error, CaptureError::DeviceLost(message) if message.contains("Start")));
 
-        let error = activation_error(
-            "Start",
-            windows::core::Error::from_hresult(E_FAIL),
-        );
+        let error = activation_error("Start", windows::core::Error::from_hresult(E_FAIL));
         assert!(matches!(error, CaptureError::Init(message) if message.contains("Start")));
     }
 

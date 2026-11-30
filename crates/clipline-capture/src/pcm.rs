@@ -204,13 +204,19 @@ pub struct LoopbackAssembler {
     source_pts_correction_s: f64,
     synthesized_since_real: bool,
     late_recovery_fade_remaining_pairs: usize,
-    buffered: Vec<f32>, // interleaved stereo
+    buffered: VecDeque<f32>, // interleaved stereo
     frames_popped: u64,
 }
 
 impl LoopbackAssembler {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn reset_source_clock_correction(&mut self) {
+        self.source_pts_correction_s = 0.0;
+        self.late_recovery_fade_remaining_pairs = 0;
     }
 
     /// `pts_s` stamps the first sample of `interleaved` (stereo pairs).
@@ -333,12 +339,12 @@ impl LoopbackAssembler {
         for pair in interleaved[..fade_pairs * 2].as_chunks::<2>().0 {
             let completed = LATE_RECOVERY_FADE_PAIRS - self.late_recovery_fade_remaining_pairs;
             let gain = completed as f32 / (LATE_RECOVERY_FADE_PAIRS - 1) as f32;
-            self.buffered.push(pair[0] * gain);
-            self.buffered.push(pair[1] * gain);
+            self.buffered.push_back(pair[0] * gain);
+            self.buffered.push_back(pair[1] * gain);
             self.late_recovery_fade_remaining_pairs -= 1;
         }
         self.buffered
-            .extend_from_slice(&interleaved[fade_pairs * 2..]);
+            .extend(interleaved[fade_pairs * 2..].iter().copied());
     }
 
     fn ensure_initial_anchor(&mut self, pts_s: f64) {
@@ -371,26 +377,38 @@ impl LoopbackAssembler {
 
 /// First two channels of N-channel interleaved float PCM (mono duplicates).
 pub fn extract_stereo(samples: &[f32], channels: u16) -> Vec<f32> {
+    let mut out = Vec::new();
+    extract_stereo_into(samples, channels, &mut out);
+    out
+}
+
+pub(crate) fn extract_stereo_into(samples: &[f32], channels: u16, out: &mut Vec<f32>) {
     let ch = channels.max(1) as usize;
-    let mut out = Vec::with_capacity(samples.len() / ch * 2);
+    out.clear();
+    out.reserve(samples.len() / ch * 2);
     for frame in samples.chunks_exact(ch) {
         out.push(frame[0]);
         out.push(if ch >= 2 { frame[1] } else { frame[0] });
     }
-    out
 }
 
 /// Average every source channel into a centered stereo pair. A stereo mic
 /// that only uses one side becomes centered at half amplitude by design.
 pub fn extract_mono_centered(samples: &[f32], channels: u16) -> Vec<f32> {
+    let mut out = Vec::new();
+    extract_mono_centered_into(samples, channels, &mut out);
+    out
+}
+
+pub(crate) fn extract_mono_centered_into(samples: &[f32], channels: u16, out: &mut Vec<f32>) {
     let ch = channels.max(1) as usize;
-    let mut out = Vec::with_capacity(samples.len() / ch * 2);
+    out.clear();
+    out.reserve(samples.len() / ch * 2);
     for frame in samples.chunks_exact(ch) {
         let mono = frame.iter().sum::<f32>() / ch as f32;
         out.push(mono);
         out.push(mono);
     }
-    out
 }
 
 pub fn apply_gain(samples: &mut [f32], gain: f32) {
@@ -403,7 +421,8 @@ pub fn apply_gain(samples: &mut [f32], gain: f32) {
 pub struct StereoResampler {
     from_rate: u32,
     to_rate: u32,
-    next_source_frame: f64,
+    /// Source position with `to_rate` subdivisions per frame.
+    next_source_pos: u64,
     input_frames_seen: u64,
     last_frame: Option<[f32; 2]>,
 }
@@ -413,78 +432,82 @@ impl StereoResampler {
         Self {
             from_rate,
             to_rate,
-            next_source_frame: 0.0,
+            next_source_pos: 0,
             input_frames_seen: 0,
             last_frame: None,
         }
     }
 
+    /// Resample a streaming chunk. Fractional positions past its last frame
+    /// are emitted when the next chunk supplies the right-hand sample.
     pub fn resample(&mut self, samples: &[f32]) -> Vec<f32> {
-        if samples.is_empty() || self.from_rate == 0 || self.to_rate == 0 {
-            return Vec::new();
-        }
-        let in_frames = samples.len() / 2;
-        if in_frames == 0 {
-            return Vec::new();
-        }
-        if self.from_rate == self.to_rate {
-            self.input_frames_seen += in_frames as u64;
-            self.next_source_frame = self.input_frames_seen as f64;
-            self.last_frame = Some(last_stereo_frame(samples, in_frames));
-            return samples[..in_frames * 2].to_vec();
-        }
-
-        let chunk_start = self.input_frames_seen as f64;
-        let chunk_end = chunk_start + in_frames as f64;
-        let step = self.from_rate as f64 / self.to_rate as f64;
         let mut out = Vec::new();
-
-        while self.next_source_frame < chunk_end - 1e-12 {
-            let relative_pos = self.next_source_frame - chunk_start;
-            let [left, right] = self.sample_at(samples, in_frames, relative_pos);
-            out.push(left);
-            out.push(right);
-            self.next_source_frame += step;
-        }
-
-        self.input_frames_seen += in_frames as u64;
-        self.last_frame = Some(last_stereo_frame(samples, in_frames));
+        self.resample_into(samples, &mut out);
         out
     }
 
-    fn sample_at(&self, samples: &[f32], in_frames: usize, relative_pos: f64) -> [f32; 2] {
-        if relative_pos < 0.0 {
-            let current = [samples[0], samples[1]];
-            let previous = self.last_frame.unwrap_or(current);
-            let t = (relative_pos + 1.0).clamp(0.0, 1.0) as f32;
-            return [
-                previous[0] + (current[0] - previous[0]) * t,
-                previous[1] + (current[1] - previous[1]) * t,
-            ];
+    #[cfg(windows)]
+    pub(crate) fn reset(&mut self) {
+        *self = Self::new(self.from_rate, self.to_rate);
+    }
+
+    pub(crate) fn resample_into(&mut self, samples: &[f32], out: &mut Vec<f32>) {
+        out.clear();
+        let frames = samples.as_chunks::<2>().0;
+        if frames.is_empty() || self.from_rate == 0 || self.to_rate == 0 {
+            return;
+        }
+        if self.from_rate == self.to_rate {
+            out.extend_from_slice(frames.as_flattened());
+            return;
         }
 
-        let a = relative_pos.floor() as usize;
-        if a + 1 >= in_frames {
-            return last_stereo_frame(samples, in_frames);
+        let from = u64::from(self.from_rate);
+        let to = u64::from(self.to_rate);
+        let start = self.input_frames_seen;
+        self.input_frames_seen += frames.len() as u64;
+        let last_pos = (self.input_frames_seen - 1) * to;
+        if self.next_source_pos <= last_pos {
+            let output_frames = (last_pos - self.next_source_pos) / from + 1;
+            out.reserve(output_frames as usize * 2);
+            for _ in 0..output_frames {
+                let index = self.next_source_pos / to;
+                let fraction = self.next_source_pos % to;
+                self.next_source_pos += from;
+                let a = if index < start {
+                    self.last_frame
+                        .expect("deferred position has a previous frame")
+                } else {
+                    frames[(index - start) as usize]
+                };
+                if fraction == 0 {
+                    out.extend_from_slice(&a);
+                } else {
+                    let b = frames[(index + 1 - start) as usize];
+                    let t = fraction as f32 / self.to_rate as f32;
+                    out.extend_from_slice(&[a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+                }
+            }
         }
-        let b = a + 1;
-        let t = (relative_pos - a as f64) as f32;
-        [
-            samples[a * 2] + (samples[b * 2] - samples[a * 2]) * t,
-            samples[a * 2 + 1] + (samples[b * 2 + 1] - samples[a * 2 + 1]) * t,
-        ]
+        self.last_frame = frames.last().copied();
+    }
+
+    /// At end of stream, hold the final input frame until its interval ends.
+    pub(crate) fn append_tail(&mut self, out: &mut Vec<f32>) {
+        let Some(last) = self.last_frame else { return };
+        let end = self.input_frames_seen * u64::from(self.to_rate);
+        while self.next_source_pos < end {
+            out.extend_from_slice(&last);
+            self.next_source_pos += u64::from(self.from_rate);
+        }
     }
 }
 
-fn last_stereo_frame(samples: &[f32], in_frames: usize) -> [f32; 2] {
-    [
-        samples[(in_frames - 1) * 2],
-        samples[(in_frames - 1) * 2 + 1],
-    ]
-}
-
 pub fn resample_stereo_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
-    StereoResampler::new(from_rate, to_rate).resample(samples)
+    let mut resampler = StereoResampler::new(from_rate, to_rate);
+    let mut out = resampler.resample(samples);
+    resampler.append_tail(&mut out);
+    out
 }
 
 #[cfg(test)]
@@ -681,6 +704,22 @@ mod tests {
     }
 
     #[test]
+    fn new_endpoint_uses_its_own_clock_correction_on_the_existing_timeline() {
+        let mut asm = LoopbackAssembler::new();
+        asm.push_chunk(0.0, &[]);
+        asm.advance_with_silence(0.10);
+        assert!(asm.push_chunk(0.08, &pairs(960, 0.75)).total_correction_s > 0.0);
+
+        asm.reset_source_clock_correction();
+        let recovered = asm.push_chunk(0.12, &pairs(960, 0.5));
+        assert_eq!(recovered.total_correction_s, 0.0);
+        let frames: Vec<_> = std::iter::from_fn(|| asm.pop_frame()).collect();
+        assert_eq!(frames.len(), 7);
+        assert!((frames[6].0 - 0.12).abs() < 1e-9);
+        assert!(frames[6].1.iter().all(|&sample| sample == 0.5));
+    }
+
+    #[test]
     fn synthesized_silence_does_not_permanently_discard_late_live_audio() {
         let mut asm = LoopbackAssembler::new();
         asm.push_chunk(0.0, &[]);
@@ -826,6 +865,33 @@ mod tests {
     }
 
     #[test]
+    fn streaming_resampler_interpolates_across_packet_boundaries() {
+        let mut resampler = StereoResampler::new(24_000, 48_000);
+
+        assert_eq!(resampler.resample(&[0.0, 1.0]), [0.0, 1.0]);
+        assert!(resampler.resample(&[]).is_empty());
+        assert_eq!(resampler.resample(&[1.0, 0.0]), [0.5, 0.5, 1.0, 0.0]);
+        assert_eq!(resampler.resample(&[1.0, -1.0]), [1.0, -0.5, 1.0, -1.0]);
+    }
+
+    #[test]
+    fn streaming_resampler_output_is_independent_of_packet_sizes() {
+        let samples: Vec<_> = (0..646)
+            .map(|index| (index % 11) as f32 / 5.0 - 1.0)
+            .collect();
+        for input_rate in [44_100, 48_000, 96_000] {
+            let expected = resample_stereo_linear(&samples, input_rate, 48_000);
+            let mut resampler = StereoResampler::new(input_rate, 48_000);
+            let mut output = Vec::new();
+            for packet in samples.chunks(38) {
+                output.extend(resampler.resample(packet));
+            }
+            resampler.append_tail(&mut output);
+            assert_eq!(output, expected);
+        }
+    }
+
+    #[test]
     fn stateful_resampler_carries_fractional_position_across_chunks() {
         let mut resampler = StereoResampler::new(44_100, 48_000);
         let chunk = pairs(100, 0.25);
@@ -834,9 +900,15 @@ mod tests {
             output_frames += resampler.resample(&chunk).len() / 2;
         }
 
-        let input_frames = 100_000f64;
-        let expected = (input_frames * 48_000.0 / 44_100.0).ceil() as usize;
+        let expected = (100_000 - 1) * 48_000usize / 44_100 + 1;
         assert_eq!(output_frames, expected);
+
+        let mut tail = Vec::new();
+        resampler.append_tail(&mut tail);
+        assert_eq!(
+            output_frames + tail.len() / 2,
+            (100_000 * 48_000usize).div_ceil(44_100)
+        );
     }
 
     #[test]
