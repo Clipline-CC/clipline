@@ -53,6 +53,9 @@ function cloneSettings(settings) {
 
 var settingsDiscardWarningArmed = false;
 var settingsIndicatorBaseline = null;
+var settingsBaselineSnapshotSource;
+var settingsBaselineSnapshot;
+var settingsDraftSyncTimer = 0;
 
 function stableSettingsSnapshot(value) {
   if (Array.isArray(value)) {
@@ -70,18 +73,34 @@ function stableSettingsSnapshot(value) {
 }
 
 function stripEphemeralSettingsState(value) {
-  const stable = stableSettingsSnapshot(value ?? null);
-  if (!stable || typeof stable !== "object" || Array.isArray(stable)) return stable;
-  if (!stable.cloud || typeof stable.cloud !== "object" || Array.isArray(stable.cloud)) return stable;
-  const out = { ...stable };
-  const cloud = { ...out.cloud };
-  delete cloud.uploads;
-  out.cloud = cloud;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value ?? null;
+  const out = { ...value };
+  if (value.cloud) {
+    const cloud = { ...value.cloud };
+    delete cloud.uploads;
+    out.cloud = cloud;
+  }
+  if (value.games) {
+    out.games = { ...value.games };
+    delete out.games.ignored_steam_games;
+    if (Array.isArray(out.games.custom_games)) {
+      out.games.custom_games = out.games.custom_games.map(customGameWithoutIcon);
+    }
+  }
   return out;
 }
 
+function customGameWithoutIcon({ icon, ...game }) {
+  return game;
+}
+
+// Compare the full icon strings separately to keep them out of JSON snapshots.
+function customGameIconsChanged(draft = [], baseline = []) {
+  return draft.length !== baseline.length || draft.some((game, index) => game.icon !== baseline[index].icon);
+}
+
 function settingsSnapshot(value) {
-  return JSON.stringify(stripEphemeralSettingsState(value));
+  return JSON.stringify(stableSettingsSnapshot(stripEphemeralSettingsState(value)));
 }
 
 function settingsBaselineForComparison() {
@@ -89,7 +108,14 @@ function settingsBaselineForComparison() {
 }
 
 function settingsHaveUnsavedChanges() {
-  return settingsSnapshot(settingsDraft) !== settingsSnapshot(settingsBaselineForComparison());
+  flushSettingsDraftSync();
+  const baseline = settingsBaselineForComparison();
+  if (settingsBaselineSnapshotSource !== baseline) {
+    settingsBaselineSnapshotSource = baseline;
+    settingsBaselineSnapshot = settingsSnapshot(baseline);
+  }
+  return settingsSnapshot(settingsDraft) !== settingsBaselineSnapshot
+    || customGameIconsChanged(settingsDraft?.games?.custom_games, baseline?.games?.custom_games);
 }
 
 function settingsValueAtPath(source, path) {
@@ -104,8 +130,18 @@ function settingsValueAtPath(source, path) {
 }
 
 function settingKeyChanged(path, draft, baseline) {
-  return settingsSnapshot(settingsValueAtPath(draft, path))
-    !== settingsSnapshot(settingsValueAtPath(baseline, path));
+  const next = settingsValueAtPath(draft, path);
+  const saved = settingsValueAtPath(baseline, path);
+  if (next === saved) return false;
+  if (path === "games.custom_games") {
+    return customGameIconsChanged(next, saved)
+      || settingsSnapshot(next?.map(customGameWithoutIcon)) !== settingsSnapshot(saved?.map(customGameWithoutIcon));
+  }
+  if (path.startsWith("games.custom_games.")) {
+    return next?.icon !== saved?.icon
+      || settingsSnapshot(next && customGameWithoutIcon(next)) !== settingsSnapshot(saved && customGameWithoutIcon(saved));
+  }
+  return settingsSnapshot(next) !== settingsSnapshot(saved);
 }
 
 function settingsNodeKeys(node) {
@@ -136,14 +172,6 @@ function resetSettingsBaselineFromForm() {
   settingsIndicatorBaseline = readSettings();
   settingsDraft = cloneSettings(settingsIndicatorBaseline);
   syncSettingsDirtyState({ resetDiscard: true });
-}
-
-function refreshSettingsBaselineIfClean() {
-  if (settingsHaveUnsavedChanges()) {
-    syncSettingsDirtyState();
-    return;
-  }
-  resetSettingsBaselineFromForm();
 }
 
 function resetSettingsDiscardWarning() {
@@ -190,7 +218,20 @@ function settingsFormSource() {
   return settingsDraft || currentSettings || {};
 }
 
+function scheduleSettingsDraftSync() {
+  clearTimeout(settingsDraftSyncTimer);
+  settingsDraftSyncTimer = setTimeout(syncSettingsDraftFromForm, 120);
+}
+
+function flushSettingsDraftSync() {
+  if (settingsDraftSyncTimer) syncSettingsDraftFromForm();
+}
+
 function syncSettingsDraftFromForm({ resetDiscard = true } = {}) {
+  if (settingsDraftSyncTimer) {
+    clearTimeout(settingsDraftSyncTimer);
+    settingsDraftSyncTimer = 0;
+  }
   settingsDraft = readSettings();
   syncSettingsDirtyState({ resetDiscard });
   return settingsDraft;
@@ -204,6 +245,10 @@ function applyUiTheme(theme) {
 }
 
 function fillSettings(s) {
+  if (settingsDraftSyncTimer) {
+    clearTimeout(settingsDraftSyncTimer);
+    settingsDraftSyncTimer = 0;
+  }
   const audio = { ...defaultAudioSettings(), ...(s.audio || {}) };
   const replayStorage = { ...defaultReplayStorageSettings(), ...(s.replay_storage || {}) };
   const games = { ...defaultGameSettings(), ...(s.games || {}) };
@@ -229,7 +274,11 @@ function fillSettings(s) {
   };
   leagueModeSettings = { ...league };
   settingsDraft = cloneSettings(currentSettings);
-  regionState = s.capture_region ?? regionState;
+  const display = primaryDisplay();
+  regionState = s.capture_region ?? { display_id: null, x: 0, y: 0, width: 1920, height: 1080 };
+  if (display && !regionState.display_id && s.capture_mode !== "window_title") {
+    regionState = regionForDisplay(display);
+  }
   captureTargetDirty = false;
   renderCaptureTargetSelect();
   $("set-games-auto-detect").checked = !!games.auto_detect;

@@ -100,6 +100,7 @@ var video = $("video");
 var stage = document.querySelector(".stage");
 var stageFrame = $("stage-frame");
 var currentClip = null;
+var reviewOpenGeneration = 0;
 var timelineMarkerFilter = { defaultVisible: true, categories: new Map() };
 var clipsCache = [];
 var windowLifecycleState = WindowLifecycleCore.initialState();
@@ -130,8 +131,8 @@ var galleryPageState = GalleryWindowCore.initialState();
 var galleryPageTotal = 0;
 // Multi-select state for the local gallery. `selectMode` makes tile body
 // clicks toggle selection instead of opening the clip; `selectedClipPaths`
-// survives filter/sort/group/render rebuilds because it is keyed on `clip.path`.
-var selectedClipPaths = new Set();
+// keeps the original path for deletion, keyed by its Windows-normalized path.
+var selectedClipPaths = new Map();
 var selectMode = false;
 var posterCache = new Map();
 var POSTER_UNAVAILABLE = Symbol("poster unavailable");
@@ -224,7 +225,7 @@ var micTestRunning = false;
 var micTestSurface = "settings";
 var micAudioContext = null;
 var micAudioCursor = 0;
-var micAudioSources = [];
+var micAudioSources = new Set();
 var pendingUpdate = null;
 // The update the open dialog is showing. A background update-available event
 // can replace `pendingUpdate` (rail button) mid-dialog; Install must target
@@ -292,6 +293,10 @@ function setNotice(message, { transient = false } = {}) {
     }
     noticeToastTimer = 0;
   }, NOTICE_TOAST_MS);
+}
+
+function clearCloudDownloadNotice() {
+  if ($("notice")?.textContent === "downloading cloud clip…") setNotice("");
 }
 
 function showPostRefreshFeedback(feedback) {
@@ -422,6 +427,7 @@ function queueAudioSelectionSave(clip, ids) {
   if (!clip || isCloudOnlyReviewClip(clip)) return;
   const path = clip.path;
   const pathKey = GalleryWindowCore.clipPathKey(path);
+  const lifecycleWork = captureForegroundWork();
   const selected = [...ids];
   setSavedAudioTrackIds(clip, selected);
   pendingAudioSelectionSave = pendingAudioSelectionSave.then(async () => {
@@ -431,6 +437,8 @@ function queueAudioSelectionSave(clip, ids) {
       });
       audioSelectionSaveErrors.delete(pathKey);
     } catch (error) {
+      if (!isForegroundWorkCurrent(lifecycleWork)
+          || !localClipPaths(clipsCache).has(pathKey)) return;
       const message = String(error);
       audioSelectionSaveErrors.set(pathKey, message);
       if (currentClip && PlayerCore.sameClipPath(currentClip.path, path)) {
@@ -629,9 +637,15 @@ function plural(count, singular) {
   return `${count} ${singular}${count === 1 ? "" : "s"}`;
 }
 
+var memoryUsageInFlight = false;
+
 async function refreshMemoryUsage() {
+  const work = captureForegroundWork();
+  if (!work || document.hidden || memoryUsageInFlight) return;
+  memoryUsageInFlight = true;
   try {
     const s = await invoke("memory_status");
+    if (!isForegroundWorkCurrent(work) || document.hidden) return;
     // Compact for the 64px rail; the "RAM" caption is a CSS ::before label.
     // Headline is Clipline's own process so a regression here is visible; the
     // webview runtime and any ffmpeg child are real but not ours to allocate,
@@ -644,11 +658,14 @@ async function refreshMemoryUsage() {
       children.hidden = !(bytes > 0);
     }
   } catch (_) {
+    if (!isForegroundWorkCurrent(work) || document.hidden) return;
     $("memory-usage").textContent = "-- MB";
     const children = $("memory-children");
     if (children) {
       children.textContent = "";
       children.hidden = true;
     }
+  } finally {
+    memoryUsageInFlight = false;
   }
 }

@@ -23,11 +23,19 @@ listen("status", (e) => {
   updateCaptureStatus();
 });
 
+var refreshTimer = 0;
+
 function requestRefresh() {
   if (!requestWindowRefresh()) return;
-  refresh().catch((error) => {
-    $("error").textContent = String(error);
-  });
+  if (refreshTimer) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = 0;
+    const work = captureForegroundWork();
+    if (!work) return;
+    refresh().catch((error) => {
+      if (isForegroundWorkCurrent(work)) $("error").textContent = String(error);
+    });
+  }, 40);
 }
 
 listen("saved", (e) => {
@@ -75,7 +83,14 @@ listen("error", (e) => { $("error").textContent = e.payload; });
 listen("mic-test", (e) => {
   if (!micTestRunning) return;
   const result = e.payload || {};
-  playMicSamples(result.samples || []);
+  try {
+    playMicSamples(result.samples || []);
+  } catch (error) {
+    stopMicTest();
+    setMicTestStatus("error");
+    $(micTestSurface === "first-run" ? "first-run-error" : "error").textContent = String(error);
+    return;
+  }
   const level = micMeterLevel(result);
   const peakPct = Math.round(Math.max(0, Math.min(1, Number(result.peak) || 0)) * 100);
   if (!result.sample_count) {
@@ -281,6 +296,10 @@ $("gallery-source-tabs").addEventListener("click", (ev) => {
   const tab = ev.target.closest(".source-tab");
   if (!tab) return;
   if (tab.dataset.gallerySource === "cloud" && !cloudConnected()) return;
+  if (gallerySource === "cloud" && tab.dataset.gallerySource !== "cloud") {
+    reviewOpenGeneration += 1;
+    clearCloudDownloadNotice();
+  }
   gallerySource = tab.dataset.gallerySource === "cloud" ? "cloud" : "local";
   if (gallerySource === "cloud") {
     exitSelectMode();
@@ -540,11 +559,16 @@ $("clip-menu-favorite").addEventListener("click", () => {
   hideClipContextMenu();
   if (clip) toggleClipFavorite(clip);
 });
+var resizeFrame = 0;
 window.addEventListener("resize", () => {
-  renderRegionEditor();
-  updateStageFrame();
-  hideRegionMenu();
-  hideClipContextMenu();
+  if (resizeFrame) return;
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = 0;
+    if (!captureForegroundWork()) return;
+    renderRegionEditor();
+    hideRegionMenu();
+    hideClipContextMenu();
+  });
 });
 $("settings-save").addEventListener("click", async () => {
   $("settings-status").textContent = "";
@@ -800,8 +824,12 @@ $("rail-settings").addEventListener("click", () => {
   else toggleSettings(true);
 });
 $("settings-close").addEventListener("click", requestSettingsClose);
-$("settings-page").addEventListener("input", () => syncSettingsDraftFromForm());
-$("settings-page").addEventListener("change", () => syncSettingsDraftFromForm());
+$("settings-page").addEventListener("input", (event) => {
+  if (!event.target.closest("#settings-panel-support")) scheduleSettingsDraftSync();
+});
+$("settings-page").addEventListener("change", (event) => {
+  if (!event.target.closest("#settings-panel-support")) syncSettingsDraftFromForm();
+});
 $("settings-page").addEventListener("pointerdown", (ev) => {
   if (ev.target === $("settings-page")) requestSettingsClose({ allowDiscard: false });
 });
@@ -907,7 +935,20 @@ document.addEventListener("keydown", updateDragModifiers, true);
 document.addEventListener("keyup", updateDragModifiers, true);
 
 document.addEventListener("keydown", (ev) => {
+  if (!$("first-run-setup").hidden) return;
   if (document.querySelector("dialog[open]")) return; // a dialog owns the keyboard
+  if (ev.code === "Escape") {
+    if (!$("clip-context-menu").hidden) {
+      ev.preventDefault();
+      hideClipContextMenu();
+      return;
+    }
+    if (!$("capture-region-menu").hidden) {
+      ev.preventDefault();
+      hideRegionMenu();
+      return;
+    }
+  }
   if (ev.code === "Escape" && settingsOpen) {
     ev.preventDefault();
     requestSettingsClose();
@@ -1048,6 +1089,7 @@ function releaseBackgroundUi() {
   localClipsRequestGate.invalidate();
   cloudClipsRequestGate.invalidate();
   cloudClipsLoading = false;
+  audioSelectionSaveErrors.clear();
   if (micTestRunning || micAudioContext) stopMicTestUi("stopped");
   releaseBackgroundSettingsUi();
   suspendReviewPlayback({ renderGallery: false });
@@ -1077,7 +1119,6 @@ function startForegroundBootWork() {
       if (supersededByNewForeground) startForegroundBootWork();
     });
   foregroundBootPromise = pending;
-  refreshMemoryUsage();
 }
 
 function applyWindowLifecycleSnapshot(snapshot) {
@@ -1088,6 +1129,7 @@ function applyWindowLifecycleSnapshot(snapshot) {
   );
   if (!transition.accepted) return;
   windowLifecycleState = transition.state;
+  syncMemoryPolling();
 
   if (transition.missedBackground) releaseBackgroundUi();
   if (windowLifecycleState.backgrounded) {
@@ -1127,21 +1169,19 @@ async function reportFrontendReady() {
 }
 async function loadInitialSettings(lifecycleWork = captureForegroundWork()) {
   if (!lifecycleWork) return false;
-  await loadGamePlugins(lifecycleWork);
-  if (!isForegroundWorkCurrent(lifecycleWork)) return false;
-  const needsFirstRunSetup = await invoke("needs_first_run_setup");
-  if (!isForegroundWorkCurrent(lifecycleWork)) return false;
-  let settings = await invoke("get_settings");
-  if (!isForegroundWorkCurrent(lifecycleWork)) return false;
   // The registry Run key is the ground truth for startup. Reconcile the UI
   // in case the entry was changed externally since the last save.
-  try {
-    settings = { ...settings, open_on_startup: await invoke("get_autostart_status") };
-  } catch (e) {
-    if (!isForegroundWorkCurrent(lifecycleWork)) return false;
-    console.warn("could not read autostart status:", e);
-  }
+  const [stored, needsFirstRunSetup, openOnStartup] = await Promise.all([
+    invoke("get_settings"),
+    invoke("needs_first_run_setup"),
+    invoke("get_autostart_status").catch((error) => {
+      if (isForegroundWorkCurrent(lifecycleWork)) console.warn("could not read autostart status:", error);
+      return null;
+    }),
+    loadGamePlugins(lifecycleWork),
+  ]);
   if (!isForegroundWorkCurrent(lifecycleWork)) return false;
+  const settings = openOnStartup === null ? stored : { ...stored, open_on_startup: openOnStartup };
   fillSettings(settings);
   if (needsFirstRunSetup) await openFirstRunSetup(settings);
   window.setTimeout(() => {
@@ -1149,17 +1189,28 @@ async function loadInitialSettings(lifecycleWork = captureForegroundWork()) {
       checkForUpdates({ manual: false });
     }
   }, 1500);
-  // Custom-game icons live in settings; refresh clip badges once they load.
-  if (clipsCache.length) renderClips();
   return true;
 }
+
+var memoryPollTimer = 0;
+
+function syncMemoryPolling() {
+  if (document.hidden || !captureForegroundWork()) {
+    clearInterval(memoryPollTimer);
+    memoryPollTimer = 0;
+    return;
+  }
+  if (memoryPollTimer) return;
+  refreshMemoryUsage();
+  memoryPollTimer = setInterval(() => {
+    if (!document.hidden && captureForegroundWork()) refreshMemoryUsage();
+  }, 2000);
+}
+
 reportFrontendReady();
 queryFfmpegRuntimeStatus().catch((error) => {
   console.warn("ffmpeg runtime status failed:", error);
 });
-setInterval(() => {
-  if (!document.hidden && captureForegroundWork()) refreshMemoryUsage();
-}, 2000);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     stopPlayheadLoop();
@@ -1167,5 +1218,5 @@ document.addEventListener("visibilitychange", () => {
   } else {
     startPlayheadLoop();
   }
-  if (!document.hidden && captureForegroundWork()) refreshMemoryUsage();
+  syncMemoryPolling();
 });

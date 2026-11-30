@@ -1043,6 +1043,129 @@ fn finished_export_refreshes_the_foreground_library_after_leaving_review() {
 }
 
 #[test]
+fn group_picker_exports_its_original_range_once_and_rejects_retargeting() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(r#"
+      var nodes = {}, exports = [], resolveExport;
+      var currentClip = { path: "source.mp4" }, clipsCache = [];
+      var trimStart = 2, trimEnd = 6, reviewSourceGeneration = 1;
+      var document = { createElement: () => ({}) };
+      var $ = (id) => nodes[id] ??= {
+        open: false, value: "", textContent: "",
+        replaceChildren() {}, appendChild() {}, focus() {},
+        showModal() { this.open = true; }, close() { this.open = false; },
+      };
+      var exportRangeAsClip = (start, end, { button, sourceClip }) => {
+        exports.push([start, end, sourceClip?.path || currentClip.path]);
+        if (button) button.disabled = true;
+        return new Promise(resolve => { resolveExport = resolve; });
+      };
+    "#)).unwrap();
+    ctx.eval(Source::from_bytes(include_str!("../ui/library.js"))).unwrap();
+    eval(&mut ctx, r#"
+      openGroupPicker();
+      trimStart = 3;
+      trimEnd = 7;
+      $("group-picker-name").value = "Highlights";
+      submitGroupPicker();
+      closeGroupPicker();
+      openGroupPicker();
+      var reopened = [$("group-picker-confirm").disabled, $("group-picker-status").textContent];
+      $("group-picker-name").value = "Another group";
+      submitGroupPicker();
+    "#);
+    assert_eq!(eval_json(&mut ctx, "exports"), r#"[[2,6,"source.mp4"]]"#);
+    assert_eq!(eval_json(&mut ctx, "reopened"), r#"[true,"Creating clip…"]"#);
+    eval(&mut ctx, r#"resolveExport({ path: "export.mp4" });"#);
+    ctx.run_jobs().unwrap();
+    eval(&mut ctx, r#"
+      openGroupPicker();
+      currentClip = { path: "next.mp4" };
+      reviewSourceGeneration++;
+      $("group-picker-name").value = "Highlights";
+      submitGroupPicker();
+    "#);
+    assert_eq!(eval_json(&mut ctx, r#"[exports.length, $("group-picker-dialog").open]"#), "[1,false]");
+}
+
+#[test]
+fn cloud_review_download_cannot_replace_a_newer_open_request() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(r#"
+      var reviewOpenGeneration = 0;
+      var clipsCache = [], downloads = [], opened = [], notices = [], rejects = [];
+      var errorDisplay = { textContent: "" };
+      var $ = () => errorDisplay;
+      var captureForegroundWork = () => 1;
+      var isForegroundWorkCurrent = () => true;
+      var cloudAccountKey = () => "account";
+      var setNotice = (message) => notices.push(message);
+      var clearCloudDownloadNotice = () => {
+        if (notices.at(-1) === "downloading cloud clip…") setNotice("");
+      };
+      var openClip = (clip) => { reviewOpenGeneration++; opened.push(clip.path); };
+      var invoke = () => new Promise((resolve, reject) => {
+        downloads.push(resolve);
+        rejects.push(reject);
+      });
+    "#)).unwrap();
+    ctx.eval(Source::from_bytes(include_str!("../ui/cloud.js"))).unwrap();
+    eval(&mut ctx, r#"
+      cloudLocalClipForEntry = () => null;
+      cloudClipAssetRequest = () => ({});
+      cloudAccountKey = () => "account";
+      openCloudEntryInApp({ remote_clip_id: "first" });
+      openCloudEntryInApp({ remote_clip_id: "second" });
+      downloads[1]({ path: "second.mp4" });
+    "#);
+    ctx.run_jobs().unwrap();
+    eval(&mut ctx, r#"downloads[0]({ path: "first.mp4" });"#);
+    ctx.run_jobs().unwrap();
+    assert_eq!(eval_json(&mut ctx, "opened"), r#"["second.mp4"]"#);
+    assert_eq!(eval_json(&mut ctx, "notices[0]"), r#""downloading cloud clip…""#);
+    eval(&mut ctx, r#"
+      openCloudEntryInApp({ remote_clip_id: "third" });
+      openClip({ path: "local.mp4" });
+      downloads[2]({ path: "third.mp4" });
+    "#);
+    ctx.run_jobs().unwrap();
+    assert_eq!(eval_json(&mut ctx, "opened"), r#"["second.mp4","local.mp4"]"#);
+    eval(&mut ctx, r#"
+      openCloudEntryInApp({ remote_clip_id: "failed" });
+      rejects[3]("network unavailable");
+    "#);
+    ctx.run_jobs().unwrap();
+    assert_eq!(
+        eval_json(&mut ctx, "[errorDisplay.textContent, notices.at(-1)]"),
+        r#"["Could not play cloud clip: network unavailable",""]"#
+    );
+}
+
+#[test]
+fn settings_dirty_state_flushes_input_and_compares_icons_and_saved_fields() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(include_str!("../ui/settings.js"))).unwrap();
+    eval(&mut ctx, r#"
+      var timer, nextForm;
+      var setTimeout = (callback) => { timer = callback; return 1; };
+      var clearTimeout = () => { timer = null; };
+      var currentSettings = null, settingsDraft;
+      readSettings = () => nextForm;
+      syncSettingsDirtyState = () => {};
+      var game = { id: "game", icon: "A".repeat(262144) };
+      settingsIndicatorBaseline = { hotkey: "F6", games: { custom_games: [game], ignored_steam_games: [10] } };
+      settingsDraft = { hotkey: "F6", games: { custom_games: [{ ...game }] } };
+      var clean = !settingsHaveUnsavedChanges();
+      nextForm = { ...settingsDraft, hotkey: "F8" };
+      if (typeof scheduleSettingsDraftSync === "function") scheduleSettingsDraftSync();
+      var flushed = settingsHaveUnsavedChanges() && settingsDraft.hotkey === "F8" && timer === null;
+      settingsDraft = { hotkey: "F6", games: { custom_games: [{ ...game, icon: game.icon.slice(1) + "B" }] } };
+      var changedIcon = settingsHaveUnsavedChanges();
+    "#);
+    assert_eq!(eval_json(&mut ctx, "[clean, flushed, changedIcon]"), "[true,true,true]");
+}
+
+#[test]
 fn timeline_math_handles_unmeasured_width_and_unknown_duration() {
     let mut ctx = player_core_context();
     assert_eq!(eval_json(&mut ctx, r#"
@@ -1514,7 +1637,9 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
       }
       const fields = Object.fromEntries(['timeline-marker-panel','timeline-marker-list','timeline-marker-summary',
         'timeline-markers-visibility','timeline-markers-bookmarks','audio-track-panel','audio-track-list',
-        'review-viewer','gallery-view','settings-page'].map(id => [id,new Node()]));
+        'review-viewer','gallery-view','settings-page','first-run-setup','clip-context-menu',
+        'capture-region-menu'].map(id => [id,new Node()]));
+      for (const id of ['first-run-setup','clip-context-menu','capture-region-menu']) fields[id].hidden = true;
       var $ = id => fields[id];
       var video = new Node();
       var document = { listeners: {}, createElement: () => new Node(), querySelector: () => null,
@@ -1611,7 +1736,9 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
     ctx.eval(Source::from_bytes(r#"
       var keyIntent = PlayerCore.keyIntent;
       var selectMode = false;
-      var selectedClipPaths = new Set();
+      var selectedClipPaths = new Map();
+      var hideClipContextMenu = () => { fields['clip-context-menu'].hidden = true; };
+      var hideRegionMenu = () => { fields['capture-region-menu'].hidden = true; };
       noteActivity = () => {};
       reviewFullscreenActive = () => false;
       closeReview = () => { currentClip = null; updateViews(); };
@@ -1645,6 +1772,20 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
         ctx.eval(Source::from_bytes("key('Escape'); key('Escape');")).unwrap();
         assert_eq!(eval(&mut ctx, "currentClip === null"), "true", "a second Escape closes review");
     }
+    assert_eq!(eval_json(&mut ctx, r#"
+      (() => {
+        currentClip = {};
+        fields['clip-context-menu'].hidden = false;
+        key('Escape');
+        const clipMenuClosed = fields['clip-context-menu'].hidden && !!currentClip;
+        fields['capture-region-menu'].hidden = false;
+        key('Escape');
+        const regionMenuClosed = fields['capture-region-menu'].hidden && !!currentClip;
+        fields['first-run-setup'].hidden = false;
+        key('Escape');
+        return [clipMenuClosed, regionMenuClosed, !!currentClip];
+      })()
+    "#), "[true,true,true]");
 }
 
 #[test]

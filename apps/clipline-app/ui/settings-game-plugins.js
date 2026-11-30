@@ -316,7 +316,10 @@ function osuApiConnectionLabel(status = osuApiSettings()) {
   return "Not configured";
 }
 
+var osuStatusGeneration = 0;
+
 function updateOsuApiSettingsFromStatus(status) {
+  osuStatusGeneration += 1;
   const next = {
     ...osuApiSettings(),
     client_id: status.client_id || null,
@@ -326,6 +329,7 @@ function updateOsuApiSettingsFromStatus(status) {
   };
   if (currentSettings) currentSettings.osu = next;
   if (settingsDraft) settingsDraft.osu = { ...next };
+  if (settingsIndicatorBaseline) settingsIndicatorBaseline = { ...settingsIndicatorBaseline, osu: next };
 }
 
 function renderOsuApiField(labelText, input) {
@@ -355,6 +359,7 @@ function syncOsuApiInputsFromStatus(clientIdInput, clientSecretInput, userInput,
 }
 
 async function saveOsuApiSettingsFromInputs(clientIdInput, clientSecretInput, userInput, status) {
+  osuStatusGeneration += 1;
   status.textContent = "Saving...";
   const result = await invoke("save_osu_api_settings", {
     request: osuApiRequestFromInputs(clientIdInput, clientSecretInput, userInput),
@@ -367,11 +372,16 @@ async function saveOsuApiSettingsFromInputs(clientIdInput, clientSecretInput, us
 }
 
 async function refreshOsuApiStatus(status) {
+  const generation = ++osuStatusGeneration;
+  const work = captureForegroundWork();
+  if (!work) return;
   try {
     const result = await invoke("osu_api_status");
+    if (generation !== osuStatusGeneration || !isForegroundWorkCurrent(work)) return;
     updateOsuApiSettingsFromStatus(result);
     status.textContent = osuApiConnectionLabel(result);
   } catch (e) {
+    if (generation !== osuStatusGeneration || !isForegroundWorkCurrent(work)) return;
     status.textContent = String(e);
   }
 }

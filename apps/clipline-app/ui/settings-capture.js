@@ -48,7 +48,6 @@ function renderCaptureTargetSelect() {
     ? desired
     : captureSettingsValue({ capture_mode: "primary_monitor" });
   syncCaptureFields();
-  if (settingsIndicatorBaseline) refreshSettingsBaselineIfClean();
 }
 
 function selectedCaptureSettings() {
@@ -328,7 +327,6 @@ function renderAudioDeviceSelects() {
   const audio = settingsFormSource().audio || defaultAudioSettings();
   renderPlaybackSourceRows(playbackSourcesFromAudio(audio));
   fillDeviceSelect("set-mic-device", audioDevices.inputs, "Default microphone", audio.mic_device_id);
-  if (settingsIndicatorBaseline) refreshSettingsBaselineIfClean();
 }
 
 function renderVideoEncoderSelect() {
@@ -384,7 +382,7 @@ function setMicTestStatus(message, level = 0) {
   const status = $(firstRun ? "first-run-mic-test-status" : "mic-test-status");
   const meter = $(firstRun ? "first-run-mic-meter-fill" : "mic-meter-fill");
   if (status) status.textContent = message;
-  if (meter) meter.style.width = `${Math.round(Math.max(0, Math.min(1, level)) * 100)}%`;
+  if (meter) meter.style.transform = `scaleX(${Math.max(0, Math.min(1, level))})`;
 }
 
 function micMeterLevel(result) {
@@ -405,7 +403,7 @@ function ensureMicAudioContext() {
 async function startMicPlayback() {
   const ctx = ensureMicAudioContext();
   if (ctx.state === "suspended") await ctx.resume();
-  micAudioCursor = ctx.currentTime + 0.04;
+  if (ctx === micAudioContext) micAudioCursor = ctx.currentTime + 0.04;
 }
 
 function stopMicPlayback() {
@@ -416,7 +414,7 @@ function stopMicPlayback() {
       // Already ended.
     }
   }
-  micAudioSources = [];
+  micAudioSources.clear();
   micAudioCursor = 0;
 }
 
@@ -445,13 +443,15 @@ function playMicSamples(samples) {
   const startAt = micAudioCursor;
   source.start(startAt);
   micAudioCursor = startAt + buffer.duration;
-  micAudioSources.push(source);
-  source.onended = () => {
-    micAudioSources = micAudioSources.filter((item) => item !== source);
-  };
+  micAudioSources.add(source);
+  source.onended = () => micAudioSources.delete(source);
 }
 
+var micTestGeneration = 0;
+var micTestCommand = Promise.resolve();
+
 function stopMicTestUi(message = "stopped") {
+  micTestGeneration += 1;
   micTestRunning = false;
   stopMicPlayback();
   const context = micAudioContext;
@@ -463,42 +463,56 @@ function stopMicTestUi(message = "stopped") {
   setMicTestStatus(message, 0);
 }
 
+function stopMicTest() {
+  const error = $(micTestSurface === "first-run" ? "first-run-error" : "error");
+  stopMicTestUi("stopped");
+  micTestCommand = micTestCommand
+    .then(() => invoke("stop_microphone_test"))
+    .catch((e) => { error.textContent = e; });
+  return micTestCommand;
+}
+
 async function testMic(surface = "settings") {
   surface = surface === "first-run" ? "first-run" : "settings";
   const error = $(surface === "first-run" ? "first-run-error" : "error");
   error.textContent = "";
   if (micTestRunning) {
-    try {
-      await invoke("stop_microphone_test");
-    } catch (e) {
-      error.textContent = e;
-    }
-    stopMicTestUi("stopped");
+    await stopMicTest();
     return;
   }
 
   const lifecycleWork = captureForegroundWork();
   if (!lifecycleWork) return;
+  const generation = ++micTestGeneration;
   micTestSurface = surface;
   micTestRunning = true;
   syncAudioFields();
   setMicTestStatus("listening", 0);
   try {
     await startMicPlayback();
+    if (generation !== micTestGeneration) return;
     if (!isForegroundWorkCurrent(lifecycleWork)) {
       stopMicTestUi("stopped");
       return;
     }
-    await invoke("start_microphone_test", {
+    const request = {
       deviceId: selectedDeviceId(surface === "first-run" ? "first-run-mic-device" : "set-mic-device"),
       volume: Number($(surface === "first-run" ? "first-run-mic-volume" : "set-mic-volume").value),
       mono: $(surface === "first-run" ? "first-run-mic-mono" : "set-mic-mono").checked,
+    };
+    const started = micTestCommand.then(() => {
+      if (generation === micTestGeneration && isForegroundWorkCurrent(lifecycleWork)) {
+        return invoke("start_microphone_test", request);
+      }
     });
+    micTestCommand = started.catch(() => {});
+    await started;
+    if (generation !== micTestGeneration) return;
     if (!isForegroundWorkCurrent(lifecycleWork)) {
-      await invoke("stop_microphone_test").catch(() => {});
-      stopMicTestUi("stopped");
+      await stopMicTest();
     }
   } catch (e) {
+    if (generation !== micTestGeneration) return;
     if (!isForegroundWorkCurrent(lifecycleWork)) {
       stopMicTestUi("stopped");
       return;
@@ -803,13 +817,25 @@ async function loadDisplays(lifecycleWork = captureForegroundWork()) {
   try {
     const nextDisplays = await invoke("list_displays");
     if (!isForegroundWorkCurrent(lifecycleWork)) return false;
+    flushSettingsDraftSync();
     displays = nextDisplays;
     displaysLoaded = true;
-    if (!regionState.display_id && displays.length) {
-      regionState = regionForDisplay(primaryDisplay());
+    const primary = primaryDisplay();
+    if (primary) {
+      if (!regionState.display_id) regionState = regionForDisplay(primary);
+      const saved = settingsIndicatorBaseline;
+      if (saved?.capture_region && saved.capture_mode !== "window_title") {
+        let region = saved.capture_region;
+        if (!region.display_id) region = regionForDisplay(primary);
+        if (saved.capture_mode === "display_region") {
+          const display = displays.find(({ id }) => id === region.display_id) || primary;
+          region = clampRegionToDisplay(region, display);
+        }
+        settingsIndicatorBaseline = { ...saved, capture_region: region };
+      }
     }
     renderCaptureTargetSelect();
-    renderRegionEditor();
+    if (settingsIndicatorBaseline) syncSettingsDraftFromForm({ resetDiscard: false });
     return true;
   } catch (e) {
     if (!isForegroundWorkCurrent(lifecycleWork)) return false;
@@ -844,9 +870,20 @@ async function loadAudioDevices(lifecycleWork = captureForegroundWork()) {
   try {
     const nextAudioDevices = await invoke("list_audio_devices");
     if (!isForegroundWorkCurrent(lifecycleWork)) return false;
+    flushSettingsDraftSync();
     audioDevices = nextAudioDevices;
     audioDevicesLoaded = true;
+    const saved = settingsIndicatorBaseline;
+    if (saved?.audio) {
+      const playback_sources = playbackSourcesFromAudio(saved.audio).map((source) => {
+        const device = audioDevices.outputs.find(({ id }) => id === source.device_id);
+        return { ...source, label: device?.name || source.label };
+      });
+      settingsIndicatorBaseline = { ...saved, audio: { ...saved.audio, playback_sources } };
+    }
     renderAudioDeviceSelects();
+    syncAudioFields();
+    if (saved) syncSettingsDraftFromForm({ resetDiscard: false });
     return true;
   } catch (e) {
     if (!isForegroundWorkCurrent(lifecycleWork)) return false;

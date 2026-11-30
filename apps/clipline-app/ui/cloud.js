@@ -1,4 +1,11 @@
 // Clipline Cloud: auth, library sync, uploads.
+var cloudConnectionBusy = false;
+
+function syncCloudConnectionButtons(connected = cloudConnected()) {
+  $("cloud-connect").disabled = cloudConnectionBusy || connected;
+  $("cloud-disconnect").disabled = cloudConnectionBusy || !connected;
+}
+
 function fillCloudSettings(cloud) {
   const connected = Boolean(cloud.connected_user_id && cloud.credential_target);
   $("cloud-host-url").value = connected ? "" : cloud.host_url || "";
@@ -14,9 +21,8 @@ function fillCloudSettings(cloud) {
     : "Not connected";
   $("cloud-connect-fields").hidden = connected;
   $("cloud-connect").hidden = connected;
-  $("cloud-connect").disabled = connected;
   $("cloud-disconnect").hidden = !connected;
-  $("cloud-disconnect").disabled = !connected;
+  syncCloudConnectionButtons(connected);
   $("cloud-connect-status").textContent = "";
   syncRailProfile(cloud);
   syncCloudSignedInChrome(cloud);
@@ -213,11 +219,20 @@ function syncCloudSignedInChrome(cloud = cloudSettings()) {
   syncUploadClipButton();
 }
 
+var cloudUploadIndexSource = null;
+var cloudUploadsByPath = new Map();
+
 function cloudUploadRecordForPath(path) {
-  const uploads = cloudSettings().uploads || {};
-  return Object.values(uploads).find(
-    (record) => record && PlayerCore.sameClipPath(record.path, path)
-  ) || null;
+  const uploads = currentSettings?.cloud?.uploads;
+  if (uploads !== cloudUploadIndexSource) {
+    cloudUploadIndexSource = uploads;
+    cloudUploadsByPath.clear();
+    for (const record of Object.values(uploads || {})) {
+      const key = GalleryWindowCore.clipPathKey(record?.path);
+      if (key && !cloudUploadsByPath.has(key)) cloudUploadsByPath.set(key, record);
+    }
+  }
+  return cloudUploadsByPath.get(GalleryWindowCore.clipPathKey(path)) || null;
 }
 
 function clipCloudRecord(clip) {
@@ -372,34 +387,40 @@ async function openCloudClipUrl(entry) {
 }
 
 async function openCloudEntryInApp(entry) {
+  const generation = ++reviewOpenGeneration;
   const localClip = cloudLocalClipForEntry(entry);
   if (localClip) {
     openClip(localClip);
     return;
   }
   if (!entry || !entry.remote_clip_id) {
+    clearCloudDownloadNotice();
     await openCloudClipUrl(entry);
     return;
   }
   const lifecycleWork = captureForegroundWork();
   if (!lifecycleWork) return;
-  setDeckStatus("downloading cloud clip...");
+  const accountKey = cloudAccountKey();
+  const isCurrent = () => generation === reviewOpenGeneration && accountKey === cloudAccountKey();
+  setNotice("downloading cloud clip…");
   try {
     const clip = await invoke("cache_cloud_clip_media", {
       request: cloudClipAssetRequest(entry),
     });
     if (!isForegroundWorkCurrent(lifecycleWork)) return;
+    if (!isCurrent()) return;
+    clearCloudDownloadNotice();
     openClip({
       ...clip,
       cloud_remote_clip_id: entry.remote_clip_id,
       cloud_remote_url: entry.remote_url,
       cloud_visibility: entry.visibility,
     });
-    setDeckStatus("");
   } catch (e) {
     if (!isForegroundWorkCurrent(lifecycleWork)) return;
-    $("error").textContent = String(e);
-    setDeckStatus("could not play cloud clip", { transient: true });
+    if (!isCurrent()) return;
+    clearCloudDownloadNotice();
+    $("error").textContent = `Could not play cloud clip: ${String(e)}`;
   }
 }
 
@@ -413,9 +434,16 @@ function loadCloudThumbnail(entry, thumb) {
   if (!lifecycleWork) return Promise.resolve();
   const key = cloudThumbnailKey(entry);
   const cached = posterCacheGet(key);
+  const paint = (url) => {
+    if (thumb.isConnected && !thumb.querySelector(".card-thumb-img")) {
+      insertThumbMedia(thumb, makePosterImg(url, () => {
+        if (posterCacheGet(key) === url) posterCacheSet(key, POSTER_UNAVAILABLE);
+      }));
+    }
+  };
   if (cached === POSTER_UNAVAILABLE) return Promise.resolve();
   if (cached) {
-    if (!thumb.querySelector(".card-thumb-img")) insertThumbMedia(thumb, makePosterImg(cached));
+    paint(cached);
     return Promise.resolve();
   }
   let pending = cloudThumbnailInflight.get(key);
@@ -445,13 +473,9 @@ function loadCloudThumbnail(entry, thumb) {
     cloudThumbnailInflight.set(key, pending);
   }
   return pending
-    .then((posterPath) => {
+    .then((url) => {
       if (!isForegroundWorkCurrent(lifecycleWork)) return;
-      const url = posterPath;
-      if (!url) return;
-      if (thumb.isConnected && !thumb.querySelector(".card-thumb-img")) {
-        insertThumbMedia(thumb, makePosterImg(url));
-      }
+      if (url) paint(url);
     })
     .catch(() => {});
 }
@@ -571,9 +595,20 @@ function upsertCloudProgress(progress) {
   upsertCloudUploadRecord(update.record);
   return update;
 }
+var settingsReloadGeneration = 0;
+
 async function reloadSettings() {
+  const generation = ++settingsReloadGeneration;
   const previousAccountKey = cloudAccountKey();
-  const backendSettings = await invoke("get_settings");
+  let backendSettings;
+  try {
+    backendSettings = await invoke("get_settings");
+  } catch (error) {
+    if (generation === settingsReloadGeneration) throw error;
+    return;
+  }
+  if (generation !== settingsReloadGeneration) return;
+  if (typeof flushSettingsDraftSync === "function") flushSettingsDraftSync();
   currentSettings = CloudCore.mergeBackendCloudSettings(currentSettings || {}, backendSettings);
   settingsDraft = CloudCore.mergeBackendCloudSettings(
     settingsDraft || currentSettings,
@@ -587,11 +622,16 @@ async function reloadSettings() {
   }
   fillCloudSettings(settingsDraft.cloud || defaultCloudSettings());
   syncSettingsDirtyState({ resetDiscard: false });
-  if (cloudAccountKey() !== previousAccountKey) resetCloudClipsCache();
+  if (cloudAccountKey() !== previousAccountKey) {
+    reviewOpenGeneration += 1;
+    clearCloudDownloadNotice();
+    resetCloudClipsCache();
+  }
   if (clipsCache.length) renderClips();
 }
 
 async function connectCloud() {
+  if (cloudConnectionBusy) return;
   syncSettingsDraftFromForm({ resetDiscard: false });
   $("error").textContent = "";
   const hostUrl = $("cloud-host-url").value.trim();
@@ -608,6 +648,8 @@ async function connectCloud() {
     return;
   }
   $("cloud-connect-status").textContent = "connecting...";
+  cloudConnectionBusy = true;
+  syncCloudConnectionButtons();
   try {
     await invoke("cloud_connect", {
       request: {
@@ -619,25 +661,34 @@ async function connectCloud() {
         default_visibility: $("cloud-default-visibility").value,
       },
     });
-    $("cloud-connect-status").textContent = "connected";
     resetCloudClipsCache();
     await reloadSettings();
+    $("cloud-connect-status").textContent = "connected";
     if (gallerySource === "cloud") loadCloudClips({ force: true });
   } catch (e) {
     $("cloud-connect-status").textContent = String(e);
+  } finally {
+    cloudConnectionBusy = false;
+    syncCloudConnectionButtons();
   }
 }
 
 async function disconnectCloud() {
+  if (cloudConnectionBusy) return;
   syncSettingsDraftFromForm({ resetDiscard: false });
   $("cloud-connect-status").textContent = "";
   $("error").textContent = "";
+  cloudConnectionBusy = true;
+  syncCloudConnectionButtons();
   try {
     await invoke("cloud_disconnect");
     resetCloudClipsCache();
     await reloadSettings();
   } catch (e) {
     $("cloud-connect-status").textContent = String(e);
+  } finally {
+    cloudConnectionBusy = false;
+    syncCloudConnectionButtons();
   }
 }
 

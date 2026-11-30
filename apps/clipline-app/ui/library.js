@@ -148,7 +148,7 @@ function groupCompilationClip(group = activeGroup(), clips = clipsCache) {
   return candidates[0] || null;
 }
 
-function topLevelLocalClips(clips = clipsCache) {
+function topLevelLocalClips(clips = clipsCache, groups = localGroups(clips)) {
   const byGroup = new Map();
   for (const clip of clips) {
     if (!clip.source_group) continue;
@@ -156,7 +156,7 @@ function topLevelLocalClips(clips = clipsCache) {
     if (!byGroup.has(key)) byGroup.set(key, []);
     byGroup.get(key).push(clip);
   }
-  const current = new Set(localGroups(clips).map((group) =>
+  const current = new Set(groups.map((group) =>
     groupCompilationClip(group, byGroup.get(groupNameKey(group.name)) || [])));
   return clips.filter((clip) => !clip.group && !current.has(clip));
 }
@@ -179,8 +179,8 @@ function groupReviewMeta(group, currentDuration = NaN) {
   return parts.filter(Boolean).join(" · ");
 }
 
-function visibleLocalGroups() {
-  return localGroups().filter((group) =>
+function visibleLocalGroups(groups = localGroups()) {
+  return groups.filter((group) =>
     filterGalleryClips(group.members, { groupName: group.name }).items.length);
 }
 
@@ -251,6 +251,9 @@ function syncGroupPickerMode() {
   if (creating) $("group-picker-name").focus();
 }
 
+var groupPickerTarget = null;
+var groupPickerExport = null;
+
 function openGroupPicker() {
   if (!currentClip) return;
   const groups = localGroups();
@@ -268,19 +271,28 @@ function openGroupPicker() {
   select.appendChild(create);
   select.value = groups.length ? groups[0].name : "";
   $("group-picker-name").value = "";
-  $("group-picker-status").textContent = "";
-  $("group-picker-confirm").disabled = false;
+  groupPickerTarget = { clip: currentClip, start: trimStart, end: trimEnd, reviewSourceGeneration };
+  if (!groupPickerExport) $("group-picker-status").textContent = "";
+  $("group-picker-confirm").disabled = !!groupPickerExport;
   syncGroupPickerMode();
   if (!$("group-picker-dialog").open) $("group-picker-dialog").showModal();
   if (groups.length) select.focus();
 }
 
 function closeGroupPicker() {
+  groupPickerTarget = null;
   if ($("group-picker-dialog").open) $("group-picker-dialog").close();
 }
 
 async function submitGroupPicker() {
   if ($("group-picker-confirm").disabled) return;
+  const target = groupPickerTarget;
+  if (groupPickerExport || !$("group-picker-dialog").open) return;
+  if (!target || target.reviewSourceGeneration !== reviewSourceGeneration
+      || !PlayerCore.sameClipPath(target.clip.path, currentClip?.path)) {
+    closeGroupPicker();
+    return;
+  }
   const creating = $("group-picker-select").value === "";
   const name = (creating ? $("group-picker-name").value : $("group-picker-select").value).trim();
   if (!name) {
@@ -289,12 +301,24 @@ async function submitGroupPicker() {
     return;
   }
   $("group-picker-status").textContent = "Creating clip…";
-  const exported = await exportRangeAsClip(trimStart, trimEnd, {
-    button: $("group-picker-confirm"),
-    group: name,
-  });
-  if (exported) closeGroupPicker();
-  else $("group-picker-status").textContent = String($("error").textContent || "Could not add clip to group.");
+  $("group-picker-confirm").disabled = true;
+  groupPickerExport = target;
+  try {
+    const exported = await exportRangeAsClip(target.start, target.end, {
+      sourceClip: target.clip,
+      group: name,
+    });
+    if (groupPickerTarget?.reviewSourceGeneration !== target.reviewSourceGeneration) {
+      $("group-picker-status").textContent = "";
+    } else if (exported) {
+      closeGroupPicker();
+    } else {
+      $("group-picker-status").textContent = $("error").textContent || "Could not add clip to group.";
+    }
+  } finally {
+    groupPickerExport = null;
+    $("group-picker-confirm").disabled = false;
+  }
 }
 
 function syncGroupReviewChrome() {
@@ -648,8 +672,8 @@ function replacePosterCachePath(oldPath, newPath) {
 function replaceClipInCache(oldPath, renamed) {
   invalidateLocalClipsRefresh();
   clipsCache = clipsCache.map((clip) => (PlayerCore.sameClipPath(clip.path, oldPath) ? renamed : clip));
-  if (oldPath !== renamed.path && selectedClipPaths.delete(oldPath)) {
-    selectedClipPaths.add(renamed.path);
+  if (oldPath !== renamed.path && selectedClipPaths.delete(GalleryWindowCore.clipPathKey(oldPath))) {
+    selectedClipPaths.set(GalleryWindowCore.clipPathKey(renamed.path), renamed.path);
   }
   replacePosterCachePath(oldPath, renamed.path);
 }
@@ -699,10 +723,12 @@ async function refreshClips(
   clipsCache = freshClips;
   pruneLocalPosterCache(clipsCache);
   const availablePaths = localClipPaths(clipsCache);
-  selectedClipPaths = new Set(
-    [...selectedClipPaths].filter((path) =>
-      availablePaths.has(GalleryWindowCore.clipPathKey(path))),
-  );
+  for (const key of selectedClipPaths.keys()) {
+    if (!availablePaths.has(key)) selectedClipPaths.delete(key);
+  }
+  for (const key of audioSelectionSaveErrors.keys()) {
+    if (!availablePaths.has(key)) audioSelectionSaveErrors.delete(key);
+  }
   if (currentClip) {
     const currentPath = preferredCurrentPath || currentClip.path;
     const fresh = clipsCache.find((clip) => PlayerCore.sameClipPath(clip.path, currentPath));

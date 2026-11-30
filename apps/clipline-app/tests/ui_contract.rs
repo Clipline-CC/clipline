@@ -2595,7 +2595,7 @@ fn settings_popup_review_feedback_edges_are_guarded() {
         "function stripEphemeralSettingsState(value)",
         "delete cloud.uploads;",
         "function resetSettingsBaselineFromForm()",
-        "function refreshSettingsBaselineIfClean()",
+        "function flushSettingsDraftSync()",
         "function syncSettingsDraftFromForm({ resetDiscard = true } = {})",
         "syncSettingsDraftFromForm({ resetDiscard: false });",
         "function syncSettingsModalBackground()",
@@ -2607,7 +2607,7 @@ fn settings_popup_review_feedback_edges_are_guarded() {
         "if (settingsOpen) {",
         "showSettingsDiscardWarning();",
         "return;",
-        "refreshSettingsBaselineIfClean();",
+        "flushSettingsDraftSync();",
         "row.dataset.settingsKey = `games.custom_games.${game.id}`;",
     ] {
         assert!(
@@ -4122,8 +4122,8 @@ fn settings_tabs_preserve_unsaved_draft_until_save() {
         "Save Settings must fall back to a full form snapshot, not {{}}, when settings are not loaded yet"
     );
     assert!(
-        js.contains("settings-page\").addEventListener(\"input\", () => syncSettingsDraftFromForm())")
-            && js.contains("settings-page\").addEventListener(\"change\", () => syncSettingsDraftFromForm())"),
+        js.contains("settings-page\").addEventListener(\"input\", (event) => {\n  if (!event.target.closest(\"#settings-panel-support\")) scheduleSettingsDraftSync();")
+            && js.contains("settings-page\").addEventListener(\"change\", (event) => {\n  if (!event.target.closest(\"#settings-panel-support\")) syncSettingsDraftFromForm();"),
         "settings form edits must continuously refresh the draft before async tab renderers repaint controls"
     );
     assert!(
@@ -4549,7 +4549,7 @@ fn controls_have_custom_range_and_scrollbar_skin() {
         "range inputs should use Clipline slider styling instead of native defaults"
     );
     assert!(
-        css.contains("::-webkit-scrollbar-thumb") && css.contains("scrollbar-color"),
+        css.contains("scrollbar-width: thin") && css.contains("scrollbar-color"),
         "scrollable areas should use the app scrollbar styling"
     );
     assert!(
@@ -4722,7 +4722,8 @@ fn gallery_renders_one_bounded_page_for_local_and_cloud_sources() {
     );
     assert!(
         js_function_body(&library, "selectAllVisible")
-            .contains("selectedClipPaths = new Set(selectedClipPaths);"),
+            .contains("selectedClipPaths.set(GalleryWindowCore.clipPathKey(path), path)")
+            && !js_function_body(&library, "selectAllVisible").contains("selectedClipPaths.clear()"),
         "selecting a page must retain path-keyed selections made on other pages"
     );
     for required in [
@@ -4894,8 +4895,8 @@ fn library_has_cloud_source_tab() {
         "posterCacheDelete(key);",
         "loadCardPoster(path, thumb)",
         "observePoster(c.path, thumb)",
-        "insertThumbMedia(thumb, makePosterImg(cached",
-        "insertThumbMedia(thumb, makePosterImg(url))",
+        "paint(cached);",
+        "insertThumbMedia(thumb, makePosterImg(url,",
     ] {
         assert!(
             js.contains(required),
@@ -6585,7 +6586,7 @@ fn gallery_supports_multi_select_bulk_actions() {
         "function bulkDeleteSelected",
         "const DEFAULT_DELETE_CONFIRM_TITLE",
         "dataset.clipPath",
-        "selectedClipPaths.has(c.path)",
+        "selectedClipPaths.has(GalleryWindowCore.clipPathKey(c.path))",
         "Select multiple",
         "Done",
         "selectMode || count > 0",
@@ -6680,7 +6681,7 @@ fn gallery_supports_multi_select_bulk_actions() {
     let select_from_context = js_function_body(&js, "selectClipFromContext");
     assert!(
         select_from_context.contains("selectMode = true")
-            && select_from_context.contains("selectedClipPaths.add(path)")
+            && select_from_context.contains("selectedClipPaths.set(GalleryWindowCore.clipPathKey(path), path)")
             && select_from_context.contains("syncSelectionControls()"),
         "context-menu Select must turn on select multiple and select the right-clicked clip"
     );
@@ -7559,6 +7560,131 @@ fn review_audio_executor_mutes_then_runs_commands_then_unmutes_without_awaiting(
         let source = fs::read_to_string(&path).expect("read script");
         assert!(!source.contains("new Audio("), "{name} creates an audio element; only the writer may");
     }
+}
+
+#[test]
+fn glows_and_meters_avoid_per_frame_layout_and_paint() {
+    let css = styles_css();
+    assert_eq!(css_decl_value(css_rule_body(&css, ":root"), "--danger"), Some("var(--rec)"));
+    assert_eq!(css_decl_value(css_rule_body(&css, ".error-text"), "color"), Some("var(--rec)"));
+    assert_eq!(
+        css_decl_value(css_rule_body(&css, ".rail-game.active"), "isolation"),
+        Some("isolate"),
+        "the glow needs its own tile stacking context"
+    );
+    assert_eq!(
+        css_decl_value(css_rule_body(&css, ".rail-game.active::before"), "z-index"),
+        Some("-1"),
+        "the glow must paint behind the icon"
+    );
+    for (selector, animation, paint) in [
+        (".rail-game.active::before", "rail-glow-pulse", "filter:"),
+        ("button.primary.settings-save-glow::after", "settings-save-glow", "box-shadow:"),
+    ] {
+        assert!(css_rule_body(&css, selector).contains(animation));
+        let frames = css_rule_body(&css, &format!("@keyframes {animation}"));
+        assert!(frames.contains("opacity:") && !frames.contains(paint));
+    }
+    let card = css_rule_body(&css, ".card");
+    assert_eq!(css_decl_value(card, "contain"), Some("layout paint style"));
+    assert_eq!(css_decl_value(card, "content-visibility"), Some("auto"));
+    assert!(css_decl_value(card, "contain-intrinsic-size").is_some());
+    assert!(!card.contains("box-shadow"));
+    assert!(css_rule_body(&css, ".card::after").contains("transition: opacity"));
+    assert!(!css.contains("*::-webkit-scrollbar"));
+    assert!(!css_rule_body(&css, ".setting-changed").contains("margin-inline"));
+    for selector in ["#mic-meter-fill", ".first-run-mic-meter span"] {
+        let rule = css_rule_body(&css, selector);
+        assert_eq!(css_decl_value(rule, "transform-origin"), Some("left"));
+        assert!(rule.contains("transform: scaleX(") && rule.contains("transition: transform"));
+    }
+    for selector in [
+        ".hotkey-recorder input",
+        ".hotkey-recorder .hint[data-state=\"ready\"]",
+        ".hotkey-recorder .hint[data-state=\"error\"]",
+    ] {
+        assert!(css.contains(selector), "missing shared hotkey style {selector}");
+    }
+}
+
+#[test]
+fn gallery_work_stays_bounded_and_separate_from_group_review() {
+    let library = library_js();
+    let review = review_js();
+    let render = js_function_body(&library, "renderClips");
+    let views = render.find("updateViews();").expect("synchronize views first");
+    let hidden = render.find("$(\"gallery-view\").hidden").expect("skip hidden gallery");
+    assert!(views < hidden && hidden < render.find("beginBoundedGalleryRender()").unwrap());
+    assert_eq!(render.matches("localGroups()").count(), 1);
+    assert!(js_function_body(&library, "renderGroupClipRail").contains("resetGroupRailPosters()"));
+    assert!(js_function_body(&library, "renderGroupClipRail").contains("observeGroupRailPoster(clip.path, poster)"));
+    assert!(!js_function_body(&library, "beginBoundedGalleryRender").contains("resetGroupRailPosters"));
+    for name in ["closeReview", "suspendReviewPlayback"] {
+        let body = js_function_body(&review, name);
+        assert!(body.contains("resetGroupRailPosters()") && body.contains("closeGroupPicker()"), "{name}");
+    }
+    assert!(js_function_body(&review, "openClip").contains("closeGroupPicker()"));
+    assert!(js_function_body(&library, "onGallerySearchInput").contains("scheduleGallerySearchRender()"));
+    assert!(js_function_body(&library, "sortGalleryClips").contains("new Map("));
+    assert!(js_function_body(&library, "loadCardPoster").contains("localPosterInflight"));
+    assert!(js_function_body(&library, "showGroupClipContextMenu").contains("$(\"clip-menu-favorite\").hidden = true;"));
+}
+
+#[test]
+fn settings_sync_and_region_drag_keep_expensive_work_off_hot_events() {
+    let settings = settings_js();
+    let main = read_ui_js("main.js");
+    let review = review_js();
+    let toggle = js_function_body(&review, "toggleSettings");
+    assert!(toggle.contains("micTestRunning") && toggle.contains("stopMicTest()"));
+    assert!(toggle.contains("if (settingsHaveUnsavedChanges()) fillSettings("));
+    assert!(js_function_body(&settings, "settingsHaveUnsavedChanges").contains("flushSettingsDraftSync()"));
+    assert!(js_function_body(&settings, "stripEphemeralSettingsState").contains("ignored_steam_games"));
+    assert!(main.contains("scheduleSettingsDraftSync()") && main.contains("closest(\"#settings-panel-support\")"));
+    let move_region = js_function_body(&settings, "moveRegionDrag");
+    assert!(move_region.contains("requestAnimationFrame("));
+    for slow_call in ["renderRegionEditor(", "setRegion(", "syncSettingsDraftFromForm("] {
+        assert!(!move_region.contains(slow_call), "region dragging must avoid {slow_call}");
+    }
+    assert!(js_function_body(&settings, "endRegionDrag").contains("syncSettingsDraftFromForm()"));
+    assert!(js_function_body(&settings, "addCustomGameFromWindow").contains("uniqueCustomGameId(name)"));
+    assert!(js_function_body(&settings, "refreshOsuApiStatus").contains("osuStatusGeneration"));
+    assert!(js_function_body(&settings, "updateOsuApiSettingsFromStatus").contains("settingsIndicatorBaseline"));
+    for name in ["hideGameWindowPicker", "releaseBackgroundSettingsUi"] {
+        assert!(js_function_body(&settings, name).contains("gameWindowIcons.clear()"));
+    }
+}
+
+#[test]
+fn support_description_rendering_does_not_compare_settings() {
+    let support = read_ui_js("support.js");
+    let render = js_function_body(&support, "renderSupportState");
+    assert!(!render.contains("settingsHaveUnsavedChanges()"));
+    assert!(!render.contains("syncSettingsFooterForTab()"));
+}
+
+#[test]
+fn startup_and_first_run_guard_asynchronous_ui_work() {
+    let main = read_ui_js("main.js");
+    let first_run = read_ui_js("first-run.js");
+    let cloud = read_ui_js("cloud.js");
+    let initial = js_function_body(&main, "loadInitialSettings");
+    let batch = initial.find("await Promise.all(").expect("batch independent startup calls");
+    assert!(batch < initial.find("isForegroundWorkCurrent(lifecycleWork)").unwrap());
+    assert!(!initial.contains("renderClips()"));
+    assert!(index_html().contains("id=\"first-run-hotkey\" value=\"F6\" readonly inputmode=\"none\""));
+    assert!(js_function_body(&first_run, "renderFirstRunAudioDevices").contains("audio.mic_device_id"));
+    assert_eq!(js_function_body(&first_run, "openFirstRunSetup").matches("seedFirstRunFromSettings(settings)").count(), 1);
+    assert!(js_function_body(&first_run, "finishFirstRunSetup").contains("queueSettingsWrite("));
+    let cloud_open = js_function_body(&cloud, "openCloudEntryInApp");
+    assert!(cloud_open.contains("reviewOpenGeneration") && cloud_open.contains("setNotice(\"downloading cloud clip…\")"));
+    assert!(js_function_body(&cloud, "reloadSettings").contains("settingsReloadGeneration"));
+    assert!(js_function_body(&cloud, "loadCloudThumbnail").contains("makePosterImg(url,"));
+    assert!(js_function_body(&main, "requestRefresh").contains("setTimeout("));
+    assert!(js_function_body(&main, "syncMemoryPolling").contains("clearInterval("));
+    assert!(js_function_body(&main, "releaseBackgroundUi").contains("audioSelectionSaveErrors.clear()"));
+    assert!(js_function_body(&read_ui_js("app-core.js"), "refreshMemoryUsage").contains("memoryUsageInFlight"));
+    assert!(js_function_body(&review_js(), "renderVisibleSettingsSection").contains("loadSupportMetadata()"));
 }
 
 #[test]

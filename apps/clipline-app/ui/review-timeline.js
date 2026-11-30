@@ -32,6 +32,7 @@ function renderVisibleSettingsSection() {
     renderCustomGames();
     updateGameDetectionStatus();
   }
+  if (settingsOpen && active?.dataset.tab === "support") loadSupportMetadata();
 }
 
 function resumeForegroundSettingsWork() {
@@ -54,7 +55,7 @@ function resumeForegroundSettingsWork() {
 
 function requestSettingsClose({ allowDiscard = true } = {}) {
   if (!settingsOpen) return;
-  syncSettingsDraftFromForm({ resetDiscard: false });
+  endRegionDrag();
   if (settingsHaveUnsavedChanges()) {
     if (!settingsDiscardWarningArmed || !allowDiscard) {
       showSettingsDiscardWarning();
@@ -75,8 +76,13 @@ function toggleSettings(open = !settingsOpen) {
     syncSettingsDirtyState({ resetDiscard: true });
     resumeForegroundSettingsWork();
   }
-  // Closing discards unsaved edits by repainting from last-saved settings.
-  if (wasOpen && !settingsOpen && currentSettings) fillSettings(currentSettings);
+  if (wasOpen && !settingsOpen) {
+    endRegionDrag();
+    if (micTestRunning) stopMicTest();
+    if (currentSettings) {
+      if (settingsHaveUnsavedChanges()) fillSettings(currentSettings);
+    }
+  }
   updateViews();
   renderVisibleSettingsSection();
 }
