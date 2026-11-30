@@ -25,11 +25,20 @@ const FRONTEND_STACK_BYTES: usize = 16 * 1024;
 const FRONTEND_EVENTS_PER_MINUTE: u32 = 60;
 pub(super) const SUPPORT_ENDPOINT: &str = env!("CLIPLINE_BUG_REPORT_ENDPOINT");
 
+const SECRET_KEY: &str =
+    r"\b(?:authorization|(?:[a-z0-9]+[_-])*(?:token|secret|password|api[_-]?key))\b";
+
 static SECRET_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)\b(authorization|(?:[a-z0-9]+[_-])*(?:token|secret|password|api[_-]?key))\b["']?\s*[:=]\s*["']?(?:(?:bearer|basic)\s+)?[^\s"',;}]+"#,
-    )
+    Regex::new(&format!(
+        r#"(?i)({SECRET_KEY})["']?\s*[:=]\s*["']?(?:(?:bearer|basic)\s+)?[^\s"',;}}]+"#
+    ))
     .expect("secret redaction regex")
+});
+static UNFINISHED_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?i)(?:\bbearer|{SECRET_KEY}["']?(?:\s*[:=]\s*["']?\s*(?:bearer|basic)?)?)\s*$"#
+    ))
+    .expect("credential continuation regex")
 });
 static AUTH_SCHEME_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\b(bearer)\s+[^\s"',;}]+"#).expect("authorization scheme redaction regex")
@@ -503,19 +512,47 @@ impl BundleRedactor {
             .map(|(kind, value)| {
                 let index = counter.entry(kind.clone()).or_default();
                 *index += 1;
-                (value.to_string(), format!("<{kind}:{index}>"))
+                (value.to_ascii_lowercase(), format!("<{kind}:{index}>"))
             })
             .collect::<Vec<_>>();
         sensitive.sort_by_key(|item| std::cmp::Reverse(item.0.len()));
         Self { sensitive }
     }
 
-    fn redact(&self, text: &str) -> String {
+    // A record can span physical lines when a private value or a legacy
+    // authentication field continues onto the next line.
+    fn redact_record(&self, text: &str, eof: bool) -> Option<String> {
+        let mut lower = text.to_ascii_lowercase();
         let mut output = text.to_string();
         for (value, replacement) in &self.sensitive {
-            output = replace_ascii_case_insensitive(&output, value, replacement);
+            if !eof
+                && value
+                    .match_indices('\n')
+                    .any(|(end, _)| lower.ends_with(&value[..=end]))
+            {
+                return None;
+            }
+            let mut matches = lower.match_indices(value).peekable();
+            if matches.peek().is_none() {
+                continue;
+            }
+            let mut redacted = String::with_capacity(output.len());
+            let mut from = 0;
+            for (start, _) in matches {
+                redacted.push_str(&output[from..start]);
+                redacted.push_str(replacement);
+                from = start + value.len();
+            }
+            redacted.push_str(&output[from..]);
+            output = redacted;
+            // Markers are ASCII lowercase. Keep offsets and the replacement
+            // order in sync without lowercasing the new line again.
+            lower = lower.replace(value, replacement);
         }
-        redact_generic(&output)
+        if !eof && UNFINISHED_CREDENTIAL.is_match(&output) {
+            return None;
+        }
+        Some(redact_generic(&output))
     }
 }
 
@@ -525,24 +562,6 @@ fn redact_generic(text: &str) -> String {
     let text = EMAIL_PATTERN.replace_all(&text, "<email>");
     let text = URL_QUERY_PATTERN.replace_all(&text, "$1?<query-redacted>");
     PATH_PATTERN.replace_all(&text, "<path>").into_owned()
-}
-
-fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
-    if needle.is_empty() {
-        return haystack.to_string();
-    }
-    let lower_haystack = haystack.to_ascii_lowercase();
-    let lower_needle = needle.to_ascii_lowercase();
-    let mut output = String::with_capacity(haystack.len());
-    let mut start = 0;
-    while let Some(relative) = lower_haystack[start..].find(&lower_needle) {
-        let found = start + relative;
-        output.push_str(&haystack[start..found]);
-        output.push_str(replacement);
-        start = found + needle.len();
-    }
-    output.push_str(&haystack[start..]);
-    output
 }
 
 pub(super) fn hex_sha256(bytes: &[u8]) -> String {
@@ -597,9 +616,10 @@ mod tests {
         settings.cloud.connected_username = Some("alice99".into());
         settings.audio.mic_device_id = Some("private-microphone-id".into());
         let redactor = BundleRedactor::from_settings(&settings);
-        let redacted = redactor.redact(
+        let redacted = redactor.redact_record(
             r#"C:\Users\Alice\Videos\Clipline alice99 Alice's ranked game private-microphone-id user@example.com https://example.com/a?token=abc password=hunter2"#,
-        );
+            true,
+        ).unwrap();
         assert!(!redacted.contains("Alice"));
         assert!(!redacted.contains("alice99"));
         assert!(!redacted.contains("example.com/a?token=abc"));
@@ -653,7 +673,9 @@ mod tests {
         })
         .to_string();
 
-        let redacted = BundleRedactor::from_settings(&AppSettings::default()).redact(&source);
+        let redacted = BundleRedactor::from_settings(&AppSettings::default())
+            .redact_record(&source, true)
+            .unwrap();
         let parsed: serde_json::Value =
             serde_json::from_str(&redacted).expect("redacted diagnostic line must remain JSON");
 

@@ -202,24 +202,32 @@ fn poster_command(ffmpeg: &Path, clip: &Path, seek_s: f64) -> Command {
     let mut cmd = Command::new(ffmpeg);
     suppress_console(&mut cmd);
     // Input-side `-ss` is a fast keyframe seek — fine for a thumbnail.
-    cmd.args(["-hide_banner", "-nostdin", "-ss", &seek_arg(seek_s), "-i"])
-        .arg(clip)
-        .args([
-            "-frames:v",
-            "1",
-            "-vf",
-            &scale_filter(),
-            "-q:v",
-            "4",
-            "-c:v",
-            "mjpeg",
-            "-f",
-            "image2pipe",
-            "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args([
+        "-hide_banner",
+        "-nostdin",
+        "-ss",
+        &seek_arg(seek_s),
+        "-threads",
+        "1",
+        "-i",
+    ])
+    .arg(clip)
+    .args([
+        "-frames:v",
+        "1",
+        "-vf",
+        &scale_filter(),
+        "-q:v",
+        "4",
+        "-c:v",
+        "mjpeg",
+        "-f",
+        "image2pipe",
+        "pipe:1",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     cmd
 }
 
@@ -638,6 +646,16 @@ mod tests {
         assert_eq!(seek_arg(12.5), "12.500");
         assert_eq!(seek_arg(0.0), "0.000");
         assert_eq!(seek_arg(-3.0), "0.000");
+    }
+
+    #[test]
+    fn slice3_poster_limits_decoder_threads_before_input() {
+        let command = poster_command(Path::new("ffmpeg.exe"), Path::new("clip.mp4"), 0.0);
+        let args: Vec<_> = command.get_args().collect();
+        let input = args.iter().position(|arg| *arg == "-i").unwrap();
+        assert!(args[..input]
+            .windows(2)
+            .any(|pair| pair == ["-threads", "1"]));
     }
 
     #[test]

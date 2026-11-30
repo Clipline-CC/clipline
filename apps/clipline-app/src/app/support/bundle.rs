@@ -1,4 +1,5 @@
-use std::io::Write;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -264,34 +265,64 @@ fn build_support_bundle(
     let mut staging_guard = StagingBuildGuard::new(directory);
     let snapshot = directory.join("snapshot");
     let log_files = diagnostics::snapshot_to(&snapshot)?;
-    let redactor = BundleRedactor::from_settings(settings);
-    let mut entries = Vec::<(String, Vec<u8>)>::new();
+    let result = write_support_archive(
+        bundle,
+        &BundleRedactor::from_settings(settings),
+        [
+            ("runtime.json", runtime),
+            ("settings.redacted.json", safe_settings(settings)),
+            ("system.json", system_snapshot()),
+        ],
+        submission_id,
+        log_files,
+        MAX_BUNDLE_BYTES,
+    )?;
+    let _ = std::fs::remove_dir_all(snapshot);
+    staging_guard.preserve();
+    Ok(result)
+}
+
+fn write_support_archive(
+    bundle: &Path,
+    redactor: &BundleRedactor,
+    summaries: [(&str, serde_json::Value); 3],
+    submission_id: Uuid,
+    log_files: Vec<PathBuf>,
+    max_bytes: u64,
+) -> Result<BundleBuild, String> {
+    let file = File::create(bundle)
+        .map_err(|error| format!("create support bundle {bundle:?}: {error}"))?;
+    let mut archive = zip::ZipWriter::new(file);
+    let mut log_files = log_files;
+    log_files.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
+    let mut files = Vec::new();
     for path in log_files {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| format!("read diagnostic snapshot {path:?}: {error}"))?;
-        entries.push((format!("logs/{name}"), redactor.redact(&text).into_bytes()));
+        let name = format!("logs/{name}");
+        start_bundle_entry(&mut archive, &name)?;
+        let (bytes, sha256) = stream_redacted_log(&mut archive, &path, redactor)?;
+        files.push(serde_json::json!({ "path": name, "bytes": bytes, "sha256": sha256 }));
     }
-    entries.push(("system.json".into(), json_bytes(&system_snapshot())?));
-    entries.push((
-        "settings.redacted.json".into(),
-        json_bytes(&safe_settings(settings))?,
-    ));
-    entries.push(("runtime.json".into(), json_bytes(&runtime)?));
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
-
-    let files = entries
+    for (name, value) in summaries {
+        let bytes = json_bytes(&value)?;
+        start_bundle_entry(&mut archive, name)?;
+        archive
+            .write_all(&bytes)
+            .map_err(|error| format!("write support bundle entry {name}: {error}"))?;
+        files.push(serde_json::json!({
+            "path": name,
+            "bytes": bytes.len(),
+            "sha256": hex_sha256(&bytes),
+        }));
+    }
+    let names = files
         .iter()
-        .map(|(name, bytes)| {
-            serde_json::json!({
-                "path": name,
-                "bytes": bytes.len(),
-                "sha256": hex_sha256(bytes),
-            })
-        })
-        .collect::<Vec<_>>();
+        .filter_map(|file| file["path"].as_str().map(str::to_owned));
+    let reported_files = std::iter::once("manifest.json".to_string())
+        .chain(names)
+        .collect();
     let manifest = serde_json::json!({
         "schema_version": 1,
         "submission_id": submission_id,
@@ -312,22 +343,10 @@ fn build_support_bundle(
         ],
         "files": files,
     });
-    entries.insert(0, ("manifest.json".into(), json_bytes(&manifest)?));
-
-    let file = std::fs::File::create(bundle)
-        .map_err(|error| format!("create support bundle {bundle:?}: {error}"))?;
-    let mut archive = zip::ZipWriter::new(file);
-    let options = SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated)
-        .unix_permissions(0o600);
-    for (name, bytes) in &entries {
-        archive
-            .start_file(name, options)
-            .map_err(|error| format!("start support bundle entry {name}: {error}"))?;
-        archive
-            .write_all(bytes)
-            .map_err(|error| format!("write support bundle entry {name}: {error}"))?;
-    }
+    start_bundle_entry(&mut archive, "manifest.json")?;
+    archive
+        .write_all(&json_bytes(&manifest)?)
+        .map_err(|error| format!("write support bundle entry manifest.json: {error}"))?;
     let file = archive
         .finish()
         .map_err(|error| format!("finish support bundle: {error}"))?;
@@ -337,26 +356,72 @@ fn build_support_bundle(
         .metadata()
         .map_err(|error| format!("read support bundle size: {error}"))?
         .len();
-    if compressed_bytes > MAX_BUNDLE_BYTES {
+    if compressed_bytes > max_bytes {
         return Err(format!(
-            "support bundle is too large ({compressed_bytes} bytes; limit {MAX_BUNDLE_BYTES})"
+            "support bundle is too large ({compressed_bytes} bytes; limit {max_bytes})"
         ));
     }
-    let bundle_file = std::fs::File::open(bundle)
-        .map_err(|error| format!("open support bundle for hashing: {error}"))?;
-    let mut reader = std::io::BufReader::new(bundle_file);
+    let bundle_file =
+        File::open(bundle).map_err(|error| format!("open support bundle for hashing: {error}"))?;
+    let mut reader = BufReader::new(bundle_file);
     let mut digest = sha2::Sha256::new();
     std::io::copy(&mut reader, &mut digest)
         .map_err(|error| format!("hash support bundle: {error}"))?;
     let sha256 = format!("{:x}", digest.finalize());
-    let files = entries.into_iter().map(|(name, _)| name).collect();
-    let _ = std::fs::remove_dir_all(snapshot);
-    staging_guard.preserve();
     Ok(BundleBuild {
-        files,
+        files: reported_files,
         compressed_bytes,
         sha256,
     })
+}
+
+fn start_bundle_entry(archive: &mut zip::ZipWriter<File>, name: &str) -> Result<(), String> {
+    let options = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .unix_permissions(0o600);
+    archive
+        .start_file(name, options)
+        .map_err(|error| format!("start support bundle entry {name}: {error}"))
+}
+
+fn stream_redacted_log(
+    output: &mut impl Write,
+    path: &Path,
+    redactor: &BundleRedactor,
+) -> Result<(u64, String), String> {
+    const MAX_RECORD_BYTES: usize = 1024 * 1024;
+
+    let read_error = |error| format!("read diagnostic snapshot {path:?}: {error}");
+    let mut reader = BufReader::new(File::open(path).map_err(read_error)?);
+    let mut raw = Vec::new();
+    let mut digest = sha2::Sha256::new();
+    let mut bytes = 0;
+    loop {
+        let limit = (MAX_RECORD_BYTES + 1 - raw.len()) as u64;
+        let read = (&mut reader)
+            .take(limit)
+            .read_until(b'\n', &mut raw)
+            .map_err(read_error)?;
+        if raw.len() > MAX_RECORD_BYTES {
+            return Err(format!(
+                "diagnostic snapshot {path:?} contains a record over {MAX_RECORD_BYTES} bytes"
+            ));
+        }
+        let record = std::str::from_utf8(&raw)
+            .map_err(|error| read_error(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+        if let Some(redacted) = redactor.redact_record(record, read == 0) {
+            output
+                .write_all(redacted.as_bytes())
+                .map_err(|error| format!("write diagnostic snapshot {path:?}: {error}"))?;
+            digest.update(redacted.as_bytes());
+            bytes += redacted.len() as u64;
+            raw.clear();
+        }
+        if read == 0 {
+            break;
+        }
+    }
+    Ok((bytes, format!("{:x}", digest.finalize())))
 }
 pub(super) fn prepared_report(state: &SupportState, token: &str) -> Result<PreparedReport, String> {
     remove_expired_prepared(state);
@@ -479,35 +544,106 @@ mod tests {
         );
     }
     #[test]
-    fn generated_bundle_contains_only_allowlisted_entries() {
+    fn slice3_bundle_manifest_describes_exact_redacted_bytes_and_is_written_last() {
         let directory = TestDir::new("clipline-app", "support-bundle-fixture");
         let bundle = directory.path().join("report.zip");
-        let settings = AppSettings::default();
-        let entries = vec![
-            (
-                "system.json".to_string(),
-                json_bytes(&serde_json::json!({"windows_build": 1})).unwrap(),
-            ),
-            (
-                "settings.redacted.json".to_string(),
-                json_bytes(&safe_settings(&settings)).unwrap(),
-            ),
-        ];
-        let file = std::fs::File::create(&bundle).unwrap();
-        let mut archive = zip::ZipWriter::new(file);
-        let options = SimpleFileOptions::default();
-        for (name, bytes) in entries {
-            archive.start_file(name, options).unwrap();
-            archive.write_all(&bytes).unwrap();
-        }
-        archive.finish().unwrap();
+        let log = directory.path().join("clipline.log");
+        std::fs::write(&log, "hello Café GRANDMASTER-99\r\nPRIVATE\r\nNAME\r\nAuthorization:\r\n Bearer\r\n hunter2\r\n\r\nhttps://example.com/a?x=1").unwrap();
+        let mut settings = AppSettings::default();
+        settings.cloud.connected_username = Some("grandmaster-99".into());
+        settings.cloud.connected_display_name = Some("Private\r\nName".into());
+        let report = write_support_archive(
+            &bundle,
+            &BundleRedactor::from_settings(&settings),
+            [
+                (
+                    "runtime.json",
+                    serde_json::json!({"nested": ["user@example.com"]}),
+                ),
+                ("settings.redacted.json", safe_settings(&settings)),
+                ("system.json", serde_json::json!({"windows_build": 1})),
+            ],
+            Uuid::new_v4(),
+            vec![log],
+            MAX_BUNDLE_BYTES,
+        )
+        .unwrap();
 
+        assert_eq!(report.sha256, hex_sha256(&std::fs::read(&bundle).unwrap()));
         let file = std::fs::File::open(bundle).unwrap();
+        assert_eq!(report.compressed_bytes, file.metadata().unwrap().len());
         let mut archive = zip::ZipArchive::new(file).unwrap();
         let names = (0..archive.len())
             .map(|index| archive.by_index(index).unwrap().name().unwrap().to_string())
             .collect::<Vec<_>>();
-        assert_eq!(names, ["system.json", "settings.redacted.json"]);
+        assert_eq!(
+            names,
+            [
+                "logs/clipline.log",
+                "runtime.json",
+                "settings.redacted.json",
+                "system.json",
+                "manifest.json"
+            ]
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_reader(archive.by_name("manifest.json").unwrap()).unwrap();
+        let files = manifest["files"].as_array().unwrap();
+        assert_eq!(files.len(), names.len() - 1);
+        for (entry, name) in files.iter().zip(&names) {
+            assert_eq!(entry["path"], *name);
+            let mut bytes = Vec::new();
+            archive
+                .by_name(name)
+                .unwrap()
+                .read_to_end(&mut bytes)
+                .unwrap();
+            assert_eq!(entry["bytes"], bytes.len());
+            assert_eq!(entry["sha256"], hex_sha256(&bytes));
+            if name == "logs/clipline.log" {
+                assert_eq!(String::from_utf8(bytes).unwrap(), "hello Café <private:1>\r\n<private:2>\r\nAuthorization=<redacted>\r\n\r\nhttps://example.com/a?<query-redacted>");
+            } else if name == "runtime.json" {
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                    serde_json::json!({"nested": ["<email>"]})
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn slice3_bundle_rejects_a_zip_above_the_compressed_size_limit() {
+        let directory = TestDir::new("clipline-app", "support-bundle-cap");
+        let result = write_support_archive(
+            &directory.path().join("report.zip"),
+            &BundleRedactor::from_settings(&AppSettings::default()),
+            ["runtime.json", "settings.redacted.json", "system.json"]
+                .map(|name| (name, serde_json::json!({}))),
+            Uuid::new_v4(),
+            Vec::new(),
+            32,
+        );
+        assert!(matches!(result, Err(error) if error.contains("limit 32")));
+    }
+
+    #[test]
+    fn slice3_log_stream_caps_records_before_utf8_decoding() {
+        let limit = 1024 * 1024;
+        let directory = TestDir::new("clipline-app", "support-log-record-cap");
+        let log = directory.path().join("clipline.log");
+        let redactor = BundleRedactor::from_settings(&AppSettings::default());
+        let continued = " Authorization:\n";
+        for contents in [
+            "x".repeat(limit + 1),
+            "é".repeat(limit / 2 + 1),
+            "x".repeat(limit - continued.len()) + continued + "é\n",
+        ] {
+            std::fs::write(&log, contents).unwrap();
+            let mut output = Vec::new();
+            let error = stream_redacted_log(&mut output, &log, &redactor).unwrap_err();
+            assert!(error.contains("record over 1048576 bytes"), "{error}");
+            assert!(output.is_empty());
+        }
     }
     #[test]
     fn configured_report_url_is_the_exact_official_intake_route() {

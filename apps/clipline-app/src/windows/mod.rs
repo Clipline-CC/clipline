@@ -16,7 +16,7 @@ pub(crate) use credential_store::{
 pub(crate) use error_mode::suppress_critical_error_dialogs;
 pub(crate) use webview_memory::{configure_webview_settings, set_memory_target, MemoryTarget};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, FILETIME, HANDLE,
+    CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
@@ -438,6 +438,19 @@ pub(crate) fn process_creation_time_from_handle(pid: u32, handle: HANDLE) -> Res
 
 pub(crate) fn process_creation_time(pid: u32) -> Result<u64, String> {
     query_process_identity(pid).map(|identity| identity.creation_time)
+}
+
+/// Confirm that a nonzero PID is absent or its process has exited.
+pub(crate) fn process_has_exited(pid: u32) -> bool {
+    // SAFETY: OpenProcess takes a PID and returns an owned handle or null.
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if process.is_null() {
+        // SAFETY: Read the calling thread's error from OpenProcess immediately.
+        return (unsafe { GetLastError() }) == ERROR_INVALID_PARAMETER;
+    }
+    let process = OwnedHandle(process);
+    // SAFETY: The live process handle has SYNCHRONIZE access for a zero-timeout wait.
+    (unsafe { WaitForSingleObject(process.0, 0) }) == WAIT_OBJECT_0
 }
 
 fn process_identity_matches(expected: ProcessIdentity, actual: ProcessIdentity) -> bool {

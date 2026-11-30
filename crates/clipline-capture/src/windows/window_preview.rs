@@ -13,19 +13,26 @@ use windows::Graphics::Capture::{
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11Device, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+    D3D11_FORMAT_SUPPORT_MIP_AUTOGEN, D3D11_RESOURCE_MISC_GENERATE_MIPS, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput6};
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::Win32::UI::WindowsAndMessaging::IsIconic;
 
-use super::nv12::read_bgra;
+use super::nv12::{read_bgra, BgraReadback};
 use super::wgc::{create_item, init_winrt, winrt_device};
 use super::{d3d11, is_windows_11_or_later, window_process_id};
 use crate::traits::CaptureError;
 use crate::window_picker::{
-    downscale_bgra_to_rgba, preview_region, start_without_border, BorderlessCapture, Thumbnail,
+    downscale_bgra_to_rgba, fit_within, preview_region, start_without_border, BorderlessCapture,
+    Thumbnail,
 };
 
 /// Grab one frame of the window `raw_hwnd`, scaled to fit the box, while it
@@ -97,7 +104,9 @@ pub fn capture_window_preview(
         else {
             return Ok(None);
         };
-        let readback = read_bgra(device, &texture).map_err(init)?;
+        let (readback, width, height) =
+            read_preview_bgra(device, &texture, (width, height), (max_width, max_height))
+                .map_err(init)?;
         let _ = frame.Close();
         Ok(downscale_bgra_to_rgba(
             &readback.bytes,
@@ -114,6 +123,171 @@ pub fn capture_window_preview(
         return Ok(None);
     }
     preview
+}
+
+fn read_preview_bgra(
+    device: &ID3D11Device,
+    texture: &ID3D11Texture2D,
+    (width, height): (u32, u32),
+    target: (u32, u32),
+) -> windows::core::Result<(BgraReadback, u32, u32)> {
+    if let Some(mip) = preview_mip_texture(device, texture, (width, height), target) {
+        if let Ok(readback) = read_bgra(device, &mip) {
+            let (width, height) = (readback.width, readback.height);
+            return Ok((readback, width, height));
+        }
+    }
+    Ok((read_bgra(device, texture)?, width, height))
+}
+
+fn preview_mip_texture(
+    device: &ID3D11Device,
+    source: &ID3D11Texture2D,
+    (width, height): (u32, u32),
+    (max_width, max_height): (u32, u32),
+) -> Option<ID3D11Texture2D> {
+    let mut level = 0;
+    let (mut mip_width, mut mip_height) = (width, height);
+    while mip_width / 2 >= max_width.max(1) && mip_height / 2 >= max_height.max(1) {
+        level += 1;
+        mip_width /= 2;
+        mip_height /= 2;
+    }
+    if level == 0 {
+        return None;
+    }
+
+    let format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    let source_desc = d3d11::texture_desc(source);
+    if source_desc.Format != format
+        || source_desc.SampleDesc.Count != 1
+        || width > source_desc.Width
+        || height > source_desc.Height
+    {
+        return None;
+    }
+    // SAFETY: capability query on the preview's live device.
+    if unsafe { device.CheckFormatSupport(format) }.ok()?
+        & D3D11_FORMAT_SUPPORT_MIP_AUTOGEN.0 as u32
+        == 0
+    {
+        return None;
+    }
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: level + 1,
+        ArraySize: 1,
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+        MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+        ..Default::default()
+    };
+    let create_texture = |desc: &D3D11_TEXTURE2D_DESC| {
+        let mut texture = None;
+        // SAFETY: desc describes a valid single-sample BGRA texture; no initial data.
+        unsafe { device.CreateTexture2D(desc, None, Some(&mut texture)) }.ok()?;
+        texture
+    };
+    let mips = create_texture(&desc)?;
+    let output = create_texture(&D3D11_TEXTURE2D_DESC {
+        Width: mip_width,
+        Height: mip_height,
+        MipLevels: 1,
+        BindFlags: 0,
+        MiscFlags: 0,
+        ..desc
+    })?;
+
+    let mut view = None;
+    // SAFETY: mips has shader-resource binding and a color format supporting
+    // automatic mips; the default view spans its whole mip chain.
+    unsafe { device.CreateShaderResourceView(&mips, None, Some(&mut view)) }.ok()?;
+    let view = view?;
+    // SAFETY: getter on the preview's live device.
+    let context = unsafe { device.GetImmediateContext() }.ok()?;
+    d3d11::copy_texture_region(&context, &mips, source, 0, 0, width, height);
+    // SAFETY: mip zero contains only the validated WGC content region. The
+    // last mip matches output in size, format and sample count.
+    unsafe {
+        context.GenerateMips(&view);
+        context.CopySubresourceRegion(&output, 0, 0, 0, 0, &mips, level, None);
+    }
+    Some(output)
+}
+
+/// Decode and scale an oversized image with the installed Windows codecs.
+/// Small images and images that WIC cannot decode have no replacement.
+pub fn downscale_image_thumbnail(
+    bytes: &[u8],
+    resize_threshold: u32,
+    max_side: u32,
+) -> Option<Thumbnail> {
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory,
+        WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
+        WICDecodeMetadataCacheOnDemand,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::SHCreateMemStream;
+
+    const MAX_SOURCE_DIMENSION: u32 = 16_384;
+
+    u32::try_from(bytes.len()).ok()?;
+    let _apartment = init_winrt().ok()?;
+    // SAFETY: COM is initialized on this thread and the stream, decoder and
+    // scaler stay alive through CopyPixels. Its checked, tightly packed RGBA
+    // buffer covers the full scaled image.
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let stream = SHCreateMemStream(Some(bytes))?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let (mut width, mut height) = (0, 0);
+        frame.GetSize(&mut width, &mut height).ok()?;
+        let source_side = width.max(height);
+        if width == 0
+            || height == 0
+            || source_side <= resize_threshold
+            || source_side > MAX_SOURCE_DIMENSION
+        {
+            return None;
+        }
+        let (width, height) = fit_within(width, height, max_side, max_side);
+        let converter = factory.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(
+                &frame,
+                &GUID_WICPixelFormat32bppRGBA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
+        let scaler = factory.CreateBitmapScaler().ok()?;
+        scaler
+            .Initialize(&converter, width, height, WICBitmapInterpolationModeFant)
+            .ok()?;
+        let stride = width.checked_mul(4)?;
+        let mut rgba = vec![0; stride.checked_mul(height)? as usize];
+        scaler
+            .CopyPixels(std::ptr::null(), stride, &mut rgba)
+            .ok()?;
+        Some(Thumbnail {
+            width,
+            height,
+            rgba,
+        })
+    }
 }
 
 struct PreviewSession<'a>(&'a GraphicsCaptureSession);
@@ -176,6 +350,54 @@ mod tests {
     use super::*;
     use windows::core::w;
     use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    #[test]
+    fn slice3_preview_reads_a_cropped_mip_without_full_resolution_cpu_buffer() {
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+        };
+
+        let (device, _) = d3d11::create_device_for_tests().expect("WARP D3D11 device");
+        let mut pixels = vec![0u32; 650 * 370];
+        for row in pixels.as_chunks_mut::<650>().0.iter_mut().take(360) {
+            row[..640].fill(0xFF806040);
+        }
+        let data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels.as_ptr().cast(),
+            SysMemPitch: 650 * 4,
+            SysMemSlicePitch: 0,
+        };
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: 650,
+            Height: 370,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            ..Default::default()
+        };
+        let mut source = None;
+        // SAFETY: data contains the complete texture described above.
+        unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut source)) }.unwrap();
+        let (readback, width, height) =
+            read_preview_bgra(&device, &source.unwrap(), (640, 360), (320, 180)).unwrap();
+        assert_eq!((width, height), (320, 180));
+        assert_eq!((readback.width, readback.height), (320, 180));
+        assert_eq!(readback.bytes.len(), 320 * 180 * 4);
+        assert!(readback
+            .bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [0x40, 0x60, 0x80, 0xFF]));
+    }
 
     #[test]
     fn previews_the_taskbar_and_refuses_a_stale_owner() {

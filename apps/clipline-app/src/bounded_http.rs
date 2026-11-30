@@ -21,8 +21,7 @@ static OBJECT_STREAM_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLoc
 
 pub(crate) fn control_client() -> Result<&'static reqwest::Client, String> {
     cached_client(&CONTROL_CLIENT, || {
-        reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
+        bounded_client_builder()
             .read_timeout(CONTROL_READ_TIMEOUT)
             .timeout(CONTROL_TOTAL_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
@@ -33,8 +32,7 @@ pub(crate) fn control_client() -> Result<&'static reqwest::Client, String> {
 
 pub(crate) fn authenticated_stream_client() -> Result<&'static reqwest::Client, String> {
     cached_client(&AUTHENTICATED_STREAM_CLIENT, || {
-        reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
+        bounded_client_builder()
             .read_timeout(STREAM_READ_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -51,8 +49,17 @@ pub(crate) fn object_stream_client() -> Result<&'static reqwest::Client, String>
 }
 
 pub(crate) fn object_stream_client_builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT)
-        .read_timeout(STREAM_READ_TIMEOUT).redirect(reqwest::redirect::Policy::none()).no_proxy()
+    bounded_client_builder()
+        .read_timeout(STREAM_READ_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+}
+
+fn bounded_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .pool_max_idle_per_host(2)
+        .pool_idle_timeout(Duration::from_secs(30))
 }
 
 fn cached_client(

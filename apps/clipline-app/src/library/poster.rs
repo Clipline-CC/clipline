@@ -1,7 +1,7 @@
 use super::*;
 
-/// Only two heavyweight ffmpeg poster children may exist at once.
-const MAX_CONCURRENT_POSTER_EXTRACTIONS: usize = 2;
+/// Only one heavyweight FFmpeg poster child may run at a time.
+const MAX_CONCURRENT_POSTER_EXTRACTIONS: usize = 1;
 
 type PosterExtractionResult = Result<PathBuf, String>;
 
@@ -454,7 +454,7 @@ mod tests {
             assert_eq!(calls.load(Ordering::SeqCst), 1);
         }
         #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-        async fn poster_extraction_runs_at_most_two_unique_paths_concurrently() {
+        async fn poster_extraction_runs_at_most_one_unique_path_concurrently() {
             use std::sync::atomic::{AtomicUsize, Ordering};
             use std::sync::Arc;
 
@@ -501,11 +501,11 @@ mod tests {
             let (lock, ready) = &*release;
             *lock.lock().expect("release lock") = true;
             ready.notify_all();
-            started.expect("two poster jobs start");
-            assert_eq!(peak.load(Ordering::SeqCst), 2);
+            started.expect("poster extraction starts");
+            assert_eq!(peak.load(Ordering::SeqCst), 1);
             for task in tasks {
                 task.await.unwrap().unwrap();
             }
-            assert_eq!(peak.load(Ordering::SeqCst), 2);
+            assert_eq!(peak.load(Ordering::SeqCst), 1);
         }
 }
