@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "clipline-app"
-version = "1.0.13"
+version = "1.0.14"
 dependencies = [
  "base64 0.22.1",
  "boa_engine",
