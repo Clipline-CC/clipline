@@ -100,6 +100,7 @@ var video = $("video");
 var stage = document.querySelector(".stage");
 var stageFrame = $("stage-frame");
 var currentClip = null;
+var reviewOpenGeneration = 0;
 var timelineMarkerFilter = { defaultVisible: true, categories: new Map() };
 var clipsCache = [];
 var windowLifecycleState = WindowLifecycleCore.initialState();
@@ -130,8 +131,8 @@ var galleryPageState = GalleryWindowCore.initialState();
 var galleryPageTotal = 0;
 // Multi-select state for the local gallery. `selectMode` makes tile body
 // clicks toggle selection instead of opening the clip; `selectedClipPaths`
-// survives filter/sort/group/render rebuilds because it is keyed on `clip.path`.
-var selectedClipPaths = new Set();
+// keeps the original path for deletion, keyed by its Windows-normalized path.
+var selectedClipPaths = new Map();
 var selectMode = false;
 var posterCache = new Map();
 var POSTER_UNAVAILABLE = Symbol("poster unavailable");
@@ -294,6 +295,10 @@ function setNotice(message, { transient = false } = {}) {
   }, NOTICE_TOAST_MS);
 }
 
+function clearCloudDownloadNotice() {
+  if ($("notice")?.textContent === "downloading cloud clip…") setNotice("");
+}
+
 function showPostRefreshFeedback(feedback) {
   if (feedback.accountKey && feedback.accountKey !== cloudAccountKey()) return;
   if (feedback.error) $("error").textContent = feedback.error;
@@ -422,6 +427,7 @@ function queueAudioSelectionSave(clip, ids) {
   if (!clip || isCloudOnlyReviewClip(clip)) return;
   const path = clip.path;
   const pathKey = GalleryWindowCore.clipPathKey(path);
+  const lifecycleWork = captureForegroundWork();
   const selected = [...ids];
   setSavedAudioTrackIds(clip, selected);
   pendingAudioSelectionSave = pendingAudioSelectionSave.then(async () => {
@@ -431,6 +437,8 @@ function queueAudioSelectionSave(clip, ids) {
       });
       audioSelectionSaveErrors.delete(pathKey);
     } catch (error) {
+      if (!isForegroundWorkCurrent(lifecycleWork)
+          || !localClipPaths(clipsCache).has(pathKey)) return;
       const message = String(error);
       audioSelectionSaveErrors.set(pathKey, message);
       if (currentClip && PlayerCore.sameClipPath(currentClip.path, path)) {

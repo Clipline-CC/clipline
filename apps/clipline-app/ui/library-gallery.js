@@ -9,16 +9,17 @@ function applySelectionToCard(card, on) {
 }
 
 function findClipCard(path) {
+  const key = GalleryWindowCore.clipPathKey(path);
   for (const card of document.querySelectorAll("#gallery-grid .card[data-clip-path]")) {
-    if (card.dataset.clipPath === path) return card;
+    if (GalleryWindowCore.clipPathKey(card.dataset.clipPath) === key) return card;
   }
   return null;
 }
 
 function toggleClipSelection(path) {
-  const on = selectedClipPaths.has(path);
-  if (on) selectedClipPaths.delete(path);
-  else selectedClipPaths.add(path);
+  const key = GalleryWindowCore.clipPathKey(path);
+  const on = selectedClipPaths.delete(key);
+  if (!on) selectedClipPaths.set(key, path);
   const card = findClipCard(path);
   if (card) applySelectionToCard(card, !on);
   syncBulkBar();
@@ -27,7 +28,7 @@ function toggleClipSelection(path) {
 function selectClipFromContext(path) {
   if (!path || gallerySource !== "local") return;
   selectMode = true;
-  selectedClipPaths.add(path);
+  selectedClipPaths.set(GalleryWindowCore.clipPathKey(path), path);
   const card = findClipCard(path);
   if (card) applySelectionToCard(card, true);
   syncSelectionControls();
@@ -42,10 +43,10 @@ function clearSelection() {
 }
 
 function selectAllVisible() {
-  selectedClipPaths = new Set(selectedClipPaths);
   for (const card of document.querySelectorAll("#gallery-grid .card[data-clip-path]")) {
-    if (!card.dataset.clipPath) continue;
-    selectedClipPaths.add(card.dataset.clipPath);
+    const path = card.dataset.clipPath;
+    if (!path) continue;
+    selectedClipPaths.set(GalleryWindowCore.clipPathKey(path), path);
     applySelectionToCard(card, true);
   }
   syncBulkBar();
@@ -149,7 +150,7 @@ function clearGallerySearchToken({ render = true } = {}) {
   if (render) renderClips();
 }
 
-function applyGallerySearchToken(key, value, { clearInput = true } = {}) {
+function applyGallerySearchToken(key, value, { clearInput = true, render = true } = {}) {
   gallerySearchToken = { key, value: value || null };
   galleryGameType = value || "all";
   const input = $("gallery-search");
@@ -157,7 +158,7 @@ function applyGallerySearchToken(key, value, { clearInput = true } = {}) {
   gallerySearch = input ? input.value.trim().toLowerCase() : "";
   renderGallerySearchToken();
   if (value) hideGallerySearchMenu();
-  renderClips();
+  if (render) renderClips();
 }
 
 function hideGallerySearchMenu() {
@@ -278,18 +279,25 @@ function activateGallerySearchMenuItem(button) {
   }
 }
 
+var gallerySearchRenderTimer = 0;
+
+function scheduleGallerySearchRender() {
+  clearTimeout(gallerySearchRenderTimer);
+  gallerySearchRenderTimer = setTimeout(renderClips, 120);
+}
+
 function onGallerySearchInput() {
   const input = $("gallery-search");
   if (gallerySource === "cloud") {
     gallerySearch = input.value.trim().toLowerCase();
     hideGallerySearchMenu();
-    renderClips();
+    scheduleGallerySearchRender();
     return;
   }
   if (gallerySearchToken && gallerySearchToken.value) {
     gallerySearch = input.value.trim().toLowerCase();
     hideGallerySearchMenu();
-    renderClips();
+    scheduleGallerySearchRender();
     return;
   }
   if (gallerySearchToken && !gallerySearchToken.value) {
@@ -299,7 +307,7 @@ function onGallerySearchInput() {
   }
   const inspected = GallerySearchCore.inspect(input.value);
   if (inspected.kind === "values" && inspected.filterKey) {
-    applyGallerySearchToken(inspected.filterKey, null, { clearInput: true });
+    applyGallerySearchToken(inspected.filterKey, null, { render: false });
     input.value = inspected.valueDraft;
     gallerySearch = "";
     const exact = GallerySearchCore.matchingValues(
@@ -310,16 +318,18 @@ function onGallerySearchInput() {
     if (exact.length === 1 && inspected.valueDraft.trim()) {
       const draft = inspected.valueDraft.trim().toLowerCase();
       if (draft === exact[0].label.toLowerCase() || draft === exact[0].value) {
-        applyGallerySearchToken(inspected.filterKey, exact[0].value);
+        applyGallerySearchToken(inspected.filterKey, exact[0].value, { render: false });
+        scheduleGallerySearchRender();
         return;
       }
     }
     updateGallerySearchMenu();
+    scheduleGallerySearchRender();
     return;
   }
   gallerySearch = inspected.kind === "query" ? inspected.remainder.trim().toLowerCase() : "";
   updateGallerySearchMenu();
-  renderClips();
+  scheduleGallerySearchRender();
 }
 
 function onGallerySearchKeydown(ev) {
@@ -396,12 +406,15 @@ function filterGalleryClips(clips, { groupName = "" } = {}) {
 
 function sortGalleryClips(clips) {
   const out = clips.slice();
-  const markerCount = (c) => c.members
-    ? c.members.reduce((sum, member) => sum + clipMarkers(member).length, 0)
-    : clipMarkers(c).length;
   if (gallerySort === "old") out.sort((a, b) => a.modified_unix - b.modified_unix);
   else if (gallerySort === "big") out.sort((a, b) => b.size_mb - a.size_mb);
-  else if (gallerySort === "marks") out.sort((a, b) => markerCount(b) - markerCount(a));
+  else if (gallerySort === "marks") {
+    const markerCount = (c) => c.members
+      ? c.members.reduce((sum, member) => sum + clipMarkers(member).length, 0)
+      : clipMarkers(c).length;
+    const counts = new Map(out.map((clip) => [clip, markerCount(clip)]));
+    out.sort((a, b) => counts.get(b) - counts.get(a));
+  }
   else out.sort((a, b) => b.modified_unix - a.modified_unix);
   return out;
 }
@@ -544,6 +557,8 @@ function beginBoundedGalleryRender() {
 }
 
 function renderClips() {
+  clearTimeout(gallerySearchRenderTimer);
+  gallerySearchRenderTimer = 0;
   if (!captureForegroundWork()) {
     requestWindowRefresh();
     return;
@@ -553,6 +568,8 @@ function renderClips() {
   // Keep the home in sync: empty library shows the capture preview, otherwise
   // the gallery. (Editor/settings arbitration lives in updateViews.)
   updateViews();
+  // Review hides the gallery. Its close path renders from the latest cache.
+  if ($("gallery-view").hidden) return;
   const root = $("gallery-grid");
   const cloudRoot = $("cloud-gallery-grid");
   if (!root) return;
@@ -574,11 +591,11 @@ function renderClips() {
   syncLeagueGameTypeFilter();
   beginBoundedGalleryRender();
   pruneLocalPosterCache(clipsCache);
-  const topLevelClips = topLevelLocalClips(clipsCache);
   const allLibraryGroups = localGroups();
+  const topLevelClips = topLevelLocalClips(clipsCache, allLibraryGroups);
   const filteredResult = filterGalleryClips(topLevelClips);
   const filtered = filteredResult.items;
-  const libraryGroups = visibleLocalGroups();
+  const libraryGroups = visibleLocalGroups(allLibraryGroups);
   const items = [...filtered, ...libraryGroups];
   const sorted = sortGalleryClips(items);
   const groups = galleryGroups(sorted);
@@ -772,6 +789,7 @@ function showGroupClipContextMenu(ev, clip) {
     "clip-menu-copy",
     "clip-menu-copy-shareable",
   ]) $(id).hidden = true;
+  $("clip-menu-favorite").hidden = true;
   $("clip-menu-remove-group").hidden = false;
   $("clip-menu-delete").hidden = false;
   const menu = $("clip-context-menu");
@@ -847,7 +865,7 @@ function clipContextRecord() {
   return clipContextTarget ? clipCloudRecord(clipContextTarget) : null;
 }
 async function bulkDeleteSelected() {
-  const paths = [...selectedClipPaths];
+  const paths = [...selectedClipPaths.values()];
   if (!paths.length) return;
   if (!(await confirmBulkDelete(paths.length))) return;
   try {

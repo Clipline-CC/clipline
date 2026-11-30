@@ -4722,7 +4722,8 @@ fn gallery_renders_one_bounded_page_for_local_and_cloud_sources() {
     );
     assert!(
         js_function_body(&library, "selectAllVisible")
-            .contains("selectedClipPaths = new Set(selectedClipPaths);"),
+            .contains("selectedClipPaths.set(GalleryWindowCore.clipPathKey(path), path)")
+            && !js_function_body(&library, "selectAllVisible").contains("selectedClipPaths.clear()"),
         "selecting a page must retain path-keyed selections made on other pages"
     );
     for required in [
@@ -4894,8 +4895,8 @@ fn library_has_cloud_source_tab() {
         "posterCacheDelete(key);",
         "loadCardPoster(path, thumb)",
         "observePoster(c.path, thumb)",
-        "insertThumbMedia(thumb, makePosterImg(cached",
-        "insertThumbMedia(thumb, makePosterImg(url))",
+        "paint(cached);",
+        "insertThumbMedia(thumb, makePosterImg(url,",
     ] {
         assert!(
             js.contains(required),
@@ -6585,7 +6586,7 @@ fn gallery_supports_multi_select_bulk_actions() {
         "function bulkDeleteSelected",
         "const DEFAULT_DELETE_CONFIRM_TITLE",
         "dataset.clipPath",
-        "selectedClipPaths.has(c.path)",
+        "selectedClipPaths.has(GalleryWindowCore.clipPathKey(c.path))",
         "Select multiple",
         "Done",
         "selectMode || count > 0",
@@ -6680,7 +6681,7 @@ fn gallery_supports_multi_select_bulk_actions() {
     let select_from_context = js_function_body(&js, "selectClipFromContext");
     assert!(
         select_from_context.contains("selectMode = true")
-            && select_from_context.contains("selectedClipPaths.add(path)")
+            && select_from_context.contains("selectedClipPaths.set(GalleryWindowCore.clipPathKey(path), path)")
             && select_from_context.contains("syncSelectionControls()"),
         "context-menu Select must turn on select multiple and select the right-clicked clip"
     );
@@ -7559,6 +7560,29 @@ fn review_audio_executor_mutes_then_runs_commands_then_unmutes_without_awaiting(
         let source = fs::read_to_string(&path).expect("read script");
         assert!(!source.contains("new Audio("), "{name} creates an audio element; only the writer may");
     }
+}
+
+#[test]
+fn gallery_work_stays_bounded_and_separate_from_group_review() {
+    let library = library_js();
+    let review = review_js();
+    let render = js_function_body(&library, "renderClips");
+    let views = render.find("updateViews();").expect("synchronize views first");
+    let hidden = render.find("$(\"gallery-view\").hidden").expect("skip hidden gallery");
+    assert!(views < hidden && hidden < render.find("beginBoundedGalleryRender()").unwrap());
+    assert_eq!(render.matches("localGroups()").count(), 1);
+    assert!(js_function_body(&library, "renderGroupClipRail").contains("resetGroupRailPosters()"));
+    assert!(js_function_body(&library, "renderGroupClipRail").contains("observeGroupRailPoster(clip.path, poster)"));
+    assert!(!js_function_body(&library, "beginBoundedGalleryRender").contains("resetGroupRailPosters"));
+    for name in ["closeReview", "suspendReviewPlayback"] {
+        let body = js_function_body(&review, name);
+        assert!(body.contains("resetGroupRailPosters()") && body.contains("closeGroupPicker()"), "{name}");
+    }
+    assert!(js_function_body(&review, "openClip").contains("closeGroupPicker()"));
+    assert!(js_function_body(&library, "onGallerySearchInput").contains("scheduleGallerySearchRender()"));
+    assert!(js_function_body(&library, "sortGalleryClips").contains("new Map("));
+    assert!(js_function_body(&library, "loadCardPoster").contains("localPosterInflight"));
+    assert!(js_function_body(&library, "showGroupClipContextMenu").contains("$(\"clip-menu-favorite\").hidden = true;"));
 }
 
 #[test]

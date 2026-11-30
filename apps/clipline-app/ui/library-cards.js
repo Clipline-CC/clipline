@@ -123,6 +123,7 @@ function insertThumbMedia(thumb, media) {
 function makePosterImg(url, onError = null) {
   const img = document.createElement("img");
   img.className = "card-thumb-img";
+  img.decoding = "async";
   img.src = url;
   img.alt = "";
   img.addEventListener("error", () => {
@@ -178,40 +179,54 @@ function retryUnavailablePosters() {
 
 // Lazily fetch + cache a clip's poster, then drop it into its card thumbnail.
 // The backend caches the JPEG, so repeat calls are cheap after the first.
+var localPosterInflight = new Map();
+
 function loadCardPoster(path, thumb) {
   const lifecycleWork = captureForegroundWork();
   if (!lifecycleWork) return Promise.resolve();
+  const key = GalleryWindowCore.clipPathKey(path);
   const cached = posterCacheGet(path);
-  if (cached === POSTER_UNAVAILABLE) return Promise.resolve();
-  if (cached) {
-    if (thumb.isConnected && !thumb.querySelector(".card-thumb-img")) {
-      insertThumbMedia(thumb, makePosterImg(cached, () => markPosterUnavailable(path)));
+  const paint = (url) => {
+    if (url && url !== POSTER_UNAVAILABLE && thumb.isConnected
+        && !thumb.querySelector(".card-thumb-img")) {
+      insertThumbMedia(thumb, makePosterImg(url, () => markPosterUnavailable(path)));
     }
+  };
+  if (cached !== undefined) {
+    paint(cached);
     return Promise.resolve();
   }
-  return invoke("clip_poster", { path })
-    .then((posterPath) => {
-      if (!isForegroundWorkCurrent(lifecycleWork)) return;
-      if (!localClipPaths(clipsCache).has(GalleryWindowCore.clipPathKey(path))) return;
-      if (!posterPath) {
+  let pending = localPosterInflight.get(key);
+  if (!pending || !isForegroundWorkCurrent(pending.lifecycleWork)) {
+    const promise = invoke("clip_poster", { path })
+      .then((posterPath) => {
+        if (!isForegroundWorkCurrent(lifecycleWork) || !localClipPaths(clipsCache).has(key)) return;
+        if (!posterPath) {
+          markPosterUnavailable(path);
+          return;
+        }
+        const url = convertFileSrc(posterPath);
+        posterCacheSet(path, url);
+        return url;
+      })
+      .catch((error) => {
+        if (!isForegroundWorkCurrent(lifecycleWork) || !localClipPaths(clipsCache).has(key)) return;
         markPosterUnavailable(path);
-        return;
-      }
-      const url = convertFileSrc(posterPath);
-      posterCacheSet(path, url);
-      if (thumb.isConnected && !thumb.querySelector(".card-thumb-img")) {
-        insertThumbMedia(thumb, makePosterImg(url, () => markPosterUnavailable(path)));
-      }
-    })
-    .catch((error) => {
-      if (!isForegroundWorkCurrent(lifecycleWork)) return;
-      markPosterUnavailable(path);
-      if (GalleryWindowCore.posterRuntimeBlocked(error)) {
-        showPosterRuntimeWarning(error, true);
-      } else if (GalleryWindowCore.posterRuntimeUnavailable(error)) {
-        showPosterRuntimeWarning(error);
-      }
-    });
+        if (GalleryWindowCore.posterRuntimeBlocked(error)) {
+          showPosterRuntimeWarning(error, true);
+        } else if (GalleryWindowCore.posterRuntimeUnavailable(error)) {
+          showPosterRuntimeWarning(error);
+        }
+      })
+      .finally(() => {
+        if (localPosterInflight.get(key)?.promise === promise) localPosterInflight.delete(key);
+      });
+    pending = { promise, lifecycleWork };
+    localPosterInflight.set(key, pending);
+  }
+  return pending.promise.then((url) => {
+    if (isForegroundWorkCurrent(lifecycleWork)) paint(url);
+  });
 }
 
 // Extracting a poster is an ffmpeg spawn, so we only request one once its card
@@ -289,7 +304,7 @@ function observePoster(path, thumb) {
 
 function clipCard(c) {
   const el = document.createElement("article");
-  const selected = selectedClipPaths.has(c.path);
+  const selected = selectedClipPaths.has(GalleryWindowCore.clipPathKey(c.path));
   el.className = "card"
     + (currentClip && currentClip.path === c.path ? " active" : "")
     + (selected ? " selected" : "");
@@ -388,6 +403,7 @@ function clipCard(c) {
   if (cardIcon) {
     const gi = document.createElement("img");
     gi.className = "card-game-ico" + (cardIcon.type === "portrait" ? " portrait" : "");
+    gi.decoding = "async";
     gi.src = cardIcon.url;
     gi.alt = "";
     gi.title = cardIcon.label || (game ? game.label : "");

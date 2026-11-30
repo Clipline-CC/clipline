@@ -281,6 +281,10 @@ $("gallery-source-tabs").addEventListener("click", (ev) => {
   const tab = ev.target.closest(".source-tab");
   if (!tab) return;
   if (tab.dataset.gallerySource === "cloud" && !cloudConnected()) return;
+  if (gallerySource === "cloud" && tab.dataset.gallerySource !== "cloud") {
+    reviewOpenGeneration += 1;
+    clearCloudDownloadNotice();
+  }
   gallerySource = tab.dataset.gallerySource === "cloud" ? "cloud" : "local";
   if (gallerySource === "cloud") {
     exitSelectMode();
@@ -1048,6 +1052,7 @@ function releaseBackgroundUi() {
   localClipsRequestGate.invalidate();
   cloudClipsRequestGate.invalidate();
   cloudClipsLoading = false;
+  audioSelectionSaveErrors.clear();
   if (micTestRunning || micAudioContext) stopMicTestUi("stopped");
   releaseBackgroundSettingsUi();
   suspendReviewPlayback({ renderGallery: false });

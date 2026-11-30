@@ -117,7 +117,57 @@ function clearGroupDragIndicators() {
     .forEach((row) => row.classList.remove("drag-before", "drag-after"));
 }
 
+var groupRailPosterQueue = new WeakMap();
+var groupRailPosterWork = [];
+var groupRailPosterActive = 0;
+var groupRailPosterGeneration = 0;
+
+function pumpGroupRailPosters() {
+  while (groupRailPosterActive < POSTER_WORK_LIMIT && groupRailPosterWork.length) {
+    const { path, thumb, generation } = groupRailPosterWork.shift();
+    if (generation !== groupRailPosterGeneration || !thumb.isConnected) continue;
+    groupRailPosterActive += 1;
+    loadCardPoster(path, thumb).finally(() => {
+      groupRailPosterActive -= 1;
+      pumpGroupRailPosters();
+    });
+  }
+}
+
+function enqueueGroupRailPoster(thumb) {
+  const request = groupRailPosterQueue.get(thumb);
+  if (!request) return;
+  groupRailPosterQueue.delete(thumb);
+  groupRailPosterWork.push(request);
+  pumpGroupRailPosters();
+}
+
+var groupRailPosterObserver =
+  typeof IntersectionObserver === "function"
+    ? new IntersectionObserver((entries, observer) => {
+        for (const { target, isIntersecting } of entries) {
+          if (!isIntersecting) continue;
+          observer.unobserve(target);
+          enqueueGroupRailPoster(target);
+        }
+      }, { rootMargin: "400px 0px" })
+    : null;
+
+function observeGroupRailPoster(path, thumb) {
+  groupRailPosterQueue.set(thumb, { path, thumb, generation: groupRailPosterGeneration });
+  if (groupRailPosterObserver) groupRailPosterObserver.observe(thumb);
+  else Promise.resolve().then(() => enqueueGroupRailPoster(thumb));
+}
+
+function resetGroupRailPosters() {
+  groupRailPosterObserver?.disconnect();
+  groupRailPosterGeneration += 1;
+  groupRailPosterQueue = new WeakMap();
+  groupRailPosterWork = [];
+}
+
 function renderGroupClipRail() {
+  resetGroupRailPosters();
   const group = activeGroup();
   if (!group) return;
   activeGameEventIndex = -1;
@@ -141,7 +191,7 @@ function renderGroupClipRail() {
     const poster = document.createElement("span");
     poster.className = "group-clip-poster";
     poster.style.cssText = thumbGradient(clip);
-    observePoster(clip.path, poster);
+    observeGroupRailPoster(clip.path, poster);
     const body = document.createElement("span");
     body.className = "group-clip-body";
     const title = document.createElement("strong");

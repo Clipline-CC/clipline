@@ -441,6 +441,10 @@ function reviewAsyncWorkStillCurrent(
 }
 
 function suspendReviewPlayback({ renderGallery = true } = {}) {
+  reviewOpenGeneration += 1;
+  clearCloudDownloadNotice();
+  closeGroupPicker();
+  resetGroupRailPosters();
   stopPlayheadLoop();
   setClipTitleEditing(false);
   clearReviewAudioSidecars("direct");
@@ -633,6 +637,9 @@ async function submitRenameFileDialog() {
 }
 
 function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
+  reviewOpenGeneration += 1;
+  clearCloudDownloadNotice();
+  closeGroupPicker();
   if (settingsOpen) {
     syncSettingsDraftFromForm({ resetDiscard: false });
     if (settingsHaveUnsavedChanges()) {
@@ -642,6 +649,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
     toggleSettings(false);
   }
   if (!preserveGroup) {
+    if (activeGroupName) resetGroupRailPosters();
     activeGroupName = "";
     clearGroupPlaybackPreload();
   }
@@ -677,7 +685,6 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
   renderGamePlayRail(clip);
   applyView({ start: 0, span: 0 });
   renderGameMetadataPanel(clip);
-  renderClips();
   noteActivity();
   requestAnimationFrame(updateStageFrame);
   if (autoplay) video.play().catch(() => syncPlayState());
@@ -688,6 +695,10 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
 }
 
 function closeReview() {
+  reviewOpenGeneration += 1;
+  clearCloudDownloadNotice();
+  closeGroupPicker();
+  resetGroupRailPosters();
   stopPlayheadLoop();
   setClipTitleEditing(false);
   clearReviewAudioSidecars("direct");

@@ -7,8 +7,8 @@ async function exportRangeAsClip(startS, endS, {
   title = "",
   includeMarkers = true,
   group = "",
+  sourceClip = currentClip,
 } = {}) {
-  const sourceClip = currentClip;
   if (!sourceClip || button?.disabled) return;
   const lifecycleWork = captureForegroundWork();
   if (!lifecycleWork) return;
@@ -142,6 +142,10 @@ function deletionNotice(count) {
 async function applyDeletion(removedPaths) {
   const removed = new Set((removedPaths || []).map(GalleryWindowCore.clipPathKey).filter(Boolean));
   if (!removed.size) return;
+  for (const key of removed) {
+    selectedClipPaths.delete(key);
+    audioSelectionSaveErrors.delete(key);
+  }
   const wasCurrent = currentClip && removed.has(GalleryWindowCore.clipPathKey(currentClip.path));
   const groupBefore = activeGroup();
   for (const clip of clipsCache) {
