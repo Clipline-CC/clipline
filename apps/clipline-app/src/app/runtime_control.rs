@@ -414,6 +414,7 @@ impl RuntimeState {
             inner.recording_desired = false;
             inner.manual_full_session_desired = false;
             inner.recording_generation = inner.recording_generation.wrapping_add(1);
+            Self::record_stopped_status(&mut inner);
             let tx = inner.tx.take();
             inner.last_save_request = None;
             tx

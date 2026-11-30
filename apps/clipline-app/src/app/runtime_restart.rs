@@ -169,6 +169,7 @@ impl RuntimeState {
             inner.settings_restart_pending = true;
             let old_tx = inner.tx.take();
             inner.recording_generation = inner.recording_generation.wrapping_add(1);
+            Self::record_stopped_status(&mut inner);
             inner.last_save_request = None;
             (
                 old_tx,

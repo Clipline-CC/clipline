@@ -148,6 +148,7 @@ impl RuntimeState {
             }
             inner.exiting = true;
             inner.recording_generation = inner.recording_generation.wrapping_add(1);
+            Self::record_stopped_status(&mut inner);
             (
                 inner.tx.take(),
                 inner.recorder.clone(),
@@ -245,6 +246,15 @@ impl RuntimeState {
         {
             return false;
         }
+        Self::record_runtime_event(&mut inner, event);
+        true
+    }
+
+    pub(crate) fn record_stopped_status(inner: &mut RuntimeInner) {
+        Self::record_runtime_event(inner, &stopped_status());
+    }
+
+    fn record_runtime_event(inner: &mut RuntimeInner, event: &Event) {
         match event {
             Event::Status {
                 recording,
@@ -288,7 +298,6 @@ impl RuntimeState {
             Event::Error { .. } => inner.recent_recorder_error = true,
             Event::MediaRootResolved { .. } => {}
         }
-        true
     }
 
     pub(crate) fn current_waiting_status(&self) -> Option<Event> {
@@ -456,6 +465,9 @@ impl RuntimeState {
         };
         let old_tx = inner.tx.take();
         inner.recording_generation = inner.recording_generation.wrapping_add(1);
+        if next_options.is_none() {
+            Self::record_stopped_status(inner);
+        }
         let generation = inner.recording_generation;
         inner.last_save_request = None;
         Ok(PreparedServiceRestart {
@@ -774,6 +786,37 @@ mod tests {
                 .waiting_for_game
         );
         assert!(!inner.recent_recorder_error);
+    }
+
+    #[test]
+    fn stopping_recording_replays_stopped_status_and_ignores_retired_recorder() {
+        let (tx, _rx) = mpsc::channel();
+        let state = RuntimeState::with_sender(tx, AppSettings::default(), None);
+        let generation = state.0.lock().unwrap().recording_generation;
+        let active_status = Event::Status {
+            recording: true,
+            waiting_for_game: false,
+            segments: 3,
+            buffered_s: 12.0,
+            buffered_mb: 4.0,
+            full_session: true,
+            encoder: "mft-h264".into(),
+            capture_backend: "wgc".into(),
+        };
+        assert!(state.observe_runtime_event(generation, &active_status));
+
+        assert!(!state.stop_recording().unwrap());
+        assert!(!state.observe_runtime_event(generation, &active_status));
+        assert!(matches!(
+            state.durable_recorder_status_for_replay(),
+            Some(Event::Status {
+                recording: false,
+                waiting_for_game: false,
+                full_session: false,
+                segments: 0,
+                ..
+            })
+        ));
     }
 
     #[test]
