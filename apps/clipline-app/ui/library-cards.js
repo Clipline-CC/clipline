@@ -273,7 +273,8 @@ function pumpPosterWork() {
 }
 
 function queuePosterWork(request, thumb) {
-  if (!request || request.pending || !thumb.isConnected || thumb.querySelector(".card-thumb-img")) return;
+  if (!thumb || !thumb.isConnected) return;
+  if (!request || request.pending || thumb.querySelector(".card-thumb-img")) return;
   request.pending = true;
   posterWorkQueue.push({
     request,

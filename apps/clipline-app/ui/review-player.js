@@ -382,7 +382,7 @@ function parkReviewPlaybackForSettings() {
     path: currentClip.path,
     resumeTime: reviewPlayheadTime(),
     rate: video.playbackRate,
-    trim: { start: trimStart, end: trimEnd },
+    trim: trimEnd > trimStart ? { start: trimStart, end: trimEnd } : null,
     audioSelection: new Set(selectedAudioTrackIds),
     group: activeGroupName,
   };
@@ -400,7 +400,7 @@ function restoreParkedReviewPlayback() {
   activeGroupName = group;
   setReviewVideoSource(path, { resumeTime, rate, trimRange: trim });
   currentReviewAudioKey = null;
-  requestSelectedAudioPreview();
+  if (clipAudioTracks(currentClip).length > 0) requestSelectedAudioPreview();
 }
 
 function setReviewVideoSource(path, options = {}) {

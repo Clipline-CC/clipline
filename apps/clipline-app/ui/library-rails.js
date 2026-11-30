@@ -267,6 +267,7 @@ function renderGameEventRail(clip = currentClip) {
   const markers = clipMatchEventMarkers(clip);
   activeGameEventIndex = -1;
   clearGameEventSelection();
+  list.querySelectorAll("img").forEach((img) => { img.src = ""; });
   if (eventRail && eventRail.group) {
     renderGroupClipRail();
     return;
@@ -278,7 +279,6 @@ function renderGameEventRail(clip = currentClip) {
     syncReviewSideRailLayout();
     title.textContent = "";
     summary.textContent = "";
-    list.querySelectorAll("img").forEach((img) => { img.src = ""; });
     list.replaceChildren();
     gameEventRows = [];
     return;
@@ -399,11 +399,11 @@ function renderGamePlayRail(clip = currentClip) {
   activeGamePlayIndex = -1;
   clearGamePlaySelection();
   if (!rail || !title || !summary || !list) return;
+  list.querySelectorAll("img").forEach((img) => { img.src = ""; });
   if (!playRail || !playRail.enabled || !plays.length) {
     rail.hidden = true;
     title.textContent = "Set plays";
     summary.textContent = "";
-    list.querySelectorAll("img").forEach((img) => { img.src = ""; });
     list.replaceChildren();
     gamePlayRows = [];
     syncReviewSideRailLayout();

@@ -84,30 +84,44 @@ fn settings_parks_review_media_without_closing_the_clip() {
     let review = read_ui_js("review-player.js");
     let park = js_function_body(&review, "parkReviewPlaybackForSettings");
     let restore = js_function_body(&review, "restoreParkedReviewPlayback");
+    let preview = js_function_body(&review, "requestSelectedAudioPreview");
     let mut context = Context::default();
     context
         .eval(Source::from_bytes(&format!(
             r#"
-            let parkedReviewPlayback = null, currentClip = {{path: 'clip.mp4'}};
+            let parkedReviewPlayback = null;
+            let currentClip = {{path: 'clip.mp4', markers: {{audio_tracks: ['game', 'mic']}}}};
             let renamePending = false, renameFilePending = false;
             let exportPlayInFlight = false, groupPickerExport = null;
             const groupCompilationInflight = new Map();
             let trimStart = 2, trimEnd = 12, activeGroupName = 'group';
+            let playhead = 9;
             let selectedAudioTrackIds = new Set(['mic']);
             let currentReviewAudioKey = 'mic';
             const video = {{playbackRate: 2}};
             const buttons = new Map([['copy-clip', {{}}], ['export-clip', {{}}]]);
             const $ = id => buttons.get(id);
-            const PlayerCore = {{sameClipPath: (a, b) => a === b}};
+            const PlayerCore = {{
+                sameClipPath: (a, b) => a === b,
+                reviewSelectionNeedsPreview: () => true,
+            }};
             const work = [];
-            const reviewPlayheadTime = () => 9;
+            const reviewPlayheadTime = () => playhead;
             const releaseReviewVideoSource = () => work.push('release');
             const clearReviewAudioSidecars = mode => work.push(mode);
             const clearGroupPlaybackPreload = () => work.push('preload');
             const setReviewVideoSource = (path, options) => work.push(
-                path, options.resumeTime, options.rate, options.trimRange.start, options.trimRange.end
+                path, options.resumeTime, options.rate,
+                options.trimRange ? options.trimRange.start + '-' + options.trimRange.end : 'pending-trim'
             );
-            const requestSelectedAudioPreview = () => work.push('audio');
+            const clipAudioTracks = clip => clip.markers?.audio_tracks ?? [];
+            const selectedAudioTrackIdsForClip = clip =>
+                clipAudioTracks(clip).filter(id => selectedAudioTrackIds.has(id));
+            const audioSelectionKey = () => 'mic';
+            const reviewSourceGeneration = 1, reviewAudioOutputState = {{}};
+            const dispatchReviewAudioOutput = event => work.push(event.kind);
+            const refreshReviewAudioDriftTimer = () => {{}};
+            function requestSelectedAudioPreview() {{ {preview} }}
             function parkReviewPlaybackForSettings() {{ {park} }}
             function restoreParkedReviewPlayback() {{ {restore} }}
             for (const button of buttons.values()) {{
@@ -138,16 +152,27 @@ fn settings_parks_review_media_without_closing_the_clip() {
                 || currentClip.path !== 'clip.mp4') throw Error('lost review state');
             restoreParkedReviewPlayback();
             restoreParkedReviewPlayback();
-            if (work.join(',') !== 'release,direct,preload,clip.mp4,9,2,2,12,audio') {{
+            if (work.join(',') !== 'release,direct,preload,clip.mp4,9,2,2-12,sidecars') {{
                 throw Error('unexpected media work: ' + work.join(','));
             }}
             parkReviewPlaybackForSettings();
             currentClip = {{path: 'different.mp4'}};
             restoreParkedReviewPlayback();
-            if (parkedReviewPlayback || work.length !== 12) throw Error('restored an old clip');
+            if (parkedReviewPlayback || work.length !== 11) throw Error('restored an old clip');
+
+            currentClip = {{path: 'cloud.mp4'}};
+            selectedAudioTrackIds = new Set();
+            trimStart = trimEnd = playhead = 0;
+            work.length = 0;
+            parkReviewPlaybackForSettings();
+            restoreParkedReviewPlayback();
+            if (work.includes('muted')) throw Error('restore muted a trackless clip');
+            if (work.join(',') !== 'release,direct,preload,cloud.mp4,0,2,pending-trim') {{
+                throw Error('unexpected restore before loadedmetadata: ' + work.join(','));
+            }}
             "#
         )))
-        .expect("park and restore must preserve the review and its active operations");
+        .unwrap_or_else(|err| panic!("park and restore must preserve review state and audio: {err}"));
 
     let timeline = read_ui_js("review-timeline.js");
     let toggle = js_function_body(&timeline, "toggleSettings");
@@ -181,9 +206,14 @@ fn gallery_posters_evict_beyond_the_scroll_root_and_rails_release_images() {
         assert!(body.contains("img.decoding = \"async\";"));
     }
     let rails = read_ui_js("library-rails.js");
-    for name in ["renderGameEventRail", "renderGamePlayRail"] {
+    for (name, empty_check) in [
+        ("renderGameEventRail", "if (!eventRail"),
+        ("renderGamePlayRail", "if (!playRail"),
+    ] {
         let body = js_function_body(&rails, name);
-        assert!(body.find("img.src = \"\";").unwrap() < body.find("list.replaceChildren();").unwrap());
+        let blank = body.find("img.src = \"\";").unwrap();
+        assert!(blank < body.find(empty_check).unwrap(), "{name} must release images on clip switches");
+        assert!(blank < body.find("list.replaceChildren();").unwrap());
     }
 }
 
