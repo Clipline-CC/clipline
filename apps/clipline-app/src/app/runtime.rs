@@ -164,10 +164,14 @@ impl RuntimeState {
         Some(finished)
     }
 
-    pub(crate) fn update_exit_failed(&self) {
-        if let Ok(mut inner) = self.0.lock() {
-            inner.exiting = false;
-        }
+    pub(crate) fn update_exit_failed(
+        &self,
+    ) -> Option<(Option<Arc<service::RecorderCompletion>>, u64)> {
+        let mut inner = self.0.lock().ok()?;
+        inner.exiting = false;
+        inner
+            .recording_desired
+            .then(|| (inner.recorder.clone(), inner.recording_generation))
     }
 
     pub(crate) fn accept_service_channel_closed(&self, generation: u64) {
@@ -671,6 +675,27 @@ mod tests {
             assert!(finalized.load(std::sync::atomic::Ordering::Relaxed));
             assert_eq!(state.shutdown_for_exit(), None);
         });
+    }
+
+    #[test]
+    fn failed_update_releases_exit_and_keeps_armed_recorder_recovery() {
+        let state = RuntimeState::new(AppSettings::default(), None);
+        let (completion, _guard) = service::RecorderCompletion::pair();
+        {
+            let mut inner = state.0.lock().unwrap();
+            inner.exiting = true;
+            inner.recording_desired = true;
+            inner.recording_generation = 5;
+            inner.recorder = Some(completion.clone());
+        }
+
+        let (retiring, generation) = state.update_exit_failed().expect("recording is armed");
+        assert_eq!(generation, 5);
+        assert!(Arc::ptr_eq(&retiring.unwrap(), &completion));
+        assert!(!state.0.lock().unwrap().exiting);
+
+        state.stop_recording().unwrap();
+        assert!(state.update_exit_failed().is_none());
     }
 
     #[test]

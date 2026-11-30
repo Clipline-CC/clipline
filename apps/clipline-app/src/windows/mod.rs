@@ -137,10 +137,12 @@ fn delete_registry_value(subkey: &str, value_name: &[u16]) -> Result<(), String>
 }
 
 pub fn current_process_is_elevated() -> Result<bool, String> {
-    static ELEVATED: OnceLock<Result<bool, String>> = OnceLock::new();
-    ELEVATED
-        .get_or_init(|| process_is_elevated(std::process::id()))
-        .clone()
+    static ELEVATED: OnceLock<bool> = OnceLock::new();
+    if let Some(&elevated) = ELEVATED.get() {
+        return Ok(elevated);
+    }
+    let elevated = process_is_elevated(std::process::id())?;
+    Ok(*ELEVATED.get_or_init(|| elevated))
 }
 
 pub fn process_is_elevated(process_id: u32) -> Result<bool, String> {

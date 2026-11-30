@@ -37,8 +37,9 @@ pub struct CapturableWindow {
     pub process_id: u32,
     pub exe_name: String,
     pub exe_path: Option<String>,
-    /// Alt-Tab would list it ([`is_pickable_window`]). Overlays, tool
-    /// windows and popups owned by a visible window are `false`.
+    /// Whether Alt-Tab would list this window ([`is_pickable_window`]).
+    /// Computed for picker enumeration and `steamapps\common` paths.
+    /// Other windows default to `false`.
     pub pickable: bool,
 }
 

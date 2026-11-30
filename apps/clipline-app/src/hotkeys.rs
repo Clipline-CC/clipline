@@ -170,6 +170,7 @@ impl HookState {
             return false;
         }
         let pressed_at = Instant::now();
+        // Skip a press during a binding update so the Windows hook never blocks.
         let Ok(bindings) = self.bindings.try_lock() else {
             return false;
         };

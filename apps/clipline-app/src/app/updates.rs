@@ -180,7 +180,9 @@ pub(crate) async fn install_update<R: Runtime>(
     {
         Some(true) => {}
         Some(false) => {
-            state.update_exit_failed();
+            if let Some((completion, generation)) = state.update_exit_failed() {
+                RuntimeState::resume_after_failed_restart(app, completion, generation);
+            }
             return Err("timed out while finalizing the recording; try installing again".into());
         }
         None => return Err("the app is already shutting down".into()),
@@ -201,11 +203,11 @@ pub(crate) async fn install_update<R: Runtime>(
     // only path past it is a failure that leaves the old build running.
     let installed = update.install(package).map_err(|e| e.to_string());
     if installed.is_err() {
-        state.update_exit_failed();
+        let recording_was_armed = state.update_exit_failed().is_some();
         if reopen_window {
             crate::updates::clear_update_relaunch_request();
         }
-        if state.0.lock().is_ok_and(|inner| inner.recording_desired) {
+        if recording_was_armed {
             let _ = state.start_recording(app.clone());
         }
     }
