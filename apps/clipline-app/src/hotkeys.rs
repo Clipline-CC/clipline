@@ -1,8 +1,7 @@
 //! Low-level Windows keyboard hook used as a fallback for games that do not
 //! reliably deliver registered global shortcuts while focused.
 
-use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -77,7 +76,8 @@ struct HookBinding {
 
 struct HookState {
     bindings: Mutex<Vec<HookBinding>>,
-    down_keys: Mutex<BTreeSet<u32>>,
+    bound_vks: [AtomicU64; 4],
+    down_vks: [AtomicU64; 4],
     trigger_tx: Sender<HookTrigger>,
     keyboard_hook: Option<KeyboardHookThread>,
     mouse_hook: Mutex<Option<MouseHookThread>>,
@@ -94,7 +94,38 @@ struct MouseHookThread {
     thread_id: u32,
 }
 
+fn vk_mask(vk: u32) -> Option<(usize, u64)> {
+    (vk < 256).then(|| ((vk / 64) as usize, 1 << (vk % 64)))
+}
+
+fn binding_mask(bindings: &[HookBinding]) -> [u64; 4] {
+    let mut mask = [0; 4];
+    for binding in bindings {
+        if let Some((word, bit)) = vk_mask(binding.hotkey.key_vk) {
+            mask[word] |= bit;
+        }
+    }
+    mask
+}
+
 impl HookState {
+    fn new(
+        bindings: Vec<HookBinding>,
+        trigger_tx: Sender<HookTrigger>,
+        keyboard_hook: Option<KeyboardHookThread>,
+        paused: bool,
+    ) -> Self {
+        Self {
+            bound_vks: binding_mask(&bindings).map(AtomicU64::new),
+            down_vks: [const { AtomicU64::new(0) }; 4],
+            bindings: Mutex::new(bindings),
+            trigger_tx,
+            keyboard_hook,
+            mouse_hook: Mutex::new(None),
+            paused: AtomicBool::new(paused),
+        }
+    }
+
     fn set_hotkeys(&self, hotkeys: HookHotkeys<'_>) -> Result<(), String> {
         let parsed = parse_hook_bindings(hotkeys)?;
         let requires_mouse_hook = parsed
@@ -107,7 +138,11 @@ impl HookState {
             .bindings
             .lock()
             .map_err(|_| "hotkey lock poisoned".to_string())?;
+        let mask = binding_mask(&parsed);
         *bindings = parsed;
+        for (word, bits) in self.bound_vks.iter().zip(mask) {
+            word.store(bits, Ordering::Release);
+        }
         drop(bindings);
         if !requires_mouse_hook {
             self.stop_mouse_hook();
@@ -115,26 +150,30 @@ impl HookState {
         Ok(())
     }
 
+    #[cfg(test)]
     fn on_key_down(&self, vk_code: u32, ctrl: bool, alt: bool, shift: bool) -> bool {
-        if self.paused.load(Ordering::Acquire) {
-            return false;
-        }
-        // Before any lock: contention here, and the dispatch thread's own
-        // scheduling, must not move where a bookmark lands.
-        let pressed_at = Instant::now();
-        let mut down_keys = match self.down_keys.lock() {
-            Ok(keys) => keys,
-            Err(_) => return false,
-        };
-        if !down_keys.insert(vk_code) {
-            return false;
-        }
-        drop(down_keys);
+        self.handle_key_down(vk_code, || (ctrl, alt, shift))
+    }
 
-        let bindings = match self.bindings.lock() {
-            Ok(bindings) => bindings,
-            Err(_) => return false,
+    fn handle_key_down(
+        &self,
+        vk_code: u32,
+        modifiers: impl FnOnce() -> (bool, bool, bool),
+    ) -> bool {
+        let Some((word, bit)) = vk_mask(vk_code) else {
+            return false;
         };
+        if self.down_vks[word].fetch_or(bit, Ordering::Relaxed) & bit != 0
+            || self.bound_vks[word].load(Ordering::Acquire) & bit == 0
+            || self.paused.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        let pressed_at = Instant::now();
+        let Ok(bindings) = self.bindings.try_lock() else {
+            return false;
+        };
+        let (ctrl, alt, shift) = modifiers();
         if let Some(action) = bindings
             .iter()
             .find(|binding| binding.hotkey.matches(vk_code, ctrl, alt, shift))
@@ -147,8 +186,8 @@ impl HookState {
     }
 
     fn on_key_up(&self, vk_code: u32) {
-        if let Ok(mut down_keys) = self.down_keys.try_lock() {
-            down_keys.remove(&vk_code);
+        if let Some((word, bit)) = vk_mask(vk_code) {
+            self.down_vks[word].fetch_and(!bit, Ordering::Relaxed);
         }
     }
 
@@ -162,14 +201,18 @@ impl HookState {
         }
 
         let (ready_tx, ready_rx) = mpsc::channel();
+        let (start_tx, start_rx) = mpsc::channel();
         thread::Builder::new()
             .name("clipline-mouse-hotkey-hook".into())
-            .spawn(move || run_mouse_hook(ready_tx))
+            .spawn(move || run_mouse_hook(ready_tx, start_rx))
             .map_err(|e| format!("spawn mouse hotkey hook: {e}"))?;
 
         let thread_id = ready_rx
             .recv_timeout(std::time::Duration::from_secs(2))
             .map_err(|e| format!("install mouse hotkey hook: {e}"))??;
+        start_tx
+            .send(())
+            .map_err(|_| "start mouse hotkey hook: hook thread exited".to_string())?;
         *mouse_hook = Some(MouseHookThread { thread_id });
         Ok(())
     }
@@ -180,6 +223,9 @@ impl HookState {
         };
         if let Some(mouse_hook) = mouse_hook.take() {
             mouse_hook.stop();
+        }
+        for vk in [VK_MBUTTON_CODE, VK_XBUTTON1_CODE, VK_XBUTTON2_CODE] {
+            self.on_key_up(vk);
         }
     }
 }
@@ -245,14 +291,12 @@ where
         .iter()
         .any(|binding| binding.hotkey.requires_mouse_hook());
     let keyboard_hook = start_keyboard_hook()?;
-    let state = Arc::new(HookState {
-        bindings: Mutex::new(parsed_bindings),
-        down_keys: Mutex::new(BTreeSet::new()),
+    let state = Arc::new(HookState::new(
+        parsed_bindings,
         trigger_tx,
-        keyboard_hook: Some(keyboard_hook),
-        mouse_hook: Mutex::new(None),
-        paused: AtomicBool::new(ACTIONS_PAUSED.load(Ordering::Acquire)),
-    });
+        Some(keyboard_hook),
+        ACTIONS_PAUSED.load(Ordering::Acquire),
+    ));
     if requires_mouse_hook {
         state.ensure_mouse_hook()?;
     }
@@ -382,11 +426,7 @@ fn run_keyboard_hook(ready_tx: Sender<Result<u32, String>>, start_rx: Receiver<(
         return;
     }
 
-    if ready_tx.send(Ok(unsafe { GetCurrentThreadId() })).is_err()
-        || start_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .is_err()
-    {
+    if !hook_can_start(ready_tx, start_rx, unsafe { GetCurrentThreadId() }) {
         unsafe {
             UnhookWindowsHookEx(hook);
         }
@@ -403,7 +443,18 @@ fn run_keyboard_hook(ready_tx: Sender<Result<u32, String>>, start_rx: Receiver<(
     }
 }
 
-fn run_mouse_hook(ready_tx: Sender<Result<u32, String>>) {
+fn hook_can_start(
+    ready_tx: Sender<Result<u32, String>>,
+    start_rx: Receiver<()>,
+    thread_id: u32,
+) -> bool {
+    ready_tx.send(Ok(thread_id)).is_ok()
+        && start_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .is_ok()
+}
+
+fn run_mouse_hook(ready_tx: Sender<Result<u32, String>>, start_rx: Receiver<()>) {
     let mut msg = unsafe { std::mem::zeroed::<MSG>() };
     unsafe {
         PeekMessageW(
@@ -422,7 +473,12 @@ fn run_mouse_hook(ready_tx: Sender<Result<u32, String>>) {
         return;
     }
 
-    let _ = ready_tx.send(Ok(unsafe { GetCurrentThreadId() }));
+    if !hook_can_start(ready_tx, start_rx, unsafe { GetCurrentThreadId() }) {
+        unsafe {
+            UnhookWindowsHookEx(hook);
+        }
+        return;
+    }
     while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
         unsafe {
             TranslateMessage(&msg);
@@ -480,11 +536,14 @@ fn trigger_mouse_hotkey(vk_code: u32) {
 }
 
 fn dispatch_key_down(vk_code: u32, alt_flag: bool) {
-    let ctrl = key_is_down(VK_CONTROL_CODE);
-    let shift = key_is_down(VK_SHIFT_CODE);
-    let alt = alt_flag || key_is_down(VK_ALT_CODE);
     if let Some(state) = HOTKEY_HOOK.get() {
-        state.on_key_down(vk_code, ctrl, alt, shift);
+        state.handle_key_down(vk_code, || {
+            (
+                key_is_down(VK_CONTROL_CODE),
+                alt_flag || key_is_down(VK_ALT_CODE),
+                key_is_down(VK_SHIFT_CODE),
+            )
+        });
     }
 }
 
@@ -598,6 +657,42 @@ mod tests {
     }
 
     #[test]
+    fn unbound_keys_skip_the_binding_lock() {
+        let (tx, _rx) = mpsc::channel();
+        let state = HookState::new(Vec::new(), tx, None, false);
+        let _bindings = state.bindings.lock().unwrap();
+        assert!(!state.on_key_down(0x41, true, false, false));
+        state.on_key_up(0x41);
+    }
+
+    #[test]
+    fn rebind_preserves_held_keys_and_mouse_hook_stop_releases_mouse_buttons() {
+        let (tx, rx) = mpsc::channel();
+        let bindings = parse_hook_bindings(save_only(&["Ctrl+A", "Mouse4"])).unwrap();
+        let state = HookState::new(bindings, tx, None, false);
+        assert!(state.on_key_down(0x41, true, false, false));
+        assert!(state.on_key_down(VK_XBUTTON1_CODE, false, false, false));
+        state.set_hotkeys(save_only(&["Ctrl+A"])).unwrap();
+        assert!(!state.on_key_down(0x41, true, false, false));
+        assert_eq!(
+            state.down_vks[0].load(Ordering::Relaxed) & (1 << VK_XBUTTON1_CODE),
+            0
+        );
+        state.on_key_up(0x41);
+        assert!(state.on_key_down(0x41, true, false, false));
+        assert_eq!(rx.try_iter().count(), 3);
+    }
+
+    #[test]
+    fn abandoned_mouse_hook_start_cannot_enter_message_loop() {
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (start_tx, start_rx) = mpsc::channel();
+        drop(ready_rx);
+        drop(start_tx);
+        assert!(!hook_can_start(ready_tx, start_rx, 1));
+    }
+
+    #[test]
     fn parses_function_key_hotkeys_for_hook_matching() {
         let hotkey = parse_hook_hotkey("Ctrl+Alt+F9").unwrap();
 
@@ -658,16 +753,12 @@ mod tests {
     #[test]
     fn either_configured_hotkey_triggers_a_save() {
         let (trigger_tx, trigger_rx) = mpsc::channel();
-        let state = HookState {
-            bindings: Mutex::new(
-                parse_hook_bindings(save_only(&["Alt+F10", "Ctrl+Mouse5"])).unwrap(),
-            ),
-            down_keys: Mutex::new(BTreeSet::new()),
+        let state = HookState::new(
+            parse_hook_bindings(save_only(&["Alt+F10", "Ctrl+Mouse5"])).unwrap(),
             trigger_tx,
-            keyboard_hook: None,
-            mouse_hook: Mutex::new(None),
-            paused: AtomicBool::new(false),
-        };
+            None,
+            false,
+        );
 
         assert!(state.on_key_down(VK_F1_CODE + 9, false, true, false));
         assert_eq!(recv_action(&trigger_rx), Ok(HookAction::SaveReplay));
@@ -682,21 +773,17 @@ mod tests {
     #[test]
     fn save_and_recording_bindings_dispatch_distinct_actions() {
         let (trigger_tx, trigger_rx) = mpsc::channel();
-        let state = HookState {
-            bindings: Mutex::new(
-                parse_hook_bindings(HookHotkeys {
-                    save: &["Alt+F10"],
-                    recording: &["Ctrl+Mouse5", "Alt+F9"],
-                    bookmark: &[],
-                })
-                .unwrap(),
-            ),
-            down_keys: Mutex::new(BTreeSet::new()),
+        let state = HookState::new(
+            parse_hook_bindings(HookHotkeys {
+                save: &["Alt+F10"],
+                recording: &["Ctrl+Mouse5", "Alt+F9"],
+                bookmark: &[],
+            })
+            .unwrap(),
             trigger_tx,
-            keyboard_hook: None,
-            mouse_hook: Mutex::new(None),
-            paused: AtomicBool::new(false),
-        };
+            None,
+            false,
+        );
 
         assert!(state.on_key_down(VK_F1_CODE + 9, false, true, false));
         assert_eq!(recv_action(&trigger_rx), Ok(HookAction::SaveReplay));
@@ -713,21 +800,17 @@ mod tests {
     #[test]
     fn bookmark_bindings_dispatch_their_own_action() {
         let (trigger_tx, trigger_rx) = mpsc::channel();
-        let state = HookState {
-            bindings: Mutex::new(
-                parse_hook_bindings(HookHotkeys {
-                    save: &["F6"],
-                    recording: &["Alt+F9"],
-                    bookmark: &["F7", "Ctrl+Mouse5"],
-                })
-                .unwrap(),
-            ),
-            down_keys: Mutex::new(BTreeSet::new()),
+        let state = HookState::new(
+            parse_hook_bindings(HookHotkeys {
+                save: &["F6"],
+                recording: &["Alt+F9"],
+                bookmark: &["F7", "Ctrl+Mouse5"],
+            })
+            .unwrap(),
             trigger_tx,
-            keyboard_hook: None,
-            mouse_hook: Mutex::new(None),
-            paused: AtomicBool::new(false),
-        };
+            None,
+            false,
+        );
 
         assert!(state.on_key_down(VK_F1_CODE + 6, false, false, false));
         assert_eq!(recv_action(&trigger_rx), Ok(HookAction::Bookmark));
@@ -744,21 +827,17 @@ mod tests {
     #[test]
     fn paused_hook_does_not_dispatch_the_live_save_bind() {
         let (trigger_tx, trigger_rx) = mpsc::channel();
-        let state = HookState {
-            bindings: Mutex::new(
-                parse_hook_bindings(HookHotkeys {
-                    save: &["F6"],
-                    recording: &["Alt+F9"],
-                    bookmark: &["F7"],
-                })
-                .unwrap(),
-            ),
-            down_keys: Mutex::new(BTreeSet::new()),
+        let state = HookState::new(
+            parse_hook_bindings(HookHotkeys {
+                save: &["F6"],
+                recording: &["Alt+F9"],
+                bookmark: &["F7"],
+            })
+            .unwrap(),
             trigger_tx,
-            keyboard_hook: None,
-            mouse_hook: Mutex::new(None),
-            paused: AtomicBool::new(true),
-        };
+            None,
+            true,
+        );
 
         assert!(!state.on_key_down(VK_F1_CODE + 5, false, false, false));
         assert!(!state.on_key_down(VK_F1_CODE + 6, false, false, false));
@@ -822,33 +901,21 @@ mod tests {
     }
 
     #[test]
-    fn hotkey_lock_contention_waits_instead_of_dropping_trigger() {
+    fn hotkey_contention_skips_without_sticking_the_key() {
         let (trigger_tx, trigger_rx) = mpsc::channel();
-        let state = Arc::new(HookState {
-            bindings: Mutex::new(parse_hook_bindings(save_only(&["Ctrl+Mouse5"])).unwrap()),
-            down_keys: Mutex::new(BTreeSet::new()),
+        let state = Arc::new(HookState::new(
+            parse_hook_bindings(save_only(&["Ctrl+Mouse5"])).unwrap(),
             trigger_tx,
-            keyboard_hook: None,
-            mouse_hook: Mutex::new(None),
-            paused: AtomicBool::new(false),
-        });
+            None,
+            false,
+        ));
         let guard = state.bindings.lock().unwrap();
-        let worker_state = Arc::clone(&state);
-        let worker =
-            thread::spawn(move || worker_state.on_key_down(VK_XBUTTON2_CODE, true, false, false));
-
-        thread::sleep(std::time::Duration::from_millis(25));
-        assert!(trigger_rx.try_recv().is_err());
-        let released_at = Instant::now();
+        assert!(!state.on_key_down(VK_XBUTTON2_CODE, true, false, false));
+        state.on_key_up(VK_XBUTTON2_CODE);
         drop(guard);
-
-        assert!(worker.join().unwrap());
-        let trigger = trigger_rx
-            .recv_timeout(std::time::Duration::from_millis(250))
-            .expect("a delayed trigger still arrives");
-        // The stamp is the press, not whenever the hook got its lock back —
-        // otherwise a bookmark lands wherever the contention ended.
-        assert!(trigger.pressed_at < released_at);
+        let before_press = Instant::now();
+        assert!(state.on_key_down(VK_XBUTTON2_CODE, true, false, false));
+        assert!(trigger_rx.try_recv().unwrap().pressed_at >= before_press);
     }
 
     #[test]
