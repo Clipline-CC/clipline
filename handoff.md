@@ -4,6 +4,72 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-11-29): Performance, smoothness & reliability overhaul (8 slices, PRs #304–#313)
+
+All 8 slices of the codebase-wide performance, UI smoothness, and reliability overhaul
+(`docs/superpowers/plans/2026-11-29-performance-smoothness-reliability.md`, PR #304 `090dfd61`)
+are merged onto `develop` (`716c27c6`), each reviewed by Opus Advisor + Greptile Review with
+Ubuntu and Windows CI green:
+
+- **Wave A**
+  - **Slice 4 — PR #306 (`fd9babb6`):** Cached verified FFmpeg manifests, deferred hardware MFT
+    ranking off startup, sped up encoder probes, and replaced `reg.exe` subprocess probes with
+    Win32 `RegGetValueW`. Verified with real GPU `mft_probe` (4/4 in 0.77 s on RX 6700 XT) +
+    24/24 FFmpeg tests; Greptile 5/5 (0 findings).
+  - **Slice 1 — PR #305 (`55d5e8e1`):** Moved the review timeline playhead onto a 60 fps
+    composited transform, coalesced wheel/scrub inputs, built timeline layers off-DOM, and fixed
+    zoom/seek/shortcut edge cases (`Alt+Up/Down`, Space replay at `trimEnd`, marker contrast).
+  - **Slice 8 — PR #307 (`958dd453`):** Enabled interleaved >2 GiB MP4 trims with buffered I/O
+    and durable finalize (`finalize_with_sync`), added crash-recovery and buffer/storage hardening,
+    and resolved offline OneDrive/Cloud Files placeholders via metadata-only
+    `GetFinalPathNameByHandleW` handles.
+  - **CI fixture fix — PR #309 (`b3ccd81e`):** Serialized Windows Cloud Filter sync-root
+    registration in `crates/clipline-storage/src/windows/cloud_fixture.rs` (`SYNC_ROOT_LOCK`) to
+    eliminate parallel `0x80070490` test flakes on Windows CI.
+- **Wave B**
+  - **Slice 2 — PR #308 (`1f268041`):** Hardened the #110 review audio sidecar reducer
+    (per-instance drift/claim edge cases) and fixed async clip-action/rename/source-switch races
+    while preserving `review-audio-output.js` as the sole writer of `.muted`.
+  - **Slice 7 — PR #311 (`9f0100f9`):** Added BGRA/NV12 GPU texture pooling and `ReadbackRing`
+    in `clipline-capture`, switched the MFT encoder pump to event-driven drains, offloaded WASAPI
+    audio device recovery off the capture hot path, and wired durable full-session finalize
+    (keeping F6 replay saves non-blocking). Verified with 356/356 real hardware WGC/MFT/WASAPI
+    tests on RX 6700 XT; Greptile 5/5 (0 findings).
+  - **Slice 6 — PR #310 (`60b82d95`):** Serialized recorder lifecycle/quit with generation guards
+    (including quit-during-update), trimmed game detector polling allocations (500 ms cadence),
+    made hotkey dispatch lock-free, and hardened League of Legends + osu! enrichment plugins
+    (including exact-start osu! title precedence).
+- **Wave C**
+  - **Slice 3 — PR #312 (`04d3b5fe`):** Replaced non-composited `box-shadow`/`filter` animations
+    with `opacity`-only composited halos (`isolation: isolate; z-index: -1` on
+    `.rail-game.active::before`), added `content-visibility: auto` on `.card`, isolated group-rail
+    poster loading & search debouncing, coalesced Settings draft syncs & rAF region dragging, and
+    fixed group-picker duplicate export / cloud-open / first-run device-load races. Greptile 5/5
+    (0 findings).
+  - **Slice 5 — PR #313 (`716c27c6`):** Offloaded blocking backend IPC onto `spawn_blocking`
+    while preserving lock ordering (`CLOUD_SETTINGS_SAVE_LOCK` -> `CLIP_MUTATION_LOCK`), added
+    buffered diagnostics with immediate `WARN`/`ERROR` flushes and explicit exit flushes,
+    separated clipboard vs. group-compilation cancellation (preserving synchronous `exports.begin()`
+    ordering), added a shared single-pass MP4 metadata reader, deferred audio-preview startup
+    pruning safely (flight lock + 1 h `.tmp` age gate), coalesced cloud asset downloads with
+    streaming limit enforcement (~1 MiB write batches), and reused upload hashes + pinned HTTP
+    clients (with DNS pin eviction on connect errors). Greptile 5/5 (0 findings).
+
+Sharp edges to remember:
+
+- **Tauri `App::run` exit semantics:** `App::run` exits via `process::exit` after `RunEvent::Exit`,
+  so locals in `run()` (including `_diagnostics_guard`) are never dropped. Always call
+  `flush_diagnostics()` explicitly on exit/restart/update-install paths.
+- **UI contract helper matching:** `css_rule_body` and `js_function_body` in
+  `apps/clipline-app/tests/ui_contract.rs` match the *first* substring occurrence — place new
+  pseudo-element/modifier CSS rules (e.g. `.rail-game.active::before`, `.cloud-card .card-thumb`)
+  **after** base rules.
+- **Manual/live smoke still recommended after merge:** review audio alignment gate
+  (`scripts/gate-review-audio-alignment.ps1 -Attach` and `-Mutant SkipClaim`), `.rail-game.active`
+  halo & `.card` hover appearance by eye, RAM readout filling on launch, region drag & mid-mic-test
+  Settings close, 10+ min live recording + WASAPI device hot-swap, and tray quit during an active
+  full session verifying `.markers.json`/bookmarks survive.
+
 ## Checkpoint (2026-11-29) — offline clip quota protection in PR #307
 
 Quota protection resolves an offline clip's stored Windows path through its reparse point
