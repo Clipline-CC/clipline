@@ -1,5 +1,8 @@
 use super::groups::{group_members_unrecovered, recover_group_order_transaction_unlocked, MAX_COMPILATION_CLIPS, windows_clip_path_key, GroupMember};
 use super::*;
+use clipline_storage::is_link_or_reparse_point;
+use std::os::windows::fs::OpenOptionsExt;
+use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CompilationInput {
@@ -329,6 +332,8 @@ fn run_compilation_ffmpeg(
 
 struct CompilationTemps(PathBuf);
 
+const COMPILATION_DIR_PREFIX: &str = ".compilation-";
+const COMPILATION_OWNER: &str = ".clipline-compilation-owner";
 const VIDEO_FPS: u64 = 60;
 const AUDIO_SAMPLE_RATE: u64 = 48_000;
 const OPUS_PRIMING_SAMPLES: u64 = 120; // libopus application=lowdelay
@@ -344,11 +349,87 @@ fn frame_boundary_us(frames: u64) -> u64 {
 
 impl CompilationTemps {
     fn create(target: &Path) -> Result<Self, String> {
-        let path = target.with_file_name(format!(".compilation-{}", uuid::Uuid::new_v4()));
+        let target = std::path::absolute(target)
+            .map_err(|error| format!("resolve compilation target: {error}"))?;
+        let path = target.with_file_name(format!(
+            "{COMPILATION_DIR_PREFIX}{}",
+            uuid::Uuid::new_v4()
+        ));
+        if let Some(dir) = path.parent() {
+            sweep_stale_compilation_dirs(dir);
+        }
         std::fs::create_dir(&path)
             .map_err(|error| format!("create compilation staging directory: {error}"))?;
-        Ok(Self(path))
+        let temps = Self(path);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(temps.0.join(COMPILATION_OWNER))
+            .and_then(|mut file| writeln!(file, "pid={}", std::process::id()))
+            .map_err(|error| format!("write compilation staging owner: {error}"))?;
+        Ok(temps)
     }
+}
+
+fn sweep_stale_compilation_dirs(dir: &Path) {
+    if !std::fs::symlink_metadata(dir)
+        .is_ok_and(|metadata| metadata.is_dir() && !is_link_or_reparse_point(&metadata))
+    {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(COMPILATION_DIR_PREFIX))
+        else {
+            continue;
+        };
+        let path = entry.path();
+        if id.len() != 36
+            || uuid::Uuid::parse_str(id).is_err()
+            || !std::fs::symlink_metadata(&path)
+                .is_ok_and(|metadata| metadata.is_dir() && !is_link_or_reparse_point(&metadata))
+        {
+            continue;
+        }
+        let Some(pid) = compilation_owner_pid(&path) else {
+            continue;
+        };
+        if pid == std::process::id() || !crate::windows::process_has_exited(pid) {
+            continue;
+        }
+        if let Err(error) = std::fs::remove_dir_all(&path) {
+            if error.kind() != io::ErrorKind::NotFound {
+                tracing::warn!(event = "compilation_temp_cleanup_failed", error = %error);
+            }
+        }
+    }
+}
+
+fn compilation_owner_pid(dir: &Path) -> Option<u32> {
+    const MAX_OWNER_BYTES: usize = 32;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir.join(COMPILATION_OWNER))
+        .ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || is_link_or_reparse_point(&metadata) {
+        return None;
+    }
+    let mut owner = String::new();
+    file.take((MAX_OWNER_BYTES + 1) as u64)
+        .read_to_string(&mut owner)
+        .ok()?;
+    if owner.len() > MAX_OWNER_BYTES {
+        return None;
+    }
+    let pid = owner.strip_prefix("pid=")?.trim_end().parse().ok()?;
+    (pid != 0).then_some(pid)
 }
 
 impl Drop for CompilationTemps {
@@ -390,8 +471,7 @@ fn run_compilation_passes(
     for (index, input) in inputs.iter().enumerate() {
         check_cancelled()?;
         // The library scans session directories for .mp4 clips.
-        let name = format!("segment-{index}.tmp");
-        let segment = temps.0.join(&name);
+        let segment = temps.0.join(format!("segment-{index}.tmp"));
         run(
             &segment,
             ffmpeg_segment_args(input, &segment, encoder, backend),
@@ -407,7 +487,7 @@ fn run_compilation_passes(
             total_steps,
             encoded_frames
         );
-        segments.push((name, duration_us));
+        segments.push((segment, duration_us));
     }
 
     check_cancelled()?;
@@ -431,18 +511,21 @@ fn run_compilation_passes(
     result
 }
 
-fn concat_list(segments: &[(impl AsRef<str>, u64)]) -> Result<String, String> {
+fn concat_list(segments: &[(impl AsRef<Path>, u64)]) -> Result<String, String> {
     use std::fmt::Write as _;
 
     let mut list = "ffconcat version 1.0\n".to_string();
     for (segment, duration_us) in segments {
-        let segment = segment.as_ref();
-        if segment.contains(['\r', '\n', '\0']) {
-            return Err("invalid compilation segment name".to_string());
-        }
+        let path = segment.as_ref();
+        let segment = path
+            .to_str()
+            .filter(|segment| path.is_absolute() && !segment.contains(['\r', '\n', '\0']))
+            .ok_or("invalid compilation segment path")?;
+        // An explicit protocol bypasses URL resolution against the playlist path,
+        // where a '#' in the media directory would be parsed as a fragment.
         // FFmpeg reads backslashes literally inside single quotes. Escape a
         // quote by closing the quoted span, escaping it, and reopening.
-        list.push_str("file '");
+        list.push_str("file 'file:");
         list.push_str(&segment.replace('\'', "'\\''"));
         // Round cumulative frame boundaries so the concat demuxer's
         // microsecond durations never drift across a long list.
@@ -570,6 +653,8 @@ fn ffmpeg_concat_args(list: &Path, target: &Path) -> Vec<String> {
         "concat".into(),
         "-safe".into(),
         "0".into(),
+        "-protocol_whitelist".into(),
+        "file".into(),
         "-i".into(),
         list.display().to_string(),
         "-c".into(),
@@ -713,10 +798,20 @@ mod tests {
                     } else {
                         let list = Path::new(&args[input + 1]);
                         assert_eq!(target, output);
-                        assert_eq!(&args[input - 4..input], ["-f", "concat", "-safe", "0"]);
+                        assert_eq!(
+                            &args[input - 6..input],
+                            ["-f", "concat", "-safe", "0", "-protocol_whitelist", "file"]
+                        );
                         assert!(args.windows(2).any(|pair| pair == ["-c", "copy"]));
                         let contents = std::fs::read_to_string(list).unwrap();
-                        assert_eq!(contents, "ffconcat version 1.0\nfile 'segment-0.tmp'\nduration 1000000us\nfile 'segment-1.tmp'\nduration 2000000us\n");
+                        assert_eq!(
+                            contents,
+                            concat_list(&[
+                                (list.with_file_name("segment-0.tmp"), 1_000_000),
+                                (list.with_file_name("segment-1.tmp"), 2_000_000),
+                            ])
+                            .unwrap()
+                        );
                         for segment in ["segment-0.tmp", "segment-1.tmp"] {
                             assert!(list.with_file_name(segment).exists());
                         }
@@ -747,14 +842,105 @@ mod tests {
     }
 
     #[test]
-    fn slice3_concat_list_quotes_names_and_rejects_injected_lines() {
+    fn compilation_concat_list_quotes_absolute_file_urls() {
         assert_eq!(
-            concat_list(&[("a clip's.mp4", 16_667), ("a\\b.mp4", 16_666)]).unwrap(),
-            "ffconcat version 1.0\nfile 'a clip'\\''s.mp4'\nduration 16667us\nfile 'a\\b.mp4'\nduration 16666us\n"
+            concat_list(&[
+                (r"D:\clips #1 test's\segment-0.tmp", 16_667),
+                (r"\\server\share\segment-1.tmp", 16_666),
+            ])
+            .unwrap(),
+            "ffconcat version 1.0\nfile 'file:D:\\clips #1 test'\\''s\\segment-0.tmp'\nduration 16667us\nfile 'file:\\\\server\\share\\segment-1.tmp'\nduration 16666us\n"
         );
-        for invalid in ["a\nb", "a\rb", "a\0b"] {
+        for invalid in ["D:\\a\nb", "D:\\a\rb", "D:\\a\0b", "segment-0.tmp"] {
             assert!(concat_list(&[(invalid, 1_000_000)]).is_err());
         }
+    }
+
+    #[test]
+    fn compilation_concat_handles_hash_in_media_directory_with_ffmpeg() {
+        if std::env::var_os("CI").is_some() {
+            eprintln!("skipping real FFmpeg concat test under CI");
+            return;
+        }
+        let Some(ffmpeg) = clipline_capture::ffmpeg::locate() else {
+            eprintln!("skipping real FFmpeg concat test because FFmpeg is unavailable");
+            return;
+        };
+        eprintln!("running real concat with {}", ffmpeg.display());
+
+        let dir = clipline_test_utils::TestDir::new("clipline-groups", "clips #1 test's");
+        let source = dir.path().join("source.mp4");
+        let output = dir.path().join("output.tmp");
+        let state = GroupCompilationState::default();
+        let job = state.begin();
+        let run = |target: &Path, args: Vec<String>| {
+            run_ffmpeg_fallback(
+                &ffmpeg,
+                target,
+                Duration::from_secs(30),
+                [()],
+                "real FFmpeg concat test",
+                || job.is_cancelled(),
+                |()| args.clone(),
+            )
+        };
+        let mut fixture_args = [
+            "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "0.1",
+            "-c:a", "aac",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        fixture_args.push(source.display().to_string());
+        run(&source, fixture_args).unwrap();
+
+        let input = CompilationInput::test(source.to_str().unwrap(), 1, 0.1);
+        let inputs = [input.clone(), input];
+        run_compilation_passes(
+            &inputs,
+            &output,
+            &job,
+            "h264_mf",
+            EncoderBackend::MfSoftware,
+            |target, args| {
+                if target == output {
+                    run(target, args)
+                } else {
+                    std::fs::copy(&source, target)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                }
+            },
+        )
+        .unwrap();
+        let duration = clipline_mp4::movie_duration_s_file(&output).unwrap().unwrap();
+        assert!((0.19..0.25).contains(&duration), "duration: {duration}");
+    }
+
+    #[test]
+    fn compilation_sweeps_only_staging_directories_owned_by_dead_processes() {
+        let dir = clipline_test_utils::TestDir::new("clipline-groups", "stale-compilation");
+        let staging = || {
+            let path = dir.path().join(format!(".compilation-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("segment-0.tmp"), b"fixture").unwrap();
+            path
+        };
+        let live = staging();
+        let dead = staging();
+        let unowned = staging();
+        let marker = ".clipline-compilation-owner";
+        let live_owner = format!("pid={}\n", std::process::id());
+        std::fs::write(live.join(marker), &live_owner).unwrap();
+        std::fs::write(dead.join(marker), format!("pid={}\n", u32::MAX)).unwrap();
+
+        let temps = CompilationTemps::create(&dir.path().join("output.tmp")).unwrap();
+        assert!(!dead.exists());
+        assert!(live.join("segment-0.tmp").is_file());
+        assert!(unowned.join("segment-0.tmp").is_file());
+        assert_eq!(
+            std::fs::read_to_string(temps.0.join(marker)).unwrap(),
+            live_owner
+        );
     }
 
     #[test]
