@@ -2,26 +2,30 @@
 //! WGC delivers BGRA, H.264 encoder MFTs consume NV12; ddoc §3/§7 require
 //! the path to stay on the GPU.
 
+use std::collections::VecDeque;
+
 use windows::core::{Error as WinError, Interface, Result as WinResult};
 use windows::Win32::Foundation::{E_FAIL, RECT};
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Device, ID3D11DeviceContext, ID3D11Resource, ID3D11Texture2D, ID3D11VideoContext,
-    ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV,
+    D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV,
     D3D11_VIDEO_COLOR, D3D11_VIDEO_COLOR_0, D3D11_VIDEO_COLOR_RGBA,
     D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_COLOR_SPACE,
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
     D3D11_VIDEO_USAGE_PLAYBACK_NORMAL, D3D11_VPIV_DIMENSION_TEXTURE2D,
-    D3D11_VPOV_DIMENSION_TEXTURE2D,
+    D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device, ID3D11DeviceContext, ID3D11Resource,
+    ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor,
+    ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
-    DXGI_RATIONAL,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL,
 };
 
-use crate::video_layout::{destination_rect, VideoFit};
+use crate::cpu_video::{CpuCropRect, CpuVideoConverter};
+use crate::traits::EncodeError;
+use crate::video_layout::{VideoFit, destination_rect};
 use crate::windows::d3d11;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +96,15 @@ pub struct VideoConverter {
     out_height: u32,
     crop: Option<CropRect>,
     fit: VideoFit,
+    rects: Option<(RECT, RECT)>,
+    input_view_refs: Option<u32>,
+    output_slots: Vec<Nv12Slot>,
+}
+
+struct Nv12Slot {
+    texture: ID3D11Texture2D,
+    view: ID3D11VideoProcessorOutputView,
+    idle_refs: u32,
 }
 
 impl VideoConverter {
@@ -133,6 +146,9 @@ impl VideoConverter {
             out_height: out_h,
             crop,
             fit: VideoFit::Stretch,
+            rects: None,
+            input_view_refs: None,
+            output_slots: Vec::new(),
         })
     }
 
@@ -142,9 +158,19 @@ impl VideoConverter {
         self.fit = fit;
     }
 
-    /// Convert one BGRA texture into a freshly allocated NV12 texture
-    /// (the encoder holds frames asynchronously; pooling is a follow-up).
+    /// Convert into an idle output slot, or allocate overflow while all are leased.
     pub fn convert(&mut self, bgra: &ID3D11Texture2D) -> WinResult<ID3D11Texture2D> {
+        self.convert_inner(bgra, true)
+    }
+
+    pub(super) fn convert_unpooled(
+        &mut self,
+        bgra: &ID3D11Texture2D,
+    ) -> WinResult<ID3D11Texture2D> {
+        self.convert_inner(bgra, false)
+    }
+
+    fn convert_inner(&mut self, bgra: &ID3D11Texture2D, pool: bool) -> WinResult<ID3D11Texture2D> {
         let (in_width, in_height) = d3d11::texture_size(bgra);
         let (source_rect, dest_rect) = conversion_rects(
             in_width,
@@ -163,51 +189,91 @@ impl VideoConverter {
                 self.out_height,
             )?;
             configure_video_processor_color_spaces(&self.video_context, &processor);
+            d3d11::clear_video_input_views(&self.enumerator);
+            self.output_slots.clear();
+            self.input_view_refs = None;
+            self.rects = None;
             self.enumerator = enumerator;
             self.processor = processor;
             self.in_width = in_width;
             self.in_height = in_height;
         }
-        let out = d3d11::create_nv12_texture(&self.device, self.out_width, self.out_height)?;
+        let in_view = d3d11::video_input_view(
+            &self.device,
+            bgra,
+            &self.enumerator,
+            &mut self.input_view_refs,
+            |texture| create_input_view(&self.video_device, &self.enumerator, texture),
+        )?;
+        let (texture, out_view) = self.output_slot(pool)?;
 
-        let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-            FourCC: 0,
-            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-            Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                Texture2D: D3D11_TEX2D_VPIV {
-                    MipSlice: 0,
-                    ArraySlice: 0,
-                },
-            },
-        };
-        let mut in_view = None;
-        // SAFETY: bgra is a live texture on self.device; desc initialized.
-        unsafe {
-            self.video_device.CreateVideoProcessorInputView(
-                bgra,
-                &self.enumerator,
-                &in_desc,
-                Some(&mut in_view),
-            )?;
+        if self.rects != Some((source_rect, dest_rect)) {
+            self.configure_rects(source_rect, dest_rect);
+            self.rects = Some((source_rect, dest_rect));
         }
+        let stream = D3D11_VIDEO_PROCESSOR_STREAM {
+            Enable: true.into(),
+            pInputSurface: std::mem::ManuallyDrop::new(Some(in_view)),
+            ..Default::default()
+        };
+        // SAFETY: processor/views are live; one enabled stream, no past or
+        // future frames. ManuallyDrop field: we drop the view after the call.
+        let result = unsafe {
+            self.video_context.VideoProcessorBlt(
+                &self.processor,
+                &out_view,
+                0,
+                std::slice::from_ref(&stream),
+            )
+        };
+        drop(std::mem::ManuallyDrop::into_inner(stream.pInputSurface));
+        result?;
+        Ok(texture)
+    }
 
-        let out_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+    fn output_slot(
+        &mut self,
+        pool: bool,
+    ) -> WinResult<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)> {
+        if pool {
+            for slot in &self.output_slots {
+                if d3d11::texture_ref_count(&slot.texture) == slot.idle_refs {
+                    return Ok((slot.texture.clone(), slot.view.clone()));
+                }
+            }
+        }
+        let texture = d3d11::create_nv12_texture(&self.device, self.out_width, self.out_height)?;
+        let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
             ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
             Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
                 Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
             },
         };
-        let mut out_view = None;
-        // SAFETY: out is a render-target NV12 texture on self.device.
+        let mut view = None;
+        // SAFETY: texture is a render-target NV12 texture on self.device.
         unsafe {
             self.video_device.CreateVideoProcessorOutputView(
-                &out,
+                &texture,
                 &self.enumerator,
-                &out_desc,
-                Some(&mut out_view),
+                &desc,
+                Some(&mut view),
             )?;
         }
+        let view = view.expect("output view set on success");
+        if let Some(idle_refs) = (pool && self.output_slots.len() < 6)
+            .then(|| d3d11::unpublished_idle_ref_count(&texture))
+            .flatten()
+        {
+            self.output_slots.push(Nv12Slot {
+                texture: texture.clone(),
+                view: view.clone(),
+                idle_refs,
+            });
+        }
+        Ok((texture, view))
+    }
 
+    fn configure_rects(&self, source_rect: RECT, dest_rect: RECT) {
         let target_rect = RECT {
             left: 0,
             top: 0,
@@ -250,26 +316,36 @@ impl VideoConverter {
                 &background,
             );
         }
-        let stream = D3D11_VIDEO_PROCESSOR_STREAM {
-            Enable: true.into(),
-            pInputSurface: std::mem::ManuallyDrop::new(in_view),
-            ..Default::default()
-        };
-        // SAFETY: processor/views are live; one enabled stream, no past or
-        // future frames. ManuallyDrop field: we drop the view ourselves after.
-        let result = unsafe {
-            self.video_context.VideoProcessorBlt(
-                &self.processor,
-                out_view.as_ref().expect("out view set on Ok"),
-                0,
-                std::slice::from_ref(&stream),
-            )
-        };
-        // Reclaim the input view reference wrapped in ManuallyDrop.
-        drop(std::mem::ManuallyDrop::into_inner(stream.pInputSurface));
-        result?;
-        Ok(out)
     }
+}
+
+impl Drop for VideoConverter {
+    fn drop(&mut self) {
+        d3d11::clear_video_input_views(&self.enumerator);
+    }
+}
+
+fn create_input_view(
+    video_device: &ID3D11VideoDevice,
+    enumerator: &ID3D11VideoProcessorEnumerator,
+    texture: &ID3D11Texture2D,
+) -> WinResult<ID3D11VideoProcessorInputView> {
+    let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+        FourCC: 0,
+        ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+        Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+            Texture2D: D3D11_TEX2D_VPIV {
+                MipSlice: 0,
+                ArraySlice: 0,
+            },
+        },
+    };
+    let mut view = None;
+    // SAFETY: texture and enumerator are live on the same device.
+    unsafe {
+        video_device.CreateVideoProcessorInputView(texture, enumerator, &desc, Some(&mut view))?;
+    }
+    Ok(view.expect("input view set on success"))
 }
 
 fn conversion_rects(
@@ -374,54 +450,257 @@ fn configure_video_processor_color_spaces(
     }
 }
 
-/// Copy a GPU NV12 texture to a staging texture and pack it into contiguous
-/// NV12 bytes (Y plane `width*height`, then interleaved UV `width*height/2`)
-/// for piping to FFmpeg. Maps with the texture's row pitch and reads the UV
-/// plane immediately after the Y plane — the conventional D3D11 NV12 layout.
-/// Dimensions come from `src` itself so the packed size can't drift from the
-/// texture the caller actually produced.
+/// Synchronous readback for one-off callers. Encoders keep a ReadbackRing
+/// and submit the next GPU copy before taking the older result.
 pub fn read_nv12(device: &ID3D11Device, src: &ID3D11Texture2D) -> WinResult<Vec<u8>> {
-    d3d11::ensure_multithread_protected(device)?;
-    let (width, height) = d3d11::texture_size(src);
-    let staging = d3d11::create_nv12_staging(device, width, height)?;
-    let dst: ID3D11Resource = staging.cast()?;
-    let source: ID3D11Resource = src.cast()?;
-    // SAFETY: trivial getter; the device owns a single immediate context.
-    let ctx = unsafe { device.GetImmediateContext()? };
-    // SAFETY: dst/source are valid resources of identical NV12 descriptions.
-    unsafe {
-        ctx.CopyResource(&dst, &source);
+    let mut ring = ReadbackRing::default();
+    ring.submit_format(device, src, (), Some(DXGI_FORMAT_NV12))?;
+    ring.take()?;
+    Ok(ring.bytes)
+}
+
+pub(crate) struct CpuReadbackConverter {
+    converter: CpuVideoConverter,
+    crop: Option<CpuCropRect>,
+    input_width: u32,
+    input_height: u32,
+    output_width: u32,
+    output_height: u32,
+    fit: VideoFit,
+    configured_fit: VideoFit,
+    bytes: Vec<u8>,
+}
+
+impl CpuReadbackConverter {
+    pub(crate) fn new(
+        input_width: u32,
+        input_height: u32,
+        crop: Option<CropRect>,
+        output_width: u32,
+        output_height: u32,
+    ) -> Result<Self, EncodeError> {
+        let crop = crop.map(|rect| CpuCropRect {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+        });
+        let converter =
+            CpuVideoConverter::new(input_width, input_height, crop, output_width, output_height)
+                .map_err(|e| EncodeError::Backend(format!("CPU NV12 converter: {e}")))?;
+        Ok(Self {
+            converter,
+            crop,
+            input_width,
+            input_height,
+            output_width,
+            output_height,
+            fit: VideoFit::Stretch,
+            configured_fit: VideoFit::Stretch,
+            bytes: Vec::new(),
+        })
     }
-    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    unsafe {
-        ctx.Map(&dst, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+
+    pub(crate) fn fit(&self) -> VideoFit {
+        self.fit
     }
-    let _map = D3d11ReadMap::new(&ctx, &dst);
-    let layout = nv12_readback_layout(width, height, mapped.RowPitch)?;
-    if mapped.pData.is_null() {
-        return Err(WinError::new(E_FAIL, "invalid mapped NV12 texture pointer"));
+
+    pub(crate) fn set_fit(&mut self, fit: VideoFit) -> Result<(), EncodeError> {
+        self.configure(self.input_width, self.input_height, fit)?;
+        self.fit = fit;
+        Ok(())
     }
-    let mut out = vec![0u8; layout.packed_len];
-    let base = mapped.pData as *const u8;
-    for row in 0..layout.rows {
-        let source_offset = row * layout.pitch;
-        // SAFETY: layout validation proves the complete row lies within the
-        // representable mapped span and `base` is non-null until `_map` drops.
-        let source =
-            unsafe { std::slice::from_raw_parts(base.add(source_offset), layout.row_bytes) };
-        out[row * layout.row_bytes..(row + 1) * layout.row_bytes].copy_from_slice(source);
+
+    pub(crate) fn convert(
+        &mut self,
+        frame: &ReadbackFrame<'_, (f64, VideoFit)>,
+    ) -> Result<&[u8], EncodeError> {
+        self.configure(frame.width, frame.height, frame.metadata.1)?;
+        self.converter
+            .convert_into(frame.bytes, frame.stride, &mut self.bytes)
+            .map_err(|e| EncodeError::Backend(format!("CPU NV12 convert: {e}")))
     }
-    // SAFETY: `uv_offset` and every following UV row were checked as part of
-    // `mapped_span`; D3D11 places the interleaved UV plane immediately after Y.
-    let uv_base = unsafe { base.add(layout.uv_offset) };
-    for row in 0..layout.uv_rows {
-        let source_offset = row * layout.pitch;
-        let source =
-            unsafe { std::slice::from_raw_parts(uv_base.add(source_offset), layout.row_bytes) };
-        let output_offset = layout.y_len + row * layout.row_bytes;
-        out[output_offset..output_offset + layout.row_bytes].copy_from_slice(source);
+
+    fn configure(&mut self, width: u32, height: u32, fit: VideoFit) -> Result<(), EncodeError> {
+        if (self.input_width, self.input_height, self.configured_fit) != (width, height, fit) {
+            self.converter = CpuVideoConverter::new_fitted(
+                width,
+                height,
+                self.crop,
+                self.output_width,
+                self.output_height,
+                fit,
+            )
+            .map_err(|e| EncodeError::Backend(format!("CPU NV12 converter layout: {e}")))?;
+            (self.input_width, self.input_height, self.configured_fit) = (width, height, fit);
+        }
+        Ok(())
     }
-    Ok(out)
+}
+
+pub(crate) struct ReadbackRing<T> {
+    context: Option<ID3D11DeviceContext>,
+    slots: [Option<StagingSlot>; 2],
+    pending: VecDeque<(usize, T)>,
+    next: usize,
+    bytes: Vec<u8>,
+}
+
+struct StagingSlot {
+    resource: ID3D11Resource,
+    format: DXGI_FORMAT,
+    width: u32,
+    height: u32,
+}
+
+pub(crate) struct ReadbackFrame<'a, T> {
+    pub(crate) metadata: T,
+    pub(crate) bytes: &'a [u8],
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) stride: usize,
+}
+
+impl<T> Default for ReadbackRing<T> {
+    fn default() -> Self {
+        Self {
+            context: None,
+            slots: [None, None],
+            pending: VecDeque::new(),
+            next: 0,
+            bytes: Vec::new(),
+        }
+    }
+}
+
+impl<T> ReadbackRing<T> {
+    pub(crate) fn len(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub(crate) fn submit(
+        &mut self,
+        device: &ID3D11Device,
+        src: &ID3D11Texture2D,
+        metadata: T,
+    ) -> WinResult<()> {
+        self.submit_format(device, src, metadata, None)
+    }
+
+    fn submit_format(
+        &mut self,
+        device: &ID3D11Device,
+        src: &ID3D11Texture2D,
+        metadata: T,
+        expected_format: Option<DXGI_FORMAT>,
+    ) -> WinResult<()> {
+        if self.len() == self.slots.len() {
+            return Err(WinError::new(E_FAIL, "GPU readback ring is full"));
+        }
+        let desc = d3d11::texture_desc(src);
+        let (width, height, format) = (desc.Width, desc.Height, desc.Format);
+        if expected_format.is_some_and(|expected| expected != format)
+            || desc.ArraySize != 1
+            || desc.MipLevels != 1
+            || desc.SampleDesc.Count != 1
+        {
+            return Err(WinError::new(
+                E_FAIL,
+                "unsupported GPU readback texture layout",
+            ));
+        }
+        if self.context.is_none() {
+            d3d11::ensure_multithread_protected(device)?;
+            // SAFETY: trivial getter on a live device.
+            self.context = Some(unsafe { device.GetImmediateContext()? });
+        }
+        let slot = &mut self.slots[self.next];
+        if slot
+            .as_ref()
+            .is_none_or(|slot| (slot.width, slot.height, slot.format) != (width, height, format))
+        {
+            let staging = match format {
+                DXGI_FORMAT_NV12 => d3d11::create_nv12_staging(device, width, height)?,
+                DXGI_FORMAT_B8G8R8A8_UNORM => d3d11::create_bgra_staging(device, width, height)?,
+                _ => {
+                    return Err(WinError::new(
+                        E_FAIL,
+                        "unsupported GPU readback texture format",
+                    ));
+                }
+            };
+            *slot = Some(StagingSlot {
+                resource: staging.cast()?,
+                format,
+                width,
+                height,
+            });
+        }
+        let slot = slot.as_ref().expect("staging slot allocated");
+        let context = self.context.as_ref().expect("readback context initialized");
+        // SAFETY: both resources are live on the encoder's device with
+        // matching dimensions, format and subresource layout.
+        unsafe { context.CopyResource(&slot.resource, src) };
+        self.pending.push_back((self.next, metadata));
+        self.next = (self.next + 1) % self.slots.len();
+        Ok(())
+    }
+
+    pub(crate) fn take(&mut self) -> WinResult<Option<ReadbackFrame<'_, T>>> {
+        let Some((index, metadata)) = self.pending.pop_front() else {
+            return Ok(None);
+        };
+        let slot = self.slots[index].as_ref().expect("pending staging slot");
+        let context = self.context.as_ref().expect("pending readback context");
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: this is a CPU-readable staging resource. The guard unmaps
+        // it on all paths after Map succeeds.
+        unsafe { context.Map(&slot.resource, 0, D3D11_MAP_READ, 0, Some(&mut mapped))? };
+        let _map = D3d11ReadMap::new(context, &slot.resource);
+        let pitch = mapped.RowPitch as usize;
+        let (row_bytes, rows, packed_len) = if slot.format == DXGI_FORMAT_NV12 {
+            let layout = nv12_readback_layout(slot.width, slot.height, mapped.RowPitch)?;
+            (
+                layout.row_bytes,
+                layout.rows + layout.uv_rows,
+                layout.packed_len,
+            )
+        } else {
+            let row_bytes = (slot.width as usize)
+                .checked_mul(4)
+                .ok_or_else(|| WinError::new(E_FAIL, "BGRA row size overflow"))?;
+            let rows = slot.height as usize;
+            if pitch < row_bytes
+                || rows == 0
+                || pitch
+                    .checked_mul(rows - 1)
+                    .and_then(|offset| offset.checked_add(row_bytes))
+                    .is_none_or(|span| span > isize::MAX as usize)
+            {
+                return Err(WinError::new(E_FAIL, "invalid mapped BGRA size or pitch"));
+            }
+            (row_bytes, rows, row_bytes * rows)
+        };
+        if mapped.pData.is_null() {
+            return Err(WinError::new(E_FAIL, "invalid mapped texture pointer"));
+        }
+        self.bytes.clear();
+        self.bytes.reserve(packed_len);
+        let base = mapped.pData.cast::<u8>();
+        for row in 0..rows {
+            // SAFETY: the validated span covers every visible row. Skip
+            // row padding so the slice contains only initialized pixels.
+            let source = unsafe { std::slice::from_raw_parts(base.add(row * pitch), row_bytes) };
+            self.bytes.extend_from_slice(source);
+        }
+        Ok(Some(ReadbackFrame {
+            metadata,
+            bytes: &self.bytes,
+            width: slot.width,
+            height: slot.height,
+            stride: row_bytes,
+        }))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -512,48 +791,20 @@ pub struct BgraReadback {
     pub stride: usize,
 }
 
-/// Copy a GPU BGRA texture into CPU-readable packed rows. This path uses only
-/// the core D3D11 device/context APIs and therefore works on WARP and Microsoft's
-/// Basic Display Adapter without `ID3D11VideoDevice`.
+/// One-off BGRA readback for previews, including on WARP.
 pub fn read_bgra(device: &ID3D11Device, src: &ID3D11Texture2D) -> WinResult<BgraReadback> {
-    d3d11::ensure_multithread_protected(device)?;
-    let (width, height) = d3d11::texture_size(src);
-    let staging = d3d11::create_bgra_staging(device, width, height)?;
-    let dst: ID3D11Resource = staging.cast()?;
-    let source: ID3D11Resource = src.cast()?;
-    let ctx = unsafe { device.GetImmediateContext()? };
-    let row_bytes = usize::try_from(width)
-        .ok()
-        .and_then(|value| value.checked_mul(4))
-        .ok_or_else(|| WinError::new(E_FAIL, "BGRA row size overflow"))?;
-    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    unsafe {
-        ctx.CopyResource(&dst, &source);
-        ctx.Map(&dst, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
-    }
-    let _map = D3d11ReadMap::new(&ctx, &dst);
-    let result = (|| {
-        let pitch = mapped.RowPitch as usize;
-        if mapped.pData.is_null() || pitch < row_bytes {
-            return Err(WinError::new(E_FAIL, "invalid mapped BGRA texture"));
-        }
-        let len = row_bytes
-            .checked_mul(height as usize)
-            .ok_or_else(|| WinError::new(E_FAIL, "BGRA readback size overflow"))?;
-        let mut bytes = vec![0u8; len];
-        let base = mapped.pData as *const u8;
-        for row in 0..height as usize {
-            let source = unsafe { std::slice::from_raw_parts(base.add(row * pitch), row_bytes) };
-            bytes[row * row_bytes..(row + 1) * row_bytes].copy_from_slice(source);
-        }
-        Ok(BgraReadback {
-            bytes,
-            width,
-            height,
-            stride: row_bytes,
-        })
-    })();
-    result
+    let mut ring = ReadbackRing::default();
+    ring.submit_format(device, src, (), Some(DXGI_FORMAT_B8G8R8A8_UNORM))?;
+    let Some(frame) = ring.take()? else {
+        unreachable!("one readback was submitted")
+    };
+    let (width, height, stride) = (frame.width, frame.height, frame.stride);
+    Ok(BgraReadback {
+        bytes: ring.bytes,
+        width,
+        height,
+        stride,
+    })
 }
 
 #[cfg(test)]
@@ -698,6 +949,73 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn nv12_pool_honors_cached_views_and_external_holders() {
+        if std::env::var_os("CI").is_some() {
+            return;
+        }
+        let Ok((device, _)) = d3d11::create_device() else {
+            return;
+        };
+        let mut converter = VideoConverter::new(&device, 64, 64, 64, 64).unwrap();
+        let mut input_pool = d3d11::BgraTexturePool::default();
+        let input = input_pool.acquire(&device, 64, 64).unwrap();
+        use windows::Win32::Media::MediaFoundation::{MFCreateDXGISurfaceBuffer, MFCreateSample};
+        crate::windows::mft_probe::ensure_mf_started().unwrap();
+        let held: Vec<_> = (0..6)
+            .map(|_| {
+                let texture = converter.convert(&input).unwrap();
+                let identity = texture.as_raw();
+                // SAFETY: this is an NV12 surface on the live shared D3D device.
+                let sample = unsafe {
+                    let buffer =
+                        MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &texture, 0, false)
+                            .unwrap();
+                    let sample = MFCreateSample().unwrap();
+                    sample.AddBuffer(&buffer).unwrap();
+                    sample
+                };
+                (identity, sample)
+            })
+            .collect();
+        let ids: Vec<_> = held.iter().map(|(identity, _)| *identity).collect();
+        for (i, identity) in ids.iter().enumerate() {
+            assert!(!ids[..i].contains(identity));
+        }
+        let overflow = converter.convert(&input).unwrap();
+        assert!(!ids.contains(&overflow.as_raw()));
+        let input_ptr = input.as_raw();
+        drop(held);
+        drop(input);
+        for _ in 0..30 {
+            let input = input_pool.acquire(&device, 64, 64).unwrap();
+            assert_eq!(input.as_raw(), input_ptr);
+            assert!(ids.contains(&converter.convert(&input).unwrap().as_raw()));
+        }
+    }
+
+    #[test]
+    fn staging_ring_preserves_order_and_metadata_across_resize() {
+        let (device, _) = d3d11::create_device_for_tests().expect("WARP device");
+        let mut ring = ReadbackRing::default();
+        let small = d3d11::create_bgra_texture(&device, 16, 16).unwrap();
+        let large = d3d11::create_bgra_texture(&device, 32, 16).unwrap();
+        ring.submit(&device, &small, 10).unwrap();
+        assert_eq!(ring.len(), 1);
+        ring.submit(&device, &large, 20).unwrap();
+        let first = ring.take().unwrap().unwrap();
+        assert_eq!((first.metadata, first.width, first.height), (10, 16, 16));
+        assert_eq!(first.bytes.len(), 16 * 16 * 4);
+        let second = ring.take().unwrap().unwrap();
+        assert_eq!((second.metadata, second.width, second.height), (20, 32, 16));
+        assert_eq!(second.bytes.len(), 32 * 16 * 4);
+        assert!(ring.take().unwrap().is_none());
+        let ptr = ring.bytes.as_ptr();
+        ring.submit(&device, &small, 30).unwrap();
+        let third = ring.take().unwrap().unwrap();
+        assert_eq!(third.bytes.as_ptr(), ptr);
     }
 
     #[test]

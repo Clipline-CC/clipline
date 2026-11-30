@@ -1,7 +1,16 @@
 use super::*;
 
 pub fn enumerate_audio_devices() -> Result<AudioDeviceList, CaptureError> {
-    init_com()?;
+    std::thread::Builder::new()
+        .name("clipline-audio-devices".into())
+        .spawn(enumerate_in_mta)
+        .map_err(|error| CaptureError::Init(format!("spawn WASAPI enumeration: {error}")))?
+        .join()
+        .map_err(|_| CaptureError::Init("WASAPI enumeration worker panicked".into()))?
+}
+
+fn enumerate_in_mta() -> Result<AudioDeviceList, CaptureError> {
+    let _com = init_com()?;
     // SAFETY: standard MMDevice enumeration; all COM results are checked.
     unsafe {
         let enumerator: IMMDeviceEnumerator =
@@ -108,20 +117,86 @@ pub(crate) fn utf16z_from_buf(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
-/// Best-effort COM init (MTA); an STA thread is fine too.
-pub(crate) fn init_com() -> Result<(), CaptureError> {
-    // SAFETY: CoInitializeEx is safe to call repeatedly per thread.
+/// Owns a COM initialization on the current thread. COM must be uninitialized
+/// on that thread, so the guard cannot be sent to another thread.
+pub(super) struct ComMtaGuard(std::marker::PhantomData<*mut ()>);
+
+pub(super) fn init_com() -> Result<ComMtaGuard, CaptureError> {
+    // SAFETY: a successful initialization on this thread is balanced by the guard.
     let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    if hr.is_ok() || hr == RPC_E_CHANGED_MODE {
-        Ok(())
+    if hr == S_OK || hr == S_FALSE {
+        Ok(ComMtaGuard(std::marker::PhantomData))
     } else {
-        Err(CaptureError::Init(format!("CoInitializeEx: {hr}")))
+        Err(CaptureError::Init(format!(
+            "WASAPI requires an MTA thread (CoInitializeEx: {hr})"
+        )))
+    }
+}
+
+impl Drop for ComMtaGuard {
+    fn drop(&mut self) {
+        // SAFETY: this guard owns one successful COM initialization on this thread.
+        unsafe { CoUninitialize() };
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_com_init_balances_both_successful_calls() {
+        std::thread::spawn(|| {
+            use windows::Win32::Foundation::{S_FALSE, S_OK};
+            use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoUninitialize};
+
+            {
+                let _first = init_com().unwrap();
+                let _second = init_com().unwrap();
+            }
+
+            // SAFETY: this is a fresh test thread; balance a successful call below.
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            if hr == S_OK || hr == S_FALSE {
+                // SAFETY: the STA initialization above succeeded on this thread.
+                unsafe { CoUninitialize() };
+            }
+            assert_eq!(hr, S_OK, "the MTA scopes must both have been released");
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn changed_mode_keeps_the_callers_sta_initialized() {
+        std::thread::spawn(|| {
+            use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
+
+            // SAFETY: initialize STA on this new test thread and balance it below.
+            let first = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            assert_eq!(first, S_OK);
+            let mta = init_com();
+            let refused = mta.is_err();
+            drop(mta);
+
+            // SAFETY: a second STA initialization succeeds on this test thread.
+            let second = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            if second == S_OK || second == S_FALSE {
+                // SAFETY: the second initialization succeeded, and S_FALSE
+                // also confirms the first one is still active.
+                unsafe {
+                    CoUninitialize();
+                    if second == S_FALSE {
+                        CoUninitialize();
+                    }
+                }
+            }
+            assert!(refused);
+            assert_eq!(second, S_FALSE);
+        })
+        .join()
+        .unwrap();
+    }
 
     #[test]
     fn enumerates_audio_endpoints_when_available() {

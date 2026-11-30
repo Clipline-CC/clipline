@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 /// Owns one successful `IAudioCaptureClient::GetBuffer` packet until it is
 /// released back to WASAPI.
@@ -57,6 +58,7 @@ impl From<windows::core::Error> for DrainFailure {
 
 struct WasapiPcmCapture {
     device: Option<ActivatedDevice>,
+    retry_result: Option<Receiver<Result<StartedClient, CaptureError>>>,
     clock: RelativeClock,
     channels: u16,
     sample_format: SampleFormat,
@@ -66,6 +68,7 @@ struct WasapiPcmCapture {
     volume: f32,
     level: AudioLevelAccumulator,
     resampler: Option<StereoResampler>,
+    scratch: PcmScratch,
     discontinuity_fade: DiscontinuityFade,
     packet_timeline: DevicePacketTimeline,
     reactivation: DeviceReactivation,
@@ -76,8 +79,46 @@ struct WasapiPcmCapture {
     discontinuity_diagnostics: DiagnosticRateLimiter,
     late_audio_diagnostics: DiagnosticRateLimiter,
     device_diagnostics: DiagnosticRateLimiter,
+    // The active device and the retry receiver must drop before COM.
+    com: ComMtaGuard,
 }
 
+#[derive(Default)]
+struct PcmScratch {
+    decoded: Vec<f32>,
+    downmixed: Vec<f32>,
+    resampled: Vec<f32>,
+}
+
+impl PcmScratch {
+    fn prepare_stereo(
+        &mut self,
+        mode: EndpointMode,
+        channels: u16,
+        resampler: Option<&mut StereoResampler>,
+    ) -> &mut [f32] {
+        let stereo = match mode {
+            EndpointMode::InputCapture(WasapiChannelMode::Mono) => {
+                extract_mono_centered_into(&self.decoded, channels, &mut self.downmixed);
+                &mut self.downmixed
+            }
+            _ if channels == 2 => &mut self.decoded,
+            _ => {
+                extract_stereo_into(&self.decoded, channels, &mut self.downmixed);
+                &mut self.downmixed
+            }
+        };
+        if let Some(resampler) = resampler {
+            resampler.resample_into(stereo, &mut self.resampled);
+            &mut self.resampled
+        } else {
+            stereo
+        }
+    }
+}
+
+/// A pollable WASAPI source. Construct, poll and drop it on a worker thread
+/// that can join the COM multithreaded apartment.
 pub struct WasapiLoopback {
     pcm: WasapiPcmCapture,
     opus: OpusFrameEncoder,
@@ -129,9 +170,14 @@ impl WasapiPcmCapture {
         )
     }
 
-    fn start(target: EndpointTarget, clock: RelativeClock, volume: f64) -> Result<Self, CaptureError> {
-        let device = target.activate()?;
-        Ok(Self::from_target(target, Some(device), clock, volume))
+    fn start(
+        target: EndpointTarget,
+        clock: RelativeClock,
+        volume: f64,
+    ) -> Result<Self, CaptureError> {
+        let com = init_com()?;
+        let device = target.activate(&com)?;
+        Ok(Self::from_target(target, Some(device), clock, volume, com))
     }
 
     fn start_resilient(
@@ -139,12 +185,13 @@ impl WasapiPcmCapture {
         clock: RelativeClock,
         volume: f64,
     ) -> Result<Self, CaptureError> {
-        let device = match target.activate() {
+        let com = init_com()?;
+        let device = match target.activate(&com) {
             Ok(device) => Some(device),
             Err(CaptureError::DeviceLost(_)) => None,
             Err(error) => return Err(error),
         };
-        Ok(Self::from_target(target, device, clock, volume))
+        Ok(Self::from_target(target, device, clock, volume, com))
     }
 
     fn from_target(
@@ -152,6 +199,7 @@ impl WasapiPcmCapture {
         device: Option<ActivatedDevice>,
         clock: RelativeClock,
         volume: f64,
+        com: ComMtaGuard,
     ) -> Self {
         // Anchor the audio timeline at the clock origin (recording
         // start): the gap fill turns any lead-in before the first
@@ -167,6 +215,7 @@ impl WasapiPcmCapture {
         }
         Self {
             device,
+            retry_result: None,
             clock,
             channels: mix.map_or(2, |mix| mix.channels),
             sample_format: mix.map_or(SampleFormat::Float32, |mix| mix.sample_format),
@@ -179,6 +228,7 @@ impl WasapiPcmCapture {
                 (mix.sample_rate != OPUS_SAMPLE_RATE)
                     .then(|| StereoResampler::new(mix.sample_rate, OPUS_SAMPLE_RATE))
             }),
+            scratch: PcmScratch::default(),
             discontinuity_fade: DiscontinuityFade::new(),
             packet_timeline: DevicePacketTimeline::new(),
             reactivation,
@@ -189,6 +239,7 @@ impl WasapiPcmCapture {
             discontinuity_diagnostics: DiagnosticRateLimiter::new(Duration::from_secs(30)),
             late_audio_diagnostics: DiagnosticRateLimiter::new(Duration::from_secs(30)),
             device_diagnostics: DiagnosticRateLimiter::new(Duration::from_secs(30)),
+            com,
         }
     }
 
@@ -197,9 +248,7 @@ impl WasapiPcmCapture {
     /// outage, and the next live packet re-anchors on its QPC timestamp.
     fn install_device(&mut self, device: ActivatedDevice) {
         let mix = device.mix;
-        if let Some(previous) = self.device.take() {
-            previous.stop();
-        }
+        debug_assert!(self.device.is_none());
         self.device = Some(device);
         self.channels = mix.channels;
         self.sample_format = mix.sample_format;
@@ -207,12 +256,14 @@ impl WasapiPcmCapture {
             .then(|| StereoResampler::new(mix.sample_rate, OPUS_SAMPLE_RATE));
         self.discontinuity_fade.restart();
         self.packet_timeline.require_timestamp_anchor();
+        self.assembler.reset_source_clock_correction();
         self.last_device_packet_at = Instant::now();
     }
 
     /// Mark the endpoint dead after a recoverable WASAPI failure. The poll
     /// loop keeps running on synthesized silence until re-activation works.
     fn note_device_lost(&mut self, code: HRESULT) {
+        drop(self.device.take());
         let now = Instant::now();
         let first_failure = self.reactivation.note_lost(now);
         self.last_device_hresult = code.0;
@@ -234,30 +285,55 @@ impl WasapiPcmCapture {
     }
 
     fn retry_device_if_due(&mut self, now: Instant) {
-        if !self.reactivation.retry_due(now) {
-            return;
-        }
-        match self.target.activate() {
-            Ok(device) => {
-                let recovered_at = Instant::now();
-                let outage = self.reactivation.note_recovered(recovered_at);
+        if let Some(receiver) = &self.retry_result {
+            let device = match receiver.try_recv() {
+                Ok(result) => result
+                    .and_then(|client| client.into_capture(&self.com))
+                    .ok(),
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => None,
+            };
+            self.retry_result = None;
+            if let Some(device) = device {
+                let outage = self.reactivation.note_recovered(Instant::now());
                 self.install_device(device);
                 emit_diagnostic(CaptureDiagnostic::WasapiDeviceRecovered {
                     source: self.diagnostic_source.clone(),
                     outage_ms: outage.map_or(0, |outage| outage.as_millis() as u64),
                 });
+            } else {
+                self.note_retry_failed();
             }
-            Err(_) => {
-                let failed_at = Instant::now();
-                self.reactivation.note_retry_failed(failed_at);
-                if let Some(suppressed_since_last) = self.device_diagnostics.observe(failed_at) {
-                    emit_diagnostic(CaptureDiagnostic::WasapiDeviceLost {
-                        source: self.diagnostic_source.clone(),
-                        hresult: self.last_device_hresult,
-                        suppressed_since_last,
-                    });
-                }
-            }
+            return;
+        }
+        if !self.reactivation.retry_due(now) {
+            return;
+        }
+        let target = self.target.clone();
+        let (sender, receiver) = mpsc::sync_channel(0);
+        let worker = std::thread::Builder::new()
+            .name("clipline-wasapi-retry".into())
+            .spawn(move || {
+                let Ok(com) = init_com() else { return };
+                // Hand off directly or drop the client here if capture ended.
+                let _ = sender.send(target.start_client(&com));
+            });
+        if worker.is_ok() {
+            self.retry_result = Some(receiver);
+        } else {
+            self.note_retry_failed();
+        }
+    }
+
+    fn note_retry_failed(&mut self) {
+        let now = Instant::now();
+        self.reactivation.note_retry_failed(now);
+        if let Some(suppressed_since_last) = self.device_diagnostics.observe(now) {
+            emit_diagnostic(CaptureDiagnostic::WasapiDeviceLost {
+                source: self.diagnostic_source.clone(),
+                hresult: self.last_device_hresult,
+                suppressed_since_last,
+            });
         }
     }
 
@@ -265,16 +341,24 @@ impl WasapiPcmCapture {
         self.level.take()
     }
 
-    fn decode_samples(&self, data: *const u8, frames: u32) -> Result<Vec<f32>, CaptureError> {
+    fn decode_samples(
+        &mut self,
+        data: *const u8,
+        frames: u32,
+        silent: bool,
+    ) -> Result<(), CaptureError> {
         let sample_count = (frames as usize)
             .checked_mul(self.channels as usize)
             .ok_or_else(|| CaptureError::DeviceLost("WASAPI sample count overflow".into()))?;
+        if silent || sample_count == 0 {
+            self.scratch.decoded.clear();
+            self.scratch.decoded.resize(sample_count, 0.0);
+            return Ok(());
+        }
         let byte_len = sample_count
             .checked_mul(self.sample_format.bytes_per_sample())
+            .filter(|&len| len <= isize::MAX as usize)
             .ok_or_else(|| CaptureError::DeviceLost("WASAPI buffer size overflow".into()))?;
-        if byte_len == 0 {
-            return Ok(Vec::new());
-        }
         if data.is_null() {
             return Err(CaptureError::DeviceLost(
                 "WASAPI returned a null non-silent buffer".into(),
@@ -284,29 +368,16 @@ impl WasapiPcmCapture {
         // ReleaseBuffer. A u8 slice has alignment one; typed decoding below
         // copies fixed-size little-endian arrays and never assumes alignment.
         let bytes = unsafe { std::slice::from_raw_parts(data, byte_len) };
-        decode_sample_bytes(bytes, self.sample_format, sample_count)
-            .map_err(|message| CaptureError::DeviceLost(message.into()))
+        decode_sample_bytes(
+            bytes,
+            self.sample_format,
+            sample_count,
+            &mut self.scratch.decoded,
+        )
+        .map_err(|message| CaptureError::DeviceLost(message.into()))
     }
 
-    fn stereo_samples(&mut self, samples: &[f32]) -> Vec<f32> {
-        let mut stereo = match self.mode {
-            EndpointMode::OutputLoopback
-            | EndpointMode::InputCapture(WasapiChannelMode::Stereo) => {
-                extract_stereo(samples, self.channels)
-            }
-            EndpointMode::InputCapture(WasapiChannelMode::Mono) => {
-                extract_mono_centered(samples, self.channels)
-            }
-        };
-        if let Some(resampler) = &mut self.resampler {
-            stereo = resampler.resample(&stereo);
-        }
-        apply_gain(&mut stereo, self.volume);
-        stereo
-    }
-
-    fn push_timed_stereo(&mut self, pts_s: f64, stereo: &[f32]) {
-        let outcome = self.assembler.push_chunk(pts_s, stereo);
+    fn report_late_audio(&mut self, outcome: PcmPushOutcome) {
         if let Some(correction_s) = outcome.late_reanchor_s {
             if let Some(suppressed_since_last) = self.late_audio_diagnostics.observe(Instant::now())
             {
@@ -360,29 +431,28 @@ impl WasapiPcmCapture {
                 let timestamp_valid = wasapi_timestamp_valid(flags);
                 let data_discontinuous = wasapi_data_discontinuous(flags);
                 let pts_s = timestamp_valid.then(|| self.clock.pts_s(qpc_100ns as i64));
-                let sample_count = (frames as usize)
-                    .checked_mul(self.channels as usize)
-                    .ok_or_else(|| CaptureError::DeviceLost("WASAPI sample count overflow".into()));
-                let samples = if flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 {
-                    sample_count.map(|count| vec![0.0; count])
-                } else {
-                    self.decode_samples(data as *const u8, frames)
-                };
+                let silent = flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0;
+                let decoded = self.decode_samples(data, frames, silent);
                 packet.release()?;
-                let samples = samples.map_err(DrainFailure::Fatal)?;
-                let mut stereo = self.stereo_samples(&samples);
+                decoded.map_err(DrainFailure::Fatal)?;
                 if data_discontinuous {
                     self.discontinuity_fade.restart();
                     self.packet_timeline.require_timestamp_anchor();
+                    self.reset_resampler_history();
                 }
-                self.discontinuity_fade.apply(&mut stereo);
-                self.level.add(&stereo);
+                let stereo =
+                    self.scratch
+                        .prepare_stereo(self.mode, self.channels, self.resampler.as_mut());
+                apply_gain(stereo, self.volume);
+                self.discontinuity_fade.apply(stereo);
+                self.level.add(stereo);
                 match self.packet_timeline.placement(pts_s) {
                     DevicePacketPlacement::Timestamped(anchor_pts_s) => {
-                        self.push_timed_stereo(anchor_pts_s, &stereo);
+                        let outcome = self.assembler.push_chunk(anchor_pts_s, stereo);
+                        self.report_late_audio(outcome);
                     }
                     DevicePacketPlacement::Contiguous => {
-                        self.assembler.push_contiguous_chunk(&stereo);
+                        self.assembler.push_contiguous_chunk(stereo);
                     }
                 }
                 if data_discontinuous {
@@ -400,6 +470,26 @@ impl WasapiPcmCapture {
         Ok(())
     }
 
+    fn reset_resampler_history(&mut self) {
+        if let Some(resampler) = &mut self.resampler {
+            resampler.reset();
+        }
+    }
+
+    fn finish_resampling(&mut self) {
+        if let Some(resampler) = &mut self.resampler {
+            let tail = &mut self.scratch.resampled;
+            tail.clear();
+            resampler.append_tail(tail);
+            if !tail.is_empty() {
+                apply_gain(tail, self.volume);
+                self.discontinuity_fade.apply(tail);
+                self.level.add(tail);
+                self.assembler.push_contiguous_chunk(tail);
+            }
+        }
+    }
+
     fn collect_frames(
         &mut self,
         until_pts_s: f64,
@@ -413,9 +503,13 @@ impl WasapiPcmCapture {
             if let Some(horizon_pts_s) = audio_poll_silence_horizon(until_pts_s) {
                 let idle_s = self.last_device_packet_at.elapsed().as_secs_f64();
                 if self.packet_timeline.note_synthesized_silence(idle_s) {
+                    self.finish_resampling();
+                    self.reset_resampler_history();
                     self.assembler.advance_with_silence(horizon_pts_s);
                 }
             }
+        } else {
+            self.finish_resampling();
         }
         while let Some(frame) = self.assembler.pop_frame() {
             self.queue.push_back(frame);
@@ -616,6 +710,48 @@ mod tests {
     }
 
     #[test]
+    fn pending_reactivation_keeps_polling_silence_and_does_not_retry_again() {
+        let mut pcm = WasapiPcmCapture::from_target(
+            EndpointTarget::OutputLoopback { device_id: None },
+            None,
+            RelativeClock::new(0),
+            1.0,
+            init_com().unwrap(),
+        );
+        let start = Instant::now() - Duration::from_secs(10);
+        pcm.reactivation.note_recovered(start);
+        pcm.reactivation.note_lost(start);
+        pcm.last_device_packet_at = start;
+
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        pcm.retry_result = Some(receiver);
+        assert!(!pcm.poll_frames(0.25).unwrap().is_empty());
+        assert!(pcm.retry_result.is_some());
+        sender
+            .send(Err(CaptureError::Init("retry failed".into())))
+            .unwrap();
+        pcm.poll_frames(0.5).unwrap();
+        assert!(pcm.retry_result.is_none());
+        assert!(!pcm.reactivation.retry_due(Instant::now()));
+    }
+
+    #[test]
+    fn stereo_output_borrows_the_decoded_buffer() {
+        let mut scratch = PcmScratch {
+            decoded: vec![0.2, 0.6],
+            ..Default::default()
+        };
+        let decoded = scratch.decoded.as_ptr();
+        let stereo = scratch.prepare_stereo(EndpointMode::OutputLoopback, 2, None);
+        assert_eq!(stereo.as_ptr(), decoded);
+        assert_eq!(stereo, [0.2, 0.6]);
+
+        let mono =
+            scratch.prepare_stereo(EndpointMode::InputCapture(WasapiChannelMode::Mono), 2, None);
+        assert_eq!(mono, [0.4, 0.4]);
+    }
+
+    #[test]
     fn unavailable_explicit_output_starts_dormant_without_default_fallback() {
         if std::env::var_os("CI").is_some() {
             eprintln!("SKIP: audio endpoint test");
@@ -629,7 +765,10 @@ mod tests {
         )
         .expect("missing endpoint becomes a dormant source");
 
-        assert!(!source.is_live(), "missing endpoint must not capture default");
+        assert!(
+            !source.is_live(),
+            "missing endpoint must not capture default"
+        );
         std::thread::sleep(Duration::from_millis(120));
         assert!(
             !source.poll_packets(0.2).unwrap().is_empty(),
@@ -659,6 +798,7 @@ mod tests {
 
         pcm.note_device_lost(AUDCLNT_E_DEVICE_INVALIDATED);
         assert!(!pcm.reactivation.is_live());
+        assert!(pcm.device.is_none());
         pcm.poll_frames(1.0)
             .expect("poll during outage must not error");
         assert!(
@@ -666,8 +806,11 @@ mod tests {
             "retry interval has not elapsed"
         );
 
-        std::thread::sleep(DEVICE_REACTIVATION_RETRY_INTERVAL + Duration::from_millis(200));
-        pcm.poll_frames(2.0).expect("retry poll");
+        let deadline = Instant::now() + DEVICE_REACTIVATION_RETRY_INTERVAL + Duration::from_secs(5);
+        while !pcm.reactivation.is_live() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            pcm.poll_frames(2.0).expect("retry poll");
+        }
         assert!(
             pcm.reactivation.is_live(),
             "retry must re-activate the endpoint"

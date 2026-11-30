@@ -4,7 +4,6 @@ use super::*;
 /// the enum varies; the wire value is stable.
 pub(crate) const H264_PROFILE_HIGH: u32 = 100;
 pub(crate) const MFT_EVENT_TIMEOUT: Duration = Duration::from_secs(10);
-pub(crate) const MFT_EVENT_POLL_INTERVAL: Duration = Duration::from_millis(2);
 
 pub(crate) fn take_and_clear_manually_drop_option<T>(slot: &mut ManuallyDrop<Option<T>>) -> Option<T> {
     // SAFETY: the value is immediately replaced with `None`, so the owner can
@@ -68,6 +67,51 @@ impl Drop for OwnedMftOutputBuffer {
             ManuallyDrop::drop(&mut self.raw.pEvents);
         }
     }
+}
+
+pub(super) fn h264_mft_packet(
+    sample: &IMFSample,
+    fps: u32,
+    sps_pps: &mut Option<H264ParameterSets>,
+) -> Result<EncodedPacket, EncodeError> {
+    // SAFETY: the contiguous buffer remains locked while the Annex B slice
+    // is read. Every successful lock is unlocked before returning.
+    let (data, idr, params) = unsafe {
+        let buffer = sample.ConvertToContiguousBuffer().map_err(backend)?;
+        let mut ptr = std::ptr::null_mut();
+        let mut len = 0u32;
+        buffer
+            .Lock(&mut ptr, None, Some(&mut len))
+            .map_err(backend)?;
+        if ptr.is_null() || len as usize > isize::MAX as usize {
+            let _ = buffer.Unlock();
+            return Err(EncodeError::Backend("invalid MFT output buffer".into()));
+        }
+        let bytes = std::slice::from_raw_parts(ptr, len as usize);
+        let packet = crate::annexb::h264_access_unit(bytes, sps_pps.is_none());
+        buffer.Unlock().map_err(backend)?;
+        packet
+    };
+    if params.is_some() {
+        *sps_pps = params;
+    }
+    // SAFETY: attribute getters on a live output sample.
+    let (pts_s, duration_s, clean_point) = unsafe {
+        (
+            sample.GetSampleTime().map_err(backend)? as f64 / 1e7,
+            sample
+                .GetSampleDuration()
+                .map(|ticks| ticks as f64 / 1e7)
+                .unwrap_or(1.0 / f64::from(fps)),
+            sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) == 1,
+        )
+    };
+    Ok(EncodedPacket {
+        data,
+        pts_s,
+        duration_s,
+        is_keyframe: idr || clean_point,
+    })
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -107,6 +107,26 @@ use super::recorder::Recorder;
 
 
     #[test]
+    fn queued_audio_does_not_count_as_video_dropped_before_the_first_keyframe() {
+        struct SilentEncoder;
+
+        impl crate::traits::Encoder for SilentEncoder {
+            fn encode(&mut self, _: &crate::traits::Frame) -> Result<Vec<EncodedPacket>, crate::traits::EncodeError> {
+                Ok(Vec::new())
+            }
+
+            fn track_config(&self) -> clipline_mp4::VideoTrackConfig {
+                MockEncoder::new(30, 30).track_config()
+            }
+        }
+
+        let mut rec = Recorder::new(MockCapture::new(2, 30), SilentEncoder, usize::MAX)
+            .with_audio(Box::new(MockAudioSource::new(48_000, 20)));
+        rec.run_to_end().unwrap();
+        assert_eq!(rec.ring_len(), 0);
+    }
+
+    #[test]
     fn short_stream_without_initial_keyframe_is_reported() {
         let mut rec = Recorder::new(
             MockCapture::new(1, 30),

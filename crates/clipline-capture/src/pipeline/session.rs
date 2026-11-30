@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::io::{self, Seek, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,6 +14,50 @@ use super::mux::write_memory_replay_segment;
 pub trait WriteSeek: Write + Seek + Send {}
 
 impl<T: Write + Seek + Send> WriteSeek for T {}
+
+pub(crate) trait SyncWriteSeek: WriteSeek {
+    fn sync_data(&self) -> io::Result<()>;
+}
+
+impl SyncWriteSeek for std::fs::File {
+    fn sync_data(&self) -> io::Result<()> {
+        std::fs::File::sync_data(self)
+    }
+}
+
+impl SyncWriteSeek for io::Cursor<Vec<u8>> {
+    fn sync_data(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Keeps the generic public writer API while making direct File targets durable.
+pub(crate) struct FullSessionTarget<W>(pub(crate) W);
+
+impl<W: Write> Write for FullSessionTarget<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl<W: Seek> Seek for FullSessionTarget<W> {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+impl<W: WriteSeek + 'static> SyncWriteSeek for FullSessionTarget<W> {
+    fn sync_data(&self) -> io::Result<()> {
+        if let Some(file) = (&self.0 as &dyn Any).downcast_ref::<std::fs::File>() {
+            return SyncWriteSeek::sync_data(file);
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug)]
 pub struct FullSessionSummary {
@@ -46,7 +91,7 @@ pub(crate) enum FullSessionWriteMsg {
 }
 
 pub(crate) fn spawn_full_session_writer(
-    target: Box<dyn WriteSeek>,
+    target: Box<dyn SyncWriteSeek>,
     max_queue_segments: usize,
 ) -> io::Result<(
     SyncSender<FullSessionWriteMsg>,
@@ -82,12 +127,12 @@ pub(crate) fn finish_full_session_writer(sink: FullSessionSink) -> io::Result<()
 }
 
 pub(crate) fn full_session_writer_loop(
-    target: Box<dyn WriteSeek>,
+    target: Box<dyn SyncWriteSeek>,
     rx: Receiver<FullSessionWriteMsg>,
     queued_bytes: Arc<AtomicUsize>,
 ) {
     let mut target = Some(target);
-    let mut writer: Option<HybridMp4Writer<Box<dyn WriteSeek>>> = None;
+    let mut writer: Option<HybridMp4Writer<Box<dyn SyncWriteSeek>>> = None;
     let mut timeline_origin_s = None;
     let mut first_error: Option<io::Error> = None;
     while let Ok(msg) = rx.recv() {
@@ -113,7 +158,9 @@ pub(crate) fn full_session_writer_loop(
                 let result = if let Some(e) = first_error.take() {
                     Err(e)
                 } else if let Some(writer) = writer.take() {
-                    writer.finalize().map(|_| ())
+                    writer
+                        .finalize_with_sync(|target| target.sync_data())
+                        .map(|_| ())
                 } else {
                     Ok(())
                 };
@@ -125,8 +172,8 @@ pub(crate) fn full_session_writer_loop(
 }
 
 pub(crate) fn write_full_session_segment(
-    target: &mut Option<Box<dyn WriteSeek>>,
-    writer: &mut Option<HybridMp4Writer<Box<dyn WriteSeek>>>,
+    target: &mut Option<Box<dyn SyncWriteSeek>>,
+    writer: &mut Option<HybridMp4Writer<Box<dyn SyncWriteSeek>>>,
     timeline_origin_s: &mut Option<f64>,
     video_cfg: VideoTrackConfig,
     audio_cfgs: Vec<AudioTrackConfig>,

@@ -21,7 +21,7 @@ use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::Win32::UI::WindowsAndMessaging::IsIconic;
 
 use super::nv12::read_bgra;
-use super::wgc::{create_item, winrt_device};
+use super::wgc::{create_item, init_winrt, winrt_device};
 use super::{d3d11, is_windows_11_or_later, window_process_id};
 use crate::traits::CaptureError;
 use crate::window_picker::{
@@ -53,6 +53,7 @@ pub fn capture_window_preview(
         return Ok(None);
     }
 
+    let _apartment = init_winrt()?;
     let init = |e: windows::core::Error| CaptureError::Init(e.to_string());
     // SAFETY: CreateForWindow only reads the handle validated above.
     let item = create_item(|interop| unsafe { interop.CreateForWindow(hwnd) })?;

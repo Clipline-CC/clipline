@@ -7,28 +7,55 @@
 /// 3- and 4-byte start codes; bytes before the first start code are
 /// ignored (there is no NAL to attribute them to).
 pub fn split_annexb(data: &[u8]) -> Vec<&[u8]> {
-    let mut starts = Vec::new(); // (payload_start, code_start)
-    let mut i = 0;
-    while i + 2 < data.len() {
-        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+    annexb_units(data).collect()
+}
+
+pub(crate) fn annexb_units(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut starts = data
+        .windows(3)
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == [0, 0, 1])
+        .map(|(i, _)| {
             let code_start = if i > 0 && data[i - 1] == 0 { i - 1 } else { i };
-            starts.push((i + 3, code_start));
-            i += 3;
-        } else {
-            i += 1;
+            (i + 3, code_start)
+        })
+        .peekable();
+    std::iter::from_fn(move || {
+        let (payload, _) = starts.next()?;
+        let end = starts.peek().map_or(data.len(), |&(_, code)| code);
+        Some(data.get(payload..end).unwrap_or_default())
+    })
+    .filter(|unit| !unit.is_empty())
+}
+
+pub(crate) type H264ParameterSets = (Vec<u8>, Vec<u8>);
+
+pub(crate) fn h264_access_unit(
+    annexb: &[u8],
+    capture_params: bool,
+) -> (Vec<u8>, bool, Option<H264ParameterSets>) {
+    let mut out = Vec::with_capacity(annexb.len());
+    let mut sps = None;
+    let mut pps = None;
+    let mut idr = false;
+    for unit in annexb_units(annexb) {
+        match nal_type(unit) {
+            7 if capture_params => {
+                sps.get_or_insert(unit);
+            }
+            8 if capture_params => {
+                pps.get_or_insert(unit);
+            }
+            7..=9 => {}
+            kind => {
+                idr |= kind == 5;
+                out.extend_from_slice(&(unit.len() as u32).to_be_bytes());
+                out.extend_from_slice(unit);
+            }
         }
     }
-    let mut units = Vec::with_capacity(starts.len());
-    for (idx, &(payload, _)) in starts.iter().enumerate() {
-        let end = starts
-            .get(idx + 1)
-            .map(|&(_, code)| code)
-            .unwrap_or(data.len());
-        if payload < end {
-            units.push(&data[payload..end]);
-        }
-    }
-    units
+    let params = sps.zip(pps).map(|(sps, pps)| (sps.to_vec(), pps.to_vec()));
+    (out, idr, params)
 }
 
 /// H.264 nal_unit_type (low 5 bits of the first byte).
@@ -155,6 +182,19 @@ mod tests {
             expected.extend_from_slice(u);
         }
         assert_eq!(avcc, expected);
+    }
+
+    #[test]
+    fn h264_access_unit_extracts_configuration_and_packet_together() {
+        let au = annexb(&[AUD, PPS, SPS, SPS, SEI, IDR]);
+        let (data, is_keyframe, params) = h264_access_unit(&au, true);
+        assert!(is_keyframe);
+        assert_eq!(params, Some((SPS.to_vec(), PPS.to_vec())));
+        assert_eq!(data, annexb_to_avcc(&au));
+        let (data, is_keyframe, params) = h264_access_unit(&au, false);
+        assert!(is_keyframe);
+        assert!(params.is_none());
+        assert_eq!(data, annexb_to_avcc(&au));
     }
 
     #[test]

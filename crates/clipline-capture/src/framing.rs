@@ -8,19 +8,32 @@
 //! - [`IvfFramer`] reads the IVF container FFmpeg wraps AV1 in, yielding one
 //!   temporal unit per IVF frame.
 
+use std::fmt;
+
 /// A stateful framer: feed stdout bytes, get complete access units; `flush`
 /// releases the final unit at end of stream (no trailing delimiter).
 pub trait AccessUnitFramer: Send {
-    fn push(&mut self, bytes: &[u8]) -> Vec<Vec<u8>>;
+    fn push(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, FramerOverflow>;
     fn flush(&mut self) -> Option<Vec<u8>>;
 }
 
 /// Hard ceiling on a framer's pending buffer. A single access unit / temporal
-/// unit at Clipline's resolutions and bitrates is well under this; exceeding it
-/// means the subprocess output is malformed (no NAL boundary, or a bogus IVF
-/// frame length), so the buffer is dropped to avoid unbounded growth on the
-/// long-lived reader thread (an availability guard, not a normal path).
+/// unit at Clipline's resolutions and bitrates is well under this.
 const MAX_FRAMER_BUFFER: usize = 32 * 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct FramerOverflow;
+
+impl fmt::Display for FramerOverflow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "access unit framer exceeded its {MAX_FRAMER_BUFFER}-byte buffer limit"
+        )
+    }
+}
+
+impl std::error::Error for FramerOverflow {}
 
 /// H.264/HEVC Annex B framer. An access unit is the run of NALs belonging to
 /// one picture; parameter sets / SEI that follow belong to the next unit.
@@ -219,18 +232,13 @@ fn classify_hevc_nal(nal: &[u8], complete: bool) -> Option<NalKind> {
 }
 
 impl AccessUnitFramer for AnnexBFramer {
-    fn push(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
-        if self
-            .buf
-            .len()
-            .checked_add(bytes.len())
-            .is_none_or(|total| total > MAX_FRAMER_BUFFER)
-        {
+    fn push(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, FramerOverflow> {
+        if bytes.len() > MAX_FRAMER_BUFFER - self.buf.len() {
             self.reset();
-            return Vec::new();
+            return Err(FramerOverflow);
         }
         self.buf.extend_from_slice(bytes);
-        self.scan_new_start_codes()
+        Ok(self.scan_new_start_codes())
     }
 
     fn flush(&mut self) -> Option<Vec<u8>> {
@@ -273,33 +281,37 @@ impl Default for IvfFramer {
 }
 
 impl AccessUnitFramer for IvfFramer {
-    fn push(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
+    fn push(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, FramerOverflow> {
+        if bytes.len() > MAX_FRAMER_BUFFER - self.buf.len() {
+            self.buf.clear();
+            return Err(FramerOverflow);
+        }
         self.buf.extend_from_slice(bytes);
         let mut units = Vec::new();
+        let mut consumed = 0;
         if !self.header_consumed {
             if self.buf.len() < IVF_FILE_HEADER_LEN {
-                return units;
+                return Ok(units);
             }
-            self.buf.drain(..IVF_FILE_HEADER_LEN);
+            consumed = IVF_FILE_HEADER_LEN;
             self.header_consumed = true;
         }
-        loop {
-            if self.buf.len() < IVF_FRAME_HEADER_LEN {
-                break;
-            }
-            let size = u32::from_le_bytes(self.buf[0..4].try_into().unwrap()) as usize;
-            if size > MAX_FRAMER_BUFFER {
-                self.buf.clear(); // bogus frame length: malformed, can't resync
-                break;
+        while self.buf.len() - consumed >= IVF_FRAME_HEADER_LEN {
+            let frame = &self.buf[consumed..];
+            let size = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
+            if size > MAX_FRAMER_BUFFER - IVF_FRAME_HEADER_LEN {
+                self.buf.clear();
+                return Err(FramerOverflow);
             }
             let total = IVF_FRAME_HEADER_LEN + size;
-            if self.buf.len() < total {
+            if frame.len() < total {
                 break;
             }
-            units.push(self.buf[IVF_FRAME_HEADER_LEN..total].to_vec());
-            self.buf.drain(..total);
+            units.push(frame[IVF_FRAME_HEADER_LEN..total].to_vec());
+            consumed += total;
         }
-        units
+        self.buf.drain(..consumed);
+        Ok(units)
     }
 
     fn flush(&mut self) -> Option<Vec<u8>> {
@@ -328,7 +340,7 @@ mod tests {
         stream.extend(sc4(&[0x65, 0x80, 3])); // IDR first slice
         stream.extend(sc4(&[0x41, 0x80, 4])); // P first slice
         stream.extend(sc4(&[0x41, 0x80, 5])); // P first slice (not terminated)
-        let units = f.push(&stream);
+        let units = f.push(&stream).unwrap();
         assert_eq!(units.len(), 2, "third slice waits for the next start code");
         // AU #1 carries SPS+PPS+IDR; AU #2 is the lone P slice.
         assert_eq!(
@@ -346,9 +358,9 @@ mod tests {
         let mut stream = Vec::new();
         stream.extend(sc4(&[0x65, 0x80, 0xAA, 0xBB])); // IDR first slice
         stream.extend(sc4(&[0x41, 0x80, 0xCC])); // P first slice
-                                                 // Split mid-NAL to exercise the streaming buffer.
-        let mut out = f.push(&stream[..6]);
-        out.extend(f.push(&stream[6..]));
+        // Split mid-NAL to exercise the streaming buffer.
+        let mut out = f.push(&stream[..6]).unwrap();
+        out.extend(f.push(&stream[6..]).unwrap());
         assert_eq!(out.len(), 1);
         assert_eq!(out[0], sc4(&[0x65, 0x80, 0xAA, 0xBB]));
     }
@@ -358,8 +370,8 @@ mod tests {
         let stream = [sc4(&[0x65, 0x80, 0xAA]), sc4(&[0x41, 0x80, 0xBB])].concat();
         for split in 1..stream.len() {
             let mut framer = AnnexBFramer::h264();
-            let mut out = framer.push(&stream[..split]);
-            out.extend(framer.push(&stream[split..]));
+            let mut out = framer.push(&stream[..split]).unwrap();
+            out.extend(framer.push(&stream[split..]).unwrap());
             assert_eq!(out, vec![sc4(&[0x65, 0x80, 0xAA])], "split at {split}");
         }
     }
@@ -369,16 +381,17 @@ mod tests {
         let mut framer = AnnexBFramer::h264();
         let chunk = vec![0xFF; 1024];
         for expected_chunks in 1..=32 {
-            assert!(framer.push(&chunk).is_empty());
+            assert!(framer.push(&chunk).unwrap().is_empty());
             assert!(
                 framer.scan_pos >= expected_chunks * chunk.len() - 2,
                 "cursor should remain at the unscanned suffix"
             );
         }
 
-        assert!(framer
-            .push(&vec![0xFF; MAX_FRAMER_BUFFER - framer.buf.len() + 1])
-            .is_empty());
+        assert_eq!(
+            framer.push(&vec![0xFF; MAX_FRAMER_BUFFER - framer.buf.len() + 1]),
+            Err(FramerOverflow)
+        );
         assert!(framer.buf.is_empty(), "oversized generation is discarded");
         assert_eq!(framer.scan_pos, 0);
     }
@@ -389,13 +402,13 @@ mod tests {
         let mut malformed = vec![0xFF; MAX_FRAMER_BUFFER + 1];
         let end = malformed.len();
         malformed[end - 2..].copy_from_slice(&[0, 0]);
-        assert!(framer.push(&malformed).is_empty());
+        assert_eq!(framer.push(&malformed), Err(FramerOverflow));
 
         // These bytes would complete a start code only if the discarded zero
         // suffix survived the reset.
-        assert!(framer.push(&[1, 0x65, 0x80, 0xAA]).is_empty());
+        assert!(framer.push(&[1, 0x65, 0x80, 0xAA]).unwrap().is_empty());
         let valid = [sc4(&[0x65, 0x80, 0xBB]), sc4(&[0x41, 0x80, 0xCC])].concat();
-        let out = framer.push(&valid);
+        let out = framer.push(&valid).unwrap();
 
         assert_eq!(out, vec![sc4(&[0x65, 0x80, 0xBB])]);
     }
@@ -420,15 +433,17 @@ mod tests {
         let second = sc4(&[0x41, 0x80, 5]);
         let third = sc4(&[0x41, 0x80, 6]);
 
-        let units = framer.push(
-            &[
-                first_picture.clone(),
-                between.clone(),
-                second.clone(),
-                third,
-            ]
-            .concat(),
-        );
+        let units = framer
+            .push(
+                &[
+                    first_picture.clone(),
+                    between.clone(),
+                    second.clone(),
+                    third,
+                ]
+                .concat(),
+            )
+            .unwrap();
 
         assert_eq!(units.len(), 2);
         assert_eq!(units[0], first_picture);
@@ -448,8 +463,9 @@ mod tests {
         let second = sc4(&[0x02, 0x01, 0x80, 5]);
         let third = sc4(&[0x02, 0x01, 0x80, 6]);
 
-        let units =
-            framer.push(&[first_picture.clone(), aud.clone(), second.clone(), third].concat());
+        let units = framer
+            .push(&[first_picture.clone(), aud.clone(), second.clone(), third].concat())
+            .unwrap();
 
         assert_eq!(units.len(), 2);
         assert_eq!(units[0], first_picture);
@@ -476,7 +492,7 @@ mod tests {
         let mut stream = ivf_file_header();
         stream.extend(ivf_frame(&[0xAA, 0xBB]));
         stream.extend(ivf_frame(&[0xCC]));
-        let units = f.push(&stream);
+        let units = f.push(&stream).unwrap();
         assert_eq!(units, vec![vec![0xAA, 0xBB], vec![0xCC]]);
     }
 
@@ -486,9 +502,24 @@ mod tests {
         let mut stream = ivf_file_header();
         stream.extend(ivf_frame(&[1, 2, 3, 4]));
         // Header + part of the frame header first.
-        let mut out = f.push(&stream[..IVF_FILE_HEADER_LEN + 6]);
+        let mut out = f.push(&stream[..IVF_FILE_HEADER_LEN + 6]).unwrap();
         assert!(out.is_empty(), "frame not complete yet");
-        out.extend(f.push(&stream[IVF_FILE_HEADER_LEN + 6..]));
+        out.extend(f.push(&stream[IVF_FILE_HEADER_LEN + 6..]).unwrap());
         assert_eq!(out, vec![vec![1, 2, 3, 4]]);
+    }
+
+    #[test]
+    fn ivf_keeps_only_the_partial_tail_after_emitting_a_batch() {
+        let mut framer = IvfFramer::new();
+        let first = ivf_frame(&[1]);
+        let second = ivf_frame(&[2, 3]);
+        let third = ivf_frame(&[4, 5]);
+        let split = third.len() - 1;
+        let stream = [ivf_file_header(), first, second, third[..split].to_vec()].concat();
+
+        assert_eq!(framer.push(&stream).unwrap(), vec![vec![1], vec![2, 3]]);
+        assert_eq!(framer.buf, third[..split]);
+        assert_eq!(framer.push(&third[split..]).unwrap(), vec![vec![4, 5]]);
+        assert!(framer.buf.is_empty());
     }
 }

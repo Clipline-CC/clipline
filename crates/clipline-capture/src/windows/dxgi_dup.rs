@@ -9,7 +9,7 @@
 //! QPC timebase, ddoc §6), and GPU BGRA frames (ddoc §3: pixels stay on the
 //! GPU). Unlike WGC's free-threaded frame pool + callback, duplication is a
 //! pull model on the calling thread: `AcquireNextFrame` blocks up to a timeout,
-//! we copy the read-only (recycled) desktop texture into a fresh BGRA texture
+//! we copy the read-only (recycled) desktop texture into an available BGRA texture
 //! and `ReleaseFrame`. The mouse cursor is NOT composited in v1 — it is often
 //! already in the desktop image (only a hardware-overlay cursor is absent; see
 //! the issue #42 follow-up).
@@ -71,6 +71,7 @@ enum AcquireOutcome {
 pub struct DxgiDuplicationCapture {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
+    textures: d3d11::BgraTexturePool,
     /// Kept so the duplication can be recreated on access loss without
     /// re-enumerating the adapter.
     output: IDXGIOutput1,
@@ -137,6 +138,7 @@ impl DxgiDuplicationCapture {
         Ok(Self {
             device,
             context,
+            textures: d3d11::BgraTexturePool::default(),
             output,
             dupl: Some(dupl),
             needs_seed: true,
@@ -194,7 +196,7 @@ impl DxgiDuplicationCapture {
             self.recreate_duplication();
             return Ok(AcquireOutcome::RetryImmediately);
         }
-        let timeout_ms = wait.as_millis().min(u32::MAX as u128) as u32;
+        let timeout_ms = acquire_timeout_ms(wait);
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         // SAFETY: dupl is live; out-params are valid for the call's duration.
@@ -269,8 +271,10 @@ impl DxgiDuplicationCapture {
         if info.LastPresentTime == 0 && info.AccumulatedFrames == 0 && self.has_emitted() {
             return Ok(AcquireOutcome::RetryImmediately);
         }
-        let copy =
-            d3d11::create_bgra_texture(&self.device, crop.width, crop.height).map_err(dev)?;
+        let copy = self
+            .textures
+            .acquire(&self.device, crop.width, crop.height)
+            .map_err(dev)?;
         d3d11::copy_texture_region(
             &self.context,
             &copy,
@@ -422,6 +426,13 @@ fn duplicate_output(
     })
 }
 
+fn acquire_timeout_ms(wait: Duration) -> u32 {
+    // DXGI interprets u32::MAX as INFINITE.
+    wait.as_nanos()
+        .div_ceil(1_000_000)
+        .min(u128::from(u32::MAX - 1)) as u32
+}
+
 fn is_identity_rotation(rotation: DXGI_MODE_ROTATION) -> bool {
     rotation == DXGI_MODE_ROTATION_IDENTITY || rotation == DXGI_MODE_ROTATION_UNSPECIFIED
 }
@@ -440,6 +451,15 @@ mod tests {
 
     /// An invalid monitor handle is rejected before any device work, so this
     /// runs anywhere (WARP device, headless CI).
+    #[test]
+    fn positive_wait_is_rounded_up_to_a_finite_dxgi_timeout() {
+        assert_eq!(acquire_timeout_ms(Duration::ZERO), 0);
+        assert_eq!(acquire_timeout_ms(Duration::from_nanos(1)), 1);
+        assert_eq!(acquire_timeout_ms(Duration::from_millis(1)), 1);
+        assert_eq!(acquire_timeout_ms(Duration::from_micros(1_500)), 2);
+        assert_eq!(acquire_timeout_ms(Duration::MAX), u32::MAX - 1);
+    }
+
     #[test]
     fn invalid_monitor_handle_is_rejected() {
         let (device, _ctx) = crate::windows::d3d11::create_device_for_tests().expect("device");
