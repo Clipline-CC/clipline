@@ -9,6 +9,12 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr::null_mut;
+use std::sync::{Mutex, MutexGuard};
+
+// Windows Cloud Filter (`cldflt.sys`) races with `0x80070490` (`ERROR_NOT_FOUND`)
+// when multiple tests concurrently register/unregister sync roots using the same
+// test provider identity. Serialize sync-root lifetimes across tests.
+static SYNC_ROOT_LOCK: Mutex<()> = Mutex::new(());
 
 // Layouts from the Windows SDK's cfapi.h.
 #[repr(C)]
@@ -52,10 +58,18 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-pub(super) struct SyncRoot(Vec<u16>);
+pub(super) struct SyncRoot {
+    path: Vec<u16>,
+    // Held through `Drop::drop` (which runs before fields drop) so
+    // `CfUnregisterSyncRoot` finishes before another test registers a root.
+    _guard: MutexGuard<'static, ()>,
+}
 
 impl SyncRoot {
     pub(super) fn register(path: &Path) -> Result<Self, u32> {
+        let guard = SYNC_ROOT_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
         let name: Vec<_> = "Clipline storage test\0".encode_utf16().collect();
         let version = [b'1' as u16, 0];
@@ -90,14 +104,17 @@ impl SyncRoot {
         if result < 0 {
             return Err(result as u32);
         }
-        Ok(Self(path))
+        Ok(Self {
+            path,
+            _guard: guard,
+        })
     }
 }
 
 impl Drop for SyncRoot {
     fn drop(&mut self) {
         // SAFETY: The owned path is the same NUL-terminated string used to register.
-        unsafe { CfUnregisterSyncRoot(self.0.as_ptr()) };
+        unsafe { CfUnregisterSyncRoot(self.path.as_ptr()) };
     }
 }
 
