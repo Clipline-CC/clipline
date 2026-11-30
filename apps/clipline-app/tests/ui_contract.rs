@@ -3382,6 +3382,53 @@ fn review_audio_selection_is_persisted_before_clip_outputs() {
 }
 
 #[test]
+fn review_drift_ticks_keep_a_pending_seek_gate_alive() {
+    let main = read_ui_js("main.js");
+    let timeupdate = main.split("video.addEventListener(\"timeupdate\",").nth(1).unwrap()
+        .split("video.addEventListener(").next().unwrap();
+    let no_instances = timeupdate.find("Object.keys(reviewAudioOutputState.instances).length === 0").unwrap();
+    let no_request = timeupdate.find("!reviewAudioOutputState.request").unwrap();
+    let no_seek = timeupdate.find("!reviewAudioOutputState.transport.videoSeeking").unwrap();
+    let tick = timeupdate.find("dispatchReviewAudioOutput({ type: \"driftTick\" });").unwrap();
+    assert!(no_instances < no_request && no_request < no_seek && no_seek < tick);
+}
+
+#[test]
+fn review_clip_actions_protect_the_foreground_and_current_clip() {
+    let actions = read_ui_js("review-clips.js");
+    for name in ["exportRangeAsClip", "copyClipToClipboard"] {
+        let action = js_function_body(&actions, name);
+        let capture = action.find("captureForegroundWork()").unwrap();
+        let dispatch = action.find("await invoke(").unwrap();
+        assert!(capture < dispatch && action.contains("reviewAsyncWorkStillCurrent("));
+    }
+    let export = js_function_body(&actions, "exportRangeAsClip");
+    assert!(export.contains("!PlayerCore.sameClipPath(clip.path, exportedClip.path)"));
+    assert!(export.contains("forgetGroupCompilations("));
+    let play = js_function_body(&actions, "exportPlayClip");
+    assert!(play.contains("exportPlayInFlight") && play.contains("finally"));
+    let favorite = js_function_body(&actions, "toggleClipFavorite");
+    assert!(favorite.contains("GalleryWindowCore.clipPathKey(clip.path)"));
+    assert!(favorite.contains("{ ...latestClip, favorite:"));
+    assert!(js_function_body(&read_ui_js("library.js"), "replaceClipInCache")
+        .contains("PlayerCore.sameClipPath(clip.path, oldPath)"));
+    let deletion = js_function_body(&actions, "applyDeletion");
+    assert!(deletion.contains("syncGroupReviewHeader();") && deletion.contains("preloadNextGroupMember();"));
+}
+
+#[test]
+fn confirmation_dialogs_reject_overlap_and_dismiss_on_backdrop_click() {
+    let actions = read_ui_js("review-clips.js");
+    for name in ["confirmDeleteDialog", "confirmQuit"] {
+        let confirm = js_function_body(&actions, name);
+        assert!(confirm.contains("if (dlg.open) return Promise.resolve(false);"));
+        assert!(confirm.contains("if (event.target === dlg) finish(false);"));
+        assert!(confirm.contains("dlg.addEventListener(\"click\", onBackdrop);"));
+        assert!(confirm.contains("dlg.removeEventListener(\"click\", onBackdrop);"));
+    }
+}
+
+#[test]
 fn review_audio_pruning_preserves_fallback_and_muted_selection() {
     let app_core = read_ui_js("app-core.js");
     let prune = js_function_body(&app_core, "pruneSelectedAudioTracks");
@@ -3555,7 +3602,7 @@ fn audio_sidecar_transport_follows_only_the_video_clock() {
         assert!(sample.contains(field), "the video sample carries `{field}`");
     }
     assert!(review.contains("onReviewAudioReport = (command) => {"));
-    assert!(review.contains("else if (command.kind === \"rollback\") handleReviewAudioSidecarFailure(command.detail);"));
+    assert!(review.contains("else if (command.kind === \"rollback\") handleReviewAudioSidecarFailure(command);"));
     // Report handlers follow the reducer; a dispatch here could undo what the same
     // transition did (a rollback's clear destroying a set promoted after it).
     let failure = js_function_body(&review, "handleReviewAudioSidecarFailure");
@@ -3617,7 +3664,7 @@ fn every_video_seek_goes_through_the_audio_seek_gate() {
     assert!(js_function_body(&review, "releaseReviewVideoSource")
         .contains("dispatchReviewAudioOutput({ type: \"sourceChanged\", clipPath: null, sourceGeneration });"));
     assert!(js_function_body(&review, "reportReviewSourceError")
-        .contains("dispatchReviewAudioOutput({ type: \"sourceChanged\" });"));
+        .contains("dispatchReviewAudioOutput({ type: \"sourceChanged\", clipPath: null, sourceGeneration: null });"));
     // A load error disposes the sidecars first; dropping their claims in place would
     // unmute a sidecar that may still be seeking.
     let error = js_function_body(&review, "reportReviewSourceError");
@@ -3699,7 +3746,8 @@ fn preview_failure_keeps_source_and_reverts_controls_to_audible_selection() {
     let restore = js_function_body(&review, "restoreAudibleAudioSelection");
     assert!(restore.contains("selectedAudioTrackIds = new Set(currentReviewAudioTrackIds);"));
     assert!(restore.contains("renderAudioTrackPanel();"));
-    assert!(restore.contains("setDeckStatus(message, { transient: true });"));
+    assert!(restore.contains("queueAudioSelectionSave(currentClip, selectedAudioTrackIdsForClip());"));
+    assert!(restore.contains("setDeckStatus(message, { transient });"));
     assert!(!restore.contains("setReviewVideoSource"));
 }
 
@@ -3737,7 +3785,8 @@ fn audio_sidecar_activation_is_generation_gated_and_disposes_stale_sets() {
     assert!(!review.contains("reviewAudioSidecarGeneration"));
     let core = player_core_js();
     assert!(core.contains("const requestIsCurrent = "));
-    assert!(core.contains("event.clipPath !== state.source.clipPath || event.sourceGeneration !== state.source.generation"));
+    assert!(core.contains("event.clipPath !== state.source.clipPath"));
+    assert!(core.contains("|| event.sourceGeneration !== state.source.generation"));
 }
 
 #[test]

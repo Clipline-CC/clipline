@@ -2241,9 +2241,17 @@ const PlayerCore = (() => {
     next.request = null;
   };
 
+  const audioFailureReport = (state, kind, data) => ({
+    type: "report",
+    kind,
+    clipPath: state.source.clipPath,
+    sourceGeneration: state.source.generation,
+    ...data,
+  });
+
   const failRequest = (next, commands, detail) => {
     discardRequest(next, commands);
-    commands.push({ type: "report", kind: "requestFailed", detail });
+    commands.push(audioFailureReport(next, "requestFailed", { detail }));
   };
 
   const requestIsCurrent = (next, request) => Boolean(request)
@@ -2326,7 +2334,7 @@ const PlayerCore = (() => {
     discardRequest(next, commands);
     disposeActiveSet(next, commands);
     next.mode = "direct";
-    commands.push({ type: "report", kind: "rollback", detail });
+    commands.push(audioFailureReport(next, "rollback", { detail }));
   };
 
   // A failing prepared instance fails only its request (the active set plays on);
@@ -2393,12 +2401,11 @@ const PlayerCore = (() => {
       const stalled = type === "driftTick" && alignment.kind === "playing"
         && now !== null && alignment.issuedAt !== null
         && now - alignment.issuedAt > AUDIO_ALIGN_SEEK_STALL_MS;
-      if (sample.seeking) {
-        // No evidence yet; a playing claim whose seek stalls is retried.
+      if (sample.seeking || !(Number(sample.readyState) >= MEDIA_HAVE_CURRENT_DATA)) {
+        // A seek without current data can stall even after `seeking` clears.
         if (stalled && !retryAlignment(next, key, event, commands, "stalled")) return;
         continue;
       }
-      if (!(Number(sample.readyState) >= MEDIA_HAVE_CURRENT_DATA)) continue;
       // At its end: `ended`, or within the deadband of its duration (a clamped seek
       // can stop a frame short without reporting `ended`). An exhausted track stays
       // paused, so this comes before the playing claim's running check.
@@ -2592,7 +2599,8 @@ const PlayerCore = (() => {
     if (type === "selectTracks") {
       // `kind` comes from the DOM's pure selection helpers. A selection for another
       // source is stale; a repeat of the live request is a no-op.
-      if (event.clipPath !== state.source.clipPath || event.sourceGeneration !== state.source.generation) {
+      if (!state.source.clipPath || event.clipPath !== state.source.clipPath
+        || event.sourceGeneration !== state.source.generation) {
         return unchangedAudioOutput(state);
       }
       if (event.kind === "sidecars" && state.request && state.request.selectionKey === event.selectionKey) {
@@ -2644,17 +2652,14 @@ const PlayerCore = (() => {
       // nothing (no element exists for it yet, so nothing needs disposing).
       if (request && request.id === event.requestId && request.phase === "preparing" && requestIsCurrent(next, request)) {
         if (type === "prepareFailed") {
-          next.request = null;
           if (event.kind === "ffmpeg-missing") {
-            commands.push({
-              type: "report",
-              kind: "ffmpegMissing",
-              clipPath: request.clipPath,
+            discardRequest(next, commands);
+            commands.push(audioFailureReport(next, "ffmpegMissing", {
               trackIds: [...request.trackIds],
               selectionKey: request.selectionKey,
-            });
+            }));
           } else {
-            commands.push({ type: "report", kind: "requestFailed", detail: String(event.error) });
+            failRequest(next, commands, String(event.error));
           }
         } else {
           // `files`, not `sidecars`: every event's `sidecars` field is the executor's
@@ -2699,11 +2704,15 @@ const PlayerCore = (() => {
     }
     if (type === "instanceReady") {
       // Late callbacks for disposed elements are normal and ignored.
-      if (!state.instances[event.key]) return unchangedAudioOutput(state);
+      const instance = state.instances[event.key];
+      if (!instance) return unchangedAudioOutput(state);
+      const duration = Number.isFinite(event.duration) ? event.duration : null;
+      if (instance.ready && (duration === null || duration === instance.duration)) {
+        return unchangedAudioOutput(state);
+      }
       const next = copyAudioOutputState(state);
       next.instances[event.key].ready = true;
-      const duration = Number(event.duration);
-      next.instances[event.key].duration = Number.isFinite(duration) ? duration : null;
+      next.instances[event.key].duration = duration;
       return { state: next, commands: [] };
     }
     if (type === "videoSeekStart") {
@@ -2860,12 +2869,15 @@ const PlayerCore = (() => {
       && type !== "videoSeekStart" && type !== "sourceChanged") {
       const entered = reduceAudioOutputEvent(current, {
         type: "videoSeekStart",
-        target: sampledPlayhead(event, copyAudioOutputState(current)),
+        target: sampledPlayhead(event, current),
       });
       current = entered.state;
       preCommands.push(...entered.commands);
     }
     const base = reduceAudioOutputEvent(current, event);
+    // A duplicate canplay can still be evidence for an outstanding claim.
+    if (type === "instanceReady" && base.state === state && !state.transport.videoSeeking
+      && !state.request && !Object.values(state.instances).some((instance) => instance.alignment)) return base;
     const next = copyAudioOutputState(base.state);
     const commands = [...preCommands, ...base.commands];
     // A missed `seeked` is recovered from evidence: a sample showing the video not

@@ -596,6 +596,8 @@ video.addEventListener("timeupdate", () => {
   if (video.paused) paintTimeline();
   syncGameEventRail(current);
   syncGamePlayRail(current);
+  if (Object.keys(reviewAudioOutputState.instances).length === 0
+    && !reviewAudioOutputState.request && !reviewAudioOutputState.transport.videoSeeking) return;
   dispatchReviewAudioOutput({ type: "driftTick" });
 });
 video.addEventListener("ended", stopPlayheadLoop);

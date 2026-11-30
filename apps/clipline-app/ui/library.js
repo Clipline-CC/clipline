@@ -647,7 +647,7 @@ function replacePosterCachePath(oldPath, newPath) {
 
 function replaceClipInCache(oldPath, renamed) {
   invalidateLocalClipsRefresh();
-  clipsCache = clipsCache.map((clip) => (clip.path === oldPath ? renamed : clip));
+  clipsCache = clipsCache.map((clip) => (PlayerCore.sameClipPath(clip.path, oldPath) ? renamed : clip));
   if (oldPath !== renamed.path && selectedClipPaths.delete(oldPath)) {
     selectedClipPaths.add(renamed.path);
   }
