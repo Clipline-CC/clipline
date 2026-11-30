@@ -1,9 +1,9 @@
 use std::backtrace::Backtrace;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
@@ -74,7 +74,7 @@ struct EventBuffer {
 pub(super) struct RollingFileWriter {
     directory: PathBuf,
     active_path: PathBuf,
-    file: File,
+    file: BufWriter<File>,
     bytes_written: u64,
     generation_bytes: u64,
     generations: usize,
@@ -106,7 +106,7 @@ impl RollingFileWriter {
         Ok(Self {
             directory,
             active_path,
-            file,
+            file: BufWriter::new(file),
             bytes_written,
             generation_bytes,
             generations,
@@ -128,8 +128,9 @@ impl RollingFileWriter {
     fn rotate(&mut self) -> io::Result<()> {
         self.file.flush()?;
         rotate_generations(&self.directory, self.generations)?;
-        self.file = open_append(&self.active_path)?;
-        self.bytes_written = self.file.metadata()?.len();
+        let file = open_append(&self.active_path)?;
+        self.bytes_written = file.metadata()?.len();
+        self.file = BufWriter::new(file);
         Ok(())
     }
 
@@ -304,7 +305,21 @@ fn writer_thread(
     pid: u32,
     write_errors: &AtomicUsize,
 ) {
-    while let Ok(command) = receiver.recv() {
+    loop {
+        let command = match if rolling.file.buffer().is_empty() {
+            receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            receiver.recv_timeout(Duration::from_millis(250))
+        } {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Timeout) => {
+                if rolling.file.flush().is_err() {
+                    write_errors.fetch_add(1, Ordering::Relaxed);
+                }
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         match command {
             WriterCommand::Record(buffer) => {
                 let record = structured_record(&buffer, session_id, pid);
@@ -322,11 +337,11 @@ fn writer_thread(
                 }
                 let _ = result.send(snapshot);
             }
-            WriterCommand::Shutdown => {
-                let _ = rolling.file.flush();
-                break;
-            }
+            WriterCommand::Shutdown => break,
         }
+    }
+    if rolling.file.flush().is_err() {
+        write_errors.fetch_add(1, Ordering::Relaxed);
     }
 }
 

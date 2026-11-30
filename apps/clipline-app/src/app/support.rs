@@ -120,11 +120,11 @@ pub(super) fn cancel_bug_report(
 }
 
 #[tauri::command]
-pub(super) fn discard_bug_report(
+pub(super) async fn discard_bug_report(
     state: State<'_, SupportState>,
     token: String,
 ) -> Result<(), String> {
-    remove_prepared(&state, &token, true)
+    remove_prepared(&state, &token).await
 }
 
 #[tauri::command(async)]
@@ -352,9 +352,10 @@ pub(super) fn system_snapshot() -> serde_json::Value {
             })
         })
         .collect::<Vec<_>>();
-    let display_count = super::list_displays().map_or(0, |displays| displays.len());
-    let AudioDeviceLists { outputs, inputs } =
-        super::list_audio_devices().unwrap_or(AudioDeviceLists {
+    let display_count =
+        super::commands::list_displays_blocking().map_or(0, |displays| displays.len());
+    let AudioDeviceLists { outputs, inputs } = super::commands::list_audio_devices_blocking()
+        .unwrap_or(AudioDeviceLists {
             outputs: Vec::new(),
             inputs: Vec::new(),
         });

@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use tauri::Manager;
 
 use tauri::{
     AppHandle, Runtime,
@@ -46,20 +47,24 @@ pub(crate) fn save_replay<R: Runtime>(app: AppHandle<R>, state: tauri::State<Run
 }
 
 #[tauri::command]
-pub(crate) fn recheck_storage_quota<R: Runtime>(
+pub(crate) async fn recheck_storage_quota<R: Runtime>(
     app: AppHandle<R>,
-    state: tauri::State<RuntimeState>,
-    storage_settings: tauri::State<crate::library::StorageSettings>,
     announce: bool,
 ) -> Result<bool, String> {
-    let auto_delete = state.settings().auto_delete_when_over_quota;
-    state.recheck_storage_quota(
-        app,
-        &storage_settings.media_dir(),
-        storage_settings.quota_bytes(),
-        auto_delete,
-        announce,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<RuntimeState>();
+        let storage_settings = app.state::<crate::library::StorageSettings>();
+        let auto_delete = state.settings().auto_delete_when_over_quota;
+        state.recheck_storage_quota(
+            app.clone(),
+            &storage_settings.media_dir(),
+            storage_settings.quota_bytes(),
+            auto_delete,
+            announce,
+        )
+    })
+    .await
+    .map_err(|error| format!("storage quota task: {error}"))?
 }
 
 #[tauri::command]
@@ -208,7 +213,13 @@ pub(crate) async fn choose_replay_cache_folder(
 }
 
 #[tauri::command]
-pub(crate) fn list_displays() -> Result<Vec<DisplayInfo>, String> {
+pub(crate) async fn list_displays() -> Result<Vec<DisplayInfo>, String> {
+    tauri::async_runtime::spawn_blocking(list_displays_blocking)
+        .await
+        .map_err(|error| format!("display listing task: {error}"))?
+}
+
+pub(super) fn list_displays_blocking() -> Result<Vec<DisplayInfo>, String> {
     clipline_capture::windows::display::enumerate_displays()
         .map_err(|e| e.to_string())
         .map(|displays| {
@@ -228,7 +239,13 @@ pub(crate) fn list_displays() -> Result<Vec<DisplayInfo>, String> {
 }
 
 #[tauri::command]
-pub(crate) fn list_audio_devices() -> Result<AudioDeviceLists, String> {
+pub(crate) async fn list_audio_devices() -> Result<AudioDeviceLists, String> {
+    tauri::async_runtime::spawn_blocking(list_audio_devices_blocking)
+        .await
+        .map_err(|error| format!("audio device listing task: {error}"))?
+}
+
+pub(super) fn list_audio_devices_blocking() -> Result<AudioDeviceLists, String> {
     clipline_capture::windows::wasapi::enumerate_audio_devices()
         .map_err(|e| e.to_string())
         .map(|devices| AudioDeviceLists {
@@ -266,8 +283,10 @@ pub(crate) fn probe_encoders() -> Vec<service::EncoderOption> {
 }
 
 #[tauri::command]
-pub(crate) fn list_game_windows() -> Vec<GameWindowInfo> {
-    crate::games::list_game_windows()
+pub(crate) async fn list_game_windows() -> Result<Vec<GameWindowInfo>, String> {
+    tauri::async_runtime::spawn_blocking(crate::games::list_game_windows)
+        .await
+        .map_err(|error| format!("game window listing task: {error}"))
 }
 
 #[tauri::command(async)]
