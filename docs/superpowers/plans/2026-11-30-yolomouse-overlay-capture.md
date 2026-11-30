@@ -110,8 +110,12 @@ Estimated; confirm in Slice 6.
 - **Setting off, or YoloMouse not running:** zero, apart from a cheap `FindWindowW` poll (about
   every 250 ms).
 - **Overlay active:** no overlay copy (the WGC frame is held), one extra client-sized copy
-  (game → output), and one quad draw per output frame. Under 1% game FPS; VRAM about +2–3 client-sized BGRA textures
-  (about 30 MB at 1200p); CPU under 0.5% of one core.
+  (game → output), and one quad draw per output frame. Under 1% game FPS; CPU under 0.5% of one
+  core.
+- **VRAM:** the overlay's 3-buffer WGC pool is monitor-sized: about 25 MB at 1920×1080, 44 MB
+  at 2560×1440, and 88 MB at 5120×1440. On top of that come 2–3 client-sized output textures
+  (about 30 MB at 1920×1200). A 2-buffer pool would save one monitor-sized buffer but risks
+  dropped overlay frames while one is held; measure both in Slice 6.
 
 ---
 
@@ -222,13 +226,16 @@ Compile it `cfg(any(windows, test))`, like `fallback_policy`. Reuse `ScreenRect`
       the setting: a user who turned it on by hand before the prompt appeared is still asked
       once, and their answer wins.
 - [ ] YoloMouse detection, using two signals:
-  - **Installed:** a targeted check for `steamappsppmanifest_1283970.acf` in each Steam
+  - **Installed:** a targeted check for `steamapps\appmanifest_1283970.acf` in each Steam
     library, using `steam_install_roots` / `steam_libraries_from_root`
     (`game_discovery.rs:389-403`, `:690-704`). Do not wait for `SteamLaunchCatalog` refreshes:
     those only run for unmatched game windows (`games.rs:346-379`), so they would miss a
     mid-session install (Devin review on #329).
-  - **Running:** the 500 ms game detector's window enumeration includes the titled
-    `YoloMouseOverlay` window. Seeing it counts as installed immediately.
+  - **Running:** on each 500 ms detector tick, until the prompt is answered, a dedicated
+    `FindWindowW("YoloMouseClass", "YoloMouseOverlay")` check runs, verified with
+    `YOLOMOUSE_OVERLAY.accepts`. It runs **independently of game detection**, because
+    `detect_active_game` returns before enumerating windows when no game is enabled
+    (`games.rs:85-87`; Devin review on #329). Seeing the window counts as installed.
   - Only the Steam build ships the overlay, so there is no non-Steam fallback.
 - [ ] Backend-owned `cursor_overlay_prompt_answered: bool`, preserved by
       `preserve_backend_owned_settings_fields` (`app/runtime_types.rs:160-171`), with its test.
