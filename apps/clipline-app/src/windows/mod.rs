@@ -8,6 +8,7 @@ mod webview_memory;
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
+use std::sync::OnceLock;
 
 pub(crate) use credential_store::{
     targets_with_prefixes as credential_targets_with_prefixes, CredentialStore,
@@ -67,7 +68,7 @@ struct ProcessIdentity {
     creation_time: u64,
 }
 
-struct OwnedHandle(HANDLE);
+pub(crate) struct OwnedHandle(pub(crate) HANDLE);
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
@@ -136,7 +137,10 @@ fn delete_registry_value(subkey: &str, value_name: &[u16]) -> Result<(), String>
 }
 
 pub fn current_process_is_elevated() -> Result<bool, String> {
-    process_is_elevated(std::process::id())
+    static ELEVATED: OnceLock<Result<bool, String>> = OnceLock::new();
+    ELEVATED
+        .get_or_init(|| process_is_elevated(std::process::id()))
+        .clone()
 }
 
 pub fn process_is_elevated(process_id: u32) -> Result<bool, String> {
@@ -209,7 +213,7 @@ pub fn process_command_line(process_id: u32) -> Option<String> {
     if status != STATUS_INFO_LENGTH_MISMATCH && status != STATUS_SUCCESS {
         return None;
     }
-    let mut buf = vec![0u8; needed as usize];
+    let mut buf = vec![0u64; (needed as usize).div_ceil(std::mem::size_of::<u64>())];
     let mut returned = 0u32;
     let status = unsafe {
         NtQueryInformationProcess(
@@ -223,24 +227,40 @@ pub fn process_command_line(process_id: u32) -> Option<String> {
     if status != STATUS_SUCCESS {
         return None;
     }
-    if buf.len() < std::mem::size_of::<UnicodeString>() {
+    let byte_count = returned.min(needed) as usize;
+    if byte_count < std::mem::size_of::<UnicodeString>() {
         return None;
     }
-    // SAFETY: ProcessCommandLineInformation writes a UNICODE_STRING at the
-    // start of our buffer; Buffer points at UTF-16 inside the same allocation.
+    // SAFETY: a successful query initialized the header inside this buffer.
     let unicode = unsafe { buf.as_ptr().cast::<UnicodeString>().read_unaligned() };
-    if unicode.buffer.is_null() || unicode.length == 0 || unicode.length % 2 != 0 {
-        return None;
-    }
-    let start = unicode.buffer as usize;
-    let buf_start = buf.as_ptr() as usize;
-    let buf_end = buf_start.saturating_add(buf.len());
+    decode_process_command_line(&buf, byte_count, &unicode)
+}
+
+fn decode_process_command_line(
+    buf: &[u64],
+    byte_count: usize,
+    unicode: &UnicodeString,
+) -> Option<String> {
     let byte_len = unicode.length as usize;
-    if start < buf_start || start.saturating_add(byte_len) > buf_end {
+    if unicode.buffer.is_null()
+        || !unicode.buffer.is_aligned()
+        || byte_len == 0
+        || !byte_len.is_multiple_of(2)
+    {
         return None;
     }
-    let n_u16 = byte_len / 2;
-    let slice = unsafe { std::slice::from_raw_parts(unicode.buffer, n_u16) };
+    let offset = unicode.buffer.addr().checked_sub(buf.as_ptr().addr())?;
+    if offset.checked_add(byte_len)? > byte_count.min(std::mem::size_of_val(buf)) {
+        return None;
+    }
+    // SAFETY: the checked range is inside the initialized allocation and
+    // aligned for u16. Derive the slice pointer from the allocation itself.
+    let slice = unsafe {
+        std::slice::from_raw_parts(
+            buf.as_ptr().cast::<u8>().add(offset).cast::<u16>(),
+            byte_len / 2,
+        )
+    };
     Some(String::from_utf16_lossy(slice))
 }
 
@@ -693,6 +713,22 @@ mod tests {
             .expect("query this test process creation time");
         assert_eq!(identity.process_id, std::process::id());
         assert_ne!(identity.creation_time, 0);
+    }
+
+    #[test]
+    fn command_line_rejects_misaligned_utf16_from_nt_query() {
+        let words = [0u64; 8];
+        let mut text = UnicodeString {
+            length: 2,
+            maximum_length: 2,
+            buffer: words.as_ptr().cast::<u8>().wrapping_add(1).cast(),
+        };
+        assert_eq!(decode_process_command_line(&words, 64, &text), None);
+        text.buffer = words.as_ptr().cast();
+        assert_eq!(
+            decode_process_command_line(&words, 64, &text).as_deref(),
+            Some("\0")
+        );
     }
 
     #[test]
