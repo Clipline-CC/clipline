@@ -14,7 +14,7 @@ pub(crate) use credential_store::{
     targets_with_prefixes as credential_targets_with_prefixes, CredentialStore,
 };
 pub(crate) use error_mode::suppress_critical_error_dialogs;
-pub(crate) use webview_memory::{set_memory_target, MemoryTarget};
+pub(crate) use webview_memory::{configure_webview_settings, set_memory_target, MemoryTarget};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, FILETIME, HANDLE,
 };
@@ -24,11 +24,12 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
 };
+use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact, SetProcessWorkingSetSizeEx};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
 };
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, OpenProcessToken, WaitForSingleObject, INFINITE,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, WaitForSingleObject, INFINITE,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -133,6 +134,22 @@ fn delete_registry_value(subkey: &str, value_name: &[u16]) -> Result<(), String>
         Err(format!(
             "delete autostart registry value in {subkey}: Windows error {deleted}"
         ))
+    }
+}
+
+pub(crate) fn trim_current_process_memory() {
+    // SAFETY: only use the process-owned heap if its handle is valid. Flags 0
+    // leave heap serialization enabled.
+    unsafe {
+        let heap = GetProcessHeap();
+        if !heap.is_null() {
+            HeapCompact(heap, 0);
+        }
+    }
+    // SAFETY: the current-process pseudohandle is valid and needs no close.
+    // Both size arguments use the documented working-set trim sentinel.
+    unsafe {
+        SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);
     }
 }
 

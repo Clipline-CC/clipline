@@ -1,4 +1,4 @@
-//! WebView2 memory-usage target level (ddoc §14: background footprint).
+//! WebView2 settings and memory-usage target level (ddoc §14: background footprint).
 //!
 //! `SetIsVisible(false)` stops the view being drawn but leaves most of its
 //! memory resident. `MemoryUsageTargetLevel::Low` is the documented lever for
@@ -7,17 +7,72 @@
 //! the Save Replay hotkey.
 //!
 //! Microsoft's guidance is to use `Low`/`Normal` **or** `Suspend`/`Resume`, never
-//! mixed. This module only ever sets the target level.
+//! mixed. For memory management this module uses the target level.
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2Controller, ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
+    ICoreWebView2Controller, ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2Settings6,
+    ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
 };
 use windows_core::Interface;
 use windows_core::HRESULT;
 
-/// `E_NOINTERFACE` — the runtime predates `ICoreWebView2_19`.
+/// `E_NOINTERFACE` — the runtime does not implement the requested interface.
 const E_NOINTERFACE: HRESULT = HRESULT(0x8000_4002u32 as i32);
+
+pub(crate) fn configure_webview_settings(controller: &ICoreWebView2Controller) -> Result<(), String> {
+    // SAFETY: the caller holds a live controller on its WebView2 thread.
+    // Each settings interface is obtained from that controller's CoreWebView2.
+    unsafe {
+        let settings = controller
+            .CoreWebView2()
+            .and_then(|core| core.Settings())
+            .map_err(|error| format!("resolve WebView2 settings: {error}"))?;
+        settings
+            .SetAreDevToolsEnabled(cfg!(debug_assertions))
+            .map_err(|error| format!("set WebView2 DevTools: {error}"))?;
+        settings
+            .SetAreDefaultContextMenusEnabled(false)
+            .map_err(|error| format!("disable WebView2 context menus: {error}"))?;
+        settings
+            .SetIsStatusBarEnabled(false)
+            .map_err(|error| format!("disable WebView2 status bar: {error}"))?;
+        settings
+            .SetIsBuiltInErrorPageEnabled(false)
+            .map_err(|error| format!("disable WebView2 error pages: {error}"))?;
+
+        let settings4 = match settings.cast::<ICoreWebView2Settings4>() {
+            Ok(settings4) => settings4,
+            Err(error) if error.code() == E_NOINTERFACE => return Ok(()),
+            Err(error) => return Err(format!("cast to ICoreWebView2Settings4: {error}")),
+        };
+        settings4
+            .SetIsGeneralAutofillEnabled(false)
+            .map_err(|error| format!("disable WebView2 autofill: {error}"))?;
+        settings4
+            .SetIsPasswordAutosaveEnabled(false)
+            .map_err(|error| format!("disable WebView2 password autosave: {error}"))?;
+
+        let settings5 = match settings.cast::<ICoreWebView2Settings5>() {
+            Ok(settings5) => settings5,
+            Err(error) if error.code() == E_NOINTERFACE => return Ok(()),
+            Err(error) => return Err(format!("cast to ICoreWebView2Settings5: {error}")),
+        };
+        settings5
+            .SetIsPinchZoomEnabled(false)
+            .map_err(|error| format!("disable WebView2 pinch zoom: {error}"))?;
+
+        let settings6 = match settings.cast::<ICoreWebView2Settings6>() {
+            Ok(settings6) => settings6,
+            Err(error) if error.code() == E_NOINTERFACE => return Ok(()),
+            Err(error) => return Err(format!("cast to ICoreWebView2Settings6: {error}")),
+        };
+        settings6
+            .SetIsSwipeNavigationEnabled(false)
+            .map_err(|error| format!("disable WebView2 swipe navigation: {error}"))?;
+    }
+    Ok(())
+}
 
 /// Which target level to request for a webview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
