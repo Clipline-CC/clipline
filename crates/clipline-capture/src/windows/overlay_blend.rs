@@ -8,7 +8,7 @@ use windows::core::{s, Interface, Result as WinResult, PCSTR};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3};
 use windows::Win32::Graphics::Direct3D::{
-    ID3DBlob, ID3DInclude, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+    ID3DBlob, ID3DInclude, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_PRIMITIVE_TOPOLOGY_UNDEFINED,
 };
 use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::{
@@ -49,7 +49,11 @@ pub(crate) struct OverlayBlender {
 }
 
 impl OverlayBlender {
+    /// Also turns on the device's multithread protection: `draw` serializes
+    /// its call sequence with `ID3D10Multithread::Enter`, which only excludes
+    /// other users of the immediate context when protection is on.
     pub(crate) fn new(device: &ID3D11Device) -> WinResult<Self> {
+        d3d11::ensure_multithread_protected(device)?;
         let vs = compile(s!("vs"), s!("vs_4_0"))?;
         let ps = compile(s!("ps"), s!("ps_4_0"))?;
         let mut vertex = None;
@@ -170,12 +174,18 @@ impl OverlayBlender {
     }
 }
 
-/// Unbind everything `draw` bound. Context bindings hold internal references
-/// (invisible to `BgraTexturePool`'s public refcount check), so without this a
-/// WGC frame surface would stay alive and bound until the next draw.
+/// Return everything `draw` set to the context's default (unset) state.
+/// Context bindings hold internal references (invisible to
+/// `BgraTexturePool`'s public refcount check), so without this a WGC frame
+/// surface would stay alive and bound until the next draw; resetting the
+/// fixed-function state too means no later pass inherits our viewport,
+/// scissor or topology.
 unsafe fn clear_bindings(context: &ID3D11DeviceContext) {
-    // SAFETY: binding nulls is always valid on a live context.
+    // SAFETY: binding nulls and empty arrays is always valid on a live context.
     unsafe {
+        context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_UNDEFINED);
+        context.RSSetViewports(Some(&[]));
+        context.RSSetScissorRects(Some(&[]));
         context.OMSetRenderTargets(Some(&[None]), None);
         context.PSSetShaderResources(0, Some(&[None]));
         context.PSSetConstantBuffers(0, Some(&[None]));
@@ -340,6 +350,16 @@ mod tests {
     }
 
     #[test]
+    fn new_turns_on_multithread_protection() {
+        let (device, _context) =
+            d3d11::create_unprotected_device_for_tests().expect("unprotected WARP device");
+        OverlayBlender::new(&device).expect("compile blender");
+        let multithread: ID3D10Multithread = device.cast().unwrap();
+        // SAFETY: trivial getter on a live interface.
+        assert!(unsafe { multithread.GetMultithreadProtected() }.as_bool());
+    }
+
+    #[test]
     fn draw_releases_its_bindings_and_leaves_pooled_textures_reusable() {
         let (device, _context) = d3d11::create_device_for_tests().expect("WARP device");
         let blender = OverlayBlender::new(&device).expect("compile blender");
@@ -362,14 +382,25 @@ mod tests {
             .expect("draw");
         let mut targets = [None];
         let mut resources = [None];
-        // SAFETY: getters on the live immediate context with sized out-arrays.
-        unsafe {
+        let mut viewports = 1;
+        let mut scissors = 1;
+        // SAFETY: getters on the live immediate context with sized out-arrays;
+        // a null array with a count pointer only reports the bound count.
+        let topology = unsafe {
             let context = device.GetImmediateContext().unwrap();
             context.OMGetRenderTargets(Some(&mut targets), None);
             context.PSGetShaderResources(0, Some(&mut resources));
-        }
+            context.RSGetViewports(&mut viewports, None);
+            context.RSGetScissorRects(&mut scissors, None);
+            context.IAGetPrimitiveTopology()
+        };
         assert!(targets[0].is_none(), "render target left bound");
         assert!(resources[0].is_none(), "overlay left bound");
+        assert_eq!((viewports, scissors), (0, 0), "viewport/scissor left set");
+        assert_eq!(
+            topology, D3D_PRIMITIVE_TOPOLOGY_UNDEFINED,
+            "topology left set"
+        );
         drop(target);
 
         assert_eq!(pool.acquire(&device, 4, 4).unwrap().as_raw() as usize, id);
