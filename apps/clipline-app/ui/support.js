@@ -24,7 +24,6 @@ function supportSetStatus(message, isError = false) {
 function renderSupportState() {
   const view = SupportCore.view(supportPhase, {
     uploadAvailable: supportUploadAvailable,
-    settingsDirty: settingsHaveUnsavedChanges(),
   });
   const description = $("support-description");
   const descriptionLength = supportDescriptionLength();
@@ -42,7 +41,6 @@ function renderSupportState() {
   $("support-discard").disabled = supportActionBusy || !view.showPreview;
   $("support-cancel").disabled = supportActionBusy || !view.showProgress;
   $("support-open-logs").disabled = supportActionBusy;
-  syncSettingsFooterForTab();
 }
 
 function transitionSupport(event) {
@@ -192,29 +190,35 @@ $("support-copy-id").addEventListener("click", async () => {
   }
 });
 
-invoke("diagnostics_location")
-  .then((path) => {
-    $("support-diagnostics-location").textContent = `Diagnostics folder: ${path}`;
-  })
-  .catch((error) => {
-    $("support-diagnostics-location").textContent = `Diagnostics folder unavailable: ${error}`;
-  });
+var supportMetadataRequested = false;
 
-invoke("support_capabilities")
-  .then((capabilities) => {
-    supportUploadAvailable = capabilities.upload_available === true;
-    $("support-upload-availability").hidden = supportUploadAvailable;
-    $("support-upload-availability").textContent = supportUploadAvailable
-      ? ""
-      : "Private upload is not configured in this development build. You can still prepare and save a sanitized ZIP.";
-    renderSupportState();
-  })
-  .catch((error) => {
-    supportUploadAvailable = false;
-    $("support-upload-availability").hidden = false;
-    $("support-upload-availability").textContent =
-      `Private upload availability could not be checked: ${error}. Local preparation and save remain available.`;
-    renderSupportState();
-  });
+function loadSupportMetadata() {
+  if (supportMetadataRequested) return;
+  supportMetadataRequested = true;
+  invoke("diagnostics_location")
+    .then((path) => {
+      $("support-diagnostics-location").textContent = `Diagnostics folder: ${path}`;
+    })
+    .catch((error) => {
+      $("support-diagnostics-location").textContent = `Diagnostics folder unavailable: ${error}`;
+    });
+
+  invoke("support_capabilities")
+    .then((capabilities) => {
+      supportUploadAvailable = capabilities.upload_available === true;
+      $("support-upload-availability").hidden = supportUploadAvailable;
+      $("support-upload-availability").textContent = supportUploadAvailable
+        ? ""
+        : "Private upload is not configured in this development build. You can still prepare and save a sanitized ZIP.";
+      renderSupportState();
+    })
+    .catch((error) => {
+      supportUploadAvailable = false;
+      $("support-upload-availability").hidden = false;
+      $("support-upload-availability").textContent =
+        `Private upload availability could not be checked: ${error}. Local preparation and save remain available.`;
+      renderSupportState();
+    });
+}
 
 renderSupportState();

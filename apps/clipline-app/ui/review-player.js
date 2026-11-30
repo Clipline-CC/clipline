@@ -641,7 +641,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
   clearCloudDownloadNotice();
   closeGroupPicker();
   if (settingsOpen) {
-    syncSettingsDraftFromForm({ resetDiscard: false });
+    endRegionDrag();
     if (settingsHaveUnsavedChanges()) {
       showSettingsDiscardWarning();
       return;

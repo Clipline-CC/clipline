@@ -672,6 +672,7 @@ async function showGameWindowPicker() {
 function hideGameWindowPicker() {
   gameWindowsScanId += 1;
   gameWindows = [];
+  gameWindowIcons.clear();
   windowPreviews = WindowPickerCore.abandon(windowPreviews);
   $("game-window-list").replaceChildren();
   if ($("game-window-picker-dialog").open) $("game-window-picker-dialog").close();
@@ -708,7 +709,7 @@ async function addCustomGameFromWindow(win) {
     || !$("game-window-picker-dialog").open
   ) return;
   customGames.push(normalizeCustomGame({
-    id: customGameId(name),
+    id: uniqueCustomGameId(name),
     name,
     enabled: true,
     exe_name: win.exe_name || "",
@@ -726,6 +727,7 @@ async function addCustomGameFromWindow(win) {
 function releaseBackgroundSettingsUi() {
   gameWindowsScanId += 1;
   gameWindows = [];
+  gameWindowIcons.clear();
   windowPreviews = WindowPickerCore.abandon(windowPreviews);
   $("game-window-list").replaceChildren();
   if ($("game-window-picker-dialog").open) {
@@ -841,15 +843,19 @@ function renderRegionEditor() {
     inner.insertBefore(tile, box);
   }
 
-  const bounds = regionLayout.bounds;
-  const scale = regionLayout.scale;
   box.hidden = false;
+  paintRegionBox();
+  updateRegionFields();
+  renderDisplayMenu();
+}
+
+function paintRegionBox() {
+  const { bounds, scale } = regionLayout;
+  const box = $("region-box");
   box.style.left = `${10 + (regionState.x - bounds.x) * scale}px`;
   box.style.top = `${10 + (regionState.y - bounds.y) * scale}px`;
   box.style.width = `${regionState.width * scale}px`;
   box.style.height = `${regionState.height * scale}px`;
-  updateRegionFields();
-  renderDisplayMenu();
 }
 
 function regionFromFields() {
@@ -863,40 +869,49 @@ function regionFromFields() {
 }
 
 function startRegionDrag(kind, ev) {
-  if (!regionLayout || !activeDisplay()) return;
+  const display = activeDisplay();
+  if (!regionLayout || !display) return;
   regionDrag = {
     kind,
     startX: ev.clientX,
     startY: ev.clientY,
     region: { ...regionState },
+    display,
   };
   $("region-box").setPointerCapture(ev.pointerId);
   ev.preventDefault();
   ev.stopPropagation();
 }
 
+var regionDragPaintFrame = 0;
+
 function moveRegionDrag(ev) {
   if (!regionDrag || !regionLayout) return;
   const dx = Math.round((ev.clientX - regionDrag.startX) / regionLayout.scale);
   const dy = Math.round((ev.clientY - regionDrag.startY) / regionLayout.scale);
   const base = regionDrag.region;
-  if (regionDrag.kind === "resize") {
-    setRegion({
-      ...base,
-      width: base.width + dx,
-      height: base.height + dy,
-    });
-  } else {
-    setRegion({
-      ...base,
-      x: base.x + dx,
-      y: base.y + dy,
+  const next = regionDrag.kind === "resize"
+    ? { ...base, width: base.width + dx, height: base.height + dy }
+    : { ...base, x: base.x + dx, y: base.y + dy };
+  regionState = clampRegionToDisplay(next, regionDrag.display);
+  if (!regionDragPaintFrame) {
+    regionDragPaintFrame = requestAnimationFrame(() => {
+      regionDragPaintFrame = 0;
+      paintRegionBox();
     });
   }
 }
 
 function endRegionDrag() {
+  if (!regionDrag) return;
   regionDrag = null;
+  if (regionDragPaintFrame) {
+    cancelAnimationFrame(regionDragPaintFrame);
+    regionDragPaintFrame = 0;
+    paintRegionBox();
+  }
+  updateRegionFields();
+  syncSettingsDraftFromForm();
 }
 
 function showRegionMenu(ev, displayId = null) {

@@ -1126,6 +1126,30 @@ fn cloud_review_download_cannot_replace_a_newer_open_request() {
 }
 
 #[test]
+fn settings_dirty_state_flushes_input_and_compares_icons_and_saved_fields() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(include_str!("../ui/settings.js"))).unwrap();
+    eval(&mut ctx, r#"
+      var timer, nextForm;
+      var setTimeout = (callback) => { timer = callback; return 1; };
+      var clearTimeout = () => { timer = null; };
+      var currentSettings = null, settingsDraft;
+      readSettings = () => nextForm;
+      syncSettingsDirtyState = () => {};
+      var game = { id: "game", icon: "A".repeat(262144) };
+      settingsIndicatorBaseline = { hotkey: "F6", games: { custom_games: [game], ignored_steam_games: [10] } };
+      settingsDraft = { hotkey: "F6", games: { custom_games: [{ ...game }] } };
+      var clean = !settingsHaveUnsavedChanges();
+      nextForm = { ...settingsDraft, hotkey: "F8" };
+      if (typeof scheduleSettingsDraftSync === "function") scheduleSettingsDraftSync();
+      var flushed = settingsHaveUnsavedChanges() && settingsDraft.hotkey === "F8" && timer === null;
+      settingsDraft = { hotkey: "F6", games: { custom_games: [{ ...game, icon: game.icon.slice(1) + "B" }] } };
+      var changedIcon = settingsHaveUnsavedChanges();
+    "#);
+    assert_eq!(eval_json(&mut ctx, "[clean, flushed, changedIcon]"), "[true,true,true]");
+}
+
+#[test]
 fn timeline_math_handles_unmeasured_width_and_unknown_duration() {
     let mut ctx = player_core_context();
     assert_eq!(eval_json(&mut ctx, r#"
@@ -1597,7 +1621,9 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
       }
       const fields = Object.fromEntries(['timeline-marker-panel','timeline-marker-list','timeline-marker-summary',
         'timeline-markers-visibility','timeline-markers-bookmarks','audio-track-panel','audio-track-list',
-        'review-viewer','gallery-view','settings-page'].map(id => [id,new Node()]));
+        'review-viewer','gallery-view','settings-page','first-run-setup','clip-context-menu',
+        'capture-region-menu'].map(id => [id,new Node()]));
+      for (const id of ['first-run-setup','clip-context-menu','capture-region-menu']) fields[id].hidden = true;
       var $ = id => fields[id];
       var video = new Node();
       var document = { listeners: {}, createElement: () => new Node(), querySelector: () => null,
@@ -1694,7 +1720,9 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
     ctx.eval(Source::from_bytes(r#"
       var keyIntent = PlayerCore.keyIntent;
       var selectMode = false;
-      var selectedClipPaths = new Set();
+      var selectedClipPaths = new Map();
+      var hideClipContextMenu = () => { fields['clip-context-menu'].hidden = true; };
+      var hideRegionMenu = () => { fields['capture-region-menu'].hidden = true; };
       noteActivity = () => {};
       reviewFullscreenActive = () => false;
       closeReview = () => { currentClip = null; updateViews(); };
@@ -1728,6 +1756,20 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
         ctx.eval(Source::from_bytes("key('Escape'); key('Escape');")).unwrap();
         assert_eq!(eval(&mut ctx, "currentClip === null"), "true", "a second Escape closes review");
     }
+    assert_eq!(eval_json(&mut ctx, r#"
+      (() => {
+        currentClip = {};
+        fields['clip-context-menu'].hidden = false;
+        key('Escape');
+        const clipMenuClosed = fields['clip-context-menu'].hidden && !!currentClip;
+        fields['capture-region-menu'].hidden = false;
+        key('Escape');
+        const regionMenuClosed = fields['capture-region-menu'].hidden && !!currentClip;
+        fields['first-run-setup'].hidden = false;
+        key('Escape');
+        return [clipMenuClosed, regionMenuClosed, !!currentClip];
+      })()
+    "#), "[true,true,true]");
 }
 
 #[test]

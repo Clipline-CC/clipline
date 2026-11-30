@@ -13,6 +13,7 @@
   --marker: #e8c56a;
   --session: #b98aff;
   --rec: #ff4b4b;
+  --danger: var(--rec);
   --favorite: #ff5c8a;
   --warn: #f0883e;
   --ok: #56c8bd;
@@ -509,10 +510,11 @@
 
 .first-run-mic-meter span {
   display: block;
-  width: 0;
   height: 100%;
   background: var(--ok);
-  transition: width 80ms linear;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 80ms linear;
 }
 
 .first-run-section-head {
@@ -1121,41 +1123,14 @@ img[src="assets/clipline-icon.svg"] {
   filter: var(--logo-filter);
 }
 
-* {
-  box-sizing: border-box;
+* { box-sizing: border-box; }
+
+:root { scrollbar-color: var(--scrollbar) transparent; }
+:where(:root, .first-run-intro, .first-run-content, .library, .support-preview ul,
+  .settings-body, .custom-games, .game-plugin-settings-body, .detected-games-list,
+  .game-window-list, .gallery-grid, .cloud-gallery-grid, .game-event-rail ol,
+  .audio-track-menu, .timeline-marker-menu, textarea) {
   scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar) transparent;
-}
-
-*::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-
-*::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-*::-webkit-scrollbar-thumb {
-  min-height: 40px;
-  border: 3px solid transparent;
-  border-radius: 999px;
-  background: var(--scrollbar);
-  background-clip: content-box;
-}
-
-*::-webkit-scrollbar-thumb:hover {
-  background-color: var(--scrollbar-hover);
-}
-
-*::-webkit-scrollbar-button {
-  width: 0;
-  height: 0;
-  display: none;
-}
-
-*::-webkit-scrollbar-corner {
-  background: transparent;
 }
 
 body {
@@ -1484,27 +1459,23 @@ label span { white-space: nowrap; }
 .rail-game.active > .placeholder {
   filter:
     drop-shadow(0 0 2px rgba(var(--accent-rgb), 1))
-    drop-shadow(0 0 9px rgba(var(--accent-rgb), 0.85))
-    drop-shadow(0 0 20px rgba(var(--accent-rgb), 0.5));
+    drop-shadow(0 0 7px rgba(var(--accent-rgb), 0.7));
+}
+.rail-game.active::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: inherit;
+  background: radial-gradient(ellipse, rgba(var(--accent-rgb), 0.68), transparent 72%);
+  pointer-events: none;
   animation: rail-glow-pulse 1.5s ease-in-out infinite alternate;
 }
 @keyframes rail-glow-pulse {
-  from {
-    filter:
-      drop-shadow(0 0 2px rgba(var(--accent-rgb), 0.95))
-      drop-shadow(0 0 8px rgba(var(--accent-rgb), 0.7))
-      drop-shadow(0 0 14px rgba(var(--accent-rgb), 0.4));
-  }
-  to {
-    filter:
-      drop-shadow(0 0 2px rgba(var(--accent-rgb), 1))
-      drop-shadow(0 0 12px rgba(var(--accent-rgb), 0.95))
-      drop-shadow(0 0 26px rgba(var(--accent-rgb), 0.6));
-  }
+  from { opacity: 0.4; }
+  to { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .rail-game.active > img,
-  .rail-game.active > .placeholder {
+  .rail-game.active::before {
     animation: none;
   }
 }
@@ -1833,6 +1804,7 @@ label span { white-space: nowrap; }
 }
 #notice { color: var(--ok); font-size: 12px; min-height: 17px; margin-top: 6px; }
 #error { color: var(--warn); font-size: 12px; min-height: 17px; }
+.error-text { color: var(--rec); }
 
 .library {
   min-height: 0;
@@ -2194,7 +2166,16 @@ label span { white-space: nowrap; }
 }
 
 button.primary.settings-save-glow {
-  box-shadow: 0 0 0 1px rgba(var(--ok-rgb), 0.55), 0 0 18px rgba(var(--accent-rgb), 0.82);
+  position: relative;
+}
+
+button.primary.settings-save-glow::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 0 0 1px rgba(var(--ok-rgb), 0.8), 0 0 24px rgba(var(--accent-rgb), 0.95);
   animation: settings-save-glow 900ms ease-in-out infinite alternate;
 }
 
@@ -2205,8 +2186,11 @@ button.primary.settings-save-glow {
 }
 
 @keyframes settings-save-glow {
-  from { box-shadow: 0 0 0 1px rgba(var(--ok-rgb), 0.48), 0 0 12px rgba(var(--accent-rgb), 0.62); }
-  to { box-shadow: 0 0 0 1px rgba(var(--ok-rgb), 0.8), 0 0 24px rgba(var(--accent-rgb), 0.95); }
+  from { opacity: 0.55; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  button.primary.settings-save-glow::after { animation: none; }
 }
 
 @media (max-width: 1180px) {
@@ -2300,8 +2284,6 @@ button.primary.settings-save-glow {
 .setting-changed {
   border-color: rgba(var(--ok-rgb), 0.38);
   border-radius: 8px;
-  margin-inline: -10px;
-  padding-inline: 10px;
   background: rgba(var(--accent-rgb), 0.08);
   box-shadow: 0 0 0 1px rgba(var(--ok-rgb), 0.24), 0 0 18px rgba(var(--accent-rgb), 0.2);
 }
@@ -2323,28 +2305,20 @@ button.primary.settings-save-glow {
   min-width: 0;
 }
 
-#set-hotkey,
-#set-hotkey-2,
-#set-recording-hotkey,
-#set-recording-hotkey-2 {
+.hotkey-recorder input {
   cursor: pointer;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
-#set-hotkey.recording,
-#set-hotkey-2.recording,
-#set-recording-hotkey.recording,
-#set-recording-hotkey-2.recording {
+.hotkey-recorder input.recording {
   border-color: var(--accent);
   background: var(--hotkey-rec-bg);
   box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.18);
 }
 
-#hotkey-status[data-state="ready"],
-#recording-hotkey-status[data-state="ready"] { color: var(--ok); }
-#hotkey-status[data-state="error"],
-#recording-hotkey-status[data-state="error"] { color: var(--warn); }
+.hotkey-recorder .hint[data-state="ready"] { color: var(--ok); }
+.hotkey-recorder .hint[data-state="error"] { color: var(--warn); }
 
 .recording-control {
   display: grid;
@@ -3122,11 +3096,12 @@ button.primary.settings-save-glow {
 
 #mic-meter-fill {
   display: block;
-  width: 0%;
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, var(--accent), var(--ok));
-  transition: width 0.18s ease;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.18s ease;
 }
 
 .preset-row {
@@ -3657,11 +3632,6 @@ button.primary.settings-save-glow {
 }
 
 .cloud-card { cursor: default; }
-.cloud-card .card-thumb {
-  display: grid;
-  place-items: center;
-  color: rgba(255,255,255,.58);
-}
 .cloud-card-placeholder {
   position: relative;
   z-index: 1;
@@ -3686,14 +3656,32 @@ button.primary.settings-save-glow {
   position: relative;
   border: 1px solid var(--line); border-radius: 10px;
   background: var(--panel); overflow: hidden; cursor: pointer;
-  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  contain: layout paint style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 0 auto 210px;
 }
-.card:hover { border-color: var(--line-strong); box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4); }
+.card:hover { border-color: var(--line-strong); }
 .card.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px var(--line-strong), inset 0 0 18px rgba(0, 0, 0, 0.4);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.card:hover::after { opacity: 1; }
 
 .card-thumb {
   position: relative; aspect-ratio: 16 / 9; overflow: hidden;
   background: radial-gradient(120% 120% at 30% 20%, var(--g1, #2b2319), var(--g2, var(--well)) 70%);
+}
+.cloud-card .card-thumb {
+  display: grid;
+  place-items: center;
+  color: rgba(255,255,255,.58);
 }
 .card-thumb::before {
   content: ""; position: absolute; inset: 0;
@@ -3838,7 +3826,9 @@ button.primary.settings-save-glow {
 }
 .gallery-grid.select-mode .card:hover {
   border-color: rgba(var(--accent-rgb), 0.74);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4), inset 0 0 0 1px rgba(var(--accent-rgb), 0.42);
+}
+.gallery-grid.select-mode .card::after {
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.42);
 }
 .card.selected {
   border-color: var(--accent);

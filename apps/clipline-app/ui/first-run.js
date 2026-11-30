@@ -74,15 +74,14 @@ function renderFirstRunAudioDevices(audio = settingsFormSource().audio || defaul
     "first-run-mic-device",
     audioDevices.inputs,
     "Default microphone",
-    null,
+    audio.mic_device_id,
   );
   syncFirstRunAudioFields();
 }
 
-function renderFirstRunCaptureTargets() {
+function renderFirstRunCaptureTargets(desired = $("set-capture").value) {
   const source = $("set-capture");
   const target = $("first-run-capture-target");
-  const desired = source.value;
   target.replaceChildren();
   for (const option of source.options) {
     if (option.value === "display_region") continue;
@@ -438,8 +437,7 @@ function validateFirstRunBasics() {
 
 async function stopFirstRunMicTest() {
   if (!micTestRunning || micTestSurface !== "first-run") return;
-  await invoke("stop_microphone_test").catch(() => {});
-  stopMicTestUi("stopped");
+  await stopMicTest();
 }
 
 function showFirstRunIntro() {
@@ -566,7 +564,6 @@ async function cancelFirstRunSetup() {
 async function finishFirstRunSetup() {
   const finish = $("first-run-finish");
   const shouldStartRecording = !firstRunReplay;
-  const previousCustomGames = customGames;
   const additions = firstRunDetectedGameAdditions();
   finish.disabled = true;
   finish.textContent = shouldStartRecording ? "Starting..." : "Saving...";
@@ -575,10 +572,20 @@ async function finishFirstRunSetup() {
   $("first-run-error").textContent = "";
   await stopFirstRunMicTest();
   try {
-    if (additions.length) customGames = [...customGames, ...additions];
-    const settings = applyFirstRunFormToSettings();
-    const saved = await invoke("save_settings", { settings });
-    fillSettings(saved);
+    await queueSettingsWrite(async () => {
+      const previousCustomGames = customGames;
+      let saved;
+      try {
+        if (additions.length) customGames = [...customGames, ...additions];
+        const settings = applyFirstRunFormToSettings();
+        saved = await invoke("save_settings", { settings });
+      } catch (error) {
+        customGames = previousCustomGames;
+        renderCustomGames();
+        throw error;
+      }
+      fillSettings(saved);
+    });
     closeFirstRunSetup();
     if (shouldStartRecording) {
       try {
@@ -590,8 +597,6 @@ async function finishFirstRunSetup() {
       }
     }
   } catch (error) {
-    customGames = previousCustomGames;
-    renderCustomGames();
     $("first-run-error").textContent = String(error);
     finish.disabled = false;
     finish.textContent = shouldStartRecording ? "Start Clipline" : "Save Settings";
@@ -604,6 +609,7 @@ async function openFirstRunSetup(settings, replay = false) {
   const closed = new Promise((resolve) => {
     firstRunCloseResolver = resolve;
   });
+  const resolveSetup = firstRunCloseResolver;
   const finish = $("first-run-finish");
   const autoSetup = $("first-run-auto-setup");
   firstRunReplay = replay;
@@ -624,19 +630,29 @@ async function openFirstRunSetup(settings, replay = false) {
   $("first-run-setup").hidden = false;
   $("first-run-media-dir").value = settings.media_dir || "";
   renderFirstRunSupportedGames();
-  if (replay) seedFirstRunFromSettings(settings);
-  showFirstRunIntro();
-  $("first-run-start-setup").focus();
-  await Promise.all([ensureDisplaysLoaded(), ensureAudioDevicesLoaded()]);
   renderFirstRunCaptureTargets();
   renderFirstRunAudioDevices(settings.audio || defaultAudioSettings());
   if (replay) seedFirstRunFromSettings(settings);
   else syncFirstRunRecordingFields();
+  showFirstRunIntro();
+  $("first-run-start-setup").focus();
+  Promise.all([ensureDisplaysLoaded(), ensureAudioDevicesLoaded()]).then(() => {
+    if (resolveSetup !== firstRunCloseResolver) return;
+    renderFirstRunCaptureTargets($("first-run-capture-target").value);
+    const output = $("first-run-output-device").selectedOptions[0];
+    renderFirstRunAudioDevices({
+      playback_sources: [{ device_id: output?.value, label: output?.dataset.deviceName }],
+      mic_device_id: selectedDeviceId("first-run-mic-device"),
+    });
+    if (firstRunStep === 3 && $("first-run-intro").hidden) updateFirstRunReview();
+  }).catch((error) => {
+    if (resolveSetup === firstRunCloseResolver) $("first-run-error").textContent = String(error);
+  });
   return closed;
 }
 
 $("play-first-run-wizard").addEventListener("click", async () => {
-  syncSettingsDraftFromForm({ resetDiscard: false });
+  if (!currentSettings) return;
   if (settingsHaveUnsavedChanges()) {
     showSettingsDiscardWarning();
     return;
@@ -694,6 +710,8 @@ $("first-run-hotkey").addEventListener("mousedown", (event) => {
     $("first-run-error").textContent = result.message;
   }
 });
+$("first-run-hotkey").addEventListener("auxclick", (event) => event.preventDefault());
+$("first-run-hotkey").addEventListener("paste", (event) => event.preventDefault());
 
 for (const id of ["first-run-output-enabled"]) {
   $(id).addEventListener("change", syncFirstRunAudioFields);

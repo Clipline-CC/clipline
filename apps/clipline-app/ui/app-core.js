@@ -225,7 +225,7 @@ var micTestRunning = false;
 var micTestSurface = "settings";
 var micAudioContext = null;
 var micAudioCursor = 0;
-var micAudioSources = [];
+var micAudioSources = new Set();
 var pendingUpdate = null;
 // The update the open dialog is showing. A background update-available event
 // can replace `pendingUpdate` (rail button) mid-dialog; Install must target
@@ -637,9 +637,15 @@ function plural(count, singular) {
   return `${count} ${singular}${count === 1 ? "" : "s"}`;
 }
 
+var memoryUsageInFlight = false;
+
 async function refreshMemoryUsage() {
+  const work = captureForegroundWork();
+  if (!work || document.hidden || memoryUsageInFlight) return;
+  memoryUsageInFlight = true;
   try {
     const s = await invoke("memory_status");
+    if (!isForegroundWorkCurrent(work) || document.hidden) return;
     // Compact for the 64px rail; the "RAM" caption is a CSS ::before label.
     // Headline is Clipline's own process so a regression here is visible; the
     // webview runtime and any ffmpeg child are real but not ours to allocate,
@@ -652,11 +658,14 @@ async function refreshMemoryUsage() {
       children.hidden = !(bytes > 0);
     }
   } catch (_) {
+    if (!isForegroundWorkCurrent(work) || document.hidden) return;
     $("memory-usage").textContent = "-- MB";
     const children = $("memory-children");
     if (children) {
       children.textContent = "";
       children.hidden = true;
     }
+  } finally {
+    memoryUsageInFlight = false;
   }
 }
