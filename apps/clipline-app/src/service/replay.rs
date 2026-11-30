@@ -94,21 +94,37 @@ pub(super) fn storage_quota_full_event(
     required_bytes: u64,
     auto_delete: bool,
 ) -> Option<Event> {
-    let mut status = storage_status_or_warn(clips_dir, quota_bytes)?;
-    if !quota_would_be_exceeded(status.total_bytes, quota_bytes, required_bytes) {
-        return None;
+    let status = storage_status_or_warn(clips_dir, quota_bytes)?;
+    reconcile_storage_quota(events, clips_dir, status, required_bytes, auto_delete).1
+}
+
+pub(super) fn reconcile_storage_quota(
+    events: &Sender<Event>,
+    clips_dir: &Path,
+    status: StorageStatus,
+    required_bytes: u64,
+    auto_delete: bool,
+) -> (StorageStatus, Option<Event>) {
+    check_storage_quota(status, required_bytes, auto_delete, |status| {
+        make_room_for_quota(events, clips_dir, status.quota_bytes, required_bytes, None)
+            .map(|(cleaned, _)| cleaned)
+    })
+}
+
+fn check_storage_quota(
+    mut status: StorageStatus,
+    required_bytes: u64,
+    auto_delete: bool,
+    cleanup: impl FnOnce(StorageStatus) -> Option<StorageStatus>,
+) -> (StorageStatus, Option<Event>) {
+    if auto_delete
+        && quota_would_be_exceeded(status.total_bytes, status.quota_bytes, required_bytes)
+    {
+        status = cleanup(status.clone()).unwrap_or(status);
     }
-    if auto_delete {
-        if let Some((cleaned, _)) =
-            make_room_for_quota(events, clips_dir, quota_bytes, required_bytes, None)
-        {
-            status = cleaned;
-        }
-        if !quota_would_be_exceeded(status.total_bytes, quota_bytes, required_bytes) {
-            return None;
-        }
-    }
-    storage_quota_event_for_usage(status.total_bytes, quota_bytes, required_bytes)
+    let blocked =
+        storage_quota_event_for_usage(status.total_bytes, status.quota_bytes, required_bytes);
+    (status, blocked)
 }
 
 pub(super) struct PreparedReplayStorage {
@@ -317,4 +333,26 @@ pub(super) fn ensure_replay_cache_free_space(opts: &ServiceOptions) -> Result<()
 
 pub(super) fn available_space_bytes(path: &Path) -> Result<u64, String> {
     crate::windows::available_space_bytes(path, &format!("could not read free space for {path:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quota_recovery_continues_after_cleanup_and_uses_the_cleaned_inventory() {
+        let before = StorageStatus {
+            total_bytes: 11,
+            quota_bytes: Some(10),
+            clip_count: 2,
+        };
+        let (after, blocked) = check_storage_quota(before, 0, true, |status| {
+            Some(StorageStatus {
+                total_bytes: 8,
+                ..status
+            })
+        });
+        assert_eq!(after.total_bytes, 8);
+        assert!(blocked.is_none());
+    }
 }

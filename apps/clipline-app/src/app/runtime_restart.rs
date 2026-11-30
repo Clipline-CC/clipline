@@ -1,13 +1,39 @@
+#[cfg(test)]
 use std::sync::mpsc::Sender;
 
-use tauri::{
-    AppHandle, Emitter, Runtime,
-};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 
 use crate::service::{self, Cmd, ServiceOptions};
 use crate::settings::AppSettings;
 use super::*;
+
+pub(crate) struct SettingsRecorderRetirement<R: Runtime> {
+    app: AppHandle<R>,
+    completion: Option<std::sync::Arc<service::RecorderCompletion>>,
+    stopped: bool,
+    committed: bool,
+}
+
+impl<R: Runtime> Drop for SettingsRecorderRetirement<R> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let state = self.app.state::<RuntimeState>();
+            let generation = match state.0.lock() {
+                Ok(mut inner) => {
+                    inner.settings_restart_pending = false;
+                    (inner.recording_desired && !inner.exiting).then_some(inner.recording_generation)
+                }
+                Err(_) => None,
+            };
+            if let Some(generation) = generation {
+                RuntimeState::resume_after_failed_restart(
+                    self.app.clone(), self.completion.take(), generation,
+                );
+            }
+        }
+    }
+}
 
 impl RuntimeState {
     pub(crate) fn prepare_settings_restart(
@@ -36,6 +62,7 @@ impl RuntimeState {
         Ok(PreparedRuntimeRestart { settings })
     }
 
+    #[cfg(test)]
     pub(crate) fn commit_prepared_restart_with<T, F>(
         inner: &mut RuntimeInner,
         prepared: PreparedRuntimeRestart,
@@ -44,6 +71,18 @@ impl RuntimeState {
     where
         F: FnOnce(ServiceOptions) -> (Sender<Cmd>, T),
     {
+        Self::commit_settings_restart(inner, prepared, |inner, options| {
+            let (tx, result) = spawn(options);
+            let generation = Self::install_recording_sender(inner, tx);
+            Ok((result, generation))
+        })
+    }
+
+    fn commit_settings_restart<T>(
+        inner: &mut RuntimeInner,
+        prepared: PreparedRuntimeRestart,
+        spawn: impl FnOnce(&mut RuntimeInner, ServiceOptions) -> Result<(T, u64), String>,
+    ) -> Result<CommittedRuntimeRestart<T>, String> {
         let PreparedRuntimeRestart { settings } = prepared;
         let cleared_active_game = inner.active_game.is_some()
             && !active_game_still_configured(&settings, inner.active_game.as_ref());
@@ -83,6 +122,20 @@ impl RuntimeState {
             None
         };
 
+        let old_tx = inner.tx.take();
+        let replacement = if let Some(options) = next_options {
+            match spawn(inner, options) {
+                Ok(spawned) => Some(spawned),
+                Err(error) => {
+                    inner.tx = old_tx;
+                    return Err(error);
+                }
+            }
+        } else {
+            inner.recording_generation = inner.recording_generation.wrapping_add(1);
+            inner.last_save_request = None;
+            None
+        };
         inner.settings = settings;
         if cleared_active_game {
             inner.active_game = None;
@@ -92,20 +145,6 @@ impl RuntimeState {
             inner.league_gate = None;
         } else if refresh_gate {
             inner.league_gate = Some(LeagueGateVerdict::Pending);
-        }
-        let old_tx = inner.tx.take();
-        let replacement = if let Some(options) = next_options {
-            let (tx, spawned) = spawn(options);
-            let generation = Self::install_recording_sender(inner, tx);
-            Some((spawned, generation))
-        } else {
-            None
-        };
-        if replacement.is_none() {
-            // Also invalidate a detector restart already spawning when the
-            // settings commit pauses for a fresh League verdict.
-            inner.recording_generation = inner.recording_generation.wrapping_add(1);
-            inner.last_save_request = None;
         }
         let waiting_generation = waiting_for_game.then_some(inner.recording_generation);
 
@@ -118,31 +157,83 @@ impl RuntimeState {
         })
     }
 
+    pub(crate) fn retire_for_settings<R: Runtime>(
+        &self,
+        app: AppHandle<R>,
+    ) -> Result<SettingsRecorderRetirement<R>, String> {
+        let (old_tx, recorder, timeout) = {
+            let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
+            if inner.exiting || inner.settings_restart_pending {
+                return Err("the recorder is already shutting down".into());
+            }
+            inner.settings_restart_pending = true;
+            let old_tx = inner.tx.take();
+            inner.recording_generation = inner.recording_generation.wrapping_add(1);
+            inner.last_save_request = None;
+            (
+                old_tx,
+                inner.recorder.clone(),
+                Self::retirement_deadline(&inner),
+            )
+        };
+        let retirement = SettingsRecorderRetirement {
+            app,
+            completion: recorder,
+            stopped: old_tx.is_some(),
+            committed: false,
+        };
+        if let Some(tx) = old_tx {
+            let _ = tx.send(Cmd::Stop { announce: false });
+        }
+        if retirement
+            .completion
+            .as_ref()
+            .is_some_and(|recorder| !recorder.wait(timeout))
+        {
+            return Err("timed out waiting for the previous recorder to finish".into());
+        }
+        Ok(retirement)
+    }
+
     pub(crate) fn finish_prepared_restart<R: Runtime>(
         &self,
         app: AppHandle<R>,
         prepared: PreparedRuntimeRestart,
+        retirement: &mut SettingsRecorderRetirement<R>,
     ) -> Result<(), String> {
+        let (committed, generation) = {
+            let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
+            if inner.exiting {
+                return Err("the app is shutting down".into());
+            }
+            inner.settings_restart_pending = false;
+            let committed =
+                match Self::commit_settings_restart(&mut inner, prepared, Self::spawn_recorder) {
+                    Ok(committed) => committed,
+                    Err(error) => {
+                        inner.settings_restart_pending = true;
+                        return Err(error);
+                    }
+                };
+            retirement.committed = true;
+            (committed, inner.recording_generation)
+        };
         let CommittedRuntimeRestart {
             old_tx,
             replacement,
             cleared_active_game,
             waiting_for_game,
             waiting_generation,
-        } = {
-            let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
-            let committed = Self::commit_prepared_restart_with(&mut inner, prepared, service::spawn)?;
-            if committed.old_tx.is_some()
-                && committed.replacement.is_none()
-                && !committed.waiting_for_game
-            {
-                // Publish the policy pause before the detector can install a successor.
-                let _ = app.emit("status", stopped_status());
+        } = committed;
+        debug_assert!(
+            old_tx.is_none(),
+            "retirement already detached the active sender"
+        );
+        if retirement.stopped && replacement.is_none() && !waiting_for_game {
+            let status = stopped_status();
+            if self.observe_runtime_event(generation, &status) {
+                let _ = app.emit("status", status);
             }
-            committed
-        };
-        if let Some(tx) = old_tx {
-            let _ = tx.send(Cmd::Stop { announce: false });
         }
         if let Some((rx, generation)) = replacement {
             pump_events(app.clone(), rx, generation);
@@ -157,6 +248,37 @@ impl RuntimeState {
             let _ = app.emit("game-detection", GameDetectionEvent::from_detected(None));
         }
         Ok(())
+    }
+
+    pub(crate) fn resume_after_failed_restart<R: Runtime>(
+        app: AppHandle<R>,
+        recorder: Option<std::sync::Arc<service::RecorderCompletion>>,
+        generation: u64,
+    ) {
+        std::thread::spawn(move || {
+            if let Some(recorder) = recorder {
+                while !recorder.wait(std::time::Duration::from_secs(30)) {
+                    if !app.state::<RuntimeState>().0.lock().is_ok_and(|inner| {
+                        !inner.exiting && inner.recording_generation == generation
+                    }) {
+                        return;
+                    }
+                }
+            }
+            let state = app.state::<RuntimeState>();
+            let restart = (|| {
+                let mut inner = state.0.lock().map_err(|_| "runtime state lock poisoned")?;
+                if inner.recording_generation != generation || inner.exiting || inner.tx.is_some() {
+                    return Ok(());
+                }
+                let prepared = Self::prepare_service_restart(&mut inner)?;
+                drop(inner);
+                state.finish_service_restart(app.clone(), prepared)
+            })();
+            if let Err(error) = restart {
+                tracing::warn!(event = "recorder_restore_failed", error = %error);
+            }
+        });
     }
 }
 
@@ -237,6 +359,10 @@ mod tests {
         settings.games.pause_when_no_game = true;
         let mut inner = RuntimeInner {
             tx: Some(tx),
+            recorder: None,
+            recorder_may_finalize_session: false,
+            exiting: false,
+            settings_restart_pending: false,
             recording_generation: 1,
             recording_desired: true,
             manual_full_session_desired: false,
@@ -270,6 +396,10 @@ mod tests {
         settings.games.pause_when_no_game = true;
         let mut inner = RuntimeInner {
             tx: None,
+            recorder: None,
+            recorder_may_finalize_session: false,
+            exiting: false,
+            settings_restart_pending: false,
             recording_generation: 4,
             recording_desired: true,
             manual_full_session_desired: false,
@@ -567,6 +697,10 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let mut inner = RuntimeInner {
             tx: Some(tx),
+            recorder: None,
+            recorder_may_finalize_session: false,
+            exiting: false,
+            settings_restart_pending: false,
             recording_generation: 1,
             recording_desired: true,
             manual_full_session_desired: false,
@@ -605,6 +739,10 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let mut inner = RuntimeInner {
             tx: Some(tx),
+            recorder: None,
+            recorder_may_finalize_session: false,
+            exiting: false,
+            settings_restart_pending: false,
             recording_generation: 1,
             recording_desired: true,
             manual_full_session_desired: false,
@@ -744,6 +882,10 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let mut inner = RuntimeInner {
             tx: Some(tx),
+            recorder: None,
+            recorder_may_finalize_session: false,
+            exiting: false,
+            settings_restart_pending: false,
             recording_generation: 1,
             recording_desired: true,
             manual_full_session_desired: false,
@@ -788,6 +930,10 @@ mod tests {
     fn failed_newer_game_restart_invalidates_a_plan_already_spawning() {
         let mut inner = RuntimeInner {
             tx: None,
+            recorder: None,
+            recorder_may_finalize_session: false,
+            exiting: false,
+            settings_restart_pending: false,
             recording_generation: 7,
             recording_desired: true,
             manual_full_session_desired: false,

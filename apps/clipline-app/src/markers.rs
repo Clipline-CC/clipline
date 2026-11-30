@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use tokio::sync::oneshot;
+
 use clipline_events::{EventKind, GameEvent, PlayerSummary};
 use clipline_lol::{poll_once_with_continuity, EventTracker, LcuClient, LeagueQueue, LiveClient};
 
@@ -164,6 +166,23 @@ fn send_match_boundaries(
     true
 }
 
+pub struct MarkerSource {
+    pub(crate) events: Receiver<PollerMsg>,
+    // Dropping the recorder's source cancels an in-flight request or backoff.
+    _stop: oneshot::Sender<()>,
+}
+
+async fn poll_until_cancelled(
+    stop: oneshot::Receiver<()>,
+    poll: impl std::future::Future<Output = ()>,
+) {
+    tokio::select! {
+        biased;
+        _ = stop => {}
+        _ = poll => {}
+    }
+}
+
 /// Spawn the poller. `base_url` overrides the local Live Client endpoint
 /// (mock servers in tests/demos); `recording_t0` is the wall-clock twin of
 /// the capture clock origin, sampled at the same time. The League executable
@@ -174,8 +193,9 @@ pub fn spawn(
     recording_t0: Instant,
     game_executable: Option<PathBuf>,
     process_id: Option<u32>,
-) -> Receiver<PollerMsg> {
+) -> MarkerSource {
     let (tx, rx) = mpsc::channel();
+    let (stop, stopped) = oneshot::channel();
     std::thread::Builder::new()
         .name("clipline-lol-poller".into())
         .spawn(move || {
@@ -195,7 +215,7 @@ pub fn spawn(
                     return;
                 }
             };
-            rt.block_on(async move {
+            rt.block_on(poll_until_cancelled(stopped, async move {
                 let client = match base_url {
                     Some(url) => LiveClient::new(url),
                     None => LiveClient::default_local(),
@@ -283,7 +303,7 @@ pub fn spawn(
                             ) {
                                 return;
                             }
-                            match client.player_summary(player).await {
+                            match client.player_summary_at(player, batch.game_time_s).await {
                                 Ok(Some(summary)) => {
                                     if tx.send(PollerMsg::PlayerSummary(summary)).is_err() {
                                         return;
@@ -367,10 +387,30 @@ pub fn spawn(
                         }
                     }
                 }
-            });
+            }));
         })
         .expect("spawn lol poller thread");
-    rx
+    MarkerSource {
+        events: rx,
+        _stop: stop,
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn cancellation_interrupts_an_in_flight_poll() {
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let (started, wait_started) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(poll_until_cancelled(stopped, async {
+        let _ = started.send(());
+        std::future::pending::<()>().await;
+    }));
+    wait_started.await.unwrap();
+    drop(stop);
+    tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 fn league_replay_queue_from_pid(process_id: u32) -> Option<LeagueQueue> {

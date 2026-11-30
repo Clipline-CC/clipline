@@ -35,8 +35,8 @@ pub(crate) fn automatic_start_allowed(inner: &RuntimeInner, settings: &AppSettin
     recorder_should_run(settings, inner.active_game.as_ref()) && league_gate_allows(inner)
 }
 
-/// Production gate lookup: one LCU request on a dedicated thread. Any failure
-/// (missing lockfile, timeout, client error) resolves to `None` — the unknown
+/// Resolve the queue on a dedicated thread. Exhausted retries resolve to
+/// `None` — the unknown
 /// tag — so the gate can apply `record_unknown` instead of blocking forever.
 pub(crate) fn spawn_gate_lookup(game: &DetectedGame) -> Receiver<Option<LeagueQueue>> {
     let (tx, rx) = mpsc::channel();
@@ -71,8 +71,19 @@ pub(crate) fn gate_queue_for_exe(exe_path: Option<&str>) -> Option<LeagueQueue> 
         Err(_) => return None,
     };
     runtime.block_on(async move {
-        let client = clipline_lol::LcuClient::from_game_executable(Path::new(exe_path)).ok()?;
-        client.current_queue().await.ok()
+        for attempt in 0..3 {
+            if attempt != 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            let Ok(client) = clipline_lol::LcuClient::from_game_executable(Path::new(exe_path))
+            else {
+                continue;
+            };
+            if let Ok(queue) = client.current_queue().await {
+                return Some(queue);
+            }
+        }
+        None
     })
 }
 
@@ -91,15 +102,16 @@ impl RuntimeState {
         inner: &mut RuntimeInner,
         detected: Option<DetectedGame>,
         league_lookup: Option<LeagueGateLookup>,
-    ) -> Result<(Option<PreparedServiceRestart>, bool, GameDetectionEvent), String> {
+    ) -> Result<(Option<PreparedServiceRestart>, bool, Option<DetectedGame>), String> {
         let detected =
             detected.filter(|game| active_game_still_configured(&inner.settings, Some(game)));
-        let event = GameDetectionEvent::from_detected(detected.as_ref());
         record_osu_title_event(inner, detected.as_ref(), unix_now_i64());
         if same_game_window(inner.active_game.as_ref(), detected.as_ref()) {
             // A settings commit can invalidate a resolved verdict without
             // changing the HWND. Only kick a lookup when none is outstanding.
-            if inner.league_gate == Some(LeagueGateVerdict::Pending)
+            if inner.recording_desired
+                && !inner.exiting
+                && inner.league_gate == Some(LeagueGateVerdict::Pending)
                 && inner.league_gate_rx.is_none()
             {
                 inner.league_gate_rx = league_lookup.map(|lookup| {
@@ -111,13 +123,13 @@ impl RuntimeState {
                 Ok((
                     Some(Self::prepare_service_restart(inner)?),
                     true,
-                    event,
+                    inner.active_game.clone(),
                 ))
             } else if inner.active_game != detected {
                 inner.active_game = detected;
-                Ok((None, true, event))
+                Ok((None, true, inner.active_game.clone()))
             } else {
-                Ok((None, false, event))
+                Ok((None, false, None))
             }
         } else {
             inner.active_game = detected;
@@ -126,9 +138,18 @@ impl RuntimeState {
                 // runtime lock. If policy tightened meanwhile, stay pending
                 // until the next detection supplies a factory.
                 inner.league_gate = Some(LeagueGateVerdict::Pending);
-                inner.league_gate_rx = league_lookup.map(|lookup| {
-                    lookup(inner.active_game.as_ref().expect("gated detection has a game"))
-                });
+                inner.league_gate_rx = if inner.recording_desired && !inner.exiting {
+                    league_lookup.map(|lookup| {
+                        lookup(
+                            inner
+                                .active_game
+                                .as_ref()
+                                .expect("gated detection has a game"),
+                        )
+                    })
+                } else {
+                    None
+                };
             } else {
                 inner.league_gate = None;
                 inner.league_gate_rx = None;
@@ -144,7 +165,7 @@ impl RuntimeState {
                 waiting_for_game = restart.waiting_for_game,
                 recording_desired = inner.recording_desired,
             );
-            Ok((Some(restart), true, event))
+            Ok((Some(restart), true, inner.active_game.clone()))
         }
     }
 
@@ -209,7 +230,13 @@ impl RuntimeState {
                 Ok(())
             }
             Some(LeagueGateResolution::Denied) => {
-                let _ = app.emit("error", LEAGUE_GATE_SKIP_NOTICE.to_string());
+                if self
+                    .0
+                    .lock()
+                    .is_ok_and(|inner| inner.recording_desired && !inner.exiting)
+                {
+                    let _ = app.emit("error", LEAGUE_GATE_SKIP_NOTICE.to_string());
+                }
                 Ok(())
             }
             None => Ok(()),
@@ -258,6 +285,17 @@ mod tests {
             rx
         }) as LeagueGateLookup;
         (tx, factory, called)
+    }
+
+    #[test]
+    fn paused_recording_does_not_start_league_queue_lookup() {
+        let state = RuntimeState::new(gated_settings(false), None);
+        let (_, lookup, called) = held_lookup();
+        let mut inner = state.0.lock().unwrap();
+        RuntimeState::plan_detection_transition(&mut inner, Some(league_game(41)), Some(lookup))
+            .unwrap();
+        assert_eq!(inner.league_gate, Some(LeagueGateVerdict::Pending));
+        assert!(!called.load(Ordering::SeqCst));
     }
 
     #[test]
@@ -397,13 +435,13 @@ mod tests {
         let (gate_tx, lookup, _) = held_lookup();
         {
             let mut inner = state.0.lock().unwrap();
+            inner.recording_desired = true;
             RuntimeState::plan_detection_transition(
                 &mut inner,
                 Some(league_game(41)),
                 Some(lookup),
             )
             .unwrap();
-            inner.recording_desired = true;
             inner.manual_full_session_desired = true;
         }
         let mut changed = state.settings();
@@ -560,6 +598,7 @@ mod tests {
         let (gate_tx, lookup, _) = held_lookup();
         {
             let mut inner = state.0.lock().unwrap();
+            inner.recording_desired = true;
             RuntimeState::plan_detection_transition(
                 &mut inner,
                 Some(league_game(41)),
@@ -593,6 +632,7 @@ mod tests {
             let (gate_tx, lookup, _) = held_lookup();
             {
                 let mut inner = state.0.lock().unwrap();
+                inner.recording_desired = true;
                 RuntimeState::plan_detection_transition(
                     &mut inner,
                     Some(league_game(41)),
@@ -624,6 +664,7 @@ mod tests {
             if verdict == LeagueGateVerdict::Pending {
                 let (_, lookup, _) = held_lookup();
                 let mut inner = state.0.lock().unwrap();
+                inner.recording_desired = true;
                 RuntimeState::plan_detection_transition(
                     &mut inner,
                     Some(league_game(41)),
@@ -634,6 +675,7 @@ mod tests {
                 let (gate_tx, lookup, _) = held_lookup();
                 {
                     let mut inner = state.0.lock().unwrap();
+                    inner.recording_desired = true;
                     RuntimeState::plan_detection_transition(
                         &mut inner,
                         Some(league_game(41)),
@@ -675,6 +717,7 @@ mod tests {
         let (gate_tx, lookup, _) = held_lookup();
         {
             let mut inner = state.0.lock().unwrap();
+            inner.recording_desired = true;
             RuntimeState::plan_detection_transition(
                 &mut inner,
                 Some(league_game(41)),
@@ -787,6 +830,7 @@ mod tests {
         let (gate_tx, lookup, called) = held_lookup();
         {
             let mut inner = state.0.lock().unwrap();
+            inner.recording_desired = true;
             RuntimeState::plan_detection_transition(
                 &mut inner,
                 Some(league_game(41)),
@@ -834,6 +878,7 @@ mod tests {
         let (gate_tx, lookup, _) = held_lookup();
         {
             let mut inner = state.0.lock().unwrap();
+            inner.recording_desired = true;
             RuntimeState::plan_detection_transition(
                 &mut inner,
                 Some(league_game(41)),
@@ -866,6 +911,7 @@ mod tests {
         let (gate_tx, lookup, _) = held_lookup();
         {
             let mut inner = state.0.lock().unwrap();
+            inner.recording_desired = true;
             RuntimeState::plan_detection_transition(
                 &mut inner,
                 Some(league_game(41)),
@@ -1015,7 +1061,7 @@ mod tests {
         let (prepared, emit, event) =
             RuntimeState::plan_detection_transition(&mut inner, Some(discovered.clone()), None)
                 .unwrap();
-        assert!(!emit && !event.active && prepared.is_none());
+        assert!(!emit && event.is_none() && prepared.is_none());
 
         let rule = super::super::steam_prompt::custom_game_from_prompt(&discovered).unwrap();
         inner.settings.games.custom_games.push(rule.clone());

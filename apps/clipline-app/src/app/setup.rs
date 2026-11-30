@@ -13,8 +13,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use clipline_capture::diagnostics::install_diagnostic_handler;
 
-use crate::games::DetectedGame;
-use crate::service::{self, Cmd};
+use crate::service;
 use crate::settings::{
     parse_hotkey, quota_bytes_from_gb, AppSettings, CaptureMode,
 };
@@ -532,8 +531,7 @@ pub fn run() {
                 log_diagnostic("run event: exit");
                 app.state::<MicTestState>().stop();
                 app.state::<crate::library::ClipboardExportState>().cancel();
-                app.state::<RuntimeState>()
-                    .send(Cmd::Stop { announce: false });
+                app.state::<RuntimeState>().shutdown_for_exit();
             }
             _ => {}
         });
@@ -546,16 +544,20 @@ pub(crate) fn spawn_game_detector<R: Runtime>(app: AppHandle<R>) {
             let mut last_error = None::<String>;
             loop {
                 std::thread::sleep(GAME_DETECTOR_INTERVAL);
-                let settings = app.state::<RuntimeState>().settings();
-                let skipped = app.state::<RuntimeState>().skipped_steam_launches();
-                let detected = crate::games::detect_active_game(&settings.games, &skipped);
-                let league_lookup = league_gate_applies(&settings, detected.as_ref()).then(|| {
-                    Box::new(|game: &DetectedGame| spawn_gate_lookup(game)) as LeagueGateLookup
-                });
-                match app
-                    .state::<RuntimeState>()
-                    .set_detected_game(app.clone(), detected, league_lookup)
-                {
+                let state = app.state::<RuntimeState>();
+                let (games, league_gate_enabled) = state.detection_snapshot();
+                let skipped = state.skipped_steam_launches();
+                let detected = crate::games::detect_active_game(&games, &skipped);
+                let league_lookup = (league_gate_enabled
+                    && detected.as_ref().is_some_and(|game| {
+                        game.identity.id() == crate::game_identity::LEAGUE_OF_LEGENDS_ID
+                    }))
+                .then(|| Box::new(spawn_gate_lookup) as LeagueGateLookup);
+                match app.state::<RuntimeState>().set_detected_game(
+                    app.clone(),
+                    detected,
+                    league_lookup,
+                ) {
                     Ok(()) => last_error = None,
                     Err(e) if last_error.as_deref() != Some(e.as_str()) => {
                         last_error = Some(e.clone());

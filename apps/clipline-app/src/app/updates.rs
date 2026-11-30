@@ -6,7 +6,6 @@ use tauri::{
 use tauri_plugin_updater::UpdaterExt;
 
 
-use crate::service::Cmd;
 use crate::updates::UpdateChannel;
 use super::*;
 
@@ -166,12 +165,26 @@ pub(crate) async fn install_update<R: Runtime>(
         return Err(status.unwrap_or_else(|| "no update is available".into()));
     };
 
-    app.state::<MicTestState>().stop();
-    state.send(Cmd::Stop { announce: false });
     let package = update
         .download(|_, _| {}, || {})
         .await
         .map_err(|e| e.to_string())?;
+
+    app.state::<MicTestState>().stop();
+    let worker = app.clone();
+    match tauri::async_runtime::spawn_blocking(move || {
+        worker.state::<RuntimeState>().shutdown_for_exit()
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    {
+        Some(true) => {}
+        Some(false) => {
+            state.update_exit_failed();
+            return Err("timed out while finalizing the recording; try installing again".into());
+        }
+        None => return Err("the app is already shutting down".into()),
+    }
 
     // The installer relaunches Clipline with this process's argv, so a copy
     // the autostart entry started would come back to the tray alone. Reading
@@ -187,8 +200,14 @@ pub(crate) async fn install_update<R: Runtime>(
     // `install` replaces this process on success and never returns, so the
     // only path past it is a failure that leaves the old build running.
     let installed = update.install(package).map_err(|e| e.to_string());
-    if installed.is_err() && reopen_window {
-        crate::updates::clear_update_relaunch_request();
+    if installed.is_err() {
+        state.update_exit_failed();
+        if reopen_window {
+            crate::updates::clear_update_relaunch_request();
+        }
+        if state.0.lock().is_ok_and(|inner| inner.recording_desired) {
+            let _ = state.start_recording(app.clone());
+        }
     }
     installed
 }

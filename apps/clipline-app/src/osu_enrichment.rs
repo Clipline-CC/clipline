@@ -535,6 +535,15 @@ fn map_title_events_to_clip_plays(pending: &OsuPendingEnrichment) -> Vec<ClipPla
         let Some(info) = parse_osu_title_play(&event.title) else {
             continue;
         };
+        if index == 0
+            && event.unix_s == pending.recording_start_unix
+            && pending
+                .title_events
+                .get(1)
+                .is_some_and(|next| next.unix_s < event.unix_s)
+        {
+            continue;
+        }
         let next_unix = pending
             .title_events
             .iter()
@@ -891,6 +900,44 @@ fn clamp_clip_time(value: f64, pending: &OsuPendingEnrichment) -> f64 {
 fn unix_to_rfc3339(value: i64) -> String {
     let timestamp = UNIX_EPOCH + Duration::from_secs(value.max(0) as u64);
     crate::time_format::rfc3339_utc(crate::time_format::timestamp_from_system(timestamp))
+}
+
+pub(crate) fn carry_forward_title(
+    events: &[OsuTitleEvent],
+    start: i64,
+    mut window: Vec<OsuTitleEvent>,
+) -> Vec<OsuTitleEvent> {
+    if let Some(previous) = events
+        .iter()
+        .filter(|event| event.unix_s < start.saturating_sub(5))
+        .max_by_key(|event| event.unix_s)
+    {
+        window.insert(
+            0,
+            OsuTitleEvent {
+                unix_s: start,
+                title: previous.title.clone(),
+            },
+        );
+    }
+    window
+}
+
+#[cfg(test)]
+#[test]
+fn title_window_carries_only_the_latest_pre_roll_title() {
+    let events = [3, 14, 15, 17, 25].map(|unix_s| OsuTitleEvent {
+        unix_s,
+        title: unix_s.to_string(),
+    });
+    let window = carry_forward_title(&events, 20, vec![events[2].clone(), events[3].clone()]);
+    assert_eq!(
+        window
+            .iter()
+            .map(|event| (event.unix_s, event.title.as_str()))
+            .collect::<Vec<_>>(),
+        [(20, "14"), (15, "15"), (17, "17")],
+    );
 }
 
 #[cfg(test)]

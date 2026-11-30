@@ -1,9 +1,6 @@
-
-use tauri::{
-    AppHandle, Emitter, Runtime,
-};
 #[cfg(test)]
 use std::sync::MutexGuard;
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 
@@ -89,15 +86,24 @@ pub(crate) fn settings_transaction_error(primary: String, rollback_errors: Vec<S
 }
 
 #[tauri::command]
-pub(crate) fn save_settings<R: Runtime>(
+pub(crate) async fn save_settings<R: Runtime>(
     app: AppHandle<R>,
-    state: tauri::State<RuntimeState>,
-    first_run_state: tauri::State<FirstRunState>,
-    tray_items: tauri::State<TrayItems<R>>,
-    storage_settings: tauri::State<crate::library::StorageSettings>,
-    media_folder_authorization: tauri::State<NativeStorageFolderAuthorizations>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    tauri::async_runtime::spawn_blocking(move || save_settings_blocking(app, settings))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn save_settings_blocking<R: Runtime>(
+    app: AppHandle<R>,
     mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    let state = app.state::<RuntimeState>();
+    let first_run_state = app.state::<FirstRunState>();
+    let tray_items = app.state::<TrayItems<R>>();
+    let storage_settings = app.state::<crate::library::StorageSettings>();
+    let media_folder_authorization = app.state::<NativeStorageFolderAuthorizations>();
     settings.hotkey = crate::settings::normalize_hotkey(&settings.hotkey)?;
     settings.hotkey_secondary = match settings.hotkey_secondary.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(crate::settings::normalize_hotkey(raw)?),
@@ -114,9 +120,11 @@ pub(crate) fn save_settings<R: Runtime>(
     settings.games.normalize();
     settings.validate()?;
     let media_dir = settings.media_dir_path()?;
-    let cloud_save_guard = RuntimeState::lock_cloud_settings_save()?;
-    let old = state.settings();
-    preserve_backend_owned_settings_fields(&mut settings, &old);
+    static SETTINGS_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _save_guard = SETTINGS_SAVE_LOCK
+        .lock()
+        .map_err(|_| "settings save lock poisoned")?;
+    let mut old = state.settings();
     let old_media_dir = old.media_dir_path()?;
     media_folder_authorization.media.validate_change(&old_media_dir, &media_dir)?;
     let replay_cache_dir = if settings.replay_storage.disk_dir.trim().is_empty() {
@@ -140,6 +148,9 @@ pub(crate) fn save_settings<R: Runtime>(
         requested_open_on_startup,
         old.open_on_startup,
     );
+    let _hotkey_guard = super::hotkeys::HOTKEY_SETTINGS_LOCK
+        .lock()
+        .map_err(|_| "hotkey settings lock poisoned")?;
     let old_global_hotkeys = effective_global_hotkeys(&old, crate::hotkeys::actions_paused())?;
     let new_global_hotkeys = effective_global_hotkeys(&settings, crate::hotkeys::actions_paused())?;
     let quota_bytes = quota_bytes_from_gb(settings.disk_quota_gb)?;
@@ -208,36 +219,27 @@ pub(crate) fn save_settings<R: Runtime>(
             }
         }
     }
-    let prepared_restart = match state.prepare_settings_restart(settings.clone()) {
-        Ok(prepared) => prepared,
-        Err(primary) => {
-            let rollback = rollback_settings_side_effects(
-                &app,
-                &tray_items,
-                &old,
-                &old_global_hotkeys,
-                &new_global_hotkeys,
-                &applied,
-            );
-            return Err(settings_transaction_error(primary, rollback));
+    let mut rollback = Vec::new();
+    let commit = (|| {
+        let mut prepared = state.prepare_settings_restart(settings.clone())?;
+        let mut retirement = state.retire_for_settings(app.clone())?;
+        // Main-thread shortcut callbacks and recorder retirement run before
+        // this lock, so a concurrent settings command cannot deadlock them.
+        let _cloud_save_guard = RuntimeState::lock_cloud_settings_save()?;
+        preserve_backend_owned_settings_fields(&mut old, &state.settings());
+        preserve_backend_owned_settings_fields(&mut settings, &old);
+        prepared.settings.clone_from(&settings);
+        settings.save()?;
+        if let Err(primary) = state.finish_prepared_restart(app.clone(), prepared, &mut retirement)
+        {
+            if let Err(error) = old.save() {
+                rollback.push(format!("restore settings.json: {error}"));
+            }
+            return Err(primary);
         }
-    };
-    if let Err(error) = settings.save() {
-        let rollback = rollback_settings_side_effects(
-            &app,
-            &tray_items,
-            &old,
-            &old_global_hotkeys,
-            &new_global_hotkeys,
-            &applied,
-        );
-        return Err(settings_transaction_error(error, rollback));
-    }
-    if let Err(primary) = state.finish_prepared_restart(app.clone(), prepared_restart) {
-        let mut rollback = Vec::new();
-        if let Err(error) = old.save() {
-            rollback.push(format!("restore settings.json: {error}"));
-        }
+        Ok(())
+    })();
+    if let Err(primary) = commit {
         rollback.extend(rollback_settings_side_effects(
             &app,
             &tray_items,
@@ -248,7 +250,7 @@ pub(crate) fn save_settings<R: Runtime>(
         ));
         return Err(settings_transaction_error(primary, rollback));
     }
-    drop(cloud_save_guard);
+    drop(_hotkey_guard);
     for message in warnings {
         tracing::warn!(event = "settings_apply_warning", message = %message);
         let _ = app.emit("error", message);

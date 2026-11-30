@@ -143,7 +143,12 @@ pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<E
                 if let Event::Error { message } = &event {
                     tracing::warn!(event = "recorder_error", message = %message);
                 }
-                handle.state::<RuntimeState>().observe_runtime_event(&event);
+                if !handle
+                    .state::<RuntimeState>()
+                    .observe_runtime_event(generation, &event)
+                {
+                    continue;
+                }
             }
             if matches!(&event, Event::MediaRootResolved { .. })
                 && !handle.state::<RuntimeState>().accept_service_media_root(
@@ -226,6 +231,9 @@ pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<E
                 }
             }
         }
+        handle
+            .state::<RuntimeState>()
+            .accept_service_channel_closed(generation);
     });
 }
 
