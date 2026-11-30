@@ -109,9 +109,6 @@ pub(crate) fn export_clip_file(
                 source_group_fingerprint: None,
             },
         )?;
-        if let Some(group) = &group {
-            groups::remove_group_compilations_unlocked(media_root, &group.name)?;
-        }
         Ok::<(), String>(())
     })();
     if let Err(error) = sidecars {
@@ -125,6 +122,11 @@ pub(crate) fn export_clip_file(
             return Err(format!("read exported clip metadata: {error}"));
         }
     };
+    if let Some(group) = &group {
+        if let Err(error) = groups::remove_group_compilations_unlocked(media_root, &group.name) {
+            tracing::warn!(event = "group_compilation_cleanup_failed", group = %group.name, %error);
+        }
+    }
     let modified_unix = meta
         .modified()
         .ok()
@@ -368,6 +370,39 @@ mod tests {
             .collect();
         writer.write_fragment(&samples).unwrap();
         writer.finalize().unwrap().into_inner()
+    }
+
+    #[test]
+    fn trim_export_keeps_its_group_when_a_stale_compilation_is_leased() {
+        let dir = TestDir::new("clipline-library", "trim-stale-compilation");
+        let source = dir.path().join("source.mp4");
+        let compilation = dir.path().join("compilation.mp4");
+        std::fs::write(&source, video_only_mp4()).unwrap();
+        std::fs::write(&compilation, b"compilation").unwrap();
+        write_clip_metadata(
+            &compilation,
+            &ClipMetadata {
+                kind: Some("compilation".into()),
+                source_group: Some("Highlights".into()),
+                ..ClipMetadata::default()
+            },
+        )
+        .unwrap();
+        let _lease = crate::cloud_upload::UploadSourceLease::acquire(&compilation).unwrap();
+
+        let exported = export_clip_file(
+            source,
+            0.0,
+            0.5,
+            None,
+            true,
+            Some("Highlights".into()),
+            dir.path(),
+        )
+        .unwrap();
+        assert!(Path::new(&exported.path).is_file());
+        assert_eq!(exported.group.unwrap().name, "Highlights");
+        assert!(compilation.exists());
     }
 
     #[test]

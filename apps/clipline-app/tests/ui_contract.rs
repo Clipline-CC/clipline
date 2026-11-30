@@ -5985,6 +5985,20 @@ fn clipboard_copy_distinguishes_shareable_and_original_paths() {
             ),
         "file and text copy should replace clipboard contents with their own formats",
     );
+    let clipboard_command = library
+        .split("pub async fn copy_clip_to_clipboard(")
+        .nth(1)
+        .and_then(|source| source.split("#[tauri::command]").next())
+        .expect("clipboard copy command");
+    assert!(
+        clipboard_command
+            .find("let job = exports.begin();")
+            .expect("start clipboard job")
+            < clipboard_command
+                .find("spawn_blocking")
+                .expect("dispatch clipboard worker"),
+        "clipboard cancellation ordering must follow the requests before workers can run"
+    );
     assert!(
         app.contains("crate::library::copy_clip_to_clipboard"),
         "clipboard command should stay registered with Tauri"

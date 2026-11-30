@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::fmt::format::FmtSpan;
@@ -23,6 +23,7 @@ const MAX_RECORD_BYTES: usize = 16 * 1024;
 const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const PANIC_BYTES: u64 = 512 * 1024;
 const MAX_PANIC_RECORD_BYTES: usize = 128 * 1024;
+const FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(15);
 const QUEUE_LINES: usize = 2_048;
 
@@ -55,6 +56,7 @@ enum WriterCommand {
         destination: PathBuf,
         result: mpsc::Sender<Result<Vec<PathBuf>, String>>,
     },
+    Flush(mpsc::Sender<io::Result<()>>),
     Shutdown,
 }
 
@@ -122,6 +124,15 @@ impl RollingFileWriter {
         self.file.write_all(&record)?;
         self.file.write_all(b"\n")?;
         self.bytes_written = self.bytes_written.saturating_add(record_bytes);
+        Ok(())
+    }
+
+    fn write_event(&mut self, buffer: &[u8], session_id: Uuid, pid: u32) -> io::Result<()> {
+        let (record, flush_immediately) = structured_record(buffer, session_id, pid);
+        self.write_record(&record)?;
+        if flush_immediately {
+            self.file.flush()?;
+        }
         Ok(())
     }
 
@@ -322,8 +333,7 @@ fn writer_thread(
         };
         match command {
             WriterCommand::Record(buffer) => {
-                let record = structured_record(&buffer, session_id, pid);
-                if rolling.write_record(&record).is_err() {
+                if rolling.write_event(&buffer, session_id, pid).is_err() {
                     write_errors.fetch_add(1, Ordering::Relaxed);
                 }
             }
@@ -337,12 +347,48 @@ fn writer_thread(
                 }
                 let _ = result.send(snapshot);
             }
+            WriterCommand::Flush(result) => {
+                let flushed = rolling.file.flush();
+                if flushed.is_err() {
+                    write_errors.fetch_add(1, Ordering::Relaxed);
+                }
+                let _ = result.send(flushed);
+            }
             WriterCommand::Shutdown => break,
         }
     }
     if rolling.file.flush().is_err() {
         write_errors.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+pub(super) fn flush_diagnostics() {
+    if let Some(handle) = DIAGNOSTICS.get() {
+        let _ = flush_writer(&handle.sender);
+    }
+}
+
+fn flush_writer(sender: &SyncSender<WriterCommand>) -> io::Result<()> {
+    let deadline = Instant::now() + FLUSH_TIMEOUT;
+    let (result_tx, result_rx) = mpsc::channel();
+    let mut command = WriterCommand::Flush(result_tx);
+    loop {
+        match sender.try_send(command) {
+            Ok(()) => break,
+            Err(TrySendError::Full(pending)) if Instant::now() < deadline => {
+                command = pending;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(TrySendError::Full(_)) => return Err(io::ErrorKind::TimedOut.into()),
+            Err(TrySendError::Disconnected(_)) => return Err(io::ErrorKind::BrokenPipe.into()),
+        }
+    }
+    result_rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|error| match error {
+            RecvTimeoutError::Timeout => io::ErrorKind::TimedOut,
+            RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe,
+        })?
 }
 
 pub(super) fn diagnostics_directory() -> Option<PathBuf> {
@@ -406,7 +452,7 @@ fn choose_diagnostics_directory() -> Result<PathBuf, String> {
     Ok(fallback)
 }
 
-fn structured_record(buffer: &[u8], session_id: Uuid, pid: u32) -> Vec<u8> {
+fn structured_record(buffer: &[u8], session_id: Uuid, pid: u32) -> (Vec<u8>, bool) {
     let text = String::from_utf8_lossy(buffer);
     let mut value = serde_json::from_str::<serde_json::Value>(text.trim()).unwrap_or_else(|_| {
         serde_json::json!({
@@ -417,6 +463,10 @@ fn structured_record(buffer: &[u8], session_id: Uuid, pid: u32) -> Vec<u8> {
             "message": single_line(&text),
         })
     });
+    let flush_immediately = matches!(
+        value.get("level").and_then(|level| level.as_str()),
+        Some("WARN" | "ERROR")
+    );
     if let Some(object) = value.as_object_mut() {
         object.insert(
             "session_id".into(),
@@ -455,7 +505,7 @@ fn structured_record(buffer: &[u8], session_id: Uuid, pid: u32) -> Vec<u8> {
             br#"{"level":"ERROR","event":"diagnostic_serialization_failed"}"#.to_vec()
         });
     }
-    bound_record(&record)
+    (bound_record(&record), flush_immediately)
 }
 
 fn bound_record(record: &[u8]) -> Vec<u8> {
@@ -653,7 +703,7 @@ mod tests {
     #[test]
     fn structured_record_adds_process_and_session_identity() {
         let session = Uuid::nil();
-        let record = structured_record(
+        let (record, flush_immediately) = structured_record(
             br#"{"timestamp":"now","level":"INFO","event":"test"}"#,
             session,
             42,
@@ -662,6 +712,7 @@ mod tests {
         assert_eq!(parsed["session_id"], session.to_string());
         assert_eq!(parsed["pid"], 42);
         assert_eq!(parsed["severity"], "INFO");
+        assert!(!flush_immediately);
         assert_eq!(parsed["outcome"], "observed");
         assert!(parsed["duration_ms"].is_null());
     }
@@ -683,6 +734,55 @@ mod tests {
             second.write_all(br#"{"event":"second"}"#).unwrap();
         }
         assert_eq!(dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn explicit_flush_acknowledges_after_buffered_records_are_written() {
+        let dir = TestDir::new("clipline-app", "diagnostic-flush");
+        let rolling = RollingFileWriter::open(dir.path().to_path_buf(), 4096, GENERATIONS).unwrap();
+        let path = rolling.active_path.clone();
+        let (sender, receiver) = mpsc::sync_channel(8);
+        sender
+            .send(WriterCommand::Record(
+                br#"{"level":"INFO","event":"exit_record"}"#.to_vec(),
+            ))
+            .unwrap();
+        let worker = std::thread::spawn(move || {
+            writer_thread(receiver, rolling, Uuid::nil(), 42, &AtomicUsize::new(0));
+        });
+
+        let flushed = flush_writer(&sender);
+        let visible = std::fs::read_to_string(path).unwrap();
+        sender.send(WriterCommand::Shutdown).unwrap();
+        worker.join().unwrap();
+
+        flushed.unwrap();
+        assert!(visible.contains("exit_record"));
+    }
+
+    #[test]
+    fn warning_and_error_records_flush_immediately() {
+        let dir = TestDir::new("clipline-app", "diagnostic-urgent");
+        let mut rolling =
+            RollingFileWriter::open(dir.path().to_path_buf(), 4096, GENERATIONS).unwrap();
+        for level in ["WARN", "ERROR"] {
+            rolling
+                .write_event(
+                    br#"{"level":"INFO","event":"buffered_info"}"#,
+                    Uuid::nil(),
+                    42,
+                )
+                .unwrap();
+            assert!(!rolling.file.buffer().is_empty());
+
+            let record = format!(r#"{{"level":"{level}","event":"urgent"}}"#);
+            rolling
+                .write_event(record.as_bytes(), Uuid::nil(), 42)
+                .unwrap();
+            assert!(rolling.file.buffer().is_empty(), "{level}");
+            let visible = std::fs::read_to_string(&rolling.active_path).unwrap();
+            assert!(visible.contains(&format!(r#""level":"{level}""#)));
+        }
     }
 
     #[test]

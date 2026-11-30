@@ -33,8 +33,13 @@ pub(crate) async fn check_update_for_channel<R: Runtime>(
         .endpoint(is_standalone_install(app))
         .parse()
         .map_err(|e| format!("parse update endpoint: {e}"))?;
+    let before_exit = app.clone();
     let updater = app
         .updater_builder()
+        .on_before_exit(move || {
+            before_exit.cleanup_before_exit();
+            diagnostics::flush_diagnostics();
+        })
         .timeout(Duration::from_secs(20))
         .endpoints(vec![endpoint])
         .map_err(|e| e.to_string())?
@@ -180,13 +185,14 @@ pub(crate) async fn install_update<R: Runtime>(
         Err(error) => Some(error.to_string()),
     };
     if let Some(error) = shutdown_error {
-        if let Some((completion, generation)) = state.update_exit_failed(|| app.exit(0)) {
+        if let Some((completion, generation)) = state.update_exit_failed(|| window::exit_app(&app))
+        {
             RuntimeState::resume_after_failed_restart(app, completion, generation);
         }
         return Err(error);
     }
     if state.quit_requested() {
-        app.exit(0);
+        window::exit_app(&app);
         return Ok(());
     }
 
@@ -208,7 +214,10 @@ pub(crate) async fn install_update<R: Runtime>(
         if reopen_window {
             crate::updates::clear_update_relaunch_request();
         }
-        if state.update_exit_failed(|| app.exit(0)).is_some() {
+        if state
+            .update_exit_failed(|| window::exit_app(&app))
+            .is_some()
+        {
             let _ = state.start_recording(app.clone());
         }
     }

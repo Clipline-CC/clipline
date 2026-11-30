@@ -162,8 +162,8 @@ pub async fn cloud_disconnect<R: Runtime>(
 
 fn cloud_disconnect_blocking(state: &RuntimeState) -> Result<CloudConnectionStatus, String> {
     let _connection = CLOUD_CONNECTION_LOCK
-            .lock()
-            .map_err(|_| "cloud connection lock poisoned")?;
+        .lock()
+        .map_err(|_| "cloud connection lock poisoned")?;
     let settings = state.update_cloud(|cloud| {
         cloud.connected_user_id = None;
         cloud.connected_username = None;

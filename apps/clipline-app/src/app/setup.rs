@@ -537,6 +537,7 @@ pub fn run() {
                 app.state::<crate::library::ClipboardExportState>().cancel();
                 app.state::<crate::library::GroupCompilationState>().cancel();
                 app.state::<RuntimeState>().shutdown_for_exit();
+                diagnostics::flush_diagnostics();
             }
             _ => {}
         });

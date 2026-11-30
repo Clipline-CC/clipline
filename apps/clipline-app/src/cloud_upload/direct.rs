@@ -31,6 +31,46 @@ fn public_object_address(address: std::net::IpAddr) -> bool {
     }
 }
 
+#[tokio::test]
+async fn direct_upload_connect_error_evicts_the_pinned_client() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let host = "objects.invalid";
+    let key = (host.to_owned(), addr.port());
+    let pinned = crate::bounded_http::object_stream_client_builder()
+        .resolve(host, addr)
+        .build()
+        .unwrap();
+    let mut pinned_clients = HashMap::from([(key.clone(), pinned)]);
+    let client = CloudClient::with_device_token("https://cloud.invalid/".parse().unwrap(), "token");
+    let presign: DirectPartUploadUrlResponse = serde_json::from_value(serde_json::json!({
+        "upload_id": "upload",
+        "part_number": 1,
+        "method": "PUT",
+        "url": format!("https://{host}:{}/part", addr.port()),
+        "expires_at": "2030-01-01T00:00:00Z",
+        "expected_size_bytes": 1,
+        "headers": []
+    }))
+    .unwrap();
+    let dir = clipline_test_utils::TestDir::new("clipline-cloud", "pinned-client-eviction");
+    let path = dir.path().join("payload.mp4");
+    std::fs::write(&path, b"x").unwrap();
+
+    let result = put_presigned_part(
+        &client,
+        &reqwest::Client::new(),
+        &presign,
+        &path,
+        part_slice_for(1, 1, 1).unwrap(),
+        &mut pinned_clients,
+    )
+    .await;
+    assert!(matches!(result, Err(DirectPutError::Retryable { .. })));
+    assert!(!pinned_clients.contains_key(&key));
+}
+
 #[cfg(test)]
 #[test]
 fn security_scan_object_transport_preserves_consent_and_rejects_private_destinations() {
@@ -248,6 +288,7 @@ pub(crate) async fn put_presigned_part(
     pinned_clients: &mut HashMap<(String, u16), reqwest::Client>,
 ) -> Result<String, DirectPutError> {
     let url = validate_object_upload_url(client.base_url(), &presign.url)?;
+    let mut pinned_key = None;
     let http = if url.origin() == client.base_url().origin() {
         http
     } else {
@@ -255,7 +296,9 @@ pub(crate) async fn put_presigned_part(
             .host_str()
             .ok_or_else(|| DirectPutError::Fallback("object URL has no host".into()))?;
         let port = url.port_or_known_default().unwrap_or(443);
-        match pinned_clients.entry((host.to_owned(), port)) {
+        let key = (host.to_owned(), port);
+        pinned_key = Some(key.clone());
+        match pinned_clients.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let addresses = tokio::time::timeout(
@@ -313,7 +356,14 @@ pub(crate) async fn put_presigned_part(
         .timeout(crate::bounded_http::upload_timeout(slice.length))
         .send()
         .await
-        .map_err(classify_direct_put_transport_error)?;
+        .map_err(|error| {
+            if error.is_connect() {
+                if let Some(key) = pinned_key {
+                    pinned_clients.remove(&key);
+                }
+            }
+            classify_direct_put_transport_error(error)
+        })?;
     let status = response.status();
     if !status.is_success() {
         let message = format!("direct S3 PUT failed with {status}");

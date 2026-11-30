@@ -116,6 +116,7 @@ pub(crate) async fn download_cloud_asset_to_cache(
 }
 
 const CLOUD_CACHE_RESERVATION_INCREMENT: u64 = 64 * 1024 * 1024;
+const CLOUD_CACHE_WRITE_BATCH_BYTES: usize = 1024 * 1024;
 
 fn cloud_download_reservation(content_length: Option<u64>, max_size: u64) -> u64 {
     content_length
@@ -227,44 +228,50 @@ async fn download_cloud_asset_at(
     .await
     .map_err(|error| format!("reserve cloud cache task: {error}"))??;
     let mut response = response;
-    let mut written = 0_u64;
+    let mut received = 0_u64;
+    let mut buffer = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
         .map_err(|e| format!("read cloud {}: {e}", request.asset))?
     {
-        written += chunk.len() as u64;
-        if written > request.max_size_bytes {
+        received += chunk.len() as u64;
+        if received > request.max_size_bytes {
             return Err(format!(
                 "download cloud {} is too large (limit {:.1} MB)",
                 request.asset,
                 request.max_size_bytes as f64 / (1024.0 * 1024.0)
             ));
         }
-        let grow = if written > reserved {
+        let grow = if received > reserved {
             reserved = reserved
                 .saturating_add(CLOUD_CACHE_RESERVATION_INCREMENT)
-                .max(written)
+                .max(received)
                 .min(request.max_size_bytes);
             Some((cache_root.to_path_buf(), target.clone()))
         } else {
             None
         };
+        buffer.extend_from_slice(&chunk);
+        if buffer.len() < CLOUD_CACHE_WRITE_BATCH_BYTES && grow.is_none() {
+            continue;
+        }
         // Keep the file and its reservation together if the caller is cancelled mid-write.
-        download = tauri::async_runtime::spawn_blocking(move || {
+        (download, buffer) = tauri::async_runtime::spawn_blocking(move || {
             let mut download = download;
             let (file, reservation) = &mut download;
             if let Some((root, target)) = grow {
                 reservation.resize(&root, &target, reserved)?;
             }
-            file.write_all(&chunk)
+            file.write_all(&buffer)
                 .map_err(|error| format!("write cloud cache file: {error}"))?;
-            Ok::<_, String>(download)
+            buffer.clear();
+            Ok::<_, String>((download, buffer))
         })
         .await
         .map_err(|error| format!("write cloud cache task: {error}"))??;
     }
-    if written == 0 {
+    if received == 0 {
         return Err(format!(
             "download cloud {} returned an empty body",
             request.asset
@@ -274,6 +281,10 @@ async fn download_cloud_asset_at(
     let root = cache_root.to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
         let _flight = flight;
+        download
+            .0
+            .write_all(&buffer)
+            .map_err(|error| format!("write final cloud cache bytes: {error}"))?;
         let (file, reservation) = download;
         drop(file);
         let _cache_guard = cloud_cache_lock()
@@ -289,8 +300,8 @@ async fn download_cloud_asset_at(
             std::fs::remove_file(&target)
                 .map_err(|error| format!("remove invalid cloud cache entry: {error}"))?;
         }
-        reservation.resize_unlocked(&root, &target, written)?;
-        reservation.publish_unlocked(&target, written)?;
+        reservation.resize_unlocked(&root, &target, received)?;
+        reservation.publish_unlocked(&target, received)?;
         touch_cloud_cache_entry(&target)?;
         lease_cloud_cache_path(&target);
         Ok(Some(target))
@@ -432,10 +443,11 @@ mod tests {
         let dir = TestDir::new("clipline-cloud", "asset-single-flight");
         let target = dir.path().join("clip.mp4");
         let server = MockServer::start_async().await;
+        let bytes = vec![b'a'; CLOUD_CACHE_WRITE_BATCH_BYTES + 13];
         let asset = server
             .mock_async(|when, then| {
                 when.method(GET).path("/media");
-                then.delay(Duration::from_millis(150)).body("asset");
+                then.delay(Duration::from_millis(150)).body(&bytes);
             })
             .await;
         let url: reqwest::Url = server.url("/media").parse().unwrap();
@@ -445,7 +457,7 @@ mod tests {
                 target.clone(),
                 url.clone(),
                 "",
-                download_request(8),
+                download_request(bytes.len() as u64),
                 false
             ),
             download_cloud_asset_at(
@@ -453,14 +465,15 @@ mod tests {
                 target.clone(),
                 url,
                 "",
-                download_request(8),
+                download_request(bytes.len() as u64),
                 false
             ),
         );
         assert_eq!(first.unwrap().as_ref(), Some(&target));
         assert_eq!(second.unwrap().as_ref(), Some(&target));
         asset.assert_calls_async(1).await;
-        assert!(cloud_cache_marker_matches(&target, 5));
+        assert!(cloud_cache_marker_matches(&target, bytes.len() as u64));
+        assert!(std::fs::read(&target).unwrap() == bytes);
     }
 
     #[tokio::test]

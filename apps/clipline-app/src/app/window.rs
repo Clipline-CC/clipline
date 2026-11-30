@@ -215,9 +215,14 @@ pub(crate) fn quit_app<R: Runtime>(app: &AppHandle<R>) {
         let app = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
             shutdown.wait();
-            app.exit(0);
+            exit_app(&app);
         });
     }
+}
+
+pub(super) fn exit_app<R: Runtime>(app: &AppHandle<R>) {
+    diagnostics::flush_diagnostics();
+    app.exit(0);
 }
 
 #[tauri::command]
