@@ -341,14 +341,20 @@ function syncGroupReviewHeader() {
   $("pmeta").textContent = groupReviewMeta(group, video.duration);
 }
 
+function unloadGroupPlaybackPreload(preload) {
+  if (!preload.hasAttribute("src")) return;
+  preload.pause();
+  preload.removeAttribute("src");
+  preload.preload = "none";
+  preload.load();
+}
+
 function clearGroupPlaybackPreload() {
   const preload = $("group-preload-video");
-  preload.pause();
   preload.hidden = true;
   preload.dataset.groupClipPath = "";
   preload.removeAttribute("poster");
-  preload.removeAttribute("src");
-  preload.load();
+  unloadGroupPlaybackPreload(preload);
 }
 
 function preloadNextGroupMember() {
@@ -363,14 +369,32 @@ function preloadNextGroupMember() {
     return;
   }
   if (PlayerCore.sameClipPath(preload.dataset.groupClipPath, next.path)) return;
-  preload.pause();
-  preload.hidden = true;
+  clearGroupPlaybackPreload();
   preload.dataset.groupClipPath = next.path;
   const poster = posterCacheGet(next.path);
   if (typeof poster === "string") preload.poster = poster;
-  else preload.removeAttribute("poster");
-  preload.src = convertFileSrc(next.path);
-  preload.load();
+}
+
+function updateGroupPlaybackPreload(seeked = false) {
+  if (!activeGroupName || video.seeking) return;
+  const preload = $("group-preload-video");
+  const path = preload.dataset.groupClipPath;
+  if (!path || !preload.hidden) return;
+  const armed = preload.hasAttribute("src");
+  const shouldArm = PlayerCore.shouldPreloadGroupMember({
+    duration: video.duration,
+    currentTime: video.currentTime,
+    playbackRate: video.playbackRate,
+    playing: !video.paused && !video.ended,
+    armed,
+    seeked,
+  });
+  if (shouldArm && !armed) {
+    preload.preload = "auto";
+    preload.src = convertFileSrc(path);
+  } else if (armed && !shouldArm) {
+    unloadGroupPlaybackPreload(preload);
+  }
 }
 
 function beginGroupPlaybackBridge(nextClip) {
@@ -872,6 +896,8 @@ function gameEventPortrait(slot) {
   portrait.title = slot.champion ? `${slot.champion} · ${slot.name}` : slot.name;
   if (slot.asset) {
     const img = document.createElement("img");
+    img.loading = "lazy";
+    img.decoding = "async";
     img.src = slot.asset;
     img.alt = slot.champion || slot.name;
     img.addEventListener("error", () => {
@@ -895,6 +921,8 @@ function gameEventIcon(view, marker, presentation) {
   icon.title = view.label || markerDisplayLabel(marker, presentation);
   if (view.icon) {
     const img = document.createElement("img");
+    img.loading = "lazy";
+    img.decoding = "async";
     img.src = view.icon;
     img.alt = "";
     img.setAttribute("aria-hidden", "true");

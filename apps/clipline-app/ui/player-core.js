@@ -78,6 +78,16 @@ const PlayerCore = (() => {
     return leftKey !== null && rightKey !== null && leftKey === rightKey;
   };
 
+  function shouldPreloadGroupMember({ duration, currentTime, playbackRate, playing, armed, seeked }) {
+    if (!Number.isFinite(duration) || duration <= 0
+        || !Number.isFinite(currentTime) || !Number.isFinite(playbackRate) || playbackRate <= 0) {
+      return armed;
+    }
+    const remaining = (duration - currentTime) / playbackRate;
+    if (armed) return !(seeked && remaining > 8);
+    return playing && remaining <= 5;
+  }
+
   const clipNameStem = PresentationCore.clipNameStem;
 
   const cloudLibraryEntries = (
@@ -2987,6 +2997,7 @@ const PlayerCore = (() => {
     fmtMegabytes,
     fmtLibraryStorageUsage,
     sameClipPath,
+    shouldPreloadGroupMember,
     clipFileLabel,
     cloudLibraryEntries,
     fmtDur,

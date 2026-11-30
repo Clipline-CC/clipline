@@ -24,6 +24,35 @@ fn player_core_context() -> Context {
 }
 
 #[test]
+fn group_preload_arms_by_playback_time_and_only_disarms_on_a_backward_seek() {
+    let mut ctx = player_core_context();
+    assert_eq!(
+        eval(
+            &mut ctx,
+            r#"
+            const shouldPreload = (currentTime, playbackRate, playing, armed, seeked) =>
+                PlayerCore.shouldPreloadGroupMember({
+                    duration: 60, currentTime, playbackRate, playing, armed, seeked
+                });
+            [
+                shouldPreload(49.9, 2, true, false, false),
+                shouldPreload(50, 2, true, false, false),
+                shouldPreload(55, 0.5, true, false, false),
+                shouldPreload(59, 1, false, false, false),
+                shouldPreload(10, 1, false, true, false),
+                shouldPreload(44, 2, false, true, true),
+                shouldPreload(43.9, 2, false, true, true),
+                shouldPreload(43.9, 2, true, true, false),
+                shouldPreload(59, 0, true, false, false),
+                shouldPreload(NaN, 1, true, false, false),
+            ].join(',')
+            "#,
+        ),
+        "false,true,false,false,true,true,false,true,false,false"
+    );
+}
+
+#[test]
 fn full_display_selection_preserves_intent_across_mode_changes_and_disconnects() {
     let mut ctx = player_core_context();
     assert_eq!(eval(&mut ctx, "PlayerCore.captureSelectionValue({capture_mode:'display_monitor',capture_display_id:'screen2'})"), "display:screen2");
@@ -765,6 +794,7 @@ fn review_source_removes_pending_metadata_listeners_on_switch_error_and_release(
       var currentClip = { path: 'clip.mp4' }, currentReviewMediaPath;
       var clipDuration = () => 60, convertFileSrc = path => path, $ = () => ({});
       var dispatchReviewAudioOutput = () => {};
+      var clearGroupPlaybackPreload = () => {};
       var listeners = { loadedmetadata: new Set(), error: new Set() };
       var video = {
         currentTime: 0, duration: 60,

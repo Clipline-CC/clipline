@@ -42,6 +42,272 @@ fn read_ui_js(name: &str) -> String {
 }
 
 #[test]
+fn review_releases_hidden_gallery_and_restores_the_first_scroll_position() {
+    let review = read_ui_js("review-player.js");
+    let open = js_function_body(&review, "openClip");
+    let close = js_function_body(&review, "closeReview");
+    let save = open
+        .find("if (!currentClip) galleryScrollTopBeforeReview = galleryScrollRoot().scrollTop;")
+        .expect("capture scroll only when entering Review");
+    assert!(save < open.find("currentClip = clip;").unwrap());
+    assert!(open.contains("clearHeavyGalleryDom();"));
+    assert!(
+        close.find("renderClips();").unwrap()
+            < close.find("galleryScrollRoot().scrollTop = galleryScrollTopBeforeReview;").unwrap()
+    );
+    let gallery = read_ui_js("library-gallery.js");
+    assert!(js_function_body(&gallery, "renderCloudClips")
+        .contains("if ($(\"gallery-view\").hidden) return;"));
+}
+
+#[test]
+fn group_bridge_stages_its_poster_before_arming_media() {
+    let html = index_html();
+    assert!(html.contains("id=\"group-preload-video\" muted preload=\"none\""));
+    let library = read_ui_js("library.js");
+    let stage = js_function_body(&library, "preloadNextGroupMember");
+    assert!(stage.contains("preload.dataset.groupClipPath = next.path"));
+    assert!(stage.contains("preload.poster = poster"));
+    assert!(!stage.contains("preload.src ="));
+    let update = js_function_body(&library, "updateGroupPlaybackPreload");
+    assert!(update.contains("PlayerCore.shouldPreloadGroupMember("));
+    assert!(update.contains("preload.src = convertFileSrc("));
+    let main = read_ui_js("main.js");
+    assert!(main.contains("updateGroupPlaybackPreload(true);"));
+    assert!(main.contains("video.addEventListener(\"loadeddata\", finishGroupPlaybackBridge)"));
+}
+
+#[test]
+fn settings_parks_review_media_without_closing_the_clip() {
+    use boa_engine::{Context, Source};
+
+    let review = read_ui_js("review-player.js");
+    let park = js_function_body(&review, "parkReviewPlaybackForSettings");
+    let restore = js_function_body(&review, "restoreParkedReviewPlayback");
+    let preview = js_function_body(&review, "requestSelectedAudioPreview");
+    let mut context = Context::default();
+    context
+        .eval(Source::from_bytes(&format!(
+            r#"
+            let parkedReviewPlayback = null;
+            let currentClip = {{path: 'clip.mp4', markers: {{audio_tracks: ['game', 'mic']}}}};
+            let renamePending = false, renameFilePending = false;
+            let exportPlayInFlight = false, groupPickerExport = null;
+            const groupCompilationInflight = new Map();
+            let trimStart = 2, trimEnd = 12, activeGroupName = 'group';
+            let playhead = 9;
+            let selectedAudioTrackIds = new Set(['mic']);
+            let currentReviewAudioKey = 'mic';
+            const video = {{playbackRate: 2}};
+            const buttons = new Map([['copy-clip', {{}}], ['export-clip', {{}}]]);
+            const $ = id => buttons.get(id);
+            const PlayerCore = {{
+                sameClipPath: (a, b) => a === b,
+                reviewSelectionNeedsPreview: () => true,
+            }};
+            const work = [];
+            const reviewPlayheadTime = () => playhead;
+            const releaseReviewVideoSource = () => work.push('release');
+            const clearReviewAudioSidecars = mode => work.push(mode);
+            const clearGroupPlaybackPreload = () => work.push('preload');
+            const setReviewVideoSource = (path, options) => work.push(
+                path, options.resumeTime, options.rate,
+                options.trimRange ? options.trimRange.start + '-' + options.trimRange.end : 'pending-trim'
+            );
+            const clipAudioTracks = clip => clip.markers?.audio_tracks ?? [];
+            const selectedAudioTrackIdsForClip = clip =>
+                clipAudioTracks(clip).filter(id => selectedAudioTrackIds.has(id));
+            const audioSelectionKey = () => 'mic';
+            const reviewSourceGeneration = 1, reviewAudioOutputState = {{}};
+            const dispatchReviewAudioOutput = event => work.push(event.kind);
+            const refreshReviewAudioDriftTimer = () => {{}};
+            function requestSelectedAudioPreview() {{ {preview} }}
+            function parkReviewPlaybackForSettings() {{ {park} }}
+            function restoreParkedReviewPlayback() {{ {restore} }}
+            for (const button of buttons.values()) {{
+                button.disabled = true;
+                parkReviewPlaybackForSettings();
+                button.disabled = false;
+            }}
+            for (const setBusy of [
+                value => renamePending = value,
+                value => renameFilePending = value,
+                value => exportPlayInFlight = value,
+                value => groupPickerExport = value,
+                value => value ? groupCompilationInflight.set('group', {{}}) : groupCompilationInflight.clear()
+            ]) {{
+                setBusy(true);
+                parkReviewPlaybackForSettings();
+                setBusy(false);
+            }}
+            if (parkedReviewPlayback || work.length) throw Error('parked during a clip action');
+            parkReviewPlaybackForSettings();
+            parkReviewPlaybackForSettings();
+            if (parkedReviewPlayback.path !== 'clip.mp4'
+                || parkedReviewPlayback.resumeTime !== 9
+                || parkedReviewPlayback.trim.start !== 2
+                || parkedReviewPlayback.trim.end !== 12
+                || !parkedReviewPlayback.audioSelection.has('mic')
+                || parkedReviewPlayback.group !== 'group'
+                || currentClip.path !== 'clip.mp4') throw Error('lost review state');
+            restoreParkedReviewPlayback();
+            restoreParkedReviewPlayback();
+            if (work.join(',') !== 'release,direct,preload,clip.mp4,9,2,2-12,sidecars') {{
+                throw Error('unexpected media work: ' + work.join(','));
+            }}
+            parkReviewPlaybackForSettings();
+            currentClip = {{path: 'different.mp4'}};
+            restoreParkedReviewPlayback();
+            if (parkedReviewPlayback || work.length !== 11) throw Error('restored an old clip');
+
+            currentClip = {{path: 'cloud.mp4'}};
+            selectedAudioTrackIds = new Set();
+            trimStart = trimEnd = playhead = 0;
+            work.length = 0;
+            parkReviewPlaybackForSettings();
+            restoreParkedReviewPlayback();
+            if (work.includes('muted')) throw Error('restore muted a trackless clip');
+            if (work.join(',') !== 'release,direct,preload,cloud.mp4,0,2,pending-trim') {{
+                throw Error('unexpected restore before loadedmetadata: ' + work.join(','));
+            }}
+            "#
+        )))
+        .unwrap_or_else(|err| panic!("park and restore must preserve review state and audio: {err}"));
+
+    let timeline = read_ui_js("review-timeline.js");
+    let toggle = js_function_body(&timeline, "toggleSettings");
+    assert!(toggle.contains("parkReviewPlaybackForSettings();"));
+    assert!(toggle.contains("restoreParkedReviewPlayback();"));
+    assert!(!toggle.contains("suspendReviewPlayback("));
+    let open = js_function_body(&review, "openClip");
+    assert!(
+        open.find("parkedReviewPlayback = null;").unwrap()
+            < open.find("toggleSettings(false);").unwrap()
+    );
+    let main = read_ui_js("main.js");
+    assert!(js_function_body(&main, "releaseBackgroundUi").contains("parkedReviewPlayback = null;"));
+}
+
+#[test]
+fn gallery_posters_evict_beyond_the_scroll_root_and_rails_release_images() {
+    let cards = read_ui_js("library-cards.js");
+    let observer = js_function_body(&cards, "createGalleryPosterObserver");
+    assert!(observer.contains("const root = galleryScrollRoot();"));
+    assert!(observer.contains("root, rootMargin: \"400px 0px\""));
+    assert!(observer.contains("root, rootMargin: \"1200px 0px\""));
+    assert!(observer.contains("img.src = \"\";"));
+    assert!(observer.contains("queuePosterWork("));
+    assert!(!observer.contains("posterCacheDelete("));
+    assert!(!observer.contains(".unobserve("));
+    let library = read_ui_js("library.js");
+    for name in ["gameEventPortrait", "gameEventIcon"] {
+        let body = js_function_body(&library, name);
+        assert!(body.contains("img.loading = \"lazy\";"));
+        assert!(body.contains("img.decoding = \"async\";"));
+    }
+    let rails = read_ui_js("library-rails.js");
+    for (name, empty_check) in [
+        ("renderGameEventRail", "if (!eventRail"),
+        ("renderGamePlayRail", "if (!playRail"),
+    ] {
+        let body = js_function_body(&rails, name);
+        let blank = body.find("img.src = \"\";").unwrap();
+        assert!(blank < body.find(empty_check).unwrap(), "{name} must release images on clip switches");
+        assert!(blank < body.find("list.replaceChildren();").unwrap());
+    }
+}
+
+#[test]
+fn inactive_window_pauses_rail_animation_and_keeps_memory_polling() {
+    let css = styles_css();
+    let pause = "body.window-unfocused .rail-game.active::before";
+    assert!(css.find(pause).unwrap() > css.find(".rail-game.active::before").unwrap());
+    assert_eq!(
+        css_decl_value(css_rule_body(&css, pause), "animation-play-state"),
+        Some("paused")
+    );
+    let base_end = css.find(".card:hover .card-play svg").unwrap();
+    assert_eq!(css_decl_value(css_rule_body(&css[..base_end], ".card-play svg"), "filter"), None);
+    assert!(css_rule_body(&css, ".card:hover .card-play svg").contains("drop-shadow("));
+    let main = read_ui_js("main.js");
+    assert!(main.contains("window.addEventListener(\"blur\", syncWindowFocus)"));
+    assert!(main.contains("window.addEventListener(\"focus\", syncWindowFocus)"));
+    assert!(main.contains("  syncWindowFocus();\n  syncMemoryPolling();\n});"));
+    let poll = js_function_body(&main, "syncMemoryPolling");
+    assert!(poll.contains("}, 5000);") && !poll.contains("hasFocus"));
+}
+
+#[test]
+fn settings_defers_game_lists_but_seeds_plugin_defaults() {
+    let html = index_html();
+    let description = html.split("id=\"support-description\"").nth(1).unwrap();
+    assert!(description.split('>').next().unwrap().contains("spellcheck=\"false\""));
+    let settings = settings_js();
+    let fill = js_function_body(&settings, "fillSettings");
+    assert!(fill.contains("ensureGamePluginDefaults();"));
+    assert!(fill.contains("if (settingsOpen) renderSettingsGameLists();"));
+    let render = js_function_body(&settings, "renderSettingsGameLists");
+    for call in ["renderGamePlugins();", "renderCustomGames();", "renderIgnoredSteamGames();"] {
+        assert!(render.contains(call));
+        assert!(!fill.contains(call));
+    }
+    let review = review_js();
+    assert!(js_function_body(&review, "toggleSettings").contains("renderSettingsGameLists();"));
+    let sync = js_function_body(&settings, "syncGamePluginCatalog");
+    assert!(sync.contains("if (changed && clipsCache.length) renderClips();"));
+}
+
+#[test]
+fn hidden_game_settings_read_live_values_and_skip_identical_catalog_refreshes() {
+    use boa_engine::{Context, Source};
+
+    let mut context = Context::default();
+    context
+        .eval(Source::from_bytes(
+            r#"
+            var settingsOpen = false, currentClip = null, clipsCache = [{}];
+            var currentSettings = {hotkey: 'F6', games: {plugins: {}}};
+            var settingsDraft = {hotkey: 'F7', games: {plugins: {}}};
+            var gamePlugins = [], gamePluginSettings = {}, gamePluginSettingsDialogPluginId = null;
+            var renders = 0, detectionUpdates = 0;
+            var $ = () => { throw Error('rendered hidden game list'); };
+            var document = {querySelector() { return {checked: true}; }};
+            var PlayerCore = {normalizeGameReviewSettings(value) { return value || {}; }};
+            var renderClips = () => ++renders;
+            var updateGameDetectionStatus = () => ++detectionUpdates;
+            "#,
+        ))
+        .unwrap();
+    for name in ["settings.js", "settings-game-plugins.js"] {
+        context.eval(Source::from_bytes(&read_ui_js(name))).unwrap();
+    }
+    context
+        .eval(Source::from_bytes(
+            r#"
+            const plugin = {id: 'example', name: 'Example'};
+            settingsIndicatorBaseline = currentSettings;
+            if (!settingsHaveUnsavedChanges()) throw Error('missing existing edit');
+            syncGamePluginCatalog([plugin]);
+            syncGamePluginCatalog([{name: 'Example', id: 'example'}]);
+            if (renders !== 1 || detectionUpdates !== 2 || !gamePluginSettings.example)
+                throw Error('identical catalogs should refresh status only');
+            if (!settingsHaveUnsavedChanges()) throw Error('lost existing edit');
+            settingsDraft.hotkey = currentSettings.hotkey;
+            settingsDraft.games.plugins = readGamePluginSettings();
+            if (settingsHaveUnsavedChanges()) throw Error('plugin defaults made the draft dirty');
+            gamePluginSettings.example.enabled = false;
+            if (readGamePluginSettings().example.enabled)
+                throw Error('stale hidden checkbox overrode the current setting');
+            syncGamePluginCatalog([plugin]);
+            if (renders !== 2) throw Error('missed an effective settings change');
+            syncGamePluginCatalog([{...plugin, name: 'Renamed'}]);
+            if (renders !== 3) throw Error('missed a catalog change');
+            "#,
+        ))
+        .unwrap_or_else(|err| panic!("plugin defaults and catalog refresh must work without Settings DOM: {err}"));
+}
+
+#[test]
 fn experimental_hybrid_capture_is_withdrawn() {
     let html = index_html();
     let settings_capture = read_ui_js("settings-capture.js");

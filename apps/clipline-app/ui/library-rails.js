@@ -267,6 +267,7 @@ function renderGameEventRail(clip = currentClip) {
   const markers = clipMatchEventMarkers(clip);
   activeGameEventIndex = -1;
   clearGameEventSelection();
+  list.querySelectorAll("img").forEach((img) => { img.src = ""; });
   if (eventRail && eventRail.group) {
     renderGroupClipRail();
     return;
@@ -398,6 +399,7 @@ function renderGamePlayRail(clip = currentClip) {
   activeGamePlayIndex = -1;
   clearGamePlaySelection();
   if (!rail || !title || !summary || !list) return;
+  list.querySelectorAll("img").forEach((img) => { img.src = ""; });
   if (!playRail || !playRail.enabled || !plays.length) {
     rail.hidden = true;
     title.textContent = "Set plays";
