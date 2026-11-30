@@ -907,6 +907,9 @@ pub(crate) fn carry_forward_title(
     start: i64,
     mut window: Vec<OsuTitleEvent>,
 ) -> Vec<OsuTitleEvent> {
+    if window.iter().any(|event| event.unix_s <= start) {
+        return window;
+    }
     if let Some(previous) = events
         .iter()
         .filter(|event| event.unix_s < start.saturating_sub(5))
@@ -926,18 +929,37 @@ pub(crate) fn carry_forward_title(
 #[cfg(test)]
 #[test]
 fn title_window_carries_only_the_latest_pre_roll_title() {
-    let events = [3, 14, 15, 17, 25].map(|unix_s| OsuTitleEvent {
+    let events = [3, 14, 25, 27].map(|unix_s| OsuTitleEvent {
         unix_s,
         title: unix_s.to_string(),
     });
-    let window = carry_forward_title(&events, 20, vec![events[2].clone(), events[3].clone()]);
+    let window = carry_forward_title(&events, 20, events[2..].to_vec());
     assert_eq!(
         window
             .iter()
             .map(|event| (event.unix_s, event.title.as_str()))
             .collect::<Vec<_>>(),
-        [(20, "14"), (15, "15"), (17, "17")],
+        [(20, "14"), (25, "25"), (27, "27")],
     );
+}
+
+#[cfg(test)]
+#[test]
+fn title_window_prefers_a_real_title_at_or_before_start() {
+    for unix_s in [20, 19] {
+        let events = [
+            OsuTitleEvent {
+                unix_s: 14,
+                title: "Earlier song".into(),
+            },
+            OsuTitleEvent {
+                unix_s,
+                title: "Current song".into(),
+            },
+        ];
+        let window = events[1..].to_vec();
+        assert_eq!(carry_forward_title(&events, 20, window.clone()), window);
+    }
 }
 
 #[cfg(test)]
