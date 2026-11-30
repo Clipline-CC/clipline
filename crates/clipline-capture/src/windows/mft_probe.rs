@@ -5,6 +5,7 @@
 //! implement H.264. Hardware AV1/HEVC on the same silicon is surfaced by the
 //! FFmpeg probe instead.
 
+use std::ffi::c_void;
 use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::{
     CMSH264EncoderMFT, IMFActivate, MFMediaType_Video, MFStartup, MFTEnumEx,
@@ -58,15 +59,34 @@ pub(crate) fn enum_activates(
             &mut activates,
             &mut count,
         )?;
-        // No matches → the out array may stay null (e.g. AV1 on pre-RDNA3).
-        if count == 0 || activates.is_null() {
-            return Ok(Vec::new());
-        }
-        let slice = std::slice::from_raw_parts_mut(activates, count as usize);
-        let owned: Vec<IMFActivate> = slice.iter_mut().filter_map(|a| a.take()).collect();
-        CoTaskMemFree(Some(activates as *const _));
-        Ok(owned)
+        Ok(take_activates(activates, count, |ptr| {
+            CoTaskMemFree(Some(ptr))
+        }))
     }
+}
+
+/// # Safety
+///
+/// A non-null array with elements must contain `count` initialized elements
+/// and be exclusively owned. `free` must release non-null array storage.
+unsafe fn take_activates(
+    activates: *mut Option<IMFActivate>,
+    count: u32,
+    free: impl FnOnce(*const c_void),
+) -> Vec<IMFActivate> {
+    // No matches can return either a null pointer or an allocated empty array.
+    if activates.is_null() {
+        return Vec::new();
+    }
+    let owned = if count == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: the caller guarantees unique access to the initialized array.
+        let slice = unsafe { std::slice::from_raw_parts_mut(activates, count as usize) };
+        slice.iter_mut().filter_map(Option::take).collect()
+    };
+    free(activates.cast());
+    owned
 }
 
 fn vendor_of(activate: &IMFActivate) -> Option<String> {
@@ -163,6 +183,18 @@ pub fn enumerate_registered() -> windows::core::Result<Vec<EncoderCapability>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frees_a_non_null_empty_activation_array() {
+        let mut empty_slot = None;
+        let activates = &raw mut empty_slot;
+        let mut freed = None;
+        // SAFETY: there are no elements to read and the stand-in deallocator
+        // records the pointer without trying to free the stack slot.
+        let result = unsafe { take_activates(activates, 0, |ptr| freed = Some(ptr)) };
+        assert!(result.is_empty());
+        assert_eq!(freed, Some(activates.cast_const().cast()));
+    }
     use crate::probe::EncoderBackend;
 
     /// Enumeration itself must work anywhere Media Foundation exists;

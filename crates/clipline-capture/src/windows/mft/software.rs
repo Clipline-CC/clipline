@@ -7,11 +7,8 @@ pub struct SoftwareMftH264Encoder {
     _activation: OwnedMftActivation,
     transform: IMFTransform,
     device: ID3D11Device,
-    converter: CpuVideoConverter,
-    crop: Option<CpuCropRect>,
-    fit: VideoFit,
-    input_width: u32,
-    input_height: u32,
+    converter: CpuReadbackConverter,
+    readback: ReadbackRing<(f64, VideoFit)>,
     input_id: u32,
     output_id: u32,
     input_size: u32,
@@ -178,24 +175,14 @@ impl SoftwareMftH264Encoder {
                 .map_err(backend)?;
         }
 
-        let crop = crop.map(|rect| CpuCropRect {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-        });
-        let converter = CpuVideoConverter::new(in_w, in_h, crop, cfg.width, cfg.height)
-            .map_err(|e| EncodeError::Backend(format!("CPU nv12 converter: {e}")))?;
+        let converter = CpuReadbackConverter::new(in_w, in_h, crop, cfg.width, cfg.height)?;
 
         Ok(Self {
             _activation: activation,
             transform,
             device: device.clone(),
             converter,
-            crop,
-            fit: VideoFit::Stretch,
-            input_width: in_w,
-            input_height: in_h,
+            readback: ReadbackRing::default(),
             input_id,
             output_id,
             input_size,
@@ -208,46 +195,58 @@ impl SoftwareMftH264Encoder {
         })
     }
 
-    fn convert(&mut self, texture: &ID3D11Texture2D) -> Result<Vec<u8>, EncodeError> {
-        let bgra = crate::windows::nv12::read_bgra(&self.device, texture)
-            .map_err(|e| EncodeError::Backend(format!("BGRA readback: {e}")))?;
-        if (bgra.width, bgra.height) != (self.input_width, self.input_height) {
-            self.rebuild_converter(bgra.width, bgra.height)?;
-        }
-        self.converter
-            .convert(&bgra.bytes, bgra.stride)
-            .map_err(|e| EncodeError::Backend(format!("CPU nv12 convert: {e}")))
-    }
+    fn submit_readback(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
+        let Some(bgra) = self.readback.take().map_err(backend)? else {
+            return Ok(Vec::new());
+        };
+        let pts_s = bgra.metadata.0;
+        let nv12 = self.converter.convert(&bgra)?;
+        let nominal = 1.0 / f64::from(self.cfg.fps);
+        let duration_s = self
+            .prev_pts_s
+            .map(|previous| (pts_s - previous).max(1e-4))
+            .unwrap_or(nominal);
+        let sample = Self::input_sample(
+            nv12,
+            self.input_size,
+            self.input_alignment,
+            pts_s,
+            duration_s,
+        )?;
 
-    fn rebuild_converter(&mut self, input_width: u32, input_height: u32) -> Result<(), EncodeError> {
-        self.converter = CpuVideoConverter::new_fitted(
-            input_width,
-            input_height,
-            self.crop,
-            self.cfg.width,
-            self.cfg.height,
-            self.fit,
-        )
-        .map_err(|e| EncodeError::Backend(format!("CPU nv12 converter resize: {e}")))?;
-        self.input_width = input_width;
-        self.input_height = input_height;
-        Ok(())
+        let mut packets = Vec::new();
+        // SAFETY: live sample conforms to the negotiated NV12 system-memory input.
+        let first_input = unsafe { self.transform.ProcessInput(self.input_id, &sample, 0) };
+        match first_input {
+            Ok(()) => {}
+            Err(error) if error.code() == MF_E_NOTACCEPTING => {
+                packets.extend(self.drain_available()?);
+                // SAFETY: same negotiated input; retry after freeing output capacity.
+                unsafe { self.transform.ProcessInput(self.input_id, &sample, 0) }
+                    .map_err(backend)?;
+            }
+            Err(error) => return Err(backend(error)),
+        }
+        self.prev_pts_s = Some(pts_s);
+        packets.extend(self.drain_available()?);
+        Ok(packets)
     }
 
     fn input_sample(
-        &self,
         nv12: &[u8],
+        input_size: u32,
+        input_alignment: u32,
         pts_s: f64,
         duration_s: f64,
     ) -> Result<IMFSample, EncodeError> {
         let nv12_length = u32::try_from(nv12.len())
             .map_err(|_| EncodeError::Backend("NV12 sample is too large".into()))?;
-        let sample_length = nv12_length.max(self.input_size);
+        let sample_length = nv12_length.max(input_size);
         // SAFETY: the allocated IMFMediaBuffer owns `sample_length` bytes.
         // The lock is paired with Unlock on both success and bounds errors.
         unsafe {
-            let buffer = MFCreateAlignedMemoryBuffer(sample_length, self.input_alignment)
-                .map_err(backend)?;
+            let buffer =
+                MFCreateAlignedMemoryBuffer(sample_length, input_alignment).map_err(backend)?;
             let mut ptr = std::ptr::null_mut();
             let mut capacity = 0u32;
             buffer
@@ -258,8 +257,12 @@ impl SoftwareMftH264Encoder {
                     "Media Foundation input buffer is too small".into(),
                 ))
             } else {
-                std::ptr::write_bytes(ptr, 0, sample_length as usize);
                 std::ptr::copy_nonoverlapping(nv12.as_ptr(), ptr, nv12.len());
+                std::ptr::write_bytes(
+                    ptr.add(nv12.len()),
+                    0,
+                    (sample_length - nv12_length) as usize,
+                );
                 Ok(())
             };
             let unlock_result = buffer.Unlock().map_err(backend);
@@ -377,7 +380,7 @@ impl SoftwareMftH264Encoder {
                     let sample = out.take_sample().ok_or_else(|| {
                         EncodeError::Backend("software MFT returned no sample on Ok".into())
                     })?;
-                    packets.push(self.packet_from_sample(&sample)?);
+                    packets.push(h264_mft_packet(&sample, self.cfg.fps, &mut self.sps_pps)?);
                 }
                 Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => break,
                 Err(error) if error.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
@@ -388,46 +391,6 @@ impl SoftwareMftH264Encoder {
         }
         Ok(packets)
     }
-
-    fn packet_from_sample(&mut self, sample: &IMFSample) -> Result<EncodedPacket, EncodeError> {
-        // SAFETY: standard contiguous-buffer lock/copy/unlock sequence.
-        let annexb = unsafe {
-            let buffer = sample.ConvertToContiguousBuffer().map_err(backend)?;
-            let mut ptr = std::ptr::null_mut();
-            let mut len = 0u32;
-            buffer
-                .Lock(&mut ptr, None, Some(&mut len))
-                .map_err(backend)?;
-            if ptr.is_null() {
-                let _ = buffer.Unlock();
-                return Err(EncodeError::Backend("MFT returned a null output buffer".into()));
-            }
-            let bytes = std::slice::from_raw_parts(ptr, len as usize).to_vec();
-            buffer.Unlock().map_err(backend)?;
-            bytes
-        };
-        if self.sps_pps.is_none() {
-            self.sps_pps = extract_sps_pps(&annexb);
-        }
-        let nominal = 1.0 / self.cfg.fps as f64;
-        let (pts_s, duration_s, clean_point) = unsafe {
-            (
-                sample.GetSampleTime().map_err(backend)? as f64 / 1e7,
-                sample
-                    .GetSampleDuration()
-                    .map(|duration| duration as f64 / 1e7)
-                    .unwrap_or(nominal),
-                sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) == 1,
-            )
-        };
-        let is_keyframe = clean_point || crate::annexb::is_keyframe(&annexb);
-        Ok(EncodedPacket {
-            data: annexb_to_avcc(&annexb),
-            pts_s,
-            duration_s,
-            is_keyframe,
-        })
-    }
 }
 
 impl Encoder for SoftwareMftH264Encoder {
@@ -437,33 +400,13 @@ impl Encoder for SoftwareMftH264Encoder {
                 "software MFT encoder needs GPU capture frames".into(),
             ));
         };
-        let nv12 = self.convert(texture)?;
-        let nominal = 1.0 / self.cfg.fps as f64;
-        // Match the hardware MFT path's VRR convention: each frame carries
-        // the interval preceding it, with nominal duration on the first frame.
-        let duration_s = self
-            .prev_pts_s
-            .map(|previous| (frame.pts_s - previous).max(1e-4))
-            .unwrap_or(nominal);
-        self.prev_pts_s = Some(frame.pts_s);
-        let sample = self.input_sample(&nv12, frame.pts_s, duration_s)?;
-
-        let mut packets = Vec::new();
-        let first_input = unsafe { self.transform.ProcessInput(self.input_id, &sample, 0) };
-        match first_input {
-            Ok(()) => {}
-            Err(error) if error.code() == MF_E_NOTACCEPTING => {
-                packets.extend(self.drain_available()?);
-                unsafe {
-                    self.transform
-                        .ProcessInput(self.input_id, &sample, 0)
-                        .map_err(backend)?;
-                }
-            }
-            Err(error) => return Err(backend(error)),
+        self.readback
+            .submit(&self.device, texture, (frame.pts_s, self.converter.fit()))
+            .map_err(backend)?;
+        if self.readback.len() < 2 {
+            return Ok(Vec::new());
         }
-        packets.extend(self.drain_available()?);
-        Ok(packets)
+        self.submit_readback()
     }
 
     fn track_config(&self) -> VideoTrackConfig {
@@ -478,11 +421,12 @@ impl Encoder for SoftwareMftH264Encoder {
     }
 
     fn set_video_fit(&mut self, fit: VideoFit) -> Result<(), EncodeError> {
-        self.fit = fit;
-        self.rebuild_converter(self.input_width, self.input_height)
+        self.converter.set_fit(fit)
     }
 
     fn finish(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
+        let mut packets = self.submit_readback()?;
+        // SAFETY: the input tail has been submitted and the transform is live.
         unsafe {
             self.transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, self.input_id as usize)
@@ -493,7 +437,8 @@ impl Encoder for SoftwareMftH264Encoder {
                 .ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, self.input_id as usize)
                 .map_err(backend)?;
         }
-        self.drain_available()
+        packets.extend(self.drain_available()?);
+        Ok(packets)
     }
 }
 

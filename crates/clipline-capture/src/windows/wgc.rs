@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use windows::core::{Interface, Result as WinResult};
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
@@ -20,11 +20,12 @@ use windows::Win32::Foundation::{E_FAIL, HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::HMONITOR;
+use windows::Win32::System::Com::{CO_MTA_USAGE_COOKIE, CoDecrementMTAUsage, CoIncrementMTAUsage};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 
 use crate::clock::RelativeClock;
 use crate::traits::{CaptureEngine, CaptureError, Frame, FrameData};
@@ -64,6 +65,7 @@ struct ClientCropCache {
 
 struct FramePoolState {
     size: SizeInt32,
+    textures: d3d11::BgraTexturePool,
 }
 
 struct QueuedFrame {
@@ -80,6 +82,7 @@ pub struct WgcCapture {
     queue: FrameSender,
     rx: FrameReceiver,
     clock: RelativeClock,
+    _mta: CaptureMtaUsage,
 }
 
 impl WgcCapture {
@@ -117,8 +120,10 @@ impl WgcCapture {
         if monitor.is_invalid() {
             return Err(CaptureError::Init("invalid monitor handle".into()));
         }
-        let item = create_item(|interop| unsafe { interop.CreateForMonitor(monitor) })?;
-        Self::new(item, device, clock, FrameCopyMode::Full)
+        Self::new(device, clock, FrameCopyMode::Full, |interop| {
+            // SAFETY: monitor is the caller-provided, non-null display handle.
+            unsafe { interop.CreateForMonitor(monitor) }
+        })
     }
 
     pub fn for_monitor_region_on(
@@ -130,8 +135,10 @@ impl WgcCapture {
         if monitor.is_invalid() {
             return Err(CaptureError::Init("invalid monitor handle".into()));
         }
-        let item = create_item(|interop| unsafe { interop.CreateForMonitor(monitor) })?;
-        Self::new(item, device, clock, FrameCopyMode::StaticRegion(crop))
+        Self::new(device, clock, FrameCopyMode::StaticRegion(crop), |interop| {
+            // SAFETY: monitor is the caller-provided, non-null display handle.
+            unsafe { interop.CreateForMonitor(monitor) }
+        })
     }
 
     /// Capture one window (must be visible; ddoc §3: per-window preferred,
@@ -150,8 +157,10 @@ impl WgcCapture {
         if hwnd.is_invalid() {
             return Err(CaptureError::Init("invalid window handle".into()));
         }
-        let item = create_item(|interop| unsafe { interop.CreateForWindow(hwnd) })?;
-        Self::new(item, device, clock, FrameCopyMode::Full)
+        Self::new(device, clock, FrameCopyMode::Full, |interop| {
+            // SAFETY: hwnd is the caller-provided, non-null window handle.
+            unsafe { interop.CreateForWindow(hwnd) }
+        })
     }
 
     /// Window capture that returns only the current client area. This keeps
@@ -164,26 +173,32 @@ impl WgcCapture {
         if hwnd.is_invalid() {
             return Err(CaptureError::Init("invalid window handle".into()));
         }
-        let item = create_item(|interop| unsafe { interop.CreateForWindow(hwnd) })?;
         Self::new(
-            item,
             device,
             clock,
             FrameCopyMode::WindowClient {
                 hwnd: hwnd.0 as isize,
                 cache: Arc::new(Mutex::new(None)),
             },
+            |interop| {
+                // SAFETY: hwnd is the caller-provided, non-null window handle.
+                unsafe { interop.CreateForWindow(hwnd) }
+            },
         )
     }
 
     fn new(
-        item: GraphicsCaptureItem,
         device: ID3D11Device,
         clock: RelativeClock,
         copy_mode: FrameCopyMode,
+        create: impl FnOnce(&IGraphicsCaptureItemInterop) -> WinResult<GraphicsCaptureItem>,
     ) -> Result<Self, CaptureError> {
-        init_winrt()?;
+        let _apartment = init_winrt()?;
         let init = |e: windows::core::Error| CaptureError::Init(e.to_string());
+        // SAFETY: called during capture setup, outside process shutdown. The
+        // returned cookie keeps the MTA alive until the capture fields drop.
+        let mta = CaptureMtaUsage(unsafe { CoIncrementMTAUsage() }.map_err(init)?);
+        let item = create_item(create)?;
 
         d3d11::ensure_multithread_protected(&device).map_err(init)?;
         // SAFETY: trivial getter on a valid device.
@@ -198,13 +213,25 @@ impl WgcCapture {
             size,
         )
         .map_err(init)?;
+        let mut setup = CaptureSetup {
+            armed: true,
+            pool: &frame_pool,
+            item: &item,
+            session: None,
+            frame_arrived_token: None,
+            closed_token: None,
+        };
         let session = frame_pool.CreateCaptureSession(&item).map_err(init)?;
+        setup.session = Some(session.clone());
         // Best-effort: needs Win10 20348+/Win11 (ddoc Caveats) — older
         // builds show the yellow border.
         let _ = session.SetIsBorderRequired(false);
 
         let (tx, rx) = bounded_frame_channel(FRAME_QUEUE_CAPACITY);
-        let state = Arc::new(Mutex::new(FramePoolState { size }));
+        let state = Arc::new(Mutex::new(FramePoolState {
+            size,
+            textures: d3d11::BgraTexturePool::default(),
+        }));
         let frame_arrived_token = frame_pool
             .FrameArrived(&TypedEventHandler::new(on_frame_arrived(
                 device,
@@ -214,6 +241,7 @@ impl WgcCapture {
                 copy_mode,
             )))
             .map_err(init)?;
+        setup.frame_arrived_token = Some(frame_arrived_token);
         let closed_queue = tx.clone();
         let closed_token = item
             .Closed(&TypedEventHandler::new(move |_, _| {
@@ -221,7 +249,9 @@ impl WgcCapture {
                 Ok(())
             }))
             .map_err(init)?;
+        setup.closed_token = Some(closed_token);
         session.StartCapture().map_err(init)?;
+        setup.disarm();
 
         Ok(Self {
             item,
@@ -232,6 +262,7 @@ impl WgcCapture {
             queue: tx,
             rx,
             clock,
+            _mta: mta,
         })
     }
 
@@ -255,6 +286,7 @@ impl CaptureEngine for WgcCapture {
 
 impl Drop for WgcCapture {
     fn drop(&mut self) {
+        let _apartment = init_winrt().ok();
         self.queue.close();
         let _ = self.frame_pool.RemoveFrameArrived(self.frame_arrived_token);
         let _ = self.item.RemoveClosed(self.closed_token);
@@ -263,9 +295,62 @@ impl Drop for WgcCapture {
     }
 }
 
-/// FrameArrived handler: copy the (recycled) pool surface into a fresh
-/// texture and queue it. Only this handler thread touches the immediate
-/// context, respecting D3D11's single-threaded context rule.
+struct CaptureMtaUsage(CO_MTA_USAGE_COOKIE);
+
+// SAFETY: COM allows a usage cookie to be released from another thread.
+unsafe impl Send for CaptureMtaUsage {}
+// SAFETY: the opaque cookie is accessible only when its owner drops it.
+unsafe impl Sync for CaptureMtaUsage {}
+
+impl Drop for CaptureMtaUsage {
+    fn drop(&mut self) {
+        // SAFETY: this cookie came from a successful increment and is consumed once.
+        let _ = unsafe { CoDecrementMTAUsage(self.0) };
+    }
+}
+
+struct CaptureSetup<'a> {
+    armed: bool,
+    pool: &'a Direct3D11CaptureFramePool,
+    item: &'a GraphicsCaptureItem,
+    session: Option<GraphicsCaptureSession>,
+    frame_arrived_token: Option<i64>,
+    closed_token: Option<i64>,
+}
+
+impl CaptureSetup<'_> {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CaptureSetup<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Some(token) = self.closed_token {
+            let _ = self.item.RemoveClosed(token);
+        }
+        if let Some(token) = self.frame_arrived_token {
+            let _ = self.pool.RemoveFrameArrived(token);
+        }
+        if let Some(session) = &self.session {
+            let _ = session.Close();
+        }
+        let _ = self.pool.Close();
+    }
+}
+
+fn report_frame_arrival(tx: &FrameSender, result: WinResult<()>) {
+    if let Err(error) = result {
+        tx.send_drop_oldest(Err(CaptureError::DeviceLost(format!(
+            "WGC frame arrival: {error}"
+        ))));
+    }
+}
+
+/// Copy the recycled WGC surface into an available app-owned texture.
 fn on_frame_arrived(
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -280,47 +365,68 @@ fn on_frame_arrived(
         let Some(pool) = pool.as_ref() else {
             return Ok(());
         };
-        let Ok(frame) = pool.TryGetNextFrame() else {
-            return Ok(());
-        };
-        let ticks_100ns = frame.SystemRelativeTime()?.Duration;
-        let content_size = frame.ContentSize()?;
-        if !size_has_area(content_size) {
-            recreate_frame_pool_if_needed(pool, &device, &state, content_size)?;
-            return Ok(());
-        }
-        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
-        // SAFETY: the surface is a live IDirect3D surface backed by an
-        // ID3D11Texture2D; GetInterface AddRefs it.
-        let source: ID3D11Texture2D = unsafe { access.GetInterface()? };
-        let (source_w, source_h) = d3d11::texture_size(&source);
-        let crop = match copy_rect_for_frame(&copy_mode, content_size, source_w, source_h) {
-            Ok(Some(crop)) => crop,
-            Ok(None) => {
+        report_frame_arrival(
+            &tx,
+            (|| {
+                let Some(frame) = try_next_frame(pool)? else {
+                    return Ok(());
+                };
+                let ticks_100ns = frame.SystemRelativeTime()?.Duration;
+                let content_size = frame.ContentSize()?;
+                if !size_has_area(content_size) {
+                    recreate_frame_pool_if_needed(pool, &device, &state, content_size)?;
+                    return Ok(());
+                }
+                let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+                // SAFETY: the surface is a live IDirect3D surface backed by an
+                // ID3D11Texture2D; GetInterface AddRefs it.
+                let source: ID3D11Texture2D = unsafe { access.GetInterface()? };
+                let (source_w, source_h) = d3d11::texture_size(&source);
+                let crop = match copy_rect_for_frame(&copy_mode, content_size, source_w, source_h) {
+                    Ok(Some(crop)) => crop,
+                    Ok(None) => {
+                        recreate_frame_pool_if_needed(pool, &device, &state, content_size)?;
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        tx.send_drop_oldest(Err(error));
+                        return Ok(());
+                    }
+                };
+                let copy = state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .textures
+                    .acquire(&device, crop.width, crop.height)?;
+                d3d11::copy_texture_region(
+                    &context,
+                    &copy,
+                    &source,
+                    crop.x,
+                    crop.y,
+                    crop.width,
+                    crop.height,
+                );
                 recreate_frame_pool_if_needed(pool, &device, &state, content_size)?;
-                return Ok(());
-            }
-            Err(error) => {
-                tx.send_drop_oldest(Err(error));
-                return Ok(());
-            }
-        };
-        let copy = d3d11::create_bgra_texture(&device, crop.width, crop.height)?;
-        d3d11::copy_texture_region(
-            &context,
-            &copy,
-            &source,
-            crop.x,
-            crop.y,
-            crop.width,
-            crop.height,
+                tx.send_drop_oldest(Ok(QueuedFrame {
+                    texture: copy,
+                    ticks_100ns,
+                }));
+                Ok(())
+            })(),
         );
-        recreate_frame_pool_if_needed(pool, &device, &state, content_size)?;
-        tx.send_drop_oldest(Ok(QueuedFrame {
-            texture: copy,
-            ticks_100ns,
-        }));
         Ok(())
+    }
+}
+
+fn try_next_frame(pool: &Direct3D11CaptureFramePool) -> WinResult<Option<Direct3D11CaptureFrame>> {
+    // The WinRT method returns a successful null for an empty pool. The
+    // projected Rust method turns that into E_POINTER, losing the distinction.
+    let mut frame = std::ptr::null_mut();
+    // SAFETY: the ABI writes an owned frame pointer or null on success.
+    unsafe {
+        (pool.vtable().TryGetNextFrame)(pool.as_raw(), &mut frame).ok()?;
+        Ok((!frame.is_null()).then(|| Direct3D11CaptureFrame::from_raw(frame)))
     }
 }
 
@@ -560,7 +666,7 @@ impl FrameReceiver {
 pub(super) fn create_item(
     create: impl FnOnce(&IGraphicsCaptureItemInterop) -> WinResult<GraphicsCaptureItem>,
 ) -> Result<GraphicsCaptureItem, CaptureError> {
-    init_winrt()?;
+    let _apartment = init_winrt()?;
     match GraphicsCaptureSession::IsSupported() {
         Ok(true) => {}
         Ok(false) => {
@@ -585,11 +691,24 @@ pub(super) fn winrt_device(device: &ID3D11Device) -> WinResult<IDirect3DDevice> 
 
 /// Idempotent WinRT init; an already-initialized thread (RPC_E_CHANGED_MODE
 /// under an STA host) is fine — WGC's free-threaded pool works either way.
-fn init_winrt() -> Result<(), CaptureError> {
+pub(super) struct WinRtApartment(bool, std::marker::PhantomData<std::rc::Rc<()>>);
+
+impl Drop for WinRtApartment {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: this call balances a successful RoInitialize on this thread.
+            unsafe { RoUninitialize() };
+        }
+    }
+}
+
+pub(super) fn init_winrt() -> Result<WinRtApartment, CaptureError> {
     // SAFETY: RoInitialize is safe to call repeatedly per thread.
     match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
-        Ok(()) => Ok(()),
-        Err(e) if e.code() == RPC_E_CHANGED_MODE => Ok(()),
+        Ok(()) => Ok(WinRtApartment(true, std::marker::PhantomData)),
+        Err(e) if e.code() == RPC_E_CHANGED_MODE => {
+            Ok(WinRtApartment(false, std::marker::PhantomData))
+        }
         Err(e) => Err(CaptureError::Init(format!("RoInitialize: {e}"))),
     }
 }
@@ -599,6 +718,27 @@ mod tests {
     use super::*;
     use crate::traits::FrameData;
     use std::time::Duration;
+
+    #[test]
+    fn wgc_capture_can_still_move_between_threads() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<WgcCapture>();
+    }
+
+    #[test]
+    fn callback_errors_are_reported_to_the_capture_consumer() {
+        let (tx, rx) = bounded_frame_channel(1);
+        report_frame_arrival(
+            &tx,
+            Err(windows::core::Error::from_hresult(
+                windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED,
+            )),
+        );
+        assert!(matches!(
+            rx.next_frame_timeout(RelativeClock::new(0), Duration::ZERO),
+            Err(CaptureError::DeviceLost(_))
+        ));
+    }
 
     #[test]
     fn static_region_rejects_shrunken_content_before_pool_resize() {

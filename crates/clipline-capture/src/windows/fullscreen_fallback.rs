@@ -127,6 +127,7 @@ pub struct FullscreenFallbackCapture {
     failures_since: Option<Instant>,
     unsupported_display: Option<HMONITOR>,
     last_cover: StackCover<isize>,
+    last_pts_s: f64,
 }
 
 impl FullscreenFallbackCapture {
@@ -161,6 +162,7 @@ impl FullscreenFallbackCapture {
             failures_since: None,
             unsupported_display: None,
             last_cover: StackCover::Clear,
+            last_pts_s: 0.0,
         })
     }
 
@@ -237,7 +239,8 @@ impl FullscreenFallbackCapture {
             return self.waiting(Duration::ZERO);
         }
         match result {
-            Ok(Some(frame)) => {
+            Ok(Some(mut frame)) => {
+                frame.pts_s = clamp_frame_pts(&mut self.last_pts_s, frame.pts_s);
                 self.failures_since = None;
                 self.status.set(source);
                 Ok(Some(frame))
@@ -290,7 +293,7 @@ impl FullscreenFallbackCapture {
         std::thread::sleep(timeout.min(POLL_INTERVAL));
         let ticks = qpc_now_ticks_100ns().map_err(|e| CaptureError::DeviceLost(e.to_string()))?;
         Ok(Some(Frame {
-            pts_s: self.clock.pts_s(ticks),
+            pts_s: clamp_frame_pts(&mut self.last_pts_s, self.clock.pts_s(ticks)),
             data: self.black.clone(),
         }))
     }
@@ -448,6 +451,11 @@ fn step_up(hwnd: HWND) -> Step {
     }
 }
 
+fn clamp_frame_pts(last_pts_s: &mut f64, pts_s: f64) -> f64 {
+    *last_pts_s = last_pts_s.max(pts_s);
+    *last_pts_s
+}
+
 fn describe_window(hwnd: HWND, game_process: u32) -> WindowAbove {
     // SAFETY: read-only queries on a window handle from the z-order walk. A
     // window destroyed mid-walk only makes these calls fail.
@@ -460,22 +468,42 @@ fn describe_window(hwnd: HWND, game_process: u32) -> WindowAbove {
                 ..WindowAbove::default()
             };
         }
-        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || is_cloaked(hwnd) {
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             return WindowAbove::default();
         }
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         let click_through = ex_style & WS_EX_LAYERED.0 != 0 && ex_style & WS_EX_TRANSPARENT.0 != 0;
+        if click_through {
+            return WindowAbove {
+                shown: true,
+                click_through: true,
+                ..WindowAbove::default()
+            };
+        }
         let mut affinity = WDA_NONE.0;
         let excluded_from_capture =
             GetWindowDisplayAffinity(hwnd, &mut affinity).is_ok() && affinity != WDA_NONE.0;
-        let class = window_class(hwnd);
+        if excluded_from_capture {
+            return WindowAbove {
+                shown: true,
+                excluded_from_capture: true,
+                ..WindowAbove::default()
+            };
+        }
+        if is_taskbar(hwnd) {
+            return WindowAbove {
+                shown: true,
+                taskbar: true,
+                ..WindowAbove::default()
+            };
+        }
+        if is_cloaked(hwnd) {
+            return WindowAbove::default();
+        }
         WindowAbove {
-            same_process: false,
             shown: true,
-            click_through,
-            excluded_from_capture,
-            taskbar: class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd",
             bounds: window_frame_rect(hwnd).map(screen_rect),
+            ..WindowAbove::default()
         }
     }
 }
@@ -496,11 +524,24 @@ unsafe fn is_cloaked(hwnd: HWND) -> bool {
     result.is_ok() && cloaked != 0
 }
 
-fn window_class(hwnd: HWND) -> String {
-    let mut buffer = [0u16; 64];
+fn window_class_units(hwnd: HWND, buffer: &mut [u16]) -> &[u16] {
     // SAFETY: GetClassNameW writes at most buffer.len() UTF-16 units.
-    let len = unsafe { GetClassNameW(hwnd, &mut buffer) };
-    String::from_utf16_lossy(&buffer[..usize::try_from(len).unwrap_or(0)])
+    let len = unsafe { GetClassNameW(hwnd, buffer) };
+    &buffer[..usize::try_from(len).unwrap_or(0)]
+}
+
+fn window_class(hwnd: HWND) -> String {
+    String::from_utf16_lossy(window_class_units(hwnd, &mut [0; 64]))
+}
+
+fn is_taskbar(hwnd: HWND) -> bool {
+    let mut buffer = [0; 64];
+    let class = window_class_units(hwnd, &mut buffer);
+    class.iter().copied().eq("Shell_TrayWnd".encode_utf16())
+        || class
+            .iter()
+            .copied()
+            .eq("Shell_SecondaryTrayWnd".encode_utf16())
 }
 
 fn monitor_bounds() -> Option<Vec<ScreenRect>> {
@@ -603,6 +644,24 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GetDesktopWindow, GW_CHILD, GW_HWNDLAST,
     };
+
+    #[test]
+    fn waiting_display_and_window_share_the_last_emitted_pts_floor() {
+        let clock = RelativeClock::new(10_000_000);
+        let mut last_pts_s = 0.0;
+        for (ticks, expected) in [
+            (20_000_000, 1.0), // Waiting
+            (19_900_000, 1.0), // Display's already queued frame
+            (21_000_000, 1.1), // Display
+            (20_950_000, 1.1), // Window's already queued frame
+            (21_500_000, 1.15),
+        ] {
+            assert_eq!(
+                clamp_frame_pts(&mut last_pts_s, clock.pts_s(ticks)),
+                expected
+            );
+        }
+    }
 
     /// The shell's own taskbar reappears over an unfocused game and must not
     /// black out the recording. Needs an interactive desktop.

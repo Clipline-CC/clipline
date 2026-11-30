@@ -1,16 +1,16 @@
 use std::collections::VecDeque;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use std::io::{Read, Write};
 
 use clipline_mp4::VideoCodecParams;
 
 use super::args::{backend_rate_control, build_args, rec709_limited_flags};
 use super::reader::{
-    ensure_all_output_pts_consumed, finish_unit, pop_output_pts, run_reader, set_params_if_empty,
+    ensure_all_output_pts_consumed, finish_unit, pop_output_pts, run_reader, ReaderMsg,
 };
-use super::{FfmpegVideoEncoder, Spawned, empty_params};
+use super::{empty_params, FfmpegVideoEncoder, Spawned};
 use crate::probe::{Codec, EncoderBackend};
 
     const ENCODER_CHILD_MODE: &str = "CLIPLINE_FFMPEG_ENCODER_CHILD_MODE";
@@ -19,6 +19,7 @@ use crate::probe::{Codec, EncoderBackend};
     fn encoder_subprocess_helper() {
         match std::env::var(ENCODER_CHILD_MODE).as_deref() {
             Ok("hang") => std::thread::sleep(Duration::from_secs(60)),
+            Ok("slow_exit") => std::thread::sleep(Duration::from_secs(3)),
             Ok("h264_tail") => {
                 let mut input = Vec::new();
                 std::io::stdin()
@@ -86,6 +87,175 @@ use crate::probe::{Codec, EncoderBackend};
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
+    #[test]
+    fn encoder_drop_kills_a_stalled_child_and_does_not_wait_on_reader() {
+        let mut encoder = helper_encoder_for_test("slow_exit");
+        let (release_reader, reader_blocked) = std::sync::mpsc::channel::<()>();
+        encoder.reader = Some(std::thread::spawn(move || {
+            let _ = reader_blocked.recv_timeout(Duration::from_secs(3));
+        }));
+        let started = std::time::Instant::now();
+
+        drop(encoder);
+        drop(release_reader);
+
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn encoder_finish_reports_reader_still_blocked_after_child_exit() {
+        let mut encoder = helper_encoder_for_test("h264_tail");
+        let (release_reader, reader_blocked) = std::sync::mpsc::channel::<()>();
+        encoder.reader = Some(std::thread::spawn(move || {
+            let _ = reader_blocked.recv_timeout(Duration::from_secs(3));
+        }));
+
+        let result = encoder.finish_with_timeout(Duration::from_secs(2));
+        drop(release_reader);
+
+        assert!(matches!(result, Err(error) if error.to_string().contains("reader did not finish")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn staged_ffmpeg_frames_preserve_pts_and_flush_the_tail() {
+        use crate::traits::{Encoder, Frame, FrameData};
+        use crate::windows::d3d11::{create_bgra_texture, create_device_for_tests};
+        use crate::windows::nv12::CpuReadbackConverter;
+
+        let (device, _) = create_device_for_tests().unwrap();
+        let texture = create_bgra_texture(&device, 16, 16).unwrap();
+        let mut encoder = helper_encoder_for_test("h264_tail");
+        encoder.converter = Some(super::FrameConverter::Cpu(
+            CpuReadbackConverter::new(16, 16, None, 16, 16).unwrap(),
+        ));
+        encoder.device = Some(device);
+        for pts_s in [0.125, 0.197] {
+            assert!(encoder
+                .encode(&Frame {
+                    pts_s,
+                    data: FrameData::Gpu(texture.clone())
+                })
+                .unwrap()
+                .is_empty());
+        }
+        assert_eq!(encoder.pending_pts.len(), 1);
+        let output = encoder.finish().unwrap();
+        assert_eq!(
+            output.iter().map(|p| p.pts_s).collect::<Vec<_>>(),
+            [0.125, 0.197]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn encoder_flush_bounds_a_staged_tail_when_the_child_stops_reading() {
+        use crate::traits::{Encoder, Frame, FrameData};
+        use crate::windows::d3d11::{create_bgra_texture, create_device_for_tests};
+        use crate::windows::nv12::CpuReadbackConverter;
+
+        let (device, _) = create_device_for_tests().unwrap();
+        let texture = create_bgra_texture(&device, 1024, 512).unwrap();
+        let mut encoder = helper_encoder_for_test("slow_exit");
+        encoder.converter = Some(super::FrameConverter::Cpu(
+            CpuReadbackConverter::new(1024, 512, None, 1024, 512).unwrap(),
+        ));
+        encoder.device = Some(device);
+        assert!(encoder
+            .encode(&Frame {
+                pts_s: 0.25,
+                data: FrameData::Gpu(texture),
+            })
+            .unwrap()
+            .is_empty());
+
+        let started = std::time::Instant::now();
+        let result = encoder.finish_with_timeout(Duration::from_millis(100));
+        assert!(matches!(result, Err(error) if error.to_string().contains("did not flush")));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn reader_reports_oversized_ivf_frame() {
+        let mut stream = [0; 44];
+        stream[..4].copy_from_slice(b"DKIF");
+        stream[32..36].copy_from_slice(&u32::MAX.to_le_bytes());
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        run_reader(&stream[..], Codec::Av1, Arc::new(Mutex::new(None)), tx);
+
+        assert!(matches!(rx.try_recv(), Ok(ReaderMsg::Error(error)) if error.contains("buffer limit")));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn reader_locks_params_only_when_publishing_the_first_complete_set() {
+        struct Chunks(std::sync::mpsc::Receiver<&'static [u8]>);
+        impl Read for Chunks {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let chunk = self.0.recv().unwrap_or_default();
+                buf[..chunk.len()].copy_from_slice(chunk);
+                Ok(chunk.len())
+            }
+        }
+
+        let params = Arc::new(Mutex::new(None));
+        let reader_params = Arc::clone(&params);
+        let (input_tx, input_rx) = std::sync::mpsc::channel();
+        let (output_tx, output_rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            run_reader(Chunks(input_rx), Codec::H264, reader_params, output_tx);
+        });
+        let recv_unit = || match output_rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(ReaderMsg::Unit(unit)) => unit,
+            _ => panic!("expected an access unit"),
+        };
+
+        // The first picture has only SPS. The second has the complete set.
+        let guard = params.lock().unwrap();
+        input_tx
+            .send(
+                &[
+                    0, 0, 1, 0x67, 1, // SPS
+                    0, 0, 1, 0x65, 0x80, 1, // IDR
+                    0, 0, 1, 0x67, 2, // SPS
+                    0, 0, 1, 0x68, 3, // PPS
+                    0, 0, 1, 0x65, 0x80, 2, // IDR
+                ][..],
+            )
+            .unwrap();
+        assert!(recv_unit().is_keyframe);
+        assert!(guard.is_none());
+        drop(guard);
+
+        // A third picture starts, completing the second.
+        input_tx.send(&[0, 0, 1, 0x41, 0x80, 3][..]).unwrap();
+        let unit = recv_unit();
+        assert!(unit.is_keyframe);
+        assert_eq!(unit.data, [0, 0, 0, 3, 0x65, 0x80, 2]);
+
+        let guard = params.lock().unwrap();
+        let Some(VideoCodecParams::H264 { sps, pps }) = guard.as_ref() else {
+            panic!("expected H.264 parameters");
+        };
+        assert_eq!(sps, &[vec![0x67, 2]]);
+        assert_eq!(pps, &[vec![0x68, 3]]);
+        input_tx
+            .send(
+                &[
+                    0, 0, 1, 0x67, 4, // changed SPS
+                    0, 0, 1, 0x68, 5, // changed PPS
+                    0, 0, 1, 0x65, 0x80, 4, // IDR
+                ][..],
+            )
+            .unwrap();
+        drop(input_tx);
+        assert!(!recv_unit().is_keyframe);
+        assert!(recv_unit().is_keyframe); // Last picture is emitted at EOF.
+        drop(guard);
+        reader.join().unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn blocked_encoder_flush_reports_the_app_control_block() {
@@ -114,7 +284,9 @@ use crate::probe::{Codec, EncoderBackend};
             data: FrameData::Cpu(vec![0; 8 * 1024 * 1024]),
         };
 
-        let error = encoder.encode(&frame).expect_err("a blocked child cannot encode");
+        let error = encoder
+            .encode(&frame)
+            .expect_err("a blocked child cannot encode");
 
         let message = error.to_string();
         assert!(
@@ -196,20 +368,39 @@ use crate::probe::{Codec, EncoderBackend};
             &[0, 0, 1, 0x65, 0x88][..],
         ]
         .concat();
-        let (_sample, is_key) = finish_unit(Codec::H264, &key).unwrap();
-        assert!(is_key);
+        let (unit, params) = finish_unit(Codec::H264, &key, true).unwrap();
+        assert!(unit.is_keyframe);
+        assert_eq!(unit.data, [0, 0, 0, 2, 0x65, 0x88]);
+        assert!(matches!(params, Some(VideoCodecParams::H264 { sps, pps })
+                if sps == [vec![0x67, 0x42]] && pps == [vec![0x68, 0xEE]]));
         let inter = [0, 0, 0, 1, 0x41, 0x9A];
-        let (_s, is_key) = finish_unit(Codec::H264, &inter).unwrap();
-        assert!(!is_key);
+        assert!(
+            !finish_unit(Codec::H264, &inter, false)
+                .unwrap()
+                .0
+                .is_keyframe
+        );
     }
 
     #[test]
     fn finish_unit_uses_av1_frame_header_not_position() {
-        let key = [0x32, 0x01, 0x00];
+        let key = [0x12, 0x00, 0x0A, 0x01, 0x00, 0x32, 0x01, 0x00];
         let inter = [0x32, 0x01, 0x20];
-        assert!(finish_unit(Codec::Av1, &key).unwrap().1);
-        assert!(!finish_unit(Codec::Av1, &inter).unwrap().1);
-        assert!(finish_unit(Codec::Av1, &[0x80]).is_err());
+        let (unit, params) = finish_unit(Codec::Av1, &key, true).unwrap();
+        assert!(unit.is_keyframe);
+        assert_eq!(unit.data, key[2..]);
+        assert!(
+            matches!(params, Some(VideoCodecParams::Av1 { sequence_header_obu })
+                if sequence_header_obu == key[2..5])
+        );
+        assert!(finish_unit(Codec::Av1, &key, false).unwrap().1.is_none());
+        assert!(
+            !finish_unit(Codec::Av1, &inter, false)
+                .unwrap()
+                .0
+                .is_keyframe
+        );
+        assert!(finish_unit(Codec::Av1, &[0x80], false).is_err());
     }
 
     #[test]
@@ -228,14 +419,28 @@ use crate::probe::{Codec, EncoderBackend};
 
     #[test]
     fn finish_unit_classifies_hevc_irap_as_keyframe() {
-        // Annex B HEVC: BLA_W_LP (NAL type 16) → keyframe
-        let irap = [0x00, 0x00, 0x00, 0x01, 0x20, 0x01]; // NAL type = (0x20 >> 1) & 0x3F = 16
-        let (_sample, is_key) = finish_unit(Codec::Hevc, &irap).unwrap();
-        assert!(is_key, "HEVC IRAP should be keyframe");
+        let irap = [
+            0, 0, 0, 1, 0x40, 0x01, // VPS
+            0, 0, 1, 0x42, 0x01, // SPS
+            0, 0, 1, 0x44, 0x01, // PPS
+            0, 0, 1, 0x46, 0x01, // AUD
+            0, 0, 1, 0x20, 0x01, // BLA_W_LP (NAL type 16)
+        ];
+        let (unit, params) = finish_unit(Codec::Hevc, &irap, true).unwrap();
+        assert!(unit.is_keyframe, "HEVC IRAP should be keyframe");
+        assert_eq!(unit.data, [0, 0, 0, 2, 0x20, 0x01]);
+        assert!(
+            matches!(params, Some(VideoCodecParams::Hevc { vps, sps, pps })
+                if vps == [vec![0x40, 0x01]] && sps == [vec![0x42, 0x01]] && pps == [vec![0x44, 0x01]])
+        );
         // Non-IRAP: TRAIL_R (NAL type 1)
         let inter = [0x00, 0x00, 0x00, 0x01, 0x02, 0x01]; // NAL type = (0x02 >> 1) & 0x3F = 1
-        let (_s, is_key) = finish_unit(Codec::Hevc, &inter).unwrap();
-        assert!(!is_key, "HEVC TRAIL_R should not be keyframe");
+        assert!(
+            !finish_unit(Codec::Hevc, &inter, false)
+                .unwrap()
+                .0
+                .is_keyframe
+        );
     }
 
     #[test]
@@ -336,36 +541,4 @@ use crate::probe::{Codec, EncoderBackend};
         assert!(joined.contains("-c:v h264_mf"));
         assert!(joined.contains("-hw_encoding 0"));
         assert!(joined.ends_with("-f h264 pipe:1"));
-    }
-
-    #[test]
-    fn set_params_if_empty_caches_on_first_call_only() {
-        use std::sync::{Arc, Mutex};
-        let params = Arc::new(Mutex::new(None));
-        // H.264 Annex B with SPS + PPS
-        let au = [
-            0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x0A, 0xAC, // SPS (nal_type 7)
-            0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x38, 0x80, // PPS (nal_type 8)
-        ];
-        set_params_if_empty(Codec::H264, &au, &params);
-        assert!(params.lock().unwrap().is_some());
-        // A second call with different data should not overwrite
-        let au2 = [
-            0x00, 0x00, 0x00, 0x01, 0x67, 0xFF, 0xFF, // different SPS
-            0x00, 0x00, 0x00, 0x01, 0x68, 0xFF, 0xFF, // different PPS
-        ];
-        set_params_if_empty(Codec::H264, &au2, &params);
-        {
-            let guard = params.lock().unwrap();
-            match guard.as_ref().unwrap() {
-                VideoCodecParams::H264 { sps, .. } => {
-                    assert_eq!(
-                        sps,
-                        &[vec![0x67, 0x64, 0x00, 0x0A, 0xAC]],
-                        "first params cached"
-                    );
-                }
-                _ => panic!("expected H264"),
-            }
-        }
     }

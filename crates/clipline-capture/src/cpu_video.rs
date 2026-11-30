@@ -37,6 +37,7 @@ pub struct CpuVideoConverter {
     output_width: u32,
     output_height: u32,
     destination: VideoRect,
+    src_x: Vec<[usize; 2]>,
 }
 
 impl CpuVideoConverter {
@@ -112,6 +113,20 @@ impl CpuVideoConverter {
         {
             return Err(CpuVideoError::InvalidDimensions);
         }
+        let src_x = if source.width == destination.width {
+            Vec::new()
+        } else {
+            (0..destination.width)
+                .step_by(2)
+                .map(|x| {
+                    [x, x + 1].map(|x| {
+                        (u64::from(x) * u64::from(source.width) / u64::from(destination.width))
+                            as usize
+                            * 4
+                    })
+                })
+                .collect()
+        };
         Ok(Self {
             input_width,
             input_height,
@@ -119,10 +134,22 @@ impl CpuVideoConverter {
             output_width,
             output_height,
             destination,
+            src_x,
         })
     }
 
     pub fn convert(&self, bgra: &[u8], stride: usize) -> Result<Vec<u8>, CpuVideoError> {
+        let mut output = Vec::new();
+        self.convert_into(bgra, stride, &mut output)?;
+        Ok(output)
+    }
+
+    pub(crate) fn convert_into<'a>(
+        &self,
+        bgra: &[u8],
+        stride: usize,
+        output: &'a mut Vec<u8>,
+    ) -> Result<&'a [u8], CpuVideoError> {
         let input_row_bytes = usize::try_from(self.input_width)
             .ok()
             .and_then(|width| width.checked_mul(4))
@@ -148,26 +175,40 @@ impl CpuVideoConverter {
         let total_len = y_len
             .checked_add(y_len / 2)
             .ok_or(CpuVideoError::SizeOverflow)?;
+        output.resize(total_len, 0);
         let dest = self.destination;
         let fills_output = (dest.width, dest.height) == (self.output_width, self.output_height);
-        let mut nv12 = if fills_output {
-            vec![0u8; total_len]
-        } else {
+        if !fills_output {
             // Limited-range black outside the fitted content: Y=16, U=V=128.
             // Fitted bounds are even, so each chroma block is wholly inside
             // content or wholly background.
-            let mut nv12 = vec![rec709_limited_y(0, 0, 0); total_len];
-            let (black_u, black_v) = rec709_limited_uv(0, 0, 0);
-            for uv in nv12[y_len..].as_chunks_mut::<2>().0 {
-                uv.copy_from_slice(&[black_u, black_v]);
-            }
-            nv12
-        };
+            output[..y_len].fill(rec709_limited_y(0, 0, 0));
+            output[y_len..].fill(128);
+        }
+        let (y_plane, uv_plane) = output.split_at_mut(y_len);
+        if self.src_x.is_empty() {
+            let columns = (0..dest.width as usize * 4).step_by(8).map(|x| [x, x + 4]);
+            self.write_rows(bgra, stride, y_plane, uv_plane, columns);
+        } else {
+            self.write_rows(bgra, stride, y_plane, uv_plane, self.src_x.iter().copied());
+        }
+        Ok(output)
+    }
+
+    fn write_rows(
+        &self,
+        bgra: &[u8],
+        stride: usize,
+        y_plane: &mut [u8],
+        uv_plane: &mut [u8],
+        columns: impl Iterator<Item = [usize; 2]> + Clone,
+    ) {
+        let dest = self.destination;
+        let out_w = self.output_width as usize;
         let left = dest.x as usize;
         let right = left + dest.width as usize;
         let top = dest.y as usize;
         let bottom = top + dest.height as usize;
-        let (y_plane, uv_plane) = nv12.split_at_mut(y_len);
         let y_pairs = y_plane[top * out_w..bottom * out_w].chunks_exact_mut(out_w * 2);
         let uv_rows = uv_plane[(top / 2) * out_w..(bottom / 2) * out_w].chunks_exact_mut(out_w);
 
@@ -176,19 +217,21 @@ impl CpuVideoConverter {
         // four luma stores and the chroma pair they average to. Row slices
         // bound the stores before the hot loop rather than indexing per pixel.
         for (pair_y, (y_pair, uv_row)) in y_pairs.zip(uv_rows).enumerate() {
-            let out_y = top + pair_y * 2;
+            let source_top = self.source_row(bgra, stride, pair_y * 2);
+            let source_bottom = self.source_row(bgra, stride, pair_y * 2 + 1);
             let (top_row, bottom_row) = y_pair.split_at_mut(out_w);
             let top_pixels = top_row[left..right].as_chunks_mut::<2>().0.iter_mut();
             let bottom_pixels = bottom_row[left..right].as_chunks_mut::<2>().0.iter_mut();
             let chroma = uv_row[left..right].as_chunks_mut::<2>().0.iter_mut();
-            for (block_x, ((top_pixels, bottom_pixels), chroma)) in
-                top_pixels.zip(bottom_pixels).zip(chroma).enumerate()
+            for (((top_pixels, bottom_pixels), chroma), [x0, x1]) in top_pixels
+                .zip(bottom_pixels)
+                .zip(chroma)
+                .zip(columns.clone())
             {
-                let out_x = left + block_x * 2;
-                let (b0, g0, r0) = self.source_pixel(bgra, stride, out_x, out_y);
-                let (b1, g1, r1) = self.source_pixel(bgra, stride, out_x + 1, out_y);
-                let (b2, g2, r2) = self.source_pixel(bgra, stride, out_x, out_y + 1);
-                let (b3, g3, r3) = self.source_pixel(bgra, stride, out_x + 1, out_y + 1);
+                let [b0, g0, r0, _]: [u8; 4] = source_top[x0..][..4].try_into().unwrap();
+                let [b1, g1, r1, _]: [u8; 4] = source_top[x1..][..4].try_into().unwrap();
+                let [b2, g2, r2, _]: [u8; 4] = source_bottom[x0..][..4].try_into().unwrap();
+                let [b3, g3, r3, _]: [u8; 4] = source_bottom[x1..][..4].try_into().unwrap();
                 top_pixels[0] = rec709_limited_y(r0, g0, b0);
                 top_pixels[1] = rec709_limited_y(r1, g1, b1);
                 bottom_pixels[0] = rec709_limited_y(r2, g2, b2);
@@ -204,20 +247,16 @@ impl CpuVideoConverter {
                 chroma[1] = v;
             }
         }
-        Ok(nv12)
     }
 
-    /// Sample a pixel inside the validated destination, never its bars.
-    fn source_pixel(&self, bgra: &[u8], stride: usize, out_x: usize, out_y: usize) -> (u8, u8, u8) {
-        let dest = self.destination;
-        debug_assert!(out_x >= dest.x as usize && out_x < (dest.x + dest.width) as usize);
-        debug_assert!(out_y >= dest.y as usize && out_y < (dest.y + dest.height) as usize);
-        let source_x = self.source.x as usize
-            + (out_x - dest.x as usize) * self.source.width as usize / dest.width as usize;
-        let source_y = self.source.y as usize
-            + (out_y - dest.y as usize) * self.source.height as usize / dest.height as usize;
-        let offset = source_y * stride + source_x * 4;
-        (bgra[offset], bgra[offset + 1], bgra[offset + 2])
+    fn source_row<'a>(&self, bgra: &'a [u8], stride: usize, y: usize) -> &'a [u8] {
+        let row = if self.source.height == self.destination.height {
+            y
+        } else {
+            (y as u64 * u64::from(self.source.height) / u64::from(self.destination.height)) as usize
+        };
+        let offset = (self.source.y as usize + row) * stride + self.source.x as usize * 4;
+        &bgra[offset..offset + self.source.width as usize * 4]
     }
 }
 
@@ -347,10 +386,11 @@ mod tests {
         for (width, height, left, top, content_width, content_height) in
             [(8, 4, 0, 2, 8, 4), (4, 8, 2, 0, 4, 8)]
         {
-            let output = CpuVideoConverter::new_fitted(width, height, None, 8, 8, VideoFit::Contain)
-                .unwrap()
-                .convert(&solid_bgra(width, height, 0, 0, 255), width as usize * 4)
-                .unwrap();
+            let output =
+                CpuVideoConverter::new_fitted(width, height, None, 8, 8, VideoFit::Contain)
+                    .unwrap()
+                    .convert(&solid_bgra(width, height, 0, 0, 255), width as usize * 4)
+                    .unwrap();
             for (row, samples) in output[64..].as_chunks::<8>().0.iter().enumerate() {
                 for (column, uv) in samples.as_chunks::<2>().0.iter().enumerate() {
                     let (x, y) = (column * 2, row * 2);
@@ -405,6 +445,43 @@ mod tests {
         let nv12 = converter.convert(&bgra, 16).unwrap();
 
         assert_eq!(nv12, vec![235, 235, 235, 235, 128, 128]);
+    }
+
+    #[test]
+    fn reusable_unscaled_conversion_handles_a_cropped_padded_source() {
+        let converter = CpuVideoConverter::new(
+            4,
+            2,
+            Some(CpuCropRect {
+                x: 1,
+                y: 0,
+                width: 2,
+                height: 2,
+            }),
+            2,
+            2,
+        )
+        .unwrap();
+        let pixel = [255, 255, 255, 0];
+        let mut bgra = vec![0; 36];
+        for row in [0, 20] {
+            bgra[row + 4..row + 8].copy_from_slice(&pixel);
+            bgra[row + 8..row + 12].copy_from_slice(&pixel);
+        }
+
+        let mut output = vec![0xA5; 12];
+        let allocation = output.as_ptr();
+        assert_eq!(
+            converter.convert_into(&bgra, 20, &mut output).unwrap(),
+            &[235, 235, 235, 235, 128, 128]
+        );
+        assert_eq!(output.as_ptr(), allocation);
+        bgra.fill(0);
+        assert_eq!(
+            converter.convert_into(&bgra, 20, &mut output).unwrap(),
+            &[16, 16, 16, 16, 128, 128]
+        );
+        assert_eq!(output.as_ptr(), allocation);
     }
 
     #[test]

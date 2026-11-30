@@ -1,10 +1,17 @@
 use super::*;
+use std::sync::{Arc, Condvar, Mutex};
+use windows::Win32::Foundation::E_NOTIMPL;
+use windows::Win32::Media::MediaFoundation::{
+    IMFAsyncCallback, IMFAsyncCallback_Impl, IMFAsyncResult, IMFShutdown,
+};
+use windows::core::{Ref, implement};
 
 pub struct MftH264Encoder {
-    _activation: OwnedMftActivation,
+    events: MftEventPump,
+    _activation: IMFActivate,
     transform: IMFTransform,
-    events: IMFMediaEventGenerator,
     converter: VideoConverter,
+    pool_output: bool,
     // Keeps the device manager (and through it the device binding) alive.
     _device_manager: IMFDXGIDeviceManager,
     input_id: u32,
@@ -13,6 +20,139 @@ pub struct MftH264Encoder {
     sps_pps: Option<(Vec<u8>, Vec<u8>)>,
     cfg: MftConfig,
     prev_pts_s: Option<f64>,
+}
+
+#[derive(Default)]
+struct MftEventState {
+    completed: Option<Result<MftEventKind, EncodeError>>,
+    shutting_down: bool,
+}
+
+#[derive(Default)]
+struct MftEventSignal {
+    state: Mutex<MftEventState>,
+    ready: Condvar,
+}
+
+#[implement(IMFAsyncCallback)]
+struct MftEventCallback {
+    signal: Arc<MftEventSignal>,
+}
+
+impl IMFAsyncCallback_Impl for MftEventCallback_Impl {
+    fn GetParameters(&self, _: *mut u32, _: *mut u32) -> windows::core::Result<()> {
+        // E_NOTIMPL selects the standard Media Foundation work queue.
+        Err(E_NOTIMPL.into())
+    }
+
+    fn Invoke(&self, result: Ref<IMFAsyncResult>) -> windows::core::Result<()> {
+        let completed = (|| {
+            let result = result.ok().map_err(backend)?;
+            // SAFETY: BeginGetEvent supplies its generator as the async state.
+            // MF invokes us with the matching result on its work queue.
+            let event = unsafe {
+                let generator = result
+                    .GetState()
+                    .and_then(|state| state.cast::<IMFMediaEventGenerator>())
+                    .map_err(backend)?;
+                generator.EndGetEvent(result)
+            }
+            .map_err(backend)?;
+            // SAFETY: EndGetEvent handed us a live event to inspect.
+            let kind = classify_mft_event_type(unsafe { event.GetType() }.map_err(backend)?);
+            match kind {
+                MftEventKind::Error => Err(mft_event_error(&event)),
+                kind => Ok(kind),
+            }
+        })();
+        let mut state = self.signal.state.lock().unwrap();
+        if !state.shutting_down {
+            state.completed = Some(completed);
+            self.signal.ready.notify_one();
+        }
+        Ok(())
+    }
+}
+
+struct MftEventPump {
+    generator: IMFMediaEventGenerator,
+    shutdown: IMFShutdown,
+    callback: IMFAsyncCallback,
+    signal: Arc<MftEventSignal>,
+    outstanding: bool,
+}
+
+impl MftEventPump {
+    fn new(generator: IMFMediaEventGenerator, shutdown: IMFShutdown) -> Self {
+        let signal = Arc::new(MftEventSignal::default());
+        let callback = MftEventCallback {
+            signal: signal.clone(),
+        }
+        .into();
+        Self {
+            generator,
+            shutdown,
+            callback,
+            signal,
+            outstanding: false,
+        }
+    }
+
+    fn next(&mut self, deadline: Option<Instant>) -> Result<Option<MftEventKind>, EncodeError> {
+        if !self.outstanding {
+            // SAFETY: re-arm only after the previous EndGetEvent completion
+            // was consumed. The async result owns its generator reference.
+            unsafe {
+                self.generator
+                    .BeginGetEvent(&self.callback, &self.generator)
+            }
+            .map_err(backend)?;
+            self.outstanding = true;
+        }
+        let mut state = self.signal.state.lock().unwrap();
+        while state.completed.is_none() && !state.shutting_down {
+            let Some(deadline) = deadline else {
+                return Ok(None);
+            };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            (state, _) = self.signal.ready.wait_timeout(state, remaining).unwrap();
+        }
+        let completed = state.completed.take();
+        if completed.is_some() {
+            self.outstanding = false;
+        }
+        completed.transpose()
+    }
+}
+
+impl Drop for MftEventPump {
+    fn drop(&mut self) {
+        self.signal.state.lock().unwrap().shutting_down = true;
+        // SAFETY: this is the live async transform's shutdown interface.
+        // Release the outstanding subscription without holding the callback's lock.
+        let _ = unsafe { self.shutdown.Shutdown() };
+    }
+}
+
+fn drain_mft_output<T>(
+    mut process: impl FnMut() -> windows::core::Result<T>,
+    mut renegotiate: impl FnMut() -> Result<(), EncodeError>,
+) -> Result<Option<T>, EncodeError> {
+    let mut changed = false;
+    loop {
+        match process() {
+            Ok(output) => return Ok(Some(output)),
+            Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                renegotiate()?;
+                changed = true;
+            }
+            Err(e) if changed && e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
+            Err(e) => return Err(backend(e)),
+        }
+    }
 }
 
 /// Probe encode size. 640x360 rather than a tiny placeholder, matching the
@@ -79,6 +219,7 @@ fn probe_hardware_backend(device: &ID3D11Device, backend: EncoderBackend) -> boo
     else {
         return false;
     };
+    encoder.pool_output = false;
     let mut packets = 0usize;
     for frame_index in 0..HARDWARE_PROBE_FRAMES {
         let Ok(texture) = crate::windows::d3d11::create_bgra_texture(
@@ -141,7 +282,17 @@ impl MftH264Encoder {
         })?;
         // SAFETY: activate is a valid IMFActivate from MFTEnumEx.
         let transform: IMFTransform = unsafe { activate.ActivateObject() }.map_err(backend)?;
-        let activation = OwnedMftActivation(activate.clone());
+        let events = transform
+            .cast()
+            .and_then(|generator| {
+                let shutdown = transform.cast()?;
+                Ok(MftEventPump::new(generator, shutdown))
+            })
+            .map_err(|e| {
+                // The event pump owns shutdown once both required interfaces exist.
+                drop(OwnedMftActivation(activate.clone()));
+                backend(e)
+            })?;
 
         // Hardware encoder MFTs are async: unlock first, everything else after.
         let attrs = unsafe { transform.GetAttributes() }.map_err(backend)?;
@@ -264,7 +415,6 @@ impl MftH264Encoder {
             sps_pps = sequence_header_sps_pps(&cur);
         }
 
-        let events: IMFMediaEventGenerator = transform.cast().map_err(backend)?;
         // SAFETY: standard streaming-start message sequence.
         unsafe {
             transform
@@ -280,10 +430,11 @@ impl MftH264Encoder {
                 .map_err(|e| EncodeError::Backend(format!("NV12 converter: {e}")))?;
 
         Ok(Self {
-            _activation: activation,
-            transform,
             events,
+            _activation: activate.clone(),
+            transform,
             converter,
+            pool_output: true,
             _device_manager: manager,
             input_id,
             output_id,
@@ -295,123 +446,70 @@ impl MftH264Encoder {
     }
 
     /// Pull one encoded sample after METransformHaveOutput.
-    fn drain_one(&mut self) -> Result<EncodedPacket, EncodeError> {
-        loop {
-            let mut out = OwnedMftOutputBuffer::new(self.output_id);
-            let mut status = 0u32;
-            // SAFETY: hardware MFTs provide their own samples (pSample None
-            // in); `out` releases all returned fields on every result path.
-            let res = unsafe {
-                self.transform
-                    .ProcessOutput(0, std::slice::from_mut(out.raw_mut()), &mut status)
-            };
-            match res {
-                Ok(()) => {
-                    let sample = out
-                        .take_sample()
-                        .ok_or_else(|| EncodeError::Backend("no sample on Ok".into()))?;
-                    return self.packet_from_sample(&sample);
+    fn drain_one(&mut self) -> Result<Option<EncodedPacket>, EncodeError> {
+        let out = drain_mft_output(
+            || {
+                let mut out = OwnedMftOutputBuffer::new(self.output_id);
+                let mut status = 0u32;
+                // SAFETY: hardware MFTs provide their own samples (pSample None
+                // in); `out` releases all returned fields on every result path.
+                unsafe {
+                    self.transform.ProcessOutput(
+                        0,
+                        std::slice::from_mut(out.raw_mut()),
+                        &mut status,
+                    )?;
                 }
-                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                    // Renegotiate and retry; refresh the sequence header.
-                    // SAFETY: standard stream-change handling.
-                    unsafe {
-                        let ty = self
-                            .transform
-                            .GetOutputAvailableType(self.output_id, 0)
-                            .map_err(backend)?;
-                        set_rec709_limited_attrs(&ty).map_err(backend)?;
-                        self.transform
-                            .SetOutputType(self.output_id, &ty, 0)
-                            .map_err(backend)?;
-                        if self.sps_pps.is_none() {
-                            self.sps_pps = sequence_header_sps_pps(&ty);
-                        }
+                Ok(out)
+            },
+            || {
+                // SAFETY: renegotiate the output type offered by the live MFT.
+                unsafe {
+                    let ty = self
+                        .transform
+                        .GetOutputAvailableType(self.output_id, 0)
+                        .map_err(backend)?;
+                    set_rec709_limited_attrs(&ty).map_err(backend)?;
+                    self.transform
+                        .SetOutputType(self.output_id, &ty, 0)
+                        .map_err(backend)?;
+                    if self.sps_pps.is_none() {
+                        self.sps_pps = sequence_header_sps_pps(&ty);
                     }
                 }
-                Err(e) => return Err(backend(e)),
-            }
-        }
+                Ok(())
+            },
+        )?;
+        let Some(mut out) = out else {
+            return Ok(None);
+        };
+        let sample = out
+            .take_sample()
+            .ok_or_else(|| EncodeError::Backend("no sample on Ok".into()))?;
+        h264_mft_packet(&sample, self.cfg.fps, &mut self.sps_pps).map(Some)
     }
 
-    fn packet_from_sample(&mut self, sample: &IMFSample) -> Result<EncodedPacket, EncodeError> {
-        // SAFETY: standard buffer access: contiguous buffer, lock, copy, unlock.
-        let annexb = unsafe {
-            let buffer = sample.ConvertToContiguousBuffer().map_err(backend)?;
-            let mut ptr = std::ptr::null_mut();
-            let mut len = 0u32;
-            buffer
-                .Lock(&mut ptr, None, Some(&mut len))
-                .map_err(backend)?;
-            if ptr.is_null() {
-                let _ = buffer.Unlock();
-                return Err(EncodeError::Backend("MFT returned a null output buffer".into()));
-            }
-            let bytes = std::slice::from_raw_parts(ptr, len as usize).to_vec();
-            buffer.Unlock().map_err(backend)?;
-            bytes
-        };
-        if self.sps_pps.is_none() {
-            self.sps_pps = extract_sps_pps(&annexb);
-        }
-        let nominal = 1.0 / self.cfg.fps as f64;
-        // SAFETY: attribute getters on a valid sample.
-        let (pts_s, duration_s, clean_point) = unsafe {
-            (
-                sample.GetSampleTime().map_err(backend)? as f64 / 1e7,
-                sample
-                    .GetSampleDuration()
-                    .map(|d| d as f64 / 1e7)
-                    .unwrap_or(nominal),
-                sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) == 1,
-            )
-        };
-        let is_keyframe = clean_point || crate::annexb::is_keyframe(&annexb);
-        Ok(EncodedPacket {
-            data: annexb_to_avcc(&annexb),
-            pts_s,
-            duration_s,
-            is_keyframe,
-        })
-    }
-
-    /// Pump pending events; feed `sample` when a NeedInput credit exists.
-    /// `block` waits for the first event when no credit is banked.
+    /// Pump pending events. If `block`, wait until a NeedInput credit is banked.
     fn pump(&mut self, packets: &mut Vec<EncodedPacket>, block: bool) -> Result<(), EncodeError> {
-        let wait_started = Instant::now();
+        let deadline = block.then(|| Instant::now() + MFT_EVENT_TIMEOUT);
         loop {
-            // SAFETY: GetEvent on a valid generator; NO_WAIT yields
-            // MF_E_NO_EVENTS_AVAILABLE when drained.
-            match unsafe { self.events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
-                Ok(event) => {
-                    let ty = unsafe { event.GetType() }.map_err(backend)?;
-                    match classify_mft_event_type(ty) {
-                        MftEventKind::NeedInput => {
-                            self.need_input_credits += 1;
-                            if block {
-                                return Ok(());
-                            }
-                        }
-                        MftEventKind::HaveOutput => packets.push(self.drain_one()?),
-                        MftEventKind::Error => return Err(mft_event_error(&event)),
-                        MftEventKind::DrainComplete => return Err(mft_unexpected_event_error(ty)),
-                        MftEventKind::Other(ty) => return Err(mft_unexpected_event_error(ty)),
+            match self.events.next(deadline)? {
+                Some(MftEventKind::NeedInput) => {
+                    self.need_input_credits += 1;
+                    if block {
+                        return Ok(());
                     }
                 }
-                Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE && !block => return Ok(()),
-                Err(e)
-                    if e.code() == MF_E_NO_EVENTS_AVAILABLE
-                        && wait_started.elapsed() >= MFT_EVENT_TIMEOUT =>
-                {
-                    return Err(mft_event_timeout_error("an encoder event"));
+                Some(MftEventKind::HaveOutput) => packets.extend(self.drain_one()?),
+                Some(MftEventKind::DrainComplete) => {
+                    return Err(mft_unexpected_event_error(
+                        METransformDrainComplete.0 as u32,
+                    ));
                 }
-                Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
-                    std::thread::sleep(MFT_EVENT_POLL_INTERVAL);
-                }
-                Err(e) => return Err(backend(e)),
-            }
-            if block && self.need_input_credits > 0 {
-                return Ok(());
+                Some(MftEventKind::Other(ty)) => return Err(mft_unexpected_event_error(ty)),
+                Some(MftEventKind::Error) => unreachable!("callback converts MEError to Err"),
+                None if block => return Err(mft_event_timeout_error("an encoder event")),
+                None => return Ok(()),
             }
         }
     }
@@ -422,10 +520,12 @@ impl Encoder for MftH264Encoder {
         let FrameData::Gpu(bgra) = &frame.data else {
             return Err(EncodeError::Backend("MFT encoder needs GPU frames".into()));
         };
-        let nv12 = self
-            .converter
-            .convert(bgra)
-            .map_err(|e| EncodeError::Backend(format!("NV12 convert: {e}")))?;
+        let nv12 = if self.pool_output {
+            self.converter.convert(bgra)
+        } else {
+            self.converter.convert_unpooled(bgra)
+        }
+        .map_err(|e| EncodeError::Backend(format!("NV12 convert: {e}")))?;
 
         // VRR-friendly duration: previous-interval delta, nominal for the
         // first frame (ddoc §6: derive PTS from stamps, not fixed cadence).
@@ -494,32 +594,14 @@ impl Encoder for MftH264Encoder {
                 .map_err(backend)?;
         }
         let mut packets = Vec::new();
-        let mut wait_started = Instant::now();
         loop {
-            // SAFETY: GetEvent on a valid generator; poll with a bounded wait
-            // so a wedged hardware MFT can surface as an encoder error.
-            match unsafe { self.events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
-                Ok(event) => {
-                    wait_started = Instant::now();
-                    let ty = unsafe { event.GetType() }.map_err(backend)?;
-                    match classify_mft_event_type(ty) {
-                        MftEventKind::HaveOutput => packets.push(self.drain_one()?),
-                        MftEventKind::DrainComplete => break,
-                        MftEventKind::NeedInput => {}
-                        MftEventKind::Error => return Err(mft_event_error(&event)),
-                        MftEventKind::Other(ty) => return Err(mft_unexpected_event_error(ty)),
-                    }
-                }
-                Err(e)
-                    if e.code() == MF_E_NO_EVENTS_AVAILABLE
-                        && wait_started.elapsed() >= MFT_EVENT_TIMEOUT =>
-                {
-                    return Err(mft_event_timeout_error("drain completion"));
-                }
-                Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
-                    std::thread::sleep(MFT_EVENT_POLL_INTERVAL);
-                }
-                Err(e) => return Err(backend(e)),
+            match self.events.next(Some(Instant::now() + MFT_EVENT_TIMEOUT))? {
+                Some(MftEventKind::HaveOutput) => packets.extend(self.drain_one()?),
+                Some(MftEventKind::DrainComplete) => break,
+                Some(MftEventKind::NeedInput) => {}
+                Some(MftEventKind::Other(ty)) => return Err(mft_unexpected_event_error(ty)),
+                Some(MftEventKind::Error) => unreachable!("callback converts MEError to Err"),
+                None => return Err(mft_event_timeout_error("drain completion")),
             }
         }
         Ok(packets)
@@ -530,6 +612,139 @@ impl Encoder for MftH264Encoder {
 mod tests {
     use super::*;
     use crate::traits::{Encoder, Frame, FrameData};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use windows::Win32::Media::MediaFoundation::{
+        IMFMediaEvent, IMFMediaEventGenerator_Impl, IMFMediaEventQueue, IMFShutdown_Impl,
+        MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, MFCreateEventQueue, MFSHUTDOWN_STATUS,
+    };
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::core::{GUID, HRESULT, IUnknown};
+
+    #[derive(Default)]
+    struct EventCalls {
+        begin: AtomicUsize,
+        shutdown: AtomicUsize,
+    }
+
+    #[implement(IMFMediaEventGenerator, IMFShutdown)]
+    struct TestEventGenerator {
+        queue: IMFMediaEventQueue,
+        calls: Arc<EventCalls>,
+    }
+
+    impl IMFMediaEventGenerator_Impl for TestEventGenerator_Impl {
+        fn GetEvent(
+            &self,
+            _: MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS,
+        ) -> windows::core::Result<IMFMediaEvent> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn BeginGetEvent(
+            &self,
+            callback: Ref<IMFAsyncCallback>,
+            state: Ref<IUnknown>,
+        ) -> windows::core::Result<()> {
+            self.calls.begin.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: forward the callback and state to the live MF queue.
+            unsafe { self.queue.BeginGetEvent(callback.ok()?, state.as_ref()) }
+        }
+
+        fn EndGetEvent(&self, result: Ref<IMFAsyncResult>) -> windows::core::Result<IMFMediaEvent> {
+            // SAFETY: this is the result received from our queue's callback.
+            unsafe { self.queue.EndGetEvent(result.ok()?) }
+        }
+
+        fn QueueEvent(
+            &self,
+            _: u32,
+            _: *const GUID,
+            _: HRESULT,
+            _: *const PROPVARIANT,
+        ) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    impl IMFShutdown_Impl for TestEventGenerator_Impl {
+        fn Shutdown(&self) -> windows::core::Result<()> {
+            self.calls.shutdown.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: this generator owns the queue's shutdown.
+            unsafe { self.queue.Shutdown() }
+        }
+
+        fn GetShutdownStatus(&self) -> windows::core::Result<MFSHUTDOWN_STATUS> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    #[test]
+    fn event_pump_waits_and_rearms_one_request_at_a_time() {
+        mft_probe::ensure_mf_started().unwrap();
+        // SAFETY: Media Foundation is started above.
+        let queue = unsafe { MFCreateEventQueue() }.unwrap();
+        let calls = Arc::new(EventCalls::default());
+        let generator: IMFMediaEventGenerator = TestEventGenerator {
+            queue: queue.clone(),
+            calls: calls.clone(),
+        }
+        .into();
+        let shutdown = generator.cast().unwrap();
+        let mut pump = MftEventPump::new(generator, shutdown);
+
+        assert_eq!(pump.next(None).unwrap(), None);
+        let deadline = Instant::now() + Duration::from_millis(15);
+        assert_eq!(pump.next(Some(deadline)).unwrap(), None);
+        assert!(Instant::now() >= deadline);
+        assert_eq!(calls.begin.load(Ordering::Relaxed), 1);
+
+        for ty in [METransformNeedInput, METransformHaveOutput] {
+            // SAFETY: queue a valid event type with no payload on a live queue.
+            unsafe {
+                queue.QueueEventParamVar(ty.0 as u32, &GUID::zeroed(), HRESULT(0), std::ptr::null())
+            }
+            .unwrap();
+            assert_eq!(
+                pump.next(Some(Instant::now() + Duration::from_secs(2)))
+                    .unwrap(),
+                Some(classify_mft_event_type(ty.0 as u32))
+            );
+        }
+        assert_eq!(calls.begin.load(Ordering::Relaxed), 2);
+
+        assert_eq!(pump.next(None).unwrap(), None);
+        assert_eq!(calls.begin.load(Ordering::Relaxed), 3);
+        drop(pump);
+        assert_eq!(calls.shutdown.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn need_more_input_after_stream_change_is_not_an_error() {
+        let mut results =
+            [MF_E_TRANSFORM_STREAM_CHANGE, MF_E_TRANSFORM_NEED_MORE_INPUT].into_iter();
+        let mut renegotiations = 0;
+        let output = drain_mft_output(
+            || Err::<(), _>(results.next().unwrap().into()),
+            || {
+                renegotiations += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(output, None);
+        assert_eq!(renegotiations, 1);
+    }
+
+    #[test]
+    fn need_more_input_without_stream_change_is_an_error() {
+        assert!(
+            drain_mft_output(
+                || Err::<(), _>(MF_E_TRANSFORM_NEED_MORE_INPUT.into()),
+                || unreachable!("no stream change was reported"),
+            )
+            .is_err()
+        );
+    }
 
     /// Real hardware encode (AMF on the dev machine). CI-skipped: runners
     /// have no hardware encoder and MF behaves erratically there.

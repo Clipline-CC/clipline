@@ -39,12 +39,11 @@ use reader::{ReaderMsg, ensure_all_output_pts_consumed, pop_output_pts, run_read
 /// flush. Thirty seconds still accommodates slow software AV1 on loaded
 /// machines while placing a finite ceiling on recorder/app shutdown.
 const ENCODER_FLUSH_TIMEOUT: Duration = Duration::from_secs(30);
+const ENCODER_DROP_TIMEOUT: Duration = Duration::from_millis(350);
 /// How long a failed frame write waits for the child's exit status.
 const BLOCKED_EXIT_GRACE: Duration = Duration::from_millis(500);
 #[cfg(windows)]
-use crate::cpu_video::{CpuCropRect, CpuVideoConverter};
-#[cfg(windows)]
-use crate::windows::nv12::{CropRect, VideoConverter};
+use crate::windows::nv12::{CpuReadbackConverter, CropRect, ReadbackRing, VideoConverter};
 #[cfg(windows)]
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 /// The process-side machinery, shared by every constructor.
@@ -75,88 +74,15 @@ pub struct FfmpegVideoEncoder {
     converter: Option<FrameConverter>,
     #[cfg(windows)]
     device: Option<ID3D11Device>,
+    #[cfg(windows)]
+    readback: ReadbackRing<(f64, crate::VideoFit)>,
 }
 #[cfg(windows)]
 enum FrameConverter {
     Gpu(VideoConverter),
-    Cpu(CpuFrameConverter),
+    Cpu(CpuReadbackConverter),
 }
 
-#[cfg(windows)]
-struct CpuFrameConverter {
-    converter: CpuVideoConverter,
-    crop: Option<CpuCropRect>,
-    input_width: u32,
-    input_height: u32,
-    output_width: u32,
-    output_height: u32,
-    fit: crate::VideoFit,
-}
-
-#[cfg(windows)]
-impl CpuFrameConverter {
-    fn new(
-        input_width: u32,
-        input_height: u32,
-        crop: Option<CropRect>,
-        output_width: u32,
-        output_height: u32,
-    ) -> Result<Self, EncodeError> {
-        let crop = crop.map(|rect| CpuCropRect {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-        });
-        let converter =
-            CpuVideoConverter::new(input_width, input_height, crop, output_width, output_height)
-                .map_err(|e| EncodeError::Backend(format!("CPU nv12 converter: {e}")))?;
-        Ok(Self {
-            converter,
-            crop,
-            input_width,
-            input_height,
-            output_width,
-            output_height,
-            fit: crate::VideoFit::Stretch,
-        })
-    }
-
-    fn rebuild(&mut self, input_width: u32, input_height: u32) -> Result<(), EncodeError> {
-        self.converter = CpuVideoConverter::new_fitted(
-            input_width,
-            input_height,
-            self.crop,
-            self.output_width,
-            self.output_height,
-            self.fit,
-        )
-        .map_err(|e| EncodeError::Backend(format!("CPU nv12 converter resize: {e}")))?;
-        self.input_width = input_width;
-        self.input_height = input_height;
-        Ok(())
-    }
-
-    fn set_fit(&mut self, fit: crate::VideoFit) -> Result<(), EncodeError> {
-        self.fit = fit;
-        self.rebuild(self.input_width, self.input_height)
-    }
-
-    fn convert(
-        &mut self,
-        device: &ID3D11Device,
-        texture: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
-    ) -> Result<Vec<u8>, EncodeError> {
-        let bgra = crate::windows::nv12::read_bgra(device, texture)
-            .map_err(|e| EncodeError::Backend(format!("BGRA readback: {e}")))?;
-        if (bgra.width, bgra.height) != (self.input_width, self.input_height) {
-            self.rebuild(bgra.width, bgra.height)?;
-        }
-        self.converter
-            .convert(&bgra.bytes, bgra.stride)
-            .map_err(|e| EncodeError::Backend(format!("CPU nv12 convert: {e}")))
-    }
-}
 /// Spawn the ffmpeg child and its stdout reader thread.
 fn spawn_process(
     ffmpeg: &std::path::Path,
@@ -238,6 +164,8 @@ impl FfmpegVideoEncoder {
             converter: None,
             #[cfg(windows)]
             device: None,
+            #[cfg(windows)]
+            readback: ReadbackRing::default(),
         }
     }
     /// Spawn an ffmpeg child encoding pre-NV12 CPU frames → `codec` on
@@ -305,37 +233,92 @@ impl FfmpegVideoEncoder {
     ) -> Result<Self, EncodeError> {
         crate::windows::d3d11::ensure_multithread_protected(device)
             .map_err(|e| EncodeError::Backend(format!("D3D11 multithread protection: {e}")))?;
-        let converter = CpuFrameConverter::new(in_w, in_h, crop, out_w, out_h)?;
+        let converter = CpuReadbackConverter::new(in_w, in_h, crop, out_w, out_h)?;
         let spawned = spawn_process(ffmpeg, backend, codec, out_w, out_h, fps, bitrate_bps)?;
         let mut enc = Self::assemble(spawned, codec, out_w, out_h, fps);
         enc.converter = Some(FrameConverter::Cpu(converter));
         enc.device = Some(device.clone());
         Ok(enc)
     }
-    /// Extract contiguous NV12 bytes for one frame. CPU frames are already
-    /// NV12; GPU frames are converted on the GPU and read back.
-    fn frame_nv12(&mut self, frame: &Frame) -> Result<Vec<u8>, EncodeError> {
-        match &frame.data {
-            FrameData::Cpu(bytes) => Ok(bytes.clone()),
-            #[cfg(windows)]
-            FrameData::Gpu(texture) => {
-                let converter = self.converter.as_mut().ok_or_else(|| {
-                    EncodeError::Backend("GPU frame but encoder has no converter".into())
-                })?;
-                let device = self.device.as_ref().expect("device set with converter");
-                match converter {
-                    FrameConverter::Gpu(converter) => {
-                        let nv12 = converter
-                            .convert(texture)
-                            .map_err(|e| EncodeError::Backend(format!("nv12 convert: {e}")))?;
-                        crate::windows::nv12::read_nv12(device, &nv12)
-                            .map_err(|e| EncodeError::Backend(format!("nv12 readback: {e}")))
-                    }
-                    FrameConverter::Cpu(converter) => converter.convert(device, texture),
-                }
+    #[cfg(windows)]
+    fn submit_gpu(
+        &mut self,
+        texture: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+        pts_s: f64,
+    ) -> Result<(), EncodeError> {
+        let converter = self
+            .converter
+            .as_mut()
+            .ok_or_else(|| EncodeError::Backend("GPU frame but encoder has no converter".into()))?;
+        let device = self.device.as_ref().expect("device set with converter");
+        match converter {
+            FrameConverter::Gpu(converter) => {
+                let nv12 = converter
+                    .convert(texture)
+                    .map_err(|e| EncodeError::Backend(format!("NV12 convert: {e}")))?;
+                self.readback
+                    .submit(device, &nv12, (pts_s, crate::VideoFit::Stretch))
+            }
+            FrameConverter::Cpu(converter) => {
+                self.readback
+                    .submit(device, texture, (pts_s, converter.fit()))
             }
         }
+        .map_err(|e| EncodeError::Backend(format!("GPU readback submit: {e}")))?;
+        if self.readback.len() == 2 {
+            self.write_pending_gpu()?;
+        }
+        Ok(())
     }
+
+    #[cfg(windows)]
+    fn take_gpu_input<'a>(
+        readback: &'a mut ReadbackRing<(f64, crate::VideoFit)>,
+        converter: &'a mut Option<FrameConverter>,
+    ) -> Result<Option<(f64, &'a [u8])>, EncodeError> {
+        let Some(frame) = readback
+            .take()
+            .map_err(|e| EncodeError::Backend(format!("GPU readback: {e}")))?
+        else {
+            return Ok(None);
+        };
+        let bytes = match converter.as_mut().expect("converter for pending readback") {
+            FrameConverter::Gpu(_) => frame.bytes,
+            FrameConverter::Cpu(converter) => converter.convert(&frame)?,
+        };
+        Ok(Some((frame.metadata.0, bytes)))
+    }
+
+    #[cfg(windows)]
+    fn write_pending_gpu(&mut self) -> Result<(), EncodeError> {
+        let Some((pts_s, bytes)) = Self::take_gpu_input(&mut self.readback, &mut self.converter)?
+        else {
+            return Ok(());
+        };
+        let result = self
+            .stdin
+            .as_mut()
+            .expect("stdin for pending readback")
+            .write_all(bytes);
+        self.record_written_frame(result, pts_s)
+    }
+
+    fn record_written_frame(
+        &mut self,
+        result: std::io::Result<()>,
+        pts_s: f64,
+    ) -> Result<(), EncodeError> {
+        if let Err(error) = result {
+            if let Some(block) = self.exited_blocked(BLOCKED_EXIT_GRACE) {
+                return Err(EncodeError::Backend(block.to_string()));
+            }
+            self.drain_ready()?;
+            return Err(EncodeError::Backend(format!("write frame: {error}")));
+        }
+        self.pending_pts.push_back(pts_s);
+        Ok(())
+    }
+
     fn drain_ready(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
         let mut out = Vec::new();
         loop {
@@ -359,36 +342,74 @@ impl FfmpegVideoEncoder {
         &mut self,
         timeout: Duration,
     ) -> Result<Vec<EncodedPacket>, EncodeError> {
-        // Closing stdin signals EOF. The existing reader keeps stdout drained
-        // while FFmpeg flushes, so neither side can block on a full pipe.
+        let started = Instant::now();
+        #[cfg(windows)]
+        let tail_writer = if let Some((pts_s, bytes)) =
+            Self::take_gpu_input(&mut self.readback, &mut self.converter)?
+        {
+            let mut stdin = self.stdin.take().expect("stdin for pending readback");
+            let bytes = bytes.to_vec();
+            // A child that stopped reading can block a pipe write. Keep the
+            // timeout on this thread, which can kill it while stdin is busy.
+            let writer = std::thread::Builder::new()
+                .name("clipline-ffmpeg-tail".into())
+                .spawn(move || stdin.write_all(&bytes))
+                .map_err(|error| EncodeError::Backend(format!("start ffmpeg tail writer: {error}")))?;
+            Some((pts_s, writer))
+        } else {
+            None
+        };
+        // Closing stdin (here or when the tail writer exits) signals EOF.
         drop(self.stdin.take());
-        let wait = wait_for_child(&mut self.child, timeout);
-        let reader = self.reader.take().map(|reader| reader.join());
-
-        let wait = wait
+        let wait = wait_for_child(&mut self.child, timeout.saturating_sub(started.elapsed()))
             .map_err(|error| EncodeError::Backend(format!("await ffmpeg during flush: {error}")))?;
-        if matches!(wait, ChildWait::TimedOut) {
+        let reader = self.reader.take();
+        let ChildWait::Exited(status) = wait else {
             return Err(EncodeError::Backend(format!(
                 "ffmpeg did not flush within {timeout:?}; the encoded tail was discarded"
             )));
-        }
-        if reader.is_some_and(|result| result.is_err()) {
-            return Err(EncodeError::Backend("ffmpeg reader thread panicked".into()));
-        }
-        let ChildWait::Exited(status) = wait else {
-            unreachable!("timeout handled above")
         };
         if let Some(block) = crate::app_control::block_from_exit_status(&status) {
             return Err(EncodeError::Backend(block.to_string()));
         }
+        #[cfg(windows)]
+        if let Some((pts_s, writer)) = tail_writer {
+            join_pipe_thread(writer, "tail writer", started, timeout)?
+                .map_err(|error| EncodeError::Backend(format!("write staged frame: {error}")))?;
+            self.pending_pts.push_back(pts_s);
+        }
+        if let Some(reader) = reader {
+            join_pipe_thread(reader, "reader", started, timeout)?;
+        }
+        let packets = self.drain_ready()?;
         if !status.success() {
             return Err(EncodeError::Backend(format!("ffmpeg exited with {status}")));
         }
-        let packets = self.drain_ready()?;
         ensure_all_output_pts_consumed(&self.pending_pts)?;
         Ok(packets)
     }
 }
+fn join_pipe_thread<T>(
+    thread: JoinHandle<T>,
+    name: &str,
+    started: Instant,
+    timeout: Duration,
+) -> Result<T, EncodeError> {
+    // An inherited pipe handle can keep a worker blocked after FFmpeg exits.
+    while !thread.is_finished() {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(EncodeError::Backend(format!(
+                "ffmpeg {name} did not finish within {timeout:?}; the encoded tail was discarded"
+            )));
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
+    thread
+        .join()
+        .map_err(|_| EncodeError::Backend(format!("ffmpeg {name} thread panicked")))
+}
+
 impl FfmpegVideoEncoder {
     /// After an I/O failure, give the child a short grace period to finish
     /// exiting and report whether Windows Application Control killed it.
@@ -409,20 +430,23 @@ impl FfmpegVideoEncoder {
 
 impl Encoder for FfmpegVideoEncoder {
     fn encode(&mut self, frame: &Frame) -> Result<Vec<EncodedPacket>, EncodeError> {
-        let nv12 = self.frame_nv12(frame)?;
-        let stdin = self
-            .stdin
-            .as_mut()
-            .ok_or_else(|| EncodeError::Backend("ffmpeg stdin already closed".into()))?;
-        if let Err(error) = stdin.write_all(&nv12) {
-            // A child Windows blocked dies in the loader before reading any
-            // input, so the first write is where it surfaces.
-            if let Some(block) = self.exited_blocked(BLOCKED_EXIT_GRACE) {
-                return Err(EncodeError::Backend(block.to_string()));
-            }
-            return Err(EncodeError::Backend(format!("write frame: {error}")));
+        if self.stdin.is_none() {
+            return Err(EncodeError::Backend("ffmpeg stdin already closed".into()));
         }
-        self.pending_pts.push_back(frame.pts_s);
+        match &frame.data {
+            FrameData::Cpu(bytes) => {
+                #[cfg(windows)]
+                self.write_pending_gpu()?;
+                let result = self
+                    .stdin
+                    .as_mut()
+                    .expect("stdin checked above")
+                    .write_all(bytes);
+                self.record_written_frame(result, frame.pts_s)?;
+            }
+            #[cfg(windows)]
+            FrameData::Gpu(texture) => self.submit_gpu(texture, frame.pts_s)?,
+        }
         self.drain_ready()
     }
 
@@ -487,9 +511,9 @@ impl Drop for FfmpegVideoEncoder {
         }
         // If finish() was not called, don't leak the child or wait forever.
         drop(self.stdin.take());
-        let _ = wait_for_child(&mut self.child, ENCODER_FLUSH_TIMEOUT);
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+        let _ = wait_for_child(&mut self.child, ENCODER_DROP_TIMEOUT);
+        // The child normally closes stdout on exit. Detach in case another
+        // process still holds the pipe open.
+        drop(self.reader.take());
     }
 }

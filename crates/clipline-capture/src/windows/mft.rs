@@ -23,8 +23,8 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_INFO,
-    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MF_EVENT_FLAG_NO_WAIT, MF_E_NOTACCEPTING,
-    MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
+    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MF_E_NOTACCEPTING,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
     MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
     MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_SUBTYPE,
     MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
@@ -33,20 +33,26 @@ use windows::Win32::Media::MediaFoundation::{
 
 use clipline_mp4::VideoTrackConfig;
 
-use crate::annexb::{annexb_to_avcc, extract_sps_pps};
-use crate::cpu_video::{CpuCropRect, CpuVideoConverter};
 use crate::VideoFit;
+use crate::annexb::{H264ParameterSets, extract_sps_pps};
 use crate::probe::EncoderBackend;
 use crate::traits::{EncodeError, EncodedPacket, Encoder, Frame, FrameData};
 use crate::windows::mft_probe;
-use crate::windows::nv12::{CropRect, VideoConverter};
+use crate::windows::nv12::{CpuReadbackConverter, CropRect, ReadbackRing, VideoConverter};
 
 mod common;
 mod hardware;
 mod software;
 
-pub use common::{MftConfig};
-pub use hardware::{MftH264Encoder};
-pub use software::{SoftwareMftH264Encoder};
-pub(crate) use common::{H264_PROFILE_HIGH, MFT_EVENT_TIMEOUT, MFT_EVENT_POLL_INTERVAL, OwnedMftOutputBuffer, ReusableMftOutputSample, OwnedMftActivation, backend, MftEventKind, classify_mft_event_type, mft_event_error, mft_unexpected_event_error, mft_event_timeout_error, h264_activate, RATE_CONTROL_MODE_CBR, set_rec709_limited_attrs, sequence_header_sps_pps, mf_alignment_mask, variant_u32};
-pub(crate) use hardware::{hardware_backend_can_encode};
+use common::h264_mft_packet;
+
+pub use common::MftConfig;
+pub(crate) use common::{
+    H264_PROFILE_HIGH, MFT_EVENT_TIMEOUT, MftEventKind, OwnedMftActivation, OwnedMftOutputBuffer,
+    RATE_CONTROL_MODE_CBR, ReusableMftOutputSample, backend, classify_mft_event_type,
+    h264_activate, mf_alignment_mask, mft_event_error, mft_event_timeout_error,
+    mft_unexpected_event_error, sequence_header_sps_pps, set_rec709_limited_attrs, variant_u32,
+};
+pub use hardware::MftH264Encoder;
+pub(crate) use hardware::hardware_backend_can_encode;
+pub use software::SoftwareMftH264Encoder;
