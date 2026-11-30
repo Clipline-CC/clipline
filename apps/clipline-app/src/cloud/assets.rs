@@ -1,13 +1,18 @@
 //! Cloud clip asset download, cache-backed open, and asset URLs.
 use super::*;
+use std::io::Write;
 
 #[tauri::command]
 pub async fn cloud_clip_thumbnail<R: Runtime>(
     app: AppHandle<R>,
-    state: tauri::State<'_, RuntimeState>,
     request: CloudClipAssetRequest,
 ) -> Result<Option<String>, String> {
-    let (cloud, token) = cloud_asset_context(&state)?;
+    let app_for_context = app.clone();
+    let (cloud, token) = tauri::async_runtime::spawn_blocking(move || {
+        cloud_asset_context(&app_for_context.state::<RuntimeState>())
+    })
+    .await
+    .map_err(|error| format!("cloud asset account task: {error}"))??;
     let Some(path) = download_cloud_asset_to_cache(
         &cloud,
         &token,
@@ -25,17 +30,25 @@ pub async fn cloud_clip_thumbnail<R: Runtime>(
     else {
         return Ok(None);
     };
-    allow_cloud_cache_asset(&app, &path)?;
-    Ok(Some(path.display().to_string()))
+    tauri::async_runtime::spawn_blocking(move || {
+        allow_cloud_cache_asset(&app, &path)?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+    .map_err(|error| format!("cloud thumbnail scope task: {error}"))?
 }
 
 #[tauri::command]
 pub async fn cache_cloud_clip_media<R: Runtime>(
     app: AppHandle<R>,
-    state: tauri::State<'_, RuntimeState>,
     request: CloudClipAssetRequest,
 ) -> Result<CachedCloudClip, String> {
-    let (cloud, token) = cloud_asset_context(&state)?;
+    let app_for_context = app.clone();
+    let (cloud, token) = tauri::async_runtime::spawn_blocking(move || {
+        cloud_asset_context(&app_for_context.state::<RuntimeState>())
+    })
+    .await
+    .map_err(|error| format!("cloud asset account task: {error}"))??;
     let path = download_cloud_asset_to_cache(
         &cloud,
         &token,
@@ -51,8 +64,12 @@ pub async fn cache_cloud_clip_media<R: Runtime>(
     )
     .await?
     .ok_or_else(|| "cloud clip media is not available".to_string())?;
-    allow_cloud_cache_asset(&app, &path)?;
-    cached_cloud_clip_from_path(&path, &request)
+    tauri::async_runtime::spawn_blocking(move || {
+        allow_cloud_cache_asset(&app, &path)?;
+        cached_cloud_clip_from_path(&path, &request)
+    })
+    .await
+    .map_err(|error| format!("cloud media scope task: {error}"))?
 }
 
 #[tauri::command]
@@ -81,13 +98,11 @@ pub(crate) fn cloud_asset_context(
     Ok((cloud, token))
 }
 
-
 pub(crate) async fn download_cloud_asset_to_cache(
     cloud: &CloudSettings,
     token: &str,
     request: CloudAssetDownload<'_>,
 ) -> Result<Option<PathBuf>, String> {
-    let cache_root = prepare_cloud_cache_root()?;
     let target = cloud_clip_cache_path(
         cloud,
         request.remote_clip_id,
@@ -95,19 +110,69 @@ pub(crate) async fn download_cloud_asset_to_cache(
         request.extension,
         request.version,
     )?;
-    lease_cloud_cache_path(&target);
-    prune_cloud_cache_for_download(&cache_root, 0, std::slice::from_ref(&target))?;
-    if cached_asset_matches(&target, request.expected_size_bytes) {
-        touch_cloud_cache_entry(&target)?;
+    let url = cloud_clip_asset_url(cloud, request.remote_clip_id, request.asset)?;
+    let cache_root = cloud_clip_cache_root_dir();
+    download_cloud_asset_at(&cache_root, target, url, token, request, true).await
+}
+
+const CLOUD_CACHE_RESERVATION_INCREMENT: u64 = 64 * 1024 * 1024;
+
+fn cloud_download_reservation(content_length: Option<u64>, max_size: u64) -> u64 {
+    content_length
+        .unwrap_or(CLOUD_CACHE_RESERVATION_INCREMENT)
+        .min(max_size)
+}
+
+async fn acquire_cloud_cache_flight(target: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    type Flight = tokio::sync::Mutex<()>;
+    static FLIGHTS: Mutex<BTreeMap<PathBuf, std::sync::Weak<Flight>>> = Mutex::new(BTreeMap::new());
+    let flight = {
+        let mut flights = FLIGHTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        flights.retain(|_, flight| flight.strong_count() != 0);
+        if let Some(flight) = flights.get(target).and_then(std::sync::Weak::upgrade) {
+            flight
+        } else {
+            let flight = std::sync::Arc::new(Flight::new(()));
+            flights.insert(target.to_path_buf(), std::sync::Arc::downgrade(&flight));
+            flight
+        }
+    };
+    flight.lock_owned().await
+}
+
+async fn download_cloud_asset_at(
+    cache_root: &Path,
+    target: PathBuf,
+    url: reqwest::Url,
+    token: &str,
+    request: CloudAssetDownload<'_>,
+    migrate_legacy: bool,
+) -> Result<Option<PathBuf>, String> {
+    let flight = acquire_cloud_cache_flight(&target).await;
+    let lookup_path = target.clone();
+    let expected = request.expected_size_bytes;
+    let hit = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = cloud_cache_lock()
+            .lock()
+            .map_err(|_| "cloud cache lock is poisoned")?;
+        lease_cloud_cache_path(&lookup_path);
+        let mut hit = cached_asset_matches(&lookup_path, expected);
+        if !hit && migrate_legacy {
+            prepare_cloud_cache_root()?;
+            hit = cached_asset_matches(&lookup_path, expected);
+        }
+        if hit {
+            touch_cloud_cache_entry(&lookup_path)?;
+        }
+        Ok::<_, String>(hit)
+    })
+    .await
+    .map_err(|error| format!("look up cloud cache task: {error}"))??;
+    if hit {
         return Ok(Some(target));
     }
-    let url = cloud_clip_asset_url(cloud, request.remote_clip_id, request.asset)?;
-    if let Some(parent) = target.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| format!("create cloud cache: {e}"))?;
-    }
-
     let response = crate::bounded_http::authenticated_stream_client()?
         .get(url)
         .bearer_auth(token)
@@ -140,21 +205,28 @@ pub(crate) async fn download_cloud_asset_to_cache(
             request.max_size_bytes as f64 / (1024.0 * 1024.0)
         ));
     }
-    let reservation = response
-        .content_length()
-        .unwrap_or(request.max_size_bytes)
-        .min(request.max_size_bytes);
-    prune_cloud_cache_for_download(&cache_root, reservation, std::slice::from_ref(&target))?;
-
-    let tmp = cloud_clip_cache_tmp_path(&target)?;
+    let mut reserved =
+        cloud_download_reservation(response.content_length(), request.max_size_bytes);
+    let root = cache_root.to_path_buf();
+    let file_target = target.clone();
+    let mut download = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(parent) = file_target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("create cloud cache: {error}"))?;
+        }
+        let mut reservation = CloudCacheReservation::new(cloud_clip_cache_tmp_path(&file_target)?);
+        reservation.resize(&root, &file_target, reserved)?;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&reservation.path)
+            .map_err(|error| format!("create cloud cache file: {error}"))?;
+        reservation.temp = Some(OwnedCloudCacheTemp::new(reservation.path.clone()));
+        Ok::<_, String>((file, reservation))
+    })
+    .await
+    .map_err(|error| format!("reserve cloud cache task: {error}"))??;
     let mut response = response;
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .await
-        .map_err(|e| format!("create cloud cache file: {e}"))?;
-    let mut tmp_owner = OwnedCloudCacheTemp::new(tmp.clone());
     let mut written = 0_u64;
     while let Some(chunk) = response
         .chunk()
@@ -169,14 +241,29 @@ pub(crate) async fn download_cloud_asset_to_cache(
                 request.max_size_bytes as f64 / (1024.0 * 1024.0)
             ));
         }
-        file.write_all(&chunk)
-            .await
-            .map_err(|e| format!("write cloud cache file: {e}"))?;
-    }
-    file.flush()
+        let grow = if written > reserved {
+            reserved = reserved
+                .saturating_add(CLOUD_CACHE_RESERVATION_INCREMENT)
+                .max(written)
+                .min(request.max_size_bytes);
+            Some((cache_root.to_path_buf(), target.clone()))
+        } else {
+            None
+        };
+        // Keep the file and its reservation together if the caller is cancelled mid-write.
+        download = tauri::async_runtime::spawn_blocking(move || {
+            let mut download = download;
+            let (file, reservation) = &mut download;
+            if let Some((root, target)) = grow {
+                reservation.resize(&root, &target, reserved)?;
+            }
+            file.write_all(&chunk)
+                .map_err(|error| format!("write cloud cache file: {error}"))?;
+            Ok::<_, String>(download)
+        })
         .await
-        .map_err(|e| format!("flush cloud cache file: {e}"))?;
-    drop(file);
+        .map_err(|error| format!("write cloud cache task: {error}"))??;
+    }
     if written == 0 {
         return Err(format!(
             "download cloud {} returned an empty body",
@@ -184,47 +271,32 @@ pub(crate) async fn download_cloud_asset_to_cache(
         ));
     }
 
-    {
+    let root = cache_root.to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _flight = flight;
+        let (file, reservation) = download;
+        drop(file);
         let _cache_guard = cloud_cache_lock()
             .lock()
-            .map_err(|_| "cloud cache lock is poisoned".to_string())?;
-        if target.exists() && !cached_asset_matches(&target, request.expected_size_bytes) {
-            let _ = std::fs::remove_file(cloud_cache_marker_path(&target));
-            let _ = std::fs::remove_file(&target);
-        }
-        let mut protected = leased_cloud_cache_paths();
-        protected.push(target.clone());
-        protected.push(tmp.clone());
-        let free = cloud_cache_available_space(&cache_root)?;
-        enforce_cloud_cache_limits(
-            &cache_root,
-            CLOUD_CACHE_MAX_AGE,
-            CLOUD_CACHE_QUOTA_BYTES,
-            free,
-            CLOUD_CACHE_FREE_SPACE_FLOOR_BYTES,
-            written,
-            &protected,
-        )?;
-    }
-
-    match tokio::fs::rename(&tmp, &target).await {
-        Ok(()) => {
-            tmp_owner.disarm();
-            write_cloud_cache_marker(&target, written).await?;
+            .map_err(|_| "cloud cache lock is poisoned")?;
+        if cached_asset_matches(&target, expected) {
             touch_cloud_cache_entry(&target)?;
             lease_cloud_cache_path(&target);
-            Ok(Some(target))
+            return Ok(Some(target));
         }
-        Err(error) if target.exists() => {
-            if cached_asset_matches(&target, request.expected_size_bytes) {
-                touch_cloud_cache_entry(&target)?;
-                Ok(Some(target))
-            } else {
-                Err(format!("finalize cloud cache file: {error}"))
-            }
+        if target.exists() {
+            let _ = std::fs::remove_file(cloud_cache_marker_path(&target));
+            std::fs::remove_file(&target)
+                .map_err(|error| format!("remove invalid cloud cache entry: {error}"))?;
         }
-        Err(error) => Err(format!("finalize cloud cache file: {error}")),
-    }
+        reservation.resize_unlocked(&root, &target, written)?;
+        reservation.publish_unlocked(&target, written)?;
+        touch_cloud_cache_entry(&target)?;
+        lease_cloud_cache_path(&target);
+        Ok(Some(target))
+    })
+    .await
+    .map_err(|error| format!("publish cloud cache task: {error}"))?
 }
 
 pub(crate) fn cloud_clip_asset_url(
@@ -241,7 +313,7 @@ pub(crate) fn cloud_clip_asset_url(
 }
 
 pub(crate) fn allow_cloud_cache_asset<R: Runtime>(app: &AppHandle<R>, path: &Path) -> Result<(), String> {
-    let cache_dir = prepare_cloud_cache_root()?;
+    let cache_dir = cloud_clip_cache_root_dir();
     let canonical_dir = cache_dir
         .canonicalize()
         .map_err(|e| format!("canonicalize cloud cache {cache_dir:?}: {e}"))?;
@@ -310,6 +382,123 @@ mod tests {
         );
         assert!(cloud_clip_asset_url(&cloud, "../escape", "media").is_err());
         assert!(cloud_clip_asset_url(&cloud, "remote/escape", "thumbnail").is_err());
+    }
+
+    fn download_request(max_size_bytes: u64) -> CloudAssetDownload<'static> {
+        CloudAssetDownload {
+            remote_clip_id: "clip",
+            asset: "media",
+            extension: "mp4",
+            version: None,
+            expected_size_bytes: None,
+            max_size_bytes,
+            missing_ok: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn cloud_cache_hit_skips_recursive_pruning() {
+        let dir = TestDir::new("clipline-cloud", "hit-skips-prune");
+        let target = dir.path().join("clip.mp4");
+        let stale = dir.path().join("unrelated.mp4");
+        std::fs::write(&target, b"cached").unwrap();
+        std::fs::write(&stale, b"unrelated").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+        let url = "http://127.0.0.1:1/unused".parse().unwrap();
+
+        let result = download_cloud_asset_at(
+            dir.path(),
+            target.clone(),
+            url,
+            "",
+            download_request(8),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, Some(target));
+        assert!(stale.exists());
+    }
+
+    #[tokio::test]
+    async fn concurrent_cache_requests_fetch_the_asset_once() {
+        use httpmock::prelude::*;
+
+        let dir = TestDir::new("clipline-cloud", "asset-single-flight");
+        let target = dir.path().join("clip.mp4");
+        let server = MockServer::start_async().await;
+        let asset = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/media");
+                then.delay(Duration::from_millis(150)).body("asset");
+            })
+            .await;
+        let url: reqwest::Url = server.url("/media").parse().unwrap();
+        let (first, second) = tokio::join!(
+            download_cloud_asset_at(
+                dir.path(),
+                target.clone(),
+                url.clone(),
+                "",
+                download_request(8),
+                false
+            ),
+            download_cloud_asset_at(
+                dir.path(),
+                target.clone(),
+                url,
+                "",
+                download_request(8),
+                false
+            ),
+        );
+        assert_eq!(first.unwrap().as_ref(), Some(&target));
+        assert_eq!(second.unwrap().as_ref(), Some(&target));
+        asset.assert_calls_async(1).await;
+        assert!(cloud_cache_marker_matches(&target, 5));
+    }
+
+    #[tokio::test]
+    async fn chunked_cloud_asset_reserves_increment_and_checks_streamed_bytes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        assert_eq!(
+            cloud_download_reservation(None, 4 * 1024 * 1024 * 1024),
+            64 * 1024 * 1024
+        );
+        let dir = TestDir::new("clipline-cloud", "asset-chunked-limit");
+        let target = dir.path().join("clip.mp4");
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/media", socket.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let serve = tokio::spawn(async move {
+            let (mut connection, _) = socket.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(connection.read_u8().await.unwrap());
+            }
+            connection.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\n1234\r\n4\r\n5678\r\n0\r\n\r\n").await.unwrap();
+        });
+        let error = download_cloud_asset_at(
+            dir.path(),
+            target.clone(),
+            url,
+            "",
+            download_request(7),
+            false,
+        )
+        .await
+        .unwrap_err();
+        serve.await.unwrap();
+        assert!(error.contains("too large"), "{error}");
+        assert!(!target.exists());
+        assert!(!cloud_cache_marker_path(&target).exists());
     }
 
     #[test]

@@ -81,9 +81,8 @@ pub(crate) fn cloud_cache_marker_matches(path: &Path, size_bytes: u64) -> bool {
         == Some(size_bytes)
 }
 
-pub(crate) async fn write_cloud_cache_marker(path: &Path, size_bytes: u64) -> Result<(), String> {
-    tokio::fs::write(cloud_cache_marker_path(path), size_bytes.to_string())
-        .await
+pub(crate) fn write_cloud_cache_marker(path: &Path, size_bytes: u64) -> Result<(), String> {
+    std::fs::write(cloud_cache_marker_path(path), size_bytes.to_string())
         .map_err(|e| format!("write cloud cache marker: {e}"))
 }
 
@@ -147,26 +146,100 @@ pub(crate) fn leased_cloud_cache_paths() -> Vec<PathBuf> {
     leases.keys().cloned().collect()
 }
 
-pub(crate) fn prune_cloud_cache_for_download(
-    root: &Path,
-    additional_bytes: u64,
-    additionally_protected: &[PathBuf],
-) -> Result<CloudCachePruneReport, String> {
-    let _guard = cloud_cache_lock()
+static CLOUD_CACHE_RESERVATIONS: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+pub(crate) struct CloudCacheReservation {
+    pub(crate) path: PathBuf,
+    pub(crate) temp: Option<OwnedCloudCacheTemp>,
+}
+
+impl CloudCacheReservation {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path, temp: None }
+    }
+
+    pub(crate) fn resize(&self, root: &Path, target: &Path, bytes: u64) -> Result<(), String> {
+        let _guard = cloud_cache_lock()
+            .lock()
+            .map_err(|_| "cloud cache lock is poisoned")?;
+        self.resize_unlocked(root, target, bytes)
+    }
+
+    pub(crate) fn resize_unlocked(
+        &self,
+        root: &Path,
+        target: &Path,
+        bytes: u64,
+    ) -> Result<(), String> {
+        let mut reservations = CLOUD_CACHE_RESERVATIONS
+            .lock()
+            .map_err(|_| "cloud cache reservation lock is poisoned")?;
+        let mut protected = leased_cloud_cache_paths();
+        protected.extend([target.to_path_buf(), self.path.clone()]);
+        let mut reserved = bytes;
+        let mut unwritten = bytes.saturating_sub(cache_file_size(&self.path));
+        for (path, size) in reservations.iter() {
+            if path != &self.path && path.starts_with(root) {
+                protected.push(path.clone());
+                reserved = reserved.saturating_add(*size);
+                unwritten = unwritten.saturating_add(size.saturating_sub(cache_file_size(path)));
+            }
+        }
+        let free = cloud_cache_available_space(root)?;
+        enforce_cloud_cache_limits(
+            root,
+            CLOUD_CACHE_MAX_AGE,
+            CLOUD_CACHE_QUOTA_BYTES,
+            free,
+            CLOUD_CACHE_FREE_SPACE_FLOOR_BYTES.saturating_add(unwritten),
+            reserved,
+            &protected,
+        )?;
+        reservations.insert(self.path.clone(), bytes);
+        Ok(())
+    }
+
+    pub(crate) fn publish_unlocked(mut self, target: &Path, written: u64) -> Result<(), String> {
+        let marker = cloud_cache_marker_path(target);
+        // Move the media last so an interrupted publish leaves no apparent legacy hit.
+        if let Err(error) = write_cloud_cache_marker(target, written) {
+            let _ = std::fs::remove_file(marker);
+            return Err(error);
+        }
+        if let Err(error) = std::fs::rename(&self.path, target) {
+            let _ = std::fs::remove_file(marker);
+            return Err(format!("finalize cloud cache file: {error}"));
+        }
+        if let Some(mut temp) = self.temp.take() {
+            temp.disarm();
+        }
+        Ok(())
+    }
+}
+
+impl Drop for CloudCacheReservation {
+    fn drop(&mut self) {
+        if let Some(temp) = self.temp.take() {
+            let path = std::mem::take(&mut self.path);
+            tauri::async_runtime::spawn_blocking(move || {
+                drop(temp);
+                release_cloud_cache_reservation(&path);
+            });
+        } else {
+            release_cloud_cache_reservation(&self.path);
+        }
+    }
+}
+
+fn release_cloud_cache_reservation(path: &Path) {
+    CLOUD_CACHE_RESERVATIONS
         .lock()
-        .map_err(|_| "cloud cache lock is poisoned".to_string())?;
-    let mut protected = leased_cloud_cache_paths();
-    protected.extend_from_slice(additionally_protected);
-    let free = cloud_cache_available_space(root)?;
-    enforce_cloud_cache_limits(
-        root,
-        CLOUD_CACHE_MAX_AGE,
-        CLOUD_CACHE_QUOTA_BYTES,
-        free,
-        CLOUD_CACHE_FREE_SPACE_FLOOR_BYTES.saturating_add(additional_bytes),
-        additional_bytes,
-        &protected,
-    )
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(path);
+}
+
+fn cache_file_size(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |metadata| metadata.len())
 }
 
 pub(crate) fn enforce_cloud_cache_limits(
@@ -180,7 +253,7 @@ pub(crate) fn enforce_cloud_cache_limits(
 ) -> Result<CloudCachePruneReport, String> {
     let now = std::time::SystemTime::now();
     let mut entries = Vec::new();
-    collect_cloud_cache_entries(root, now, &mut entries)?;
+    collect_cloud_cache_entries(root, now, protected, &mut entries)?;
     entries.sort_by_key(|entry| entry.modified);
     let total = entries
         .iter()
@@ -232,6 +305,7 @@ pub(crate) fn enforce_cloud_cache_limits(
 pub(crate) fn collect_cloud_cache_entries(
     directory: &Path,
     now: std::time::SystemTime,
+    protected: &[PathBuf],
     entries: &mut Vec<CloudCacheEntry>,
 ) -> Result<(), String> {
     let read_dir = match std::fs::read_dir(directory) {
@@ -246,7 +320,7 @@ pub(crate) fn collect_cloud_cache_entries(
         };
         if metadata.is_dir() {
             if !is_link_or_reparse_point(&metadata) {
-                collect_cloud_cache_entries(&path, now, entries)?;
+                collect_cloud_cache_entries(&path, now, protected, entries)?;
             }
             continue;
         }
@@ -259,7 +333,7 @@ pub(crate) fn collect_cloud_cache_entries(
                 .duration_since(modified)
                 .ok()
                 .is_some_and(|age| age >= CLOUD_CACHE_TEMP_MAX_AGE);
-            if stale {
+            if stale && !protected.contains(&path) {
                 let _ = std::fs::remove_file(path);
             }
             continue;
