@@ -134,6 +134,7 @@ pub(crate) fn complete_main_window_destroyed<R: Runtime>(app: &AppHandle<R>) -> 
     let action = observe_main_window_destroyed(&mut state);
     persist_main_window_shell_pending(app, &state);
     publish_background_window(app, WindowLifecycleMode::Destroyed);
+    app.state::<RuntimeState>().trim_process_memory_if_idle();
     log_diagnostic(format!(
         "main window Destroyed pending_open={} action={action:?}",
         app.state::<MainWindowOpenQueue>().pending()
@@ -186,6 +187,7 @@ pub(crate) fn request_webview_memory_target<R: Runtime>(
     target: crate::windows::MemoryTarget,
 ) {
     let owned_label = label.to_string();
+    let app = window.app_handle().clone();
     let dispatched = window.with_webview(move |webview| {
         let outcome = crate::windows::set_memory_target(&webview.controller(), target);
         let described = match &outcome {
@@ -196,6 +198,11 @@ pub(crate) fn request_webview_memory_target<R: Runtime>(
         log_diagnostic(format!(
             "webview memory target label={owned_label} target={target:?}: {described}"
         ));
+        if target == crate::windows::MemoryTarget::Low
+            && app.state::<WindowLifecycleState>().snapshot().mode == WindowLifecycleMode::Taskbar
+        {
+            app.state::<RuntimeState>().trim_process_memory_if_idle();
+        }
     });
     if let Err(error) = dispatched {
         log_diagnostic(format!(

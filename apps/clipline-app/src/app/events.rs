@@ -9,6 +9,7 @@ use tauri::{
 use crate::games::DetectedGame;
 use crate::service::Event;
 use crate::settings::GameRecordingMode;
+use crate::webview_args::{should_trim_on_transition, should_trim_process_memory};
 use super::*;
 
 #[derive(serde::Serialize, Clone)]
@@ -95,6 +96,19 @@ pub(crate) fn should_reconcile_native_window_event(event: &WindowEvent) -> bool 
 }
 
 impl RuntimeState {
+    pub(super) fn trim_process_memory_if_idle(&self) {
+        let Ok(inner) = self.0.lock() else {
+            return;
+        };
+        // The sender can be cleared before the recorder drops its replay ring.
+        // Keep the lock through the trim so a new recorder cannot start here.
+        let recording = inner.tx.is_some()
+            || inner.recorder.as_ref().is_some_and(|recorder| !recorder.is_finished());
+        if should_trim_process_memory(recording) {
+            crate::windows::trim_current_process_memory();
+        }
+    }
+
     pub(crate) fn accept_service_media_root(
         &self,
         generation: u64,
@@ -119,7 +133,11 @@ impl RuntimeState {
 
 pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<Event>, generation: u64) {
     std::thread::spawn(move || {
+        let mut was_recording = false;
         for event in event_rx {
+            if let Event::Status { recording, .. } = &event {
+                was_recording |= *recording;
+            }
             if let Event::StorageQuotaFull {
                 total_bytes,
                 quota_bytes,
@@ -231,9 +249,13 @@ pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<E
                 }
             }
         }
-        handle
-            .state::<RuntimeState>()
-            .accept_service_channel_closed(generation);
+        let state = handle.state::<RuntimeState>();
+        state.accept_service_channel_closed(generation);
+        // The stopped status can arrive before teardown, and explicit Stop
+        // invalidates the generation before it arrives. Trim after retirement.
+        if should_trim_on_transition(was_recording, false) {
+            state.trim_process_memory_if_idle();
+        }
     });
 }
 

@@ -81,5 +81,8 @@ mod updates;
 mod uninstall;
 #[cfg(windows)]
 mod util;
+#[cfg(any(windows, test))]
+#[path = "app/webview_args.rs"]
+mod webview_args;
 #[cfg(windows)]
 mod windows;

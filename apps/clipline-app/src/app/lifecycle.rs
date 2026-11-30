@@ -7,6 +7,8 @@ use tauri::{
 };
 
 
+use crate::webview_args::webview_additional_browser_args;
+
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -322,9 +324,17 @@ pub(crate) fn build_main_window<R: Runtime>(
     config.label = label.to_string();
     let window = WebviewWindowBuilder::from_config(app, &config)
         .map_err(|e| e.to_string())?
+        .additional_browser_args(&webview_additional_browser_args())
         .on_navigation(main_navigation_allowed)
         .build()
         .map_err(|e| e.to_string())?;
+    if let Err(error) = window.with_webview(|webview| {
+        if let Err(error) = crate::windows::configure_webview_settings(&webview.controller()) {
+            log_diagnostic(format!("configure WebView2 settings failed: {error}"));
+        }
+    }) {
+        log_diagnostic(format!("configure WebView2 settings dispatch failed label={label}: {error}"));
+    }
     let generation = app.state::<FrontendReadinessState>().begin_generation();
     log_diagnostic(format!(
         "build_main_window ready label={label} generation={generation} webviews={}",
