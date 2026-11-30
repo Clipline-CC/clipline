@@ -4,6 +4,68 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-11-30): Open-window & peak RAM reduction (3 slices, PRs #320–#323)
+
+All 3 slices of the open-window & peak RAM reduction plan
+(`docs/superpowers/plans/2026-11-30-ram-reduction.md`, PR #320 `04971958`) are merged onto
+`develop` (`aad9b2f8`), keeping `ReplayStorageMode::Memory` default and F6 instant replay during
+`FullSession` intact, each advisor-reviewed with Ubuntu CI, Windows CI, `rustsec`, and Devin Review
+passing:
+
+- **Slice 1 — PR #321 (`3daff03f`):** Added neutral `#[cfg(any(windows, test))]`
+  `webview_additional_browser_args()` preserving all `wry 0.55.1` defaults
+  (`--autoplay-policy=no-user-gesture-required` + `msWebOOUI,msPdfOOUI,msSmartScreenProtection` in
+  a single `--disable-features=` switch) while disabling unused Chromium features
+  (`SpareRendererForSitePerProcess`, `BackForwardCache`, `Translate`, `OptimizationHints`,
+  `MediaRouter`, `DialMediaRouteProvider`, `AutofillServerCommunication`, `HeavyAdIntervention`,
+  `PrivacySandboxSettings4`) and adding `--disable-extensions --disable-component-update
+  --disable-background-networking --disable-sync --disable-default-apps --no-first-run
+  --metrics-recording-only --renderer-process-limit=1`. Hardened `CoreWebView2Settings` on every
+  `build_main_window` (`DevTools` debug-only, autofill/pinch-zoom/swipe-nav/status-bar/error-page
+  off), and added idle-only Windows `trim_current_process_memory()` (`HeapCompact` +
+  `SetProcessWorkingSetSizeEx`) strictly gated on `!recording` (and recorder teardown completion).
+- **Slice 2 — PR #322 (`1ae02af0`):** Cleared hidden gallery DOM on `openClip()` while restoring
+  gallery scroll position on `closeReview()` (verified live by Blacksmith Proof: 0 cards/0 posters
+  in Review vs 60 cards/26 posters on base), switched `#group-preload-video` to `preload="none"`
+  with eager poster staging and deferred `src` arming only within 5 s of clip end while playing,
+  added dedicated `parkReviewPlaybackForSettings()` / `restoreParkedReviewPlayback()` (preserving
+  `currentClip`, trim handles, and audible direct playback on trackless/cloud clips), evicted
+  far-off-viewport gallery poster `img.src` while keeping `DEFAULT_PAGE_SIZE = 60` and instant
+  `posterCache` restore, added `loading="lazy"` + `img.src` teardown to League/osu! rails, disabled
+  spellcheck on `#support-description`, paused `.rail-game.active::before` animation on window
+  blur, scoped `.card-play svg` drop-shadow to hover, deferred hidden Settings game-list DOM
+  rendering (while seeding `ensureGamePluginDefaults()` upfront), skipped redundant
+  `syncGamePluginCatalog` gallery rebuilds, and slowed `memory_status` polling from 2 s to 5 s.
+- **Slice 3 — PR #323 (`aad9b2f8`):** Added 15 s idle eviction for `window_previews.rs`'s
+  dedicated `ID3D11Device` + GPU mip downscale (`GenerateMips`) with bounds guarding and CPU
+  fallback, lowered poster extraction to 1 concurrent FFmpeg with `-threads 1` before `-i`,
+  rewrote group compilation to two-pass per-clip normalization + `-f concat -safe 0 -c copy`
+  (eliminating up-to-64-input FFmpeg RAM spikes and the 32 KiB Windows command-line limit, using
+  escaped absolute `file:` URLs verified on real FFmpeg in `#`/apostrophe paths, plus PID-checked
+  stale `.compilation-*` staging cleanup), streamed redacted support-bundle logs directly into
+  `ZipWriter` with incremental SHA-256 and pre-UTF-8 1 MiB record caps, downscaled oversized cloud
+  avatars to <=64×64 PNG via Windows WIC (16,384 px ceiling, zero new crates), lowered
+  `CLOUD_THUMBNAIL_MAX_BYTES` from 10 MiB to 2 MiB, and tightened `reqwest` idle pools.
+
+Live benchmark on the 122-clip library (`develop` @ `aad9b2f8` vs pre-RAM baseline `a5c7b294`, cold
+open Gallery idle, not recording):
+- **Total Private WS:** `183.3 MB` → **`158.1 MB`** (`-25.2 MB`, `-13.7%`: renderer `77.6 → 68.4 MB`,
+  gpu-process `52.5 → 42.4 MB`, browser `28.0 → 24.7 MB`, Rust `13.0 → 11.8 MB`).
+- **Total Private Commit (`PrivateUsage`):** `299.1 MB` → **`246.2 MB`** (`-52.9 MB`, `-17.7%`;
+  gpu-process commit `123.8 → 96.9 MB`), confirming real memory reduction beyond working-set trim.
+- Verified live `msedgewebview2.exe` command line includes `--autoplay-policy=no-user-gesture-required`,
+  `SpareRendererForSitePerProcess`, and `--renderer-process-limit=1`.
+
+Sharp edges to remember:
+- **`wry 0.55.1` replaces default browser args:** never set `additional_browser_args` without
+  keeping `--autoplay-policy=no-user-gesture-required` and `msWebOOUI,msPdfOOUI,msSmartScreenProtection`
+  in a single `--disable-features=` switch; keep args identical across WebView2 tray recreates.
+- **FFmpeg concat demuxer & `#` paths:** always emit escaped absolute `file:` paths in concat
+  playlists (`ff_make_absolute_url` splits relative playlist paths at `#`).
+- **Manual/live smoke recommended:** Review peak RAM in long multi-track & group clips, opening
+  Settings over Review (both multi-track and trackless/cloud clips), HEVC/AV1/H.264 playback,
+  `scripts/gate-review-audio-alignment.ps1 -Attach`, and tray/stop idle memory drop.
+
 ## Checkpoint (2026-11-30): Nightly 1.0.13 published
 
 Published [Nightly 1.0.13](https://github.com/Clipline-CC/clipline/releases/tag/nightly)
