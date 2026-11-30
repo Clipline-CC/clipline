@@ -148,8 +148,6 @@ pub(crate) fn validate_compilation_size(members: &[GroupMember]) -> Result<(), S
     if members.is_empty() {
         return Err("group has no clips".into());
     }
-    // ponytail: direct inputs keep this one FFmpeg job; switch to staged concat files if groups
-    // routinely need more than the Windows command line can hold.
     if members.len() > MAX_COMPILATION_CLIPS {
         return Err(format!(
             "a compilation can contain at most {MAX_COMPILATION_CLIPS} clips"
@@ -184,7 +182,7 @@ fn compilation_member_fingerprint(path: &Path, audio_track_ids: &[String]) -> St
     )
 }
 
-pub(crate) fn validate_compilation_command_line(ffmpeg: &Path, args: &[String]) -> Result<(), String> {
+fn validate_compilation_command_line(ffmpeg: &Path, args: &[String]) -> Result<(), String> {
     const SAFE_WINDOWS_COMMAND_LINE_CHARS: usize = 32_000;
     let chars = ffmpeg.as_os_str().encode_wide().count()
         + 1
@@ -194,8 +192,7 @@ pub(crate) fn validate_compilation_command_line(ffmpeg: &Path, args: &[String]) 
             .sum::<usize>();
     if chars > SAFE_WINDOWS_COMMAND_LINE_CHARS {
         return Err(
-            "group compilation command is too long; use fewer clips or a shorter media folder path"
-                .into(),
+            "group compilation command is too long; use a shorter media folder path".into(),
         );
     }
     Ok(())
@@ -214,6 +211,12 @@ fn compilation_input(member: &GroupMember) -> Result<(CompilationInput, String),
     let duration_s = duration_s
         .filter(|duration| duration.is_finite() && *duration > 0.0)
         .ok_or_else(|| format!("group clip {:?} has no valid duration", member.path))?;
+    if compilation_frames(duration_s) > i32::MAX as u64 {
+        return Err(format!(
+            "group clip {:?} is too long to normalize",
+            member.path
+        ));
+    }
     let markers =
         util::markers_with_audio_track_count(util::read_markers_raw(&member.path), counts.audio);
     let audio_track_ids = markers
@@ -274,7 +277,7 @@ fn reserve_compilation_path(root: &Path, name: &str) -> Result<PathBuf, String> 
     Err("could not choose an unused compilation filename".into())
 }
 
-pub(crate) fn run_compilation_ffmpeg(
+fn run_compilation_ffmpeg(
     inputs: &[CompilationInput],
     target: &Path,
     job: &ExportJob,
@@ -283,105 +286,213 @@ pub(crate) fn run_compilation_ffmpeg(
         .require("ffmpeg is not available for group compilation export")
         .map_err(|error| error.to_string())?;
     let encoders = available_h264_encoders();
-    if encoders.is_empty() {
-        return Err(
-            "no usable FFmpeg H.264 encoder is available for group compilation export".into(),
-        );
+    let duration_s = inputs.iter().map(|input| input.duration_s).sum();
+    let timeout = share_export_timeout_for_duration(duration_s);
+    let deadline = Instant::now() + timeout;
+    let mut last_error =
+        "no usable FFmpeg H.264 encoder is available for group compilation export".to_string();
+    for (encoder, backend) in encoders {
+        let result =
+            run_compilation_passes(inputs, target, job, &encoder, backend, |output, args| {
+                validate_compilation_command_line(&ffmpeg, &args)?;
+                let remaining = remaining_share_export_timeout(deadline, Instant::now())
+                    .ok_or_else(|| {
+                        format!(
+                            "group compilation exhausted its {} second timeout",
+                            timeout.as_secs()
+                        )
+                    })?;
+                run_ffmpeg_fallback(
+                    &ffmpeg,
+                    output,
+                    remaining,
+                    [()],
+                    "group compilation",
+                    || job.is_cancelled(),
+                    |()| args.clone(),
+                )
+            });
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if job.is_cancelled()
+                    || error.starts_with(clipline_capture::app_control::BLOCKED_MESSAGE_PREFIX)
+                    || Instant::now() >= deadline =>
+            {
+                return Err(error);
+            }
+            Err(error) => last_error = error,
+        }
     }
-    let duration_s: f64 = inputs.iter().map(|input| input.duration_s).sum();
-    for (encoder, backend) in &encoders {
-        validate_compilation_command_line(
-            &ffmpeg,
-            &ffmpeg_compilation_args(inputs, target, encoder, *backend),
-        )?;
-    }
-    run_ffmpeg_fallback(
-        &ffmpeg,
-        target,
-        share_export_timeout_for_duration(duration_s),
-        encoders,
-        "group compilation",
-        || job.is_cancelled(),
-        |(encoder, backend)| ffmpeg_compilation_args(inputs, target, encoder, *backend),
-    )
+    Err(last_error)
 }
 
-pub(crate) fn ffmpeg_compilation_args(
+struct CompilationTemps(PathBuf);
+
+const VIDEO_FPS: u64 = 60;
+const AUDIO_SAMPLE_RATE: u64 = 48_000;
+const OPUS_PRIMING_SAMPLES: u64 = 120; // libopus application=lowdelay
+const OPUS_PACKET_SAMPLES: u64 = 240; // 5 ms at 48 kHz
+
+fn compilation_frames(seconds: f64) -> u64 {
+    (seconds * VIDEO_FPS as f64).ceil() as u64
+}
+
+fn frame_boundary_us(frames: u64) -> u64 {
+    (frames * 1_000_000 + VIDEO_FPS / 2) / VIDEO_FPS
+}
+
+impl CompilationTemps {
+    fn create(target: &Path) -> Result<Self, String> {
+        let path = target.with_file_name(format!(".compilation-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path)
+            .map_err(|error| format!("create compilation staging directory: {error}"))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for CompilationTemps {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+            tracing::warn!(event = "compilation_temp_cleanup_failed", error = %error);
+        }
+    }
+}
+
+fn run_compilation_passes(
     inputs: &[CompilationInput],
+    target: &Path,
+    job: &ExportJob,
+    encoder: &str,
+    backend: EncoderBackend,
+    mut run: impl FnMut(&Path, Vec<String>) -> Result<(), String>,
+) -> Result<(), String> {
+    let check_cancelled = || {
+        if job.is_cancelled() {
+            Err("group compilation cancelled".to_string())
+        } else {
+            Ok(())
+        }
+    };
+    check_cancelled()?;
+    let temps = CompilationTemps::create(target)?;
+    let mut segments = Vec::with_capacity(inputs.len());
+    let total_steps = inputs.len() + 1;
+    let mut encoded_frames = 0;
+    tracing::info!(
+        event = "group_compilation_progress",
+        encoder,
+        completed_steps = 0,
+        total_steps
+    );
+    // If a backend fails, the next attempt re-encodes every segment with the
+    // same backend so the concat stream has consistent H.264 parameters.
+    for (index, input) in inputs.iter().enumerate() {
+        check_cancelled()?;
+        // The library scans session directories for .mp4 clips.
+        let name = format!("segment-{index}.tmp");
+        let segment = temps.0.join(&name);
+        run(
+            &segment,
+            ffmpeg_segment_args(input, &segment, encoder, backend),
+        )?;
+        let start_us = frame_boundary_us(encoded_frames);
+        encoded_frames += compilation_frames(input.duration_s);
+        let duration_us = frame_boundary_us(encoded_frames) - start_us;
+        tracing::info!(
+            event = "group_compilation_progress",
+            encoder,
+            phase = "normalize",
+            completed_steps = index + 1,
+            total_steps,
+            encoded_frames
+        );
+        segments.push((name, duration_us));
+    }
+
+    check_cancelled()?;
+    let list = temps.0.join("segments.txt");
+    std::fs::write(&list, concat_list(&segments)?)
+        .map_err(|error| format!("write compilation concat list: {error}"))?;
+    check_cancelled()?;
+    let result = run(target, ffmpeg_concat_args(&list, target)).and_then(|()| check_cancelled());
+    if result.is_err() {
+        let _ = std::fs::remove_file(target);
+    } else {
+        tracing::info!(
+            event = "group_compilation_progress",
+            encoder,
+            phase = "concat",
+            completed_steps = total_steps,
+            total_steps,
+            encoded_frames
+        );
+    }
+    result
+}
+
+fn concat_list(segments: &[(impl AsRef<str>, u64)]) -> Result<String, String> {
+    use std::fmt::Write as _;
+
+    let mut list = "ffconcat version 1.0\n".to_string();
+    for (segment, duration_us) in segments {
+        let segment = segment.as_ref();
+        if segment.contains(['\r', '\n', '\0']) {
+            return Err("invalid compilation segment name".to_string());
+        }
+        // FFmpeg reads backslashes literally inside single quotes. Escape a
+        // quote by closing the quoted span, escaping it, and reopening.
+        list.push_str("file '");
+        list.push_str(&segment.replace('\'', "'\\''"));
+        // Round cumulative frame boundaries so the concat demuxer's
+        // microsecond durations never drift across a long list.
+        writeln!(list, "'\nduration {duration_us}us").expect("write to string");
+    }
+    Ok(list)
+}
+
+fn ffmpeg_segment_args(
+    input: &CompilationInput,
     target: &Path,
     encoder: &str,
     backend: EncoderBackend,
 ) -> Vec<String> {
+    let frames = compilation_frames(input.duration_s);
+    let samples = frames * (AUDIO_SAMPLE_RATE / VIDEO_FPS);
+    // Shift the first packet's DTS to zero and keep only full Opus packets
+    // within the video duration, so adjacent segments cannot overlap.
+    let samples = (samples / OPUS_PACKET_SAMPLES) * OPUS_PACKET_SAMPLES - OPUS_PRIMING_SAMPLES;
+    let mut filters = vec![format!(
+        "[0:v:0]scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:out_color_matrix=bt709:out_range=tv,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={VIDEO_FPS},format=nv12,tpad=stop_mode=clone:stop={frames},trim=end_frame={frames},setpts=PTS-STARTPTS[v]"
+    )];
+    let resample =
+        "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo";
+    let audio = match input.audio_track_indices.as_slice() {
+        [] => "anullsrc=channel_layout=stereo:sample_rate=48000,".to_string(),
+        [track] => format!("[0:a:{track}]{resample},"),
+        tracks => {
+            let mut mix_inputs = String::new();
+            for (index, track) in tracks.iter().enumerate() {
+                filters.push(format!("[0:a:{track}]{resample}[mix{index}]"));
+                mix_inputs.push_str(&format!("[mix{index}]"));
+            }
+            format!(
+                "{mix_inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=1,",
+                tracks.len()
+            )
+        }
+    };
+    filters.push(format!(
+        "{audio}apad=whole_len={samples},atrim=end_sample={samples},asetpts=(N+{OPUS_PRIMING_SAMPLES})/SR/TB[a]"
+    ));
     let mut args = vec![
         "-hide_banner".into(),
         "-loglevel".into(),
         "error".into(),
         "-nostdin".into(),
         "-y".into(),
-    ];
-    let mut stream_inputs = Vec::with_capacity(inputs.len());
-    let mut next_input = 0_usize;
-    for input in inputs {
-        let video_input = next_input;
-        args.extend(["-i".into(), input.path.display().to_string()]);
-        next_input += 1;
-        let audio_input = if !input.audio_track_indices.is_empty() {
-            video_input
-        } else {
-            let audio_input = next_input;
-            args.extend([
-                "-f".into(),
-                "lavfi".into(),
-                "-t".into(),
-                format!("{:.6}", input.duration_s),
-                "-i".into(),
-                "anullsrc=channel_layout=stereo:sample_rate=48000".into(),
-            ]);
-            next_input += 1;
-            audio_input
-        };
-        stream_inputs.push((
-            video_input,
-            audio_input,
-            input.audio_track_indices.clone(),
-        ));
-    }
-
-    let mut filters = Vec::with_capacity(inputs.len() * 2 + 1);
-    for (index, (video_input, audio_input, audio_track_indices)) in
-        stream_inputs.iter().enumerate()
-    {
-        let duration_s = inputs[index].duration_s;
-        filters.push(format!(
-            "[{video_input}:v:0]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=60,format=nv12,tpad=stop_mode=clone:stop_duration={duration_s:.6},trim=duration={duration_s:.6},setpts=PTS-STARTPTS[v{index}]"
-        ));
-        if audio_track_indices.len() <= 1 {
-            let track = audio_track_indices.first().copied().unwrap_or(0);
-            filters.push(format!(
-                "[{audio_input}:a:{track}]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur={duration_s:.6},atrim=duration={duration_s:.6},asetpts=N/SR/TB[a{index}]"
-            ));
-        } else {
-            let mut mix_inputs = String::new();
-            for (selected_index, track) in audio_track_indices.iter().enumerate() {
-                filters.push(format!(
-                    "[{audio_input}:a:{track}]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo[a{index}_{selected_index}]"
-                ));
-                mix_inputs.push_str(&format!("[a{index}_{selected_index}]"));
-            }
-            let selected_count = audio_track_indices.len();
-            filters.push(format!(
-                "{mix_inputs}amix=inputs={selected_count}:duration=longest:dropout_transition=0:normalize=1,apad=whole_dur={duration_s:.6},atrim=duration={duration_s:.6},asetpts=N/SR/TB[a{index}]"
-            ));
-        }
-    }
-    let concat_inputs: String = (0..inputs.len())
-        .map(|index| format!("[v{index}][a{index}]"))
-        .collect();
-    filters.push(format!(
-        "{concat_inputs}concat=n={}:v=1:a=1[v][a]",
-        inputs.len()
-    ));
-    args.extend([
+        "-i".into(),
+        input.path.display().to_string(),
         "-filter_complex".into(),
         filters.join(";"),
         "-map".into(),
@@ -394,30 +505,87 @@ pub(crate) fn ffmpeg_compilation_args(
         "-1".into(),
         "-c:v".into(),
         encoder.to_string(),
-    ]);
+    ];
     args.extend(clipline_capture::ffmpeg_encoder::backend_rate_control(
         backend,
         SHARE_H264_BITRATE_BPS,
         SHARE_H264_BUFSIZE_BITS,
     ));
+    // Media Foundation uses the numeric AVCodec profile ID.
+    let high_profile = if backend == EncoderBackend::MfSoftware {
+        "100"
+    } else {
+        "high"
+    };
     args.extend([
+        "-profile:v".into(),
+        high_profile.into(),
         "-pix_fmt".into(),
         "nv12".into(),
+        "-bf".into(),
+        "0".into(),
+        "-flags:v".into(),
+        "-global_header".into(),
+        "-bsf:v".into(),
+        "extract_extradata=remove=1".into(),
+        "-color_primaries".into(),
+        "bt709".into(),
+        "-color_trc".into(),
+        "bt709".into(),
+        "-colorspace".into(),
+        "bt709".into(),
+        "-color_range".into(),
+        "tv".into(),
+        "-video_track_timescale".into(),
+        "48000".into(),
+        "-movie_timescale".into(),
+        "48000".into(),
         "-c:a".into(),
         "libopus".into(),
         "-b:a".into(),
         "192k".into(),
+        "-application".into(),
+        "lowdelay".into(),
+        "-frame_duration".into(),
+        "5".into(),
         "-ac".into(),
         "2".into(),
         "-ar".into(),
+        "48000".into(),
+        "-f".into(),
+        "mp4".into(),
+        target.display().to_string(),
+    ]);
+    args
+}
+
+fn ffmpeg_concat_args(list: &Path, target: &Path) -> Vec<String> {
+    vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-nostdin".into(),
+        "-y".into(),
+        "-f".into(),
+        "concat".into(),
+        "-safe".into(),
+        "0".into(),
+        "-i".into(),
+        list.display().to_string(),
+        "-c".into(),
+        "copy".into(),
+        "-tag:v".into(),
+        "avc1".into(),
+        "-video_track_timescale".into(),
+        "48000".into(),
+        "-movie_timescale".into(),
         "48000".into(),
         "-movflags".into(),
         "+faststart".into(),
         "-f".into(),
         "mp4".into(),
         target.display().to_string(),
-    ]);
-    args
+    ]
 }
 
 #[cfg(test)]
@@ -442,78 +610,181 @@ mod tests {
     use super::super::groups::{group_members, remove_from_group_file};
     use super::groups::sort_group_members;
     use super::*;
-        #[test]
-        fn compilation_duration_falls_back_when_published_file_cannot_be_inspected() {
-            let inputs = vec![
-                CompilationInput::test("a.mp4", 1, 1.25),
-                CompilationInput::test("b.mp4", 1, 2.5),
-            ];
-            assert_eq!(
-                compilation_duration_s(Path::new("missing.mp4"), &inputs),
-                3.75
-            );
-        }
-        #[test]
-        fn compilation_is_bounded_and_uses_group_order() {
-            let mut members = vec![
-                GroupMember::test("later.mp4", 4),
-                GroupMember::test("first.mp4", 0),
-            ];
-            sort_group_members(&mut members);
-            assert_eq!(member_paths(&members), ["first.mp4", "later.mp4"]);
-            assert!(validate_compilation_size(&members).is_ok());
-            assert!(validate_compilation_size(&vec![GroupMember::test("x.mp4", 0); 65]).is_err());
-            assert!(
-                validate_compilation_command_line(Path::new("ffmpeg.exe"), &["short".into()]).is_ok()
-            );
-            assert!(
-                validate_compilation_command_line(Path::new("ffmpeg.exe"), &["x".repeat(32_000)])
-                    .is_err()
-            );
-        }
-        #[test]
-        fn ffmpeg_compilation_args_normalize_video_and_supply_silent_audio() {
-            let inputs = vec![
-                CompilationInput::test("with.mp4", 2, 2.5),
-                CompilationInput::test("silent.mp4", 0, 1.25),
-            ];
-            let args = ffmpeg_compilation_args(
+    #[test]
+    fn compilation_duration_falls_back_when_published_file_cannot_be_inspected() {
+        let inputs = vec![
+            CompilationInput::test("a.mp4", 1, 1.25),
+            CompilationInput::test("b.mp4", 1, 2.5),
+        ];
+        assert_eq!(
+            compilation_duration_s(Path::new("missing.mp4"), &inputs),
+            3.75
+        );
+    }
+    #[test]
+    fn compilation_is_bounded_and_uses_group_order() {
+        let mut members = vec![
+            GroupMember::test("later.mp4", 4),
+            GroupMember::test("first.mp4", 0),
+        ];
+        sort_group_members(&mut members);
+        assert_eq!(member_paths(&members), ["first.mp4", "later.mp4"]);
+        assert!(validate_compilation_size(&members).is_ok());
+        assert!(validate_compilation_size(&vec![GroupMember::test("x.mp4", 0); 65]).is_err());
+        assert!(
+            validate_compilation_command_line(Path::new("ffmpeg.exe"), &["short".into()]).is_ok()
+        );
+        assert!(
+            validate_compilation_command_line(Path::new("ffmpeg.exe"), &["x".repeat(32_000)])
+                .is_err()
+        );
+    }
+    #[test]
+    fn slice3_compilation_command_normalizes_only_one_member() {
+        let args = ffmpeg_segment_args(
+            &CompilationInput::test("with.mp4", 2, 2.5),
+            Path::new("out.mp4"),
+            "h264_mf",
+            EncoderBackend::MfSoftware,
+        );
+        let joined = args.join(" ");
+
+        assert_eq!(args.iter().filter(|arg| *arg == "-i").count(), 1);
+        assert!(joined.contains("scale=1920:1080:force_original_aspect_ratio=decrease"));
+        assert!(
+            joined.contains("fps=60,format=nv12,tpad=stop_mode=clone:stop=150,trim=end_frame=150")
+        );
+        assert!(joined.contains("[0:a:0]aresample=48000"));
+        assert!(joined.contains("[0:a:1]aresample=48000"));
+        assert!(joined.contains("amix=inputs=2:duration=longest:dropout_transition=0:normalize=1"));
+        assert!(joined
+            .contains("apad=whole_len=119880,atrim=end_sample=119880,asetpts=(N+120)/SR/TB[a]"));
+        assert!(joined.contains("-c:v h264_mf"));
+        assert!(joined.contains("-profile:v 100 -pix_fmt nv12 -bf 0"));
+        assert!(joined.contains("-bsf:v extract_extradata=remove=1"));
+        assert!(joined.contains(
+            "-c:a libopus -b:a 192k -application lowdelay -frame_duration 5 -ac 2 -ar 48000"
+        ));
+        assert!(joined.ends_with("out.mp4"));
+
+        let silent = ffmpeg_segment_args(
+            &CompilationInput::test("silent.mp4", 0, 1.25),
+            Path::new("out.mp4"),
+            "h264_mf",
+            EncoderBackend::MfSoftware,
+        );
+        assert_eq!(silent.iter().filter(|arg| *arg == "-i").count(), 1);
+        assert!(silent
+            .iter()
+            .any(|arg| arg.contains("anullsrc=channel_layout=stereo:sample_rate=48000")));
+    }
+
+    #[test]
+    fn slice3_compilation_stages_clean_up_after_success_error_and_cancellation() {
+        let inputs = [
+            CompilationInput::test("first.mp4", 0, 1.0),
+            CompilationInput::test("second.mp4", 0, 2.0),
+        ];
+        for (fail_at, cancel_after, expected_calls) in [
+            (None, None, 3),
+            (Some(2), None, 2),
+            (Some(3), None, 3),
+            (None, Some(1), 1),
+            (None, Some(2), 2),
+            (None, Some(3), 3),
+        ] {
+            let dir = clipline_test_utils::TestDir::new("clipline-groups", "staged-compilation");
+            let output = dir.path().join("output.tmp");
+            let state = GroupCompilationState::default();
+            let job = state.begin();
+            let mut calls = 0;
+            let result = run_compilation_passes(
                 &inputs,
-                Path::new("out.mp4"),
+                &output,
+                &job,
                 "h264_mf",
                 EncoderBackend::MfSoftware,
+                |target, args| {
+                    calls += 1;
+                    let input = args.iter().position(|arg| arg == "-i").unwrap();
+                    if calls <= inputs.len() {
+                        assert_eq!(args[input + 1], inputs[calls - 1].path.to_str().unwrap());
+                        assert_ne!(target, output);
+                    } else {
+                        let list = Path::new(&args[input + 1]);
+                        assert_eq!(target, output);
+                        assert_eq!(&args[input - 4..input], ["-f", "concat", "-safe", "0"]);
+                        assert!(args.windows(2).any(|pair| pair == ["-c", "copy"]));
+                        let contents = std::fs::read_to_string(list).unwrap();
+                        assert_eq!(contents, "ffconcat version 1.0\nfile 'segment-0.tmp'\nduration 1000000us\nfile 'segment-1.tmp'\nduration 2000000us\n");
+                        for segment in ["segment-0.tmp", "segment-1.tmp"] {
+                            assert!(list.with_file_name(segment).exists());
+                        }
+                        assert!(list_clips_from_dir(dir.path().to_path_buf())
+                            .unwrap()
+                            .clips
+                            .is_empty());
+                    }
+                    std::fs::write(target, b"fixture").unwrap();
+                    if cancel_after == Some(calls) {
+                        state.cancel();
+                    }
+                    if fail_at == Some(calls) {
+                        return Err("FFmpeg failure".into());
+                    }
+                    Ok(())
+                },
             );
-            let joined = args.join(" ");
-
-            assert!(joined.contains("scale=1920:1080:force_original_aspect_ratio=decrease"));
-            assert!(joined.contains("tpad=stop_mode=clone"));
-            assert!(joined.contains("trim=duration=2.500000"));
-            assert!(joined.contains("anullsrc=channel_layout=stereo:sample_rate=48000"));
-            assert!(joined.contains("[0:a:0]aresample=48000"));
-            assert!(joined.contains("[0:a:1]aresample=48000"));
-            assert!(joined.contains("amix=inputs=2:duration=longest:dropout_transition=0:normalize=1"));
-            assert!(joined.contains("apad=whole_dur=2.500000,atrim=duration=2.500000"));
-            assert!(joined.contains("asetpts=N/SR/TB[a0]"));
-            assert!(joined.contains("concat=n=2:v=1:a=1"));
-            assert!(joined.contains("-c:v h264_mf"));
-            assert!(joined.contains("-c:a libopus"));
-            assert!(joined.ends_with("out.mp4"));
+            assert_eq!(calls, expected_calls);
+            let success = fail_at.is_none() && cancel_after.is_none();
+            assert_eq!(result.is_ok(), success);
+            assert_eq!(output.exists(), success);
+            assert_eq!(
+                std::fs::read_dir(dir.path()).unwrap().count(),
+                usize::from(success)
+            );
         }
-        #[test]
-        fn ffmpeg_compilation_args_honor_a_nonzero_selected_audio_track() {
-            let mut input = CompilationInput::test("selected.mp4", 2, 2.5);
-            input.audio_track_indices = vec![1];
-            let args = ffmpeg_compilation_args(
-                &[input],
-                Path::new("out.mp4"),
-                "h264_mf",
-                EncoderBackend::MfSoftware,
-            )
-            .join(" ");
+    }
 
-            assert!(args.contains("[0:a:1]aresample=48000"));
-            assert!(!args.contains("[0:a:0]aresample=48000"));
+    #[test]
+    fn slice3_concat_list_quotes_names_and_rejects_injected_lines() {
+        assert_eq!(
+            concat_list(&[("a clip's.mp4", 16_667), ("a\\b.mp4", 16_666)]).unwrap(),
+            "ffconcat version 1.0\nfile 'a clip'\\''s.mp4'\nduration 16667us\nfile 'a\\b.mp4'\nduration 16666us\n"
+        );
+        for invalid in ["a\nb", "a\rb", "a\0b"] {
+            assert!(concat_list(&[(invalid, 1_000_000)]).is_err());
         }
+    }
+
+    #[test]
+    fn compilation_duration_rounding_does_not_accumulate_at_segment_boundaries() {
+        assert_eq!(compilation_frames(0.7), 42);
+        assert_eq!(compilation_frames(0.701), 43);
+        assert_eq!(
+            (1..=64)
+                .map(|index| frame_boundary_us(index * 43) - frame_boundary_us((index - 1) * 43))
+                .sum::<u64>(),
+            45_866_667
+        );
+    }
+
+    #[test]
+    fn ffmpeg_segment_args_honor_a_nonzero_selected_audio_track() {
+        let mut input = CompilationInput::test("selected.mp4", 2, 2.5);
+        input.audio_track_indices = vec![1];
+        let args = ffmpeg_segment_args(
+            &input,
+            Path::new("out.mp4"),
+            "h264_mf",
+            EncoderBackend::MfSoftware,
+        )
+        .join(" ");
+
+        assert!(args.contains("[0:a:1]aresample=48000"));
+        assert!(!args.contains("[0:a:0]aresample=48000"));
+    }
+
         #[test]
         fn compilation_fingerprint_changes_with_saved_audio_selection() {
             let dir = clipline_test_utils::TestDir::new(

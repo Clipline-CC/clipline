@@ -55,7 +55,11 @@ pub async fn cloud_user_avatar(
     let bytes =
         crate::bounded_http::response_bytes_limited(response, MAX_AVATAR_BYTES, "cloud avatar")
             .await?;
-    let data_url = cloud_user_avatar_data_url(content_type.as_deref(), &bytes)?;
+    let data_url = tauri::async_runtime::spawn_blocking(move || {
+        cloud_user_avatar_data_url(content_type.as_deref(), &bytes)
+    })
+    .await
+    .map_err(|error| format!("prepare cloud avatar: {error}"))??;
     store_cached_cloud_user_avatar(CachedCloudUserAvatar {
         key: cache_key,
         etag,
@@ -180,10 +184,28 @@ pub(crate) fn cloud_user_avatar_data_url(
     if !mime.starts_with("image/") {
         return Err(format!("cloud avatar response is not an image: {mime}"));
     }
+    if let Some(png) = resized_avatar_png(bytes) {
+        return Ok(crate::game_icon::png_data_url(&png));
+    }
     Ok(format!(
         "data:{mime};base64,{}",
         general_purpose::STANDARD.encode(bytes)
     ))
+}
+
+fn resized_avatar_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let thumbnail =
+        clipline_capture::windows::window_preview::downscale_image_thumbnail(bytes, 128, 64)?;
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, thumbnail.width, thumbnail.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Best);
+    encoder.set_adaptive_filter(png::AdaptiveFilterType::Adaptive);
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(&thumbnail.rgba).ok()?;
+    writer.finish().ok()?;
+    Some(png)
 }
 
 pub(crate) fn cloud_user_avatar_cache() -> &'static Mutex<Option<CachedCloudUserAvatar>> {
@@ -214,6 +236,52 @@ pub(crate) fn clear_cached_cloud_user_avatar(key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slice3_large_png_avatar_is_resized() {
+        for (width, height, resized) in [(480, 320, (64, 43)), (320, 480, (43, 64))] {
+            let mut seed = 12345_u32;
+            let pixels: Vec<u8> = (0..width * height * 4)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    seed as u8
+                })
+                .collect();
+            let original = crate::game_icon::encode_rgba_png(width, height, &pixels).unwrap();
+            assert_small_png("image/png", &original, resized);
+        }
+    }
+
+    #[test]
+    fn slice3_large_jpeg_avatar_is_resized() {
+        // 320×480 flat-color JPEG. Its entropy-coded scan is mostly zeros.
+        let header = concat!(
+            "/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMQD/2wBDAAgKCgsKCw0NDQ0NDRAPEBAQEBAQEBAQEBASEhIVFRUSEhIQEBISFBQVFRcXFxUVFRUXFxkZGR4eHBwjIyQrKzP/",
+            "xABNAAEBAAAAAAAAAAAAAAAAAAAABgEBAQEAAAAAAAAAAAAAAAAAAAYHEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/",
+            "8AAEQgB4AFAAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8ArQGOro",
+        );
+        let jpeg = general_purpose::STANDARD
+            .decode(format!("{header}{}B/9k=", "A".repeat(1197)))
+            .unwrap();
+        assert_small_png("image/jpeg", &jpeg, (43, 64));
+    }
+
+    fn assert_small_png(mime: &str, original: &[u8], size: (u32, u32)) {
+        let url = cloud_user_avatar_data_url(Some(mime), original).unwrap();
+        let png = general_purpose::STANDARD
+            .decode(url.strip_prefix("data:image/png;base64,").unwrap())
+            .unwrap();
+        let reader = png::Decoder::new(png.as_slice()).read_info().unwrap();
+        assert_eq!(reader.info().size(), size);
+        assert!(
+            png.len() * 4 < original.len(),
+            "{} vs {} bytes",
+            png.len(),
+            original.len()
+        );
+    }
 
     #[test]
     fn cloud_user_avatar_data_url_requires_image_content_type() {
