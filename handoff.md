@@ -4,6 +4,37 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-11-30): Nightly 1.0.14 published
+
+Published [Nightly 1.0.14](https://github.com/Clipline-CC/clipline/releases/tag/nightly)
+from `develop` commit `310339ab565bddcbe6b82cd7b1a95501ee3d7d55` (PR #327), with
+immutable tag `nightly-v1.0.14`. It ships PRs #321–#323 (the 3-slice open-window and
+peak RAM reduction below: WebView2 browser args + hardened settings + idle-only trim,
+gallery DOM teardown on Review + deferred group preload + Settings park/restore +
+off-viewport poster eviction + CSS/Settings hygiene, and `window_previews` D3D11 idle
+drop/GPU mip downscale + 1-worker `-threads 1` poster FFmpeg + two-pass `concat` group
+compilation + streaming support bundle + WIC cloud avatar downscale + HTTP pool caps),
+plus docs PRs #316, #320, #324 (README docs host), and #325. Cargo, Cargo.lock and Tauri
+agree at `1.0.14`.
+
+WebView2 re-review: Edge Stable is still `158.0.4370.45` (November 25 Update 1), so the
+pinned CAB, size (`438,192,275` bytes) and SHA-256 are unchanged; review window
+`2026-11-30` to `2026-12-30` (`scripts/verify-webview2-runtime.ps1`, workspace tests, and
+warning-denied Clippy all passed).
+
+[Nightly Release run 46513293982](https://github.com/Clipline-CC/clipline/actions/runs/46513293982)
+passed `checks`, `build`, protected artifact-only `sign / sign` (approved after reviewing
+all five unsigned files: both installers at `1.0.14`, manifests with empty signatures and
+`nightly` URLs, notes naming `310339ab`), and `publish` with its public-download
+verification. The rolling `nightly` release targets the exact commit above with seven
+assets. Independent public downloads are byte-identical to the reviewed unsigned
+installers (`Clipline_1.0.14_x64-setup.exe`: `10,716,381` bytes, SHA-256
+`366096855923955bc27659e1b05d2ef73db5ac2f4bc0b597aaf722354a5344e5`;
+`Clipline_1.0.14_x64-standalone-setup.exe`: `382,262,805` bytes, SHA-256
+`48034998a444c0aa7ddd41995c3b35424779e6cf8b04f66f777eb29597462bf2`), and both manifests'
+minisign signatures (prehashed `ED`, key ID `89E05097264BE6E6` matching `tauri.conf.json`)
+and trusted comments match the `.sig` assets.
+
 ## Checkpoint (2026-11-30): Open-window & peak RAM reduction (3 slices, PRs #320–#323)
 
 All 3 slices of the open-window & peak RAM reduction plan
