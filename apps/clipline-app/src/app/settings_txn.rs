@@ -226,8 +226,7 @@ fn save_settings_blocking<R: Runtime>(
         // Main-thread shortcut callbacks and recorder retirement run before
         // this lock, so a concurrent settings command cannot deadlock them.
         let _cloud_save_guard = RuntimeState::lock_cloud_settings_save()?;
-        preserve_backend_owned_settings_fields(&mut old, &state.settings());
-        preserve_backend_owned_settings_fields(&mut settings, &old);
+        merge_settings_save(&mut settings, &mut old, state.settings());
         prepared.settings.clone_from(&settings);
         settings.save()?;
         if let Err(primary) = state.finish_prepared_restart(app.clone(), prepared, &mut retirement)
@@ -273,9 +272,59 @@ fn save_settings_blocking<R: Runtime>(
     Ok(settings)
 }
 
+fn merge_settings_save(settings: &mut AppSettings, previous: &mut AppSettings, latest: AppSettings) {
+    // Steam prompts can add rules while this save waits for recorder retirement.
+    // Keep those additions and respect deletions of rules from the earlier snapshot.
+    for game in &latest.games.custom_games {
+        if !previous
+            .games
+            .custom_games
+            .iter()
+            .any(|prior| prior.id == game.id)
+        {
+            let _ =
+                super::steam_prompt::insert_prompted_custom_game(&mut settings.games, game.clone());
+        }
+    }
+    preserve_backend_owned_settings_fields(previous, &latest);
+    previous.games.custom_games = latest.games.custom_games;
+    preserve_backend_owned_settings_fields(settings, previous);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_save_preserves_concurrent_steam_additions_and_form_deletions() {
+        let game = |id: &str| crate::settings::CustomGameSettings {
+            id: format!("custom-{id}"),
+            name: id.into(),
+            exe_name: format!("{id}.exe"),
+            process_path: Some(format!(r"C:\Steam\steamapps\common\{id}\{id}.exe")),
+            enabled: true,
+            legacy_ids: Vec::new(),
+            window_title: String::new(),
+            recording_mode: Default::default(),
+            icon: None,
+        };
+        let deleted = game("deleted-game");
+        let mut previous = AppSettings::default();
+        previous.games.custom_games.push(deleted.clone());
+        let mut submitted = previous.clone();
+        submitted.games.custom_games.clear();
+        let mut latest = previous.clone();
+        let added = crate::app::steam_prompt::insert_prompted_custom_game(
+            &mut latest.games,
+            game("new-steam-game"),
+        )
+        .unwrap();
+
+        merge_settings_save(&mut submitted, &mut previous, latest);
+
+        assert_eq!(submitted.games.custom_games, vec![added.clone()]);
+        assert_eq!(previous.games.custom_games, vec![deleted, added]);
+    }
 
     #[test]
     fn settings_transaction_error_preserves_primary_and_rollback_failures() {
