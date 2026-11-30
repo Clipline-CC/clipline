@@ -1,8 +1,10 @@
 //! Direct osu! API integration for play-block enrichment.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+use tokio::sync::mpsc;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -19,10 +21,43 @@ const RECENT_SCORE_CEILING: usize = 500;
 const OSU_RECENT_MODE: &str = "osu";
 const CREDENTIAL_PREFIX: &str = "Clipline osu!";
 const OSU_CREDENTIALS: CredentialStore = CredentialStore::new("osu! client secret");
-static ENRICHMENT_PASSES: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+static ENRICHMENT_PASSES: OnceLock<Mutex<HashMap<PathBuf, mpsc::Sender<()>>>> = OnceLock::new();
+
+#[cfg(test)]
+#[tokio::test]
+async fn enrichment_triggers_coalesce_and_wake_a_delayed_pass() {
+    let root = clipline_test_utils::TestDir::new("clipline-osu-api", "rerun");
+    let mut lease = EnrichmentPassLease::try_acquire(root.path())
+        .unwrap()
+        .unwrap();
+    for _ in 0..3 {
+        assert!(EnrichmentPassLease::try_acquire(root.path())
+            .unwrap()
+            .is_none());
+    }
+    assert!(lease.rerun_or_release());
+    let acquire = async {
+        tokio::task::yield_now().await;
+        assert!(EnrichmentPassLease::try_acquire(root.path())
+            .unwrap()
+            .is_none());
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        tokio::join!(acquire, lease.wait(std::time::Duration::from_secs(60)));
+    })
+    .await
+    .unwrap();
+    assert!(!lease.rerun_or_release());
+}
 
 struct EnrichmentPassLease {
     root: PathBuf,
+    wake: mpsc::Receiver<()>,
+    released: bool,
+}
+
+fn enrichment_pass_registry() -> &'static Mutex<HashMap<PathBuf, mpsc::Sender<()>>> {
+    ENRICHMENT_PASSES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 impl EnrichmentPassLease {
@@ -30,24 +65,50 @@ impl EnrichmentPassLease {
         let root = root
             .canonicalize()
             .map_err(|e| format!("canonicalize osu! enrichment worker root {root:?}: {e}"))?;
-        let mut active = ENRICHMENT_PASSES
-            .get_or_init(|| Mutex::new(HashSet::new()))
+        let mut active = enrichment_pass_registry()
             .lock()
             .map_err(|e| format!("lock osu! enrichment worker registry: {e}"))?;
-        if !active.insert(root.clone()) {
+        if let Some(wake) = active.get(&root) {
+            let _ = wake.try_send(());
             return Ok(None);
         }
-        Ok(Some(Self { root }))
+        let (sender, wake) = mpsc::channel(1);
+        active.insert(root.clone(), sender);
+        Ok(Some(Self {
+            root,
+            wake,
+            released: false,
+        }))
+    }
+
+    fn rerun_or_release(&mut self) -> bool {
+        let mut active = enrichment_pass_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.wake.try_recv().is_ok() {
+            return true;
+        }
+        active.remove(&self.root);
+        self.released = true;
+        false
+    }
+
+    async fn wait(&mut self, delay: Duration) {
+        tokio::select! {
+            _ = self.wake.recv() => {}
+            _ = tokio::time::sleep(delay) => {}
+        }
     }
 }
 
 impl Drop for EnrichmentPassLease {
     fn drop(&mut self) {
-        let mut active = ENRICHMENT_PASSES
-            .get_or_init(|| Mutex::new(HashSet::new()))
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        active.remove(&self.root);
+        if !self.released {
+            enrichment_pass_registry()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&self.root);
+        }
     }
 }
 
@@ -172,7 +233,8 @@ pub fn save_osu_api_settings(
 }
 
 #[tauri::command]
-pub async fn test_osu_api_connection(
+pub async fn test_osu_api_connection<R: Runtime>(
+    app: AppHandle<R>,
     state: tauri::State<'_, RuntimeState>,
     storage: tauri::State<'_, StorageSettings>,
 ) -> Result<OsuApiConnectionTestResult, String> {
@@ -214,9 +276,11 @@ pub async fn test_osu_api_connection(
     }
     let status = status_from_settings(&next.osu);
     let media_root = storage.media_dir();
-    if let Err(e) = retry_pending_enrichment_with_settings(&next.osu, media_root).await {
-        tracing::warn!(event = "osu_enrichment_retry_failed", error = %e);
-    }
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = retry_pending_enrichment(&app, media_root).await {
+            tracing::warn!(event = "osu_enrichment_retry_failed", error = %e);
+        }
+    });
     Ok(OsuApiConnectionTestResult {
         status,
         score_count: fetch.scores.len(),
@@ -242,43 +306,87 @@ pub async fn retry_pending_enrichment<R: Runtime>(
     app: &AppHandle<R>,
     media_root: PathBuf,
 ) -> Result<(), String> {
-    let settings = app.state::<RuntimeState>().settings().osu;
-    if retry_pending_enrichment_with_settings(&settings, media_root).await? {
-        let _ = app.emit("osu-enrichment-updated", ());
+    let Some(mut lease) = EnrichmentPassLease::try_acquire(&media_root)? else {
+        return Ok(());
+    };
+    loop {
+        let settings = app
+            .state::<RuntimeState>()
+            .0
+            .lock()
+            .map_err(|_| "runtime state lock poisoned")?
+            .settings
+            .osu
+            .clone();
+        let (updated, retry_after) = enrichment_pass(&settings, &media_root).await?;
+        if updated {
+            let _ = app.emit("osu-enrichment-updated", ());
+        }
+        if let Some(delay) = retry_after {
+            lease.wait(delay).await;
+        } else if !lease.rerun_or_release() {
+            return Ok(());
+        }
     }
-    Ok(())
 }
 
+#[cfg(test)]
 async fn retry_pending_enrichment_with_settings(
     settings: &OsuApiSettings,
     media_root: PathBuf,
 ) -> Result<bool, String> {
-    let Some(_lease) = EnrichmentPassLease::try_acquire(&media_root)? else {
-        return Ok(false);
-    };
+    Ok(enrichment_pass(settings, &media_root).await?.0)
+}
+
+async fn enrichment_pass(
+    settings: &OsuApiSettings,
+    media_root: &Path,
+) -> Result<(bool, Option<Duration>), String> {
+    let jobs = crate::osu_enrichment::discover_pending(media_root)?;
+    if jobs.is_empty() {
+        return Ok((false, None));
+    }
     let config = match config_from_settings(settings) {
         Ok(config) => config,
         Err(e) => {
-            let pending = crate::osu_enrichment::discover_pending(&media_root)?;
-            if !pending.is_empty() {
-                tracing::warn!(event = "osu_enrichment_pending", error = %e);
-            }
-            return Ok(false);
+            tracing::warn!(event = "osu_enrichment_pending", error = %e);
+            return Ok((false, None));
         }
     };
-    let now_unix = crate::util::unix_now();
-    let pending: Vec<_> = crate::osu_enrichment::discover_pending(&media_root)?
+    let now = crate::util::unix_now();
+    let (pending, mut next_retry): (Vec<_>, Vec<_>) = jobs
         .into_iter()
-        .filter(|job| job.retry_due(now_unix))
-        .collect();
-    if pending.is_empty() {
-        return Ok(false);
-    }
-    let earliest = pending
-        .iter()
-        .map(|job| job.record().recording_start_unix)
-        .min();
-    apply_pending_fetch(pending, fetch_recent_scores(&config, earliest)).await
+        .filter_map(|job| Some((job.retry_at()?, job)))
+        .partition(|(retry_at, _)| *retry_at <= now);
+    let updated = if pending.is_empty() {
+        false
+    } else {
+        let pending: Vec<_> = pending.into_iter().map(|(_, job)| job).collect();
+        let earliest = pending
+            .iter()
+            .map(|job| job.record().recording_start_unix)
+            .min();
+        let updated =
+            match apply_pending_fetch(pending, fetch_recent_scores(&config, earliest)).await {
+                Ok(updated) => updated,
+                Err(error) => {
+                    tracing::warn!(event = "osu_enrichment_fetch_failed", %error);
+                    false
+                }
+            };
+        next_retry = crate::osu_enrichment::discover_pending(media_root)?
+            .into_iter()
+            .filter_map(|job| Some((job.retry_at()?, job)))
+            .collect();
+        updated
+    };
+    let now = crate::util::unix_now();
+    let retry_after = next_retry
+        .into_iter()
+        .map(|(retry_at, _)| retry_at)
+        .min()
+        .map(|retry_at| Duration::from_secs(retry_at.saturating_sub(now).max(1)));
+    Ok((updated, retry_after))
 }
 
 async fn apply_pending_fetch(

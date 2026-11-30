@@ -6,7 +6,6 @@ use tauri::{
 use tauri_plugin_updater::UpdaterExt;
 
 
-use crate::service::Cmd;
 use crate::updates::UpdateChannel;
 use super::*;
 
@@ -166,12 +165,30 @@ pub(crate) async fn install_update<R: Runtime>(
         return Err(status.unwrap_or_else(|| "no update is available".into()));
     };
 
-    app.state::<MicTestState>().stop();
-    state.send(Cmd::Stop { announce: false });
     let package = update
         .download(|_, _| {}, || {})
         .await
         .map_err(|e| e.to_string())?;
+
+    app.state::<MicTestState>().stop();
+    let shutdown = state
+        .prepare_exit(false)
+        .ok_or("the app is already shutting down")?;
+    let shutdown_error = match tauri::async_runtime::spawn_blocking(move || shutdown.wait()).await {
+        Ok(true) => None,
+        Ok(false) => Some("timed out while finalizing the recording; try installing again".into()),
+        Err(error) => Some(error.to_string()),
+    };
+    if let Some(error) = shutdown_error {
+        if let Some((completion, generation)) = state.update_exit_failed(|| app.exit(0)) {
+            RuntimeState::resume_after_failed_restart(app, completion, generation);
+        }
+        return Err(error);
+    }
+    if state.quit_requested() {
+        app.exit(0);
+        return Ok(());
+    }
 
     // The installer relaunches Clipline with this process's argv, so a copy
     // the autostart entry started would come back to the tray alone. Reading
@@ -187,8 +204,13 @@ pub(crate) async fn install_update<R: Runtime>(
     // `install` replaces this process on success and never returns, so the
     // only path past it is a failure that leaves the old build running.
     let installed = update.install(package).map_err(|e| e.to_string());
-    if installed.is_err() && reopen_window {
-        crate::updates::clear_update_relaunch_request();
+    if installed.is_err() {
+        if reopen_window {
+            crate::updates::clear_update_relaunch_request();
+        }
+        if state.update_exit_failed(|| app.exit(0)).is_some() {
+            let _ = state.start_recording(app.clone());
+        }
     }
     installed
 }

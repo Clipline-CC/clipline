@@ -37,14 +37,16 @@ pub struct CapturableWindow {
     pub process_id: u32,
     pub exe_name: String,
     pub exe_path: Option<String>,
-    /// Alt-Tab would list it ([`is_pickable_window`]). Overlays, tool
-    /// windows and popups owned by a visible window are `false`.
+    /// Whether Alt-Tab would list this window ([`is_pickable_window`]).
+    /// Computed for picker enumeration and `steamapps\common` paths.
+    /// Other windows default to `false`.
     pub pickable: bool,
 }
 
 #[derive(Default)]
 struct WindowEnumeration {
-    windows: Vec<CapturableWindow>,
+    windows: Vec<PickableWindow>,
+    picker: bool,
     process_paths: HashMap<u32, Option<String>>,
     path_buffer: Vec<u16>,
 }
@@ -110,17 +112,7 @@ pub struct PickableWindow {
 /// The capturable windows Alt-Tab would offer. Game detection keeps using the
 /// unfiltered [`enumerate_capturable_windows`].
 pub fn enumerate_pickable_windows() -> Vec<PickableWindow> {
-    enumerate_capturable_windows()
-        .into_iter()
-        .filter_map(|window| {
-            let hwnd = HWND(window.handle as *mut core::ffi::c_void);
-            // SAFETY: `hwnd` came from this enumeration; window_traits only
-            // runs read-only window-manager queries, which fail safely if the
-            // window has since closed.
-            let (traits, minimized) = unsafe { window_traits(hwnd) };
-            is_pickable_window(&traits).then_some(PickableWindow { window, minimized })
-        })
-        .collect()
+    enumerate_windows(true)
 }
 
 /// The process that owns `raw` right now, or `None` once it is gone. Window
@@ -134,7 +126,17 @@ pub fn window_process_id(raw: isize) -> Option<u32> {
 }
 
 pub fn enumerate_capturable_windows() -> Vec<CapturableWindow> {
-    let mut enumeration = WindowEnumeration::default();
+    enumerate_windows(false)
+        .into_iter()
+        .map(|entry| entry.window)
+        .collect()
+}
+
+fn enumerate_windows(picker: bool) -> Vec<PickableWindow> {
+    let mut enumeration = WindowEnumeration {
+        picker,
+        ..WindowEnumeration::default()
+    };
     // SAFETY: the callback only runs during this call; lparam points at
     // `enumeration`, which outlives it.
     unsafe {
@@ -214,17 +216,38 @@ unsafe extern "system" fn enum_capturable_proc(hwnd: HWND, lparam: LPARAM) -> BO
             .as_deref()
             .and_then(exe_name_from_path)
             .unwrap_or_default();
-        let (traits, _) = window_traits(hwnd);
-        enumeration.windows.push(CapturableWindow {
-            handle: hwnd.0 as isize,
-            title,
-            process_id,
-            exe_name,
-            exe_path,
-            pickable: is_pickable_window(&traits),
-        });
+        let (pickable, minimized) =
+            if enumeration.picker || exe_path.as_deref().is_some_and(is_steam_game_path) {
+                let (traits, minimized) = window_traits(hwnd);
+                (is_pickable_window(&traits), minimized)
+            } else {
+                (false, false)
+            };
+        if !enumeration.picker || pickable {
+            enumeration.windows.push(PickableWindow {
+                window: CapturableWindow {
+                    handle: hwnd.0 as isize,
+                    title,
+                    process_id,
+                    exe_name,
+                    exe_path,
+                    pickable,
+                },
+                minimized,
+            });
+        }
     }
     BOOL(1)
+}
+
+fn is_steam_game_path(path: &str) -> bool {
+    [b"steamapps\\common".as_slice(), b"steamapps/common"]
+        .into_iter()
+        .any(|needle| {
+            path.as_bytes()
+                .windows(needle.len())
+                .any(|part| part.eq_ignore_ascii_case(needle))
+        })
 }
 
 /// Picker traits plus whether the window is minimized.
@@ -274,19 +297,27 @@ unsafe fn process_path(process_id: u32, buf: &mut Vec<u16>) -> Option<String> {
     }
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id).ok()? };
     buf.resize(32_768, 0);
+    let path = unsafe { query_process_path(handle, buf) };
+    // SAFETY: handle came from OpenProcess and is no longer used afterwards.
+    let _ = unsafe { CloseHandle(handle) };
+    path
+}
+
+unsafe fn query_process_path(
+    handle: windows::Win32::Foundation::HANDLE,
+    buf: &mut [u16],
+) -> Option<String> {
     let mut len = buf.len() as u32;
-    let result = unsafe {
+    unsafe {
         QueryFullProcessImageNameW(
             handle,
             PROCESS_NAME_WIN32,
             PWSTR(buf.as_mut_ptr()),
             &mut len,
         )
-    };
-    // SAFETY: handle came from OpenProcess and is no longer used afterwards.
-    let _ = unsafe { CloseHandle(handle) };
-    result.ok()?;
-    Some(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+    .ok()?;
+    Some(String::from_utf16_lossy(buf.get(..len as usize)?))
 }
 
 /// Whether `process_id` is still a live process running the executable at
@@ -304,20 +335,15 @@ pub fn process_running(process_id: u32, exe_path: &str) -> bool {
         let mut exit_code = 0u32;
         let alive = GetExitCodeProcess(handle, &mut exit_code).is_ok()
             && exit_code == STILL_ACTIVE.0 as u32;
-        let mut buf = vec![0u16; 32_768];
-        let mut len = buf.len() as u32;
-        let named = QueryFullProcessImageNameW(
-            handle,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        )
-        .is_ok();
+        let path = if alive {
+            let mut buf = [0u16; 512];
+            query_process_path(handle, &mut buf)
+                .or_else(|| query_process_path(handle, &mut vec![0u16; 32_768]))
+        } else {
+            None
+        };
         let _ = CloseHandle(handle);
-        alive
-            && named
-            && String::from_utf16_lossy(&buf[..len as usize])
-                .eq_ignore_ascii_case(exe_path.trim())
+        path.is_some_and(|path| path.eq_ignore_ascii_case(exe_path.trim()))
     }
 }
 

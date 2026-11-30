@@ -4,7 +4,6 @@ use tauri::{
 };
 
 
-use crate::service::Cmd;
 use crate::settings::AppSettings;
 use super::*;
 
@@ -205,11 +204,16 @@ pub(crate) fn request_webview_memory_target<R: Runtime>(
 
 pub(crate) fn quit_app<R: Runtime>(app: &AppHandle<R>) {
     log_diagnostic("quit app requested");
+    let shutdown = app.state::<RuntimeState>().prepare_exit(true);
     app.state::<MicTestState>().stop();
     app.state::<crate::library::ClipboardExportState>().cancel();
-    app.state::<RuntimeState>()
-        .send(Cmd::Stop { announce: false });
-    app.exit(0);
+    if let Some(shutdown) = shutdown {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            shutdown.wait();
+            app.exit(0);
+        });
+    }
 }
 
 #[tauri::command]
@@ -331,7 +335,7 @@ pub(crate) fn reconcile_native_window<R: Runtime>(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn set_recording<R: Runtime>(
     app: AppHandle<R>,
     state: tauri::State<RuntimeState>,
@@ -340,7 +344,7 @@ pub(crate) fn set_recording<R: Runtime>(
     state.set_recording(app, recording)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn set_session_recording<R: Runtime>(
     app: AppHandle<R>,
     state: tauri::State<RuntimeState>,

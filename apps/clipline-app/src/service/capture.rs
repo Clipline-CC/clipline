@@ -83,6 +83,16 @@ pub(super) struct CadencedCapture<C> {
 }
 
 impl<C> CadencedCapture<C> {
+    pub(super) fn from_startup_frame(
+        inner: C,
+        fps: u32,
+        mut seed: Frame,
+        recording_t0: Instant,
+    ) -> Self {
+        seed.pts_s = recording_t0.elapsed().as_secs_f64();
+        Self::new(inner, fps, seed)
+    }
+
     pub(super) fn new(inner: C, fps: u32, seed: Frame) -> Self {
         let frame_interval_s = 1.0 / fps.max(1) as f64;
         let seed_pts_s = seed.pts_s;
@@ -225,6 +235,7 @@ pub(super) type LiveRecorder = Recorder<LiveCapture, Box<dyn Encoder>>;
 pub(super) enum MarkerSourceKind {
     Plugin,
     LegacyLeaguePoller,
+    None,
 }
 
 #[derive(Default)]
@@ -366,15 +377,17 @@ pub(super) fn marker_source_kind(opts: &ServiceOptions) -> MarkerSourceKind {
         .and_then(|game| game.identity.plugin_id());
     if crate::game_plugins::has_event_source(plugin_id) {
         MarkerSourceKind::Plugin
-    } else {
+    } else if opts.active_game.is_none() {
         MarkerSourceKind::LegacyLeaguePoller
+    } else {
+        MarkerSourceKind::None
     }
 }
 
 pub(super) fn spawn_marker_source(
     opts: &ServiceOptions,
     recording_t0: Instant,
-) -> Receiver<PollerMsg> {
+) -> Option<crate::markers::MarkerSource> {
     let league_game = opts.active_game.as_ref().filter(|game| {
         game.identity.plugin_id() == Some(crate::game_plugins::LEAGUE_OF_LEGENDS_ID)
     });
@@ -391,14 +404,14 @@ pub(super) fn spawn_marker_source(
                 .as_ref()
                 .and_then(|game| game.identity.plugin_id());
             crate::game_plugins::spawn_event_source(plugin_id, context)
-                .expect("marker source kind checked plugin event source")
         }
-        MarkerSourceKind::LegacyLeaguePoller => crate::markers::spawn(
+        MarkerSourceKind::LegacyLeaguePoller => Some(crate::markers::spawn(
             context.lol_url,
             context.recording_t0,
             context.league_game_executable,
             context.league_process_id,
-        ),
+        )),
+        MarkerSourceKind::None => None,
     }
 }
 
@@ -658,5 +671,41 @@ pub(super) fn audio_track(id: &str, track_index: u32, label: &str, kind: &str) -
         track_index,
         label: label.to_string(),
         kind: Some(kind.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod slice_tests {
+    use super::*;
+
+    #[test]
+    fn cadence_seed_uses_the_clock_after_startup() {
+        let started = Instant::now() - Duration::from_secs(3);
+        let seed = Frame {
+            pts_s: 0.01,
+            data: FrameData::Cpu(Vec::new()),
+        };
+        let capture = CadencedCapture::from_startup_frame((), 60, seed, started);
+        assert!(capture.next_pts_s.unwrap() >= 3.0);
+    }
+
+    #[test]
+    fn non_league_games_have_no_marker_poller() {
+        for identity in [
+            crate::game_identity::GameIdentity::built_in_plugin(crate::game_plugins::OSU_ID)
+                .unwrap(),
+            crate::game_identity::GameIdentity::custom("custom"),
+        ] {
+            let opts = ServiceOptions {
+                active_game: Some(ActiveGame {
+                    identity,
+                    name: "Game".into(),
+                    exe_path: None,
+                    process_id: None,
+                }),
+                ..ServiceOptions::default()
+            };
+            assert_eq!(marker_source_kind(&opts), MarkerSourceKind::None);
+        }
     }
 }

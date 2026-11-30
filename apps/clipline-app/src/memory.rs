@@ -225,11 +225,8 @@ fn with_process_handle(
             std::io::Error::last_os_error()
         ));
     }
-    let result = query(handle);
-    unsafe {
-        CloseHandle(handle);
-    }
-    result
+    let handle = crate::windows::OwnedHandle(handle);
+    query(handle.0)
 }
 
 fn query_process_private_working_set(handle: HANDLE) -> Result<u64, String> {

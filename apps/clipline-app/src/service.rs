@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clipline_capture::ffmpeg;
@@ -220,12 +221,88 @@ impl Default for ServiceOptions {
     }
 }
 
-pub fn spawn(opts: ServiceOptions) -> (Sender<Cmd>, Receiver<Event>) {
+type CompletionWaiter = (std::thread::ThreadId, Sender<()>);
+
+/// Completion survives command-sender removal and lets independent callers wait
+/// without holding the runtime lock.
+pub(crate) struct RecorderCompletion {
+    waiters: Mutex<Option<Vec<CompletionWaiter>>>,
+}
+
+pub(crate) struct RecorderCompletionGuard(Arc<RecorderCompletion>);
+
+impl RecorderCompletion {
+    pub(crate) fn pair() -> (Arc<Self>, RecorderCompletionGuard) {
+        let completion = Arc::new(Self {
+            waiters: Mutex::new(Some(Vec::new())),
+        });
+        (completion.clone(), RecorderCompletionGuard(completion))
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.waiters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none()
+    }
+
+    pub(crate) fn wait(&self, timeout: Duration) -> bool {
+        let (tx, rx) = mpsc::channel();
+        let id = std::thread::current().id();
+        {
+            let mut pending = self
+                .waiters
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(waiters) = pending.as_mut() else {
+                return true;
+            };
+            waiters.push((id, tx));
+        }
+        if rx.recv_timeout(timeout).is_ok() {
+            return true;
+        }
+        let mut pending = self
+            .waiters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(waiters) = pending.as_mut() {
+            waiters.retain(|(waiter, _)| *waiter != id);
+            false
+        } else {
+            true
+        }
+    }
+}
+
+impl Drop for RecorderCompletionGuard {
+    fn drop(&mut self) {
+        let pending = self
+            .0
+            .waiters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        for (_, waiter) in pending.into_iter().flatten() {
+            let _ = waiter.send(());
+        }
+    }
+}
+
+pub(crate) struct SpawnedRecorder {
+    pub(crate) commands: Sender<Cmd>,
+    pub(crate) events: Receiver<Event>,
+    pub(crate) completion: Arc<RecorderCompletion>,
+}
+
+pub(crate) fn spawn(opts: ServiceOptions) -> Result<SpawnedRecorder, String> {
+    let (completion, guard) = RecorderCompletion::pair();
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (event_tx, event_rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("clipline-recorder".into())
         .spawn(move || {
+            let _completion = guard;
             let mut opts = opts;
             let mut restarts = 0;
             loop {
@@ -254,8 +331,12 @@ pub fn spawn(opts: ServiceOptions) -> (Sender<Cmd>, Receiver<Event>) {
                 }
             }
         })
-        .expect("spawn recorder thread");
-    (cmd_tx, event_rx)
+        .map_err(|e| format!("spawn recorder thread: {e}"))?;
+    Ok(SpawnedRecorder {
+        commands: cmd_tx,
+        events: event_rx,
+        completion,
+    })
 }
 
 /// How one recorder run ended.
@@ -305,19 +386,22 @@ fn run(
     } else {
         1
     };
-    if let Some(event) = storage_quota_full_event(
-        events,
-        &clips_dir,
-        opts.disk_quota_bytes,
-        startup_reserve,
-        opts.auto_delete_when_over_quota,
-    ) {
-        let _ = events.send(event);
-        send_stopped(events);
-        return Ok(RunEnd::Stopped);
+    let mut saved_media_baseline_bytes = None;
+    if let Some(status) = storage_status_or_warn(&clips_dir, opts.disk_quota_bytes) {
+        let (status, blocked) = reconcile_storage_quota(
+            events,
+            &clips_dir,
+            status,
+            startup_reserve,
+            opts.auto_delete_when_over_quota,
+        );
+        if let Some(event) = blocked {
+            let _ = events.send(event);
+            send_stopped(events);
+            return Ok(RunEnd::Stopped);
+        }
+        saved_media_baseline_bytes = Some(status.total_bytes);
     }
-    let mut saved_media_baseline_bytes =
-        storage_status_or_warn(&clips_dir, opts.disk_quota_bytes).map(|status| status.total_bytes);
 
     let init = |e: &dyn std::fmt::Display| format!("init: {e}");
     let (device, _ctx) = d3d11::create_device().map_err(|e| init(&e))?;
@@ -393,11 +477,11 @@ fn run(
                 .ok_or_else(|| "disk replay cache was not prepared".to_string())?,
         },
     };
-    let cap = CadencedCapture::new(cap, opts.fps, first);
+    let audio_tracks = audio_sources_from_options(clock, &opts.audio, events);
+    let cap = CadencedCapture::from_startup_frame(cap, opts.fps, first, recording_t0);
     let mut rec = Recorder::new_with_replay_storage(cap, encoder, replay_storage)
         .map_err(|e| format!("replay cache: {e}"))?;
     prepared_replay.disarm();
-    let audio_tracks = audio_sources_from_options(clock, &opts.audio, events);
     let audio_track_metadata: Vec<ClipAudioTrack> = audio_tracks
         .iter()
         .map(|(_, track)| track.clone())
@@ -428,6 +512,9 @@ fn run(
     loop {
         let mut resized_to = None;
         let step = rec.step_with_frame(|frame| {
+            if !startup_resize.is_armed() {
+                return;
+            }
             if let FrameData::Gpu(texture) = &frame.data {
                 let size = d3d11::texture_size(texture);
                 if startup_resize.observe(size, Instant::now()) {
@@ -462,7 +549,7 @@ fn run(
             }
         }
 
-        while let Ok(msg) = marker_rx.try_recv() {
+        for msg in marker_rx.iter().flat_map(|source| source.events.try_iter()) {
             match msg {
                 PollerMsg::Event(event) => {
                     // GameEnd means the match is over even while the Live
@@ -648,7 +735,15 @@ fn run(
                                 },
                                 &opts,
                             );
-                            if status.clip_count > 0 {
+                            let inventory_known = status.clip_count > 0;
+                            let (status, blocked) = reconcile_storage_quota(
+                                events,
+                                &clips_dir,
+                                status,
+                                0,
+                                opts.auto_delete_when_over_quota,
+                            );
+                            if inventory_known {
                                 match full_session.as_ref() {
                                     Some(recording) => {
                                         if let Ok(metadata) =
@@ -664,16 +759,8 @@ fn run(
                                     }
                                 }
                             }
-                            if status.is_over_quota() {
-                                if let Some(event) = storage_quota_full_event(
-                                    events,
-                                    &clips_dir,
-                                    opts.disk_quota_bytes,
-                                    0,
-                                    opts.auto_delete_when_over_quota,
-                                ) {
-                                    let _ = events.send(event);
-                                }
+                            if let Some(event) = blocked {
+                                let _ = events.send(event);
                                 let _ = shutdown_recorder(
                                     &mut rec,
                                     &mut full_session,

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tauri::{
     AppHandle, Emitter, Runtime,
@@ -21,6 +21,11 @@ pub(crate) static CLOUD_SETTINGS_SAVE_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) struct RuntimeInner {
     pub(crate) tx: Option<Sender<Cmd>>,
+    pub(crate) recorder: Option<Arc<service::RecorderCompletion>>,
+    pub(crate) recorder_may_finalize_session: bool,
+    pub(crate) exiting: bool,
+    pub(crate) quit_requested: bool,
+    pub(crate) settings_restart_pending: bool,
     pub(crate) recording_generation: u64,
     pub(crate) recording_desired: bool,
     pub(crate) manual_full_session_desired: bool,
@@ -44,6 +49,25 @@ pub(crate) struct RuntimeInner {
     pub(crate) steam_prompt: super::steam_prompt::SteamPromptState,
 }
 
+pub(crate) struct RecorderShutdown {
+    tx: Option<Sender<Cmd>>,
+    recorder: Option<Arc<service::RecorderCompletion>>,
+    timeout: Duration,
+}
+
+impl RecorderShutdown {
+    pub(crate) fn wait(self) -> bool {
+        if let Some(tx) = self.tx {
+            let _ = tx.send(Cmd::Stop { announce: false });
+        }
+        let finished = self.recorder.is_none_or(|recorder| recorder.wait(self.timeout));
+        if !finished {
+            tracing::warn!(event = "recorder_shutdown_timed_out");
+        }
+        finished
+    }
+}
+
 impl RuntimeState {
     pub(crate) fn new(settings: AppSettings, lol_url: Option<String>) -> Self {
         Self::from_parts(None, settings, lol_url)
@@ -57,6 +81,11 @@ impl RuntimeState {
     pub(crate) fn from_parts(tx: Option<Sender<Cmd>>, settings: AppSettings, lol_url: Option<String>) -> Self {
         let mut inner = RuntimeInner {
             tx: None,
+            recorder: None,
+            recorder_may_finalize_session: false,
+            exiting: false,
+            quit_requested: false,
+            settings_restart_pending: false,
             recording_generation: 0,
             recording_desired: false,
             manual_full_session_desired: false,
@@ -86,6 +115,100 @@ impl RuntimeState {
         inner.tx = Some(tx);
         inner.last_save_request = None;
         inner.recording_generation
+    }
+
+    /// The completion slot stays occupied after Stop, quota, or a timeout
+    /// until the recorder thread finishes releasing its media and capture handles.
+    pub(crate) fn recorder_available(inner: &mut RuntimeInner) -> bool {
+        if inner
+            .recorder
+            .as_ref()
+            .is_some_and(|recorder| recorder.is_finished())
+        {
+            inner.recorder = None;
+        }
+        !inner.exiting && inner.tx.is_none() && inner.recorder.is_none()
+    }
+
+    pub(crate) fn spawn_recorder(
+        inner: &mut RuntimeInner,
+        options: service::ServiceOptions,
+    ) -> Result<(Receiver<Event>, u64), String> {
+        if inner.settings_restart_pending || !Self::recorder_available(inner) {
+            return Err("the previous recorder is still shutting down".into());
+        }
+        let full_session = options.recording_mode == service::RecordingMode::FullSession;
+        let service::SpawnedRecorder {
+            commands,
+            events,
+            completion,
+        } = service::spawn(options)?;
+        inner.recorder = Some(completion);
+        inner.recorder_may_finalize_session = full_session;
+        let generation = Self::install_recording_sender(inner, commands);
+        Ok((events, generation))
+    }
+
+    pub(crate) fn retirement_deadline(inner: &RuntimeInner) -> Duration {
+        Duration::from_secs(if inner.recorder_may_finalize_session {
+            30
+        } else {
+            5
+        })
+    }
+
+    /// Record Quit even when the updater already owns the bounded wait.
+    pub(crate) fn prepare_exit(&self, quit_requested: bool) -> Option<RecorderShutdown> {
+        let mut inner = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.quit_requested |= quit_requested;
+        if inner.exiting {
+            return None;
+        }
+        inner.exiting = true;
+        inner.recording_generation = inner.recording_generation.wrapping_add(1);
+        Self::record_stopped_status(&mut inner);
+        Some(RecorderShutdown {
+            tx: inner.tx.take(),
+            recorder: inner.recorder.clone(),
+            timeout: Self::retirement_deadline(&inner),
+        })
+    }
+
+    pub(crate) fn shutdown_for_exit(&self) -> Option<bool> {
+        self.prepare_exit(true).map(RecorderShutdown::wait)
+    }
+
+    pub(crate) fn quit_requested(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .quit_requested
+    }
+
+    pub(crate) fn update_exit_failed(
+        &self,
+        exit: impl FnOnce(),
+    ) -> Option<(Option<Arc<service::RecorderCompletion>>, u64)> {
+        let mut inner = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if inner.quit_requested {
+            drop(inner);
+            exit();
+            return None;
+        }
+        inner.exiting = false;
+        inner
+            .recording_desired
+            .then(|| (inner.recorder.clone(), inner.recording_generation))
+    }
+
+    pub(crate) fn accept_service_channel_closed(&self, generation: u64) {
+        self.accept_service_status(generation, false);
     }
 
     pub(crate) fn accept_service_status(&self, generation: u64, recording: bool) -> bool {
@@ -143,10 +266,27 @@ impl RuntimeState {
         true
     }
 
-    pub(crate) fn observe_runtime_event(&self, event: &Event) {
+    pub(crate) fn observe_runtime_event(&self, generation: u64, event: &Event) -> bool {
         let Ok(mut inner) = self.0.lock() else {
-            return;
+            return false;
         };
+        if generation != inner.recording_generation
+            && matches!(
+                event,
+                Event::Status { .. } | Event::Error { .. } | Event::BookmarkAdded { .. }
+            )
+        {
+            return false;
+        }
+        Self::record_runtime_event(&mut inner, event);
+        true
+    }
+
+    pub(crate) fn record_stopped_status(inner: &mut RuntimeInner) {
+        Self::record_runtime_event(inner, &stopped_status());
+    }
+
+    fn record_runtime_event(inner: &mut RuntimeInner, event: &Event) {
         match event {
             Event::Status {
                 recording,
@@ -221,6 +361,39 @@ impl RuntimeState {
             encoder: status.encoder.clone(),
             capture_backend: status.capture_backend.clone(),
         })
+    }
+
+    pub(crate) fn detection_snapshot(&self) -> (crate::settings::GameSettings, bool) {
+        let Ok(inner) = self.0.lock() else {
+            return (Default::default(), false);
+        };
+        let games = &inner.settings.games;
+        let custom_games = games
+            .custom_games
+            .iter()
+            .map(|game| crate::settings::CustomGameSettings {
+                id: game.id.clone(),
+                name: game.name.clone(),
+                enabled: game.enabled,
+                exe_name: game.exe_name.clone(),
+                process_path: game.process_path.clone(),
+                window_title: game.window_title.clone(),
+                recording_mode: game.recording_mode,
+                legacy_ids: Vec::new(),
+                icon: None,
+            })
+            .collect();
+        (
+            crate::settings::GameSettings {
+                auto_detect: games.auto_detect,
+                pause_when_no_game: games.pause_when_no_game,
+                auto_detect_steam_launches: games.auto_detect_steam_launches,
+                plugins: games.plugins.clone(),
+                custom_games,
+                ignored_steam_games: games.ignored_steam_games.clone(),
+            },
+            inner.recording_desired && !inner.exiting && inner.settings.league.has_gate(),
+        )
     }
 
     pub(crate) fn current_game_detection_for_replay(&self) -> Option<GameDetectionEvent> {
@@ -324,6 +497,9 @@ impl RuntimeState {
         };
         let old_tx = inner.tx.take();
         inner.recording_generation = inner.recording_generation.wrapping_add(1);
+        if next_options.is_none() {
+            Self::record_stopped_status(inner);
+        }
         let generation = inner.recording_generation;
         inner.last_save_request = None;
         Ok(PreparedServiceRestart {
@@ -367,6 +543,7 @@ impl RuntimeState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn install_prepared_service_restart(
         inner: &mut RuntimeInner,
         generation: u64,
@@ -391,21 +568,12 @@ impl RuntimeState {
         let waiting_generation = prepared.waiting_generation;
         let stopped_without_replacement =
             prepared.old_tx.is_some() && prepared.replacement.is_none() && !waiting_for_game;
-        if let Some(tx) = prepared.old_tx {
-            let _ = tx.send(Cmd::Stop { announce: false });
-        }
-        if let Some((options, restart_generation)) = prepared.replacement {
-            let (tx, rx) = service::spawn(options);
-            let installed = {
-                let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
-                Self::install_prepared_service_restart(&mut inner, restart_generation, tx)
-            };
-            match installed {
-                Ok(generation) => pump_events(app.clone(), rx, generation),
-                Err(tx) => {
-                    let _ = tx.send(Cmd::Stop { announce: false });
-                }
-            }
+        if let Some((events, generation)) =
+            self.complete_service_restart(prepared, Self::spawn_recorder, |recorder, generation| {
+                Self::resume_after_failed_restart(app.clone(), Some(recorder), generation);
+            })?
+        {
+            pump_events(app.clone(), events, generation);
         }
         if stopped_without_replacement {
             // The old service was stopped and nothing replaced it without a
@@ -422,6 +590,48 @@ impl RuntimeState {
         }
         Ok(())
     }
+
+    fn complete_service_restart<T>(
+        &self,
+        prepared: PreparedServiceRestart,
+        spawn: impl FnOnce(&mut RuntimeInner, service::ServiceOptions) -> Result<T, String>,
+        on_timeout: impl FnOnce(Arc<service::RecorderCompletion>, u64),
+    ) -> Result<Option<T>, String> {
+        if let Some(tx) = prepared.old_tx {
+            let _ = tx.send(Cmd::Stop { announce: false });
+        }
+        let Some((_, generation)) = prepared.replacement else {
+            return Ok(None);
+        };
+        let (recorder, timeout) = {
+            let inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
+            if inner.recording_generation != generation
+                || inner.settings_restart_pending
+                || inner.exiting
+            {
+                return Ok(None);
+            }
+            (inner.recorder.clone(), Self::retirement_deadline(&inner))
+        };
+        if let Some(recorder) = recorder.filter(|recorder| !recorder.wait(timeout)) {
+            on_timeout(recorder, generation);
+            return Err("timed out waiting for the previous recorder to finish".into());
+        }
+        let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
+        if inner.recording_generation != generation
+            || !inner.recording_desired
+            || inner.quota_blocked.is_some()
+            || inner.exiting
+            || inner.settings_restart_pending
+            || !(inner.manual_full_session_desired || automatic_start_allowed(&inner, &inner.settings))
+        {
+            return Ok(None);
+        }
+        // The user can end a manual session while the previous writer flushes.
+        let mut options = Self::options(&inner)?;
+        options.recover_abandoned_recordings = false;
+        spawn(&mut inner, options).map(Some)
+    }
 }
 
 #[cfg(test)]
@@ -431,6 +641,242 @@ mod tests {
     use crate::settings::{GameRecordingMode};
     use std::path::Path;
     use std::sync::mpsc;
+
+    #[test]
+    fn replacement_waits_for_the_retiring_recorder_to_release_its_resources() {
+        let (tx, rx) = mpsc::channel();
+        let state = RuntimeState::with_sender(tx, AppSettings::default(), None);
+        let (completion, guard) = service::RecorderCompletion::pair();
+        let prepared = {
+            let mut inner = state.0.lock().unwrap();
+            inner.recorder = Some(completion);
+            RuntimeState::prepare_service_restart(&mut inner).unwrap()
+        };
+        std::thread::scope(|threads| {
+            let state = &state;
+            threads.spawn(move || {
+                let _guard = guard;
+                assert!(matches!(rx.recv().unwrap(), Cmd::Stop { announce: false }));
+                assert!(state.0.lock().unwrap().tx.is_none());
+            });
+            let spawned = state
+                .complete_service_restart(
+                    prepared,
+                    |inner, _| {
+                        assert!(RuntimeState::recorder_available(inner));
+                        Ok(())
+                    },
+                    |_, _| panic!("retirement unexpectedly timed out"),
+                )
+                .unwrap();
+            assert_eq!(spawned, Some(()));
+        });
+    }
+
+    #[test]
+    fn retirement_uses_current_session_intent_for_replacement() {
+        let (tx, _rx) = mpsc::channel();
+        let state = RuntimeState::with_sender(tx, AppSettings::default(), None);
+        let prepared = {
+            let mut inner = state.0.lock().unwrap();
+            inner.manual_full_session_desired = true;
+            let prepared = RuntimeState::prepare_service_restart(&mut inner).unwrap();
+            assert!(matches!(
+                prepared.replacement.as_ref().map(|(options, _)| options.recording_mode),
+                Some(service::RecordingMode::FullSession)
+            ));
+            RuntimeState::prepare_manual_session_stop(&mut inner).unwrap();
+            prepared
+        };
+        assert!(matches!(
+            state.complete_service_restart(
+                prepared,
+                |_, options| Ok(options.recording_mode),
+                |_, _| panic!("retirement unexpectedly timed out"),
+            ),
+            Ok(Some(service::RecordingMode::ReplaysOnly))
+        ));
+    }
+
+    #[test]
+    fn shutdown_sends_stop_and_waits_for_finalization_once() {
+        let (tx, rx) = mpsc::channel();
+        let state = RuntimeState::with_sender(tx, AppSettings::default(), None);
+        let (completion, guard) = service::RecorderCompletion::pair();
+        state.0.lock().unwrap().recorder = Some(completion);
+        let finalized = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|threads| {
+            let state = &state;
+            let finalized = &finalized;
+            threads.spawn(move || {
+                let _guard = guard;
+                assert!(matches!(rx.recv().unwrap(), Cmd::Stop { announce: false }));
+                // The recorder can take this lock while the shutdown caller waits.
+                let _inner = state.0.lock().unwrap();
+                finalized.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            assert_eq!(state.shutdown_for_exit(), Some(true));
+            assert!(finalized.load(std::sync::atomic::Ordering::Relaxed));
+            assert_eq!(state.shutdown_for_exit(), None);
+        });
+    }
+
+    #[test]
+    fn failed_update_honors_quit_requested_during_recorder_shutdown() {
+        for shutdown_times_out in [true, false] {
+            let (tx, rx) = mpsc::channel();
+            let state = RuntimeState::with_sender(tx, AppSettings::default(), None);
+            let (completion, guard) = service::RecorderCompletion::pair();
+            state.0.lock().unwrap().recorder = Some(completion);
+            let mut shutdown = state.prepare_exit(false).unwrap();
+            assert!(!state.quit_requested());
+
+            assert!(state.prepare_exit(true).is_none());
+            assert!(state.quit_requested());
+            let _pending_recorder = shutdown_times_out.then_some(guard);
+            shutdown.timeout = Duration::ZERO;
+            assert_eq!(shutdown.wait(), !shutdown_times_out);
+            assert!(matches!(rx.recv().unwrap(), Cmd::Stop { announce: false }));
+
+            let mut exited = false;
+            assert!(state.update_exit_failed(|| exited = true).is_none());
+            assert!(exited);
+            assert!(state.0.lock().unwrap().exiting);
+        }
+    }
+
+    #[test]
+    fn failed_update_releases_exit_and_keeps_armed_recorder_recovery() {
+        let state = RuntimeState::new(AppSettings::default(), None);
+        let (completion, _guard) = service::RecorderCompletion::pair();
+        {
+            let mut inner = state.0.lock().unwrap();
+            inner.exiting = true;
+            inner.recording_desired = true;
+            inner.recording_generation = 5;
+            inner.recorder = Some(completion.clone());
+        }
+
+        let unexpected_exit = || panic!("quit was not requested");
+        let (retiring, generation) = state
+            .update_exit_failed(unexpected_exit)
+            .expect("recording is armed");
+        assert_eq!(generation, 5);
+        assert!(Arc::ptr_eq(&retiring.unwrap(), &completion));
+        assert!(!state.0.lock().unwrap().exiting);
+
+        state.stop_recording().unwrap();
+        assert!(state.update_exit_failed(unexpected_exit).is_none());
+    }
+
+    #[test]
+    fn timed_out_retirement_blocks_start_until_recorder_completes() {
+        let state = RuntimeState::new(AppSettings::default(), None);
+        let (completion, guard) = service::RecorderCompletion::pair();
+        let mut inner = state.0.lock().unwrap();
+        inner.recorder = Some(completion.clone());
+        assert!(!completion.wait(std::time::Duration::ZERO));
+        assert!(!RuntimeState::recorder_available(&mut inner));
+        drop(guard);
+        assert!(completion.wait(std::time::Duration::ZERO));
+        assert!(RuntimeState::recorder_available(&mut inner));
+    }
+
+    #[test]
+    fn detector_snapshot_excludes_custom_game_icons() {
+        let mut settings = AppSettings::default();
+        settings
+            .games
+            .custom_games
+            .push(crate::settings::CustomGameSettings {
+                id: "game".into(),
+                name: "Game".into(),
+                enabled: true,
+                legacy_ids: vec![],
+                exe_name: "game.exe".into(),
+                process_path: None,
+                window_title: String::new(),
+                recording_mode: GameRecordingMode::FullSession,
+                icon: Some("large image".into()),
+            });
+        let state = RuntimeState::new(settings, None);
+        let (games, _) = state.detection_snapshot();
+        assert_eq!(games.custom_games[0].exe_name, "game.exe");
+        assert!(games.custom_games[0].icon.is_none());
+        assert!(state.0.lock().unwrap().settings.games.custom_games[0]
+            .icon
+            .is_some());
+    }
+
+    #[test]
+    fn stale_diagnostics_do_not_overwrite_current_recorder_status() {
+        let (tx, _rx) = mpsc::channel();
+        let state = RuntimeState::with_sender(tx, AppSettings::default(), None);
+        let generation = state.0.lock().unwrap().recording_generation;
+        assert!(state.observe_runtime_event(generation, &waiting_for_game_status()));
+        assert!(!state.observe_runtime_event(generation - 1, &stopped_status()));
+        assert!(!state.observe_runtime_event(
+            generation - 1,
+            &Event::Error {
+                message: "stale".into()
+            }
+        ));
+        assert!(state.observe_runtime_event(
+            generation - 1,
+            &Event::Saved {
+                path: "retired.mp4".into(),
+                seconds: 10.0,
+                recording_start_unix: None,
+                recording_end_unix: None,
+                full_session: true,
+                markers: 1,
+                storage_total_bytes: 42,
+                storage_quota_bytes: None,
+                storage_over_quota: false,
+            }
+        ));
+        let inner = state.0.lock().unwrap();
+        assert_eq!(inner.last_storage_status.as_ref().unwrap().total_bytes, 42);
+        assert!(
+            inner
+                .last_recorder_status
+                .as_ref()
+                .unwrap()
+                .waiting_for_game
+        );
+        assert!(!inner.recent_recorder_error);
+    }
+
+    #[test]
+    fn stopping_recording_replays_stopped_status_and_ignores_retired_recorder() {
+        let (tx, _rx) = mpsc::channel();
+        let state = RuntimeState::with_sender(tx, AppSettings::default(), None);
+        let generation = state.0.lock().unwrap().recording_generation;
+        let active_status = Event::Status {
+            recording: true,
+            waiting_for_game: false,
+            segments: 3,
+            buffered_s: 12.0,
+            buffered_mb: 4.0,
+            full_session: true,
+            encoder: "mft-h264".into(),
+            capture_backend: "wgc".into(),
+        };
+        assert!(state.observe_runtime_event(generation, &active_status));
+
+        assert!(!state.stop_recording().unwrap());
+        assert!(!state.observe_runtime_event(generation, &active_status));
+        assert!(matches!(
+            state.durable_recorder_status_for_replay(),
+            Some(Event::Status {
+                recording: false,
+                waiting_for_game: false,
+                full_session: false,
+                segments: 0,
+                ..
+            })
+        ));
+    }
 
     #[test]
     fn durable_recorder_status_prefers_waiting_then_last_status() {
@@ -672,6 +1118,11 @@ mod tests {
     fn active_full_session_game_sets_service_recording_mode() {
         let inner = RuntimeInner {
             tx: None,
+            recorder: None,
+            recorder_may_finalize_session: false,
+            exiting: false,
+            quit_requested: false,
+            settings_restart_pending: false,
             recording_generation: 0,
             recording_desired: false,
             manual_full_session_desired: false,
@@ -723,6 +1174,11 @@ mod tests {
     fn active_built_in_game_sets_service_plugin_id_for_event_sources() {
         let inner = RuntimeInner {
             tx: None,
+            recorder: None,
+            recorder_may_finalize_session: false,
+            exiting: false,
+            quit_requested: false,
+            settings_restart_pending: false,
             recording_generation: 0,
             recording_desired: false,
             manual_full_session_desired: false,

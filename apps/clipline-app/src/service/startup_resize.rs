@@ -32,11 +32,19 @@ impl StartupResizeWatch {
         }
     }
 
+    pub(super) fn is_armed(&self) -> bool {
+        self.armed
+    }
+
     /// Feed each captured frame's size. True once the recording should
     /// restart at `size`.
     pub(super) fn observe(&mut self, size: (u32, u32), now: Instant) -> bool {
-        if !self.armed || size == self.encoded {
+        if !self.armed {
+            return false;
+        }
+        if size == self.encoded {
             self.pending = None;
+            self.armed = now.duration_since(self.started) < STARTUP_RESIZE_WINDOW;
             return false;
         }
         match self.pending {
@@ -44,7 +52,7 @@ impl StartupResizeWatch {
                 now.duration_since(since) >= STARTUP_RESIZE_SETTLE
             }
             _ => {
-                if now.duration_since(self.started) > STARTUP_RESIZE_WINDOW {
+                if now.duration_since(self.started) >= STARTUP_RESIZE_WINDOW {
                     // Gameplay, not startup: keep today's behaviour.
                     self.armed = false;
                     return false;
@@ -74,6 +82,14 @@ mod tests {
         for second in 0..30 {
             assert!(!watch.observe(FULLSCREEN, at(start, second as f64)));
         }
+    }
+
+    #[test]
+    fn unchanged_frames_disarm_the_watch_at_the_startup_deadline() {
+        let start = Instant::now();
+        let mut watch = StartupResizeWatch::new(FULLSCREEN, start, true);
+        assert!(!watch.observe(FULLSCREEN, start + STARTUP_RESIZE_WINDOW));
+        assert!(!watch.armed);
     }
 
     #[test]

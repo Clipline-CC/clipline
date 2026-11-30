@@ -712,7 +712,7 @@ fn clips_dir_resolved_with_probe(
 
         assert_eq!(
             marker_source_kind(&opts),
-            MarkerSourceKind::LegacyLeaguePoller
+            MarkerSourceKind::None
         );
     }
 
@@ -2010,7 +2010,11 @@ fn clips_dir_resolved_with_probe(
     ) -> ResizeRun {
         let media = clipline_test_utils::TestDir::new("clipline-service", "startup-resize");
         let window = ProbeWindow::open(1280, 720);
-        let (cmd_tx, events) = super::spawn(super::ServiceOptions {
+        let super::SpawnedRecorder {
+            commands: cmd_tx,
+            events,
+            ..
+        } = super::spawn(super::ServiceOptions {
             capture_source: super::CaptureSource::WindowHandle {
                 hwnd: window.hwnd,
                 title: "Clipline resize probe".into(),
@@ -2019,7 +2023,8 @@ fn clips_dir_resolved_with_probe(
             recording_mode: mode,
             recover_abandoned_recordings: false,
             ..super::ServiceOptions::default()
-        });
+        })
+        .unwrap();
         let mut seen = SeenEvents::default();
         // Time everything from the first recording status, not from spawn,
         // so device and encoder start-up can't eat the startup window.

@@ -12,6 +12,7 @@ use crate::tracker::EventTracker;
 pub struct PollBatch {
     pub events: Vec<GameEvent>,
     pub new_match: bool,
+    pub game_time_s: f64,
 }
 
 /// One poll of the Live Client Data API (ddoc §5a, poll cadence ~1–2 Hz):
@@ -67,5 +68,55 @@ pub async fn poll_once_with_continuity(
             Ok(ev)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(PollBatch { events, new_match })
+    Ok(PollBatch {
+        events,
+        new_match,
+        game_time_s,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use httpmock::prelude::*;
+
+    #[tokio::test]
+    async fn summary_reuses_the_ticks_game_time() {
+        let server = MockServer::start_async().await;
+        let stats = server
+            .mock_async(|when, then| {
+                when.path("/liveclientdata/gamestats");
+                then.json_body(serde_json::json!({"gameTime": 123.5}));
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.path("/liveclientdata/eventdata");
+                then.json_body(serde_json::json!({"Events": []}));
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.path("/liveclientdata/playerlist");
+                then.json_body(serde_json::json!([{"summonerName": "Me", "championName": "Ahri"}]));
+            })
+            .await;
+        let client = LiveClient::new(server.base_url()).unwrap();
+        let batch = poll_once_with_continuity(
+            &client,
+            &mut EventTracker::default(),
+            "Me",
+            Instant::now(),
+            0.0,
+        )
+        .await
+        .unwrap();
+        let summary = client
+            .player_summary_at("Me", batch.game_time_s)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(summary.game_time_s, Some(123));
+        stats.assert_calls_async(1).await;
+    }
 }

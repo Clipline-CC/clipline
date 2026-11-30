@@ -1,4 +1,5 @@
-
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use tauri::{
     AppHandle, Manager, Runtime,
 };
@@ -9,6 +10,17 @@ use crate::settings::{
     is_global_shortcut_hotkey, parse_hotkey, AppSettings,
 };
 use super::*;
+
+pub(crate) static HOTKEY_SETTINGS_LOCK: Mutex<()> = Mutex::new(());
+static CAPTURE_REQUEST: AtomicU64 = AtomicU64::new(0);
+
+fn next_capture_request() -> u64 {
+    CAPTURE_REQUEST.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+}
+
+fn is_current_capture_request(request: u64) -> bool {
+    CAPTURE_REQUEST.load(Ordering::Relaxed) == request
+}
 
 /// Brings the OS registrations in line with the configured global shortcuts:
 /// registers shortcuts new in `new`, unregisters ones dropped from `old`.
@@ -109,12 +121,16 @@ pub(crate) fn effective_global_hotkeys(
     }
 }
 
-pub(crate) fn apply_hotkey_capture_active<R: Runtime>(
+fn apply_hotkey_capture_active<R: Runtime>(
     app: &AppHandle<R>,
-    state: &RuntimeState,
     active: bool,
+    request: u64,
 ) -> Result<(), String> {
-    let settings = state.settings();
+    let _guard = HOTKEY_SETTINGS_LOCK.lock().map_err(|_| "hotkey settings lock poisoned")?;
+    if !is_current_capture_request(request) {
+        return Ok(());
+    }
+    let settings = app.state::<RuntimeState>().settings();
     let previous = crate::hotkeys::actions_paused();
     let old = effective_global_hotkeys(&settings, previous)?;
     let new = effective_global_hotkeys(&settings, active)?;
@@ -150,22 +166,25 @@ pub(crate) fn commit_hotkey_capture_pause<T>(
 }
 
 pub(crate) fn resume_hotkeys_after_ui_gone<R: Runtime>(app: &AppHandle<R>) {
-    if !crate::hotkeys::actions_paused() {
-        return;
-    }
-    if let Err(error) = apply_hotkey_capture_active(app, &app.state::<RuntimeState>(), false) {
-        tracing::warn!(event = "hotkey_capture_resume_failed", error = %error);
-        log_diagnostic(format!("resume hotkeys after UI gone: {error}"));
-    }
+    let request = next_capture_request();
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = apply_hotkey_capture_active(&app, false, request) {
+            tracing::warn!(event = "hotkey_capture_resume_failed", error = %error);
+            log_diagnostic(format!("resume hotkeys after UI gone: {error}"));
+        }
+    });
 }
 
 #[tauri::command]
-pub(crate) fn set_hotkey_capture_active<R: Runtime>(
+pub(crate) async fn set_hotkey_capture_active<R: Runtime>(
     app: AppHandle<R>,
-    state: tauri::State<RuntimeState>,
     active: bool,
 ) -> Result<(), String> {
-    apply_hotkey_capture_active(&app, &state, active)
+    let request = next_capture_request();
+    tauri::async_runtime::spawn_blocking(move || apply_hotkey_capture_active(&app, active, request))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 pub(crate) fn save_hotkey_label(settings: &AppSettings) -> String {
@@ -175,6 +194,14 @@ pub(crate) fn save_hotkey_label(settings: &AppSettings) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_ui_cleanup_is_superseded_by_a_new_capture_request() {
+        let cleanup = next_capture_request();
+        let capture = next_capture_request();
+        assert!(!is_current_capture_request(cleanup));
+        assert!(is_current_capture_request(capture));
+    }
 
     #[test]
     fn sync_global_hotkeys_skips_unregister_when_old_shortcut_is_stale() {

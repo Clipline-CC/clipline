@@ -7,14 +7,14 @@
 //! ingestion stays behind built-in capability names.
 
 use std::path::PathBuf;
-use std::sync::{mpsc::Receiver, OnceLock};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use clipline_capture::windows::CapturableWindow;
 use clipline_events::GameId;
 use serde::{Deserialize, Serialize};
 
-use crate::markers::PollerMsg;
+use crate::markers::MarkerSource;
 use crate::settings::{
     GamePluginReviewSettings, GamePluginSettings, GameRecordingMode, GameSettings,
 };
@@ -23,7 +23,7 @@ pub use crate::game_identity::{LEAGUE_OF_LEGENDS_ID, OSU_ID};
 pub const LEAGUE_LIVE_CLIENT_EVENT_SOURCE: &str = "league_live_client";
 pub const GAME_PROFILE_SCHEMA_VERSION: u32 = 1;
 
-pub type EventSourceSpawner = fn(GameEventSourceContext) -> Receiver<PollerMsg>;
+pub type EventSourceSpawner = fn(GameEventSourceContext) -> MarkerSource;
 
 #[derive(Clone, Debug)]
 pub struct GameEventSourceContext {
@@ -451,7 +451,7 @@ pub fn has_event_source(profile_id: Option<&str>) -> bool {
 pub fn spawn_event_source(
     profile_id: Option<&str>,
     context: GameEventSourceContext,
-) -> Option<Receiver<PollerMsg>> {
+) -> Option<MarkerSource> {
     let id = profile_id?;
     let profile = all().iter().find(|profile| profile.id() == id)?;
     let spawn = profile
@@ -750,12 +750,10 @@ const OSU_PROFILE_MANIFEST_JSON: &str = r#"{
 }"#;
 
 mod league_of_legends {
-    use std::sync::mpsc::Receiver;
-
     use super::GameEventSourceContext;
-    use crate::markers::PollerMsg;
+    use crate::markers::MarkerSource;
 
-    pub fn spawn_event_source(context: GameEventSourceContext) -> Receiver<PollerMsg> {
+    pub fn spawn_event_source(context: GameEventSourceContext) -> MarkerSource {
         crate::markers::spawn(
             context.lol_url,
             context.recording_t0,

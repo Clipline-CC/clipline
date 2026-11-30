@@ -10,7 +10,9 @@ use tauri_plugin_global_shortcut::Shortcut;
 
 use crate::games::DetectedGame;
 use crate::osu_enrichment::OsuTitleEvent;
-use crate::service::{self, Cmd, Event};
+use crate::service::{Cmd, Event};
+#[cfg(test)]
+use crate::service;
 use crate::settings::AppSettings;
 use crate::util::unix_now_i64;
 use super::*;
@@ -73,12 +75,18 @@ impl RuntimeState {
         auto_delete: bool,
         announce: bool,
     ) -> Result<bool, String> {
-        let (required_bytes, still_stopping) = {
+        let (required_bytes, still_stopping, generation) = {
             let inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
             match inner.quota_blocked.as_ref() {
-                Some(Event::StorageQuotaFull { required_bytes, .. }) => {
-                    (*required_bytes, inner.tx.is_some())
-                }
+                Some(Event::StorageQuotaFull { required_bytes, .. }) => (
+                    *required_bytes,
+                    inner.tx.is_some()
+                        || inner
+                            .recorder
+                            .as_ref()
+                            .is_some_and(|recorder| !recorder.is_finished()),
+                    inner.recording_generation,
+                ),
                 _ => return Ok(true),
             }
         };
@@ -121,7 +129,9 @@ impl RuntimeState {
             };
             {
                 let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
-                inner.quota_blocked = Some(event.clone());
+                if !Self::commit_quota_recheck(&mut inner, generation, Some(event.clone())) {
+                    return Ok(inner.quota_blocked.is_none());
+                }
             }
             if announce {
                 let _ = app.emit("storage-quota-full", event);
@@ -131,14 +141,28 @@ impl RuntimeState {
 
         let should_restart = {
             let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
-            inner.quota_blocked = None;
+            if !Self::commit_quota_recheck(&mut inner, generation, None) {
+                return Ok(inner.quota_blocked.is_none());
+            }
             inner.recording_desired
         };
         let _ = app.emit("storage-quota-resolved", ());
         if should_restart {
-            self.start_recording(app)?;
+            self.start_recording_if_current(app, Some(generation))?;
         }
         Ok(true)
+    }
+
+    fn commit_quota_recheck(
+        inner: &mut RuntimeInner,
+        generation: u64,
+        blocked: Option<Event>,
+    ) -> bool {
+        if inner.recording_generation != generation || inner.quota_blocked.is_none() {
+            return false;
+        }
+        inner.quota_blocked = blocked;
+        true
     }
 
     /// True only when the recorder actually received `cmd`. A stopped recorder
@@ -164,7 +188,13 @@ impl RuntimeState {
         let end = end.unwrap_or_else(unix_now_i64);
         self.0
             .lock()
-            .map(|inner| filter_osu_title_events(&inner.osu_title_events, start, end))
+            .map(|inner| {
+                crate::osu_enrichment::carry_forward_title(
+                    &inner.osu_title_events,
+                    start,
+                    filter_osu_title_events(&inner.osu_title_events, start, end),
+                )
+            })
             .unwrap_or_default()
     }
 
@@ -326,22 +356,38 @@ impl RuntimeState {
     }
 
     pub(crate) fn start_recording<R: Runtime>(&self, app: AppHandle<R>) -> Result<bool, String> {
+        self.start_recording_if_current(app, None)
+    }
+
+    fn start_recording_if_current<R: Runtime>(
+        &self,
+        app: AppHandle<R>,
+        generation: Option<u64>,
+    ) -> Result<bool, String> {
         let (started, blocked) = {
             let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
+            if generation.is_some_and(|generation| {
+                generation != inner.recording_generation || !inner.recording_desired
+            }) {
+                return Ok(false);
+            }
             if inner.tx.is_some() {
                 return Ok(true);
             }
-            inner.recording_desired = true;
-            inner.last_save_request = None;
+            if inner.exiting || inner.settings_restart_pending {
+                return Err("the recorder is shutting down".into());
+            }
             if let Some(event) = inner.quota_blocked.clone() {
+                inner.recording_desired = true;
                 (None, Some(event))
             } else if inner.manual_full_session_desired
                 || automatic_start_allowed(&inner, &inner.settings)
             {
-                let (tx, rx) = service::spawn(Self::options(&inner)?);
-                let generation = Self::install_recording_sender(&mut inner, tx);
-                (Some((rx, generation)), None)
+                let options = Self::options(&inner)?;
+                (Some(Self::spawn_recorder(&mut inner, options)?), None)
             } else {
+                inner.recording_desired = true;
+                inner.last_save_request = None;
                 (None, None)
             }
         };
@@ -368,6 +414,7 @@ impl RuntimeState {
             inner.recording_desired = false;
             inner.manual_full_session_desired = false;
             inner.recording_generation = inner.recording_generation.wrapping_add(1);
+            Self::record_stopped_status(&mut inner);
             let tx = inner.tx.take();
             inner.last_save_request = None;
             tx
@@ -384,13 +431,14 @@ impl RuntimeState {
         recording: bool,
     ) -> Result<bool, String> {
         if !recording {
-            let (tx, restart) = {
+            let (session_stopped, restart) = {
                 let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
-                Self::prepare_manual_session_stop(&mut inner)?
+                let (tx, restart) = Self::prepare_manual_session_stop(&mut inner)?;
+                (
+                    tx.is_none_or(|tx| tx.send(Cmd::StopFullSession).is_ok()),
+                    restart,
+                )
             };
-            let session_stopped = tx
-                .map(|tx| tx.send(Cmd::StopFullSession).is_ok())
-                .unwrap_or(true);
             if let Some(prepared) = restart {
                 self.finish_service_restart(app, prepared)?;
             }
@@ -400,25 +448,29 @@ impl RuntimeState {
             return Ok(false);
         }
 
-        let (started, existing, blocked) = {
+        let (started, blocked) = {
             let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
+            if inner.exiting || inner.settings_restart_pending {
+                return Err("the recorder is shutting down".into());
+            }
+            if inner.tx.is_none() && !Self::recorder_available(&mut inner) {
+                return Err("the previous recorder is still shutting down".into());
+            }
             if let Some(event) = Self::arm_manual_session_unless_blocked(&mut inner) {
-                (None, None, Some(event))
-            } else if let Some(tx) = inner.tx.clone() {
-                (None, Some(tx), None)
+                (None, Some(event))
+            } else if let Some(tx) = inner.tx.as_ref() {
+                tx.send(Cmd::StartFullSession)
+                    .map_err(|_| "recorder stopped before the session could start")?;
+                inner.recorder_may_finalize_session = true;
+                (None, None)
             } else {
-                let (tx, rx) = service::spawn(Self::options(&inner)?);
-                let generation = Self::install_recording_sender(&mut inner, tx);
-                (Some((rx, generation)), None, None)
+                let options = Self::options(&inner)?;
+                (Some(Self::spawn_recorder(&mut inner, options)?), None)
             }
         };
         if let Some(event) = blocked {
             let _ = app.emit("storage-quota-full", event);
             return Ok(false);
-        }
-        if let Some(tx) = existing {
-            tx.send(Cmd::StartFullSession)
-                .map_err(|_| "recorder stopped before the session could start")?;
         }
         if let Some((rx, generation)) = started {
             pump_events(app, rx, generation);
@@ -448,26 +500,38 @@ impl RuntimeState {
         mut detected: Option<DetectedGame>,
         league_lookup: Option<LeagueGateLookup>,
     ) -> Result<(), String> {
-        let (prompt_change, (prepared_restart, emit_event, event)) = {
+        let mut pending_process = None;
+        let (mut prompt_change, (prepared_restart, emit_event, game)) = {
             let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
             let prompt_change = Self::take_steam_prompt(&mut inner, &mut detected, |game| {
-                game.exe_path.as_deref().is_some_and(|path| {
-                    clipline_capture::windows::process_running(game.process_id, path)
-                })
+                pending_process = Some((game.process_id, game.exe_path.clone()));
+                true
             });
             (
                 prompt_change,
                 Self::plan_detection_transition(&mut inner, detected, league_lookup)?,
             )
         };
+        if let Some((pid, path)) = pending_process.filter(|(pid, path)| {
+            !path
+                .as_deref()
+                .is_some_and(|path| clipline_capture::windows::process_running(*pid, path))
+        }) {
+            let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
+            prompt_change = Self::take_steam_prompt(&mut inner, &mut None, |game| {
+                game.process_id != pid || game.exe_path != path
+            })
+            .or(prompt_change);
+        }
         if let Some(change) = prompt_change {
             super::steam_prompt::announce_steam_prompt(&app, change);
         }
-        if let Some(prepared) = prepared_restart {
-            self.finish_service_restart(app.clone(), prepared)?;
-        }
         if emit_event {
+            let event = GameDetectionEvent::from_detected(game.as_ref());
             let _ = app.emit("game-detection", event);
+        }
+        if let Some(prepared) = prepared_restart {
+            self.finish_service_restart(app, prepared)?;
         }
         Ok(())
     }
@@ -634,6 +698,11 @@ mod tests {
         settings.games.pause_when_no_game = true;
         let mut inner = RuntimeInner {
             tx: Some(tx),
+            recorder: None,
+            recorder_may_finalize_session: false,
+            exiting: false,
+            quit_requested: false,
+            settings_restart_pending: false,
             recording_generation: 1,
             recording_desired: true,
             manual_full_session_desired: true,
@@ -666,6 +735,11 @@ mod tests {
     fn osu_title_events_record_only_changed_osu_titles() {
         let mut inner = RuntimeInner {
             tx: None,
+            recorder: None,
+            recorder_may_finalize_session: false,
+            exiting: false,
+            quit_requested: false,
+            settings_restart_pending: false,
             recording_generation: 0,
             recording_desired: false,
             manual_full_session_desired: false,
@@ -746,18 +820,30 @@ mod tests {
     }
 
     #[test]
-    fn osu_title_events_for_window_filters_to_saved_recording_window() {
+    fn stale_quota_recheck_cannot_clear_a_new_recorders_block() {
+        let state = RuntimeState::new(AppSettings::default(), None);
+        let mut inner = state.0.lock().unwrap();
+        inner.recording_generation = 5;
+        inner.quota_blocked = Some(Event::StorageQuotaFull {
+            total_bytes: 12,
+            quota_bytes: 10,
+            required_bytes: 3,
+        });
+        assert!(!RuntimeState::commit_quota_recheck(&mut inner, 4, None));
+        assert!(inner.quota_blocked.is_some());
+        assert!(RuntimeState::commit_quota_recheck(&mut inner, 5, None));
+        assert!(inner.quota_blocked.is_none());
+    }
+
+    #[test]
+    fn osu_title_events_for_window_includes_the_pre_recording_title() {
         let state = RuntimeState::new(AppSettings::default(), None);
         {
             let mut inner = state.0.lock().unwrap();
             inner.osu_title_events = vec![
                 OsuTitleEvent {
                     unix_s: 90,
-                    title: "too early".into(),
-                },
-                OsuTitleEvent {
-                    unix_s: 96,
-                    title: "start margin".into(),
+                    title: "carried".into(),
                 },
                 OsuTitleEvent {
                     unix_s: 150,
@@ -773,10 +859,37 @@ mod tests {
         let titles: Vec<_> = state
             .osu_title_events_for_window(Some(100), Some(200))
             .into_iter()
-            .map(|event| event.title)
+            .map(|event| (event.unix_s, event.title))
             .collect();
 
-        assert_eq!(titles, vec!["start margin", "inside"]);
+        assert_eq!(
+            titles,
+            vec![(100, "carried".into()), (150, "inside".into())]
+        );
+
+        // When a real title event already sits within the start margin (<= start),
+        // it covers recording start and must not be duplicated by an older title.
+        {
+            let mut inner = state.0.lock().unwrap();
+            inner.osu_title_events.insert(
+                1,
+                OsuTitleEvent {
+                    unix_s: 96,
+                    title: "start margin".into(),
+                },
+            );
+        }
+
+        let with_margin: Vec<_> = state
+            .osu_title_events_for_window(Some(100), Some(200))
+            .into_iter()
+            .map(|event| (event.unix_s, event.title))
+            .collect();
+
+        assert_eq!(
+            with_margin,
+            vec![(96, "start margin".into()), (150, "inside".into())]
+        );
     }
 
     #[test]
