@@ -89,6 +89,20 @@ impl LiveClient {
         ))
     }
 
+    /// Build a summary using the clock sample from the current event poll.
+    pub async fn player_summary_at(
+        &self,
+        local_player: &str,
+        game_time_s: f64,
+    ) -> Result<Option<PlayerSummary>, Error> {
+        let players = self.player_list().await?;
+        Ok(player_summary_from_list_with_game_time(
+            &players,
+            local_player,
+            Some(game_time_s),
+        ))
+    }
+
     /// Current game clock in seconds, from `gamestats.gameTime` (ddoc §5).
     pub async fn game_time_s(&self) -> Result<f64, Error> {
         let stats: GameStats = self.get_json("/liveclientdata/gamestats").await?;
