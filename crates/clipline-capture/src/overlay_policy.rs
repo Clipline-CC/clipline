@@ -300,6 +300,26 @@ mod tests {
     }
 
     #[test]
+    fn resize_clamping_with_offsets_on_both_frames() {
+        // Overlay starts below the client top, client starts right of the
+        // overlay left, and both frames lag their rects: the overlay frame
+        // limits the width, the game frame limits the height.
+        let overlay = rect(0, 300, 1920, 1500);
+        let client = rect(100, 100, 1100, 1000);
+        assert_eq!(
+            overlay_region(overlay, (650, 600), client, (600, 500)),
+            Some(OverlayRegion {
+                src_x: 100,
+                src_y: 0,
+                dst_x: 0,
+                dst_y: 200,
+                width: 550,
+                height: 300,
+            })
+        );
+    }
+
+    #[test]
     fn empty_or_inverted_rects_map_to_nothing() {
         let client = rect(0, 0, 1920, 1080);
         for overlay in [rect(10, 10, 10, 500), rect(500, 500, 100, 100)] {
