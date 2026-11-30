@@ -89,18 +89,17 @@ impl DiscoveredPendingEnrichment {
         &self.sidecar_path
     }
 
-    pub fn retry_due(&self, now_unix: u64) -> bool {
+    pub(crate) fn retry_at(&self) -> Option<u64> {
+        let delay = retry_delay(self.record.status.clone(), self.record.attempts);
+        if delay == Duration::MAX {
+            return None;
+        }
         let modified_unix = std::fs::metadata(&self.sidecar_path)
             .and_then(|metadata| metadata.modified())
             .ok()
             .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |duration| duration.as_secs());
-        retry_is_due(
-            self.record.status.clone(),
-            self.record.attempts,
-            modified_unix,
-            now_unix,
-        )
+        Some(modified_unix.saturating_add(delay.as_secs()))
     }
 }
 
@@ -115,6 +114,7 @@ fn retry_delay(status: OsuEnrichmentStatus, attempts: u32) -> Duration {
     Duration::from_secs(base.saturating_mul(1_u64 << shift).min(cap))
 }
 
+#[cfg(test)]
 fn retry_is_due(
     status: OsuEnrichmentStatus,
     attempts: u32,
