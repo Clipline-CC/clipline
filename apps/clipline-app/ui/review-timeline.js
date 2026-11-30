@@ -29,7 +29,6 @@ function renderVisibleSettingsSection() {
     requestAnimationFrame(renderRegionEditor);
   }
   if (settingsOpen && active && active.dataset.tab === "games") {
-    renderCustomGames();
     updateGameDetectionStatus();
   }
   if (settingsOpen && active?.dataset.tab === "support") loadSupportMetadata();
@@ -69,10 +68,11 @@ function toggleSettings(open = !settingsOpen) {
   const wasOpen = settingsOpen;
   settingsOpen = open;
   if (settingsOpen) endDrag({ resume: false });
-  // The clip survives the round-trip; just don't play behind the page.
   if (settingsOpen && !video.paused) video.pause();
   if (settingsOpen && !wasOpen) {
+    parkReviewPlaybackForSettings();
     resetSettingsDiscardWarning();
+    renderSettingsGameLists();
     syncSettingsDirtyState({ resetDiscard: true });
     resumeForegroundSettingsWork();
   }
@@ -82,6 +82,7 @@ function toggleSettings(open = !settingsOpen) {
     if (currentSettings) {
       if (settingsHaveUnsavedChanges()) fillSettings(currentSettings);
     }
+    restoreParkedReviewPlayback();
   }
   updateViews();
   renderVisibleSettingsSection();

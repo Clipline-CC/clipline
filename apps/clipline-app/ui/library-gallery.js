@@ -533,10 +533,13 @@ function changeGalleryPage(delta) {
   if (next.page === galleryPageState.page) return;
   galleryPageState = next;
   renderClips();
-  const root = gallerySource === "cloud"
+  galleryScrollRoot().scrollTop = 0;
+}
+
+function galleryScrollRoot() {
+  return gallerySource === "cloud"
     ? $("cloud-gallery-grid")
     : $("gallery-grid");
-  if (root) root.scrollTop = 0;
 }
 
 function releaseGalleryRoot(root) {
@@ -549,11 +552,13 @@ function releaseGalleryRoot(root) {
 
 function beginBoundedGalleryRender() {
   if (posterObserver) posterObserver.disconnect();
+  if (posterEvictionObserver) posterEvictionObserver.disconnect();
   posterRenderGeneration += 1;
   posterQueue = new WeakMap();
   posterWorkQueue = [];
   releaseGalleryRoot($("gallery-grid"));
   releaseGalleryRoot($("cloud-gallery-grid"));
+  posterObserver = createGalleryPosterObserver();
 }
 
 function renderClips() {
@@ -656,6 +661,7 @@ function renderCloudClips() {
     requestWindowRefresh();
     return;
   }
+  if ($("gallery-view").hidden) return;
   const root = $("cloud-gallery-grid");
   if (!root) return;
   beginBoundedGalleryRender();
@@ -723,6 +729,9 @@ function renderCloudClips() {
 
 function clearHeavyGalleryDom() {
   if (posterObserver) posterObserver.disconnect();
+  if (posterEvictionObserver) posterEvictionObserver.disconnect();
+  posterObserver = null;
+  posterEvictionObserver = null;
   posterRenderGeneration += 1;
   posterQueue = new WeakMap();
   posterWorkQueue = [];

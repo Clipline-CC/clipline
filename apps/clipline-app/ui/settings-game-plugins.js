@@ -597,23 +597,54 @@ function setGamePluginSettingsTab(tab) {
   renderGamePluginSettingsDialog();
 }
 
+function ensureGamePluginDefaults() {
+  for (const plugin of gamePlugins) {
+    gamePluginSettings[plugin.id] = gamePluginSetting(plugin);
+  }
+}
+
+function settingsWithGamePluginDefaults(settings) {
+  if (!settings) return settings;
+  const existing = settings.games?.plugins || {};
+  const missing = gamePlugins.filter((plugin) => !Object.hasOwn(existing, plugin.id));
+  if (!missing.length) return settings;
+  const plugins = { ...existing };
+  for (const plugin of missing) plugins[plugin.id] = defaultGamePluginSettings(plugin);
+  return { ...settings, games: { ...settings.games, plugins } };
+}
+
+var gamePluginCatalogSnapshot = "";
+
 function syncGamePluginCatalog(nextPlugins) {
-  gamePlugins = Array.isArray(nextPlugins) ? nextPlugins : [];
-  renderGamePlugins();
-  if (gamePluginSettingsDialogPluginId && !gamePluginSettingsDialogPlugin()) {
-    hideGamePluginSettingsDialog();
-  } else if (gamePluginSettingsDialogPluginId) {
-    renderGamePluginSettingsDialog();
+  const plugins = Array.isArray(nextPlugins) ? nextPlugins : [];
+  const snapshot = JSON.stringify(stableSettingsSnapshot(
+    plugins.map((plugin) => [plugin, gamePluginSetting(plugin)]),
+  ));
+  const changed = snapshot !== gamePluginCatalogSnapshot;
+  if (changed) {
+    gamePluginCatalogSnapshot = snapshot;
+    gamePlugins = plugins;
+    ensureGamePluginDefaults();
+    currentSettings = settingsWithGamePluginDefaults(currentSettings);
+    settingsDraft = settingsWithGamePluginDefaults(settingsDraft);
+    settingsIndicatorBaseline = settingsWithGamePluginDefaults(settingsIndicatorBaseline);
+    renderGamePlugins();
+    if (gamePluginSettingsDialogPluginId && !gamePluginSettingsDialogPlugin()) {
+      hideGamePluginSettingsDialog();
+    } else if (gamePluginSettingsDialogPluginId) {
+      renderGamePluginSettingsDialog();
+    }
   }
   updateGameDetectionStatus();
-  if (clipsCache.length) renderClips();
-  if (currentClip) {
+  if (changed && clipsCache.length) renderClips();
+  if (changed && currentClip) {
     renderGameEventRail(currentClip);
     renderGameMetadataPanel(currentClip);
   }
 }
 
 function renderGamePlugins() {
+  if (!settingsOpen) return;
   const root = $("supported-games");
   root.replaceChildren();
   if (!gamePlugins.length) {
@@ -627,7 +658,6 @@ function renderGamePlugins() {
 
   for (const plugin of gamePlugins) {
     const settings = gamePluginSetting(plugin);
-    gamePluginSettings[plugin.id] = settings;
 
     const row = document.createElement("div");
     row.className = "game-profile supported";

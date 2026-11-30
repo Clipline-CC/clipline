@@ -3,6 +3,8 @@
 
 var renameFileDialogClip = null;
 var renameFilePending = false;
+var galleryScrollTopBeforeReview = 0;
+var parkedReviewPlayback = null;
 
 // Sync the review-header upload button to the current clip's cloud state:
 // hidden when signed out unless this clip is already uploaded; a link icon
@@ -330,6 +332,7 @@ function assignReviewVideoSource(path, options = {}) {
 function reportReviewSourceError(assignment) {
   if (assignment.sourceGeneration !== reviewSourceGeneration) return;
   const error = video.error;
+  clearGroupPlaybackPreload();
   clearReviewSourceMetadataHandler();
   clearReviewAudioSidecars("direct");
   dispatchReviewAudioOutput({ type: "sourceChanged", clipPath: null, sourceGeneration: null });
@@ -367,6 +370,35 @@ function releaseReviewVideoSource() {
 
 function restoreVideoAfterRename(path, time, shouldResume, rate, trimRange) {
   setReviewVideoSource(path, { resumeTime: time, shouldResume, rate, trimRange });
+  currentReviewAudioKey = null;
+  requestSelectedAudioPreview();
+}
+
+function parkReviewPlaybackForSettings() {
+  if (!currentClip || parkedReviewPlayback || renamePending || renameFilePending
+      || $("copy-clip").disabled || $("export-clip").disabled || exportPlayInFlight
+      || groupPickerExport || groupCompilationInflight.size) return;
+  parkedReviewPlayback = {
+    path: currentClip.path,
+    resumeTime: reviewPlayheadTime(),
+    rate: video.playbackRate,
+    trim: { start: trimStart, end: trimEnd },
+    audioSelection: new Set(selectedAudioTrackIds),
+    group: activeGroupName,
+  };
+  releaseReviewVideoSource();
+  clearReviewAudioSidecars("direct");
+  clearGroupPlaybackPreload();
+}
+
+function restoreParkedReviewPlayback() {
+  const parked = parkedReviewPlayback;
+  parkedReviewPlayback = null;
+  if (!parked || !PlayerCore.sameClipPath(parked.path, currentClip?.path)) return;
+  const { path, resumeTime, rate, trim, audioSelection, group } = parked;
+  selectedAudioTrackIds = audioSelection;
+  activeGroupName = group;
+  setReviewVideoSource(path, { resumeTime, rate, trimRange: trim });
   currentReviewAudioKey = null;
   requestSelectedAudioPreview();
 }
@@ -646,11 +678,18 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
       showSettingsDiscardWarning();
       return;
     }
+    parkedReviewPlayback = null;
     toggleSettings(false);
   }
+  if (!currentClip) galleryScrollTopBeforeReview = galleryScrollRoot().scrollTop;
+  clearHeavyGalleryDom();
   if (!preserveGroup) {
     if (activeGroupName) resetGroupRailPosters();
     activeGroupName = "";
+  }
+  const preload = $("group-preload-video");
+  // Keep a visible bridge for the incoming clip until it has its first frame.
+  if (!preserveGroup || preload.hidden || !PlayerCore.sameClipPath(preload.dataset.groupClipPath, clip.path)) {
     clearGroupPlaybackPreload();
   }
   clearReviewAudioSidecars("direct");
@@ -696,6 +735,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
 
 function closeReview() {
   reviewOpenGeneration += 1;
+  parkedReviewPlayback = null;
   clearCloudDownloadNotice();
   closeGroupPicker();
   resetGroupRailPosters();
@@ -728,4 +768,5 @@ function closeReview() {
   renderGamePlayRail(null);
   renderGameMetadataPanel(null);
   renderClips();
+  galleryScrollRoot().scrollTop = galleryScrollTopBeforeReview;
 }

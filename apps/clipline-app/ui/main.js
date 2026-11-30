@@ -596,6 +596,7 @@ video.addEventListener("play", () => {
   startPlayheadLoop();
   const current = reviewPlayheadTime();
   scheduleTrimBoundaryCheck();
+  updateGroupPlaybackPreload();
   syncPlayState();
   syncGameEventRail(current);
   syncGamePlayRail(current);
@@ -617,6 +618,7 @@ video.addEventListener("timeupdate", () => {
   const current = reviewPlayheadTime();
   if (typeof video.requestVideoFrameCallback !== "function"
       && !trimBoundarySeekPending() && stopAtTrimEnd(current)) return;
+  updateGroupPlaybackPreload();
   if (video.paused) paintTimeline();
   syncGameEventRail(current);
   syncGamePlayRail(current);
@@ -634,7 +636,11 @@ video.addEventListener("seeking", () => {
     dispatchReviewAudioOutput({ type: "videoSeekStart", target: video.currentTime });
   }
 });
+video.addEventListener("seeked", () => {
+  updateGroupPlaybackPreload(true);
+});
 video.addEventListener("ratechange", () => {
+  updateGroupPlaybackPreload();
   dispatchReviewAudioOutput({ type: "videoRate", rate: video.playbackRate });
 });
 video.addEventListener("volumechange", syncVolume);
@@ -1092,6 +1098,7 @@ function releaseBackgroundUi() {
   audioSelectionSaveErrors.clear();
   if (micTestRunning || micAudioContext) stopMicTestUi("stopped");
   releaseBackgroundSettingsUi();
+  parkedReviewPlayback = null;
   suspendReviewPlayback({ renderGallery: false });
   clearHeavyGalleryDom();
 }
@@ -1204,13 +1211,20 @@ function syncMemoryPolling() {
   refreshMemoryUsage();
   memoryPollTimer = setInterval(() => {
     if (!document.hidden && captureForegroundWork()) refreshMemoryUsage();
-  }, 2000);
+  }, 5000);
+}
+
+function syncWindowFocus() {
+  document.body.classList.toggle("window-unfocused", document.hidden || !document.hasFocus());
 }
 
 reportFrontendReady();
 queryFfmpegRuntimeStatus().catch((error) => {
   console.warn("ffmpeg runtime status failed:", error);
 });
+window.addEventListener("blur", syncWindowFocus);
+window.addEventListener("focus", syncWindowFocus);
+syncWindowFocus();
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     stopPlayheadLoop();
@@ -1218,5 +1232,6 @@ document.addEventListener("visibilitychange", () => {
   } else {
     startPlayheadLoop();
   }
+  syncWindowFocus();
   syncMemoryPolling();
 });

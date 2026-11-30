@@ -116,6 +116,10 @@ function thumbGradient(c) {
 }
 
 function insertThumbMedia(thumb, media) {
+  if (posterQueue.get(thumb)?.outsideRange) {
+    media.src = "";
+    return;
+  }
   const firstOverlay = thumb.querySelector(".card-play, .card-kind, .card-dur, .card-markers, .card-del");
   thumb.insertBefore(media, firstOverlay || null);
 }
@@ -127,6 +131,7 @@ function makePosterImg(url, onError = null) {
   img.src = url;
   img.alt = "";
   img.addEventListener("error", () => {
+    if (!img.getAttribute("src")) return;
     img.remove();
     if (onError) onError();
   });
@@ -237,6 +242,8 @@ var cloudThumbnailInflight = new Map();
 var posterWorkQueue = [];
 var posterWorkActive = 0;
 var posterRenderGeneration = 0;
+var posterObserver = null;
+var posterEvictionObserver = null;
 const POSTER_WORK_LIMIT = 2;
 
 function pumpPosterWork() {
@@ -245,8 +252,10 @@ function pumpPosterWork() {
     if (
       job.generation !== posterRenderGeneration
       || !job.thumb.isConnected
+      || job.request.outsideRange
       || !captureForegroundWork()
     ) {
+      job.request.pending = false;
       continue;
     }
     posterWorkActive += 1;
@@ -256,6 +265,7 @@ function pumpPosterWork() {
     Promise.resolve(work)
       .catch(() => {})
       .finally(() => {
+        job.request.pending = false;
         posterWorkActive -= 1;
         pumpPosterWork();
       });
@@ -263,7 +273,8 @@ function pumpPosterWork() {
 }
 
 function queuePosterWork(request, thumb) {
-  if (!request || !thumb || !thumb.isConnected) return;
+  if (!request || request.pending || !thumb.isConnected || thumb.querySelector(".card-thumb-img")) return;
+  request.pending = true;
   posterWorkQueue.push({
     request,
     thumb,
@@ -272,22 +283,34 @@ function queuePosterWork(request, thumb) {
   pumpPosterWork();
 }
 
-var posterObserver =
-  typeof IntersectionObserver === "function"
-    ? new IntersectionObserver(
-        (entries, obs) => {
-          for (const entry of entries) {
-            if (!entry.isIntersecting) continue;
-            const thumb = entry.target;
-            obs.unobserve(thumb);
-            const request = posterQueue.get(thumb);
-            posterQueue.delete(thumb);
-            queuePosterWork(request, thumb);
-          }
-        },
-        { rootMargin: "400px 0px" },
-      )
-    : null;
+function createGalleryPosterObserver() {
+  if (typeof IntersectionObserver !== "function") return null;
+  const root = galleryScrollRoot();
+  const evictionObserver = new IntersectionObserver((entries) => {
+    for (const { target: thumb, isIntersecting } of entries) {
+      if (isIntersecting) continue;
+      const request = posterQueue.get(thumb);
+      if (!request) continue;
+      request.outsideRange = true;
+      const img = thumb.querySelector(".card-thumb-img");
+      if (img) {
+        img.src = "";
+        img.remove();
+      }
+    }
+  }, { root, rootMargin: "1200px 0px" });
+  posterEvictionObserver = evictionObserver;
+  return new IntersectionObserver((entries) => {
+    for (const { target: thumb, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      const request = posterQueue.get(thumb);
+      if (!request) continue;
+      request.outsideRange = false;
+      evictionObserver.observe(thumb);
+      queuePosterWork(request, thumb);
+    }
+  }, { root, rootMargin: "400px 0px" });
+}
 
 // Request a clip's poster when its thumbnail nears the viewport — or right away
 // when IntersectionObserver is unavailable.

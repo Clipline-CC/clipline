@@ -258,6 +258,7 @@ function fillSettings(s) {
   const replay = Math.min(120, Math.max(5, Number(s.replay_window_s) || 60));
   cloud.uploads = { ...(cloud.uploads || {}) };
   gamePluginSettings = normalizeGamePluginSettingsMap(games.plugins || {});
+  ensureGamePluginDefaults();
   customGames = (games.custom_games || []).map(normalizeCustomGame);
   currentSettings = {
     ...s,
@@ -336,15 +337,19 @@ function fillSettings(s) {
   syncAudioFields();
   syncRecordingFields();
   syncReplayStorageFields();
-  renderGamePlugins();
-  renderCustomGames();
-  renderIgnoredSteamGames();
+  if (settingsOpen) renderSettingsGameLists();
   updateGameDetectionStatus();
   updateCaptureStatus();
   syncUploadClipButton();
   applyTimelineEditorPreference();
   renderClips();
   resetSettingsBaselineFromForm();
+}
+
+function renderSettingsGameLists() {
+  renderGamePlugins();
+  renderCustomGames();
+  renderIgnoredSteamGames();
 }
 
 // A Steam prompt's Add saves one rule on the backend. Merge just that rule into the
@@ -716,16 +721,7 @@ function readGamePluginSettings() {
     ),
   };
   for (const plugin of gamePlugins) {
-    const existing = gamePluginSetting(plugin);
-    const checkbox = document.querySelector(`[data-game-plugin-enabled="${plugin.id}"]`);
-    next[plugin.id] = normalizeGamePluginSettings({
-      enabled: checkbox ? checkbox.checked : existing.enabled,
-      recording_mode: selectedRecordingMode(
-        `game-plugin-mode-${plugin.id}`,
-        existing.recording_mode
-      ),
-      review: readGamePluginReviewSettings(plugin, existing.review),
-    }, plugin);
+    next[plugin.id] = gamePluginSetting(plugin);
   }
   gamePluginSettings = next;
   return { ...gamePluginSettings };

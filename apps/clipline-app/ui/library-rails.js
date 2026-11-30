@@ -278,6 +278,7 @@ function renderGameEventRail(clip = currentClip) {
     syncReviewSideRailLayout();
     title.textContent = "";
     summary.textContent = "";
+    list.querySelectorAll("img").forEach((img) => { img.src = ""; });
     list.replaceChildren();
     gameEventRows = [];
     return;
@@ -402,6 +403,7 @@ function renderGamePlayRail(clip = currentClip) {
     rail.hidden = true;
     title.textContent = "Set plays";
     summary.textContent = "";
+    list.querySelectorAll("img").forEach((img) => { img.src = ""; });
     list.replaceChildren();
     gamePlayRows = [];
     syncReviewSideRailLayout();

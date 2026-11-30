@@ -171,9 +171,8 @@ async function loadGamePlugins(lifecycleWork = captureForegroundWork()) {
     return true;
   } catch (e) {
     if (!isForegroundWorkCurrent(lifecycleWork)) return false;
-    gamePlugins = [];
+    syncGamePluginCatalog([]);
     $("error").textContent = e;
-    renderGamePlugins();
     return true;
   }
 }
@@ -346,6 +345,7 @@ function renderDetectedGames() {
 // Steam games the prompt was told "Never ask again". Ask Again applies at
 // once through the backend, like the prompt itself; it is not a draft edit.
 function renderIgnoredSteamGames() {
+  if (!settingsOpen) return;
   const root = $("ignored-steam-games");
   const ignored = currentSettings?.games?.ignored_steam_games || [];
   root.replaceChildren();
@@ -378,6 +378,7 @@ function renderIgnoredSteamGames() {
 }
 
 function renderCustomGames() {
+  if (!settingsOpen) return;
   const root = $("custom-games");
   root.replaceChildren();
   if (!customGames.length) {
