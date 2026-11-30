@@ -10,6 +10,11 @@ pub mod fullscreen_fallback;
 pub mod mft;
 pub mod mft_probe;
 pub mod nv12;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into the composited capture in #326 slice 3")
+)]
+mod overlay_blend;
 pub mod wasapi;
 pub mod wgc;
 pub mod window;
