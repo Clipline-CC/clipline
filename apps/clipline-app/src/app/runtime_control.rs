@@ -846,10 +846,6 @@ mod tests {
                     title: "carried".into(),
                 },
                 OsuTitleEvent {
-                    unix_s: 96,
-                    title: "start margin".into(),
-                },
-                OsuTitleEvent {
                     unix_s: 150,
                     title: "inside".into(),
                 },
@@ -868,11 +864,31 @@ mod tests {
 
         assert_eq!(
             titles,
-            vec![
-                (100, "carried".into()),
-                (96, "start margin".into()),
-                (150, "inside".into()),
-            ]
+            vec![(100, "carried".into()), (150, "inside".into())]
+        );
+
+        // When a real title event already sits within the start margin (<= start),
+        // it covers recording start and must not be duplicated by an older title.
+        {
+            let mut inner = state.0.lock().unwrap();
+            inner.osu_title_events.insert(
+                1,
+                OsuTitleEvent {
+                    unix_s: 96,
+                    title: "start margin".into(),
+                },
+            );
+        }
+
+        let with_margin: Vec<_> = state
+            .osu_title_events_for_window(Some(100), Some(200))
+            .into_iter()
+            .map(|event| (event.unix_s, event.title))
+            .collect();
+
+        assert_eq!(
+            with_margin,
+            vec![(96, "start margin".into()), (150, "inside".into())]
         );
     }
 
