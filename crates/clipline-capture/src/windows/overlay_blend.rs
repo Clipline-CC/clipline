@@ -276,7 +276,10 @@ mod tests {
     }
 
     fn game_pixel(x: usize, y: usize) -> [u8; 4] {
-        [(x * 30) as u8, (y * 30) as u8, (255 - x * 20) as u8, 255]
+        // Translucent game alpha, so plain source-over (which would change
+        // it) is distinguishable from keeping it.
+        let alpha = (40 + x * 3 + y * 20) as u8;
+        [(x * 30) as u8, (y * 30) as u8, (255 - x * 20) as u8, alpha]
     }
 
     fn overlay_pixel(x: usize, y: usize) -> [u8; 4] {
@@ -327,13 +330,17 @@ mod tests {
                         "pixel ({x},{y}) channel {channel}: got {actual:?}, want {expected:?}"
                     );
                 }
-                assert_eq!(actual[3], 255, "game alpha kept at ({x},{y})");
+                assert_eq!(
+                    actual[3],
+                    game_pixel(x, y)[3],
+                    "game alpha kept at ({x},{y})"
+                );
             }
         }
     }
 
     #[test]
-    fn draw_leaves_pooled_textures_reusable() {
+    fn draw_releases_its_bindings_and_leaves_pooled_textures_reusable() {
         let (device, _context) = d3d11::create_device_for_tests().expect("WARP device");
         let blender = OverlayBlender::new(&device).expect("compile blender");
         let mut pool = d3d11::BgraTexturePool::default();
@@ -353,6 +360,16 @@ mod tests {
         blender
             .draw(&device, &target, &overlay, region)
             .expect("draw");
+        let mut targets = [None];
+        let mut resources = [None];
+        // SAFETY: getters on the live immediate context with sized out-arrays.
+        unsafe {
+            let context = device.GetImmediateContext().unwrap();
+            context.OMGetRenderTargets(Some(&mut targets), None);
+            context.PSGetShaderResources(0, Some(&mut resources));
+        }
+        assert!(targets[0].is_none(), "render target left bound");
+        assert!(resources[0].is_none(), "overlay left bound");
         drop(target);
 
         assert_eq!(pool.acquire(&device, 4, 4).unwrap().as_raw() as usize, id);
