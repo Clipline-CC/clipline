@@ -4,7 +4,7 @@
 
 Lightweight, local-first game recording for Windows.
 
-[Docs](https://dain98.github.io/clipline-docs/) ·
+[Docs](https://clipline-cc.github.io/clipline-docs/) ·
 [Download nightly](https://github.com/dain98/clipline/releases) ·
 [Report an issue](https://github.com/dain98/clipline/issues/new/choose)
 
@@ -16,14 +16,14 @@ It uses Windows.Graphics.Capture for no-injection capture, hardware encoders whe
 
 ## Start Here
 
-The maintained user and developer docs live at [dain98.github.io/clipline-docs](https://dain98.github.io/clipline-docs/).
+The maintained user and developer docs live at [clipline-cc.github.io/clipline-docs](https://clipline-cc.github.io/clipline-docs/).
 
-- [Install Clipline](https://dain98.github.io/clipline-docs/desktop/install)
-- [First run](https://dain98.github.io/clipline-docs/desktop/first-run)
-- [Recording](https://dain98.github.io/clipline-docs/desktop/recording)
-- [Review and trim](https://dain98.github.io/clipline-docs/desktop/review-and-trim)
-- [Cloud uploads](https://dain98.github.io/clipline-docs/desktop/cloud-uploads)
-- [Troubleshooting](https://dain98.github.io/clipline-docs/reference/troubleshooting)
+- [Install Clipline](https://clipline-cc.github.io/clipline-docs/desktop/install)
+- [First run](https://clipline-cc.github.io/clipline-docs/desktop/first-run)
+- [Recording](https://clipline-cc.github.io/clipline-docs/desktop/recording)
+- [Review and trim](https://clipline-cc.github.io/clipline-docs/desktop/review-and-trim)
+- [Cloud uploads](https://clipline-cc.github.io/clipline-docs/desktop/cloud-uploads)
+- [Troubleshooting](https://clipline-cc.github.io/clipline-docs/reference/troubleshooting)
 - [Diagnostic logs and private bug reports](docs/TROUBLESHOOTING.md)
 - [Privacy and diagnostic data](docs/PRIVACY.md)
 
@@ -31,7 +31,7 @@ The maintained user and developer docs live at [dain98.github.io/clipline-docs](
 
 Clipline is nightly, testing-grade Windows software. Expect rough edges, and please file issues with your Windows version, GPU, encoder, game, capture mode, and logs when something misbehaves.
 
-The installer is not Authenticode code-signed yet, so Windows SmartScreen may warn on first run. The updater bundle itself is signed. See the [install docs](https://dain98.github.io/clipline-docs/desktop/install) for the practical details.
+The installer is not Authenticode code-signed yet, so Windows SmartScreen may warn on first run. The updater bundle itself is signed. See the [install docs](https://clipline-cc.github.io/clipline-docs/desktop/install) for the practical details.
 
 ## Development
 
@@ -55,7 +55,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-More developer notes are in the [local development docs](https://dain98.github.io/clipline-docs/developers/local-development). The repo's design and handoff files are still here:
+More developer notes are in the [local development docs](https://clipline-cc.github.io/clipline-docs/developers/local-development). The repo's design and handoff files are still here:
 
 - [ddoc.md](ddoc.md)
 - [handoff.md](handoff.md)
