@@ -135,14 +135,18 @@ Estimated; confirm in Slice 6.
 Compile it `cfg(any(windows, test))`, like `fallback_policy`. Reuse `ScreenRect`
 (`fallback_policy.rs:12-33`).
 
-- [ ] Failing tests, then implement `OverlayIdentity { class, title, exe_name }` and
-      `YOLOMOUSE_OVERLAY`, with `matches(class, title, exe_name: Option<&str>)`. Class and title
-      must match exactly. The exe name is compared case-insensitively **when known**, because an
-      elevated YoloMouse may hide its path.
-- [ ] `overlay_region(overlay: ScreenRect, client: ScreenRect) -> Option<OverlayRegion { src:
-      CropRect /*overlay-relative*/, dst_origin: (u32,u32) /*client-relative*/ }>`. Tests cover:
-      full-monitor overlay over a windowed game; game and overlay on different monitors
-      (`None`); a negative virtual-desktop origin; partial off-screen intersection; empty rects.
+- [ ] Failing tests, then implement `OverlayIdentity { class, title, exe_name, steam_app_id }`
+      and `YOLOMOUSE_OVERLAY`, with the single check
+      `accepts(&OverlayCandidate { class, title, exe_name: Option<&str>, click_through, shown })`.
+      Class and title must match exactly, and the window must be click-through and shown. The
+      exe name is compared case-insensitively **when known**, because an elevated YoloMouse may
+      hide its path. Capture (Slice 3) and the prompt's running check (Slice 5) both use
+      `accepts`; there is no second matcher.
+- [ ] `overlay_region(overlay: ScreenRect, overlay_size, target: ScreenRect, target_size) ->
+      Option<OverlayRegion { src_x, src_y, dst_x, dst_y, width, height }>`, clamped to frame
+      sizes that lag a resize. Tests cover: full-monitor overlay over a windowed game; game and
+      overlay on different monitors (`None`); a negative virtual-desktop origin; partial
+      off-screen intersection; empty rects.
 - [ ] `blend_premultiplied(dst: [u8;4], src: [u8;4]) -> [u8;4]`, the CPU reference for Slice 2.
       Tests: α=0 leaves dst unchanged, α=255 replaces it, and a mid-alpha glow rounds correctly.
 - [ ] Move the `YoloMouseOverlay` literal used by `apps/clipline-app/src/games.rs:1093-1101`
