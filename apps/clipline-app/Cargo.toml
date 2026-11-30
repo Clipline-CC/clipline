@@ -41,7 +41,7 @@ webview2-com = "0.38"
 # `Interface::cast` is called against a different COM type system.
 windows-core = "0.61"
 chrono = "0.4.45"
-rfd = "0.15"
+rfd = "0.18"
 png = "0.17"
 base64 = "0.22"
 tracing = "0.1"
