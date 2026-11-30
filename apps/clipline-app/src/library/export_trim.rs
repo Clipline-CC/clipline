@@ -12,31 +12,25 @@ pub async fn export_clip<R: Runtime>(
     group: Option<String>,
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<ExportedClipInfo, String> {
-    let scope_root = settings.clips_dir()?;
-    let source = validate_clip_path(&settings, &path)?;
-    let include_markers = include_markers.unwrap_or(true);
-    let group_root = scope_root.clone();
-    let exported = tauri::async_runtime::spawn_blocking(move || {
-        let group = group
-            .map(|name| groups::group_for_export(&group_root, &name))
-            .transpose()?;
-        export_clip_file(
+    let media_dir = settings.media_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let scope_root = clips_dir(&media_dir)?;
+        let source = validate_clip_path_in_root(&scope_root, &path)?;
+        let exported = export_clip_file(
             source,
             start_s,
             end_s,
             title,
-            include_markers,
+            include_markers.unwrap_or(true),
             group,
-            &group_root,
-        )
+            &scope_root,
+        )?;
+        allow_local_clip_asset(&app, &scope_root, Path::new(&exported.path))?;
+        Ok(exported)
     })
     .await
-    .map_err(|e| format!("export clip task: {e}"))??;
-    allow_local_clip_asset(&app, &scope_root, Path::new(&exported.path))?;
-    Ok(exported)
+    .map_err(|e| format!("export clip task: {e}"))?
 }
-
-#[tauri::command]
 
 pub(crate) fn export_clip_file(
     source: PathBuf,
@@ -44,7 +38,7 @@ pub(crate) fn export_clip_file(
     end_s: f64,
     title: Option<String>,
     include_markers: bool,
-    group: Option<ClipGroup>,
+    group: Option<String>,
     media_root: &Path,
 ) -> Result<ExportedClipInfo, String> {
     let tmp = unique_temp_export_path(&source)?;
@@ -58,6 +52,19 @@ pub(crate) fn export_clip_file(
     // Keep the reserved final path and its sidecars owned by this job through
     // publication or rollback, excluding rename/delete/GC and other exports.
     let _guard = crate::gc::lock_clip_mutations();
+    let group = match (|| {
+        groups::recover_group_order_transaction_unlocked(media_root)?;
+        group
+            .as_deref()
+            .map(|name| groups::group_for_export(media_root, name))
+            .transpose()
+    })() {
+        Ok(group) => group,
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
+    };
     let target = match unique_export_path(
         &source,
         info.aligned_start_s,
@@ -90,9 +97,7 @@ pub(crate) fn export_clip_file(
     };
     let sidecars = (|| {
         if let Some(markers) = &exported_markers {
-            let json = util::serialize_json_sidecar(markers)?;
-            std::fs::write(target.with_extension("markers.json"), json)
-                .map_err(|e| e.to_string())?;
+            write_marker_sidecar_atomically(&target, markers)?;
         }
         write_clip_metadata(
             &target,
@@ -104,6 +109,9 @@ pub(crate) fn export_clip_file(
                 source_group_fingerprint: None,
             },
         )?;
+        if let Some(group) = &group {
+            groups::remove_group_compilations_unlocked(media_root, &group.name)?;
+        }
         Ok::<(), String>(())
     })();
     if let Err(error) = sidecars {
@@ -534,10 +542,6 @@ mod tests {
                     let barrier = &barrier;
                     let root = dir.path();
                     scope.spawn(move || {
-                        let group = ClipGroup {
-                            name: "Highlights".into(),
-                            order: i,
-                        };
                         barrier.wait();
                         export_clip_file(
                             source.clone(),
@@ -545,7 +549,7 @@ mod tests {
                             0.5 + i as f64,
                             Some("Highlight".into()),
                             true,
-                            Some(group),
+                            Some("Highlights".into()),
                             root,
                         )
                         .unwrap()
@@ -557,6 +561,12 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         assert_ne!(exports[0].path, exports[1].path);
+        let mut orders: Vec<_> = exports
+            .iter()
+            .map(|export| export.group.as_ref().unwrap().order)
+            .collect();
+        orders.sort_unstable();
+        assert_eq!(orders, [0, 1]);
         for (i, exported) in exports.iter().enumerate() {
             let path = Path::new(&exported.path);
             let (expected, info) =
@@ -569,7 +579,7 @@ mod tests {
             assert_eq!(metadata.kind.as_deref(), Some("trim"));
             assert_eq!(metadata.title.as_deref(), Some("Highlight"));
             assert_eq!(metadata.group, exported.group);
-            assert_eq!(metadata.group.unwrap().order, i as u32);
+            assert_eq!(metadata.group.unwrap().name, "Highlights");
             assert_eq!(
                 serde_json::to_value(util::read_markers_checked(path).unwrap().unwrap()).unwrap(),
                 serde_json::to_value(crop_markers(

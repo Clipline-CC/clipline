@@ -4,11 +4,13 @@ use super::*;
 pub async fn storage_status(
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<StorageInfo, String> {
-    let dir = settings.clips_dir()?;
+    let media_dir = settings.media_dir();
     let quota_bytes = settings.quota_bytes();
-    tauri::async_runtime::spawn_blocking(move || storage_status_for_dir(dir, quota_bytes))
-        .await
-        .map_err(|e| format!("storage status task: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        storage_status_for_dir(clips_dir(&media_dir)?, quota_bytes)
+    })
+    .await
+    .map_err(|e| format!("storage status task: {e}"))?
 }
 
 pub(crate) fn storage_status_for_dir(dir: PathBuf, quota_bytes: Option<u64>) -> Result<StorageInfo, String> {
@@ -22,9 +24,17 @@ pub(crate) fn storage_status_for_dir(dir: PathBuf, quota_bytes: Option<u64>) -> 
 }
 
 #[tauri::command]
-pub fn reveal_clip(path: String, settings: tauri::State<StorageSettings>) -> Result<(), String> {
-    let target = validate_clip_path(&settings, &path)?;
-    select_path_in_explorer(&target)
+pub async fn reveal_clip(
+    path: String,
+    settings: tauri::State<'_, StorageSettings>,
+) -> Result<(), String> {
+    let media_dir = settings.media_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = validate_clip_path_in_root(&clips_dir(&media_dir)?, &path)?;
+        select_path_in_explorer(&target)
+    })
+    .await
+    .map_err(|error| format!("reveal clip task: {error}"))?
 }
 
 pub(crate) fn select_path_in_explorer(target: &Path) -> Result<(), String> {
@@ -48,9 +58,11 @@ pub(crate) fn select_path_in_explorer(target: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn open_media_folder(settings: tauri::State<StorageSettings>) -> Result<(), String> {
-    let dir = settings.clips_dir()?;
-    open_folder_path(&dir)
+pub async fn open_media_folder(settings: tauri::State<'_, StorageSettings>) -> Result<(), String> {
+    let media_dir = settings.media_dir();
+    tauri::async_runtime::spawn_blocking(move || open_folder_path(&clips_dir(&media_dir)?))
+        .await
+        .map_err(|error| format!("open media folder task: {error}"))?
 }
 
 pub(crate) fn open_folder_path(dir: &Path) -> Result<(), String> {

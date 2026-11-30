@@ -68,11 +68,21 @@ where
         .len();
     validate_missing_parts(&progress.missing_parts, file_size, upload.part_size_bytes)
         .map_err(DirectUploadError::Cloud)?;
+    let mut pinned_clients = HashMap::new();
     for part_number in progress.missing_parts {
         let part = prepare_upload_part(path, file_size, upload.part_size_bytes, part_number)
             .await
             .map_err(DirectUploadError::Cloud)?;
-        upload_direct_part(transport, upload, part_number, path, &part, templates).await?;
+        upload_direct_part(
+            transport,
+            upload,
+            part_number,
+            path,
+            &part,
+            templates,
+            &mut pinned_clients,
+        )
+        .await?;
         let progress = get_upload_progress(
             transport.client,
             transport.authenticated_control,
@@ -102,6 +112,7 @@ pub(crate) async fn upload_direct_part(
     path: &Path,
     part: &PreparedUploadPart,
     templates: DirectPartTemplates<'_>,
+    pinned_clients: &mut HashMap<(String, u16), reqwest::Client>,
 ) -> Result<PartUploadResponse, DirectUploadError> {
     let mut last_retryable_error = None;
     for attempt in 1..=DIRECT_PUT_MAX_ATTEMPTS {
@@ -115,7 +126,16 @@ pub(crate) async fn upload_direct_part(
         .await?;
         validate_presign(upload, part_number, part.slice.length, &presign)?;
 
-        match put_presigned_part(transport.client, transport.object_http, &presign, path, part.slice).await {
+        match put_presigned_part(
+            transport.client,
+            transport.object_http,
+            &presign,
+            path,
+            part.slice,
+            pinned_clients,
+        )
+        .await
+        {
             Ok(etag) => {
                 let ack = DirectPartUploadAckRequest {
                     size_bytes: part.slice.length,
@@ -225,26 +245,46 @@ pub(crate) async fn put_presigned_part(
     presign: &DirectPartUploadUrlResponse,
     path: &Path,
     slice: FileSlice,
+    pinned_clients: &mut HashMap<(String, u16), reqwest::Client>,
 ) -> Result<String, DirectPutError> {
     let url = validate_object_upload_url(client.base_url(), &presign.url)?;
-    let pinned_http;
     let http = if url.origin() == client.base_url().origin() {
         http
     } else {
-        let host = url.host_str().ok_or_else(|| DirectPutError::Fallback("object URL has no host".into()))?;
-        let addresses = tokio::time::timeout(Duration::from_secs(5),
-            tokio::net::lookup_host((host, url.port_or_known_default().unwrap_or(443))))
-            .await.map_err(|_| DirectPutError::Fallback("object host resolution timed out".into()))?
-            .map_err(|_| DirectPutError::Fallback("object host resolution failed".into()))?
-            .collect::<Vec<_>>();
-        if addresses.is_empty() || addresses.iter().any(|addr| !public_object_address(addr.ip())) {
-            return Err(DirectPutError::Fallback("object URL must resolve to public addresses".into()));
+        let host = url
+            .host_str()
+            .ok_or_else(|| DirectPutError::Fallback("object URL has no host".into()))?;
+        let port = url.port_or_known_default().unwrap_or(443);
+        match pinned_clients.entry((host.to_owned(), port)) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let addresses = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    tokio::net::lookup_host((host, port)),
+                )
+                .await
+                .map_err(|_| DirectPutError::Fallback("object host resolution timed out".into()))?
+                .map_err(|_| DirectPutError::Fallback("object host resolution failed".into()))?
+                .collect::<Vec<_>>();
+                if addresses.is_empty()
+                    || addresses
+                        .iter()
+                        .any(|addr| !public_object_address(addr.ip()))
+                {
+                    return Err(DirectPutError::Fallback(
+                        "object URL must resolve to public addresses".into(),
+                    ));
+                }
+                // Pin the validated DNS answer and bypass proxies for every retry to this origin.
+                let pinned = crate::bounded_http::object_stream_client_builder()
+                    .resolve_to_addrs(host, &addresses)
+                    .build()
+                    .map_err(|_| {
+                        DirectPutError::Fallback("could not create object transport".into())
+                    })?;
+                entry.insert(pinned)
+            }
         }
-        // Pin the validated DNS answer and bypass proxies to prevent rebinding into the LAN.
-        pinned_http = crate::bounded_http::object_stream_client_builder()
-            .resolve_to_addrs(host, &addresses).build()
-            .map_err(|_| DirectPutError::Fallback("could not create object transport".into()))?;
-        &pinned_http
     };
     let body = part_request_body(path, slice)
         .await

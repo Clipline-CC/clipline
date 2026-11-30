@@ -1,12 +1,61 @@
 //! Upload entry point: concurrency bound, source lease, and transport dispatch.
 use super::*;
 
-pub async fn upload_mp4_file_with_progress<F>(
+pub(crate) struct PreparedUploadSource {
+    path: std::path::PathBuf,
+    pub(crate) size: u64,
+    pub(crate) checksum: String,
+    _lease: UploadSourceLease,
+}
+
+impl PreparedUploadSource {
+    pub(crate) fn acquire(path: &Path) -> CloudApiResult<Self> {
+        let lease = UploadSourceLease::acquire(path)?;
+        let (size, checksum) = hash_upload_file(path)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            size,
+            checksum,
+            _lease: lease,
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn upload_mp4_file_with_progress<F>(
     client: &CloudClient,
     device_token: &str,
     request: &CreateUploadRequest,
     description: Option<&str>,
     path: &Path,
+    on_progress: F,
+) -> CloudApiResult<UploadProgressResponse>
+where
+    F: FnMut(&UploadProgressResponse),
+{
+    let path = path.to_path_buf();
+    let source = tokio::task::spawn_blocking(move || PreparedUploadSource::acquire(&path))
+        .await
+        .map_err(|error| {
+            CloudApiError::InvalidUpload(format!("prepare upload source task: {error}"))
+        })??;
+    upload_prepared_mp4_file_with_progress(
+        client,
+        device_token,
+        request,
+        description,
+        source,
+        on_progress,
+    )
+    .await
+}
+
+pub(crate) async fn upload_prepared_mp4_file_with_progress<F>(
+    client: &CloudClient,
+    device_token: &str,
+    request: &CreateUploadRequest,
+    description: Option<&str>,
+    source: PreparedUploadSource,
     mut on_progress: F,
 ) -> CloudApiResult<UploadProgressResponse>
 where
@@ -15,8 +64,8 @@ where
     let _upload_permit = UPLOAD_PERMITS.acquire().await.map_err(|_| {
         CloudApiError::InvalidUpload("cloud upload concurrency limiter is closed".to_string())
     })?;
-    let _source_lease = UploadSourceLease::acquire(path)?;
-    validate_upload_request_matches_file(request, path).await?;
+    validate_upload_request_matches_file(request, source.size, &source.checksum)?;
+    let path = source.path.as_path();
     let authenticated_control =
         crate::bounded_http::control_client().map_err(CloudApiError::InvalidUpload)?;
     let authenticated_stream =

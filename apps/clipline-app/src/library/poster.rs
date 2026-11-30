@@ -154,9 +154,16 @@ pub async fn clip_poster<R: Runtime>(
     path: String,
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<String, String> {
-    let scope_root = settings.clips_dir()?;
-    let target = validate_clip_path(&settings, &path)?;
-    let poster = if let Some(poster) = crate::poster::cached_poster(&target) {
+    let media_dir = settings.media_dir();
+    let (scope_root, target, cached) = tauri::async_runtime::spawn_blocking(move || {
+        let scope_root = clips_dir(&media_dir)?;
+        let target = validate_clip_path_in_root(&scope_root, &path)?;
+        let cached = crate::poster::cached_poster(&target);
+        Ok::<_, String>((scope_root, target, cached))
+    })
+    .await
+    .map_err(|error| format!("clip poster lookup task: {error}"))??;
+    let poster = if let Some(poster) = cached {
         poster
     } else {
         let canonical_clip = target.clone();
@@ -168,8 +175,12 @@ pub async fn clip_poster<R: Runtime>(
             .await
             .inspect_err(|error| log_poster_failure_once(error))?
     };
-    allow_local_poster_asset(&app, &scope_root, &poster)?;
-    Ok(poster.display().to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        allow_local_poster_asset(&app, &scope_root, &poster)?;
+        Ok(poster.display().to_string())
+    })
+    .await
+    .map_err(|error| format!("clip poster scope task: {error}"))?
 }
 
 pub(crate) fn allow_local_clip_asset<R: Runtime>(
@@ -184,8 +195,12 @@ pub(crate) fn allow_local_clip_asset_from_canonical_root<R: Runtime>(
     app: &AppHandle<R>,
     canonical_root: &Path,
     clip: &Path,
-) -> Result<(), String> {
-    allow_local_media_asset_from_canonical_root(app, canonical_root, clip, &["mp4"])
+) -> Result<bool, String> {
+    let Some(asset) = canonical_media_asset(canonical_root, clip, &["mp4"])? else {
+        return Ok(false);
+    };
+    scope_media_asset(app, &asset)?;
+    Ok(true)
 }
 
 pub(crate) fn allow_local_poster_asset<R: Runtime>(
@@ -217,9 +232,21 @@ pub(crate) fn allow_local_media_asset_from_canonical_root<R: Runtime>(
     asset: &Path,
     extensions: &[&str],
 ) -> Result<(), String> {
-    let canonical_asset = asset
-        .canonicalize()
-        .map_err(|e| format!("canonicalize media asset {asset:?}: {e}"))?;
+    let canonical_asset = canonical_media_asset(canonical_root, asset, extensions)?
+        .ok_or_else(|| format!("media asset {asset:?} no longer exists"))?;
+    scope_media_asset(app, &canonical_asset)
+}
+
+pub(crate) fn canonical_media_asset(
+    canonical_root: &Path,
+    asset: &Path,
+    extensions: &[&str],
+) -> Result<Option<PathBuf>, String> {
+    let canonical_asset = match asset.canonicalize() {
+        Ok(asset) => asset,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("canonicalize media asset {asset:?}: {error}")),
+    };
     if !canonical_asset.starts_with(canonical_root) {
         return Err(format!(
             "media asset {canonical_asset:?} escaped root {canonical_root:?}"
@@ -237,13 +264,15 @@ pub(crate) fn allow_local_media_asset_from_canonical_root<R: Runtime>(
             "media asset {canonical_asset:?} has an unsupported extension"
         ));
     }
+    Ok(Some(canonical_asset))
+}
+
+fn scope_media_asset<R: Runtime>(app: &AppHandle<R>, canonical_asset: &Path) -> Result<(), String> {
     app.asset_protocol_scope()
-        .allow_file(&canonical_asset)
+        .allow_file(canonical_asset)
         .map_err(|e| format!("scope media asset {canonical_asset:?} for playback: {e}"))
 }
 
-/// The frame to grab a poster from: prefer a local-player review event, then
-/// the first review event, else a little into the clip to skip black opening.
 /// The frame to grab a poster from: prefer a local-player review event, then
 /// the first review event, else a little into the clip to skip black opening.
 pub(crate) fn poster_seek_seconds(clip: &Path) -> f64 {

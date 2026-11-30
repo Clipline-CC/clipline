@@ -11,11 +11,10 @@ pub(crate) struct CompilationInput {
 pub(crate) fn export_group_file(
     root: &Path,
     name: &str,
-    job: &ClipboardExportJob,
+    job: &ExportJob,
 ) -> Result<ClipInfo, String> {
     let (fingerprint, inputs) = compilation_snapshot(root, name)?;
-    let target = unique_compilation_path(root, name)?;
-    let tmp = crate::settings::persistence::sibling_tmp_path(&target)?;
+    let tmp = crate::settings::persistence::sibling_tmp_path(&root.join("group-compilation.mp4"))?;
     if let Err(error) = run_compilation_ffmpeg(&inputs, &tmp, job) {
         let _ = std::fs::remove_file(&tmp);
         return Err(error);
@@ -24,7 +23,7 @@ pub(crate) fn export_group_file(
         let _ = std::fs::remove_file(&tmp);
         return Err("group compilation cancelled".into());
     }
-    publish_group_compilation(root, name, &fingerprint, &inputs, &tmp, &target)
+    publish_group_compilation(root, name, &fingerprint, &inputs, &tmp)
 }
 
 fn compilation_snapshot(
@@ -35,9 +34,14 @@ fn compilation_snapshot(
     recover_group_order_transaction_unlocked(root)?;
     let members = group_members_unrecovered(root, name)?;
     validate_compilation_size(&members)?;
-    let fingerprint = compilation_fingerprint(&members)?;
-    let inputs = compilation_inputs(&members)?;
-    Ok((fingerprint, inputs))
+    let mut fingerprints = Vec::with_capacity(members.len());
+    let mut inputs = Vec::with_capacity(members.len());
+    for member in &members {
+        let (input, fingerprint) = compilation_input(member)?;
+        inputs.push(input);
+        fingerprints.push(fingerprint);
+    }
+    Ok((fingerprints.join("\0"), inputs))
 }
 
 fn publish_group_compilation(
@@ -46,7 +50,6 @@ fn publish_group_compilation(
     fingerprint: &str,
     inputs: &[CompilationInput],
     tmp: &Path,
-    target: &Path,
 ) -> Result<ClipInfo, String> {
     let _guard = crate::gc::lock_clip_mutations();
     let validate = (|| {
@@ -60,10 +63,19 @@ fn publish_group_compilation(
         let _ = std::fs::remove_file(tmp);
         return Err(error);
     }
-    if let Err(error) = std::fs::rename(tmp, target) {
+    let target = match reserve_compilation_path(root, name) {
+        Ok(target) => target,
+        Err(error) => {
+            let _ = std::fs::remove_file(tmp);
+            return Err(error);
+        }
+    };
+    if let Err(error) = std::fs::rename(tmp, &target) {
         let _ = std::fs::remove_file(tmp);
+        let _ = std::fs::remove_file(&target);
         return Err(format!("publish compilation: {error}"));
     }
+    let target = target.as_path();
 
     let title = format!("{name} compilation");
     let duration_s = compilation_duration_s(target, inputs);
@@ -88,10 +100,7 @@ fn publish_group_compilation(
                 source_group_fingerprint: Some(fingerprint.to_string()),
             },
         )?;
-        let json = serde_json::to_vec_pretty(&markers)
-            .map_err(|error| format!("serialize compilation markers: {error}"))?;
-        std::fs::write(target.with_extension("markers.json"), json)
-            .map_err(|error| format!("write compilation markers: {error}"))
+        write_marker_sidecar_atomically(target, &markers)
     })();
     if let Err(error) = publish_metadata {
         let _ = remove_clip_files_unlocked(target, root);
@@ -161,14 +170,18 @@ pub(crate) fn compilation_fingerprint(members: &[GroupMember]) -> Result<String,
             .map(util::effective_audio_track_ids)
             .transpose()?
             .unwrap_or_default();
-            Ok(format!(
-                "{}\u{1f}{}",
-                windows_clip_path_key(&member.path),
-                selected.join("\u{1e}")
-            ))
+            Ok(compilation_member_fingerprint(&member.path, &selected))
         })
         .collect::<Result<Vec<_>, String>>()
         .map(|parts| parts.join("\0"))
+}
+
+fn compilation_member_fingerprint(path: &Path, audio_track_ids: &[String]) -> String {
+    format!(
+        "{}\u{1f}{}",
+        windows_clip_path_key(path),
+        audio_track_ids.join("\u{1e}")
+    )
 }
 
 pub(crate) fn validate_compilation_command_line(ffmpeg: &Path, args: &[String]) -> Result<(), String> {
@@ -188,52 +201,52 @@ pub(crate) fn validate_compilation_command_line(ffmpeg: &Path, args: &[String]) 
     Ok(())
 }
 
-pub(crate) fn compilation_inputs(members: &[GroupMember]) -> Result<Vec<CompilationInput>, String> {
-    members
+fn compilation_input(member: &GroupMember) -> Result<(CompilationInput, String), String> {
+    let (counts, duration_s) =
+        clipline_mp4::trim::media_track_counts_and_duration_file(&member.path)
+            .map_err(|error| format!("inspect group clip {:?}: {error}", member.path))?;
+    if counts.video != 1 {
+        return Err(format!(
+            "group clip {:?} must contain exactly one video track",
+            member.path
+        ));
+    }
+    let duration_s = duration_s
+        .filter(|duration| duration.is_finite() && *duration > 0.0)
+        .ok_or_else(|| format!("group clip {:?} has no valid duration", member.path))?;
+    let markers =
+        util::markers_with_audio_track_count(util::read_markers_raw(&member.path), counts.audio);
+    let audio_track_ids = markers
+        .as_ref()
+        .map(util::effective_audio_track_ids)
+        .transpose()?
+        .unwrap_or_default();
+    let audio_track_indices = markers
+        .as_ref()
+        .map(|markers| util::selected_audio_track_indices(markers, &audio_track_ids))
+        .transpose()?
+        .unwrap_or_default();
+    if audio_track_indices
         .iter()
-        .map(|member| {
-            let counts = clipline_mp4::media_track_counts_file(&member.path)
-                .map_err(|error| format!("inspect group clip {:?}: {error}", member.path))?;
-            if counts.video != 1 {
-                return Err(format!(
-                    "group clip {:?} must contain exactly one video track",
-                    member.path
-                ));
-            }
-            let duration_s = clipline_mp4::movie_duration_s_file(&member.path)
-                .map_err(|error| format!("inspect group clip duration {:?}: {error}", member.path))?
-                .filter(|duration| duration.is_finite() && *duration > 0.0)
-                .ok_or_else(|| format!("group clip {:?} has no valid duration", member.path))?;
-            let markers = util::markers_with_inferred_audio_tracks(
-                &member.path,
-                util::read_markers_raw(&member.path),
-            );
-            let audio_track_ids = markers
-                .as_ref()
-                .map(util::effective_audio_track_ids)
-                .transpose()?
-                .unwrap_or_default();
-            let audio_track_indices = markers
-                .as_ref()
-                .map(|markers| util::selected_audio_track_indices(markers, &audio_track_ids))
-                .transpose()?
-                .unwrap_or_default();
-            if audio_track_indices
-                .iter()
-                .any(|index| usize::try_from(*index).map_or(true, |index| index >= counts.audio))
-            {
-                return Err(format!("group clip {:?} has invalid audio metadata", member.path));
-            }
-            Ok(CompilationInput {
-                path: member.path.clone(),
-                audio_track_indices,
-                duration_s,
-            })
-        })
-        .collect()
+        .any(|index| usize::try_from(*index).map_or(true, |index| index >= counts.audio))
+    {
+        return Err(format!(
+            "group clip {:?} has invalid audio metadata",
+            member.path
+        ));
+    }
+    let fingerprint = compilation_member_fingerprint(&member.path, &audio_track_ids);
+    Ok((
+        CompilationInput {
+            path: member.path.clone(),
+            audio_track_indices,
+            duration_s,
+        },
+        fingerprint,
+    ))
 }
 
-pub(crate) fn unique_compilation_path(root: &Path, name: &str) -> Result<PathBuf, String> {
+fn reserve_compilation_path(root: &Path, name: &str) -> Result<PathBuf, String> {
     let stem = export_title_stem(name).unwrap_or_else(|| "Group".to_string());
     for suffix in 0..1000_u32 {
         let file_name = if suffix == 0 {
@@ -242,8 +255,20 @@ pub(crate) fn unique_compilation_path(root: &Path, name: &str) -> Result<PathBuf
             format!("{stem} compilation {suffix}.mp4")
         };
         let candidate = root.join(file_name);
-        if !candidate.exists() {
-            return Ok(candidate);
+        if clip_sidecar_paths(&candidate)
+            .iter()
+            .any(|sidecar| sidecar.exists())
+        {
+            continue;
+        }
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Ok(candidate),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("reserve compilation {candidate:?}: {error}")),
         }
     }
     Err("could not choose an unused compilation filename".into())
@@ -252,7 +277,7 @@ pub(crate) fn unique_compilation_path(root: &Path, name: &str) -> Result<PathBuf
 pub(crate) fn run_compilation_ffmpeg(
     inputs: &[CompilationInput],
     target: &Path,
-    job: &ClipboardExportJob,
+    job: &ExportJob,
 ) -> Result<(), String> {
     let ffmpeg = clipline_capture::ffmpeg::discover()
         .require("ffmpeg is not available for group compilation export")
@@ -543,6 +568,20 @@ mod tests {
         }
 
     #[test]
+    fn compilation_publication_preserves_an_existing_target() {
+        let dir = clipline_test_utils::TestDir::new("clipline-groups", "publish-collision");
+        let tmp = dir.path().join("encoded.tmp");
+        let target = dir.path().join("G compilation.mp4");
+        std::fs::write(&tmp, b"new compilation").unwrap();
+        std::fs::write(&target, b"prior compilation").unwrap();
+
+        let result = publish_group_compilation(dir.path(), "G", "", &[], &tmp).unwrap();
+        assert_ne!(Path::new(&result.path), target);
+        assert_eq!(std::fs::read(&target).unwrap(), b"prior compilation");
+        assert_eq!(std::fs::read(result.path).unwrap(), b"new compilation");
+    }
+
+    #[test]
     fn compilation_publication_rejects_changed_membership() {
         for remove in [false, true] {
             let dir = clipline_test_utils::TestDir::new("clipline-groups", "publish-changed");
@@ -554,7 +593,7 @@ mod tests {
             }).unwrap();
             let fingerprint = compilation_fingerprint(&group_members(dir.path(), "G").unwrap()).unwrap();
             let tmp = dir.path().join("encoded.tmp");
-            let target = dir.path().join("compilation.mp4");
+            let target = dir.path().join("G compilation.mp4");
             std::fs::write(&tmp, b"encoded").unwrap();
             if remove {
                 remove_from_group_file(dir.path(), &member).unwrap();
@@ -566,9 +605,9 @@ mod tests {
                     ..ClipMetadata::default()
                 }).unwrap();
             }
-            let error = publish_group_compilation(
-                dir.path(), "G", &fingerprint, &[], &tmp, &target,
-            ).err().expect("changed group must reject publication");
+            let error = publish_group_compilation(dir.path(), "G", &fingerprint, &[], &tmp)
+                .err()
+                .expect("changed group must reject publication");
             assert!(error.contains("group changed"), "{error}");
             assert!(!tmp.exists());
             assert!(!target.exists());

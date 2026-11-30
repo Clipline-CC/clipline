@@ -8,12 +8,18 @@ pub struct SetClipAudioSelectionRequest {
 }
 
 #[tauri::command]
-pub fn set_clip_audio_selection(
+pub async fn set_clip_audio_selection(
     request: SetClipAudioSelectionRequest,
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<Vec<String>, String> {
-    let source = validate_clip_path(&settings, &request.path)?;
-    set_clip_audio_selection_file(&source, request.audio_track_ids)
+    let media_dir = settings.media_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = clips_dir(&media_dir)?;
+        let source = validate_clip_path_in_root(&root, &request.path)?;
+        set_clip_audio_selection_file(&source, request.audio_track_ids)
+    })
+    .await
+    .map_err(|error| format!("set audio selection task: {error}"))?
 }
 
 pub(crate) fn set_clip_audio_selection_file(
@@ -38,7 +44,10 @@ pub(crate) fn set_clip_audio_selection_file(
     Ok(audio_track_ids)
 }
 
-fn write_marker_sidecar_atomically(source: &Path, markers: &ClipMarkers) -> Result<(), String> {
+pub(crate) fn write_marker_sidecar_atomically(
+    source: &Path,
+    markers: &ClipMarkers,
+) -> Result<(), String> {
     let target = source.with_extension("markers.json");
     let bytes = util::serialize_json_sidecar(markers)?;
     let tmp = crate::settings::persistence::sibling_tmp_path(&target)?;
@@ -47,13 +56,13 @@ fn write_marker_sidecar_atomically(source: &Path, markers: &ClipMarkers) -> Resu
             .write(true)
             .create_new(true)
             .open(&tmp)
-            .map_err(|error| format!("create audio selection sidecar: {error}"))?;
+            .map_err(|error| format!("create marker sidecar: {error}"))?;
         file.write_all(&bytes)
-            .map_err(|error| format!("write audio selection sidecar: {error}"))?;
+            .map_err(|error| format!("write marker sidecar: {error}"))?;
         file.sync_all()
-            .map_err(|error| format!("sync audio selection sidecar: {error}"))?;
+            .map_err(|error| format!("sync marker sidecar: {error}"))?;
         crate::windows::replace_file(&tmp, &target)
-            .map_err(|error| format!("publish audio selection sidecar: {error}"))
+            .map_err(|error| format!("publish marker sidecar: {error}"))
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(tmp);

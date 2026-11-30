@@ -1,10 +1,18 @@
 use super::*;
 
 #[tauri::command]
-pub fn delete_clip(path: String, settings: tauri::State<StorageSettings>) -> Result<(), String> {
-    let target = validate_clip_path(&settings, &path)?;
-    let media_root = settings.clips_dir()?;
-    delete_clip_file(&target, &media_root)
+pub async fn delete_clip(
+    path: String,
+    settings: tauri::State<'_, StorageSettings>,
+) -> Result<(), String> {
+    let media_dir = settings.media_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let media_root = clips_dir(&media_dir)?;
+        let target = validate_clip_path_in_root(&media_root, &path)?;
+        delete_clip_file(&target, &media_root)
+    })
+    .await
+    .map_err(|error| format!("delete clip task: {error}"))?
 }
 
 /// Marks or unmarks a clip as a favorite. Favorites are never auto-deleted by
@@ -15,10 +23,13 @@ pub async fn set_clip_favorite(
     favorite: bool,
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<SetClipFavoriteInfo, String> {
-    let target = validate_clip_path(&settings, &path)?;
-    tauri::async_runtime::spawn_blocking(move || set_clip_favorite_impl(&target, favorite))
-        .await
-        .map_err(|error| format!("favorite clip task: {error}"))?
+    let media_dir = settings.media_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = validate_clip_path_in_root(&clips_dir(&media_dir)?, &path)?;
+        set_clip_favorite_impl(&target, favorite)
+    })
+    .await
+    .map_err(|error| format!("favorite clip task: {error}"))?
 }
 
 pub(crate) fn set_clip_favorite_impl(
@@ -87,6 +98,7 @@ fn delete_clip_with_group_compilations_unlocked(
 
 fn delete_clip_file(target: &Path, media_root: &Path) -> Result<(), String> {
     let _guard = crate::gc::lock_clip_mutations();
+    groups::recover_group_order_transaction_unlocked(media_root)?;
     delete_clip_with_group_compilations_unlocked(target, media_root)
 }
 
@@ -97,42 +109,89 @@ pub(crate) fn delete_clips_impl(
 ) -> DeletedClipsReport {
     let _guard = crate::gc::lock_clip_mutations();
     let mut deleted = Vec::new();
-    for (path, target) in validated {
-        if !target.exists() {
-            deleted.push(path);
-            continue;
-        }
-        match delete_clip_with_group_compilations_unlocked(&target, &media_root) {
-            Ok(_) => deleted.push(path),
-            Err(e) => failed.push((path, e.to_string())),
+    let recovery = groups::recover_group_order_transaction_unlocked(&media_root);
+    let mut affected_groups = HashSet::new();
+    let candidates: Vec<_> = validated
+        .into_iter()
+        .filter_map(|(path, target)| {
+            if let Err(error) = &recovery {
+                failed.push((path, error.clone()));
+                return None;
+            }
+            if !target.exists() {
+                deleted.push(path);
+                return None;
+            }
+            if let Some(error) = crate::cloud_upload::active_upload_source_error(&target) {
+                failed.push((path, error));
+                return None;
+            }
+            let group = read_clip_metadata(&target)
+                .and_then(|metadata| metadata.group)
+                .map(|group| groups::group_name_key(&group.name));
+            affected_groups.extend(group.iter().cloned());
+            Some((path, target, group))
+        })
+        .collect();
+
+    let cleanup_by_group = if affected_groups.is_empty() {
+        Ok(HashMap::new())
+    } else {
+        groups::group_compilation_paths_by_name(&media_root, &affected_groups).map(|paths| {
+            paths
+                .into_iter()
+                .map(|(key, paths)| {
+                    (
+                        key,
+                        groups::remove_compilation_paths_unlocked(&media_root, &paths),
+                    )
+                })
+                .collect()
+        })
+    };
+    for (path, target, group) in candidates {
+        let result = (|| {
+            if let Some(group) = group {
+                let cleanup = cleanup_by_group.as_ref().map_err(Clone::clone)?;
+                if let Some(result) = cleanup.get(&group) {
+                    result.clone()?;
+                }
+            }
+            if target.exists() {
+                remove_clip_files_unlocked(&target, &media_root)?;
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => deleted.push(path),
+            Err(error) => failed.push((path, error)),
         }
     }
     DeletedClipsReport { deleted, failed }
 }
 
-/// Delete many clips in one round trip. Validation runs up front while the
-/// `StorageSettings` borrow is live; owned `PathBuf`s then move into a single
-/// blocking task so the UI does not pay N async hops.
+/// Delete many clips in one blocking task with one resolved media root.
 #[tauri::command]
 pub async fn delete_clips(
     paths: Vec<String>,
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<DeletedClipsReport, String> {
-    let mut validated: Vec<(String, PathBuf)> = Vec::with_capacity(paths.len());
-    let mut failed: Vec<(String, String)> = Vec::new();
-    let media_root = settings.clips_dir()?;
-    for path in paths {
-        match validate_clip_path(&settings, &path) {
-            Ok(target) => validated.push((path, target)),
-            Err(e) => failed.push((path, e)),
+    let media_dir = settings.media_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let media_root = clips_dir(&media_dir)?;
+        let canonical = canonical_media_root(&media_root)?;
+        let mut validated = Vec::with_capacity(paths.len());
+        let mut failed = Vec::new();
+        for path in paths {
+            match validate_clip_path_from_canonical_root(&media_root, &canonical, &path) {
+                Ok(target) => validated.push((path, target)),
+                Err(error) => failed.push((path, error)),
         }
     }
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        delete_clips_impl(media_root, validated, failed)
+        Ok(delete_clips_impl(media_root, validated, failed))
     })
     .await
-    .map_err(|e| format!("delete clips task: {e}"))?;
-    Ok(result)
+    .map_err(|e| format!("delete clips task: {e}"))?
 }
 
 #[cfg(test)]
@@ -189,6 +248,7 @@ mod tests {
                 clip.clone(),
                 clip.display().to_string(),
                 "Imported clip".into(),
+                dir.path(),
             )
             .unwrap();
             assert_eq!(

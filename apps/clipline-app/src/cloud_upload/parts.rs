@@ -77,25 +77,21 @@ pub(crate) async fn open_part_reader(
 }
 
 pub(crate) async fn sha256_file_slice(path: &Path, slice: FileSlice) -> CloudApiResult<String> {
-    let mut reader = open_part_reader(path, slice).await?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; 64 * 1024];
-    let mut total_read = 0_u64;
-    loop {
-        let read = reader
-            .read(&mut buffer)
-            .await
-            .map_err(|error| upload_file_error("hash upload part", path, error))?;
-        if read == 0 {
-            break;
-        }
-        total_read += read as u64;
-        hasher.update(&buffer[..read]);
-    }
-    if total_read != slice.length {
-        return Err(upload_file_error(
-            "hash upload part",
-            path,
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let mut file = File::open(&path)
+            .map_err(|error| upload_file_error("open upload part", &path, error))?;
+        file.seek(SeekFrom::Start(slice.offset))
+            .map_err(|error| upload_file_error("seek upload part", &path, error))?;
+        let mut hasher = Sha256::new();
+        let total_read = std::io::copy(&mut file.take(slice.length), &mut hasher)
+            .map_err(|error| upload_file_error("hash upload part", &path, error))?;
+        if total_read != slice.length {
+            return Err(upload_file_error(
+                "hash upload part",
+                &path,
             std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 format!(
@@ -106,6 +102,9 @@ pub(crate) async fn sha256_file_slice(path: &Path, slice: FileSlice) -> CloudApi
         ));
     }
     Ok(format!("{:x}", hasher.finalize()))
+    })
+    .await
+    .map_err(|error| CloudApiError::InvalidUpload(format!("hash upload part task: {error}")))?
 }
 
 pub(crate) async fn part_request_body(path: &Path, slice: FileSlice) -> CloudApiResult<reqwest::Body> {
@@ -162,23 +161,13 @@ pub(crate) fn upload_file_error(action: &str, path: &Path, error: std::io::Error
     CloudApiError::InvalidUpload(format!("{action} {path:?}: {error}"))
 }
 
-pub(crate) async fn sha256_file(path: &Path) -> CloudApiResult<String> {
-    let mut file = tokio::fs::File::open(path)
-        .await
+pub(crate) fn hash_upload_file(path: &Path) -> CloudApiResult<(u64, String)> {
+    let mut file = File::open(path)
         .map_err(|error| upload_file_error("open upload for hashing", path, error))?;
     let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .await
-            .map_err(|error| upload_file_error("hash upload", path, error))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
+    let bytes = std::io::copy(&mut file, &mut hasher)
+        .map_err(|error| upload_file_error("hash upload", path, error))?;
+    Ok((bytes, format!("{:x}", hasher.finalize())))
 }
 
 #[cfg(test)]
@@ -193,7 +182,7 @@ mod tests {
             std::env::temp_dir().join(format!("clipline-upload-source-{}.bin", std::process::id()));
         tokio::fs::write(&path, b"abcdef").await.unwrap();
 
-        assert_eq!(sha256_file(&path).await.unwrap(), sha256_hex(b"abcdef"));
+        assert_eq!(hash_upload_file(&path).unwrap(), (6, sha256_hex(b"abcdef")));
         let part = prepare_upload_part(&path, 6, 3, 2).await.unwrap();
         assert_eq!(part.slice.offset, 3);
         assert_eq!(part.slice.length, 3);

@@ -16,15 +16,17 @@ pub async fn copy_clip_to_clipboard(
     exports: tauri::State<'_, ClipboardExportState>,
     window: tauri::WebviewWindow,
 ) -> Result<(), String> {
-    let target = validate_clip_path(&settings, &request.path)?;
+    let media_dir = settings.media_dir();
     let audio_track_ids = request.audio_track_ids;
     let original = request.original;
-    let job = exports.begin();
+    let exports = exports.inner().clone();
     let owner = window
         .hwnd()
         .map_err(|error| format!("get Clipline window handle: {error}"))?
         .0 as isize;
     tauri::async_runtime::spawn_blocking(move || {
+        let target = validate_clip_path_in_root(&clips_dir(&media_dir)?, &request.path)?;
+        let job = exports.begin();
         let share_path = clipboard_copy_path(&target, audio_track_ids.as_deref(), original, &job)?;
         job.ensure_active()?;
         copy_file_to_clipboard(&share_path, owner as HWND)
