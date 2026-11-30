@@ -1092,12 +1092,13 @@ mod tests {
     fn steam_tool_overlay_is_not_a_launch() {
         // YoloMouse 1.26 (a Steam app) flashes a titled, click-through
         // `YoloMouseOverlay` tool window over whatever game is focused.
+        let yolomouse = clipline_capture::overlay_policy::YOLOMOUSE_OVERLAY;
         let overlay = CapturableWindow {
             pickable: false,
             ..window(
                 12,
-                "YoloMouseOverlay",
-                "YoloMouse.exe",
+                yolomouse.title,
+                yolomouse.exe_name,
                 Some(r"C:\Steam\steamapps\common\Friendslop\YoloMouse.exe"),
             )
         };

@@ -17,6 +17,8 @@ pub mod framing;
 pub mod hevc;
 pub mod mock;
 pub mod opus;
+#[cfg(any(windows, test))]
+pub mod overlay_policy;
 pub mod pcm;
 pub mod pipeline;
 pub mod probe;
