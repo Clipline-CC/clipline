@@ -4,6 +4,33 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-11-30): Nightly 1.0.13 published
+
+Published [Nightly 1.0.13](https://github.com/Clipline-CC/clipline/releases/tag/nightly)
+from `develop` commit `bd5dc5ef8df685fc052971c1772b2cbe494d9211` (PR #315), with
+immutable tag `nightly-v1.0.13`. It ships PRs #302 (review audio sidecars aligned with
+the video on every path), #305–#308 and #310–#313 (the eight-slice performance,
+smoothness and reliability overhaul below), #309 (Cloud Files test sync-root
+serialization), #301 (chrono → jiff) and #299 (Dependabot bumps), plus CI #300
+(Blacksmith runners). Cargo, Cargo.lock and Tauri agree.
+
+WebView2 re-review: Edge Stable is still 158.0.4370.45 (November 25), so the pinned
+CAB, size and hash are unchanged; review window 2026-11-30 to 2026-12-30. The release
+was prepared on the macOS dev box, which has no Rust toolchain: workspace tests,
+Clippy and the runtime preflight ran in PR #315's Ubuntu/Windows CI and again in the
+release workflow. The standalone playback check was not rerun (same runtime as
+1.0.12).
+
+[Nightly Release run 46383180093](https://github.com/Clipline-CC/clipline/actions/runs/46383180093)
+passed checks, build, protected artifact-only signing (approved after reviewing the
+five unsigned files: both installers at 1.0.13, manifests with empty signatures and
+`nightly` URLs, notes naming `bd5dc5ef`) and publication. The rolling release targets
+the exact commit above with seven assets. Independent public downloads are
+byte-identical to the reviewed unsigned installers, and both manifests' minisign
+signatures (prehashed `ED`, key ID matching) and trusted comments verify under the
+committed public key; the `.sig` assets match the manifests. Regular installer:
+10,713,111 bytes; standalone: 382,201,919 bytes.
+
 ## Checkpoint (2026-11-29): Performance, smoothness & reliability overhaul (8 slices, PRs #304–#313)
 
 All 8 slices of the codebase-wide performance, UI smoothness, and reliability overhaul
