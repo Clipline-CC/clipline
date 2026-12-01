@@ -164,14 +164,20 @@ pub(crate) fn compilation_fingerprint(members: &[GroupMember]) -> Result<String,
     members
         .iter()
         .map(|member| {
-            let selected = util::markers_with_inferred_audio_tracks(
+            let audio = util::audio_view_with_inferred_tracks(
                 &member.path,
-                util::read_markers_raw(&member.path),
-            )
-            .as_ref()
-            .map(util::effective_audio_track_ids)
-            .transpose()?
-            .unwrap_or_default();
+                util::read_audio_metadata_checked(&member.path)?,
+            );
+            let selected = audio
+                .as_ref()
+                .map(|view| {
+                    util::effective_audio_track_ids_from_tracks(
+                        &view.audio_tracks,
+                        view.selected_audio_track_ids.as_deref(),
+                    )
+                })
+                .transpose()?
+                .unwrap_or_default();
             Ok(compilation_member_fingerprint(&member.path, &selected))
         })
         .collect::<Result<Vec<_>, String>>()
@@ -221,16 +227,25 @@ fn compilation_input(member: &GroupMember) -> Result<(CompilationInput, String),
             member.path
         ));
     }
-    let markers =
-        util::markers_with_audio_track_count(util::read_markers_raw(&member.path), counts.audio);
-    let audio_track_ids = markers
+    let audio = util::audio_view_with_track_count(
+        util::read_audio_metadata_checked(&member.path)?,
+        counts.audio,
+    );
+    let audio_track_ids = audio
         .as_ref()
-        .map(util::effective_audio_track_ids)
+        .map(|view| {
+            util::effective_audio_track_ids_from_tracks(
+                &view.audio_tracks,
+                view.selected_audio_track_ids.as_deref(),
+            )
+        })
         .transpose()?
         .unwrap_or_default();
-    let audio_track_indices = markers
+    let audio_track_indices = audio
         .as_ref()
-        .map(|markers| util::selected_audio_track_indices(markers, &audio_track_ids))
+        .map(|view| {
+            util::selected_audio_track_indices_from_tracks(&view.audio_tracks, &audio_track_ids)
+        })
         .transpose()?
         .unwrap_or_default();
     if audio_track_indices
@@ -1074,4 +1089,63 @@ mod tests {
         }
     }
 
+    #[test]
+    fn compilation_preserves_explicit_mute_with_future_plugin_data_and_unknown_markers() {
+        let dir = clipline_test_utils::TestDir::new("clipline-groups", "future-mute-safe");
+        let source = dir.path().join("member.mp4");
+        std::fs::write(&source, super::super::test_support::two_real_opus_audio_mp4()).unwrap();
+        let sidecar = r#"{
+            "recording_start_s": 0.0,
+            "duration_s": 1.0,
+            "audio_tracks": [
+                { "id": "playback:0", "track_index": 0, "label": "Game", "kind": "playback_endpoint" },
+                { "id": "microphone", "track_index": 1, "label": "Mic", "kind": "microphone" }
+            ],
+            "selected_audio_track_ids": [],
+            "markers": [{ "t_s": 0.2, "kind": "FutureUnknownKind", "game_id": "FutureGame" }],
+            "plugin_data": { "schema_version": 99, "nested": [1, 2] }
+        }"#;
+        std::fs::write(source.with_extension("markers.json"), sidecar).unwrap();
+        let member = GroupMember::test(source.to_str().unwrap(), 0);
+
+        let (input, fp) = compilation_input(&member).unwrap();
+        assert!(
+            input.audio_track_indices.is_empty(),
+            "explicit mute must survive future plugin_data and unknown marker kinds"
+        );
+        assert_eq!(
+            fp,
+            compilation_fingerprint(std::slice::from_ref(&member)).unwrap(),
+            "compilation_fingerprint must agree on explicit mute"
+        );
+    }
+
+    #[test]
+    fn compilation_fails_closed_on_corrupt_sidecar_instead_of_unmuting() {
+        let dir = clipline_test_utils::TestDir::new("clipline-groups", "corrupt-sidecar");
+        let source = dir.path().join("member.mp4");
+        std::fs::write(&source, super::super::test_support::two_real_opus_audio_mp4()).unwrap();
+        std::fs::write(source.with_extension("markers.json"), b"{broken json").unwrap();
+        let member = GroupMember::test(source.to_str().unwrap(), 0);
+
+        assert!(
+            compilation_input(&member).is_err(),
+            "corrupt sidecar must fail compilation instead of unmuting"
+        );
+        assert!(
+            compilation_fingerprint(&[member]).is_err(),
+            "corrupt sidecar must fail fingerprint instead of unmuting"
+        );
+    }
+
+    #[test]
+    fn compilation_infers_default_audio_when_sidecar_is_absent() {
+        let dir = clipline_test_utils::TestDir::new("clipline-groups", "absent-sidecar");
+        let source = dir.path().join("member.mp4");
+        std::fs::write(&source, super::super::test_support::two_real_opus_audio_mp4()).unwrap();
+        let member = GroupMember::test(source.to_str().unwrap(), 0);
+
+        let (input, _fp) = compilation_input(&member).unwrap();
+        assert_eq!(input.audio_track_indices, vec![0, 1]);
+    }
 }

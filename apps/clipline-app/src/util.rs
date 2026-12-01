@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use clipline_events::{ClipAudioTrack, ClipMarkers};
+use clipline_events::{AudioSidecarView, ClipAudioTrack, ClipMarkers};
 
 /// Read the `.markers.json` sidecar next to a clip file.
 pub(crate) fn read_markers_raw(path: &Path) -> Option<ClipMarkers> {
@@ -21,7 +21,7 @@ pub(crate) fn serialize_json_sidecar<T: serde::Serialize>(value: &T) -> Result<V
     Ok(bytes)
 }
 
-pub(crate) fn read_json_sidecar<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+pub(crate) fn read_sidecar_bytes_bounded(path: &Path) -> Result<Option<Vec<u8>>, String> {
     use std::io::Read;
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
@@ -29,16 +29,36 @@ pub(crate) fn read_json_sidecar<T: serde::de::DeserializeOwned>(path: &Path) -> 
         Err(error) => return Err(format!("read sidecar {path:?}: {error}")),
     };
     let mut bytes = Vec::new();
-    file.take(MAX_JSON_SIDECAR_BYTES + 1).read_to_end(&mut bytes)
+    file.take(MAX_JSON_SIDECAR_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|error| format!("read sidecar {path:?}: {error}"))?;
     if bytes.len() as u64 > MAX_JSON_SIDECAR_BYTES {
         return Err(format!("sidecar {path:?} exceeds size limit"));
     }
-    serde_json::from_slice(&bytes).map(Some).map_err(|error| format!("parse sidecar {path:?}: {error}"))
+    Ok(Some(bytes))
+}
+
+pub(crate) fn read_json_sidecar<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    let Some(bytes) = read_sidecar_bytes_bounded(path)? else {
+        return Ok(None);
+    };
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|error| format!("parse sidecar {path:?}: {error}"))
 }
 
 pub(crate) fn read_markers_checked(path: &Path) -> Result<Option<ClipMarkers>, String> {
     read_json_sidecar(&path.with_extension("markers.json"))
+}
+
+pub(crate) fn read_audio_metadata_checked(path: &Path) -> Result<Option<AudioSidecarView>, String> {
+    let sidecar = path.with_extension("markers.json");
+    let Some(bytes) = read_sidecar_bytes_bounded(&sidecar)? else {
+        return Ok(None);
+    };
+    clipline_events::extract_audio_metadata(&bytes)
+        .map(Some)
+        .map_err(|error| format!("parse sidecar {sidecar:?}: {error}"))
 }
 
 #[cfg(test)]
@@ -72,6 +92,52 @@ fn markers_have_audio_tracks(markers: Option<&ClipMarkers>) -> bool {
     markers.is_some_and(|markers| !markers.audio_tracks.is_empty())
 }
 
+fn inferred_audio_tracks(count: usize) -> Vec<ClipAudioTrack> {
+    (0..count)
+        .map(|index| ClipAudioTrack {
+            id: format!("audio:{index}"),
+            track_index: index as u32,
+            label: format!("Audio Track {}", index + 1),
+            kind: Some("inferred".into()),
+        })
+        .collect()
+}
+
+pub(crate) fn audio_view_with_inferred_tracks(
+    path: &Path,
+    view: Option<AudioSidecarView>,
+) -> Option<AudioSidecarView> {
+    if view.as_ref().is_some_and(|v| !v.audio_tracks.is_empty()) {
+        return view;
+    }
+    let count = infer_audio_track_count(path).unwrap_or_default();
+    audio_view_with_track_count(view, count)
+}
+
+pub(crate) fn audio_view_with_track_count(
+    view: Option<AudioSidecarView>,
+    count: usize,
+) -> Option<AudioSidecarView> {
+    if view.as_ref().is_some_and(|v| !v.audio_tracks.is_empty()) {
+        return view;
+    }
+    let audio_tracks = inferred_audio_tracks(count);
+    if audio_tracks.is_empty() {
+        return view;
+    }
+    Some(match view {
+        Some(mut view) => {
+            view.audio_tracks = audio_tracks;
+            view
+        }
+        None => AudioSidecarView {
+            duration_s: 0.0,
+            audio_tracks,
+            selected_audio_track_ids: None,
+        },
+    })
+}
+
 pub(crate) fn markers_with_audio_track_count(
     markers: Option<ClipMarkers>,
     count: usize,
@@ -79,14 +145,7 @@ pub(crate) fn markers_with_audio_track_count(
     if markers_have_audio_tracks(markers.as_ref()) {
         return markers;
     }
-    let audio_tracks: Vec<_> = (0..count)
-        .map(|index| ClipAudioTrack {
-            id: format!("audio:{index}"),
-            track_index: index as u32,
-            label: format!("Audio Track {}", index + 1),
-            kind: Some("inferred".into()),
-        })
-        .collect();
+    let audio_tracks = inferred_audio_tracks(count);
     if audio_tracks.is_empty() {
         return markers;
     }
@@ -173,6 +232,13 @@ pub(crate) fn selected_audio_track_indices(
     markers: &ClipMarkers,
     selected_audio_track_ids: &[String],
 ) -> Result<Vec<u32>, String> {
+    selected_audio_track_indices_from_tracks(&markers.audio_tracks, selected_audio_track_ids)
+}
+
+pub(crate) fn selected_audio_track_indices_from_tracks(
+    audio_tracks: &[ClipAudioTrack],
+    selected_audio_track_ids: &[String],
+) -> Result<Vec<u32>, String> {
     let selected_ids: BTreeSet<&str> = selected_audio_track_ids
         .iter()
         .map(String::as_str)
@@ -180,8 +246,7 @@ pub(crate) fn selected_audio_track_indices(
     if selected_ids.len() != selected_audio_track_ids.len() {
         return Err("audio track selection contains duplicates".into());
     }
-    let available: BTreeSet<&str> = markers
-        .audio_tracks
+    let available: BTreeSet<&str> = audio_tracks
         .iter()
         .map(|track| track.id.as_str())
         .collect();
@@ -191,8 +256,7 @@ pub(crate) fn selected_audio_track_indices(
     {
         return Err(format!("unknown audio track {unknown:?}"));
     }
-    Ok(markers
-        .audio_tracks
+    Ok(audio_tracks
         .iter()
         .filter(|track| selected_ids.contains(track.id.as_str()))
         .map(|track| track.track_index)
@@ -200,26 +264,33 @@ pub(crate) fn selected_audio_track_indices(
 }
 
 pub(crate) fn effective_audio_track_ids(markers: &ClipMarkers) -> Result<Vec<String>, String> {
-    if let Some(selected) = &markers.selected_audio_track_ids {
-        let _ = selected_audio_track_indices(markers, selected)?;
+    effective_audio_track_ids_from_tracks(
+        &markers.audio_tracks,
+        markers.selected_audio_track_ids.as_deref(),
+    )
+}
+
+pub(crate) fn effective_audio_track_ids_from_tracks(
+    audio_tracks: &[ClipAudioTrack],
+    selected_audio_track_ids: Option<&[String]>,
+) -> Result<Vec<String>, String> {
+    if let Some(selected) = selected_audio_track_ids {
+        let _ = selected_audio_track_indices_from_tracks(audio_tracks, selected)?;
         let selected: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
-        return Ok(markers
-            .audio_tracks
+        return Ok(audio_tracks
             .iter()
             .filter(|track| selected.contains(track.id.as_str()))
             .map(|track| track.id.clone())
             .collect());
     }
 
-    let has_mixed_output = markers
-        .audio_tracks
+    let has_mixed_output = audio_tracks
         .iter()
         .any(|track| track.id == "output" && track.kind.as_deref() == Some("output"));
-    let has_process_output = markers.audio_tracks.iter().any(|track| {
+    let has_process_output = audio_tracks.iter().any(|track| {
         track.kind.as_deref() == Some("process_output") || track.id.starts_with("process:")
     });
-    Ok(markers
-        .audio_tracks
+    Ok(audio_tracks
         .iter()
         .filter(|track| {
             !(has_mixed_output
