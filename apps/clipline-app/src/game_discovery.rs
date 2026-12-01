@@ -687,7 +687,7 @@ fn read_steam_manifests(steamapps_dir: &Path) -> Vec<SteamAppManifest> {
         .collect()
 }
 
-fn steam_libraries_from_root(root: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn steam_libraries_from_root(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut libraries = vec![root.to_path_buf()];
     let libraryfolders = root.join("steamapps").join("libraryfolders.vdf");
     let contents = match std::fs::read_to_string(&libraryfolders) {

@@ -168,6 +168,7 @@ pub(crate) fn preserve_backend_owned_settings_fields(settings: &mut AppSettings,
     settings.cloud.uploads = backend.cloud.uploads.clone();
     settings.osu = backend.osu.clone();
     settings.games.ignored_steam_games = backend.games.ignored_steam_games.clone();
+    settings.cursor_overlay_prompt_answered = backend.cursor_overlay_prompt_answered;
 }
 
 pub(crate) fn game_recording_mode_changed(
@@ -324,6 +325,24 @@ mod tests {
         assert_eq!(frontend.cloud.default_visibility, "public");
         assert!(frontend.cloud.delete_local_after_upload);
         assert!(frontend.cloud.auto_upload_rules);
+    }
+
+    #[test]
+    fn a_settings_form_save_keeps_the_answered_cursor_overlay_prompt() {
+        let backend = AppSettings {
+            cursor_overlay_prompt_answered: true,
+            ..AppSettings::default()
+        };
+        // The form never sends the flag, so it arrives as the serde default.
+        let mut frontend = AppSettings {
+            record_cursor_overlays: true,
+            ..AppSettings::default()
+        };
+
+        preserve_backend_owned_settings_fields(&mut frontend, &backend);
+
+        assert!(frontend.cursor_overlay_prompt_answered);
+        assert!(frontend.record_cursor_overlays, "the preference itself stays the form's");
     }
 
     #[test]

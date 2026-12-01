@@ -306,6 +306,12 @@ impl CaptureEngine for OverlayCompositedCapture {
     }
 }
 
+/// Whether the overlay window matching `identity` is shown right now, e.g.
+/// to notice that YoloMouse is in use.
+pub fn overlay_window_shown(identity: &OverlayIdentity) -> bool {
+    find_overlay(identity).is_some()
+}
+
 /// The overlay window matching `identity`, if it is shown right now.
 fn find_overlay(identity: &OverlayIdentity) -> Option<isize> {
     let class = HSTRING::from(identity.class);

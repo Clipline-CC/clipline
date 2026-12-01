@@ -19,7 +19,7 @@ pub mod window_preview;
 
 pub use dxgi_dup::DxgiDuplicationCapture;
 pub use fullscreen_fallback::FullscreenFallbackCapture;
-pub use overlay_capture::OverlayCompositedCapture;
+pub use overlay_capture::{overlay_window_shown, OverlayCompositedCapture};
 pub use mft::{MftConfig, MftH264Encoder, SoftwareMftH264Encoder};
 pub use wasapi::WasapiLoopback;
 pub use wgc::WgcCapture;

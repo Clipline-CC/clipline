@@ -233,6 +233,113 @@ listen("steam-game-prompt", (event) => applySteamGamePromptSnapshot(event.payloa
   }
 });
 
+// One-time YoloMouse cursor-effects offer (#326). The backend opens it once
+// YoloMouse is detected; either answer is final and saved by the backend.
+var cursorOverlayPromptPending = false;
+var cursorOverlayPromptRevision = -1;
+// An answer is being saved; a reopened dialog must not accept another.
+var cursorOverlayPromptAnswering = false;
+
+function applyCursorOverlayPromptSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot.revision !== "number") return;
+  if (snapshot.revision < cursorOverlayPromptRevision) return;
+  cursorOverlayPromptRevision = snapshot.revision;
+  cursorOverlayPromptPending = Boolean(snapshot.pending);
+  syncCursorOverlayPrompt();
+}
+
+// Waits for first-run setup and any other open dialog (such as the Steam
+// prompt) so it never stacks on top of them; their close re-runs this.
+function syncCursorOverlayPrompt() {
+  const dialog = $("cursor-overlay-prompt-dialog");
+  if (!cursorOverlayPromptPending) {
+    if (dialog.open) dialog.close();
+    return;
+  }
+  if (dialog.open) return;
+  if (!$("first-run-setup").hidden || document.querySelector("dialog[open]")) return;
+  setCursorOverlayPromptBusy(cursorOverlayPromptAnswering);
+  $("cursor-overlay-prompt-error").hidden = true;
+  dialog.showModal();
+}
+
+function setCursorOverlayPromptBusy(busy) {
+  for (const id of ["cursor-overlay-prompt-enable", "cursor-overlay-prompt-decline"]) {
+    $(id).disabled = busy;
+  }
+}
+
+async function answerCursorOverlayPrompt(enable) {
+  if (!cursorOverlayPromptPending || cursorOverlayPromptAnswering) return;
+  const wasEnabled = Boolean(currentSettings && currentSettings.record_cursor_overlays);
+  cursorOverlayPromptAnswering = true;
+  setCursorOverlayPromptBusy(true);
+  try {
+    const saved = await queueSettingsWrite(() =>
+      invoke("answer_cursor_overlay_prompt", { enable })
+    );
+    applyCursorOverlayChoice(saved);
+    cursorOverlayPromptPending = false;
+    $("cursor-overlay-prompt-dialog").close();
+    setNotice(cursorOverlayAnswerNotice(enable, wasEnabled), { transient: true });
+  } catch (error) {
+    // A failed save leaves the prompt pending so the user can retry.
+    setCursorOverlayPromptBusy(false);
+    $("cursor-overlay-prompt-error").textContent = String(error);
+    $("cursor-overlay-prompt-error").hidden = false;
+  } finally {
+    cursorOverlayPromptAnswering = false;
+  }
+}
+
+// Answering never restarts the running capture (its replay buffer would be
+// lost), and Start recording reuses that capture. A changed choice therefore
+// applies once capture restarts: the next game, or recording turned off and on.
+function cursorOverlayAnswerNotice(enable, wasEnabled) {
+  const when = " It applies from your next game, or after you turn recording off and on.";
+  if (enable === wasEnabled) {
+    return enable ? "YoloMouse cursor effects stay on" : "YoloMouse cursor effects stay off";
+  }
+  return (enable ? "YoloMouse cursor effects turned on." : "YoloMouse cursor effects turned off.") + when;
+}
+
+$("cursor-overlay-prompt-enable").addEventListener("click", () => answerCursorOverlayPrompt(true));
+$("cursor-overlay-prompt-decline").addEventListener("click", () => answerCursorOverlayPrompt(false));
+// Escape answers No so the backend never keeps a prompt nobody sees.
+$("cursor-overlay-prompt-dialog").addEventListener("cancel", (ev) => {
+  ev.preventDefault();
+  answerCursorOverlayPrompt(false);
+});
+// Never stack with another dialog: when one opens (e.g. the Steam prompt for
+// a game launched meanwhile), step aside while staying pending; when it
+// closes, come back.
+for (const dialog of document.querySelectorAll("dialog")) {
+  if (dialog.id === "cursor-overlay-prompt-dialog") continue;
+  new MutationObserver(() => {
+    const own = $("cursor-overlay-prompt-dialog");
+    if (dialog.open) {
+      if (own.open) own.close();
+    } else {
+      syncCursorOverlayPrompt();
+    }
+  }).observe(dialog, { attributes: true, attributeFilter: ["open"] });
+}
+// First-run setup is not a dialog; show a prompt that arrived during it once
+// the setup screen hides.
+new MutationObserver(syncCursorOverlayPrompt).observe($("first-run-setup"), {
+  attributes: true,
+  attributeFilter: ["hidden"],
+});
+listen("cursor-overlay-prompt", (event) => applyCursorOverlayPromptSnapshot(event.payload)).then(
+  async () => {
+    try {
+      applyCursorOverlayPromptSnapshot(await invoke("cursor_overlay_prompt"));
+    } catch (error) {
+      console.warn("cursor overlay prompt query failed:", error);
+    }
+  }
+);
+
 listen("encoders-changed", (event) => {
   videoEncoders = Array.isArray(event.payload) ? event.payload : [];
   videoEncodersLoaded = true;

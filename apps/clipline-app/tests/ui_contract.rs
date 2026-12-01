@@ -1572,6 +1572,106 @@ fn legacy_audio_preview_code_is_absent() {
 }
 
 #[test]
+fn every_confirm_style_dialog_gets_the_shared_dialog_styles() {
+    let html = index_html();
+    let css = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/styles.css"))
+        .expect("read ui/styles.css")
+        .replace("\r\n", "\n");
+    // The selector list of the shared in-app dialog rule.
+    let shared_start = css
+        .find("/* ---- in-app confirm dialog")
+        .expect("shared dialog rule comment");
+    let shared = &css[shared_start..shared_start + css[shared_start..].find('{').unwrap()];
+    let mut checked = 0;
+    for chunk in html.split("<dialog id=\"").skip(1) {
+        let id = &chunk[..chunk.find('"').expect("dialog id ends")];
+        let body = &chunk[..chunk.find("</dialog>").expect("dialog closes")];
+        if !body.contains("class=\"confirm-body\"") {
+            continue;
+        }
+        checked += 1;
+        // Unlisted dialogs fall back to the browser's default dialog look.
+        assert!(
+            shared.contains(&format!("#{id},\n")) || shared.contains(&format!("#{id} ")),
+            "#{id} uses .confirm-body but is missing from the shared dialog style list"
+        );
+        assert!(
+            css.contains(&format!("#{id}::backdrop")),
+            "#{id} needs the shared dialog backdrop"
+        );
+    }
+    assert!(checked >= 2, "expected several confirm-style dialogs, found {checked}");
+}
+
+#[test]
+fn yolomouse_prompt_is_a_one_time_dialog_that_waits_its_turn() {
+    let html = index_html();
+    let main = main_js();
+    let settings = settings_js();
+    let setup = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/setup.rs"))
+        .expect("read src/app/setup.rs");
+
+    for id in [
+        "id=\"cursor-overlay-prompt-dialog\"",
+        "id=\"cursor-overlay-prompt-enable\"",
+        "id=\"cursor-overlay-prompt-decline\"",
+        "id=\"cursor-overlay-prompt-error\"",
+    ] {
+        assert!(html.contains(id), "prompt markup needs {id}");
+    }
+    assert!(
+        main.contains("listen(\"cursor-overlay-prompt\"")
+            && main.contains("invoke(\"cursor_overlay_prompt\")"),
+        "the dialog follows backend events and re-reads the prompt on boot"
+    );
+    assert!(
+        main.contains("invoke(\"answer_cursor_overlay_prompt\", { enable })"),
+        "both answers go to the backend, which makes them final"
+    );
+    assert!(
+        main.contains("observe(dialog, { attributes: true, attributeFilter: [\"open\"] })"),
+        "the prompt steps aside when another dialog opens and returns when it closes"
+    );
+    assert!(
+        js_function_body(&main, "syncCursorOverlayPrompt")
+            .contains("setCursorOverlayPromptBusy(cursorOverlayPromptAnswering)"),
+        "a dialog reopened while an answer is saving keeps its buttons locked"
+    );
+    assert!(
+        js_function_body(&main, "cursorOverlayAnswerNotice")
+            .contains("next game, or after you turn recording off and on"),
+        "the notice names exactly when a changed choice takes effect"
+    );
+    assert!(
+        settings.contains("settingsIndicatorBaseline = patch(settingsIndicatorBaseline)"),
+        "a backend-saved answer must not leave a stale baseline that warns about discarding"
+    );
+    let sync = js_function_body(&main, "syncCursorOverlayPrompt");
+    assert!(
+        sync.contains("$(\"first-run-setup\").hidden")
+            && sync.contains("document.querySelector(\"dialog[open]\")"),
+        "the prompt waits for first-run setup and any other open dialog"
+    );
+    let cancel = main
+        .find("$(\"cursor-overlay-prompt-dialog\").addEventListener(\"cancel\"")
+        .map(|start| &main[start..start + 200])
+        .expect("Escape handler");
+    assert!(
+        cancel.contains("answerCursorOverlayPrompt(false)"),
+        "Escape answers No so the prompt is never left pending unseen"
+    );
+    assert!(
+        settings.contains("delete out.cursor_overlay_prompt_answered"),
+        "the backend-owned flag must not mark the settings form dirty"
+    );
+    assert!(
+        setup.contains("cursor_overlay_prompt::answer_cursor_overlay_prompt")
+            && setup.contains("cursor_overlay_prompt::spawn_cursor_overlay_prompt_watcher"),
+        "the commands are registered and the watcher starts with the app"
+    );
+}
+
+#[test]
 fn cursor_overlay_option_is_a_capture_setting_that_defaults_off() {
     let settings = settings_js();
     let html = index_html();

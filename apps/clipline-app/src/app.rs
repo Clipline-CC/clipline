@@ -24,6 +24,8 @@ mod runtime_control;
 mod commands;
 #[path = "app/steam_prompt.rs"]
 mod steam_prompt;
+#[path = "app/cursor_overlay_prompt.rs"]
+mod cursor_overlay_prompt;
 #[path = "app/settings_txn.rs"]
 mod settings_txn;
 #[path = "app/hotkeys.rs"]

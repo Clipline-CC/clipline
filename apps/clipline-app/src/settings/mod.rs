@@ -77,6 +77,10 @@ pub struct AppSettings {
     /// cursors) onto window recordings. Off by default (#326).
     #[serde(default)]
     pub record_cursor_overlays: bool,
+    /// The one-time YoloMouse cursor-effects prompt was answered. Backend
+    /// owned: the settings form never sends it.
+    #[serde(default)]
+    pub cursor_overlay_prompt_answered: bool,
     pub window_title: String,
     #[serde(default)]
     pub capture_region: CaptureRegionSettings,
@@ -168,6 +172,7 @@ impl Default for AppSettings {
             capture_display_id: None,
             capture_backend: CaptureBackend::Auto,
             record_cursor_overlays: false,
+            cursor_overlay_prompt_answered: false,
             window_title: String::new(),
             capture_region: CaptureRegionSettings::default(),
             games: GameSettings::default(),
