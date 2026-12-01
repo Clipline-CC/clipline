@@ -91,6 +91,7 @@ fn publish_group_compilation(
         plays: Vec::new(),
         markers: Vec::new(),
         bookmarks: Vec::new(),
+        plugin_data: None,
     };
     let publish_metadata = (|| {
         write_clip_metadata(
@@ -1002,6 +1003,7 @@ mod tests {
                 plays: Vec::new(),
                 markers: Vec::new(),
                 bookmarks: Vec::new(),
+                plugin_data: None,
             };
             std::fs::write(
                 source.with_extension("markers.json"),

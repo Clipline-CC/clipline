@@ -433,6 +433,7 @@ fn write_plays_sidecar_unlocked(
         selected_audio_track_ids: None,
         plays: Vec::new(),
         markers: Vec::new(),
+        plugin_data: None,
     });
     if markers.duration_s <= 0.0 || !markers.duration_s.is_finite() {
         markers.duration_s = pending.clip_duration_s;

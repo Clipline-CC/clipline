@@ -594,6 +594,7 @@ mod tests {
                 selected_audio_track_ids: None,
                 plays: Vec::new(),
                 markers: Vec::new(),
+                plugin_data: None,
             };
             std::fs::write(
                 source.with_extension("markers.json"),

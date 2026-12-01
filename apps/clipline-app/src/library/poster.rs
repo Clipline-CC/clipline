@@ -363,6 +363,7 @@ mod tests {
                     marker_with(1.0, EventKind::DragonKill, false),
                     marker_with(8.0, EventKind::ChampionAssist, true),
                 ],
+                plugin_data: None,
             };
             std::fs::write(
                 clip.with_extension("markers.json"),

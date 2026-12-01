@@ -19,7 +19,9 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use clipline_capture::{Codec, EncoderBackend};
-use clipline_events::{is_review_event, ClipBookmark, ClipMarker, ClipMarkers, ClipPlay};
+#[cfg(test)]
+use clipline_events::{ClipBookmark, ClipMarker, ClipPlay};
+use clipline_events::{is_review_event, ClipMarkers};
 use clipline_mp4::{
     media_video_codecs_file, remux_with_mixed_audio_track_file,
     remux_with_selected_audio_tracks_file, trim_keyframe_aligned_file, MediaTrackCounts,

@@ -100,6 +100,7 @@ mod tests {
             plays: Vec::new(),
             markers: Vec::new(),
             bookmarks: Vec::new(),
+            plugin_data: None,
         };
         std::fs::write(
             source.with_extension("markers.json"),

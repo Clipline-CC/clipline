@@ -339,6 +339,7 @@ mod tests {
                 selected_audio_track_ids: None,
                 plays: Vec::new(),
                 markers: vec![marker(1.0)],
+                plugin_data: None,
             };
             std::fs::write(
                 clip.with_extension("markers.json"),
