@@ -237,6 +237,8 @@ listen("steam-game-prompt", (event) => applySteamGamePromptSnapshot(event.payloa
 // YoloMouse is detected; either answer is final and saved by the backend.
 var cursorOverlayPromptPending = false;
 var cursorOverlayPromptRevision = -1;
+// An answer is being saved; a reopened dialog must not accept another.
+var cursorOverlayPromptAnswering = false;
 
 function applyCursorOverlayPromptSnapshot(snapshot) {
   if (!snapshot || typeof snapshot.revision !== "number") return;
@@ -256,7 +258,7 @@ function syncCursorOverlayPrompt() {
   }
   if (dialog.open) return;
   if (!$("first-run-setup").hidden || document.querySelector("dialog[open]")) return;
-  setCursorOverlayPromptBusy(false);
+  setCursorOverlayPromptBusy(cursorOverlayPromptAnswering);
   $("cursor-overlay-prompt-error").hidden = true;
   dialog.showModal();
 }
@@ -268,7 +270,9 @@ function setCursorOverlayPromptBusy(busy) {
 }
 
 async function answerCursorOverlayPrompt(enable) {
-  if (!cursorOverlayPromptPending || $("cursor-overlay-prompt-enable").disabled) return;
+  if (!cursorOverlayPromptPending || cursorOverlayPromptAnswering) return;
+  const wasEnabled = Boolean(currentSettings && currentSettings.record_cursor_overlays);
+  cursorOverlayPromptAnswering = true;
   setCursorOverlayPromptBusy(true);
   try {
     const saved = await queueSettingsWrite(() =>
@@ -277,20 +281,26 @@ async function answerCursorOverlayPrompt(enable) {
     applyCursorOverlayChoice(saved);
     cursorOverlayPromptPending = false;
     $("cursor-overlay-prompt-dialog").close();
-    // Answering never restarts a running recorder (its replay buffer would
-    // be lost); the choice applies when recording next starts.
-    setNotice(
-      enable
-        ? "YoloMouse cursor effects turned on. They apply when recording next starts."
-        : "YoloMouse cursor effects stay off",
-      { transient: true }
-    );
+    setNotice(cursorOverlayAnswerNotice(enable, wasEnabled), { transient: true });
   } catch (error) {
     // A failed save leaves the prompt pending so the user can retry.
     setCursorOverlayPromptBusy(false);
     $("cursor-overlay-prompt-error").textContent = String(error);
     $("cursor-overlay-prompt-error").hidden = false;
+  } finally {
+    cursorOverlayPromptAnswering = false;
   }
+}
+
+// Answering never restarts the running capture (its replay buffer would be
+// lost), and Start recording reuses that capture. A changed choice therefore
+// applies once capture restarts: the next game, or recording turned off and on.
+function cursorOverlayAnswerNotice(enable, wasEnabled) {
+  const when = " It applies from your next game, or after you turn recording off and on.";
+  if (enable === wasEnabled) {
+    return enable ? "YoloMouse cursor effects stay on" : "YoloMouse cursor effects stay off";
+  }
+  return (enable ? "YoloMouse cursor effects turned on." : "YoloMouse cursor effects turned off.") + when;
 }
 
 $("cursor-overlay-prompt-enable").addEventListener("click", () => answerCursorOverlayPrompt(true));

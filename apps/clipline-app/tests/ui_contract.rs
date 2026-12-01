@@ -1633,6 +1633,16 @@ fn yolomouse_prompt_is_a_one_time_dialog_that_waits_its_turn() {
         "the prompt steps aside when another dialog opens and returns when it closes"
     );
     assert!(
+        js_function_body(&main, "syncCursorOverlayPrompt")
+            .contains("setCursorOverlayPromptBusy(cursorOverlayPromptAnswering)"),
+        "a dialog reopened while an answer is saving keeps its buttons locked"
+    );
+    assert!(
+        js_function_body(&main, "cursorOverlayAnswerNotice")
+            .contains("next game, or after you turn recording off and on"),
+        "the notice names exactly when a changed choice takes effect"
+    );
+    assert!(
         settings.contains("settingsIndicatorBaseline = patch(settingsIndicatorBaseline)"),
         "a backend-saved answer must not leave a stale baseline that warns about discarding"
     );

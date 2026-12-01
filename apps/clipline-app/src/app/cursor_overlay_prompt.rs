@@ -87,6 +87,10 @@ impl RuntimeState {
         let _save_guard = CLOUD_SETTINGS_SAVE_LOCK
             .lock()
             .map_err(|_| "settings save lock poisoned")?;
+        if !self.cursor_overlay_prompt_snapshot().pending {
+            // Answered already (e.g. a second click on a reopened dialog).
+            return Err("the YoloMouse prompt was already answered".into());
+        }
         let mut next = self.settings();
         next.record_cursor_overlays = enable;
         next.cursor_overlay_prompt_answered = true;
@@ -245,6 +249,37 @@ mod tests {
 
         assert!(!saved.record_cursor_overlays);
         assert!(saved.cursor_overlay_prompt_answered);
+    }
+
+    #[test]
+    fn only_the_first_answer_counts() {
+        let state = RuntimeState::new(AppSettings::default(), None);
+        state.offer_cursor_overlay_prompt(true).unwrap();
+        state
+            .answer_cursor_overlay_prompt_with(true, |_| Ok(()))
+            .unwrap();
+        let mut saved_again = false;
+
+        let second = state.answer_cursor_overlay_prompt_with(false, |_| {
+            saved_again = true;
+            Ok(())
+        });
+
+        assert!(second.is_err());
+        assert!(!saved_again);
+        assert!(
+            state.settings().record_cursor_overlays,
+            "the first answer stands"
+        );
+    }
+
+    #[test]
+    fn an_answer_without_an_open_prompt_is_rejected() {
+        let state = RuntimeState::new(AppSettings::default(), None);
+        assert!(state
+            .answer_cursor_overlay_prompt_with(true, |_| Ok(()))
+            .is_err());
+        assert!(!state.settings().cursor_overlay_prompt_answered);
     }
 
     #[test]
