@@ -577,6 +577,7 @@ mod tests {
                 attributes: *const windows_sys::Win32::Security::SECURITY_ATTRIBUTES,
             ) -> HANDLE;
             fn SetProcessWindowStation(station: HANDLE) -> i32;
+            fn GetProcessWindowStation() -> HANDLE;
             fn GetUserObjectInformationW(
                 object: HANDLE,
                 index: i32,
@@ -602,12 +603,23 @@ mod tests {
         unsafe {
             // Windows supplies a noninteractive service station without elevation.
             // Verify its name before selecting it or calling any clipboard API.
-            let station = CreateWindowStationW(ptr::null(), 0, 0x037f, ptr::null());
-            assert!(
-                !station.is_null(),
-                "{}",
-                last_os_error("create private window station")
-            );
+            let created = CreateWindowStationW(ptr::null(), 0, 0x037f, ptr::null());
+            let (station, select_station) = if created.is_null() {
+                // A non-admin service (e.g. a self-hosted CI runner) already runs
+                // in its logon session's noninteractive station, so creating it
+                // again is denied. Reuse it; the name check below still refuses
+                // anything but a service station.
+                let error = std::io::Error::last_os_error();
+                assert_eq!(
+                    error.raw_os_error(),
+                    Some(5),
+                    "create private window station: {error}"
+                );
+                (GetProcessWindowStation(), false)
+            } else {
+                (created, true)
+            };
+            assert!(!station.is_null(), "{}", last_os_error("get window station"));
             let mut station_name = [0_u16; 256];
             assert_ne!(
                 GetUserObjectInformationW(
@@ -624,12 +636,14 @@ mod tests {
                 station_name.starts_with("Service-"),
                 "refusing interactive clipboard: {station_name}"
             );
-            assert_ne!(
-                SetProcessWindowStation(station),
-                0,
-                "{}",
-                last_os_error("select private window station")
-            );
+            if select_station {
+                assert_ne!(
+                    SetProcessWindowStation(station),
+                    0,
+                    "{}",
+                    last_os_error("select private window station")
+                );
+            }
             let desktop_name = crate::windows::wide_null(std::ffi::OsStr::new(&format!(
                 "CliplineClipboardTest-{}",
                 std::process::id()
