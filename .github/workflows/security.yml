@@ -23,8 +23,9 @@ permissions:
 
 jobs:
   rustsec:
+    # Same routing as ci.yml: trusted runs on the self-hosted Linux runner.
     runs-on: >-
-      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }}
+      ${{ (vars.CI_RUNNERS != 'github-hosted' && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","clipline-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: read

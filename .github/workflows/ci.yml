@@ -19,11 +19,15 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            blacksmith_runner: blacksmith-4vcpu-ubuntu-2404
+            self_hosted: clipline-linux
           - os: windows-latest
-            blacksmith_runner: blacksmith-8vcpu-windows-2025
+            self_hosted: clipline-windows
+    # Trusted runs (pushes and same-repo PRs) use the persistent self-hosted
+    # runners. Fork PRs and Dependabot PRs, whose build scripts are untrusted
+    # code, use GitHub-hosted runners, as does everything when the repository
+    # variable CI_RUNNERS is 'github-hosted' (e.g. the home server is down).
     runs-on: >-
-      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && matrix.blacksmith_runner || matrix.os }}
+      ${{ (vars.CI_RUNNERS != 'github-hosted' && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(format('["self-hosted","{0}"]', matrix.self_hosted)) || matrix.os }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -36,9 +40,10 @@ jobs:
       # minutes: GitHub Ubuntu mirrors can hang on `apt-get update` with no
       # default step timeout, which blocked main CI for over an hour on the
       # 1.0.0 push.
+      # Self-hosted Linux has ffmpeg preinstalled and no sudo.
       - name: Install ffprobe
         id: install-ffprobe
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         background: true
         timeout-minutes: 5
         run: |
@@ -62,7 +67,10 @@ jobs:
           toolchain: stable
           components: clippy
 
+      # Persistent self-hosted runners keep a warm target/ between jobs; the
+      # cache action would restore over it and prune it before saving.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           # Drops the job-id component so the key this saves on main is the same
           # one nightly.yml computes. Without it, main only ever holds
