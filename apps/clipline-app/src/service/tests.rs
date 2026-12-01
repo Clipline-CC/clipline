@@ -672,6 +672,35 @@ fn clips_dir_resolved_with_probe(
     }
 
     #[test]
+    fn session_game_metadata_late_queue_preserves_unowned_session_fields() {
+        let dir = TestDir::new("clipline-service", "league-session-lossless");
+        std::fs::write(
+            dir.path().join(SESSION_META_FILE),
+            r#"{"id":"league_of_legends","name":"League of Legends","custom_meta":{"v":1}}"#,
+        )
+        .unwrap();
+        let game = ActiveGame {
+            identity: crate::game_identity::GameIdentity::built_in_plugin(
+                crate::game_plugins::LEAGUE_OF_LEGENDS_ID,
+            )
+            .unwrap(),
+            name: "League of Legends".into(),
+            exe_path: None,
+            process_id: None,
+        };
+        let queue = clipline_lol::LeagueQueue::from_id(420);
+
+        write_session_game_meta(dir.path(), Some(&game), Some(&queue));
+
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join(SESSION_META_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(value["id"], crate::game_plugins::LEAGUE_OF_LEGENDS_ID);
+        assert_eq!(value["queue"]["id"], 420);
+        assert_eq!(value["custom_meta"]["v"], 1);
+    }
+
+    #[test]
     fn recovery_sweeps_each_media_root_in_the_same_process() {
         let first = TestDir::new("clipline-service", "recovery-sweep-first");
         let second = TestDir::new("clipline-service", "recovery-sweep-second");

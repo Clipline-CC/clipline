@@ -709,6 +709,51 @@ fn failed_scores_with_matching_window_title_event_keep_interval() {
     assert!(mapped.plays[0].derived_start);
 }
 
+#[test]
+fn osu_play_sidecar_write_preserves_plugin_data_mute_nested_bookmarks_and_extra_keys() {
+    let dir = TestDir::new("clipline-osu", "lossless-play-patch");
+    let clip = dir.path().join("session_1.mp4");
+    std::fs::write(&clip, b"mp4").unwrap();
+    let existing = r#"{
+        "recording_start_s": 0.0,
+        "duration_s": 120.0,
+        "selected_audio_track_ids": [],
+        "markers": [],
+        "bookmarks": [{ "t_s": 3.0, "label": "fc" }],
+        "plugin_data": { "schema_version": 99 },
+        "future_key": 7
+    }"#;
+    std::fs::write(clip.with_extension("markers.json"), existing).unwrap();
+    let pending = OsuPendingEnrichment {
+        schema_version: 1,
+        clip_path: clip.display().to_string(),
+        recording_start_unix: 100,
+        recording_end_unix: 220,
+        clip_duration_s: 120.0,
+        status: OsuEnrichmentStatus::Pending,
+        attempts: 0,
+        pagination_ceiling_reached: false,
+        title_events: Vec::new(),
+        message: None,
+    };
+    let mapped = map_proxy_scores_to_clip_plays(
+        &pending,
+        &[proxy_score("score-9", Some(110), 160, Some(50.0), true, &["HD"])],
+        false,
+    );
+
+    write_plays_sidecar_unlocked(&clip, &pending, mapped.plays).unwrap();
+
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(clip.with_extension("markers.json")).unwrap())
+            .unwrap();
+    assert_eq!(written["plays"][0]["external_id"], "score-9");
+    assert_eq!(written["selected_audio_track_ids"], serde_json::json!([]));
+    assert_eq!(written["bookmarks"][0]["label"], "fc");
+    assert_eq!(written["plugin_data"]["schema_version"], 99);
+    assert_eq!(written["future_key"], 7);
+}
+
 fn proxy_score(
     id: &str,
     started_at_unix: Option<i64>,

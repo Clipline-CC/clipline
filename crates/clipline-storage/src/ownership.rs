@@ -117,6 +117,58 @@ pub fn write_session_metadata(
     Ok(true)
 }
 
+/// Read-modify-write Clipline's session attribution file under the same lock
+/// used by emptied-session cleanup. Returns `false` when an existing file was
+/// kept because `replace_existing` is `false`.
+pub fn update_session_metadata<F>(
+    session_dir: &Path,
+    replace_existing: bool,
+    max_existing_bytes: u64,
+    update: F,
+) -> io::Result<bool>
+where
+    F: FnOnce(Option<&[u8]>) -> io::Result<Vec<u8>>,
+{
+    use std::io::Read;
+
+    let _guard = lock_session_mutations();
+    validate_session_directory(session_dir)?;
+    let path = session_dir.join(SESSION_META_FILE);
+    let existing = match fs::symlink_metadata(&path) {
+        Ok(metadata) if !metadata.is_file() || crate::files::is_link_or_reparse_point(&metadata) => {
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                "refusing linked session metadata",
+            ));
+        }
+        Ok(_) if !replace_existing => return Ok(false),
+        Ok(_) => {
+            let file = fs::File::open(&path)?;
+            let mut bytes = Vec::new();
+            file.take(max_existing_bytes.saturating_add(1))
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > max_existing_bytes {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "session metadata exceeds size limit",
+                ));
+            }
+            Some(bytes)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let next = update(existing.as_deref())?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(!replace_existing)
+        .create(replace_existing)
+        .truncate(replace_existing)
+        .open(path)?;
+    file.write_all(&next)?;
+    Ok(true)
+}
+
 fn validate_session_directory(dir: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(dir)?;
     if !metadata.is_dir() || crate::files::is_link_or_reparse_point(&metadata) {

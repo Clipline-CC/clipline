@@ -20,7 +20,8 @@ pub(crate) use files::remove_file_if_exists;
 pub use inventory::{StorageStatus, storage_status};
 pub use ownership::{
     clip_ownership_marker_path, ensure_clip_owned, ensure_session_clip_owned, is_clip_owned,
-    remove_clip_ownership_marker, reserve_session_recording_file, write_session_metadata,
+    remove_clip_ownership_marker, reserve_session_recording_file, update_session_metadata,
+    write_session_metadata,
 };
 pub(crate) use ownership::SESSION_META_FILE;
 pub use quota::{ClipGcPolicy, GcReport, enforce_quota, enforce_quota_with_policy};

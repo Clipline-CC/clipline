@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
-use clipline_events::{ClipMarkers, ClipPlay, GameId};
+#[cfg(test)]
+use clipline_events::ClipMarkers;
+use clipline_events::{ClipPlay, GameId};
 use clipline_storage::is_link_or_reparse_point;
 use serde::{Deserialize, Serialize};
 
@@ -230,15 +232,13 @@ impl Drop for OwnedSidecarTemp {
     }
 }
 
-fn write_json_atomically<T: Serialize>(
-    target: &Path,
-    value: &T,
-    context: &str,
-) -> Result<(), String> {
-    let bytes = crate::util::serialize_json_sidecar(value)?;
+fn write_bytes_atomically(target: &Path, bytes: &[u8], context: &str) -> Result<(), String> {
+    if bytes.len() as u64 > crate::util::MAX_JSON_SIDECAR_BYTES {
+        return Err("sidecar exceeds size limit".into());
+    }
     let mut temp = OwnedSidecarTemp::create(target)?;
     let file = temp.file.as_mut().expect("new sidecar temp owns its file");
-    file.write_all(&bytes)
+    file.write_all(bytes)
         .map_err(|e| format!("write temporary {context}: {e}"))?;
     file.sync_all()
         .map_err(|e| format!("sync temporary {context}: {e}"))?;
@@ -246,6 +246,15 @@ fn write_json_atomically<T: Serialize>(
     replace_file(&temp.path, target).map_err(|e| format!("publish {context} {target:?}: {e}"))?;
     temp.armed = false;
     Ok(())
+}
+
+fn write_json_atomically<T: Serialize>(
+    target: &Path,
+    value: &T,
+    context: &str,
+) -> Result<(), String> {
+    let bytes = crate::util::serialize_json_sidecar(value)?;
+    write_bytes_atomically(target, &bytes, context)
 }
 
 #[cfg(windows)]
@@ -424,24 +433,32 @@ fn write_plays_sidecar_unlocked(
     pending: &OsuPendingEnrichment,
     plays: Vec<ClipPlay>,
 ) -> Result<(), String> {
-    let mut markers = crate::util::read_markers_checked(clip_path)?.unwrap_or(ClipMarkers {
-        bookmarks: Vec::new(),
-        recording_start_s: 0.0,
-        duration_s: pending.clip_duration_s,
-        player_summary: None,
-        audio_tracks: Vec::new(),
-        selected_audio_track_ids: None,
-        plays: Vec::new(),
-        markers: Vec::new(),
-        plugin_data: None,
-    });
-    if markers.duration_s <= 0.0 || !markers.duration_s.is_finite() {
-        markers.duration_s = pending.clip_duration_s;
-    }
-    markers.plays = plays;
-
     let path = clip_path.with_extension("markers.json");
-    write_json_atomically(&path, &markers, "osu! marker sidecar")
+    let existing = crate::util::read_sidecar_bytes_bounded(&path)?;
+    let bytes = clipline_events::patch_marker_sidecar_bytes(existing.as_deref(), |object| {
+        let existing_duration = object
+            .get("duration_s")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|duration| duration.is_finite() && *duration > 0.0);
+        if existing_duration.is_none() {
+            object.insert(
+                "duration_s".into(),
+                serde_json::to_value(pending.clip_duration_s)
+                    .map_err(|e| format!("serialize osu! duration: {e}"))?,
+            );
+        }
+        if plays.is_empty() {
+            object.remove("plays");
+        } else {
+            object.insert(
+                "plays".into(),
+                serde_json::to_value(&plays)
+                    .map_err(|e| format!("serialize osu! plays: {e}"))?,
+            );
+        }
+        Ok(())
+    })?;
+    write_bytes_atomically(&path, &bytes, "osu! marker sidecar")
 }
 
 pub fn map_proxy_scores_to_clip_plays(
