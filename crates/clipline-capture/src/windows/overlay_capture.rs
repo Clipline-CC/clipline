@@ -864,6 +864,7 @@ mod tests {
         // From here on the static game sends no frames, so every match below
         // must come from an idle recompose.
         let game_frames = capture.game_frames;
+        let sessions_before_resize = capture.sessions_opened;
 
         // Grow and recolor the overlay: its pool is recreated at the new size
         // while a frame is held, and compositing must follow.
@@ -881,7 +882,10 @@ mod tests {
         });
         // Growing reopened the session; it must carry a new generation.
         let generation = capture.overlay.as_ref().map(|session| session.generation);
-        assert!(capture.sessions_opened >= 2, "growth reopens the session");
+        assert!(
+            capture.sessions_opened > sessions_before_resize,
+            "growth reopens the session"
+        );
         assert_eq!(generation, Some(capture.sessions_opened));
 
         // The game is static, so no new game frame comes; closing the overlay
