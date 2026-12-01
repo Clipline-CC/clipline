@@ -36,12 +36,18 @@ pub(crate) fn set_clip_audio_selection_file(
                 .map_err(|error| format!("parse sidecar {target:?}: {error}"))
         })
         .transpose()?;
+    let had_audio_tracks = parsed_audio
+        .as_ref()
+        .is_some_and(|view| !view.audio_tracks.is_empty());
+    let had_valid_duration = parsed_audio
+        .as_ref()
+        .is_some_and(|view| view.duration_s.is_finite() && view.duration_s > 0.0);
     let mut audio = util::audio_view_with_inferred_tracks(source, parsed_audio)
         .ok_or_else(|| "this clip has no selectable audio tracks".to_string())?;
     if audio.audio_tracks.is_empty() {
         return Err("this clip has no selectable audio tracks".into());
     }
-    if !audio.duration_s.is_finite() || audio.duration_s <= 0.0 {
+    if !had_valid_duration {
         audio.duration_s = clipline_mp4::movie_duration_s_file(source)
             .map_err(|error| format!("inspect clip duration: {error}"))?
             .filter(|duration| duration.is_finite() && *duration > 0.0)
@@ -49,21 +55,13 @@ pub(crate) fn set_clip_audio_selection_file(
     }
     let _ = util::selected_audio_track_indices_from_tracks(&audio.audio_tracks, &audio_track_ids)?;
     let bytes = clipline_events::patch_marker_sidecar_bytes(existing.as_deref(), |object| {
-        object.insert(
-            "duration_s".into(),
-            serde_json::to_value(audio.duration_s)
-                .map_err(|error| format!("serialize duration: {error}"))?,
-        );
-        object.insert(
-            "audio_tracks".into(),
-            serde_json::to_value(&audio.audio_tracks)
-                .map_err(|error| format!("serialize audio tracks: {error}"))?,
-        );
-        object.insert(
-            "selected_audio_track_ids".into(),
-            serde_json::to_value(&audio_track_ids)
-                .map_err(|error| format!("serialize audio selection: {error}"))?,
-        );
+        if !had_valid_duration {
+            object.insert_serialize("duration_s", &audio.duration_s)?;
+        }
+        if !had_audio_tracks {
+            object.insert_serialize("audio_tracks", &audio.audio_tracks)?;
+        }
+        object.insert_serialize("selected_audio_track_ids", &audio_track_ids)?;
         Ok(())
     })?;
     if bytes.len() as u64 > util::MAX_JSON_SIDECAR_BYTES {
@@ -206,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn audio_selection_patches_in_place_preserving_plugin_data_nested_bookmarks_and_extra_keys() {
+    fn audio_selection_patches_in_place_preserving_plugin_data_track_fields_nested_bookmarks_and_extra_keys() {
         let dir = TestDir::new("clipline-library", "lossless-audio-selection");
         let source = dir.path().join("clip.mp4");
         std::fs::write(&source, b"mp4").unwrap();
@@ -214,26 +212,65 @@ mod tests {
             "recording_start_s": 0.0,
             "duration_s": 10.0,
             "audio_tracks": [
-                { "id": "playback:0", "track_index": 0, "label": "Game", "kind": "playback_endpoint" },
+                { "id": "playback:0", "track_index": 0, "label": "Game", "kind": "playback_endpoint", "language": "en" },
                 { "id": "playback:1", "track_index": 1, "label": "Chat", "kind": "playback_endpoint" }
             ],
             "markers": [],
             "bookmarks": [{ "t_s": 4.0, "label": "clutch" }],
-            "plugin_data": { "schema_version": 99, "nested": { "keep": true } },
+            "plugin_data": {
+                "schema_version": 99,
+                "huge_id": 170141183460469231731687303715884105727,
+                "overflow": 1e400,
+                "nested": { "keep": true }
+            },
             "future_key": "keep-me"
         }"#;
         std::fs::write(source.with_extension("markers.json"), sidecar).unwrap();
 
         set_clip_audio_selection_file(&source, Vec::new()).unwrap();
 
-        let written: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(source.with_extension("markers.json")).unwrap(),
+        let raw = std::fs::read_to_string(source.with_extension("markers.json")).unwrap();
+        assert!(raw.contains("170141183460469231731687303715884105727"));
+        assert!(raw.contains("1e400"));
+        assert!(raw.contains(r#""language": "en""#));
+        assert!(raw.contains(r#""label": "clutch""#));
+        assert!(raw.contains(r#""future_key": "keep-me""#));
+        let parsed = util::read_markers_raw(&source).unwrap();
+        assert_eq!(parsed.selected_audio_track_ids, Some(Vec::new()));
+    }
+
+    #[test]
+    fn audio_selection_backfills_missing_markers_and_rejects_corrupt_core_fields() {
+        let dir = TestDir::new("clipline-library", "partial-and-corrupt-audio-selection");
+        let source = dir.path().join("clip.mp4");
+        std::fs::write(&source, b"mp4").unwrap();
+        let sidecar = source.with_extension("markers.json");
+
+        std::fs::write(
+            &sidecar,
+            r#"{
+                "duration_s": 10.0,
+                "audio_tracks": [
+                    { "id": "playback:0", "track_index": 0, "label": "Game", "kind": "playback_endpoint" }
+                ]
+            }"#,
         )
         .unwrap();
-        assert_eq!(written["selected_audio_track_ids"], serde_json::json!([]));
-        assert_eq!(written["bookmarks"][0]["label"], "clutch");
-        assert_eq!(written["plugin_data"]["schema_version"], 99);
-        assert_eq!(written["plugin_data"]["nested"]["keep"], true);
-        assert_eq!(written["future_key"], "keep-me");
+        set_clip_audio_selection_file(&source, Vec::new()).unwrap();
+        let parsed = util::read_markers_raw(&source).unwrap();
+        assert!(parsed.markers.is_empty());
+        assert_eq!(parsed.selected_audio_track_ids, Some(Vec::new()));
+
+        let corrupt = br#"{
+            "recording_start_s": 0.0,
+            "duration_s": 10.0,
+            "audio_tracks": [
+                { "id": "playback:0", "track_index": 0, "label": "Game", "kind": "playback_endpoint" }
+            ],
+            "markers": "not-an-array"
+        }"#;
+        std::fs::write(&sidecar, corrupt).unwrap();
+        assert!(set_clip_audio_selection_file(&source, Vec::new()).is_err());
+        assert_eq!(std::fs::read(&sidecar).unwrap(), corrupt);
     }
 }

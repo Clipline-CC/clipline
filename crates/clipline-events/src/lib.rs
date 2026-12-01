@@ -10,6 +10,6 @@ pub use markers::{
 pub use schema::{is_review_event, EventKind, GameEvent, GameId};
 pub use sidecar::{
     crop_markers, crop_play, extract_audio_metadata, has_marker_sidecar_content,
-    patch_json_object_bytes, patch_marker_sidecar_bytes, AudioSidecarView,
+    patch_json_object_bytes, patch_marker_sidecar_bytes, AudioSidecarView, JsonObjectPatch,
 };
 pub use sync::{recording_offset_s, ClockAnchor, ClockSyncError};

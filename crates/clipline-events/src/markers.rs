@@ -159,10 +159,10 @@ pub struct ClipMarkers {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bookmarks: Vec<ClipBookmark>,
     /// Opaque plugin-authored data section (v1 schema frozen in M2). Kept as raw
-    /// JSON on the general reader so unsupported or malformed plugin data never
-    /// fails sidecar parsing.
+    /// JSON on the general reader so unsupported, high-precision, or malformed
+    /// plugin data never fails sidecar parsing or loses numeric precision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugin_data: Option<serde_json::Value>,
+    pub plugin_data: Option<Box<serde_json::value::RawValue>>,
 }
 
 impl MarkerLog {

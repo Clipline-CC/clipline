@@ -118,10 +118,10 @@ pub(super) fn write_session_game_meta(
         crate::util::MAX_JSON_SIDECAR_BYTES,
         |existing| {
             clipline_events::patch_json_object_bytes(existing, |object| {
-                object.insert("id".into(), serde_json::json!(game.identity.id()));
-                object.insert("name".into(), serde_json::json!(game.name));
+                object.insert_serialize("id", &game.identity.id())?;
+                object.insert_serialize("name", &game.name)?;
                 if let Some(queue) = league_queue {
-                    object.insert("queue".into(), serde_json::json!(queue));
+                    object.insert_serialize("queue", queue)?;
                 }
                 Ok(())
             })

@@ -437,24 +437,16 @@ fn write_plays_sidecar_unlocked(
     let existing = crate::util::read_sidecar_bytes_bounded(&path)?;
     let bytes = clipline_events::patch_marker_sidecar_bytes(existing.as_deref(), |object| {
         let existing_duration = object
-            .get("duration_s")
-            .and_then(serde_json::Value::as_f64)
+            .get_raw("duration_s")
+            .and_then(|raw| serde_json::from_str::<f64>(raw).ok())
             .filter(|duration| duration.is_finite() && *duration > 0.0);
         if existing_duration.is_none() {
-            object.insert(
-                "duration_s".into(),
-                serde_json::to_value(pending.clip_duration_s)
-                    .map_err(|e| format!("serialize osu! duration: {e}"))?,
-            );
+            object.insert_serialize("duration_s", &pending.clip_duration_s)?;
         }
         if plays.is_empty() {
             object.remove("plays");
         } else {
-            object.insert(
-                "plays".into(),
-                serde_json::to_value(&plays)
-                    .map_err(|e| format!("serialize osu! plays: {e}"))?,
-            );
+            object.insert_serialize("plays", &plays)?;
         }
         Ok(())
     })?;

@@ -416,7 +416,9 @@ mod tests {
             assert!(game.queue.is_none());
             let markers = clips[0].markers.as_ref().expect("markers should parse");
             assert_eq!(markers.selected_audio_track_ids, Some(Vec::new()));
-            assert_eq!(markers.plugin_data.as_ref().unwrap()["schema_version"], 99);
+            let plugin_data: serde_json::Value =
+                serde_json::from_str(markers.plugin_data.as_ref().unwrap().get()).unwrap();
+            assert_eq!(plugin_data["schema_version"], 99);
         }
         #[test]
         fn list_clips_treats_discovered_steam_game_meta_as_opaque_strings() {
