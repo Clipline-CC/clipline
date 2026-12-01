@@ -19,11 +19,15 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            blacksmith_runner: blacksmith-4vcpu-ubuntu-2404
+            self_hosted: clipline-linux
           - os: windows-latest
-            blacksmith_runner: blacksmith-8vcpu-windows-2025
+            self_hosted: clipline-windows
+    # Trusted runs (pushes and same-repo PRs) use the persistent self-hosted
+    # runners. Fork PRs and Dependabot PRs, whose build scripts are untrusted
+    # code, use GitHub-hosted runners, as does everything when the repository
+    # variable CI_RUNNERS is 'github-hosted' (e.g. the home server is down).
     runs-on: >-
-      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && matrix.blacksmith_runner || matrix.os }}
+      ${{ (vars.CI_RUNNERS != 'github-hosted' && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(format('["self-hosted","{0}"]', matrix.self_hosted)) || matrix.os }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -36,9 +40,10 @@ jobs:
       # minutes: GitHub Ubuntu mirrors can hang on `apt-get update` with no
       # default step timeout, which blocked main CI for over an hour on the
       # 1.0.0 push.
+      # Self-hosted Linux has ffmpeg preinstalled and no sudo.
       - name: Install ffprobe
         id: install-ffprobe
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         background: true
         timeout-minutes: 5
         run: |
@@ -58,11 +63,57 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y --no-install-recommends ffmpeg
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (stable toolchain)
+        if: runner.environment == 'github-hosted'
         with:
           toolchain: stable
           components: clippy
 
+      # Self-hosted runners have rustup for the runner user, but Windows has
+      # no bash for the toolchain action. Keep stable current and selected so
+      # lints match GitHub-hosted. The build dir lives outside the checkout,
+      # which actions/checkout cleans (git clean -ffdx), one per runner so two
+      # runners on one VM never wait on each other's cargo lock.
+      - name: Rust toolchain (self-hosted Linux)
+        if: runner.environment == 'self-hosted' && runner.os == 'Linux'
+        shell: bash
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+          target="$HOME/clipline-target/$RUNNER_NAME"
+          echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
+          # The warm dir keeps artifacts of every dependency version it has
+          # built; start over past 15 GB (two runners share an 80 GB disk).
+          if [ -d "$target" ] && [ "$(du -s --block-size=1 "$target" | cut -f1)" -ge $((15 * 1024 * 1024 * 1024)) ]; then
+            echo "Pruning $target"
+            rm -rf "$target"
+          fi
+          "$HOME/.cargo/bin/rustup" toolchain install stable --profile minimal --component clippy --no-self-update
+
+      - name: Rust toolchain (self-hosted Windows)
+        if: runner.environment == 'self-hosted' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $cargo = Join-Path $env:USERPROFILE '.cargo\bin'
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $cargo
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value 'RUSTUP_TOOLCHAIN=stable'
+          $target = Join-Path $env:USERPROFILE "clipline-target\$env:RUNNER_NAME"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "CARGO_TARGET_DIR=$target"
+          # Start over past 40 GB so stale dependency artifacts cannot fill the disk.
+          if (Test-Path -LiteralPath $target) {
+            $bytes = (Get-ChildItem -LiteralPath $target -Recurse -File -Force |
+              Measure-Object -Property Length -Sum).Sum
+            if ($bytes -ge 40GB) {
+              Write-Host "Pruning $target"
+              Remove-Item -LiteralPath $target -Recurse -Force
+            }
+          }
+          & (Join-Path $cargo 'rustup.exe') toolchain install stable --profile minimal --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Self-hosted runners keep a warm CARGO_TARGET_DIR between jobs; the
+      # cache action would restore over it and prune it before saving.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           # Drops the job-id component so the key this saves on main is the same
           # one nightly.yml computes. Without it, main only ever holds
