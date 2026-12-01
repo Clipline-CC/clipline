@@ -67,11 +67,20 @@ pub struct OverlayCompositedCapture {
     /// Inputs of the last emitted frame; a difference means it is stale.
     composed: CompositeInputs,
     next_poll: Instant,
+    /// Numbers overlay sessions, so frames of a reopened one never compare
+    /// equal to the previous one's.
+    sessions_opened: u64,
+    /// Game frames received, for tests that must prove the idle path ran.
+    #[cfg(test)]
+    game_frames: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct CompositeInputs {
-    overlay: Option<(isize, u64)>,
+    /// (window, session generation, frame version). A reopened session
+    /// restarts its frame versions, so the generation keeps its frames
+    /// distinct from the previous session's.
+    overlay: Option<(isize, u64, u64)>,
     overlay_bounds: Option<ScreenRect>,
     target: Option<ScreenRect>,
 }
@@ -119,6 +128,9 @@ impl OverlayCompositedCapture {
             last_pts_s: None,
             composed: CompositeInputs::default(),
             next_poll: now,
+            sessions_opened: 0,
+            #[cfg(test)]
+            game_frames: 0,
         })
     }
 
@@ -171,6 +183,10 @@ impl OverlayCompositedCapture {
             return Ok(self.emit(frame.pts_s, frame.data));
         };
         self.last_game_frame = Instant::now();
+        #[cfg(test)]
+        {
+            self.game_frames += 1;
+        }
         self.pristine = Some(game.clone());
         let data = FrameData::Gpu(self.compose(&game)?);
         Ok(self.emit(frame.pts_s, data))
@@ -226,7 +242,8 @@ impl OverlayCompositedCapture {
     fn current_inputs(&self) -> CompositeInputs {
         let overlay = self.overlay.as_ref();
         CompositeInputs {
-            overlay: overlay.map(|session| (session.hwnd, session.held().version)),
+            overlay: overlay
+                .map(|session| (session.hwnd, session.generation, session.held().version)),
             overlay_bounds: overlay.and_then(|session| session.bounds),
             target: window::window_client_screen_rect(as_hwnd(self.game_hwnd)),
         }
@@ -263,8 +280,10 @@ impl OverlayCompositedCapture {
             OverlayAction::Attach(raw) => {
                 self.overlay = None;
                 match OverlaySession::open(&self.device, raw) {
-                    Ok(session) => {
+                    Ok(mut session) => {
                         tracing::info!(hwnd = raw, "cursor overlay attached");
+                        self.sessions_opened += 1;
+                        session.generation = self.sessions_opened;
                         self.overlay = Some(session);
                         self.tracker.attached(raw);
                     }
@@ -372,6 +391,8 @@ struct HeldFrame {
 /// reads the part over the game.
 struct OverlaySession {
     hwnd: isize,
+    /// Set by the compositor when attached; see `CompositeInputs::overlay`.
+    generation: u64,
     bounds: Option<ScreenRect>,
     item: GraphicsCaptureItem,
     session: GraphicsCaptureSession,
@@ -437,6 +458,7 @@ impl OverlaySession {
         };
         Ok(Self {
             hwnd,
+            generation: 0,
             bounds: screen_bounds(hwnd),
             item,
             session,
@@ -543,6 +565,27 @@ mod tests {
 
     fn pure_red([b, g, r, _]: [u8; 4]) -> bool {
         b < 10 && g < 10 && r > 245
+    }
+
+    #[test]
+    fn a_reopened_session_never_matches_the_previous_composite() {
+        let bounds = Some(ScreenRect {
+            left: 0,
+            top: 0,
+            right: 140,
+            bottom: 100,
+        });
+        let before = CompositeInputs {
+            overlay: Some((7, 1, 1)),
+            overlay_bounds: bounds,
+            target: bounds,
+        };
+        // Same window, bounds and frame version, but a new session.
+        let reopened = CompositeInputs {
+            overlay: Some((7, 2, 1)),
+            ..before
+        };
+        assert_ne!(before, reopened);
     }
 
     #[test]
@@ -818,6 +861,9 @@ mod tests {
             green_over_red(inside) && pure_red(outside) && pure_red(grown)
         });
         assert!(capture.overlay_attached());
+        // From here on the static game sends no frames, so every match below
+        // must come from an idle recompose.
+        let game_frames = capture.game_frames;
 
         // Grow and recolor the overlay: its pool is recreated at the new size
         // while a frame is held, and compositing must follow.
@@ -850,5 +896,9 @@ mod tests {
             pure_red(inside) && pure_red(outside) && pure_red(grown)
         });
         assert!(!capture.overlay_attached());
+        assert_eq!(
+            capture.game_frames, game_frames,
+            "resize and close must redraw without a new game frame"
+        );
     }
 }
