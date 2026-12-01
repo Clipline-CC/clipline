@@ -4,6 +4,54 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-11-30): YoloMouse cursor-effects capture (#326, 6 slices)
+
+YoloMouse 1.26+ draws trails, 3D cursors and Vanguard "Passive" cursors in its own topmost
+click-through window. Per-window WGC therefore recorded no trail, and in League/VALORANT
+Passive mode no cursor at all. Plan: `docs/superpowers/plans/2026-11-30-yolomouse-overlay-capture.md`
+(PR #329). Shipped in PRs #330 (neutral policy), #332 (D3D11 blend), #333 (composited
+capture), #334 (setting + wiring) and #336 (one-time prompt).
+
+- **Design:**
+  - `OverlayCompositedCapture` (`crates/clipline-capture/src/windows/overlay_capture.rs`)
+    keeps the game's client-area WGC.
+  - While the allowlisted window (`YoloMouseClass` / `YoloMouseOverlay` / `YoloMouse.exe`)
+    is shown, it holds the latest frame of a second WGC session on it: 3 buffers, cursor
+    not captured, no copy.
+  - `OverlayBlender` composites it onto a pooled copy of each game frame: premultiplied
+    over, scissored to the overlay ∩ client area, compiled with `D3DCompile`.
+  - Overlay-only changes recompose from the pristine game frame after 25 ms of game idle,
+    with monotonic timestamps.
+  - Growing the overlay reopens the session; session generations keep composite keys
+    distinct.
+- **Setting and prompt:**
+  - `record_cursor_overlays` is off by default (Settings → Capture). It is wired into the
+    Windows 11 WGC path and the Windows 10 fallback's window phase. Windows 10 Desktop
+    Duplication records the overlay either way, which is documented in the hint and in
+    `ddoc.md`.
+  - The one-time prompt (`app/cursor_overlay_prompt.rs`) appears when YoloMouse's Steam
+    manifest (app 1283970) or its overlay window is seen.
+  - Either answer is final and is saved atomically with the backend-owned
+    `cursor_overlay_prompt_answered`.
+  - Answering never restarts the recorder, so the replay buffer is kept. The choice applies
+    from the next game, or once recording is turned off and on.
+- **Rejected alternatives:**
+  - YoloMouse DIRECT + Always: the pointer flickers.
+  - Generic monitor capture: records Discord overlay DMs and DWM animations.
+  - `IncludeSecondaryWindows`: the overlay has no owner.
+- **Measured (League Practice Tool, windowed 1920×1200, 5120×1440 monitor, RX 6700 XT,
+  YoloMouse trail):** compared with the setting off, Clipline uses **+1.5 GPU points** (all
+  engines: 17.7 → 19.2 %), **+107 MB VRAM** (164 → 271 MB; three monitor-sized overlay
+  buffers ≈ 88 MB plus output textures) and **+0.19 % CPU of all 16 threads**. League's own
+  FPS counter showed no visible change between the phases (observed, not logged). The live
+  smoke test held the overlay attached for 900/900 frames at 60 fps; clips show the trail
+  with clean translucent edges.
+- **Tools:**
+  - `cargo run -p clipline-capture --example overlay_smoke -- --window "League of Legends (TM) Client"`
+    records the composited frames.
+  - The device test `composites_the_overlay_and_drops_it_when_the_overlay_closes` (skipped
+    on CI) drives a real layered window.
+
 ## Checkpoint (2026-11-30): PR/push CI on self-hosted Proxmox runners
 
 `ci.yml` and `security.yml` now run trusted events on two persistent self-hosted runners on

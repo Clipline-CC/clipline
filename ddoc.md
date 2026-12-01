@@ -110,6 +110,22 @@ selection while the packaged Windows icon remains the fixed product mark.
 
 **Components:**
 - **Capture Engine:** Automatic uses WGC on Windows 11. On Windows 10, it uses WGC for an ordinary game window and switches to DXGI Desktop Duplication when that window's client area covers its monitor and no other app's window stacked above it reaches that monitor (best-effort: Windows 10 toasts and system overlays are outside the window list and click-through overlays are exempt, so they still appear); display and region targets use Desktop Duplication, and Automatic retries them with WGC when duplication is unsupported (rotated or cross-GPU monitors). A game whose monitor cannot be duplicated stays on WGC. The Windows Graphics Capture choice forces WGC and Fallback mode forces the Windows 10 route. WGC still shows its yellow border around windowed apps on Windows 10. The fullscreen switch closes WGC before opening Desktop Duplication, checks the window and monitor again after each frame, and emits black during transitions or while another app covers the game's monitor. It records at the monitor's size and letterboxes the windowed game into it; every other capture stretches to the first frame's size. **Exclusive-fullscreen games cannot be captured per-window without injection**: Desktop Duplication captures the whole monitor, including overlays, notifications, and other visible content. A hardware cursor may be absent. Frames stay as GPU textures and share one D3D device and capture clock with the encoder and audio.
+- **Cursor-effects overlays (opt-in, #326):**
+  - YoloMouse 1.26+ draws trails, 3D cursors and Vanguard "Passive" cursors in its own
+    topmost click-through window (`YoloMouseClass` / `YoloMouseOverlay`). Per-window WGC
+    never sees that window.
+  - With **Record YoloMouse cursor effects** on (Settings → Capture; off by default),
+    window capture becomes `OverlayCompositedCapture`:
+    - a second WGC session on that allowlisted window only, with the cursor not captured;
+    - it holds the latest overlay frame instead of copying it;
+    - it blends premultiplied alpha onto a pooled copy of each game frame (D3D11,
+      `ONE/INV_SRC_ALPHA`, scissored to the overlap of the overlay and the game's
+      client area);
+    - overlay-only changes recompose from the last untouched game frame once the game is
+      idle, so a closed overlay never lingers.
+  - Windows 10 Desktop Duplication already records the overlay, setting or not.
+  - A one-time prompt offers the setting once YoloMouse is detected (Steam app 1283970 or
+    its overlay window). Either answer is final and never restarts a running capture.
 - **Encode Pipeline:** encoder abstraction probing hardware at startup by deterministic priority (H.264 first for compatibility, then backend merit NVENC → AMF → QuickSync → software; HEVC/AV1 remain explicit local-efficiency options). SDR desktop/game captures are normalized from WGC full-range RGB Rec.709 into limited-range NV12 Rec.709 and advertised in encoder/container metadata so players do not guess the wrong range. The LGPL-clean software tier is SVT-AV1 (with Microsoft's software H.264 MFT as the last resort); no GPL x264. CQP/VBR for quality-efficient local recording; CBR for replay-buffer predictability.
 - **Replay Buffer Manager:** segment-based circular buffer of *encoded* video+audio in RAM, with disk-spill option. Keyframe-aligned segments so saved clips start cleanly.
 - **Event Ingestion Service:** optional plugin-backed per-game event sources normalizing into a common event schema; synchronizes game-clock event times to recording timestamps.
@@ -252,6 +268,10 @@ Riot's Vanguard FAQ confirms in-game/LCU APIs "should continue to function" and 
 - **No account required**; Riot RSO is used only if a user opts into VALORANT post-match enrichment.
 - Event data is fetched only from local `127.0.0.1` endpoints; nothing leaves the machine without an explicit user action (e.g., manual upload/share).
 - **Capture hygiene:** display capture records the whole monitor, so the UI warns when it is active, offers pause-on-focus-loss, and prefers per-window capture wherever the game allows it. Accidentally recording a password manager or DM popup into a clip is treated as a privacy bug, not a cosmetic one.
+- **Extra windows are allowlisted, never inferred.** Window recordings add another window's
+  pixels only for an exact allowlisted identity (today, YoloMouse's overlay). Generic
+  "record click-through overlays" is rejected because it would also record Discord's
+  out-of-process overlay (DM previews) and DWM close or minimize animations.
 - **Elevated games require explicit consent.** Clipline normally remains `asInvoker`. If Windows reports that a detected game is elevated above Clipline, the warning may restart only Clipline's current executable through UAC for this launch; cancellation leaves the normal process alive, and the elevated child verifies the exact parent PID plus creation time before waiting for it to exit. The modal requires an explicit `Restart as Administrator` or `Not Now` choice rather than accepting backdrop clicks or Escape. The UI states that elevation resets the current replay buffer and never turns elevation into a saved startup preference.
 - Fully open source so privacy claims are auditable — the structural opposite of Overwolf/Outplayed's closed, ad-driven model.
 
