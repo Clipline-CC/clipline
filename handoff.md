@@ -13,7 +13,8 @@ It ships:
 - **YoloMouse cursor-effects capture (#326; PRs #329, #330, #332–#334, #336, #337):** the opt-in
   "Record YoloMouse cursor effects", the allowlisted overlay WGC with a premultiplied D3D11
   composite, and the one-time prompt when YoloMouse is installed.
-- **PR #335:** CI on self-hosted runners. The release workflow itself still ran on Blacksmith.
+- **PR #335:** CI on self-hosted runners. This release ran its checks and build on Blacksmith, and
+  signing and publishing on GitHub-hosted Windows runners.
 
 Cargo, Cargo.lock and Tauri agree at `1.0.15`.
 
