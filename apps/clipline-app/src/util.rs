@@ -263,13 +263,6 @@ pub(crate) fn selected_audio_track_indices_from_tracks(
         .collect())
 }
 
-pub(crate) fn effective_audio_track_ids(markers: &ClipMarkers) -> Result<Vec<String>, String> {
-    effective_audio_track_ids_from_tracks(
-        &markers.audio_tracks,
-        markers.selected_audio_track_ids.as_deref(),
-    )
-}
-
 pub(crate) fn effective_audio_track_ids_from_tracks(
     audio_tracks: &[ClipAudioTrack],
     selected_audio_track_ids: Option<&[String]>,
@@ -357,12 +350,20 @@ mod tests {
         };
 
         assert_eq!(
-            effective_audio_track_ids(&markers).unwrap(),
+            effective_audio_track_ids_from_tracks(
+                &markers.audio_tracks,
+                markers.selected_audio_track_ids.as_deref()
+            )
+            .unwrap(),
             ["output", "microphone"]
         );
         markers.selected_audio_track_ids = Some(vec!["process:7".into()]);
         assert_eq!(
-            effective_audio_track_ids(&markers).unwrap(),
+            effective_audio_track_ids_from_tracks(
+                &markers.audio_tracks,
+                markers.selected_audio_track_ids.as_deref()
+            )
+            .unwrap(),
             ["process:7"]
         );
     }
