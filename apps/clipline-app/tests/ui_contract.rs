@@ -1577,6 +1577,11 @@ fn every_confirm_style_dialog_gets_the_shared_dialog_styles() {
     let css = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/styles.css"))
         .expect("read ui/styles.css")
         .replace("\r\n", "\n");
+    // The selector list of the shared in-app dialog rule.
+    let shared_start = css
+        .find("/* ---- in-app confirm dialog")
+        .expect("shared dialog rule comment");
+    let shared = &css[shared_start..shared_start + css[shared_start..].find('{').unwrap()];
     let mut checked = 0;
     for chunk in html.split("<dialog id=\"").skip(1) {
         let id = &chunk[..chunk.find('"').expect("dialog id ends")];
@@ -1587,7 +1592,7 @@ fn every_confirm_style_dialog_gets_the_shared_dialog_styles() {
         checked += 1;
         // Unlisted dialogs fall back to the browser's default dialog look.
         assert!(
-            css.contains(&format!("#{id},\n")) || css.contains(&format!("#{id} {{")),
+            shared.contains(&format!("#{id},\n")) || shared.contains(&format!("#{id} ")),
             "#{id} uses .confirm-body but is missing from the shared dialog style list"
         );
         assert!(
@@ -1622,6 +1627,14 @@ fn yolomouse_prompt_is_a_one_time_dialog_that_waits_its_turn() {
     assert!(
         main.contains("invoke(\"answer_cursor_overlay_prompt\", { enable })"),
         "both answers go to the backend, which makes them final"
+    );
+    assert!(
+        main.contains("observe(dialog, { attributes: true, attributeFilter: [\"open\"] })"),
+        "the prompt steps aside when another dialog opens and returns when it closes"
+    );
+    assert!(
+        settings.contains("settingsIndicatorBaseline = patch(settingsIndicatorBaseline)"),
+        "a backend-saved answer must not leave a stale baseline that warns about discarding"
     );
     let sync = js_function_body(&main, "syncCursorOverlayPrompt");
     assert!(

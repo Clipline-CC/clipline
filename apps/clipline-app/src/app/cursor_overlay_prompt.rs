@@ -2,6 +2,10 @@
 //! YoloMouse is detected (its Steam manifest, or its overlay window on
 //! screen). Either answer is final: Yes turns `record_cursor_overlays` on,
 //! No turns it off, and the prompt never returns.
+//!
+//! The offer usually appears mid-game, so answering never restarts the
+//! recorder (that would drop the replay buffer): the choice is saved and
+//! applies the next time recording starts.
 
 use std::time::{Duration, Instant};
 
@@ -9,6 +13,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use clipline_capture::overlay_policy::YOLOMOUSE_OVERLAY;
 
+use crate::cursor_overlay_offer::{should_offer, steam_app_installed_in};
 use crate::settings::AppSettings;
 
 use super::*;
@@ -45,19 +50,6 @@ impl CursorOverlayPromptState {
     }
 }
 
-/// Offer only once YoloMouse is seen and the user has never answered.
-pub(crate) fn should_offer(answered: bool, yolomouse_detected: bool) -> bool {
-    yolomouse_detected && !answered
-}
-
-/// Whether any Steam library holds the app's manifest.
-pub(crate) fn steam_app_installed_in(libraries: &[std::path::PathBuf], app_id: u32) -> bool {
-    let manifest = format!("appmanifest_{app_id}.acf");
-    libraries
-        .iter()
-        .any(|library| library.join("steamapps").join(&manifest).is_file())
-}
-
 impl RuntimeState {
     pub(crate) fn cursor_overlay_prompt_snapshot(&self) -> CursorOverlayPromptSnapshot {
         self.0
@@ -83,26 +75,29 @@ impl RuntimeState {
         Some(prompt.snapshot())
     }
 
-    /// Persist that the prompt was answered and close it. The setting itself
-    /// is applied separately through the normal settings save.
-    pub(crate) fn mark_cursor_overlay_prompt_answered_with(
+    /// Save the answer (the preference and the answered flag in one write)
+    /// and close the prompt. The running recorder is left alone, so the
+    /// buffer survives; the next recording start reads the new preference.
+    /// A failed save changes nothing and leaves the prompt open.
+    pub(crate) fn answer_cursor_overlay_prompt_with(
         &self,
+        enable: bool,
         save: impl FnOnce(&AppSettings) -> Result<(), String>,
-    ) -> Result<CursorOverlayPromptSnapshot, String> {
+    ) -> Result<(CursorOverlayPromptSnapshot, AppSettings), String> {
         let _save_guard = CLOUD_SETTINGS_SAVE_LOCK
             .lock()
             .map_err(|_| "settings save lock poisoned")?;
         let mut next = self.settings();
-        if !next.cursor_overlay_prompt_answered {
-            next.cursor_overlay_prompt_answered = true;
-            save(&next)?;
-        }
+        next.record_cursor_overlays = enable;
+        next.cursor_overlay_prompt_answered = true;
+        save(&next)?;
         let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
+        inner.settings.record_cursor_overlays = enable;
         inner.settings.cursor_overlay_prompt_answered = true;
         let prompt = &mut inner.cursor_overlay_prompt;
         prompt.pending = false;
         prompt.revision += 1;
-        Ok(prompt.snapshot())
+        Ok((prompt.snapshot(), inner.settings.clone()))
     }
 }
 
@@ -170,8 +165,7 @@ pub(crate) fn cursor_overlay_prompt(
     state.cursor_overlay_prompt_snapshot()
 }
 
-/// Yes (`enable`) or No. Both are final; the setting follows the answer and
-/// goes through the normal save so the recorder picks it up.
+/// Yes (`enable`) or No. Both are final. Returns the saved settings.
 #[tauri::command]
 pub(crate) async fn answer_cursor_overlay_prompt<R: Runtime>(
     app: AppHandle<R>,
@@ -179,14 +173,10 @@ pub(crate) async fn answer_cursor_overlay_prompt<R: Runtime>(
 ) -> Result<AppSettings, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<RuntimeState>();
-        let snapshot = state.mark_cursor_overlay_prompt_answered_with(AppSettings::save)?;
+        let (snapshot, settings) =
+            state.answer_cursor_overlay_prompt_with(enable, AppSettings::save)?;
         let _ = app.emit(CURSOR_OVERLAY_PROMPT_EVENT, snapshot);
-        let mut next = state.settings();
-        if next.record_cursor_overlays == enable {
-            return Ok(next);
-        }
-        next.record_cursor_overlays = enable;
-        super::settings_txn::save_settings_blocking(app.clone(), next)
+        Ok(settings)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -195,29 +185,6 @@ pub(crate) async fn answer_cursor_overlay_prompt<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn offers_only_when_detected_and_unanswered() {
-        assert!(should_offer(false, true));
-        assert!(!should_offer(false, false));
-        assert!(!should_offer(true, true));
-        assert!(!should_offer(true, false));
-    }
-
-    #[test]
-    fn manifest_in_any_library_counts_as_installed() {
-        let dir = clipline_test_utils::TestDir::new("cursor-overlay-prompt", "manifests");
-        let first = dir.path().join("Steam");
-        let second = dir.path().join("SteamLibrary");
-        std::fs::create_dir_all(first.join("steamapps")).unwrap();
-        std::fs::create_dir_all(second.join("steamapps")).unwrap();
-        std::fs::write(second.join("steamapps").join("appmanifest_1283970.acf"), "").unwrap();
-
-        let libraries = vec![first.clone(), second];
-        assert!(steam_app_installed_in(&libraries, 1_283_970));
-        assert!(!steam_app_installed_in(&[first], 1_283_970));
-        assert!(!steam_app_installed_in(&libraries, 427_520));
-    }
 
     #[test]
     fn detection_opens_the_prompt_once() {
@@ -242,34 +209,55 @@ mod tests {
     }
 
     #[test]
-    fn answering_persists_the_flag_and_closes_the_prompt() {
+    fn yes_saves_the_preference_and_the_flag_in_one_write() {
         let state = RuntimeState::new(AppSettings::default(), None);
         let opened = state.offer_cursor_overlay_prompt(true).unwrap();
-        let mut saved = None;
+        let mut writes = Vec::new();
 
-        let closed = state
-            .mark_cursor_overlay_prompt_answered_with(|settings| {
-                saved = Some(settings.clone());
+        let (closed, settings) = state
+            .answer_cursor_overlay_prompt_with(true, |settings| {
+                writes.push(settings.clone());
                 Ok(())
             })
             .unwrap();
 
-        assert!(saved.unwrap().cursor_overlay_prompt_answered);
-        assert!(state.settings().cursor_overlay_prompt_answered);
+        assert_eq!(writes.len(), 1, "one atomic write");
+        assert!(writes[0].record_cursor_overlays && writes[0].cursor_overlay_prompt_answered);
+        assert!(settings.record_cursor_overlays && settings.cursor_overlay_prompt_answered);
+        assert_eq!(state.settings(), settings);
         assert!(!closed.pending);
         assert!(closed.revision > opened.revision);
         assert_eq!(state.offer_cursor_overlay_prompt(true), None);
     }
 
     #[test]
-    fn a_failed_save_leaves_the_prompt_open() {
-        let state = RuntimeState::new(AppSettings::default(), None);
+    fn no_turns_the_preference_off_even_if_it_was_on() {
+        let settings = AppSettings {
+            record_cursor_overlays: true,
+            ..AppSettings::default()
+        };
+        let state = RuntimeState::new(settings, None);
         state.offer_cursor_overlay_prompt(true).unwrap();
 
-        let result = state.mark_cursor_overlay_prompt_answered_with(|_| Err("disk full".into()));
+        let (_, saved) = state
+            .answer_cursor_overlay_prompt_with(false, |_| Ok(()))
+            .unwrap();
 
-        assert_eq!(result, Err("disk full".to_string()));
-        assert!(!state.settings().cursor_overlay_prompt_answered);
-        assert!(state.cursor_overlay_prompt_snapshot().pending);
+        assert!(!saved.record_cursor_overlays);
+        assert!(saved.cursor_overlay_prompt_answered);
+    }
+
+    #[test]
+    fn a_failed_save_changes_nothing_and_leaves_the_prompt_open() {
+        let state = RuntimeState::new(AppSettings::default(), None);
+        let opened = state.offer_cursor_overlay_prompt(true).unwrap();
+
+        let result = state.answer_cursor_overlay_prompt_with(true, |_| Err("disk full".into()));
+
+        assert_eq!(result.unwrap_err(), "disk full");
+        let settings = state.settings();
+        assert!(!settings.record_cursor_overlays);
+        assert!(!settings.cursor_overlay_prompt_answered);
+        assert_eq!(state.cursor_overlay_prompt_snapshot(), opened);
     }
 }

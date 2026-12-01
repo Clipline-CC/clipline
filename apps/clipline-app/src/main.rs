@@ -28,6 +28,8 @@ mod app;
 mod bounded_http;
 #[cfg(any(windows, test))]
 mod capture_policy;
+#[cfg(any(windows, test))]
+mod cursor_overlay_offer;
 #[cfg(windows)]
 mod cloud;
 #[cfg(windows)]

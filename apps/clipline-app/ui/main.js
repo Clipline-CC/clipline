@@ -277,8 +277,12 @@ async function answerCursorOverlayPrompt(enable) {
     applyCursorOverlayChoice(saved);
     cursorOverlayPromptPending = false;
     $("cursor-overlay-prompt-dialog").close();
+    // Answering never restarts a running recorder (its replay buffer would
+    // be lost); the choice applies when recording next starts.
     setNotice(
-      enable ? "YoloMouse cursor effects will be recorded" : "YoloMouse cursor effects stay off",
+      enable
+        ? "YoloMouse cursor effects turned on. They apply when recording next starts."
+        : "YoloMouse cursor effects stay off",
       { transient: true }
     );
   } catch (error) {
@@ -296,10 +300,19 @@ $("cursor-overlay-prompt-dialog").addEventListener("cancel", (ev) => {
   ev.preventDefault();
   answerCursorOverlayPrompt(false);
 });
+// Never stack with another dialog: when one opens (e.g. the Steam prompt for
+// a game launched meanwhile), step aside while staying pending; when it
+// closes, come back.
 for (const dialog of document.querySelectorAll("dialog")) {
-  if (dialog.id !== "cursor-overlay-prompt-dialog") {
-    dialog.addEventListener("close", syncCursorOverlayPrompt);
-  }
+  if (dialog.id === "cursor-overlay-prompt-dialog") continue;
+  new MutationObserver(() => {
+    const own = $("cursor-overlay-prompt-dialog");
+    if (dialog.open) {
+      if (own.open) own.close();
+    } else {
+      syncCursorOverlayPrompt();
+    }
+  }).observe(dialog, { attributes: true, attributeFilter: ["open"] });
 }
 // First-run setup is not a dialog; show a prompt that arrived during it once
 // the setup screen hides.

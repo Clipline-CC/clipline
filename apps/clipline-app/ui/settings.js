@@ -397,6 +397,7 @@ function applyCursorOverlayChoice(saved) {
     snapshot && { ...snapshot, record_cursor_overlays: enabled, cursor_overlay_prompt_answered: true };
   currentSettings = patch(currentSettings);
   settingsDraft = patch(settingsDraft);
+  settingsIndicatorBaseline = patch(settingsIndicatorBaseline);
   $("set-record-cursor-overlays").checked = enabled;
   syncSettingsDirtyState();
 }
