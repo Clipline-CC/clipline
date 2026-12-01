@@ -129,8 +129,26 @@ impl JsonObjectPatch {
 /// repeat an owned audio field, or if the audio metadata fields themselves are
 /// malformed.
 pub fn extract_audio_metadata(bytes: &[u8]) -> Result<AudioSidecarView, String> {
-    serde_json::from_slice::<AudioSidecarView>(bytes)
+    let json =
+        std::str::from_utf8(bytes).map_err(|error| format!("parse audio metadata: {error}"))?;
+    serde_json::from_str::<AudioSidecarView>(json)
         .map_err(|error| format!("parse audio metadata: {error}"))
+}
+
+#[derive(Deserialize)]
+struct MarkerSidecarBaseline {
+    #[allow(dead_code)]
+    recording_start_s: f64,
+    #[allow(dead_code)]
+    duration_s: f64,
+    #[allow(dead_code)]
+    markers: Vec<Box<RawValue>>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    audio_tracks: Vec<ClipAudioTrack>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    selected_audio_track_ids: Option<Vec<String>>,
 }
 
 struct UniqueRawObject(BTreeMap<String, Box<RawValue>>);
@@ -176,9 +194,13 @@ pub fn patch_json_object_bytes(
     patch: impl FnOnce(&mut JsonObjectPatch) -> Result<(), String>,
 ) -> Result<Vec<u8>, String> {
     let entries = match existing {
-        Some(bytes) => serde_json::from_slice::<UniqueRawObject>(bytes)
-            .map_err(|error| format!("parse sidecar object: {error}"))?
-            .0,
+        Some(bytes) => {
+            let json = std::str::from_utf8(bytes)
+                .map_err(|error| format!("parse sidecar object: {error}"))?;
+            serde_json::from_str::<UniqueRawObject>(json)
+                .map_err(|error| format!("parse sidecar object: {error}"))?
+                .0
+        }
         None => BTreeMap::new(),
     };
     let mut object = JsonObjectPatch { entries };
@@ -191,7 +213,8 @@ pub fn patch_json_object_bytes(
 ///
 /// Always backfills missing required baseline keys (`recording_start_s`,
 /// `duration_s`, `markers`) without overwriting existing values, and verifies
-/// that the resulting sidecar remains readable as [`ClipMarkers`].
+/// that the resulting sidecar satisfies the structural baseline schema without
+/// rejecting unfamiliar future event kinds inside `markers` or `plugin_data`.
 pub fn patch_marker_sidecar_bytes(
     existing: Option<&[u8]>,
     patch: impl FnOnce(&mut JsonObjectPatch) -> Result<(), String>,
@@ -208,7 +231,7 @@ pub fn patch_marker_sidecar_bytes(
         }
         patch(object)
     })?;
-    let _: ClipMarkers = serde_json::from_slice(&bytes)
+    let _: MarkerSidecarBaseline = serde_json::from_slice(&bytes)
         .map_err(|error| format!("validate patched marker sidecar: {error}"))?;
     Ok(bytes)
 }
@@ -362,6 +385,11 @@ mod tests {
             .is_err(),
             "duplicate selected_audio_track_ids must be rejected"
         );
+        let invalid_utf8 = b"{\"selected_audio_track_ids\": [], \"player_summary\": {\"player_name\": \"bad\xe9\"}}";
+        assert!(
+            extract_audio_metadata(invalid_utf8).is_err(),
+            "invalid UTF-8 inside an ignored string must be rejected"
+        );
     }
 
     #[test]
@@ -426,6 +454,21 @@ mod tests {
             .is_err(),
             "patching a sidecar with corrupt core fields must fail rather than publish unreadable data"
         );
+
+        let future_marker_kind = br#"{
+            "recording_start_s": 0.0,
+            "duration_s": 15.0,
+            "markers": [{ "t_s": 3.0, "kind": "SomeUnknownFutureKind", "game_id": "SomeFutureGame" }]
+        }"#;
+        let patched_future = patch_marker_sidecar_bytes(Some(future_marker_kind), |obj| {
+            obj.insert_serialize("selected_audio_track_ids", &Vec::<String>::new())
+        })
+        .unwrap();
+        let view = extract_audio_metadata(&patched_future).unwrap();
+        assert_eq!(view.selected_audio_track_ids, Some(Vec::new()));
+        assert!(std::str::from_utf8(&patched_future)
+            .unwrap()
+            .contains("SomeUnknownFutureKind"));
     }
 
     #[test]

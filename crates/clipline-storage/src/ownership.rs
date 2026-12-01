@@ -169,6 +169,22 @@ fn write_session_metadata_atomically(
     bytes: &[u8],
     replace_existing: bool,
 ) -> io::Result<()> {
+    write_session_metadata_atomically_with(
+        session_dir,
+        target,
+        bytes,
+        replace_existing,
+        |from, to| fs::rename(from, to),
+    )
+}
+
+fn write_session_metadata_atomically_with(
+    session_dir: &Path,
+    target: &Path,
+    bytes: &[u8],
+    replace_existing: bool,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     if !replace_existing {
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -191,7 +207,7 @@ fn write_session_metadata_atomically(
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp_path, target)
+        rename(&tmp_path, target)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp_path);
@@ -413,6 +429,34 @@ fn update_session_metadata_replaces_atomically_without_leaving_temp_debris() {
         fs::read(&meta).unwrap(),
         br#"{"id":"cs2","custom":1,"queue":{"id":420}}"#
     );
+    let entries: Vec<_> = fs::read_dir(&session)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec![SESSION_META_FILE.to_string()]);
+}
+
+#[test]
+fn failed_session_metadata_rename_preserves_original_and_removes_temp_file() {
+    let dir = TestDir::new("clipline-storage", "session-meta-rename-failure");
+    let session = dir.path().join("2026-12-01 18-01");
+    fs::create_dir_all(&session).unwrap();
+    let meta = session.join(SESSION_META_FILE);
+    fs::write(&meta, br#"{"id":"cs2","keep":true}"#).unwrap();
+
+    let err = write_session_metadata_atomically_with(
+        &session,
+        &meta,
+        br#"{"id":"cs2","keep":false}"#,
+        true,
+        |tmp, _| {
+            assert!(tmp.is_file(), "temp file must be written before rename");
+            Err(io::Error::other("simulated rename failure"))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Other);
+    assert_eq!(fs::read(&meta).unwrap(), br#"{"id":"cs2","keep":true}"#);
     let entries: Vec<_> = fs::read_dir(&session)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
