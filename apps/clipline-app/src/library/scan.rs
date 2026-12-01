@@ -379,6 +379,46 @@ mod tests {
             assert_eq!(queue.label, "Ranked Solo/Duo");
         }
         #[test]
+        fn list_clips_tolerates_unknown_league_queue_category_and_future_plugin_data() {
+            let dir = TestDir::new("clipline-library", "unknown-queue-future-plugin");
+            let media = dir.path().join("media");
+            let session = media.join("future-match");
+            let clip = session.join("session_1.mp4");
+            touch_mp4(&clip);
+            std::fs::write(
+                session.join("clipline-session.json"),
+                r#"{
+                  "id":"league_of_legends",
+                  "name":"League of Legends",
+                  "queue":{"id":9999,"category":"future-unknown-mode","label":"Future Mode"}
+                }"#,
+            )
+            .unwrap();
+            std::fs::write(
+                clip.with_extension("markers.json"),
+                r#"{
+                  "recording_start_s": 0.0,
+                  "duration_s": 30.0,
+                  "selected_audio_track_ids": [],
+                  "markers": [],
+                  "plugin_data": { "schema_version": 99, "future": true }
+                }"#,
+            )
+            .unwrap();
+
+            let clips = list_clips_from_dir(media).unwrap().clips;
+            let game = clips[0]
+                .game
+                .as_ref()
+                .expect("unknown queue category must not drop session game attribution");
+            assert_eq!(game.id, "league_of_legends");
+            assert_eq!(game.name, "League of Legends");
+            assert!(game.queue.is_none());
+            let markers = clips[0].markers.as_ref().expect("markers should parse");
+            assert_eq!(markers.selected_audio_track_ids, Some(Vec::new()));
+            assert_eq!(markers.plugin_data.as_ref().unwrap()["schema_version"], 99);
+        }
+        #[test]
         fn list_clips_treats_discovered_steam_game_meta_as_opaque_strings() {
             let dir = TestDir::new("clipline-library", "discovered-steam-meta");
             let media = dir.path().join("media");

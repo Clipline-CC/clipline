@@ -878,6 +878,37 @@ mod tests {
                 .is_none());
         }
         #[test]
+        fn export_markers_drops_opaque_plugin_data_and_preserves_explicit_mute() {
+            let dir = TestDir::new("clipline-library", "export-future-plugin-mute");
+            let source = dir.path().join("session.mp4");
+            std::fs::write(&source, b"mp4").unwrap();
+            std::fs::write(
+                source.with_extension("markers.json"),
+                r#"{
+                  "recording_start_s": 0.0,
+                  "duration_s": 10.0,
+                  "audio_tracks": [
+                    { "id": "playback:0", "track_index": 0, "label": "Game", "kind": "playback_endpoint" }
+                  ],
+                  "selected_audio_track_ids": [],
+                  "markers": [],
+                  "plugin_data": { "schema_version": 99, "markers": [{ "t_s": 5.0 }] }
+                }"#,
+            )
+            .unwrap();
+
+            for include_markers in [true, false] {
+                let cropped = export_markers_for_range(&source, 1.0, 4.0, include_markers)
+                    .unwrap()
+                    .expect("explicit mute keeps sidecar content");
+                assert!(
+                    cropped.plugin_data.is_none(),
+                    "opaque plugin_data must be dropped on trim (include_markers={include_markers})"
+                );
+                assert_eq!(cropped.selected_audio_track_ids, Some(Vec::new()));
+            }
+        }
+        #[test]
         fn crop_markers_keeps_and_clamps_overlapping_plays() {
             let markers = ClipMarkers {
                 bookmarks: Vec::new(),
