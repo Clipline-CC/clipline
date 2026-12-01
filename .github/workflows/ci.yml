@@ -83,7 +83,7 @@ jobs:
           echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
           # The warm dir keeps artifacts of every dependency version it has
           # built; start over past 15 GB (two runners share an 80 GB disk).
-          if [ -d "$target" ] && [ "$(du -sb "$target" | cut -f1)" -ge $((15 * 1024 * 1024 * 1024)) ]; then
+          if [ -d "$target" ] && [ "$(du -s --block-size=1 "$target" | cut -f1)" -ge $((15 * 1024 * 1024 * 1024)) ]; then
             echo "Pruning $target"
             rm -rf "$target"
           fi
