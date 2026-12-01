@@ -4,6 +4,17 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-01): Plugin System Design Spec + M1 Sidecar Safety (`feat/plugin-m1-sidecar-safety`)
+
+- **Approved design spec:** `docs/superpowers/specs/2026-12-01-game-tracker-plugin-system-design.md` (reviewed & approved by Fable 5.2 and GPT-6.2-Astra). Defines the 3-layer community plugin boundary: pure synchronous JS event derivation in an isolated `clipline-plugin-host.exe` worker, host-owned connectors/I/O, and declarative host-rendered UI across all 6 surfaces, keeping League of Legends and osu! native in Rust and using CS2 as the first bundled JS plugin pilot.
+- **M1 TDD plan & implementation (`docs/superpowers/plans/2026-12-01-plugin-m1-sidecar-safety.md`):**
+  - `clipline-events`: added opaque `plugin_data: Option<serde_json::Value>` on `ClipMarkers` (keeping `GameId` and `EventKind` closed and `Copy`), neutral `extract_audio_metadata`, `patch_marker_sidecar_bytes`, `patch_json_object_bytes`, and moved `crop_markers`/`crop_play`/`has_marker_sidecar_content` to neutral `clipline-events` (dropping opaque `plugin_data` on derivative trims).
+  - `compilation.rs`: switched both `compilation_input` and `compilation_fingerprint` to `read_audio_metadata_checked` so unsupported future `plugin_data` never unmutes `selected_audio_track_ids: []` and corrupt sidecars fail closed.
+  - Lossless in-place JSON patching for `library/audio_selection.rs`, `osu_enrichment.rs`, and `service/session.rs` (via locked `clipline_storage::update_session_metadata`), preserving unknown top-level keys, nested fields (e.g. future `bookmarks[].label`), and opaque `plugin_data`.
+  - Lenient `ClipGame.queue` deserialization in `library/types.rs` so unknown future `LeagueQueueCategory` values degrade `queue` to `None` instead of losing session game attribution in Library and Cloud.
+- **Verification:** `CI=1 cargo test --workspace` green (all crates + 896 `clipline-app` unit tests) and fresh-cache `cargo clippy --workspace --all-targets -- -D warnings` clean.
+- **Next:** Merge M1 into `develop` (and release in Stable before any writer emits `plugin_data`), then draft and execute the M2 plan (`clipline-plugin-host.exe` + `plugin_data` v1 + CS2 GSI pilot + Windows benchmarks).
+
 ## Checkpoint (2026-11-30): Nightly 1.0.15 published
 
 Published [Nightly 1.0.15](https://github.com/Clipline-CC/clipline/releases/tag/nightly) from `develop`
