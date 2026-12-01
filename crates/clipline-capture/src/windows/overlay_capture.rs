@@ -879,6 +879,10 @@ mod tests {
         wait_for(&mut capture, &device, |inside, outside, grown| {
             blue_over_red(inside) && pure_red(outside) && blue_over_red(grown)
         });
+        // Growing reopened the session; it must carry a new generation.
+        let generation = capture.overlay.as_ref().map(|session| session.generation);
+        assert!(capture.sessions_opened >= 2, "growth reopens the session");
+        assert_eq!(generation, Some(capture.sessions_opened));
 
         // The game is static, so no new game frame comes; closing the overlay
         // must still produce a frame without it.
