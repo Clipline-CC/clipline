@@ -10,11 +10,8 @@ pub mod fullscreen_fallback;
 pub mod mft;
 pub mod mft_probe;
 pub mod nv12;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the composited capture in #326 slice 3")
-)]
 mod overlay_blend;
+pub mod overlay_capture;
 pub mod wasapi;
 pub mod wgc;
 pub mod window;
@@ -22,6 +19,7 @@ pub mod window_preview;
 
 pub use dxgi_dup::DxgiDuplicationCapture;
 pub use fullscreen_fallback::FullscreenFallbackCapture;
+pub use overlay_capture::OverlayCompositedCapture;
 pub use mft::{MftConfig, MftH264Encoder, SoftwareMftH264Encoder};
 pub use wasapi::WasapiLoopback;
 pub use wgc::WgcCapture;
@@ -29,6 +27,18 @@ pub use window::{
     enumerate_capturable_windows, enumerate_pickable_windows, find_window_by_title,
     process_running, window_from_raw_handle, window_process_id, CapturableWindow, PickableWindow,
 };
+
+/// Report window and monitor geometry in physical pixels for this process,
+/// as the app's manifest declares. For tools and examples; best-effort and a
+/// no-op once the process awareness is already set.
+pub fn set_process_per_monitor_dpi_aware() {
+    use windows::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    // SAFETY: a process-wide setting with no pointer arguments; failure
+    // (already set) leaves the process unchanged.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
 
 /// WGC's border suppression is available on Windows 11. Windows 10 uses the
 /// fullscreen fallback when the user leaves capture selection on Automatic.

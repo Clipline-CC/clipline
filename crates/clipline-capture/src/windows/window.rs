@@ -22,6 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
+use crate::fallback_policy::ScreenRect;
 use crate::window_picker::{has_pickable_size, is_pickable_window, WindowTraits};
 use crate::windows::nv12::CropRect;
 
@@ -171,6 +172,32 @@ pub(super) fn window_client_crop_state(hwnd: HWND) -> Option<WindowClientCrop> {
     }
 }
 
+/// The client area in screen coordinates (physical pixels in a per-monitor
+/// DPI-aware process): what a client-cropped window capture shows.
+pub(super) fn window_client_screen_rect(hwnd: HWND) -> Option<ScreenRect> {
+    // SAFETY: `hwnd` is a borrowed OS handle; these are read-only queries.
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return None;
+        }
+        let mut client = RECT::default();
+        GetClientRect(hwnd, &mut client).ok()?;
+        let mut origin = POINT {
+            x: client.left,
+            y: client.top,
+        };
+        if !ClientToScreen(hwnd, &mut origin).as_bool() {
+            return None;
+        }
+        Some(ScreenRect {
+            left: origin.x,
+            top: origin.y,
+            right: origin.x.checked_add(client.right.checked_sub(client.left)?)?,
+            bottom: origin.y.checked_add(client.bottom.checked_sub(client.top)?)?,
+        })
+    }
+}
+
 unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     // SAFETY: lparam is the `Search` pointer passed by find_window_by_title
     // on this same thread, alive for the whole enumeration.
@@ -291,7 +318,7 @@ unsafe fn window_title(hwnd: HWND) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
-unsafe fn process_path(process_id: u32, buf: &mut Vec<u16>) -> Option<String> {
+pub(super) unsafe fn process_path(process_id: u32, buf: &mut Vec<u16>) -> Option<String> {
     if process_id == 0 {
         return None;
     }

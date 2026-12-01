@@ -3,6 +3,8 @@
 //! `OverlayIdentity` are ever captured: the recording gains that tool's own
 //! window and nothing else from the desktop.
 
+use std::time::{Duration, Instant};
+
 use crate::fallback_policy::ScreenRect;
 
 /// A tool window whose pixels belong in the recording of the game under it.
@@ -52,13 +54,6 @@ impl OverlayIdentity {
 /// Where the overlay lands on the recorded frame: copy the `width`×`height`
 /// block at (`src_x`, `src_y`) of the overlay frame to (`dst_x`, `dst_y`) of
 /// the game frame.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired into the composited capture in #326 slice 3"
-    )
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OverlayRegion {
     pub src_x: u32,
@@ -73,13 +68,6 @@ pub(crate) struct OverlayRegion {
 /// screen rects the two captured frames show; `overlay_size` and
 /// `target_size` are the frames' actual pixel sizes, which can briefly lag a
 /// resize. `None` when nothing of the overlay falls on the frame.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired into the composited capture in #326 slice 3"
-    )
-)]
 pub(crate) fn overlay_region(
     overlay: ScreenRect,
     overlay_size: (u32, u32),
@@ -109,13 +97,6 @@ pub(crate) fn overlay_region(
 
 /// The part of `rect` its frame actually holds: the frame's pixels start at
 /// the rect's origin and may be smaller than the rect mid-resize.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired into the composited capture in #326 slice 3"
-    )
-)]
 fn shown_part(rect: ScreenRect, (width, height): (u32, u32)) -> Option<ScreenRect> {
     let clamp = |start: i32, end: i32, len: u32| {
         let end = i64::from(end).min(i64::from(start) + i64::from(len));
@@ -127,6 +108,78 @@ fn shown_part(rect: ScreenRect, (width, height): (u32, u32)) -> Option<ScreenRec
         right: clamp(rect.left, rect.right, width)?,
         bottom: clamp(rect.top, rect.bottom, height)?,
     })
+}
+
+/// What the capture should do after one poll for the overlay window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OverlayAction {
+    None,
+    /// Open a session on this window, closing any current one first.
+    Attach(isize),
+    /// Close the current session; the overlay is gone.
+    Detach,
+}
+
+/// After a failed attach, wait this long before retrying the same window.
+pub(crate) const ATTACH_RETRY: Duration = Duration::from_secs(5);
+
+/// Attach/detach decisions from periodic "which overlay window is shown"
+/// polls. The caller reports each attach result back.
+#[derive(Debug, Default)]
+pub(crate) struct OverlayTracker {
+    attached: Option<isize>,
+    failed: Option<(isize, Instant)>,
+}
+
+impl OverlayTracker {
+    pub(crate) fn on_poll(&mut self, found: Option<isize>, now: Instant) -> OverlayAction {
+        match (found, self.attached) {
+            (None, Some(_)) => {
+                self.attached = None;
+                OverlayAction::Detach
+            }
+            (None, None) => OverlayAction::None,
+            (Some(hwnd), Some(current)) if hwnd == current => OverlayAction::None,
+            (Some(hwnd), _) => {
+                let backing_off = self.failed.is_some_and(|(failed, at)| {
+                    failed == hwnd && now.saturating_duration_since(at) < ATTACH_RETRY
+                });
+                if backing_off {
+                    OverlayAction::None
+                } else {
+                    OverlayAction::Attach(hwnd)
+                }
+            }
+        }
+    }
+
+    pub(crate) fn attached(&mut self, hwnd: isize) {
+        self.attached = Some(hwnd);
+        self.failed = None;
+    }
+
+    pub(crate) fn attach_failed(&mut self, hwnd: isize, now: Instant) {
+        self.attached = None;
+        self.failed = Some((hwnd, now));
+    }
+
+    /// The session ended on its own (the captured window closed).
+    pub(crate) fn detached(&mut self) {
+        self.attached = None;
+    }
+}
+
+/// Smallest step between two emitted frames, matching the recorder cadence's.
+pub(crate) const MIN_PTS_STEP_S: f64 = 1e-4;
+
+/// Keep emitted timestamps strictly increasing. A recomposed frame is stamped
+/// "now", so a game frame captured just before it but read just after would
+/// otherwise go backwards.
+pub(crate) fn monotonic_pts(last: Option<f64>, pts_s: f64) -> f64 {
+    match last {
+        Some(last) if pts_s <= last => last + MIN_PTS_STEP_S,
+        _ => pts_s,
+    }
 }
 
 /// CPU reference for the GPU blend: premultiplied "over" on BGRA8,
@@ -367,5 +420,87 @@ mod tests {
             blend_premultiplied([250, 250, 250, 255], [200, 200, 200, 100])[0],
             255
         );
+    }
+
+    #[test]
+    fn attaches_when_the_overlay_appears_and_keeps_it() {
+        let mut tracker = OverlayTracker::default();
+        let now = Instant::now();
+        assert_eq!(tracker.on_poll(None, now), OverlayAction::None);
+        assert_eq!(tracker.on_poll(Some(7), now), OverlayAction::Attach(7));
+        tracker.attached(7);
+        assert_eq!(tracker.on_poll(Some(7), now), OverlayAction::None);
+    }
+
+    #[test]
+    fn detaches_when_the_overlay_disappears() {
+        let mut tracker = OverlayTracker::default();
+        let now = Instant::now();
+        assert_eq!(tracker.on_poll(Some(7), now), OverlayAction::Attach(7));
+        tracker.attached(7);
+        assert_eq!(tracker.on_poll(None, now), OverlayAction::Detach);
+        assert_eq!(tracker.on_poll(None, now), OverlayAction::None);
+    }
+
+    #[test]
+    fn a_recreated_overlay_window_is_reattached() {
+        let mut tracker = OverlayTracker::default();
+        let now = Instant::now();
+        tracker.on_poll(Some(7), now);
+        tracker.attached(7);
+        assert_eq!(tracker.on_poll(Some(9), now), OverlayAction::Attach(9));
+        tracker.attached(9);
+        assert_eq!(tracker.on_poll(Some(9), now), OverlayAction::None);
+    }
+
+    #[test]
+    fn a_session_that_closed_on_its_own_is_reopened_on_the_next_poll() {
+        let mut tracker = OverlayTracker::default();
+        let now = Instant::now();
+        tracker.on_poll(Some(7), now);
+        tracker.attached(7);
+        tracker.detached();
+        assert_eq!(tracker.on_poll(Some(7), now), OverlayAction::Attach(7));
+    }
+
+    #[test]
+    fn a_failed_attach_backs_off_for_that_window_only() {
+        let mut tracker = OverlayTracker::default();
+        let start = Instant::now();
+        assert_eq!(tracker.on_poll(Some(7), start), OverlayAction::Attach(7));
+        tracker.attach_failed(7, start);
+        let soon = start + Duration::from_secs(1);
+        assert_eq!(tracker.on_poll(Some(7), soon), OverlayAction::None);
+        // A different window is tried at once.
+        assert_eq!(tracker.on_poll(Some(9), soon), OverlayAction::Attach(9));
+        tracker.attach_failed(9, soon);
+        let later = soon + ATTACH_RETRY;
+        assert_eq!(tracker.on_poll(Some(9), later), OverlayAction::Attach(9));
+    }
+
+    #[test]
+    fn a_failed_window_that_goes_away_needs_no_detach() {
+        let mut tracker = OverlayTracker::default();
+        let now = Instant::now();
+        tracker.on_poll(Some(7), now);
+        tracker.attach_failed(7, now);
+        assert_eq!(tracker.on_poll(None, now), OverlayAction::None);
+    }
+
+    #[test]
+    fn first_timestamp_passes_through() {
+        assert_eq!(monotonic_pts(None, 1.5), 1.5);
+    }
+
+    #[test]
+    fn later_timestamps_pass_through() {
+        assert_eq!(monotonic_pts(Some(1.0), 1.033), 1.033);
+    }
+
+    #[test]
+    fn an_earlier_or_equal_timestamp_is_lifted_past_the_last() {
+        // A frame recomposed at 1.040 s, then a queued game frame from 1.033 s.
+        assert_eq!(monotonic_pts(Some(1.040), 1.033), 1.040 + MIN_PTS_STEP_S);
+        assert_eq!(monotonic_pts(Some(2.0), 2.0), 2.0 + MIN_PTS_STEP_S);
     }
 }
