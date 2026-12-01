@@ -482,6 +482,14 @@ mod tests {
         assert!(!monitor.is_invalid());
         let (device, _ctx) = crate::windows::d3d11::create_device_for_tests().expect("device");
         let result = DxgiDuplicationCapture::for_monitor_on(device, monitor, RelativeClock::new(0));
+        // A service in session 0 (e.g. a self-hosted CI runner) has no
+        // desktop, so DXGI reports outputs as not currently available
+        // (0x887A0022) before any can be matched; that stays a retryable
+        // Init error in the product.
+        if matches!(&result, Err(CaptureError::Init(message)) if message.contains("0x887A0022")) {
+            eprintln!("SKIP: DXGI outputs are unavailable in this non-interactive session");
+            return;
+        }
         assert!(
             matches!(result, Err(CaptureError::Unsupported(_))),
             "cross-adapter monitor must be Unsupported, got: {:?}",

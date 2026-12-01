@@ -4,6 +4,42 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-11-30): PR/push CI on self-hosted Proxmox runners
+
+`ci.yml` and `security.yml` now run trusted events on two persistent self-hosted runners on
+Dain's Proxmox server (PR #335). Nightly and Stable builds **stay on Blacksmith**, and release
+signing stays on GitHub-hosted runners.
+
+| Runner | VM | Labels |
+|---|---|---|
+| `ci-windows` | Windows Server 2025 (evaluation, expires 2027-05-29, one rearm left), 8 vCPU / 16 GB | `self-hosted, Windows, X64, clipline-windows` |
+| `ci-linux`, `ci-linux-2` | one Ubuntu 24.04 VM, 6 vCPU / 8 GB | `self-hosted, Linux, X64, clipline-linux` |
+
+- **Routing:** pushes, schedules and same-repo PRs go to self-hosted runners. Fork PRs and
+  Dependabot PRs (whose new crates' build scripts are untrusted code) use GitHub-hosted runners.
+  **Fallback:** set the repository variable `CI_RUNNERS=github-hosted` to send everything to
+  GitHub-hosted runners, e.g. when the home server is down.
+- **Self-hosted job setup:**
+  - Rust comes from the runner user's rustup through a native-shell step (bash on Linux, pwsh on
+    Windows; the Windows service has no bash for `dtolnay/rust-toolchain`).
+  - `RUSTUP_TOOLCHAIN=stable` keeps lints in line with GitHub-hosted.
+  - `CARGO_TARGET_DIR` is `~/clipline-target/<runner name>`, outside the checkout, which
+    `actions/checkout` cleans with `git clean -ffdx`.
+  - `rust-cache` and the apt ffprobe install are skipped (ffmpeg is preinstalled, and there is no
+    sudo).
+  - Nightly's restore-only `clipline-shared` cache is therefore no longer refreshed by CI.
+- **Environment:**
+  - Isolated bridge. Egress is HTTPS/HTTP, DNS, and NTP to a few public time servers; no
+    SSH/LAN.
+  - Runner services use standard (non-admin) users; Windows jobs run in a session-0 service
+    station.
+  - Two tests adapt to that: the private-clipboard test reuses the service station when
+    creating one is denied, and `monitor_on_another_adapter_is_unsupported` skips when DXGI
+    reports outputs unavailable (`0x887A0022`).
+  - No secrets live on these machines; never add signing or updater keys.
+  - Nightly PBS backups keep the last 3.
+- **Infra changes** go through Dain's Home Server Manager agent.
+
 ## Checkpoint (2026-11-30): Nightly 1.0.14 published
 
 Published [Nightly 1.0.14](https://github.com/Clipline-CC/clipline/releases/tag/nightly)
