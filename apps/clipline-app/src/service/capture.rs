@@ -22,6 +22,12 @@ impl TimedFrameSource for DxgiDuplicationCapture {
     }
 }
 
+impl TimedFrameSource for OverlayCompositedCapture {
+    fn next_frame_timeout(&mut self, timeout: Duration) -> Result<Option<Frame>, CaptureError> {
+        OverlayCompositedCapture::next_frame_timeout(self, timeout)
+    }
+}
+
 impl TimedFrameSource for FullscreenFallbackCapture {
     fn next_frame_timeout(&mut self, timeout: Duration) -> Result<Option<Frame>, CaptureError> {
         FullscreenFallbackCapture::next_frame_timeout(self, timeout)
@@ -31,6 +37,8 @@ impl TimedFrameSource for FullscreenFallbackCapture {
 /// The live screen-capture engine, chosen at recording start.
 pub(super) enum LiveBackend {
     Wgc(WgcCapture),
+    /// Window WGC with the YoloMouse overlay composited on top (#326).
+    WgcWithOverlay(OverlayCompositedCapture),
     Dxgi(DxgiDuplicationCapture),
     FullscreenFallback(FullscreenFallbackCapture),
 }
@@ -42,13 +50,16 @@ impl LiveBackend {
     pub(super) fn encoder_layout(&self, first_frame: (u32, u32)) -> ((u32, u32), VideoFit) {
         match self {
             Self::FullscreenFallback(cap) => (cap.canvas_size(), VideoFit::Contain),
-            Self::Wgc(_) | Self::Dxgi(_) => (first_frame, VideoFit::Stretch),
+            Self::Wgc(_) | Self::WgcWithOverlay(_) | Self::Dxgi(_) => {
+                (first_frame, VideoFit::Stretch)
+            }
         }
     }
 
     pub(super) fn diagnostic_label(&self) -> Box<dyn Fn() -> &'static str> {
         match self {
             Self::Wgc(_) => Box::new(|| "windows_graphics_capture"),
+            Self::WgcWithOverlay(_) => Box::new(|| "windows_graphics_capture_cursor_overlay"),
             Self::Dxgi(_) => Box::new(|| "desktop_duplication"),
             Self::FullscreenFallback(cap) => {
                 let status = cap.status();
@@ -62,6 +73,7 @@ impl TimedFrameSource for LiveBackend {
     fn next_frame_timeout(&mut self, timeout: Duration) -> Result<Option<Frame>, CaptureError> {
         match self {
             LiveBackend::Wgc(cap) => cap.next_frame_timeout(timeout),
+            LiveBackend::WgcWithOverlay(cap) => cap.next_frame_timeout(timeout),
             LiveBackend::Dxgi(cap) => cap.next_frame_timeout(timeout),
             LiveBackend::FullscreenFallback(cap) => cap.next_frame_timeout(timeout),
         }
@@ -427,6 +439,7 @@ pub(super) fn open_screen_capture(
     clock: RelativeClock,
     source: &CaptureSource,
     backend: CaptureBackend,
+    cursor_overlays: bool,
     events: &Sender<Event>,
 ) -> Result<(LiveBackend, Frame), String> {
     let plan = crate::capture_policy::CapturePlan::for_source(
@@ -442,14 +455,14 @@ pub(super) fn open_screen_capture(
         crate::capture_policy::CapturePlan::DxgiThenWgc => {
             open_dxgi(device, clock, source, events).or_else(|error| {
                 tracing::warn!(event = "desktop_duplication_unavailable", error = %error);
-                open_wgc_first_frame(device, clock, source, events)
+                open_wgc_first_frame(device, clock, source, cursor_overlays, events)
             })
         }
         crate::capture_policy::CapturePlan::FullscreenFallback => {
-            open_fullscreen_fallback(device, clock, source)
+            open_fullscreen_fallback(device, clock, source, cursor_overlays)
         }
         crate::capture_policy::CapturePlan::Wgc => {
-            open_wgc_first_frame(device, clock, source, events)
+            open_wgc_first_frame(device, clock, source, cursor_overlays, events)
         }
     }
 }
@@ -458,31 +471,53 @@ fn open_wgc_first_frame(
     device: &ID3D11Device,
     clock: RelativeClock,
     source: &CaptureSource,
+    cursor_overlays: bool,
     events: &Sender<Event>,
 ) -> Result<(LiveBackend, Frame), String> {
     let init = |e: &dyn std::fmt::Display| format!("init: {e}");
-    let mut cap = open_wgc(device, clock, source, events)?;
+    // Only window capture misses the overlay; displays and regions already
+    // record whatever DWM shows.
+    let mut cap = match (cursor_overlays, game_window(source)) {
+        (true, Some(hwnd)) => LiveBackend::WgcWithOverlay(
+            OverlayCompositedCapture::for_window_on(device.clone(), hwnd?, clock)
+                .map_err(|e| init(&e))?,
+        ),
+        _ => LiveBackend::Wgc(open_wgc(device, clock, source, events)?),
+    };
     let first = cap
         .next_frame_timeout(FIRST_FRAME_TIMEOUT)
         .map_err(|e| init(&e))?
         .ok_or("capture ended before the first frame")?;
-    Ok((LiveBackend::Wgc(cap), first))
+    Ok((cap, first))
+}
+
+/// The window a window source names: `None` for display and region sources,
+/// `Some(Err)` when the window is gone.
+fn game_window(source: &CaptureSource) -> Option<Result<HWND, String>> {
+    match source {
+        CaptureSource::WindowTitle(needle) => Some(
+            find_window_by_title(needle)
+                .ok_or_else(|| format!("no visible window matching {needle:?}")),
+        ),
+        CaptureSource::WindowHandle { hwnd, title } => Some(
+            window_from_raw_handle(*hwnd)
+                .ok_or_else(|| format!("game window {title:?} is no longer available")),
+        ),
+        _ => None,
+    }
 }
 
 fn open_fullscreen_fallback(
     device: &ID3D11Device,
     clock: RelativeClock,
     source: &CaptureSource,
+    cursor_overlays: bool,
 ) -> Result<(LiveBackend, Frame), String> {
-    let hwnd = match source {
-        CaptureSource::WindowTitle(needle) => find_window_by_title(needle)
-            .ok_or_else(|| format!("no visible window matching {needle:?}"))?,
-        CaptureSource::WindowHandle { hwnd, title } => window_from_raw_handle(*hwnd)
-            .ok_or_else(|| format!("game window {title:?} is no longer available"))?,
-        _ => return Err("fullscreen fallback requires a game window".into()),
-    };
+    let hwnd = game_window(source)
+        .ok_or("fullscreen fallback requires a game window")??;
     let mut cap = FullscreenFallbackCapture::for_window_on(device.clone(), hwnd, clock)
-        .map_err(|e| format!("init: {e}"))?;
+        .map_err(|e| format!("init: {e}"))?
+        .with_cursor_overlays(cursor_overlays);
     let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());

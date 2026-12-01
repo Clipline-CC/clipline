@@ -1572,6 +1572,44 @@ fn legacy_audio_preview_code_is_absent() {
 }
 
 #[test]
+fn cursor_overlay_option_is_a_capture_setting_that_defaults_off() {
+    let settings = settings_js();
+    let html = index_html();
+    let settings_root = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/settings/mod.rs"),
+    )
+    .expect("read src/settings/mod.rs");
+    let capture_start = html
+        .find("id=\"settings-panel-capture\"")
+        .expect("capture settings panel");
+    let capture_end = html[capture_start..]
+        .find("id=\"settings-panel-games\"")
+        .map(|end| capture_start + end)
+        .expect("games panel follows capture");
+    let capture_panel = &html[capture_start..capture_end];
+
+    assert!(
+        capture_panel.contains("data-settings-key=\"record_cursor_overlays\"")
+            && capture_panel.contains("id=\"set-record-cursor-overlays\" type=\"checkbox\""),
+        "the option belongs in Settings > Capture with a dirty-tracked row"
+    );
+    assert!(
+        capture_panel.contains("YoloMouse"),
+        "the row must name the tool whose overlay it records"
+    );
+    assert!(
+        settings.contains("$(\"set-record-cursor-overlays\").checked = !!s.record_cursor_overlays")
+            && settings.contains("record_cursor_overlays: $(\"set-record-cursor-overlays\").checked"),
+        "the settings form must both render and submit the option"
+    );
+    assert!(
+        settings_root.contains("pub record_cursor_overlays: bool")
+            && settings_root.contains("record_cursor_overlays: false"),
+        "the option must persist and default to off"
+    );
+}
+
+#[test]
 fn reopen_window_after_update_is_an_option_the_installer_relaunch_honors() {
     let settings = settings_js();
     let html = index_html();

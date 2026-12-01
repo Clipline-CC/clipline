@@ -1558,6 +1558,37 @@ fn legacy_capture_backend_values_migrate_to_the_new_choices() {
 }
 
 #[test]
+fn cursor_overlays_are_off_by_default() {
+    let settings = AppSettings::default();
+    assert!(!settings.record_cursor_overlays);
+    assert!(!settings.to_service_options(None).unwrap().record_cursor_overlays);
+}
+
+#[test]
+fn service_options_carry_the_cursor_overlay_choice() {
+    let settings = AppSettings {
+        record_cursor_overlays: true,
+        ..AppSettings::default()
+    };
+
+    assert!(settings.to_service_options(None).unwrap().record_cursor_overlays);
+}
+
+#[test]
+fn cursor_overlay_choice_persists_and_bad_values_stay_off() {
+    let dir = TestDir::new("clipline-settings", "cursor-overlays");
+    let path = dir.path().join("settings.json");
+    let load = |json: &str| {
+        std::fs::write(&path, json).unwrap();
+        AppSettings::load_from(&path).unwrap().record_cursor_overlays
+    };
+
+    assert!(load(r#"{"record_cursor_overlays": true}"#));
+    assert!(!load(r#"{"record_cursor_overlays": "yes"}"#));
+    assert!(!load("{}"));
+}
+
+#[test]
 fn capture_backend_defaults_to_auto() {
     assert_eq!(AppSettings::default().capture_backend, CaptureBackend::Auto);
 }

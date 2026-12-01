@@ -292,6 +292,7 @@ function fillSettings(s) {
   $("set-buffer").value = replay;
   $("set-replay").value = replay;
   $("set-backend").value = s.capture_backend || "auto";
+  $("set-record-cursor-overlays").checked = !!s.record_cursor_overlays;
   $("set-encoder").value = s.video_encoder || "auto";
   $("set-output-resolution").value = outputResolutionOption(s.output_resolution).id;
   $("set-bitrate").value = s.video_quality
@@ -397,6 +398,7 @@ function readSettings() {
     capture_mode: preserveLegacyWindow ? "window_title" : capture.capture_mode,
     capture_display_id: capture.capture_display_id,
     capture_backend: $("set-backend").value,
+    record_cursor_overlays: $("set-record-cursor-overlays").checked,
     window_title: preserveLegacyWindow ? source.window_title : "",
     capture_region: preserveLegacyWindow
       ? (source.capture_region || capture.capture_region)
