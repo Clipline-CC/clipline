@@ -4,6 +4,45 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-11-30): Nightly 1.0.15 published
+
+Published [Nightly 1.0.15](https://github.com/Clipline-CC/clipline/releases/tag/nightly) from `develop`
+commit `a25f581a2bd98bc97be653753ba20116215f7bea` (PR #338), with the immutable tag `nightly-v1.0.15`.
+It ships:
+
+- **YoloMouse cursor-effects capture (#326; PRs #329, #330, #332–#334, #336, #337):** the opt-in
+  "Record YoloMouse cursor effects", the allowlisted overlay WGC with a premultiplied D3D11
+  composite, and the one-time prompt when YoloMouse is installed.
+- **PR #335:** CI on self-hosted runners. This release ran its checks and build on Blacksmith, and
+  signing and publishing on GitHub-hosted Windows runners.
+
+Cargo, Cargo.lock and Tauri agree at `1.0.15`.
+
+**WebView2 re-review:** Edge Stable is still `158.0.4370.45` (Stable 158 Update 1, November 25), and
+the WebView2 runtime notes list nothing newer than 158 (159 is Preview only). The pinned CAB, size
+(`438,192,275` bytes), SHA-256 and the review window `2026-11-30` to `2026-12-30` are unchanged.
+`scripts/verify-webview2-runtime.ps1`, the workspace tests (2079 passed) and fresh-cache
+warning-denied Clippy all passed.
+
+[Nightly Release run 46570300860](https://github.com/Clipline-CC/clipline/actions/runs/46570300860)
+passed `checks`, `build`, protected artifact-only `sign / sign`, and `publish` with its
+public-download verification. The signing gate was approved after reviewing all five unsigned files:
+
+- both installers at ProductVersion/FileVersion `1.0.15`;
+- both manifests at `1.0.15`, with empty signatures and `nightly` URLs;
+- notes naming `a25f581a`.
+
+The rolling `nightly` prerelease targets the exact commit above with seven assets. Independent public
+downloads are byte-identical to the reviewed unsigned installers:
+
+- `Clipline_1.0.15_x64-setup.exe`: `10,759,237` bytes, SHA-256
+  `80abf98472f2a5995c7633e05435a6f0460894a9dad88393f8be24553dba31c4`
+- `Clipline_1.0.15_x64-standalone-setup.exe`: `382,260,188` bytes, SHA-256
+  `d7f78553ff103b8fa1671e8b3a4e260326164f88439c4a7131cc73cf6d7f648e`
+
+Both manifests' minisign signatures (prehashed `ED`, key ID `89E05097264BE6E6`, matching
+`tauri.conf.json`) and trusted comments match the `.sig` assets.
+
 ## Checkpoint (2026-11-30): YoloMouse cursor-effects capture (#326, 6 slices)
 
 YoloMouse 1.26+ draws trails, 3D cursors and Vanguard "Passive" cursors in its own topmost
