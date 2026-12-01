@@ -510,7 +510,7 @@ fn describe_window(hwnd: HWND, game_process: u32) -> WindowAbove {
 
 /// Windows on other virtual desktops, suspended UWP apps and a hidden Game
 /// Bar stay "visible" but are cloaked, so DWM does not draw them.
-unsafe fn is_cloaked(hwnd: HWND) -> bool {
+pub(super) unsafe fn is_cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     // SAFETY: DWMWA_CLOAKED writes one u32 into the provided buffer.
     let result = unsafe {

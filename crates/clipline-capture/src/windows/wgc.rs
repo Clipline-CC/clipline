@@ -295,7 +295,18 @@ impl Drop for WgcCapture {
     }
 }
 
-struct CaptureMtaUsage(CO_MTA_USAGE_COOKIE);
+pub(super) struct CaptureMtaUsage(CO_MTA_USAGE_COOKIE);
+
+impl CaptureMtaUsage {
+    /// Keep the MTA alive while a capture's WinRT objects exist.
+    pub(super) fn acquire() -> Result<Self, CaptureError> {
+        // SAFETY: called during capture setup, outside process shutdown; the
+        // cookie is released exactly once when this value drops.
+        unsafe { CoIncrementMTAUsage() }
+            .map(Self)
+            .map_err(|e| CaptureError::Init(e.to_string()))
+    }
+}
 
 // SAFETY: COM allows a usage cookie to be released from another thread.
 unsafe impl Send for CaptureMtaUsage {}
@@ -419,7 +430,7 @@ fn on_frame_arrived(
     }
 }
 
-fn try_next_frame(pool: &Direct3D11CaptureFramePool) -> WinResult<Option<Direct3D11CaptureFrame>> {
+pub(super) fn try_next_frame(pool: &Direct3D11CaptureFramePool) -> WinResult<Option<Direct3D11CaptureFrame>> {
     // The WinRT method returns a successful null for an empty pool. The
     // projected Rust method turns that into E_POINTER, losing the distinction.
     let mut frame = std::ptr::null_mut();
