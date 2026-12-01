@@ -155,6 +155,8 @@ impl AppSettings {
                 .unwrap_or(defaults.capture_backend),
             record_cursor_overlays: bool_field(object, "record_cursor_overlays")
                 .unwrap_or(defaults.record_cursor_overlays),
+            cursor_overlay_prompt_answered: bool_field(object, "cursor_overlay_prompt_answered")
+                .unwrap_or(defaults.cursor_overlay_prompt_answered),
             window_title: string_field(object, "window_title")
                 .unwrap_or_else(|| defaults.window_title.clone()),
             capture_region: CaptureRegionSettings::load_from_value(object.get("capture_region")),

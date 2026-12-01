@@ -95,7 +95,7 @@ pub(crate) async fn save_settings<R: Runtime>(
         .map_err(|error| error.to_string())?
 }
 
-fn save_settings_blocking<R: Runtime>(
+pub(crate) fn save_settings_blocking<R: Runtime>(
     app: AppHandle<R>,
     mut settings: AppSettings,
 ) -> Result<AppSettings, String> {

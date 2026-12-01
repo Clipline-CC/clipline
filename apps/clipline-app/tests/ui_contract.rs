@@ -1572,6 +1572,56 @@ fn legacy_audio_preview_code_is_absent() {
 }
 
 #[test]
+fn yolomouse_prompt_is_a_one_time_dialog_that_waits_its_turn() {
+    let html = index_html();
+    let main = main_js();
+    let settings = settings_js();
+    let setup = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/setup.rs"))
+        .expect("read src/app/setup.rs");
+
+    for id in [
+        "id=\"cursor-overlay-prompt-dialog\"",
+        "id=\"cursor-overlay-prompt-enable\"",
+        "id=\"cursor-overlay-prompt-decline\"",
+        "id=\"cursor-overlay-prompt-error\"",
+    ] {
+        assert!(html.contains(id), "prompt markup needs {id}");
+    }
+    assert!(
+        main.contains("listen(\"cursor-overlay-prompt\"")
+            && main.contains("invoke(\"cursor_overlay_prompt\")"),
+        "the dialog follows backend events and re-reads the prompt on boot"
+    );
+    assert!(
+        main.contains("invoke(\"answer_cursor_overlay_prompt\", { enable })"),
+        "both answers go to the backend, which makes them final"
+    );
+    let sync = js_function_body(&main, "syncCursorOverlayPrompt");
+    assert!(
+        sync.contains("$(\"first-run-setup\").hidden")
+            && sync.contains("document.querySelector(\"dialog[open]\")"),
+        "the prompt waits for first-run setup and any other open dialog"
+    );
+    let cancel = main
+        .find("$(\"cursor-overlay-prompt-dialog\").addEventListener(\"cancel\"")
+        .map(|start| &main[start..start + 200])
+        .expect("Escape handler");
+    assert!(
+        cancel.contains("answerCursorOverlayPrompt(false)"),
+        "Escape answers No so the prompt is never left pending unseen"
+    );
+    assert!(
+        settings.contains("delete out.cursor_overlay_prompt_answered"),
+        "the backend-owned flag must not mark the settings form dirty"
+    );
+    assert!(
+        setup.contains("cursor_overlay_prompt::answer_cursor_overlay_prompt")
+            && setup.contains("cursor_overlay_prompt::spawn_cursor_overlay_prompt_watcher"),
+        "the commands are registered and the watcher starts with the app"
+    );
+}
+
+#[test]
 fn cursor_overlay_option_is_a_capture_setting_that_defaults_off() {
     let settings = settings_js();
     let html = index_html();

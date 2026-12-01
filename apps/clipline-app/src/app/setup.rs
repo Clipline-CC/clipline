@@ -207,6 +207,8 @@ pub fn run() {
             steam_prompt::add_prompted_steam_game,
             steam_prompt::ignore_prompted_steam_game,
             steam_prompt::unignore_steam_game,
+            cursor_overlay_prompt::cursor_overlay_prompt,
+            cursor_overlay_prompt::answer_cursor_overlay_prompt,
             commands::extract_window_icon,
             commands::window_preview,
             webview::memory_status,
@@ -437,6 +439,7 @@ pub fn run() {
                 }
             }
             spawn_game_detector(app.handle().clone());
+            cursor_overlay_prompt::spawn_cursor_overlay_prompt_watcher(app.handle().clone());
 
             // `"create": false` keeps cold --autostart WebView-free. Normal
             // launches, post-update relaunches and tray Open build through

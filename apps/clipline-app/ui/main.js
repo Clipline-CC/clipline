@@ -233,6 +233,90 @@ listen("steam-game-prompt", (event) => applySteamGamePromptSnapshot(event.payloa
   }
 });
 
+// One-time YoloMouse cursor-effects offer (#326). The backend opens it once
+// YoloMouse is detected; either answer is final and saved by the backend.
+var cursorOverlayPromptPending = false;
+var cursorOverlayPromptRevision = -1;
+
+function applyCursorOverlayPromptSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot.revision !== "number") return;
+  if (snapshot.revision < cursorOverlayPromptRevision) return;
+  cursorOverlayPromptRevision = snapshot.revision;
+  cursorOverlayPromptPending = Boolean(snapshot.pending);
+  syncCursorOverlayPrompt();
+}
+
+// Waits for first-run setup and any other open dialog (such as the Steam
+// prompt) so it never stacks on top of them; their close re-runs this.
+function syncCursorOverlayPrompt() {
+  const dialog = $("cursor-overlay-prompt-dialog");
+  if (!cursorOverlayPromptPending) {
+    if (dialog.open) dialog.close();
+    return;
+  }
+  if (dialog.open) return;
+  if (!$("first-run-setup").hidden || document.querySelector("dialog[open]")) return;
+  setCursorOverlayPromptBusy(false);
+  $("cursor-overlay-prompt-error").hidden = true;
+  dialog.showModal();
+}
+
+function setCursorOverlayPromptBusy(busy) {
+  for (const id of ["cursor-overlay-prompt-enable", "cursor-overlay-prompt-decline"]) {
+    $(id).disabled = busy;
+  }
+}
+
+async function answerCursorOverlayPrompt(enable) {
+  if (!cursorOverlayPromptPending || $("cursor-overlay-prompt-enable").disabled) return;
+  setCursorOverlayPromptBusy(true);
+  try {
+    const saved = await queueSettingsWrite(() =>
+      invoke("answer_cursor_overlay_prompt", { enable })
+    );
+    applyCursorOverlayChoice(saved);
+    cursorOverlayPromptPending = false;
+    $("cursor-overlay-prompt-dialog").close();
+    setNotice(
+      enable ? "YoloMouse cursor effects will be recorded" : "YoloMouse cursor effects stay off",
+      { transient: true }
+    );
+  } catch (error) {
+    // A failed save leaves the prompt pending so the user can retry.
+    setCursorOverlayPromptBusy(false);
+    $("cursor-overlay-prompt-error").textContent = String(error);
+    $("cursor-overlay-prompt-error").hidden = false;
+  }
+}
+
+$("cursor-overlay-prompt-enable").addEventListener("click", () => answerCursorOverlayPrompt(true));
+$("cursor-overlay-prompt-decline").addEventListener("click", () => answerCursorOverlayPrompt(false));
+// Escape answers No so the backend never keeps a prompt nobody sees.
+$("cursor-overlay-prompt-dialog").addEventListener("cancel", (ev) => {
+  ev.preventDefault();
+  answerCursorOverlayPrompt(false);
+});
+for (const dialog of document.querySelectorAll("dialog")) {
+  if (dialog.id !== "cursor-overlay-prompt-dialog") {
+    dialog.addEventListener("close", syncCursorOverlayPrompt);
+  }
+}
+// First-run setup is not a dialog; show a prompt that arrived during it once
+// the setup screen hides.
+new MutationObserver(syncCursorOverlayPrompt).observe($("first-run-setup"), {
+  attributes: true,
+  attributeFilter: ["hidden"],
+});
+listen("cursor-overlay-prompt", (event) => applyCursorOverlayPromptSnapshot(event.payload)).then(
+  async () => {
+    try {
+      applyCursorOverlayPromptSnapshot(await invoke("cursor_overlay_prompt"));
+    } catch (error) {
+      console.warn("cursor overlay prompt query failed:", error);
+    }
+  }
+);
+
 listen("encoders-changed", (event) => {
   videoEncoders = Array.isArray(event.payload) ? event.payload : [];
   videoEncodersLoaded = true;

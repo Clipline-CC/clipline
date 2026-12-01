@@ -75,6 +75,8 @@ function stableSettingsSnapshot(value) {
 function stripEphemeralSettingsState(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value ?? null;
   const out = { ...value };
+  // Backend-owned: the form never sends it.
+  delete out.cursor_overlay_prompt_answered;
   if (value.cloud) {
     const cloud = { ...value.cloud };
     delete cloud.uploads;
@@ -384,6 +386,19 @@ function applyIgnoredSteamGames(ignored) {
   currentSettings = withList(currentSettings);
   settingsDraft = withList(settingsDraft);
   renderIgnoredSteamGames();
+}
+
+// The YoloMouse prompt's answer is saved by the backend, so patch both
+// snapshots and the checkbox instead of reloading a form that may hold a draft.
+function applyCursorOverlayChoice(saved) {
+  if (!saved) return;
+  const enabled = !!saved.record_cursor_overlays;
+  const patch = (snapshot) =>
+    snapshot && { ...snapshot, record_cursor_overlays: enabled, cursor_overlay_prompt_answered: true };
+  currentSettings = patch(currentSettings);
+  settingsDraft = patch(settingsDraft);
+  $("set-record-cursor-overlays").checked = enabled;
+  syncSettingsDirtyState();
 }
 
 function readSettings() {
