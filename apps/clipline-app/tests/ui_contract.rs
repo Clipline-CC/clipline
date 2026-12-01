@@ -1572,6 +1572,33 @@ fn legacy_audio_preview_code_is_absent() {
 }
 
 #[test]
+fn every_confirm_style_dialog_gets_the_shared_dialog_styles() {
+    let html = index_html();
+    let css = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/styles.css"))
+        .expect("read ui/styles.css")
+        .replace("\r\n", "\n");
+    let mut checked = 0;
+    for chunk in html.split("<dialog id=\"").skip(1) {
+        let id = &chunk[..chunk.find('"').expect("dialog id ends")];
+        let body = &chunk[..chunk.find("</dialog>").expect("dialog closes")];
+        if !body.contains("class=\"confirm-body\"") {
+            continue;
+        }
+        checked += 1;
+        // Unlisted dialogs fall back to the browser's default dialog look.
+        assert!(
+            css.contains(&format!("#{id},\n")) || css.contains(&format!("#{id} {{")),
+            "#{id} uses .confirm-body but is missing from the shared dialog style list"
+        );
+        assert!(
+            css.contains(&format!("#{id}::backdrop")),
+            "#{id} needs the shared dialog backdrop"
+        );
+    }
+    assert!(checked >= 2, "expected several confirm-style dialogs, found {checked}");
+}
+
+#[test]
 fn yolomouse_prompt_is_a_one_time_dialog_that_waits_its_turn() {
     let html = index_html();
     let main = main_js();
