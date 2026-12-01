@@ -24,7 +24,8 @@ signing stays on GitHub-hosted runners.
     Windows; the Windows service has no bash for `dtolnay/rust-toolchain`).
   - `RUSTUP_TOOLCHAIN=stable` keeps lints in line with GitHub-hosted.
   - `CARGO_TARGET_DIR` is `~/clipline-target/<runner name>`, outside the checkout, which
-    `actions/checkout` cleans with `git clean -ffdx`.
+    `actions/checkout` cleans with `git clean -ffdx`. It is wiped once it passes 15 GB (Linux)
+    or 40 GB (Windows).
   - `rust-cache` and the apt ffprobe install are skipped (ffmpeg is preinstalled, and there is no
     sudo).
   - Nightly's restore-only `clipline-shared` cache is therefore no longer refreshed by CI.
