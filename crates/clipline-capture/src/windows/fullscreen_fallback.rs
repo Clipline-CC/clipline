@@ -33,7 +33,7 @@ use crate::fallback_policy::{
 use crate::{CaptureError, Frame, FrameData, RelativeClock};
 
 use super::window::window_frame_rect;
-use super::{qpc_now_ticks_100ns, DxgiDuplicationCapture, WgcCapture};
+use super::{qpc_now_ticks_100ns, DxgiDuplicationCapture, OverlayCompositedCapture, WgcCapture};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
 const RETRY_INTERVAL: Duration = Duration::from_millis(200);
@@ -88,13 +88,16 @@ impl Snapshot {
 
 enum ActiveSource {
     Window(WgcCapture),
+    /// Window capture with the cursor-effects overlay composited (#326).
+    /// Display mode needs no counterpart: duplication already records it.
+    CompositedWindow(Box<OverlayCompositedCapture>),
     Display(HMONITOR, DxgiDuplicationCapture),
 }
 
 impl ActiveSource {
     fn matches(&self, source: Source, monitor: Option<HMONITOR>) -> bool {
         match (self, source) {
-            (Self::Window(_), Source::Window) => true,
+            (Self::Window(_) | Self::CompositedWindow(_), Source::Window) => true,
             (Self::Display(active_monitor, _), Source::Display) => Some(*active_monitor) == monitor,
             _ => false,
         }
@@ -103,6 +106,7 @@ impl ActiveSource {
     fn next_frame_timeout(&mut self, timeout: Duration) -> Result<Option<Frame>, CaptureError> {
         match self {
             Self::Window(cap) => cap.next_frame_timeout(timeout),
+            Self::CompositedWindow(cap) => cap.next_frame_timeout(timeout),
             Self::Display(_, cap) => cap.next_frame_timeout(timeout),
         }
     }
@@ -128,6 +132,7 @@ pub struct FullscreenFallbackCapture {
     unsupported_display: Option<HMONITOR>,
     last_cover: StackCover<isize>,
     last_pts_s: f64,
+    cursor_overlays: bool,
 }
 
 impl FullscreenFallbackCapture {
@@ -163,7 +168,15 @@ impl FullscreenFallbackCapture {
             unsupported_display: None,
             last_cover: StackCover::Clear,
             last_pts_s: 0.0,
+            cursor_overlays: false,
         })
+    }
+
+    /// Composite the allowlisted cursor-effects overlay while recording the
+    /// window (#326). Display mode records it already.
+    pub fn with_cursor_overlays(mut self, enabled: bool) -> Self {
+        self.cursor_overlays = enabled;
+        self
     }
 
     pub fn status(&self) -> FullscreenFallbackStatus {
@@ -201,6 +214,14 @@ impl FullscreenFallbackCapture {
         }
         if self.active.is_none() {
             let opened = match source {
+                Source::Window if self.cursor_overlays => {
+                    OverlayCompositedCapture::for_window_on(
+                        self.device.clone(),
+                        self.hwnd,
+                        self.clock,
+                    )
+                    .map(|cap| ActiveSource::CompositedWindow(Box::new(cap)))
+                }
                 Source::Window => {
                     WgcCapture::for_window_client_on(self.device.clone(), self.hwnd, self.clock)
                         .map(ActiveSource::Window)

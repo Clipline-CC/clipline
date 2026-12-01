@@ -22,7 +22,7 @@ use clipline_capture::windows::wasapi::WasapiChannelMode;
 use clipline_capture::windows::{
     d3d11, find_window_by_title, is_windows_11_or_later, mft_probe, window_from_raw_handle,
     DxgiDuplicationCapture, FullscreenFallbackCapture, ID3D11Device, MftConfig, MftH264Encoder,
-    SoftwareMftH264Encoder, WasapiLoopback, WgcCapture,
+    OverlayCompositedCapture, SoftwareMftH264Encoder, WasapiLoopback, WgcCapture, HWND,
 };
 use clipline_capture::{
     even_dimensions, PipelineError, Recorder, RelativeClock, ReplayStorageConfig, VideoFit,
@@ -160,6 +160,8 @@ pub struct ServiceOptions {
     pub capture_source: CaptureSource,
     /// Screen-capture backend preference for display/region capture.
     pub capture_backend: CaptureBackend,
+    /// Composite the allowlisted cursor-effects overlay onto window capture.
+    pub record_cursor_overlays: bool,
     /// Active built-in or custom game identity for policy and clip attribution.
     pub active_game: Option<ActiveGame>,
     /// Root folder for saved media.
@@ -199,6 +201,7 @@ impl Default for ServiceOptions {
         Self {
             capture_source: CaptureSource::PrimaryMonitor,
             capture_backend: CaptureBackend::Auto,
+            record_cursor_overlays: false,
             active_game: None,
             media_dir: default_clips_dir(),
             recover_abandoned_recordings: true,
@@ -421,6 +424,7 @@ fn run(
         clock,
         &opts.capture_source,
         opts.capture_backend,
+        opts.record_cursor_overlays,
         events,
     )?;
     let capture_backend_status = cap.diagnostic_label();

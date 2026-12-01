@@ -73,6 +73,10 @@ pub struct AppSettings {
     pub capture_display_id: Option<String>,
     #[serde(default)]
     pub capture_backend: CaptureBackend,
+    /// Composite YoloMouse's cursor-effects overlay (trails, Passive-mode
+    /// cursors) onto window recordings. Off by default (#326).
+    #[serde(default)]
+    pub record_cursor_overlays: bool,
     pub window_title: String,
     #[serde(default)]
     pub capture_region: CaptureRegionSettings,
@@ -163,6 +167,7 @@ impl Default for AppSettings {
             capture_mode: CaptureMode::PrimaryMonitor,
             capture_display_id: None,
             capture_backend: CaptureBackend::Auto,
+            record_cursor_overlays: false,
             window_title: String::new(),
             capture_region: CaptureRegionSettings::default(),
             games: GameSettings::default(),
@@ -254,6 +259,7 @@ impl AppSettings {
                 }
             },
             capture_backend: self.capture_backend,
+            record_cursor_overlays: self.record_cursor_overlays,
             active_game: None,
             media_dir: self.media_dir_path()?,
             recover_abandoned_recordings: true,

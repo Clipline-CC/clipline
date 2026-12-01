@@ -153,6 +153,8 @@ impl AppSettings {
             capture_display_id: optional_string_field(object, "capture_display_id").flatten(),
             capture_backend: deserialize_field(object, "capture_backend")
                 .unwrap_or(defaults.capture_backend),
+            record_cursor_overlays: bool_field(object, "record_cursor_overlays")
+                .unwrap_or(defaults.record_cursor_overlays),
             window_title: string_field(object, "window_title")
                 .unwrap_or_else(|| defaults.window_title.clone()),
             capture_region: CaptureRegionSettings::load_from_value(object.get("capture_region")),

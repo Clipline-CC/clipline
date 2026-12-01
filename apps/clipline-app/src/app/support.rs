@@ -312,6 +312,7 @@ pub(super) fn safe_settings(settings: &AppSettings) -> serde_json::Value {
     serde_json::json!({
         "capture_mode": settings.capture_mode,
         "capture_backend": settings.capture_backend,
+        "record_cursor_overlays": settings.record_cursor_overlays,
         "capture_region": {
             "width": settings.capture_region.width,
             "height": settings.capture_region.height,
