@@ -28,6 +28,18 @@ pub use window::{
     process_running, window_from_raw_handle, window_process_id, CapturableWindow, PickableWindow,
 };
 
+/// Report window and monitor geometry in physical pixels for this process,
+/// as the app's manifest declares. For tools and examples; best-effort and a
+/// no-op once the process awareness is already set.
+pub fn set_process_per_monitor_dpi_aware() {
+    use windows::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    // SAFETY: a process-wide setting with no pointer arguments; failure
+    // (already set) leaves the process unchanged.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
 /// WGC's border suppression is available on Windows 11. Windows 10 uses the
 /// fullscreen fallback when the user leaves capture selection on Automatic.
 pub fn is_windows_11_or_later() -> bool {

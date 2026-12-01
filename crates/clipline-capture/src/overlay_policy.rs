@@ -169,6 +169,19 @@ impl OverlayTracker {
     }
 }
 
+/// Smallest step between two emitted frames, matching the recorder cadence's.
+pub(crate) const MIN_PTS_STEP_S: f64 = 1e-4;
+
+/// Keep emitted timestamps strictly increasing. A recomposed frame is stamped
+/// "now", so a game frame captured just before it but read just after would
+/// otherwise go backwards.
+pub(crate) fn monotonic_pts(last: Option<f64>, pts_s: f64) -> f64 {
+    match last {
+        Some(last) if pts_s <= last => last + MIN_PTS_STEP_S,
+        _ => pts_s,
+    }
+}
+
 /// CPU reference for the GPU blend: premultiplied "over" on BGRA8,
 /// `dst = src + dst·(1 − src.a)`, rounded to nearest. The output alpha is
 /// irrelevant to the encoder and is left as the game's.
@@ -472,5 +485,22 @@ mod tests {
         tracker.on_poll(Some(7), now);
         tracker.attach_failed(7, now);
         assert_eq!(tracker.on_poll(None, now), OverlayAction::None);
+    }
+
+    #[test]
+    fn first_timestamp_passes_through() {
+        assert_eq!(monotonic_pts(None, 1.5), 1.5);
+    }
+
+    #[test]
+    fn later_timestamps_pass_through() {
+        assert_eq!(monotonic_pts(Some(1.0), 1.033), 1.033);
+    }
+
+    #[test]
+    fn an_earlier_or_equal_timestamp_is_lifted_past_the_last() {
+        // A frame recomposed at 1.040 s, then a queued game frame from 1.033 s.
+        assert_eq!(monotonic_pts(Some(1.040), 1.033), 1.040 + MIN_PTS_STEP_S);
+        assert_eq!(monotonic_pts(Some(2.0), 2.0), 2.0 + MIN_PTS_STEP_S);
     }
 }

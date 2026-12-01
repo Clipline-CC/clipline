@@ -27,8 +27,8 @@ use super::{d3d11, fullscreen_fallback, wgc, window, WgcCapture};
 use crate::clock::RelativeClock;
 use crate::fallback_policy::ScreenRect;
 use crate::overlay_policy::{
-    overlay_region, OverlayAction, OverlayCandidate, OverlayIdentity, OverlayTracker,
-    YOLOMOUSE_OVERLAY,
+    monotonic_pts, overlay_region, OverlayAction, OverlayCandidate, OverlayIdentity,
+    OverlayTracker, YOLOMOUSE_OVERLAY,
 };
 use crate::traits::{CaptureEngine, CaptureError, Frame, FrameData};
 
@@ -62,6 +62,8 @@ pub struct OverlayCompositedCapture {
     /// The last game frame as captured, never drawn on.
     pristine: Option<ID3D11Texture2D>,
     last_game_frame: Instant,
+    /// Timestamp of the last emitted frame; emitted timestamps only increase.
+    last_pts_s: Option<f64>,
     /// Inputs of the last emitted frame; a difference means it is stale.
     composed: CompositeInputs,
     next_poll: Instant,
@@ -114,6 +116,7 @@ impl OverlayCompositedCapture {
             outputs: d3d11::BgraTexturePool::default(),
             pristine: None,
             last_game_frame: now,
+            last_pts_s: None,
             composed: CompositeInputs::default(),
             next_poll: now,
         })
@@ -140,7 +143,13 @@ impl OverlayCompositedCapture {
                 && now.saturating_duration_since(self.last_game_frame) >= GAME_IDLE
                 && self.current_inputs() != self.composed
             {
-                return self.recompose().map(Some);
+                // A game frame that is already queued (or the session ending)
+                // takes priority over a synthetic recompose.
+                return match self.game.next_frame_timeout(Duration::ZERO) {
+                    Ok(Some(frame)) => self.compose_game_frame(frame).map(Some),
+                    Err(CaptureError::Timeout(_)) => self.recompose().map(Some),
+                    other => other,
+                };
             }
             let remaining = deadline.saturating_duration_since(now);
             let slice = if self.overlay.is_some() {
@@ -159,15 +168,12 @@ impl OverlayCompositedCapture {
 
     fn compose_game_frame(&mut self, frame: Frame) -> Result<Frame, CaptureError> {
         let FrameData::Gpu(game) = frame.data else {
-            return Ok(frame);
+            return Ok(self.emit(frame.pts_s, frame.data));
         };
         self.last_game_frame = Instant::now();
         self.pristine = Some(game.clone());
         let data = FrameData::Gpu(self.compose(&game)?);
-        Ok(Frame {
-            pts_s: frame.pts_s,
-            data,
-        })
+        Ok(self.emit(frame.pts_s, data))
     }
 
     /// Re-emit the last game frame with the current overlay state, e.g. after
@@ -176,10 +182,14 @@ impl OverlayCompositedCapture {
         let game = self.pristine.clone().expect("recompose needs a game frame");
         let ticks = crate::windows::qpc_now_ticks_100ns()
             .map_err(|e| CaptureError::DeviceLost(e.to_string()))?;
-        Ok(Frame {
-            pts_s: self.clock.pts_s(ticks),
-            data: FrameData::Gpu(self.compose(&game)?),
-        })
+        let data = FrameData::Gpu(self.compose(&game)?);
+        Ok(self.emit(self.clock.pts_s(ticks), data))
+    }
+
+    fn emit(&mut self, pts_s: f64, data: FrameData) -> Frame {
+        let pts_s = monotonic_pts(self.last_pts_s, pts_s);
+        self.last_pts_s = Some(pts_s);
+        Frame { pts_s, data }
     }
 
     fn compose(&mut self, game: &ID3D11Texture2D) -> Result<ID3D11Texture2D, CaptureError> {
@@ -224,13 +234,20 @@ impl OverlayCompositedCapture {
 
     /// Attach, detach or refresh the overlay session; cheap between polls.
     fn maintain_overlay(&mut self) {
-        if self
-            .overlay
-            .as_ref()
-            .is_some_and(|session| session.held().closed)
-        {
-            self.overlay = None;
-            self.tracker.detached();
+        let ended = self.overlay.as_ref().map(|session| {
+            let held = session.held();
+            (held.closed, held.outgrown)
+        });
+        if let Some((closed, outgrown)) = ended {
+            if closed || outgrown {
+                self.overlay = None;
+                self.tracker.detached();
+            }
+            if outgrown && !closed {
+                // Reopen at the new size right away: a fresh session delivers
+                // the whole overlay at once, even if it never changes again.
+                self.next_poll = Instant::now();
+            }
         }
         let now = Instant::now();
         if now < self.next_poll {
@@ -344,6 +361,10 @@ struct HeldFrame {
     version: u64,
     /// The captured window closed.
     closed: bool,
+    /// The overlay grew past the pool's buffers, so the held frame is cut
+    /// off. Recreating the pool would only fix later frames, and a static
+    /// overlay sends none; the compositor reopens the session instead.
+    outgrown: bool,
 }
 
 /// A WGC session on the overlay window that holds its latest frame instead
@@ -378,35 +399,35 @@ impl OverlaySession {
         )
         .map_err(init)?;
         let held = Arc::new(Mutex::new(HeldFrame::default()));
-        let started =
-            (|| -> WinResult<_> {
-                let session = pool.CreateCaptureSession(&item)?;
-                let _ = session.SetIsCursorCaptureEnabled(false);
-                let _ = session.SetIsBorderRequired(false);
-                let arrived_token = pool.FrameArrived(&TypedEventHandler::new(
-                    on_overlay_frame(device.clone(), held.clone(), size),
-                ))?;
-                let closed_held = held.clone();
-                let closed_token = item.Closed(&TypedEventHandler::new(move |_, _| {
-                    lock(&closed_held).closed = true;
-                    Ok(())
-                }));
-                let closed_token = match closed_token {
-                    Ok(token) => token,
-                    Err(error) => {
-                        let _ = pool.RemoveFrameArrived(arrived_token);
-                        let _ = session.Close();
-                        return Err(error);
-                    }
-                };
-                if let Err(error) = session.StartCapture() {
-                    let _ = item.RemoveClosed(closed_token);
+        let started = (|| -> WinResult<_> {
+            let session = pool.CreateCaptureSession(&item)?;
+            let _ = session.SetIsCursorCaptureEnabled(false);
+            let _ = session.SetIsBorderRequired(false);
+            let arrived_token = pool.FrameArrived(&TypedEventHandler::new(on_overlay_frame(
+                held.clone(),
+                size,
+            )))?;
+            let closed_held = held.clone();
+            let closed_token = item.Closed(&TypedEventHandler::new(move |_, _| {
+                lock(&closed_held).closed = true;
+                Ok(())
+            }));
+            let closed_token = match closed_token {
+                Ok(token) => token,
+                Err(error) => {
                     let _ = pool.RemoveFrameArrived(arrived_token);
                     let _ = session.Close();
                     return Err(error);
                 }
-                Ok((session, arrived_token, closed_token))
-            })();
+            };
+            if let Err(error) = session.StartCapture() {
+                let _ = item.RemoveClosed(closed_token);
+                let _ = pool.RemoveFrameArrived(arrived_token);
+                let _ = session.Close();
+                return Err(error);
+            }
+            Ok((session, arrived_token, closed_token))
+        })();
         let (session, arrived_token, closed_token) = match started {
             Ok(started) => started,
             Err(error) => {
@@ -452,14 +473,12 @@ fn lock(held: &Mutex<HeldFrame>) -> MutexGuard<'_, HeldFrame> {
 /// Keep the newest overlay frame (closing the one it replaces) and follow
 /// overlay resizes with the pool.
 fn on_overlay_frame(
-    device: ID3D11Device,
     held: Arc<Mutex<HeldFrame>>,
     size: SizeInt32,
 ) -> impl Fn(
     windows::core::Ref<'_, Direct3D11CaptureFramePool>,
     windows::core::Ref<'_, windows::core::IInspectable>,
 ) -> WinResult<()> {
-    let pool_size = Mutex::new(size);
     move |pool, _| {
         let Some(pool) = pool.as_ref() else {
             return Ok(());
@@ -468,22 +487,13 @@ fn on_overlay_frame(
             return Ok(());
         };
         let content = frame.ContentSize()?;
-        {
-            let mut held = lock(&held);
-            if let Some(previous) = held.frame.replace(frame) {
-                let _ = previous.Close();
-            }
-            held.version += 1;
+        let mut held = lock(&held);
+        if let Some(previous) = held.frame.replace(frame) {
+            let _ = previous.Close();
         }
-        let mut size = pool_size.lock().unwrap_or_else(|e| e.into_inner());
-        if content.Width > 0 && content.Height > 0 && content != *size {
-            pool.Recreate(
-                &wgc::winrt_device(&device)?,
-                DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                OVERLAY_BUFFERS,
-                content,
-            )?;
-            *size = content;
+        held.version += 1;
+        if content.Width > size.Width || content.Height > size.Height {
+            held.outgrown = true;
         }
         Ok(())
     }
@@ -521,6 +531,15 @@ mod tests {
     const OVERLAY_SIZE: (i32, i32) = (100, 80);
     const INSIDE: (i32, i32) = (OVERLAY_AT.0 + 50, OVERLAY_AT.1 + 40);
     const OUTSIDE: (i32, i32) = (10, 10);
+    /// Covered only after the overlay grows to `GROWN_SIZE`.
+    const GROWN_ONLY: (i32, i32) = (OVERLAY_AT.0 + 120, OVERLAY_AT.1 + 90);
+    const GROWN_SIZE: (i32, i32) = (140, 100);
+    const GREEN_HALF: [u8; 4] = [0, 128, 0, 128];
+    const BLUE_HALF: [u8; 4] = [128, 0, 0, 128];
+
+    fn at(origin: (i32, i32)) -> (i32, i32) {
+        (origin.0 + OVERLAY_AT.0, origin.1 + OVERLAY_AT.1)
+    }
 
     fn pure_red([b, g, r, _]: [u8; 4]) -> bool {
         b < 10 && g < 10 && r > 245
@@ -533,6 +552,7 @@ mod tests {
     }
 
     struct TestWindows {
+        origin: (i32, i32),
         game: isize,
         overlay: isize,
         thread_id: u32,
@@ -619,7 +639,7 @@ mod tests {
                     None,
                 )
                 .unwrap();
-                paint_layered(overlay, (origin.0 + OVERLAY_AT.0, origin.1 + OVERLAY_AT.1));
+                paint_layered(overlay, at(origin), OVERLAY_SIZE, GREEN_HALF);
                 tx.send((game.0 as isize, overlay.0 as isize, GetCurrentThreadId()))
                     .unwrap();
                 let mut msg = MSG::default();
@@ -631,6 +651,7 @@ mod tests {
         });
         let (game, overlay, thread_id) = rx.recv().unwrap();
         TestWindows {
+            origin,
             game,
             overlay,
             thread_id,
@@ -638,8 +659,9 @@ mod tests {
         }
     }
 
-    /// Fill the layered window with premultiplied BGRA (0, 128, 0, 128).
-    unsafe fn paint_layered(hwnd: HWND, at: (i32, i32)) {
+    /// Fill the layered window with one premultiplied BGRA pixel value,
+    /// moving and resizing it to `at` / `size`.
+    unsafe fn paint_layered(hwnd: HWND, at: (i32, i32), size: (i32, i32), bgra: [u8; 4]) {
         // SAFETY: standard UpdateLayeredWindow sequence; every GDI object is
         // released before returning.
         unsafe {
@@ -648,8 +670,8 @@ mod tests {
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: OVERLAY_SIZE.0,
-                    biHeight: -OVERLAY_SIZE.1,
+                    biWidth: size.0,
+                    biHeight: -size.1,
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB.0,
@@ -660,11 +682,9 @@ mod tests {
             let mut bits = std::ptr::null_mut();
             let bitmap =
                 CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
-            let pixels = std::slice::from_raw_parts_mut(
-                bits.cast::<[u8; 4]>(),
-                (OVERLAY_SIZE.0 * OVERLAY_SIZE.1) as usize,
-            );
-            pixels.fill([0, 128, 0, 128]);
+            let pixels =
+                std::slice::from_raw_parts_mut(bits.cast::<[u8; 4]>(), (size.0 * size.1) as usize);
+            pixels.fill(bgra);
             let old = SelectObject(dc, bitmap.into());
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
@@ -677,8 +697,8 @@ mod tests {
                 Some(screen),
                 Some(&POINT { x: at.0, y: at.1 }),
                 Some(&SIZE {
-                    cx: OVERLAY_SIZE.0,
-                    cy: OVERLAY_SIZE.1,
+                    cx: size.0,
+                    cy: size.1,
                 }),
                 Some(dc),
                 Some(&POINT::default()),
@@ -708,7 +728,7 @@ mod tests {
     fn wait_for(
         capture: &mut OverlayCompositedCapture,
         device: &ID3D11Device,
-        want: impl Fn([u8; 4], [u8; 4]) -> bool,
+        want: impl Fn([u8; 4], [u8; 4], [u8; 4]) -> bool,
     ) {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut last = None;
@@ -718,8 +738,9 @@ mod tests {
                     let px = (
                         pixel(device, &frame, INSIDE),
                         pixel(device, &frame, OUTSIDE),
+                        pixel(device, &frame, GROWN_ONLY),
                     );
-                    if want(px.0, px.1) {
+                    if want(px.0, px.1, px.2) {
                         return;
                     }
                     last = Some(px);
@@ -728,7 +749,7 @@ mod tests {
                 other => panic!("capture ended: {other:?}"),
             }
         }
-        panic!("no matching frame within 5s; last (inside, outside) {last:?}");
+        panic!("no matching frame within 5s; last (inside, outside, grown) {last:?}");
     }
 
     /// Real WGC on test-owned windows. Self-skips on CI (see the wgc.rs
@@ -788,12 +809,30 @@ mod tests {
         };
 
         // Red under 50% premultiplied green: B 0, G 128, R 255·127/255 = 127.
-        let blended =
+        let green_over_red =
             |[b, g, r, _]: [u8; 4]| b < 20 && (115..=141).contains(&g) && (114..=140).contains(&r);
-        wait_for(&mut capture, &device, |inside, outside| {
-            blended(inside) && pure_red(outside)
+        // Red under 50% premultiplied blue: B 128, G 0, R 127.
+        let blue_over_red =
+            |[b, g, r, _]: [u8; 4]| (115..=141).contains(&b) && g < 20 && (114..=140).contains(&r);
+        wait_for(&mut capture, &device, |inside, outside, grown| {
+            green_over_red(inside) && pure_red(outside) && pure_red(grown)
         });
         assert!(capture.overlay_attached());
+
+        // Grow and recolor the overlay: its pool is recreated at the new size
+        // while a frame is held, and compositing must follow.
+        // SAFETY: UpdateLayeredWindow on the live test-owned overlay window.
+        unsafe {
+            paint_layered(
+                as_hwnd(windows.overlay),
+                at(windows.origin),
+                GROWN_SIZE,
+                BLUE_HALF,
+            )
+        };
+        wait_for(&mut capture, &device, |inside, outside, grown| {
+            blue_over_red(inside) && pure_red(outside) && blue_over_red(grown)
+        });
 
         // The game is static, so no new game frame comes; closing the overlay
         // must still produce a frame without it.
@@ -807,8 +846,8 @@ mod tests {
             )
             .unwrap();
         }
-        wait_for(&mut capture, &device, |inside, outside| {
-            pure_red(inside) && pure_red(outside)
+        wait_for(&mut capture, &device, |inside, outside, grown| {
+            pure_red(inside) && pure_red(outside) && pure_red(grown)
         });
         assert!(!capture.overlay_attached());
     }

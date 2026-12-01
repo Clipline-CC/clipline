@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = arg("--out").unwrap_or_else(|| "overlay_smoke.bmp".into());
 
     // Match the app: window and overlay rects in physical pixels.
-    set_per_monitor_dpi_awareness();
+    clipline_capture::windows::set_process_per_monitor_dpi_aware();
     let hwnd = find_window_by_title(&needle)
         .ok_or_else(|| format!("no visible window matching {needle:?}"))?;
     let (device, _) = d3d11::create_device()?;
@@ -73,16 +73,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     println!("wrote {out} ({}x{})", image.width, image.height);
     Ok(())
-}
-
-#[cfg(windows)]
-fn set_per_monitor_dpi_awareness() {
-    use windows::Win32::UI::HiDpi::{
-        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-    };
-    // SAFETY: process-wide setting made before any window queries; failure
-    // (already set) is harmless.
-    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 }
 
 /// Minimal 32-bit top-down BMP of BGRA rows.
