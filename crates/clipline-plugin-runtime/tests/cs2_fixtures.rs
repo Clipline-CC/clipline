@@ -239,7 +239,14 @@ fn casual_round_fixture_is_stripped_of_auth_and_matches_exact_checkpoint_story()
         .facets
         .iter()
         .any(|f| f.key == "map" && f.value == "de_inferno" && f.value_label == "Inferno"));
-    assert!(!data.intervals.is_empty(), "rounds should emit intervals");
+    assert!(
+        data.intervals.is_empty(),
+        "CS2 uses round_start markers instead of interval bars"
+    );
+    assert!(
+        data.markers.iter().any(|m| m.kind == "round_start"),
+        "rounds should emit round_start markers"
+    );
 }
 
 #[test]
@@ -274,9 +281,10 @@ fn synthetic_fixtures_cover_defuse_explode_round_win_mvp_duplicate_heartbeats_an
     );
     assert!(defuse
         .plugin_data
-        .intervals
+        .markers
         .iter()
-        .any(|i| i.t_end_s.is_some()));
+        .any(|m| m.kind == "round_start" && m.label_override.as_deref() == Some("Round 5")));
+    assert!(defuse.plugin_data.intervals.is_empty());
 
     let explode = replay_fixture(&fixture_lines("bomb-explode.jsonl"), None, None);
     assert_eq!(
@@ -432,113 +440,70 @@ fn deterministic_state_rehydration_across_fresh_contexts_is_byte_identical() {
     );
 }
 
-fn interval<'a>(data: &'a PluginDataV1, id: &str) -> &'a clipline_events::PluginInterval {
-    data.intervals
+fn round_start_marker<'a>(
+    data: &'a PluginDataV1,
+    id: &str,
+) -> &'a clipline_events::PluginMarker {
+    data.markers
         .iter()
-        .find(|i| i.id == id)
-        .unwrap_or_else(|| panic!("interval {id} missing from {:?}", data.intervals))
+        .find(|m| m.id == id)
+        .unwrap_or_else(|| panic!("marker {id} missing from {:?}", data.markers))
 }
 
 #[test]
-fn casual_round_intervals_close_on_the_first_over_snapshot_even_when_map_round_advances() {
+fn casual_rounds_emit_one_round_start_marker_per_round_without_interval_bars() {
     // Replay time is idx * 0.5 + 1.0. Round 10 goes live at line 6 (4.0 s); CS2
     // advances map.round on its first `over` snapshot at line 15 (8.5 s); Round 11
-    // enters freeze time at line 25 (13.5 s) and the match ends at line 91 (46.5 s).
+    // enters freeze time at line 25 (13.5 s).
     let data = replay_fixture(&fixture_lines("casual-round.jsonl"), None, None).plugin_data;
 
-    let round10 = interval(&data, "round-10");
-    assert_eq!(round10.t_start_s, 4.0);
-    assert_eq!(
-        round10.t_end_s,
-        Some(8.5),
-        "round ends at its result, not the next freeze"
-    );
-    // The recording joins mid-round as a spectator, so the local team (and with
-    // it the outcome) is unknown until the first self post after Round 10 ends.
-    assert!(round10.badges.is_empty(), "{:?}", round10.badges);
+    let round10 = round_start_marker(&data, "round_start-10");
+    assert_eq!(round10.t_s, 4.0);
+    assert_eq!(round10.label_override.as_deref(), Some("Round 10"));
 
-    let round11 = interval(&data, "round-11");
-    assert_eq!(round11.t_start_s, 13.5);
-    assert_eq!(round11.t_end_s, Some(46.5));
-    assert_eq!(round11.badges, vec!["Lost (T)".to_string()]);
-    assert_eq!(data.intervals.len(), 2, "{:?}", data.intervals);
+    let round11 = round_start_marker(&data, "round_start-11");
+    assert_eq!(round11.t_s, 13.5);
+    assert_eq!(round11.label_override.as_deref(), Some("Round 11"));
+
+    let round_starts: Vec<_> = data
+        .markers
+        .iter()
+        .filter(|m| m.kind == "round_start")
+        .collect();
+    assert_eq!(round_starts.len(), 2, "{round_starts:?}");
+    assert!(data.intervals.is_empty(), "{:?}", data.intervals);
 }
 
 #[test]
-fn repeated_over_heartbeats_never_rewrite_a_completed_round() {
+fn repeated_over_heartbeats_never_duplicate_round_start_markers() {
     let lines = fixture_lines("bomb-defuse.jsonl");
-    // Duplicate the `over` result snapshot (line 2) several times before the match ends.
     let replayed: Vec<String> = [0, 1, 2, 2, 2, 3]
         .iter()
         .map(|&i| lines[i].clone())
         .collect();
     let data = replay_fixture(&replayed, None, None).plugin_data;
 
-    let round = interval(&data, "round-5");
-    assert_eq!(round.t_start_s, 1.0);
-    assert_eq!(round.t_end_s, Some(2.0));
-    assert_eq!(round.badges, vec!["Won (CT)".to_string()]);
-    assert_eq!(data.intervals.len(), 1, "{:?}", data.intervals);
-}
-
-#[test]
-fn round_outcome_arriving_on_a_later_over_heartbeat_is_attached_without_moving_the_round() {
-    let lines = fixture_lines("bomb-defuse.jsonl");
-    let mut early_over: serde_json::Value = serde_json::from_str(&lines[2]).unwrap();
-    early_over["round"]
-        .as_object_mut()
-        .unwrap()
-        .remove("win_team");
-    let replayed = vec![
-        lines[0].clone(),
-        lines[1].clone(),
-        early_over.to_string(),
-        lines[2].clone(),
-        lines[3].clone(),
-    ];
-    let data = replay_fixture(&replayed, None, None).plugin_data;
-
-    let round = interval(&data, "round-5");
-    assert_eq!(round.t_start_s, 1.0);
+    let round = round_start_marker(&data, "round_start-5");
+    assert_eq!(round.t_s, 1.0);
     assert_eq!(
-        round.t_end_s,
-        Some(2.0),
-        "closed at the first over snapshot"
+        data.markers
+            .iter()
+            .filter(|m| m.kind == "round_start")
+            .count(),
+        1
     );
-    assert_eq!(round.badges, vec!["Won (CT)".to_string()]);
-}
-
-#[test]
-fn joining_during_the_result_screen_records_no_phantom_round_interval() {
-    let lines = fixture_lines("bomb-defuse.jsonl");
-    let replayed = vec![lines[2].clone(), lines[2].clone(), lines[3].clone()];
-    let data = replay_fixture(&replayed, None, None).plugin_data;
     assert!(data.intervals.is_empty(), "{:?}", data.intervals);
 }
 
 #[test]
-fn final_round_outcome_arriving_on_gameover_is_attached_to_the_closed_round() {
+fn joining_during_the_result_screen_records_no_phantom_round_start() {
     let lines = fixture_lines("bomb-defuse.jsonl");
-    let mut over_without_winner: serde_json::Value = serde_json::from_str(&lines[2]).unwrap();
-    over_without_winner["round"]
-        .as_object_mut()
-        .unwrap()
-        .remove("win_team");
-    let mut gameover: serde_json::Value = serde_json::from_str(&lines[2]).unwrap();
-    gameover["map"]["phase"] = serde_json::json!("gameover");
-    let replayed = vec![
-        lines[0].clone(),
-        lines[1].clone(),
-        over_without_winner.to_string(),
-        gameover.to_string(),
-    ];
+    let replayed = vec![lines[2].clone(), lines[2].clone(), lines[3].clone()];
     let data = replay_fixture(&replayed, None, None).plugin_data;
-
-    let round = interval(&data, "round-5");
-    assert_eq!(
-        round.t_end_s,
-        Some(2.0),
-        "closed at the first over snapshot"
+    assert!(
+        data.markers.iter().all(|m| m.kind != "round_start"),
+        "{:?}",
+        data.markers
     );
-    assert_eq!(round.badges, vec!["Won (CT)".to_string()]);
+    assert!(data.intervals.is_empty(), "{:?}", data.intervals);
 }

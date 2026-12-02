@@ -8256,4 +8256,14 @@ fn plugin_status_replay_awaits_listener_before_frontend_ready_and_review_loads_d
             && rails.contains(r#"invoke("open_plugin_external_url""#),
         "plugin external links must validate https:// and open only on explicit click"
     );
+    assert!(
+        rails.contains("eventRail && eventRail.enabled && clipMatchEventMarkers(clip).length"),
+        "playRailPolicy must keep .review-body single-rail when Match events is active"
+    );
+    let timeline = read_ui_js("review-timeline.js");
+    assert!(
+        timeline.contains("const PLUGIN_GLYPH_IMAGES =")
+            && timeline.contains("const PLUGIN_GLYPH_ICONS ="),
+        "plugin timeline markers must map glyph names to mask images or SVGs rather than raw text"
+    );
 }

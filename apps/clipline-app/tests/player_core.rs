@@ -6412,3 +6412,37 @@ fn plugin_data_v1_helpers_sanitize_urls_images_and_render_glyph_fallback_and_par
         r#"{"safeHttps":"https://example.com/round/4","badJs":"","badHttp":"","badSvg":"","badAsset":"","okPngStarts":true,"markerGlyph":"✕","markerIcon":"","ivEnd":30,"ivImage":"","ivUrl":"https://example.com/match/1","ivEst":true,"firstMetaType":"partial_notice","secondMetaValue":"3/1/1"}"#
     );
 }
+
+#[test]
+fn plugin_markers_use_human_labels_allegiance_and_distinct_categories_in_rail_and_filter() {
+    let mut ctx = player_core_context();
+    let res = eval_json(
+        &mut ctx,
+        r#"(() => {
+            const markers = PlayerCore.pluginReviewMarkers({
+                kinds: {
+                    round_start: { category: "info", label: "Round Start", glyph: "round_start" },
+                    player_kill: { category: "kill", label: "Kill", glyph: "crosshair" },
+                    bomb_planted: { category: "objective", label: "Bomb Planted", glyph: "bomb" }
+                },
+                markers: [
+                    { id: "r14", t_s: 1.0, kind: "round_start", label_override: "Round 14", allegiance: "neutral" },
+                    { id: "k1", t_s: 9.2, kind: "player_kill", actor: "Dain", badges: ["HS"], allegiance: "friendly" },
+                    { id: "b1", t_s: 4.5, kind: "bomb_planted", allegiance: "enemy" }
+                ]
+            });
+            const rail = markers.map((m) => PlayerCore.gameEventRailItem(m, null, null));
+            const options = PlayerCore.timelineMarkerOptions(markers, null, null);
+            return {
+                texts: rail.map((r) => r.text),
+                allegiances: rail.map((r) => r.allegiance),
+                categories: options.map((o) => o.category),
+                optionCount: options.length
+            };
+        })()"#,
+    );
+    assert_eq!(
+        res,
+        r#"{"texts":["Round 14","Bomb Planted","Kill · HS · Dain"],"allegiances":["neutral","enemy","friendly"],"categories":["info","objective","kill"],"optionCount":3}"#
+    );
+}

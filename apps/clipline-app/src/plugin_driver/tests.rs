@@ -212,8 +212,14 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
         v1.markers
     );
     assert!(
-        v1.intervals.iter().any(|i| i.estimated),
-        "ongoing live round interval must be clamped with estimated: true in saved copy"
+        v1.markers.iter().any(|m| m.kind == "round_start"),
+        "expected CS2 round_start marker, got {:?}",
+        v1.markers
+    );
+    assert!(
+        v1.intervals.is_empty(),
+        "CS2 uses round_start markers instead of interval bars, got {:?}",
+        v1.intervals
     );
 
     controller.shutdown();
@@ -437,13 +443,17 @@ fn plugin_session_survives_startup_resize_with_open_interval_and_reanchors_clean
         1,
         "worker process must survive StartupResize without respawning"
     );
-    let round = data.intervals.first().expect("open round survived resize");
+    let round = data
+        .markers
+        .iter()
+        .find(|m| m.kind == "round_start")
+        .expect("round_start marker survived resize");
     assert!(
-        (round.t_start_s - 6.0).abs() < 0.05,
-        "open round interval should re-anchor from 10.0s to 6.0s, got {}",
-        round.t_start_s
+        (round.t_s - 6.0).abs() < 0.05,
+        "round_start marker should re-anchor from 10.0s to 6.0s, got {}",
+        round.t_s
     );
-    assert!(round.estimated);
+    assert_eq!(round.label_override.as_deref(), Some("Round 2"));
     let kill = data
         .markers
         .iter()

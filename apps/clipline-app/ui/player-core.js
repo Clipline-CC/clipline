@@ -1072,6 +1072,18 @@ const PlayerCore = (() => {
     return String(configured.category || ownObjectValue(DEFAULT_MARKER_KINDS, kind) || "info");
   };
 
+  const markerCategoryFor = (marker, presentation = null) => {
+    if (
+      marker
+      && marker.pluginMarker
+      && typeof marker.category === "string"
+      && ownObjectValue(DEFAULT_MARKER_CATEGORIES, marker.category)
+    ) {
+      return marker.category;
+    }
+    return markerCategory(marker && marker.kind, presentation);
+  };
+
   const markerCategoryMeta = (category, presentation) => {
     const configured = markerCategoryConfig(category, presentation);
     const fallback = ownObjectValue(DEFAULT_MARKER_CATEGORIES, category) || DEFAULT_MARKER_CATEGORIES.info;
@@ -1093,12 +1105,12 @@ const PlayerCore = (() => {
     || (filter.categories.has(category) ? filter.categories.get(category) : filter.defaultVisible);
 
   const filterTimelineMarkers = (markers, filter, presentation = null) =>
-    markers.filter((marker) => timelineCategoryVisible(markerCategory(marker.kind, presentation), filter));
+    markers.filter((marker) => timelineCategoryVisible(markerCategoryFor(marker, presentation), filter));
 
   const timelineMarkerOptions = (markers, filter, presentation = null) => {
     const options = new Map();
     for (const marker of markers) {
-      const category = markerCategory(marker.kind, presentation);
+      const category = markerCategoryFor(marker, presentation);
       if (!options.has(category)) {
         options.set(category, {
           category,
@@ -1115,7 +1127,7 @@ const PlayerCore = (() => {
   const markerDigest = (markers, presentation = null) => {
     const counts = {};
     for (const m of markers) {
-      const cls = markerCategory(m.kind, presentation);
+      const cls = markerCategoryFor(m, presentation);
       counts[cls] = (counts[cls] || 0) + 1;
     }
     const configuredOrder = Object.keys((presentation && presentation.marker_categories) || {});
@@ -1727,6 +1739,16 @@ const PlayerCore = (() => {
   };
 
   const markerEventText = (marker, presentation) => {
+    if (marker && marker.pluginMarker) {
+      const base = (typeof marker.label === "string" && marker.label.trim())
+        || markerLabel(marker.kind, presentation);
+      const extraBadges = Array.isArray(marker.badges)
+        ? marker.badges.filter((b) => typeof b === "string" && b.trim() && b.trim().toLowerCase() !== base.toLowerCase())
+        : [];
+      const badgeSuffix = extraBadges.length ? ` · ${extraBadges.join(" · ")}` : "";
+      const actor = marker.actor ? ` · ${marker.actor}` : "";
+      return `${base}${badgeSuffix}${actor}`;
+    }
     const label = markerLabel(marker && marker.kind, presentation);
     const actor = marker && marker.actor ? ` · ${marker.actor}` : "";
     return `${label}${actor}`;
@@ -2002,14 +2024,18 @@ const PlayerCore = (() => {
 
   const gameEventRailItem = (marker, summary = null, presentation = null, options = {}) => {
     const kind = marker && marker.kind ? marker.kind : "Other";
-    const category = markerCategory(kind, presentation);
-    const label = markerLabel(kind, presentation);
+    const category = markerCategoryFor(marker, presentation);
+    const label = (marker && marker.pluginMarker && typeof marker.label === "string" && marker.label.trim())
+      || markerLabel(kind, presentation);
     const railConfig = markerRailConfig(kind, presentation);
+    const allegiance = marker && marker.pluginMarker && typeof marker.allegiance === "string"
+      ? marker.allegiance
+      : eventAllegiance(summary, null, railConfig);
     const item = {
       layout: "text",
       kind,
       category,
-      allegiance: eventAllegiance(summary, null, railConfig),
+      allegiance,
       label,
       text: markerEventText(marker, presentation),
     };

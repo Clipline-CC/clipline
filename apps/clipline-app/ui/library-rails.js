@@ -25,6 +25,12 @@ function playRailPolicy(clip) {
   if (activeGroupName) return { enabled: false };
   const presentation = pluginPresentationForClip(clip);
   if (presentation && presentation.play_rail) return presentation.play_rail;
+  // Keep .review-body's 2-column grid single-rail: when Match events is active,
+  // do not also open the second rail underneath the video stage.
+  const eventRail = eventRailPolicy(clip);
+  if (eventRail && eventRail.enabled && clipMatchEventMarkers(clip).length) {
+    return { enabled: false };
+  }
   if (clip && clip.plugin_data_v1 && Array.isArray(clip.plugin_data_v1.intervals) && clip.plugin_data_v1.intervals.length) {
     return { enabled: true, plugin: true, title: "Rounds" };
   }
