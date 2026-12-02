@@ -941,6 +941,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "clipline-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "clipline-plugin-protocol",
+ "clipline-plugin-runtime",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "clipline-plugin-protocol"
 version = "0.1.0"
 dependencies = [

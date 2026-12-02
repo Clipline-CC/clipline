@@ -36,7 +36,7 @@ pub struct ConsoleEntry {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", content = "payload", rename_all = "snake_case")]
 pub enum HostMessage {
     Init {
         protocol_version: u32,
@@ -62,7 +62,7 @@ pub enum HostMessage {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", content = "payload", rename_all = "snake_case")]
 pub enum WorkerMessage {
     Hello {
         protocol_version: u32,

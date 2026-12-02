@@ -4,6 +4,19 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-01): Plugin System M2 Slices 1, 2 & 2b — Early Boa Measurement Spike (`feat/plugin-m2-worker-cs2`)
+
+- **Approved M2 TDD plan:** `docs/superpowers/plans/2026-12-01-plugin-m2-worker-cs2.md` (unanimously approved by Fable 5.2 and GPT-6.2-Astra).
+- **Slice 1 (`a74e3635`):** Typed `PluginDataV1`, `PluginMarkerLog` (ongoing intervals retained across replay pruning and clamped with `estimated: true` while remaining open in live state; stable-ID upserts; ordered `[EndMatch, StartMatch]`; snapshot active at `end_s`), `crop_plugin_data_v1` (rebased v1 with whole-match card/metadata dropped, unknown/malformed still dropped), `fit_plugin_data_to_budget` (count caps, 2 MiB plugin / 8 MiB sidecar ceiling, non-local shed first, `partial: true`, core/bookmark/mute always preserved), and atomic plugin-aware `write_marker_sidecar`.
+- **Slice 2 (`91851f25`):** Neutral `crates/clipline-plugin-protocol` (`[a-z0-9][a-z0-9_]{0,63}`, bounded pre-newline JSONL framing with 1 MiB step / 2 MiB init encoded-frame caps, adjacently tagged `HostMessage`/`WorkerMessage`) and `crates/clipline-plugin-runtime` (`boa_engine 0.21.1` with rejecting `ModuleLoader`, strict synchronous `JobExecutor`, deterministic `Date`/`Math.random`, removed `WeakRef`/`FinalizationRegistry`, `RuntimeLimits`, hand-rolled bounded `console`).
+- **Slice 2b Windows Measurement Spike (GO on `boa_engine 0.21.1` — all gates cleared with wide margin):**
+  - Custom `[profile.plugin-host]` (`opt-level = "z"`, `lto = "thin"`, `codegen-units = 1`, `strip = true`) + overlay `apps/clipline-app/tauri.plugin-host.conf.json` + `scripts/{stage,verify}-plugin-host.ps1` (keeps `tauri.conf.json` clean so plain `cargo test --workspace` / Clippy / `cargo run` work on fresh checkouts).
+  - Uncompressed `clipline-plugin-host.exe`: **5,221,376 bytes (4.98 MiB)**.
+  - Regular NSIS installer (`Clipline_1.0.15_x64-setup.exe` with `clipline-plugin-host.exe` bundled): **11,924,358 bytes** vs Nightly 1.0.15 baseline **10,759,237 bytes** -> **+1,165,121 bytes (+1.11 MiB)** compressed delta (gate: ≤ +2.50 MB).
+  - Worker idle RSS (after `ready`, under active Job CPU hard cap `cpu_rate = 156` on 16 logical cores): **7.42 MB** (gate: ≤ 15 MB); post-50-steps RSS: **7.84 MB** (gate: ≤ 40 MB).
+  - Step latency under real 25%-of-one-core Job CPU hard cap: **p50 = 0.200 ms**, **p99 = 0.458 ms** (gate: ≤ 15 ms).
+- **Next:** Execute M2 Slice 3 (bundled CS2 `transform.js` + stripped `casual-round.jsonl` + synthetic fixtures), Slice 4 (full supervisor, Job UI restrictions, spawn-time watchdog, workflow wiring), Slice 5 (CS2 GSI listener + typed `.cfg` installer + uninstall + osu! PID/creation-time), and Slice 6 (recorder integration, race-free off-loop save, gallery bounds, PNG/WebP `asset:` allowlist, tray replay, final benchmarks).
+
 ## Checkpoint (2026-12-01): Plugin System Design Spec + M1 Sidecar Safety (`feat/plugin-m1-sidecar-safety`)
 
 - **Approved design spec:** `docs/superpowers/specs/2026-12-01-game-tracker-plugin-system-design.md` (reviewed & approved by Fable 5.2 and GPT-6.2-Astra). Defines the 3-layer community plugin boundary: pure synchronous JS event derivation in an isolated `clipline-plugin-host.exe` worker, host-owned connectors/I/O, and declarative host-rendered UI across all 6 surfaces, keeping League of Legends and osu! native in Rust and using CS2 as the first bundled JS plugin pilot.
