@@ -4,6 +4,16 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-01): Plugin System M2 Slice 5 — CS2 GSI Host Side, Replays-Only, osu! Launch Identity (`feat/plugin-m2-cs2-gsi`)
+
+- Slices 1–4 merged to `develop` via PR #341 (`9bfd40ac`). Slice 5 is on `feat/plugin-m2-cs2-gsi`, not pushed yet.
+- **Replays-only (`c5025a1e`):** `GameProfileManifest.replays_only` (validated to default to replays-only); `GamePlugin::settings()` clamps a saved `full_session`, so detection and every caller see the effective mode; Settings renders a fixed "Replays only" segment.
+- **Plugin id normalization (`371ab8a3`):** keys already in the `clipline-plugin-protocol` id grammar are kept verbatim (`a__b` ≠ `a_b`); only legacy keys are normalized and never overwrite a valid key. JS mirrors it.
+- **osu! launch identity (`12b078ec`):** runtime title history is `OsuTitleRecord { process: (pid, creation_time), event }`, deduped per launch; a title whose launch can't be identified is skipped. Retrieval scopes window + carry-forward to the launch showing a title at/last before the clip end. Persisted `OsuTitleEvent` is unchanged.
+- **CS2 GSI host side (`01464a7d`):** `cs2_gsi.rs` loopback listener (Host/Origin checks, ACK-first incl. unauthorized, `auth` stripped, bounded `try_send` + `dropped_before`, header/body/timeout/connection/rate caps, `PortInUse` + free-port rebind); `cs2_config.rs` typed cfg installer (read-only plan → `Confirmed`/`Declined` apply, atomic sibling temp, SHA-256 drift, reparse rejection on every segment, `appmanifest_730.acf` discovery); `owned_file.rs` hash-guarded removal shared with uninstall; `games.cs2_gsi` settings (lenient load, backend-owned); `cs2_setup.rs` commands + Settings "Game events" tab (`pluginIds: ["cs2"]`) with in-app confirmation, rebind, browse, remove, restart notice.
+- **Not yet live:** the listener has no runtime lifecycle and CS2 is not in the profile catalog, so the Game events tab and listener light up in Slice 6. Until then port availability is a bind-and-release probe (Slice 6 must make status come from the running listener, or the probe will report its own port as busy).
+- **Next:** Slice 6 (dynamic registry incl. bundled CS2, plugin driver thread + bounded ingress, StartupResize-safe session, race-free off-loop save, gallery bounds, asset allowlist, tray replay, Windows gates).
+
 ## Checkpoint (2026-12-01): Plugin System M2 Slices 3 & 4 — CS2 Plugin, Worker Supervisor, Job Hardening, Packaging (`feat/plugin-m2-worker-cs2`)
 
 - **Slice 3 (`41a6e8a3`):** Bundled CS2 plugin at `apps/clipline-app/plugin-seeds/cs2/` (`clipline-plugin.json`, `transform.js`, PNG icon), stripped `casual-round.jsonl` matching the `08cd6831` story, and synthetic defuse/explode/round-win-MVP/duplicate-heartbeat/camera-switch fixtures (`crates/clipline-plugin-runtime/tests/cs2_fixtures.rs`).
