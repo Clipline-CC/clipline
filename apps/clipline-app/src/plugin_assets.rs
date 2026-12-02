@@ -225,10 +225,9 @@ pub(crate) fn parse_https_url_and_origin(raw: &str) -> Option<(String, String)> 
         let after = &authority[bracket_end + 2..];
         if after.is_empty() {
             (host, None)
-        } else if let Some(port) = after.strip_prefix(':') {
-            (host, Some(port))
         } else {
-            return None;
+            let port = after.strip_prefix(':')?;
+            (host, Some(port))
         }
     } else if let Some((h, p)) = authority.split_once(':') {
         if p.contains(':') {

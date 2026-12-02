@@ -973,11 +973,11 @@ impl SaveFinalizer {
         }
     }
 
-    pub(crate) fn enqueue(&self, job: PendingReplayFinalize) -> Result<(), PendingReplayFinalize> {
+    pub(crate) fn enqueue(&self, job: PendingReplayFinalize) -> Result<(), ()> {
         let Some(tx) = self.job_tx.as_ref() else {
-            return Err(job);
+            return Err(());
         };
-        tx.send(job).map_err(|e| e.0)
+        tx.send(job).map_err(|_| ())
     }
 
     pub(crate) fn drain_storage_updates(&self) -> Vec<StorageStatus> {
@@ -1172,7 +1172,7 @@ impl Cs2GsiHost {
                 .games
                 .plugins
                 .get(owner_id)
-                .map_or(true, |p| p.enabled)
+                .is_none_or(|p| p.enabled)
         });
         let desired = if plugin_enabled {
             settings

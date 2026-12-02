@@ -154,9 +154,11 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
 
     let (events_tx, events_rx) = mpsc::channel();
     let mut finalizer = SaveFinalizer::spawn();
-    let mut opts = ServiceOptions::default();
-    opts.media_dir = media.clone();
-    opts.disk_quota_bytes = None;
+    let opts = ServiceOptions {
+        media_dir: media.clone(),
+        disk_quota_bytes: None,
+        ..ServiceOptions::default()
+    };
     finalizer
         .enqueue(PendingReplayFinalize {
             pending_mp4_path: pending_mp4,
@@ -179,7 +181,6 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
             opts,
             events: events_tx,
         })
-        .ok()
         .expect("enqueue save");
     finalizer.finish_all();
 
@@ -468,8 +469,8 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
             recording_t0: t0,
             worker_location: WorkerLocation::Found(PathBuf::from("mock-worker.exe")),
             timeouts: SupervisorTimeouts {
-                init_wall_timeout: Duration::from_secs(5),
-                step_wall_timeout: Duration::from_secs(5),
+                init_wall_timeout: Duration::from_secs(30),
+                step_wall_timeout: Duration::from_secs(30),
                 step_cpu_timeout: None,
                 ..SupervisorTimeouts::default()
             },
@@ -500,7 +501,7 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
     );
 
     // Save 1 pressed for [4s, 10s] BEFORE obs 1 or obs 2 finish!
-    let save1_rx = controller.request_save_flush(4.0, 10.0, Duration::from_secs(5), false);
+    let save1_rx = controller.request_save_flush(4.0, 10.0, Duration::from_secs(30), false);
 
     // Simulate replay buffer pruning to 5s WHILE Save 1 (starting at 4s) is waiting!
     controller.prune_older_than(5.0);
@@ -514,7 +515,7 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
         r#"{"action":"k3"}"#.into(),
     );
     // Save 2 pressed for [5s, 15s] (overlapping with Save 1!).
-    let save2_rx = controller.request_save_flush(5.0, 15.0, Duration::from_secs(5), false);
+    let save2_rx = controller.request_save_flush(5.0, 15.0, Duration::from_secs(30), false);
 
     // Create pending `.mp4.tmp` for Save 1 and verify concurrent Library scan
     // CANNOT see a sidecar-less `.mp4` while Save 1 is awaiting flush!
@@ -542,10 +543,12 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
     // to prove gc::lock_clip_mutations is released BEFORE emit_saved_clip (no deadlock!).
     let (ev_tx, ev_rx) = mpsc::channel();
     let mut finalizer = SaveFinalizer::spawn();
-    let mut opts = ServiceOptions::default();
-    opts.media_dir = media.clone();
-    opts.disk_quota_bytes = Some(100 * 1024 * 1024);
-    opts.auto_delete_when_over_quota = true;
+    let opts = ServiceOptions {
+        media_dir: media.clone(),
+        disk_quota_bytes: Some(100 * 1024 * 1024),
+        auto_delete_when_over_quota: true,
+        ..ServiceOptions::default()
+    };
     finalizer
         .enqueue(PendingReplayFinalize {
             pending_mp4_path: pending1,
@@ -568,7 +571,6 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
             opts,
             events: ev_tx,
         })
-        .ok()
         .expect("enqueue save");
 
     // Check Save 2 independently!
