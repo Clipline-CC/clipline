@@ -88,3 +88,5 @@ httpmock = { workspace = true }
 png = "0.17"
 serde_json = { workspace = true }
 sha2 = "0.10"
+serde = { workspace = true }
+uuid = { version = "1", features = ["v4"] }

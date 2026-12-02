@@ -200,7 +200,7 @@ fn saved_settings_from_json(value: &serde_json::Value) -> SavedCleanupSettings {
         }
     }
     let cs2_gsi_cfg = path_at("/games/cs2_gsi/installed_cfg/path")
-        .filter(|path| path.is_absolute())
+        .filter(|path| crate::owned_file::is_cs2_gsi_cfg_location(path))
         .zip(
             value
                 .pointer("/games/cs2_gsi/installed_cfg/sha256")
@@ -602,8 +602,11 @@ mod tests {
         use sha2::{Digest, Sha256};
         let root = TestDir::new("clipline-uninstall", "cs2-gsi-cfg");
         let layout = layout(root.path());
-        let cfg_dir = root.path().join("CS2/game/csgo/cfg");
+        let cs2 = root.path().join("CS2");
+        let cfg_dir = cs2.join("game/csgo/cfg");
         fs::create_dir_all(&cfg_dir).unwrap();
+        fs::create_dir_all(cs2.join("game/bin/win64")).unwrap();
+        fs::write(cs2.join("game/bin/win64/cs2.exe"), b"MZ").unwrap();
         let ours = cfg_dir.join("gamestate_integration_clipline.cfg");
         let content = b"\"Clipline\" { \"uri\" \"http://127.0.0.1:27893/\" }";
         let sha256: String = Sha256::digest(content)
@@ -638,6 +641,22 @@ mod tests {
         execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
         assert!(!ours.exists(), "the unchanged Clipline cfg is removed");
         assert!(autoexec.exists());
+
+        // Settings are user-writable: a matching hash never authorizes
+        // deleting a file outside a CS2 cfg folder or under another name.
+        let elsewhere = root.path().join("Protected");
+        fs::create_dir_all(&elsewhere).unwrap();
+        for decoy in [
+            elsewhere.join("gamestate_integration_clipline.cfg"),
+            cfg_dir.join("important.cfg"),
+        ] {
+            fs::write(&decoy, content).unwrap();
+            write_settings(&layout, &settings(&decoy));
+            let plan = build_cleanup_plan(&layout, false);
+            assert!(plan.cs2_gsi_cfg.is_none(), "{decoy:?} must not be a cleanup target");
+            execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+            assert!(decoy.exists(), "{decoy:?} must survive uninstall");
+        }
     }
 
     #[test]

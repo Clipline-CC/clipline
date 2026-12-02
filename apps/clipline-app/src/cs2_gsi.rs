@@ -22,7 +22,56 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::cs2_config::GsiToken;
+use serde::{Deserialize, Serialize};
+
+const TOKEN_MIN_LEN: usize = 16;
+const TOKEN_MAX_LEN: usize = 64;
+
+/// Shared secret CS2 echoes back in every GSI post. Restricted to ASCII
+/// alphanumerics so it can never inject KeyValues syntax into the cfg.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub(crate) struct GsiToken(String);
+
+impl GsiToken {
+    pub(crate) fn generate() -> Self {
+        Self(uuid::Uuid::new_v4().simple().to_string())
+    }
+
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
+        let valid_len = (TOKEN_MIN_LEN..=TOKEN_MAX_LEN).contains(&raw.len());
+        if !valid_len || !raw.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(format!(
+                "CS2 GSI token must be {TOKEN_MIN_LEN}-{TOKEN_MAX_LEN} ASCII letters or digits"
+            ));
+        }
+        Ok(Self(raw.to_owned()))
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for GsiToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GsiToken(<redacted>)")
+    }
+}
+
+impl TryFrom<String> for GsiToken {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl From<GsiToken> for String {
+    fn from(token: GsiToken) -> Self {
+        token.0
+    }
+}
 
 pub(crate) const MAX_BODY_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_HEADER_BYTES: usize = 8 * 1024;

@@ -38,7 +38,7 @@ mod cloud_upload;
 mod credential_transaction;
 #[cfg(windows)]
 mod cs2_config;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 #[allow(dead_code)] // listener runtime lifecycle is wired by M2 Slice 6 recorder integration
 mod cs2_gsi;
 #[cfg(windows)]

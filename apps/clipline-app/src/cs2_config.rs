@@ -7,70 +7,21 @@
 //! Clipline-owned regular file. CS2 loads GSI cfgs at launch, so an install
 //! while CS2 runs reports that a restart is needed.
 
-use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use clipline_storage::is_link_or_reparse_point;
 use serde::{Deserialize, Serialize};
 
-use crate::owned_file::{inspect, FileState};
+pub(crate) use crate::cs2_gsi::GsiToken;
+pub(crate) use crate::owned_file::CS2_GSI_CFG_FILE_NAME as CS2_CFG_FILE_NAME;
+use crate::owned_file::{ends_with_ignore_case, inspect, no_links_along, FileState};
 
 pub(crate) const CS2_STEAM_APP_ID: u32 = 730;
-pub(crate) const CS2_CFG_FILE_NAME: &str = "gamestate_integration_clipline.cfg";
 /// Port used by the 2026-07 GSI spike; a free port is chosen on conflict.
 pub(crate) const DEFAULT_GSI_PORT: u16 = 27893;
 
-const TOKEN_MIN_LEN: usize = 16;
-const TOKEN_MAX_LEN: usize = 64;
 const CFG_SUBDIRS: [&str; 3] = ["game", "csgo", "cfg"];
-
-/// Shared secret CS2 echoes back in every GSI post. Restricted to ASCII
-/// alphanumerics so it can never inject KeyValues syntax into the cfg.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub(crate) struct GsiToken(String);
-
-impl GsiToken {
-    pub(crate) fn generate() -> Self {
-        Self(uuid::Uuid::new_v4().simple().to_string())
-    }
-
-    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
-        let valid_len = (TOKEN_MIN_LEN..=TOKEN_MAX_LEN).contains(&raw.len());
-        if !valid_len || !raw.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Err(format!(
-                "CS2 GSI token must be {TOKEN_MIN_LEN}-{TOKEN_MAX_LEN} ASCII letters or digits"
-            ));
-        }
-        Ok(Self(raw.to_owned()))
-    }
-
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for GsiToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("GsiToken(<redacted>)")
-    }
-}
-
-impl TryFrom<String> for GsiToken {
-    type Error = String;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(&value)
-    }
-}
-
-impl From<GsiToken> for String {
-    fn from(token: GsiToken) -> Self {
-        token.0
-    }
-}
 
 /// Valve KeyValues for Clipline's GSI endpoint. Only own-play sections are
 /// requested (`allplayers_*`, `bomb`, `phase_countdowns` are spectator-only).
@@ -125,7 +76,7 @@ impl Cs2CfgDir {
             ));
         }
         let cfg_dir = cfg_dir_under(root);
-        reject_links_along(&cfg_dir)?;
+        no_links_along(&cfg_dir)?;
         Ok(Self(cfg_dir))
     }
 
@@ -140,39 +91,6 @@ impl Cs2CfgDir {
 
 fn cfg_dir_under(root: &Path) -> PathBuf {
     CFG_SUBDIRS.iter().fold(root.to_path_buf(), |dir, part| dir.join(part))
-}
-
-fn ends_with_ignore_case(path: &Path, tail: &[&str]) -> bool {
-    let components: Vec<_> = path.components().collect();
-    components.len() > tail.len()
-        && components[components.len() - tail.len()..]
-            .iter()
-            .zip(tail)
-            .all(|(component, part)| {
-                component
-                    .as_os_str()
-                    .to_str()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(part))
-            })
-}
-
-/// Every existing segment of `path` must be a plain directory: a link or
-/// junction could redirect the write outside the CS2 install.
-fn reject_links_along(path: &Path) -> Result<(), String> {
-    for ancestor in path.ancestors() {
-        if ancestor.parent().is_none() {
-            break; // drive root
-        }
-        let metadata = fs::symlink_metadata(ancestor)
-            .map_err(|e| format!("could not inspect {}: {e}", ancestor.display()))?;
-        if is_link_or_reparse_point(&metadata) {
-            return Err(format!(
-                "{} is a symbolic link or junction; choose the real CS2 folder",
-                ancestor.display()
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// CS2 `game\csgo\cfg` directories found through Steam's library manifests.

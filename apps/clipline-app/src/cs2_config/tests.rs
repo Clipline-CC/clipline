@@ -32,22 +32,6 @@ fn token() -> GsiToken {
 }
 
 #[test]
-fn tokens_are_alphanumeric_bounded_and_redacted_in_debug() {
-    let generated = GsiToken::generate();
-    assert_eq!(GsiToken::parse(generated.as_str()), Ok(generated.clone()));
-    assert!(generated.as_str().len() >= 32);
-    assert_ne!(GsiToken::generate(), generated, "tokens are random");
-
-    for bad in ["", "short", "has space 0123456789", "quote\"0123456789ab", "{}0123456789abcdef"] {
-        assert!(GsiToken::parse(bad).is_err(), "{bad:?} must be rejected");
-    }
-    assert!(GsiToken::parse(&"a".repeat(65)).is_err());
-
-    let debug = format!("{:?}", token());
-    assert!(!debug.contains("abcdef0123456789"), "{debug}");
-}
-
-#[test]
 fn cfg_is_rendered_only_from_typed_fields() {
     let cfg = render_cfg(27893, &token());
 
