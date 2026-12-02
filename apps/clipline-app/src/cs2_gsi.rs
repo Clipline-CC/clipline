@@ -296,7 +296,7 @@ fn accept_loop(listener: &TcpListener, stop: &AtomicBool, shared: &Arc<Shared>) 
         if stop.load(Ordering::SeqCst) {
             break;
         }
-        let Ok(mut stream) = stream else { continue };
+        let Ok(stream) = stream else { continue };
         let limits = shared.limits;
         let _ = stream.set_read_timeout(Some(limits.read_timeout));
         let _ = stream.set_write_timeout(Some(limits.read_timeout));
@@ -304,7 +304,10 @@ fn accept_loop(listener: &TcpListener, stop: &AtomicBool, shared: &Arc<Shared>) 
         if active >= limits.max_connections {
             shared.active_connections.fetch_sub(1, Ordering::SeqCst);
             shared.counters.refused_connections.fetch_add(1, Ordering::Relaxed);
-            let _ = respond(&mut stream, 503);
+            // Close without answering: a response written over unread request
+            // bytes races a TCP reset, and draining would let a flood stall
+            // this accept loop. CS2 simply retries the next snapshot.
+            drop(stream);
             continue;
         }
         let conn_shared = shared.clone();
@@ -330,7 +333,6 @@ fn status_text(code: u16) -> &'static str {
         411 => "Length Required",
         413 => "Payload Too Large",
         431 => "Request Header Fields Too Large",
-        503 => "Service Unavailable",
         _ => "Error",
     }
 }
@@ -357,6 +359,12 @@ fn handle_connection(mut stream: TcpStream, shared: &Shared) {
     };
     shared.counters.rejected.fetch_add(1, Ordering::Relaxed);
     let _ = respond(&mut stream, code);
+    // Half-close, then briefly drain unread request bytes so closing does not
+    // reset the connection before the client reads the status. Bounded in
+    // time and bytes; this runs on the per-connection thread.
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+    let _ = io::copy(&mut (&stream).take(MAX_BODY_BYTES as u64), &mut io::sink());
 }
 
 /// `Ok(Some(body))` for a valid request, `Ok(None)` when the client went

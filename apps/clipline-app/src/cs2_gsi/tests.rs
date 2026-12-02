@@ -175,8 +175,13 @@ fn connections_beyond_the_cap_are_refused_while_others_hang() {
     let _hold_b = TcpStream::connect(("127.0.0.1", port)).unwrap();
     std::thread::sleep(Duration::from_millis(100));
 
-    assert_eq!(post(port, &payload(Some(TOKEN)), ""), Some(503));
-    assert!(listener.stats().refused_connections >= 1);
+    assert_eq!(
+        post(port, &payload(Some(TOKEN)), ""),
+        None,
+        "a connection over the cap is closed without an answer"
+    );
+    assert_eq!(listener.stats().refused_connections, 1);
+    assert_eq!(listener.stats().forwarded, 0);
     listener.shutdown();
 }
 
