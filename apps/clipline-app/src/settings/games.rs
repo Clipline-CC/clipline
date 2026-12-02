@@ -233,11 +233,21 @@ impl<'de> Deserialize<'de> for GameSettings {
 
 impl GameSettings {
     pub fn normalize(&mut self) {
-        self.plugins = std::mem::take(&mut self.plugins)
+        // Keys already in the plugin-id grammar are kept verbatim (so `a__b`
+        // and `a_b` stay distinct); only legacy keys are normalized, and a
+        // normalized legacy key never overwrites a valid key it collides with.
+        let (valid, legacy): (Vec<_>, Vec<_>) = std::mem::take(&mut self.plugins)
             .into_iter()
-            .map(|(id, settings)| (normalize_game_plugin_id(&id), settings))
-            .filter(|(id, _)| !id.is_empty())
-            .collect();
+            .partition(|(id, _)| clipline_plugin_protocol::validate_plugin_id(id).is_ok());
+        let mut plugins = BTreeMap::new();
+        for (id, settings) in legacy {
+            let id = normalize_game_plugin_id(&id);
+            if !id.is_empty() {
+                plugins.insert(id, settings);
+            }
+        }
+        plugins.extend(valid);
+        self.plugins = plugins;
         for game in &mut self.custom_games {
             game.normalize();
         }
@@ -316,6 +326,8 @@ fn custom_game_match_key(game: &CustomGameSettings) -> Option<(String, String, S
     ))
 }
 
+/// Normalize a legacy, non-grammar plugin key (e.g. `" League Of Legends "`).
+/// Keys that already satisfy the plugin-id grammar never reach this.
 fn normalize_game_plugin_id(raw: &str) -> String {
     raw.trim()
         .chars()

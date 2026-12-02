@@ -8147,3 +8147,12 @@ fn replays_only_supported_games_never_offer_full_session() {
         "normalizeGamePluginSettings must clamp replays-only profiles to replays_only"
     );
 }
+
+#[test]
+fn game_plugin_ids_matching_the_plugin_grammar_are_kept_verbatim_in_the_ui() {
+    let settings_js = read_ui_js("settings.js");
+    assert!(
+        settings_js.contains("/^[a-z0-9][a-z0-9_]{0,63}$/"),
+        "normalizeGamePluginId must keep valid plugin ids (e.g. a__b) instead of collapsing underscores"
+    );
+}

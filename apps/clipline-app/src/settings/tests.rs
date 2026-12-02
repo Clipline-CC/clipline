@@ -2364,3 +2364,31 @@ fn disk_replay_rejects_verbatim_media_folder_overlap() {
 
     assert!(settings.validate().is_err());
 }
+
+#[test]
+fn normalize_game_plugin_ids_keeps_distinct_valid_ids_and_prefers_them_over_legacy_keys() {
+    let mut games = GameSettings::default();
+    let with_mode = |mode| GamePluginSettings {
+        enabled: true,
+        recording_mode: mode,
+        review: Default::default(),
+    };
+    games.plugins = BTreeMap::from([
+        ("a__b".to_string(), with_mode(GameRecordingMode::ReplaysOnly)),
+        ("a_b".to_string(), with_mode(GameRecordingMode::FullSession)),
+        // Legacy key that normalizes onto the valid `c_d` must not clobber it.
+        ("c_d".to_string(), with_mode(GameRecordingMode::FullSession)),
+        ("C-D".to_string(), with_mode(GameRecordingMode::ReplaysOnly)),
+        // Legacy display-style key still normalizes.
+        (" League Of Legends ".to_string(), with_mode(GameRecordingMode::ReplaysOnly)),
+        ("!!!".to_string(), with_mode(GameRecordingMode::ReplaysOnly)),
+    ]);
+
+    games.normalize();
+
+    let ids: Vec<&str> = games.plugins.keys().map(String::as_str).collect();
+    assert_eq!(ids, vec!["a__b", "a_b", "c_d", "league_of_legends"]);
+    assert_eq!(games.plugins["a__b"].recording_mode, GameRecordingMode::ReplaysOnly);
+    assert_eq!(games.plugins["a_b"].recording_mode, GameRecordingMode::FullSession);
+    assert_eq!(games.plugins["c_d"].recording_mode, GameRecordingMode::FullSession);
+}
