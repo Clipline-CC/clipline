@@ -457,6 +457,8 @@ impl RuntimeState {
                 name: game.name.clone(),
                 exe_path: game.exe_path.as_deref().map(PathBuf::from),
                 process_id: Some(game.process_id),
+                process_creation_time: crate::windows::process_creation_time(game.process_id)
+                    .ok(),
             });
         }
         Ok(opts)
@@ -836,6 +838,7 @@ mod tests {
                 storage_total_bytes: 42,
                 storage_quota_bytes: None,
                 storage_over_quota: false,
+                game_process: None,
             }
         ));
         let inner = state.0.lock().unwrap();

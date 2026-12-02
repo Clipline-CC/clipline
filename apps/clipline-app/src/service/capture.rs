@@ -737,6 +737,7 @@ mod slice_tests {
                     name: "Game".into(),
                     exe_path: None,
                     process_id: None,
+                    process_creation_time: None,
                 }),
                 ..ServiceOptions::default()
             };

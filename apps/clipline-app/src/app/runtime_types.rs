@@ -116,12 +116,8 @@ pub(crate) fn emit_waiting_for_game<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// One osu! launch. PIDs are recycled, so a launch is the PID plus the
-/// process creation time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct OsuProcessKey {
-    pub(crate) pid: u32,
-    pub(crate) creation_time: u64,
-}
+/// process creation time (the same key the recorder captures for a session).
+pub(crate) type OsuProcessKey = crate::service::GameProcess;
 
 /// An osu! window title observation bound to the launch that produced it, so
 /// a clip only ever sees titles from its own launch.
@@ -188,27 +184,19 @@ pub(crate) fn record_osu_title_event_with(
     }
 }
 
-/// Title events for a clip recorded over `[start, end]`, scoped to one osu!
-/// launch: the launch showing a title at (or last before) the clip's end. Both
-/// the pre-roll window and the carried-forward start title come from that
-/// launch only, so a previous launch's title can never leak into the clip.
+/// Title events for a clip recorded over `[start, end]` by the recorder of
+/// osu! `launch`. Both the pre-roll window and the carried-forward start title
+/// come from that launch only, so another launch's title (earlier, or one the
+/// next launch logs before this recorder finalizes) never enters the clip.
 pub(crate) fn osu_title_events_for_clip(
     records: &[OsuTitleRecord],
+    launch: OsuProcessKey,
     start: i64,
     end: i64,
 ) -> Vec<OsuTitleEvent> {
-    // `max_by_key` keeps the last maximum, i.e. the later launch on a tie.
-    let Some(process) = records
-        .iter()
-        .filter(|record| record.event.unix_s <= end)
-        .max_by_key(|record| record.event.unix_s)
-        .map(|record| record.process)
-    else {
-        return Vec::new();
-    };
     let launch: Vec<OsuTitleEvent> = records
         .iter()
-        .filter(|record| record.process == process)
+        .filter(|record| record.process == launch)
         .map(|record| record.event.clone())
         .collect();
     crate::osu_enrichment::carry_forward_title(

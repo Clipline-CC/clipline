@@ -177,18 +177,23 @@ impl RuntimeState {
         false
     }
 
+    /// `launch` is the osu! launch the clip's recorder captured.
     pub(crate) fn osu_title_events_for_window(
         &self,
         start: Option<i64>,
         end: Option<i64>,
+        launch: Option<crate::service::GameProcess>,
     ) -> Vec<OsuTitleEvent> {
+        let Some(launch) = launch else {
+            return Vec::new();
+        };
         let Some(start) = start else {
             return Vec::new();
         };
         let end = end.unwrap_or_else(unix_now_i64);
         self.0
             .lock()
-            .map(|inner| osu_title_events_for_clip(&inner.osu_title_events, start, end))
+            .map(|inner| osu_title_events_for_clip(&inner.osu_title_events, launch, start, end))
             .unwrap_or_default()
     }
 
@@ -889,7 +894,7 @@ mod tests {
         }
 
         let titles: Vec<_> = state
-            .osu_title_events_for_window(Some(100), Some(200))
+            .osu_title_events_for_window(Some(100), Some(200), Some(LAUNCH_1))
             .into_iter()
             .map(|event| (event.unix_s, event.title))
             .collect();
@@ -909,7 +914,7 @@ mod tests {
         }
 
         let with_margin: Vec<_> = state
-            .osu_title_events_for_window(Some(100), Some(200))
+            .osu_title_events_for_window(Some(100), Some(200), Some(LAUNCH_1))
             .into_iter()
             .map(|event| (event.unix_s, event.title))
             .collect();
@@ -963,9 +968,14 @@ mod tests {
         }
     }
 
-    fn window_titles(state: &RuntimeState, start: i64, end: i64) -> Vec<(i64, String)> {
+    fn window_titles(
+        state: &RuntimeState,
+        launch: OsuProcessKey,
+        start: i64,
+        end: i64,
+    ) -> Vec<(i64, String)> {
         state
-            .osu_title_events_for_window(Some(start), Some(end))
+            .osu_title_events_for_window(Some(start), Some(end), Some(launch))
             .into_iter()
             .map(|event| (event.unix_s, event.title))
             .collect()
@@ -983,12 +993,12 @@ mod tests {
         ];
 
         assert_eq!(
-            window_titles(&state, 100, 200),
+            window_titles(&state, LAUNCH_2, 100, 200),
             vec![(103, "Launch 2 song".to_string())]
         );
         // A clip inside Launch 1 still carries Launch 1's own pre-roll title.
         assert_eq!(
-            window_titles(&state, 60, 98),
+            window_titles(&state, LAUNCH_1, 60, 98),
             vec![(60, "Launch 1 song".to_string()), (97, "Launch 1 last song".to_string())]
         );
     }
@@ -1023,6 +1033,29 @@ mod tests {
             );
         }
         // Launch 2's clip carries its own idle title, not Launch 1's.
-        assert_eq!(window_titles(&state, 110, 200), vec![(110, "osu!".to_string())]);
+        assert_eq!(
+            window_titles(&state, LAUNCH_2, 110, 200),
+            vec![(110, "osu!".to_string())]
+        );
+    }
+    #[test]
+    fn outgoing_osu_clip_keeps_its_own_titles_when_the_next_launch_logs_first() {
+        // Detection logs launch B's title (120) before launch A's recorder
+        // finalizes (end 121): A's clip must still get A's songs.
+        let state = RuntimeState::new(AppSettings::default(), None);
+        state.0.lock().unwrap().osu_title_events = vec![
+            title_record(LAUNCH_1, 50, "A song 1"),
+            title_record(LAUNCH_1, 90, "A song 2"),
+            title_record(LAUNCH_2, 120, "B idle"),
+        ];
+
+        assert_eq!(
+            window_titles(&state, LAUNCH_1, 40, 121),
+            vec![(50, "A song 1".to_string()), (90, "A song 2".to_string())]
+        );
+        // An unknown launch yields no titles rather than a guess.
+        assert!(state
+            .osu_title_events_for_window(Some(40), Some(121), None)
+            .is_empty());
     }
 }

@@ -214,12 +214,15 @@ pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<E
                 recording_start_unix,
                 recording_end_unix,
                 full_session: true,
+                game_process,
                 ..
             } = &event
             {
-                let title_events = handle
-                    .state::<RuntimeState>()
-                    .osu_title_events_for_window(*recording_start_unix, *recording_end_unix);
+                let title_events = handle.state::<RuntimeState>().osu_title_events_for_window(
+                    *recording_start_unix,
+                    *recording_end_unix,
+                    *game_process,
+                );
                 let saved = crate::osu_enrichment::OsuSavedClip {
                     path: std::path::PathBuf::from(path),
                     seconds: *seconds,
