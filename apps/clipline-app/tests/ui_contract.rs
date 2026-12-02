@@ -8195,6 +8195,20 @@ fn cs2_settings_tab_confirms_before_writing_and_offers_rebind_browse_and_restart
         plugins_js.contains("port_in_use") && plugins_js.contains("cs2_gsi_rebind"),
         "port conflicts surface with a one-click rebind"
     );
+    assert!(
+        plugins_js.contains(r#"match_events: { label: "Match events", requiresEventMarkers: true, pluginIds: ["league_of_legends"] }"#)
+            && plugins_js.contains(r#"timeline_markers: { label: "Timeline markers", requiresEventMarkers: true, pluginIds: ["league_of_legends"] }"#),
+        "League-only ally/structure filter tabs must stay scoped to league_of_legends so CS2 does not show League options"
+    );
+    assert!(
+        plugins_js.contains("Show ${plugin.name} match details"),
+        "non-League plugins like CS2 must not say 'Show League match details'"
+    );
+    assert!(
+        plugins_js.contains("Detected CS2 folder location:")
+            && plugins_js.contains("detected_cs2_dirs"),
+        "CS2 Game events tab must show the detected CS2 folder location"
+    );
 }
 
 #[test]

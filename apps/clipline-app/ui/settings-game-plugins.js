@@ -107,8 +107,8 @@ const GAME_REVIEW_OPTION_GROUPS = {
 
 const GAME_PLUGIN_SETTINGS_TAB_DEFINITIONS = {
   general: { label: "General" },
-  match_events: { label: "Match events", requiresEventMarkers: true },
-  timeline_markers: { label: "Timeline markers", requiresEventMarkers: true },
+  match_events: { label: "Match events", requiresEventMarkers: true, pluginIds: ["league_of_legends"] },
+  timeline_markers: { label: "Timeline markers", requiresEventMarkers: true, pluginIds: ["league_of_legends"] },
   osu_account: { label: "Account", pluginIds: ["osu"] },
   osu_plays: { label: "Plays", pluginIds: ["osu"] },
   cs2_gsi: { label: "Game events", pluginIds: ["cs2"] },
@@ -286,7 +286,9 @@ function renderGamePluginSettingsGeneralTab(plugin, settings) {
   masterInput.dataset.gamePluginReviewEnabled = plugin.id;
   masterInput.addEventListener("change", () => updateGamePluginReviewSetting(plugin));
   const masterText = document.createElement("span");
-  masterText.textContent = "Show League match details";
+  masterText.textContent = plugin.id === "league_of_legends"
+    ? "Show League match details"
+    : `Show ${plugin.name} match details`;
   master.append(masterInput, masterText);
   reviewSection.append(master);
 
@@ -640,17 +642,37 @@ function renderCs2GsiSettingsTab() {
   const statusLine = document.createElement("p");
   statusLine.className = "cs2-gsi-status";
   statusLine.textContent = "Checking...";
+  const detectedLine = document.createElement("p");
+  detectedLine.className = "cs2-gsi-detected";
+  detectedLine.hidden = true;
   const notice = document.createElement("p");
   notice.className = "cs2-gsi-notice";
   notice.hidden = !cs2GsiNotice;
   notice.textContent = cs2GsiNotice;
   const actions = document.createElement("div");
   actions.className = "cs2-gsi-actions";
-  section.append(title, intro, statusLine, notice, actions);
+  section.append(title, intro, statusLine, detectedLine, notice, actions);
   root.appendChild(section);
 
   invoke("cs2_gsi_status").then((status) => {
     statusLine.textContent = cs2GsiStatusText(status);
+    const detectedDirs = Array.isArray(status.detected_cs2_dirs)
+      ? status.detected_cs2_dirs
+      : [];
+    detectedLine.hidden = false;
+    detectedLine.replaceChildren(document.createTextNode("Detected CS2 folder location: "));
+    if (detectedDirs.length) {
+      detectedDirs.forEach((dir, idx) => {
+        if (idx > 0) detectedLine.appendChild(document.createTextNode(", "));
+        const code = document.createElement("code");
+        code.textContent = dir;
+        detectedLine.appendChild(code);
+      });
+    } else {
+      detectedLine.appendChild(
+        document.createTextNode("Not found automatically — choose your CS2 folder below.")
+      );
+    }
     const buttons = [];
     if (status.port_in_use) {
       const conflict = document.createElement("p");

@@ -5401,11 +5401,21 @@ button.primary.settings-save-glow::after {
 
 /* CS2 Game State Integration setup tab */
 .cs2-gsi-status,
+.cs2-gsi-detected,
 .cs2-gsi-notice,
 .cs2-gsi-conflict {
   margin: 0;
   font-size: 12.5px;
   overflow-wrap: anywhere;
+}
+
+.cs2-gsi-detected {
+  color: var(--muted);
+}
+
+.cs2-gsi-detected code {
+  color: var(--text);
+  font-size: 12px;
 }
 
 .cs2-gsi-notice {

@@ -237,15 +237,65 @@ fn status_reports_drift_conflicts_and_detected_folders() {
     assert_eq!(ok.cfg_status, Some(CfgStatus::Current));
     assert!(!ok.port_in_use);
     assert_eq!(ok.detected_cfg_dirs, detected);
+    assert_eq!(ok.detected_cs2_dirs, vec![root.clone()]);
 
     std::fs::write(cfg_path(&root), b"edited").unwrap();
     let drifted = status_with(Some(&installed), Vec::new(), |_| false, true);
     assert_eq!(drifted.cfg_status, Some(CfgStatus::Drifted));
     assert!(drifted.port_in_use && drifted.cs2_running);
+    assert!(drifted.detected_cs2_dirs.is_empty());
 
     let unset = status_with(None, Vec::new(), free, false);
     assert_eq!(unset.port, None);
     assert_eq!(unset.cfg_status, None);
+}
+
+#[test]
+fn browse_folder_starts_at_installed_then_detected_then_steam_common() {
+    let dir = TestDir::new("clipline-cs2-setup", "browse-dir");
+    let installed_root = fake_cs2_install(&dir, "InstalledCS2");
+    let detected_root = fake_cs2_install(&dir, "DetectedCS2");
+    let steam_common = dir.path().join("Steam").join("steamapps").join("common");
+    std::fs::create_dir_all(&steam_common).unwrap();
+
+    let (installed, _) = install(None, &cfg_path(&installed_root));
+    let detected_cfg = vec![detected_root.join("game").join("csgo").join("cfg")];
+    let common_dirs = vec![steam_common.clone()];
+
+    assert_eq!(
+        preferred_browse_dir(Some(&installed), &detected_cfg, &common_dirs),
+        Some(installed_root.clone()),
+        "installed CS2 root wins when present"
+    );
+    assert_eq!(
+        preferred_browse_dir(None, &detected_cfg, &common_dirs),
+        Some(detected_root.clone()),
+        "detected CS2 root is used when not yet installed"
+    );
+    assert_eq!(
+        preferred_browse_dir(None, &[], &common_dirs),
+        Some(steam_common.clone()),
+        "Steam common folder is used when CS2 is not detected"
+    );
+    assert_eq!(
+        preferred_browse_dir(None, &[], &[]),
+        None,
+        "falls back to OS default only when nothing exists"
+    );
+
+    let missing_root = dir.path().join("RemovedCS2");
+    let stale_endpoint = Cs2GsiSettings {
+        installed_cfg: Some(InstalledCs2Cfg {
+            path: cfg_path(&missing_root),
+            sha256: "0".repeat(64),
+        }),
+        ..installed
+    };
+    assert_eq!(
+        preferred_browse_dir(Some(&stale_endpoint), &detected_cfg, &common_dirs),
+        Some(detected_root),
+        "stale missing install root falls through to detected CS2 root"
+    );
 }
 
 #[test]
