@@ -50,10 +50,14 @@ pub enum HostMessage {
     },
     Step {
         /// Host-owned step sequence. Must strictly increase across the whole
-        /// plugin session, including across worker respawns (the supervisor
-        /// keeps it outside the worker). The worker reseeds `Math.random()`
-        /// from `(rng_seed, req_id)` for each step and rejects a non-increasing
-        /// value, so reusing an id can never silently replay a step's draws.
+        /// plugin session, including across worker respawns. The worker
+        /// reseeds `Math.random()` from `(rng_seed, req_id)` for each step.
+        ///
+        /// Ownership is split by lifetime: a worker rejects a non-increasing
+        /// value within its own process, but a freshly respawned worker has no
+        /// history, so monotonicity across respawns is owned solely by the
+        /// host (`PluginSupervisor::next_req_id`, which outlives workers; see
+        /// `math_random_stream_is_identical_across_real_worker_respawns`).
         req_id: u64,
         session_generation: u64,
         now_unix_ms: i64,
