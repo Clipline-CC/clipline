@@ -131,7 +131,7 @@ pub(crate) fn push_clips_from(
         let size_mb = meta
             .map(|m| m.len() as f64 / (1024.0 * 1024.0))
             .unwrap_or(0.0);
-        let raw_markers = util::read_markers_raw(&path).map(filter_review_markers);
+        let raw_markers = read_scan_markers(&path);
         let clip_metadata = read_clip_metadata(&path).unwrap_or_default();
         let duration_s = raw_markers
             .as_ref()
@@ -169,6 +169,34 @@ pub(crate) fn push_clips_from(
         });
     }
     Ok(())
+}
+
+/// Read review markers for a Library scan, recovering audio tracks and any
+/// saved audio selection (`selected_audio_track_ids: []`) when an unfamiliar
+/// legacy marker kind prevents full typed `ClipMarkers` deserialization.
+fn read_scan_markers(path: &Path) -> Option<ClipMarkers> {
+    if let Some(markers) = util::read_markers_raw(path) {
+        return Some(filter_review_markers(markers));
+    }
+    let audio = util::read_audio_metadata_checked(path).ok().flatten()?;
+    if audio.audio_tracks.is_empty() && audio.selected_audio_track_ids.is_none() {
+        return None;
+    }
+    Some(ClipMarkers {
+        recording_start_s: 0.0,
+        duration_s: if audio.duration_s.is_finite() && audio.duration_s >= 0.0 {
+            audio.duration_s
+        } else {
+            0.0
+        },
+        player_summary: None,
+        audio_tracks: audio.audio_tracks,
+        selected_audio_track_ids: audio.selected_audio_track_ids,
+        plays: Vec::new(),
+        markers: Vec::new(),
+        bookmarks: Vec::new(),
+        plugin_data: None,
+    })
 }
 
 /// Fall back to the game named in a clip's markers when its session folder has
@@ -512,5 +540,33 @@ mod tests {
                 "Library listing is a read path and must not restage or delete session folders"
             );
             assert!(keep.exists());
+        }
+        #[test]
+        fn list_clips_preserves_saved_mute_with_unknown_marker_kind() {
+            let dir = TestDir::new("clipline-library", "scan-mute-unknown-marker");
+            let clip = dir.path().join("clip.mp4");
+            std::fs::write(&clip, two_real_opus_audio_mp4()).unwrap();
+            let sidecar = clip.with_extension("markers.json");
+            std::fs::write(
+                &sidecar,
+                r#"{
+                  "recording_start_s": 0.0,
+                  "duration_s": 12.0,
+                  "markers": [{ "t_s": 3.0, "kind": "SomeUnknownFutureKind", "game_id": "SomeFutureGame" }]
+                }"#,
+            )
+            .unwrap();
+
+            audio_selection::set_clip_audio_selection_file(&clip, Vec::new()).unwrap();
+
+            let clips = list_clips_from_dir(dir.path().to_path_buf()).unwrap().clips;
+            let markers = clips[0]
+                .markers
+                .as_ref()
+                .expect("scan must recover saved audio selection when marker kinds are unknown");
+            assert_eq!(markers.selected_audio_track_ids, Some(Vec::new()));
+            assert_eq!(markers.audio_tracks.len(), 2);
+            let on_disk = std::fs::read_to_string(&sidecar).unwrap();
+            assert!(on_disk.contains("SomeUnknownFutureKind"));
         }
 }
