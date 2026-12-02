@@ -34,7 +34,14 @@ $psi.CreateNoWindow = $true
 
 $proc = [System.Diagnostics.Process]::Start($psi)
 try {
-  $helloLine = $proc.StandardOutput.ReadLine()
+  # Bound the Hello read too: a worker that stays alive without writing must
+  # fail the smoke test in seconds, not hang until the CI job timeout.
+  $helloTask = $proc.StandardOutput.ReadLineAsync()
+  if (-not $helloTask.Wait(5000)) {
+    $proc.Kill()
+    throw "Staged plugin-host emitted no Hello line within 5s"
+  }
+  $helloLine = $helloTask.Result
   $proc.StandardInput.Close()
   if (-not $proc.WaitForExit(5000)) {
     $proc.Kill()
