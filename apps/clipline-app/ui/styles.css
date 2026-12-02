@@ -4948,6 +4948,22 @@ button.primary.settings-save-glow::after {
 .marker .hair {
   display: none;
 }
+.marker .marker-sublabel {
+  position: absolute;
+  top: 19px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--mc, var(--text-soft));
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+  text-shadow: 0 1px 2px rgba(var(--scrim-a-rgb), 0.9);
+}
 .marker:hover { z-index: 6; filter: brightness(1.32); }
 .marker:hover .glyph { transform: translateY(-1px); }
 

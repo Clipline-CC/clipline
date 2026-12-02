@@ -6437,12 +6437,13 @@ fn plugin_markers_use_human_labels_allegiance_and_distinct_categories_in_rail_an
                 texts: rail.map((r) => r.text),
                 allegiances: rail.map((r) => r.allegiance),
                 categories: options.map((o) => o.category),
-                optionCount: options.length
+                optionCount: options.length,
+                sublabels: markers.map((m) => PlayerCore.pluginMarkerSublabel(m))
             };
         })()"#,
     );
     assert_eq!(
         res,
-        r#"{"texts":["Round 14","Bomb Planted","Kill · HS · Dain"],"allegiances":["neutral","enemy","friendly"],"categories":["info","objective","kill"],"optionCount":3}"#
+        r#"{"texts":["Round 14","Bomb Planted","Kill · HS · Dain"],"allegiances":["neutral","enemy","friendly"],"categories":["info","objective","kill"],"optionCount":3,"sublabels":["14","",""]}"#
     );
 }

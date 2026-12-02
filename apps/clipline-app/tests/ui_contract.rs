@@ -8263,7 +8263,9 @@ fn plugin_status_replay_awaits_listener_before_frontend_ready_and_review_loads_d
     let timeline = read_ui_js("review-timeline.js");
     assert!(
         timeline.contains("const PLUGIN_GLYPH_IMAGES =")
-            && timeline.contains("const PLUGIN_GLYPH_ICONS ="),
-        "plugin timeline markers must map glyph names to mask images or SVGs rather than raw text"
+            && timeline.contains("const PLUGIN_GLYPH_ICONS =")
+            && timeline.contains("PlayerCore.pluginMarkerSublabel(m)")
+            && styles_css().contains(".marker .marker-sublabel"),
+        "plugin timeline markers must map glyph names to mask images/SVGs and render round_start sublabels below the icon"
     );
 }

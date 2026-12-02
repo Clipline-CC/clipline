@@ -644,7 +644,15 @@ function renderMarkers() {
     }
     const hair = document.createElement("span");
     hair.className = "hair";
-    marker.append(glyph, hair);
+    const sublabelText = PlayerCore.pluginMarkerSublabel(m);
+    if (sublabelText) {
+      const sublabel = document.createElement("span");
+      sublabel.className = "marker-sublabel";
+      sublabel.textContent = sublabelText;
+      marker.append(glyph, sublabel, hair);
+    } else {
+      marker.append(glyph, hair);
+    }
 
     fragment.appendChild(marker);
   }

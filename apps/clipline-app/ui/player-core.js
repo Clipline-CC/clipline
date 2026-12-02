@@ -1616,6 +1616,14 @@ const PlayerCore = (() => {
     return out;
   };
 
+  const pluginMarkerSublabel = (marker) => {
+    if (!marker || !marker.pluginMarker || marker.kind !== "round_start") return "";
+    const match = typeof marker.label === "string"
+      ? marker.label.trim().match(/^Round\s+(\d+)$/i)
+      : null;
+    return match ? match[1] : "";
+  };
+
   const pluginReviewIntervals = (pluginDataV1, duration = 0) => {
     if (!pluginDataV1 || typeof pluginDataV1 !== "object" || !Array.isArray(pluginDataV1.intervals)) {
       return [];
@@ -3404,6 +3412,7 @@ const PlayerCore = (() => {
     safePluginImageUrl,
     pluginSummaryCardPreview,
     pluginReviewMarkers,
+    pluginMarkerSublabel,
     pluginReviewIntervals,
     pluginMetadataFields,
   };
