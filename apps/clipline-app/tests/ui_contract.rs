@@ -8162,14 +8162,20 @@ fn cs2_settings_tab_confirms_before_writing_and_offers_rebind_browse_and_restart
     let plugins_js = read_ui_js("settings-game-plugins.js");
     let html = index_html();
     assert!(
-        plugins_js.contains(r#"cs2_gsi: { label: "Game events", pluginIds: ["cs2"] }"#),
-        "CS2 setup lives in a CS2-only settings tab"
+        plugins_js.contains(r#"cs2_gsi: { label: "Setup", pluginIds: ["cs2"] }"#),
+        "CS2 setup lives in a CS2-only Setup tab"
     );
     assert!(
-        html.contains(r#"data-game-plugin-settings-tab="cs2_gsi""#)
+        html.contains(r#"data-game-plugin-settings-tab="cs2_gsi" tabindex="-1">Setup</button>"#)
             && html.contains(r#"<dialog id="cs2-gsi-confirm-dialog""#)
             && html.contains(r#"id="cs2-gsi-confirm-path""#),
-        "the install confirmation dialog shows the exact cfg path"
+        "the Setup tab and install confirmation dialog show the exact cfg path"
+    );
+    assert!(
+        plugins_js.contains("function promptCs2GsiOnEnable(")
+            && plugins_js.contains(r#"if (plugin.id === "cs2" && checkbox.checked)"#)
+            && plugins_js.contains("promptCs2GsiOnEnable(plugin)"),
+        "enabling CS2 in Supported games immediately triggers the GSI setup confirmation flow"
     );
     for command in [
         "cs2_gsi_status",

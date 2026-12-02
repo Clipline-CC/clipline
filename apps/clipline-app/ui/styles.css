@@ -5422,6 +5422,15 @@ button.primary.settings-save-glow::after {
   color: var(--text);
 }
 
+.cs2-gsi-row-notice {
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.cs2-gsi-row-notice[hidden] {
+  display: none;
+}
+
 .cs2-gsi-conflict {
   color: var(--danger, var(--text));
 }

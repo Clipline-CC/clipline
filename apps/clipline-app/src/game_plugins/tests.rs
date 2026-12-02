@@ -462,7 +462,10 @@ fn bundled_cs2_plugin_is_registered_with_gsi_source_and_validated_icon() {
     let info = profile.info();
 
     assert_eq!(info.name, "Counter-Strike 2");
-    assert!(info.default_enabled);
+    assert!(
+        !info.default_enabled,
+        "CS2 defaults to disabled so enabling it triggers explicit GSI setup"
+    );
     assert_eq!(info.default_recording_mode, GameRecordingMode::ReplaysOnly);
     assert!(info.replays_only);
     assert!(info.event_markers);

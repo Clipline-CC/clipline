@@ -413,6 +413,8 @@ pub struct WorkerPluginManifest {
     pub game_key: String,
     pub game_name: String,
     pub summary: String,
+    #[serde(default)]
+    pub default_enabled: bool,
     pub recording_mode: GameRecordingMode,
     pub executable_names: Vec<String>,
     pub telemetry_source: String,
@@ -474,7 +476,7 @@ impl WorkerPluginManifest {
             id: self.id.clone(),
             name: self.game_name.clone(),
             summary: self.summary.clone(),
-            default_enabled: true,
+            default_enabled: self.default_enabled,
             default_recording_mode: self.recording_mode,
             replays_only,
             icon: icon_data_url.map(|data| GameProfileIcon::DataUrl { data }),
