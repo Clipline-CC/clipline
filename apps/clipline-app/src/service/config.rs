@@ -275,4 +275,23 @@ pub struct ActiveGame {
     pub name: String,
     pub exe_path: Option<PathBuf>,
     pub process_id: Option<u32>,
+    /// Creation time of `process_id`, captured when the recorder is
+    /// configured, so saves can name the exact game launch (PIDs recycle).
+    pub process_creation_time: Option<u64>,
+}
+
+/// One game launch: PID plus process creation time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameProcess {
+    pub pid: u32,
+    pub creation_time: u64,
+}
+
+impl ActiveGame {
+    pub fn process(&self) -> Option<GameProcess> {
+        Some(GameProcess {
+            pid: self.process_id?,
+            creation_time: self.process_creation_time?,
+        })
+    }
 }

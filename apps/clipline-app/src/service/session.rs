@@ -676,6 +676,7 @@ pub(super) fn emit_saved_clip(
         storage_total_bytes: status.total_bytes,
         storage_quota_bytes: status.quota_bytes,
         storage_over_quota: status.is_over_quota(),
+        game_process: opts.active_game.as_ref().and_then(ActiveGame::process),
     });
     status
 }

@@ -832,6 +832,7 @@ dependencies = [
  "clipline-events",
  "clipline-lol",
  "clipline-mp4",
+ "clipline-plugin-protocol",
  "clipline-storage",
  "clipline-test-utils",
  "httpmock",

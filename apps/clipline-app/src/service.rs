@@ -75,7 +75,8 @@ use self::session::*;
 
 pub use self::config::{
     ActiveGame, AudioChannelMode, AudioOptions, CaptureBackend, CaptureRegion, CaptureSource,
-    EncoderOption, OutputResolution, OutputResolutionBounds, PlaybackSource, RecordingMode,
+    EncoderOption, GameProcess, OutputResolution, OutputResolutionBounds, PlaybackSource,
+    RecordingMode,
     ReplayStorageOptions, VideoEncoder, available_encoder_options, encoder_label,
 };
 pub(crate) use self::encoders::ffmpeg_capabilities_cached;
@@ -132,6 +133,9 @@ pub enum Event {
         storage_total_bytes: u64,
         storage_quota_bytes: Option<u64>,
         storage_over_quota: bool,
+        /// The game launch this recorder captured (backend-only).
+        #[serde(skip)]
+        game_process: Option<GameProcess>,
     },
     StorageQuotaFull {
         total_bytes: u64,

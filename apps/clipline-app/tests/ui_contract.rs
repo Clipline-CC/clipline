@@ -8132,3 +8132,67 @@ fn review_audio_output_loads_between_player_core_and_the_review_player() {
     let player = html.find(r#"<script src="review-player.js"></script>"#).expect("review player loads");
     assert!(core < writer && writer < player, "player-core, then the writer, then the review player");
 }
+
+#[test]
+fn replays_only_supported_games_never_offer_full_session() {
+    let plugins_js = read_ui_js("settings-game-plugins.js");
+    let settings_js = read_ui_js("settings.js");
+    assert!(
+        plugins_js.contains("plugin.replays_only")
+            && plugins_js.contains("game-profile-mode-fixed"),
+        "replays-only profiles must render a fixed Replays only mode instead of the Full session choice"
+    );
+    assert!(
+        settings_js.contains("plugin && plugin.replays_only"),
+        "normalizeGamePluginSettings must clamp replays-only profiles to replays_only"
+    );
+}
+
+#[test]
+fn game_plugin_ids_matching_the_plugin_grammar_are_kept_verbatim_in_the_ui() {
+    let settings_js = read_ui_js("settings.js");
+    assert!(
+        settings_js.contains("/^[a-z0-9][a-z0-9_]{0,63}$/"),
+        "normalizeGamePluginId must keep valid plugin ids (e.g. a__b) instead of collapsing underscores"
+    );
+}
+
+#[test]
+fn cs2_settings_tab_confirms_before_writing_and_offers_rebind_browse_and_restart_notice() {
+    let plugins_js = read_ui_js("settings-game-plugins.js");
+    let html = index_html();
+    assert!(
+        plugins_js.contains(r#"cs2_gsi: { label: "Game events", pluginIds: ["cs2"] }"#),
+        "CS2 setup lives in a CS2-only settings tab"
+    );
+    assert!(
+        html.contains(r#"data-game-plugin-settings-tab="cs2_gsi""#)
+            && html.contains(r#"<dialog id="cs2-gsi-confirm-dialog""#)
+            && html.contains(r#"id="cs2-gsi-confirm-path""#),
+        "the install confirmation dialog shows the exact cfg path"
+    );
+    for command in [
+        "cs2_gsi_status",
+        "cs2_gsi_plan_install",
+        "cs2_gsi_install",
+        "cs2_gsi_rebind",
+        "cs2_gsi_browse_folder",
+        "cs2_gsi_remove_cfg",
+    ] {
+        assert!(plugins_js.contains(command), "CS2 tab must invoke {command}");
+    }
+    // Install is two-phase: plan (read-only) -> confirmation -> install(confirmed).
+    let plan = plugins_js.find(r#"invoke("cs2_gsi_plan_install""#).unwrap();
+    let confirm = plugins_js.find("confirmCs2GsiInstall(").unwrap();
+    let install = plugins_js.find(r#"invoke("cs2_gsi_install""#).unwrap();
+    assert!(plan < install && confirm < install);
+    assert!(plugins_js.contains("confirmed,"), "the user's answer is passed through");
+    assert!(
+        plugins_js.contains("restart_cs2") && plugins_js.contains("Restart Counter-Strike 2"),
+        "a running CS2 gets an explicit restart notice"
+    );
+    assert!(
+        plugins_js.contains("port_in_use") && plugins_js.contains("cs2_gsi_rebind"),
+        "port conflicts surface with a one-click rebind"
+    );
+}

@@ -393,3 +393,56 @@ fn game_id_bridge_keeps_existing_ids() {
     assert_eq!(plugin_id_for_game_id(GameId::Cs2), "cs2");
     assert_eq!(plugin_id_for_game_id(GameId::Osu), "osu");
 }
+
+const REPLAYS_ONLY_MANIFEST_JSON: &str = r#"{
+  "schema_version": 1,
+  "id": "replay_game",
+  "name": "Replay Game",
+  "summary": "Replay-only profile.",
+  "default_enabled": true,
+  "default_recording_mode": "replays_only",
+  "replays_only": true,
+  "window_match": { "exe_name": "replay.exe", "selection": "longest_title" }
+}"#;
+
+#[test]
+fn replays_only_profiles_clamp_saved_full_session_settings() {
+    let plugin = GamePlugin {
+        manifest: GameProfileManifest::from_json(REPLAYS_ONLY_MANIFEST_JSON).unwrap(),
+    };
+    let mut settings = GameSettings::default();
+    settings.plugins.insert(
+        "replay_game".into(),
+        GamePluginSettings {
+            enabled: true,
+            recording_mode: GameRecordingMode::FullSession,
+            review: Default::default(),
+        },
+    );
+
+    let effective = plugin.settings(&settings);
+
+    assert!(effective.enabled);
+    assert_eq!(effective.recording_mode, GameRecordingMode::ReplaysOnly);
+    assert!(plugin.info().replays_only, "the UI must learn the profile is replays-only");
+}
+
+#[test]
+fn replays_only_profiles_must_default_to_replays_only() {
+    let json = REPLAYS_ONLY_MANIFEST_JSON.replace(
+        r#""default_recording_mode": "replays_only""#,
+        r#""default_recording_mode": "full_session""#,
+    );
+
+    let err = GameProfileManifest::from_json(&json).unwrap_err();
+
+    assert!(err.contains("replays_only"), "{err}");
+}
+
+#[test]
+fn existing_profiles_are_not_replays_only() {
+    for plugin in all() {
+        assert!(!plugin.manifest.replays_only, "{}", plugin.id());
+        assert!(!plugin.info().replays_only, "{}", plugin.id());
+    }
+}

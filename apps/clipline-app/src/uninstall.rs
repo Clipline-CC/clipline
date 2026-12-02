@@ -54,6 +54,7 @@ struct SavedCleanupSettings {
     media_dir: Option<PathBuf>,
     replay_dir: Option<PathBuf>,
     credential_targets: Vec<String>,
+    cs2_gsi_cfg: Option<(PathBuf, String)>,
 }
 
 #[derive(Debug)]
@@ -64,6 +65,9 @@ struct CleanupPlan {
     default_media_dir: Option<PathBuf>,
     delete_recordings: bool,
     credential_targets: Vec<String>,
+    /// The CS2 GSI cfg Clipline wrote and its recorded SHA-256; removed only
+    /// while unchanged.
+    cs2_gsi_cfg: Option<(PathBuf, String)>,
 }
 
 fn cleanup_request<I, S>(args: I) -> Option<bool>
@@ -145,6 +149,7 @@ fn build_cleanup_plan(layout: &CleanupLayout, delete_recordings: bool) -> Cleanu
         default_media_dir,
         delete_recordings,
         credential_targets: settings.credential_targets,
+        cs2_gsi_cfg: settings.cs2_gsi_cfg,
     }
 }
 
@@ -194,10 +199,20 @@ fn saved_settings_from_json(value: &serde_json::Value) -> SavedCleanupSettings {
             }
         }
     }
+    let cs2_gsi_cfg = path_at("/games/cs2_gsi/installed_cfg/path")
+        .filter(|path| crate::owned_file::is_cs2_gsi_cfg_location(path))
+        .zip(
+            value
+                .pointer("/games/cs2_gsi/installed_cfg/sha256")
+                .and_then(serde_json::Value::as_str)
+                .filter(|sha256| !sha256.is_empty())
+                .map(str::to_owned),
+        );
     SavedCleanupSettings {
         media_dir: path_at("/media_dir"),
         replay_dir,
         credential_targets,
+        cs2_gsi_cfg,
     }
 }
 
@@ -321,6 +336,10 @@ fn execute_cleanup_plan_with<'a, I>(
         if let Some(default_media_dir) = plan.default_media_dir.as_deref() {
             let _ = fs::remove_dir(default_media_dir);
         }
+    }
+
+    if let Some((path, sha256)) = &plan.cs2_gsi_cfg {
+        let _ = crate::owned_file::remove_if_unchanged(path, sha256);
     }
 
     let mut seen = HashSet::new();
@@ -576,6 +595,68 @@ mod tests {
         assert!(!layout.roaming_identifier_dir.exists());
         assert!(layout.local_cache_dir.exists());
         assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn cleanup_removes_the_cs2_gsi_cfg_only_while_it_is_unchanged() {
+        use sha2::{Digest, Sha256};
+        let root = TestDir::new("clipline-uninstall", "cs2-gsi-cfg");
+        let layout = layout(root.path());
+        let cs2 = root.path().join("CS2");
+        let cfg_dir = cs2.join("game/csgo/cfg");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::create_dir_all(cs2.join("game/bin/win64")).unwrap();
+        fs::write(cs2.join("game/bin/win64/cs2.exe"), b"MZ").unwrap();
+        let ours = cfg_dir.join("gamestate_integration_clipline.cfg");
+        let content = b"\"Clipline\" { \"uri\" \"http://127.0.0.1:27893/\" }";
+        let sha256: String = Sha256::digest(content)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let settings = |path: &Path| {
+            serde_json::json!({
+                "games": { "cs2_gsi": {
+                    "port": 27893,
+                    "token": "abcdef0123456789ABCDEF",
+                    "installed_cfg": { "path": path, "sha256": sha256 }
+                }}
+            })
+            .to_string()
+        };
+
+        // Edited by the user since install: kept.
+        fs::write(&ours, b"user edited").unwrap();
+        write_settings(&layout, &settings(&ours));
+        let plan = build_cleanup_plan(&layout, false);
+        assert_eq!(plan.cs2_gsi_cfg.as_ref().map(|c| c.0.as_path()), Some(ours.as_path()));
+        execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+        assert!(ours.exists(), "a modified cfg must survive uninstall");
+
+        // Unchanged Clipline cfg: removed; sibling user cfgs untouched.
+        fs::write(&ours, content).unwrap();
+        let autoexec = cfg_dir.join("autoexec.cfg");
+        fs::write(&autoexec, b"bind x y").unwrap();
+        write_settings(&layout, &settings(&ours));
+        let plan = build_cleanup_plan(&layout, false);
+        execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+        assert!(!ours.exists(), "the unchanged Clipline cfg is removed");
+        assert!(autoexec.exists());
+
+        // Settings are user-writable: a matching hash never authorizes
+        // deleting a file outside a CS2 cfg folder or under another name.
+        let elsewhere = root.path().join("Protected");
+        fs::create_dir_all(&elsewhere).unwrap();
+        for decoy in [
+            elsewhere.join("gamestate_integration_clipline.cfg"),
+            cfg_dir.join("important.cfg"),
+        ] {
+            fs::write(&decoy, content).unwrap();
+            write_settings(&layout, &settings(&decoy));
+            let plan = build_cleanup_plan(&layout, false);
+            assert!(plan.cs2_gsi_cfg.is_none(), "{decoy:?} must not be a cleanup target");
+            execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+            assert!(decoy.exists(), "{decoy:?} must survive uninstall");
+        }
     }
 
     #[test]

@@ -10,7 +10,6 @@ use tauri::{
 use clipline_lol::LeagueQueue;
 
 use crate::games::DetectedGame;
-use crate::osu_enrichment::OsuTitleEvent;
 use crate::service::{self, Cmd, Event};
 use crate::settings::AppSettings;
 use super::*;
@@ -32,7 +31,7 @@ pub(crate) struct RuntimeInner {
     pub(crate) settings: AppSettings,
     pub(crate) lol_url: Option<String>,
     pub(crate) active_game: Option<DetectedGame>,
-    pub(crate) osu_title_events: Vec<OsuTitleEvent>,
+    pub(crate) osu_title_events: Vec<super::runtime_types::OsuTitleRecord>,
     pub(crate) last_save_request: Option<Instant>,
     /// Codecs WebView2 can decode, reported by the frontend. Drives the
     /// recorder's Automatic selection; H.264 is the always-safe default.
@@ -394,6 +393,7 @@ impl RuntimeState {
                 plugins: games.plugins.clone(),
                 custom_games,
                 ignored_steam_games: games.ignored_steam_games.clone(),
+                cs2_gsi: None,  // detection never needs the CS2 endpoint or its token
             },
             inner.recording_desired && !inner.exiting && inner.settings.league.has_gate(),
         )
@@ -457,6 +457,8 @@ impl RuntimeState {
                 name: game.name.clone(),
                 exe_path: game.exe_path.as_deref().map(PathBuf::from),
                 process_id: Some(game.process_id),
+                process_creation_time: crate::windows::process_creation_time(game.process_id)
+                    .ok(),
             });
         }
         Ok(opts)
@@ -836,6 +838,7 @@ mod tests {
                 storage_total_bytes: 42,
                 storage_quota_bytes: None,
                 storage_over_quota: false,
+                game_process: None,
             }
         ));
         let inner = state.0.lock().unwrap();

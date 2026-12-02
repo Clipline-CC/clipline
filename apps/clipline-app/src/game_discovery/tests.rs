@@ -543,3 +543,28 @@ fn steam_launch_catalog_is_manifest_only_and_matches_nested_executables() {
         steam_root.join("steamapps/common/Friendslop")
     );
 }
+
+#[test]
+fn steam_app_install_dir_reads_only_the_requested_app_manifest() {
+    let dir = TestDir::new("clipline-game-discovery", "steam-app-install-dir");
+    let library = dir.path().join("SteamLibrary");
+    let steamapps = library.join("steamapps");
+    std::fs::create_dir_all(&steamapps).unwrap();
+    std::fs::write(
+        steamapps.join("appmanifest_730.acf"),
+        r#""AppState" { "appid" "730" "name" "Counter-Strike 2" "installdir" "Counter-Strike Global Offensive" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        steamapps.join("appmanifest_999.acf"),
+        r#""AppState" { "appid" "999" "name" "Other" "installdir" "..\escape" }"#,
+    )
+    .unwrap();
+
+    assert_eq!(
+        steam_app_install_dir_in_library(&library, 730),
+        Some(steamapps.join("common").join("Counter-Strike Global Offensive"))
+    );
+    assert_eq!(steam_app_install_dir_in_library(&library, 999), None, "unsafe installdir");
+    assert_eq!(steam_app_install_dir_in_library(&library, 440), None, "absent manifest");
+}

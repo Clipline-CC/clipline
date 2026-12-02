@@ -637,6 +637,7 @@ fn clips_dir_resolved_with_probe(
                 name: "League of Legends".into(),
                 exe_path: None,
                 process_id: None,
+                process_creation_time: None,
             }),
             ..ServiceOptions::default()
         };
@@ -655,6 +656,7 @@ fn clips_dir_resolved_with_probe(
             name: "League of Legends".into(),
             exe_path: None,
             process_id: None,
+            process_creation_time: None,
         };
         let queue = clipline_lol::LeagueQueue::from_id(420);
 
@@ -687,6 +689,7 @@ fn clips_dir_resolved_with_probe(
             name: "League of Legends".into(),
             exe_path: None,
             process_id: None,
+            process_creation_time: None,
         };
         let queue = clipline_lol::LeagueQueue::from_id(420);
 
@@ -735,6 +738,7 @@ fn clips_dir_resolved_with_probe(
                 name: "Community game".into(),
                 exe_path: None,
                 process_id: None,
+                process_creation_time: None,
             }),
             ..ServiceOptions::default()
         };
@@ -1619,6 +1623,7 @@ fn clips_dir_resolved_with_probe(
             name: "Test game".into(),
             exe_path: None,
             process_id: None,
+            process_creation_time: None,
         };
 
         let newly_marked = dir.path().join("new.mp4");

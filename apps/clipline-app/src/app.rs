@@ -44,9 +44,11 @@ use diagnostics::{diagnostic_log_path, log_diagnostic};
 pub(crate) use lifecycle::{FrontendReadinessCheckpoint, FrontendReadinessState, FrontendReadyResponse, MainWindowOpenQueue, WindowLifecycleMode, WindowLifecycleSnapshot, WindowLifecycleState, ensure_foreground_microphone_test, hide_main_window, open_main_window, watchdog_should_fire};
 pub(crate) use shell::{MainWindowOpenAction, begin_close_to_tray_destroy, log_window_state, main_window_shell_state, observe_main_window_destroyed, persist_main_window_shell_pending, prepare_frontend_readiness_for_destroy, request_main_window_open, should_open_on_tray_event};
 pub(crate) use window::{CloseRequestAction, close_request_action, complete_main_window_destroyed, publish_window_lifecycle, quit_app, reconcile_native_window, request_webview_memory_target, send_main_window_to_tray};
-pub(crate) use runtime_types::{CommittedRuntimeRestart, LEAGUE_GATE_SKIP_NOTICE, LeagueGateLookup, LeagueGateResolution, LeagueGateVerdict, PreparedRuntimeRestart, PreparedServiceRestart, RecorderDiagnosticStatus, StorageDiagnosticStatus, active_game_still_configured, emit_waiting_for_game, filter_osu_title_events, game_recording_mode_changed, preserve_backend_owned_settings_fields, record_osu_title_event, recorder_should_run, stopped_status, waiting_for_game_status};
+pub(crate) use runtime_types::{CommittedRuntimeRestart, LEAGUE_GATE_SKIP_NOTICE, LeagueGateLookup, LeagueGateResolution, LeagueGateVerdict, PreparedRuntimeRestart, PreparedServiceRestart, RecorderDiagnosticStatus, StorageDiagnosticStatus, active_game_still_configured, emit_waiting_for_game, game_recording_mode_changed, osu_title_events_for_clip, preserve_backend_owned_settings_fields, record_osu_title_event, recorder_should_run, stopped_status, waiting_for_game_status};
 #[cfg(test)]
 pub(crate) use runtime_types::detected_built_in_game;
+#[cfg(test)]
+pub(crate) use runtime_types::{OsuProcessKey, OsuTitleRecord, record_osu_title_event_with};
 #[cfg(test)]
 pub(crate) use runtime_types::detected_game;
 #[cfg(test)]

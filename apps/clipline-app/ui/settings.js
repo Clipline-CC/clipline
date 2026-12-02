@@ -640,7 +640,11 @@ function normalizeGameRecordingMode(mode) {
 }
 
 function normalizeGamePluginId(raw) {
-  return String(raw || "")
+  const id = String(raw || "");
+  // Valid plugin ids are kept verbatim so distinct ids like a__b and a_b
+  // never collapse; only legacy display-style keys are normalized.
+  if (/^[a-z0-9][a-z0-9_]{0,63}$/.test(id)) return id;
+  return id
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")
@@ -653,16 +657,24 @@ function normalizeGamePluginSettings(settings, plugin = null) {
     enabled: settings && Object.prototype.hasOwnProperty.call(settings, "enabled")
       ? settings.enabled !== false
       : defaults.enabled,
-    recording_mode: normalizeGameRecordingMode(
-      settings && settings.recording_mode ? settings.recording_mode : defaults.recording_mode
-    ),
+    // Replays-only profiles (e.g. CS2, whose window persists through menus)
+    // can never record full sessions; Rust clamps too, this keeps the UI honest.
+    recording_mode: plugin && plugin.replays_only
+      ? "replays_only"
+      : normalizeGameRecordingMode(
+        settings && settings.recording_mode ? settings.recording_mode : defaults.recording_mode
+      ),
     review: normalizeGamePluginReviewSettings(settings && settings.review ? settings.review : defaults.review),
   };
 }
 
 function normalizeGamePluginSettingsMap(settings) {
   const out = {};
-  for (const [id, value] of Object.entries(settings || {})) {
+  const entries = Object.entries(settings || {});
+  // Legacy keys first, then verbatim-valid keys, so a normalized legacy key
+  // never overwrites a valid one it collides with (mirrors GameSettings::normalize).
+  const isValid = ([id]) => normalizeGamePluginId(id) === id;
+  for (const [id, value] of [...entries.filter((e) => !isValid(e)), ...entries.filter(isValid)]) {
     const cleanId = normalizeGamePluginId(id);
     if (cleanId) out[cleanId] = normalizeGamePluginSettings(value);
   }

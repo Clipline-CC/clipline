@@ -40,6 +40,9 @@ pub struct GamePluginInfo {
     pub summary: String,
     pub default_enabled: bool,
     pub default_recording_mode: GameRecordingMode,
+    /// The profile cannot record full sessions (e.g. its window persists through
+    /// menus); Settings offers no Full session choice.
+    pub replays_only: bool,
     pub default_review: GamePluginReviewSettings,
     pub event_markers: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -57,6 +60,9 @@ pub struct GameProfileManifest {
     pub summary: String,
     pub default_enabled: bool,
     pub default_recording_mode: GameRecordingMode,
+    /// Saved `full_session` settings are clamped to replays-only for this profile.
+    #[serde(default)]
+    pub replays_only: bool,
     #[serde(default)]
     pub icon: Option<GameProfileIcon>,
     pub window_match: WindowMatchRule,
@@ -86,6 +92,9 @@ impl GameProfileManifest {
         }
         if self.summary.trim().is_empty() {
             return Err("game profile summary is required".into());
+        }
+        if self.replays_only && self.default_recording_mode != GameRecordingMode::ReplaysOnly {
+            return Err("replays_only game profiles must default to replays_only recording".into());
         }
         self.window_match.validate()?;
         if let Some(event_source) = self.event_source.as_deref() {
@@ -220,12 +229,19 @@ impl GamePlugin {
         }
     }
 
+    /// Effective settings for this profile. Replays-only profiles are clamped
+    /// here, so a stale or hand-edited `full_session` never starts a session
+    /// recording no matter which caller reads the settings.
     pub fn settings(&self, settings: &GameSettings) -> GamePluginSettings {
-        settings
+        let mut effective = settings
             .plugins
             .get(self.id())
             .cloned()
-            .unwrap_or_else(|| self.default_settings())
+            .unwrap_or_else(|| self.default_settings());
+        if self.manifest.replays_only {
+            effective.recording_mode = GameRecordingMode::ReplaysOnly;
+        }
+        effective
     }
 
     #[cfg(test)]
@@ -250,6 +266,7 @@ impl GamePlugin {
             summary: self.manifest.summary.clone(),
             default_enabled: default_settings.enabled,
             default_recording_mode: default_settings.recording_mode,
+            replays_only: self.manifest.replays_only,
             default_review: default_settings.review,
             event_markers: self
                 .manifest

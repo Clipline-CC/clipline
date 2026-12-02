@@ -115,7 +115,32 @@ pub(crate) fn emit_waiting_for_game<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.emit("status", waiting_for_game_status());
 }
 
+/// One osu! launch. PIDs are recycled, so a launch is the PID plus the
+/// process creation time (the same key the recorder captures for a session).
+pub(crate) type OsuProcessKey = crate::service::GameProcess;
+
+/// An osu! window title observation bound to the launch that produced it, so
+/// a clip only ever sees titles from its own launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OsuTitleRecord {
+    pub(crate) process: OsuProcessKey,
+    pub(crate) event: OsuTitleEvent,
+}
+
 pub(crate) fn record_osu_title_event(inner: &mut RuntimeInner, detected: Option<&DetectedGame>, unix_s: i64) {
+    record_osu_title_event_with(inner, detected, unix_s, |pid| {
+        crate::windows::process_creation_time(pid).ok()
+    });
+}
+
+/// `creation_time_of` resolves a PID to its process creation time. A title
+/// whose launch cannot be identified is skipped: no title beats a wrong one.
+pub(crate) fn record_osu_title_event_with(
+    inner: &mut RuntimeInner,
+    detected: Option<&DetectedGame>,
+    unix_s: i64,
+    creation_time_of: impl FnOnce(u32) -> Option<u64>,
+) {
     const MAX_OSU_TITLE_EVENTS: usize = 512;
     let Some(game) = detected else {
         return;
@@ -130,21 +155,55 @@ pub(crate) fn record_osu_title_event(inner: &mut RuntimeInner, detected: Option<
     if title.is_empty() {
         return;
     }
+    let Some(creation_time) = creation_time_of(game.process_id) else {
+        return;
+    };
+    let process = OsuProcessKey {
+        pid: game.process_id,
+        creation_time,
+    };
+    // Dedupe per launch: a new launch showing the same title (e.g. idle
+    // "osu!") still records its own first observation.
     if inner
         .osu_title_events
         .last()
-        .is_some_and(|event| event.title == title)
+        .is_some_and(|record| record.process == process && record.event.title == title)
     {
         return;
     }
-    inner.osu_title_events.push(OsuTitleEvent {
-        unix_s,
-        title: title.to_string(),
+    inner.osu_title_events.push(OsuTitleRecord {
+        process,
+        event: OsuTitleEvent {
+            unix_s,
+            title: title.to_string(),
+        },
     });
     if inner.osu_title_events.len() > MAX_OSU_TITLE_EVENTS {
         let overflow = inner.osu_title_events.len() - MAX_OSU_TITLE_EVENTS;
         inner.osu_title_events.drain(0..overflow);
     }
+}
+
+/// Title events for a clip recorded over `[start, end]` by the recorder of
+/// osu! `launch`. Both the pre-roll window and the carried-forward start title
+/// come from that launch only, so another launch's title (earlier, or one the
+/// next launch logs before this recorder finalizes) never enters the clip.
+pub(crate) fn osu_title_events_for_clip(
+    records: &[OsuTitleRecord],
+    launch: OsuProcessKey,
+    start: i64,
+    end: i64,
+) -> Vec<OsuTitleEvent> {
+    let launch: Vec<OsuTitleEvent> = records
+        .iter()
+        .filter(|record| record.process == launch)
+        .map(|record| record.event.clone())
+        .collect();
+    crate::osu_enrichment::carry_forward_title(
+        &launch,
+        start,
+        filter_osu_title_events(&launch, start, end),
+    )
 }
 
 pub(crate) fn filter_osu_title_events(events: &[OsuTitleEvent], start: i64, end: i64) -> Vec<OsuTitleEvent> {
@@ -168,6 +227,7 @@ pub(crate) fn preserve_backend_owned_settings_fields(settings: &mut AppSettings,
     settings.cloud.uploads = backend.cloud.uploads.clone();
     settings.osu = backend.osu.clone();
     settings.games.ignored_steam_games = backend.games.ignored_steam_games.clone();
+    settings.games.cs2_gsi = backend.games.cs2_gsi.clone();
     settings.cursor_overlay_prompt_answered = backend.cursor_overlay_prompt_answered;
 }
 
@@ -343,6 +403,27 @@ mod tests {
 
         assert!(frontend.cursor_overlay_prompt_answered);
         assert!(frontend.record_cursor_overlays, "the preference itself stays the form's");
+    }
+
+    #[test]
+    fn preserve_backend_owned_settings_fields_keeps_cs2_gsi_from_backend() {
+        let mut backend = AppSettings::default();
+        backend.games.cs2_gsi = Some(crate::settings::Cs2GsiSettings {
+            port: 27893,
+            token: crate::cs2_config::GsiToken::parse("abcdef0123456789ABCDEF").unwrap(),
+            installed_cfg: Some(crate::cs2_config::InstalledCs2Cfg {
+                path: "D:\\CS2\\game\\csgo\\cfg\\gamestate_integration_clipline.cfg".into(),
+                sha256: "00ff".into(),
+            }),
+        });
+        // A whole-object UI save that never saw (or dropped) the CS2 state.
+        let mut frontend = AppSettings::default();
+        frontend.games.auto_detect = false;
+
+        preserve_backend_owned_settings_fields(&mut frontend, &backend);
+
+        assert_eq!(frontend.games.cs2_gsi, backend.games.cs2_gsi);
+        assert!(!frontend.games.auto_detect, "user preferences still apply");
     }
 
     #[test]
