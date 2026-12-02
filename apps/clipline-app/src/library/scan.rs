@@ -5,6 +5,13 @@ const MAX_GALLERY_CARD_SEARCH_CHARS: usize = 512;
 const MAX_GALLERY_FACETS: usize = 16;
 
 #[tauri::command]
+pub fn open_plugin_external_url(url: String) -> Result<(), String> {
+    let safe = crate::plugin_assets::validate_external_https_url(&url)
+        .ok_or_else(|| "external plugin links must use https://".to_string())?;
+    crate::windows::open_with_shell(std::ffi::OsStr::new(&safe), "plugin external link")
+}
+
+#[tauri::command]
 pub async fn get_clip_markers(
     path: String,
     settings: tauri::State<'_, StorageSettings>,

@@ -368,15 +368,17 @@ function gameReviewEnabledForClip(clip = currentClip) {
 function clipMarkers(clip = currentClip) {
   // User-placed bookmarks join the timeline past the game-review filter, so
   // they survive a clip with no game and any per-game marker settings.
-  return PlayerCore.withBookmarks(
-    PlayerCore.reviewTimelineMarkers(
-      rawClipMarkers(clip),
-      clipPlayerSummary(clip),
-      gameReviewSettingsForClip(clip),
-      pluginPresentationForClip(clip),
-    ),
-    rawClipBookmarks(clip),
+  const nativeMarkers = PlayerCore.reviewTimelineMarkers(
+    rawClipMarkers(clip),
+    clipPlayerSummary(clip),
+    gameReviewSettingsForClip(clip),
+    pluginPresentationForClip(clip),
   );
+  const pluginMarkers = gameReviewEnabledForClip(clip)
+    ? PlayerCore.pluginReviewMarkers(clip && clip.plugin_data_v1)
+    : [];
+  const combined = pluginMarkers.length ? [...nativeMarkers, ...pluginMarkers] : nativeMarkers;
+  return PlayerCore.withBookmarks(combined, rawClipBookmarks(clip));
 }
 
 function timelineMarkers(clip = currentClip) {
@@ -391,12 +393,16 @@ function clipPlays(clip = currentClip) {
 }
 
 function clipMatchEventMarkers(clip = currentClip) {
-  return PlayerCore.reviewMatchEventMarkers(
+  const nativeEvents = PlayerCore.reviewMatchEventMarkers(
     rawClipMarkers(clip),
     clipPlayerSummary(clip),
     gameReviewSettingsForClip(clip),
     pluginPresentationForClip(clip),
   );
+  if (nativeEvents.length) return nativeEvents;
+  return gameReviewEnabledForClip(clip)
+    ? PlayerCore.pluginReviewMarkers(clip && clip.plugin_data_v1)
+    : [];
 }
 
 function clipAudioTracks(clip = currentClip) {

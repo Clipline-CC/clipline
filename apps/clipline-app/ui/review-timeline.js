@@ -455,9 +455,16 @@ function normalizedReviewPlays() {
   const duration = Number.isFinite(currentClip?.duration_s)
     ? currentClip.duration_s
     : currentClip?.markers?.duration_s || 0;
-  if (data.playDuration !== duration) {
-    data.plays = PlayerCore.normalizedPlays(clipPlays(), duration);
+  const pluginData = currentClip ? currentClip.plugin_data_v1 : null;
+  if (data.playDuration !== duration || data.pluginData !== pluginData) {
+    const nativePlays = PlayerCore.normalizedPlays(clipPlays(), duration);
+    data.plays = nativePlays.length
+      ? nativePlays
+      : (gameReviewEnabledForClip(currentClip)
+        ? PlayerCore.pluginReviewIntervals(pluginData, duration)
+        : []);
     data.playDuration = duration;
+    data.pluginData = pluginData;
   }
   return data.plays;
 }
@@ -589,7 +596,9 @@ function renderMarkers() {
     // The marker band isn't clipped like the track, so drop glyphs that would
     // ride outside the visible window (a small margin keeps edge glyphs whole).
     if (left < -2 || left > 102) continue;
-    const style = markerStyle(m.kind, presentation);
+    const style = m.pluginMarker
+      ? { cls: m.category || "info" }
+      : markerStyle(m.kind, presentation);
     const marker = document.createElement("button");
     marker.type = "button";
     marker.className = `marker marker-${style.cls}`;
@@ -598,14 +607,20 @@ function renderMarkers() {
     // A bookmark has no actor or victim to describe — only when it happened.
     marker.setAttribute("aria-label", PlayerCore.isBookmarkMarker(m)
       ? `Bookmark @ ${m.t_s.toFixed(1)}s`
-      : `${m.kind}${m.subtype ? ` (${m.subtype})` : ""} — ${m.actor}${m.victim ? " → " + m.victim : ""} @ ${m.t_s.toFixed(1)}s`);
+      : m.pluginMarker
+        ? `${m.label || m.kind}${m.actor ? " — " + m.actor : ""}${m.victim ? " → " + m.victim : ""} @ ${m.t_s.toFixed(1)}s`
+        : `${m.kind}${m.subtype ? ` (${m.subtype})` : ""} — ${m.actor}${m.victim ? " → " + m.victim : ""} @ ${m.t_s.toFixed(1)}s`);
 
     const glyph = document.createElement("span");
     glyph.className = "glyph";
-    const img = markerImageForKind(m.kind, presentation);
+    const img = m.pluginMarker
+      ? PlayerCore.safePluginImageUrl(m.icon)
+      : markerImageForKind(m.kind, presentation);
     if (img) {
       glyph.classList.add("img");
       glyph.style.setProperty("--marker-img", `url("${img}")`);
+    } else if (m.pluginMarker && m.glyph) {
+      glyph.textContent = m.glyph;
     } else {
       glyph.innerHTML = PlayerCore.ownObjectValue(MARKER_ICONS, m.kind)
         || PlayerCore.ownObjectValue(MARKER_ICON_FALLBACK, style.cls)

@@ -8196,3 +8196,44 @@ fn cs2_settings_tab_confirms_before_writing_and_offers_rebind_browse_and_restart
         "port conflicts surface with a one-click rebind"
     );
 }
+
+#[test]
+fn plugin_status_replay_awaits_listener_before_frontend_ready_and_review_loads_detail() {
+    let main = read_ui_js("main.js");
+    let review = read_ui_js("review-player.js");
+    let rails = read_ui_js("library-rails.js");
+    let webview = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/webview.rs"),
+    )
+    .expect("read app/webview.rs");
+
+    assert!(
+        main.contains(r#"var pluginStatusListenerReady = listen("plugin-status""#),
+        "main.js must register the plugin-status listener"
+    );
+    let ready_body = js_function_body(&main, "reportFrontendReady");
+    let await_listeners = ready_body
+        .find("pluginStatusListenerReady")
+        .expect("reportFrontendReady must await pluginStatusListenerReady");
+    let invoke_ready = ready_body
+        .find(r#"invoke("frontend_ready")"#)
+        .expect("reportFrontendReady must invoke frontend_ready");
+    assert!(
+        await_listeners < invoke_ready,
+        "pluginStatusListenerReady must be awaited before invoking frontend_ready"
+    );
+    assert!(
+        webview.contains(r#"app.emit("plugin-status", runtime.plugin_status_for_replay())"#),
+        "frontend_ready must replay the latest revisioned plugin-status snapshot"
+    );
+
+    assert!(
+        review.contains(r#"invoke("get_clip_markers""#),
+        "Review open must fetch full clip markers detail via get_clip_markers"
+    );
+    assert!(
+        rails.contains("PlayerCore.safeExternalHttpsUrl(")
+            && rails.contains(r#"invoke("open_plugin_external_url""#),
+        "plugin external links must validate https:// and open only on explicit click"
+    );
+}

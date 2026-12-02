@@ -731,6 +731,28 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
     requestSelectedAudioPreview();
   }
   syncCloudClipStatus(clip);
+  if (clip && clip.path && clip.plugin_summary && clip.plugin_summary.has_detail && !clip._pluginDetailLoaded) {
+    const openGen = reviewOpenGeneration;
+    const requestedPath = clip.path;
+    invoke("get_clip_markers", { path: requestedPath })
+      .then((detail) => {
+        if (reviewOpenGeneration !== openGen || !currentClip || currentClip.path !== requestedPath) return;
+        clip._pluginDetailLoaded = true;
+        if (detail) {
+          if (detail.markers) clip.markers = detail.markers;
+          clip.plugin_data_v1 = detail.plugin_data_v1 || null;
+          cachedReviewTimelineData = null;
+          renderGameEventRail(clip);
+          renderGamePlayRail(clip);
+          renderGameMetadataPanel(clip);
+          renderPlayBlocks();
+          renderMarkers();
+        }
+      })
+      .catch((error) => {
+        console.warn("get_clip_markers failed:", error);
+      });
+  }
 }
 
 function closeReview() {

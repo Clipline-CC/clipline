@@ -115,6 +115,32 @@ var windowLifecycleListenerReady = listen("window-lifecycle", (event) => {
   applyWindowLifecycleSnapshot(event.payload);
 });
 
+var pluginStatusState = PlayerCore.createPluginStatusState();
+
+function applyPluginStatusSnapshot(snapshot) {
+  const result = PlayerCore.applyPluginStatusSnapshot(pluginStatusState, snapshot);
+  if (!result.accepted) return;
+  pluginStatusState = result.state;
+  const diag = pluginStatusState.diagnostic || "";
+  if (result.cleared) {
+    if ($("error") && $("error").dataset.pluginDiagnostic === "true") {
+      $("error").textContent = "";
+      delete $("error").dataset.pluginDiagnostic;
+    }
+  } else if (
+    diag
+    && (pluginStatusState.breaker_tripped || pluginStatusState.worker_missing_or_blocked)
+    && $("error")
+  ) {
+    $("error").textContent = diag;
+    $("error").dataset.pluginDiagnostic = "true";
+  }
+}
+
+var pluginStatusListenerReady = listen("plugin-status", (event) => {
+  applyPluginStatusSnapshot(event.payload);
+});
+
 listen("ffmpeg-install", (event) => {
   applyFfmpegInstallSnapshot(event.payload);
 });
@@ -1270,6 +1296,7 @@ function applyBuildInfo(build) {
 async function reportFrontendReady() {
   try {
     await windowLifecycleListenerReady;
+    await pluginStatusListenerReady;
     const response = await invoke("frontend_ready");
     const warnings = response && response.warnings;
     if (Array.isArray(warnings) && warnings.length) {
