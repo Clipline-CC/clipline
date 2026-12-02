@@ -207,8 +207,24 @@ pub(crate) fn apply_install(
     }
 
     let bytes = render_cfg(port, token).into_bytes();
-    // CS2 only loads `gamestate_integration_*.cfg`; the temp name never matches.
-    let tmp = dir.path().join(format!(
+    write_cfg_atomically(&plan.cfg_path, &bytes)
+        .map_err(|e| format!("could not write {}: {e}", plan.cfg_path.display()))?;
+    Ok(Some(InstallOutcome {
+        installed: InstalledCs2Cfg {
+            path: plan.cfg_path.clone(),
+            sha256: sha256_hex(&bytes),
+        },
+        restart_cs2: cs2_running,
+    }))
+}
+
+/// Replace `target` with `bytes` via a sibling temp file in the same folder.
+/// CS2 only loads `gamestate_integration_*.cfg`, so the temp name never loads.
+pub(crate) fn write_cfg_atomically(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = target
+        .parent()
+        .ok_or_else(|| std::io::Error::other("cfg path has no folder"))?;
+    let tmp = dir.join(format!(
         ".{CS2_CFG_FILE_NAME}.{}.tmp",
         uuid::Uuid::new_v4().simple()
     ));
@@ -217,21 +233,14 @@ pub(crate) fn apply_install(
         .create_new(true)
         .open(&tmp)
         .and_then(|mut file| {
-            file.write_all(&bytes)?;
+            file.write_all(bytes)?;
             file.sync_all()
         })
-        .and_then(|()| crate::windows::replace_file(&tmp, &plan.cfg_path));
-    if let Err(e) = written {
+        .and_then(|()| crate::windows::replace_file(&tmp, target));
+    if written.is_err() {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("could not write {}: {e}", plan.cfg_path.display()));
     }
-    Ok(Some(InstallOutcome {
-        installed: InstalledCs2Cfg {
-            path: plan.cfg_path.clone(),
-            sha256: sha256_hex(&bytes),
-        },
-        restart_cs2: cs2_running,
-    }))
+    written
 }
 
 /// Whether the recorded cfg is still present and unchanged.

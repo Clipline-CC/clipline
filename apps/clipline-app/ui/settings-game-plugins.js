@@ -600,9 +600,7 @@ async function runCs2GsiInstall(folder) {
     confirmed,
   });
   if (!confirmed) return;
-  if (result.port_conflict) {
-    cs2GsiNotice = `Port ${result.port} is used by another app. Choose "Use a different port", then install again.`;
-  } else if (result.installed) {
+  if (result.installed) {
     cs2GsiNotice = result.restart_cs2
       ? "Installed. Restart Counter-Strike 2 so it loads the new config."
       : "Installed. Counter-Strike 2 will send game events next time it starts.";

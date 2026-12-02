@@ -53,6 +53,22 @@ pub(crate) fn inspect(path: &Path) -> Result<FileState, String> {
     })
 }
 
+/// The bytes of a regular, non-link file of at most `MAX_OWNED_FILE_BYTES`.
+pub(crate) fn read_regular_bounded(path: &Path) -> Option<Vec<u8>> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if is_link_or_reparse_point(&metadata)
+        || !metadata.is_file()
+        || metadata.len() > MAX_OWNED_FILE_BYTES
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_OWNED_FILE_BYTES + 1).read_to_end(&mut bytes))
+        .ok()?;
+    (bytes.len() as u64 <= MAX_OWNED_FILE_BYTES).then_some(bytes)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RemoveOutcome {
     Removed,

@@ -8192,7 +8192,7 @@ fn cs2_settings_tab_confirms_before_writing_and_offers_rebind_browse_and_restart
         "a running CS2 gets an explicit restart notice"
     );
     assert!(
-        plugins_js.contains("port_conflict") && plugins_js.contains("port_in_use"),
+        plugins_js.contains("port_in_use") && plugins_js.contains("cs2_gsi_rebind"),
         "port conflicts surface with a one-click rebind"
     );
 }

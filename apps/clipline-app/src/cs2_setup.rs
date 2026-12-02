@@ -13,9 +13,11 @@ use tauri::State;
 
 use crate::app::RuntimeState;
 use crate::cs2_config::{
-    apply_install, discover_cfg_dirs, plan_install, remove_installed, status, CfgStatus,
-    Confirmation, Cs2CfgDir, ExistingCfg, GsiToken, InstallPlan, RemoveOutcome, DEFAULT_GSI_PORT,
+    apply_install, discover_cfg_dirs, plan_install, remove_installed, status,
+    write_cfg_atomically, CfgStatus, Confirmation, Cs2CfgDir, ExistingCfg, GsiToken, InstallPlan,
+    InstalledCs2Cfg, RemoveOutcome, DEFAULT_GSI_PORT,
 };
+use crate::owned_file::{inspect, read_regular_bounded, FileState};
 use crate::settings::{AppSettings, Cs2GsiSettings};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -39,12 +41,105 @@ pub(crate) struct Cs2InstallPlanView {
 pub(crate) struct Cs2InstallResult {
     /// The cfg was written (install, or rewritten by a rebind).
     pub(crate) installed: bool,
-    /// The port is held by another app; offer a rebind, nothing was written.
-    pub(crate) port_conflict: bool,
     /// CS2 is running and only reads GSI cfgs at launch.
     pub(crate) restart_cs2: bool,
     pub(crate) port: u16,
     pub(crate) cfg_path: Option<PathBuf>,
+}
+
+/// Undo for one cfg write, applied if the new settings cannot be saved, so
+/// the cfg on disk never disagrees with the persisted port and hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CfgRollback {
+    path: PathBuf,
+    written_sha256: String,
+    /// What the file held before the write; `None` if it did not exist.
+    previous: Option<Vec<u8>>,
+}
+
+impl CfgRollback {
+    /// Restores the previous bytes (or removes the new file) only while the
+    /// file is still exactly what this write produced.
+    pub(crate) fn undo(&self) -> Result<(), String> {
+        match inspect(&self.path)? {
+            FileState::Regular {
+                sha256: Some(sha256),
+            } if sha256 == self.written_sha256 => match &self.previous {
+                None => std::fs::remove_file(&self.path)
+                    .map_err(|e| format!("could not remove {}: {e}", self.path.display())),
+                Some(bytes) => write_cfg_atomically(&self.path, bytes)
+                    .map_err(|e| format!("could not restore {}: {e}", self.path.display())),
+            },
+            _ => Ok(()),
+        }
+    }
+}
+
+/// One cfg change plus what to do once the settings save succeeds or fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CfgTransaction {
+    pub(crate) result: Cs2InstallResult,
+    pub(crate) rollback: Option<CfgRollback>,
+    /// A cfg in another library to remove after the new settings are saved.
+    pub(crate) retire: Option<InstalledCs2Cfg>,
+}
+
+impl CfgTransaction {
+    fn unchanged(port: u16) -> Self {
+        Self {
+            result: Cs2InstallResult {
+                installed: false,
+                restart_cs2: false,
+                port,
+                cfg_path: None,
+            },
+            rollback: None,
+            retire: None,
+        }
+    }
+}
+
+/// Same file on a case-insensitive filesystem, or the same canonical path.
+fn same_location(left: &Path, right: &Path) -> bool {
+    left.to_string_lossy().to_lowercase() == right.to_string_lossy().to_lowercase()
+        || matches!(
+            (left.canonicalize(), right.canonicalize()),
+            (Ok(left), Ok(right)) if left == right
+        )
+}
+
+/// Write the endpoint's cfg into `dir`, capturing what it replaced.
+fn write_endpoint_cfg(
+    dir: &Cs2CfgDir,
+    endpoint: &Cs2GsiSettings,
+    installed: Option<&InstalledCs2Cfg>,
+    cs2_running: bool,
+) -> Result<(crate::cs2_config::InstallOutcome, CfgRollback), String> {
+    let plan = plan_install(dir, installed)?;
+    let previous = if plan.existing == ExistingCfg::None {
+        None
+    } else {
+        Some(read_regular_bounded(&plan.cfg_path).ok_or_else(|| {
+            format!(
+                "{} could not be backed up before replacing it",
+                plan.cfg_path.display()
+            )
+        })?)
+    };
+    let outcome = apply_install(
+        &plan,
+        Confirmation::Confirmed,
+        endpoint.port,
+        &endpoint.token,
+        cs2_running,
+    )?
+    .ok_or_else(|| "CS2 cfg write did not run".to_string())?;
+    let rollback = CfgRollback {
+        path: outcome.installed.path.clone(),
+        written_sha256: outcome.installed.sha256.clone(),
+        previous,
+    };
+    Ok((outcome, rollback))
 }
 
 /// The persisted endpoint, or a fresh one (new token, default port).
@@ -78,7 +173,7 @@ fn cfg_dir_for(cfg_path: &Path) -> Result<Cs2CfgDir, String> {
         .parent()
         .ok_or_else(|| "CS2 cfg path has no folder".to_string())?;
     let dir = Cs2CfgDir::from_user_path(parent)?;
-    if dir.cfg_file() != cfg_path {
+    if !same_location(&dir.cfg_file(), cfg_path) {
         return Err("not a Clipline CS2 cfg path".into());
     }
     Ok(dir)
@@ -106,51 +201,44 @@ pub(crate) fn plan_with(
 }
 
 /// Install after the user answered the confirmation dialog. Returns the
-/// settings to persist (`None`: nothing changed).
+/// settings to persist (`None`: nothing changed). A busy port moves to a free
+/// one before anything is written, so CS2 is never pointed at another app.
 pub(crate) fn install_with(
     current: Option<&Cs2GsiSettings>,
     cfg_path: &Path,
     confirmation: Confirmation,
     port_free: impl Fn(u16) -> bool,
+    free_port: impl FnOnce() -> Result<u16, String>,
     cs2_running: bool,
-) -> Result<(Option<Cs2GsiSettings>, Cs2InstallResult), String> {
+) -> Result<(Option<Cs2GsiSettings>, CfgTransaction), String> {
     let mut endpoint = ensure_endpoint(current);
-    let mut result = Cs2InstallResult {
-        installed: false,
-        port_conflict: false,
-        restart_cs2: false,
-        port: endpoint.port,
-        cfg_path: None,
-    };
     if confirmation == Confirmation::Declined {
-        return Ok((None, result));
+        return Ok((None, CfgTransaction::unchanged(endpoint.port)));
     }
-    // The port must be ours before the cfg points CS2 at it.
     if !port_free(endpoint.port) {
-        result.port_conflict = true;
-        return Ok((None, result));
+        endpoint.port = free_port()?;
     }
     let dir = cfg_dir_for(cfg_path)?;
-    let plan = plan_install(&dir, endpoint.installed_cfg.as_ref())?;
-    let outcome = apply_install(
-        &plan,
-        Confirmation::Confirmed,
-        endpoint.port,
-        &endpoint.token,
-        cs2_running,
-    )?
-    .ok_or_else(|| "CS2 cfg install did not run".to_string())?;
-    // One installed cfg at a time: retire an unchanged cfg in another library.
-    if let Some(previous) = endpoint.installed_cfg.take() {
-        if previous.path != outcome.installed.path {
-            let _ = remove_installed(&previous);
-        }
-    }
-    result.installed = true;
-    result.restart_cs2 = outcome.restart_cs2;
-    result.cfg_path = Some(outcome.installed.path.clone());
+    let (outcome, rollback) =
+        write_endpoint_cfg(&dir, &endpoint, endpoint.installed_cfg.as_ref(), cs2_running)?;
+    // One installed cfg at a time; an unchanged cfg in another library is
+    // retired only after the new settings are saved.
+    let retire = endpoint
+        .installed_cfg
+        .take()
+        .filter(|previous| !same_location(&previous.path, &outcome.installed.path));
+    let txn = CfgTransaction {
+        result: Cs2InstallResult {
+            installed: true,
+            restart_cs2: outcome.restart_cs2,
+            port: endpoint.port,
+            cfg_path: Some(outcome.installed.path.clone()),
+        },
+        rollback: Some(rollback),
+        retire,
+    };
     endpoint.installed_cfg = Some(outcome.installed);
-    Ok((Some(endpoint), result))
+    Ok((Some(endpoint), txn))
 }
 
 /// Move the endpoint to `new_port`, atomically rewriting Clipline's own
@@ -159,18 +247,12 @@ pub(crate) fn rebind_with(
     current: Option<&Cs2GsiSettings>,
     new_port: u16,
     cs2_running: bool,
-) -> Result<(Cs2GsiSettings, Cs2InstallResult), String> {
+) -> Result<(Cs2GsiSettings, CfgTransaction), String> {
     let mut endpoint = current
         .cloned()
         .ok_or_else(|| "CS2 game events are not set up yet".to_string())?;
     endpoint.port = new_port;
-    let mut result = Cs2InstallResult {
-        installed: false,
-        port_conflict: false,
-        restart_cs2: false,
-        port: new_port,
-        cfg_path: None,
-    };
+    let mut txn = CfgTransaction::unchanged(new_port);
     if let Some(installed) = endpoint.installed_cfg.clone() {
         match status(&installed) {
             CfgStatus::Missing => endpoint.installed_cfg = None,
@@ -182,23 +264,36 @@ pub(crate) fn rebind_with(
             }
             CfgStatus::Current => {
                 let dir = cfg_dir_for(&installed.path)?;
-                let plan = plan_install(&dir, Some(&installed))?;
-                let outcome = apply_install(
-                    &plan,
-                    Confirmation::Confirmed,
-                    new_port,
-                    &endpoint.token,
-                    cs2_running,
-                )?
-                .ok_or_else(|| "CS2 cfg rewrite did not run".to_string())?;
-                result.installed = true;
-                result.restart_cs2 = outcome.restart_cs2;
-                result.cfg_path = Some(outcome.installed.path.clone());
+                let (outcome, rollback) =
+                    write_endpoint_cfg(&dir, &endpoint, Some(&installed), cs2_running)?;
+                txn.result.installed = true;
+                txn.result.restart_cs2 = outcome.restart_cs2;
+                txn.result.cfg_path = Some(outcome.installed.path.clone());
+                txn.rollback = Some(rollback);
                 endpoint.installed_cfg = Some(outcome.installed);
             }
         }
     }
-    Ok((endpoint, result))
+    Ok((endpoint, txn))
+}
+
+/// Persist a cfg transaction: undo the cfg write if the save fails, retire
+/// an old cfg only once the save succeeded.
+fn commit_cfg_transaction(
+    state: &RuntimeState,
+    update: impl FnOnce(Option<&Cs2GsiSettings>) -> Result<(Option<Cs2GsiSettings>, CfgTransaction), String>,
+) -> Result<Cs2InstallResult, String> {
+    let txn = state.update_cs2_gsi_with(update, AppSettings::save, |txn: &CfgTransaction| {
+        if let Some(rollback) = &txn.rollback {
+            if let Err(e) = rollback.undo() {
+                tracing::warn!(event = "cs2_gsi_cfg_rollback_failed", error = %e);
+            }
+        }
+    })?;
+    if let Some(retired) = &txn.retire {
+        let _ = remove_installed(retired);
+    }
+    Ok(txn.result)
 }
 
 fn cs2_running() -> bool {
@@ -246,30 +341,25 @@ pub(crate) fn cs2_gsi_install(
         Confirmation::Declined
     };
     let running = cs2_running();
-    state.update_cs2_gsi_with(
-        |current| {
-            install_with(
-                current,
-                Path::new(&cfg_path),
-                confirmation,
-                crate::cs2_gsi::loopback_port_free,
-                running,
-            )
-        },
-        AppSettings::save,
-    )
+    commit_cfg_transaction(&state, |current| {
+        install_with(
+            current,
+            Path::new(&cfg_path),
+            confirmation,
+            crate::cs2_gsi::loopback_port_free,
+            crate::cs2_gsi::free_loopback_port,
+            running,
+        )
+    })
 }
 
 #[tauri::command]
 pub(crate) fn cs2_gsi_rebind(state: State<'_, RuntimeState>) -> Result<Cs2InstallResult, String> {
     let new_port = crate::cs2_gsi::free_loopback_port()?;
     let running = cs2_running();
-    state.update_cs2_gsi_with(
-        |current| {
-            rebind_with(current, new_port, running).map(|(next, result)| (Some(next), result))
-        },
-        AppSettings::save,
-    )
+    commit_cfg_transaction(&state, |current| {
+        rebind_with(current, new_port, running).map(|(next, txn)| (Some(next), txn))
+    })
 }
 
 #[tauri::command]
@@ -298,6 +388,7 @@ pub(crate) fn cs2_gsi_remove_cfg(state: State<'_, RuntimeState>) -> Result<Cs2Gs
             }
         },
         AppSettings::save,
+        |_| {},
     )?;
     Ok(cs2_gsi_status(state))
 }

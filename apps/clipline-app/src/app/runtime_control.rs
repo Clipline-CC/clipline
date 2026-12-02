@@ -323,13 +323,15 @@ impl RuntimeState {
 
     /// Backend-owned CS2 GSI endpoint updates. `update` sees the current
     /// endpoint and returns the one to persist (`None`: unchanged) plus a
-    /// result; nothing is committed in memory unless the save succeeds.
+    /// result; nothing is committed in memory unless the save succeeds, and
+    /// `rollback` undoes `update`'s side effects (the cfg write) if it fails.
     pub(crate) fn update_cs2_gsi_with<T>(
         &self,
         update: impl FnOnce(
             Option<&crate::settings::Cs2GsiSettings>,
         ) -> Result<(Option<crate::settings::Cs2GsiSettings>, T), String>,
         save: impl FnOnce(&AppSettings) -> Result<(), String>,
+        rollback: impl FnOnce(&T),
     ) -> Result<T, String> {
         let _save_guard = CLOUD_SETTINGS_SAVE_LOCK
             .lock()
@@ -340,7 +342,10 @@ impl RuntimeState {
             return Ok(result);
         };
         next.games.cs2_gsi = Some(updated);
-        save(&next)?;
+        if let Err(e) = save(&next) {
+            rollback(&result);
+            return Err(e);
+        }
         let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
         inner.settings.games.cs2_gsi = next.games.cs2_gsi;
         Ok(result)
@@ -1057,5 +1062,36 @@ mod tests {
         assert!(state
             .osu_title_events_for_window(Some(40), Some(121), None)
             .is_empty());
+    }
+    #[test]
+    fn cs2_gsi_update_rolls_back_and_commits_nothing_when_the_save_fails() {
+        let state = RuntimeState::new(AppSettings::default(), None);
+        let endpoint = crate::cs2_setup::ensure_endpoint(None);
+        let rolled_back = std::cell::Cell::new(false);
+
+        let err = state
+            .update_cs2_gsi_with(
+                |_| Ok((Some(endpoint.clone()), 7)),
+                |_| Err("disk full".into()),
+                |result: &i32| {
+                    assert_eq!(*result, 7);
+                    rolled_back.set(true);
+                },
+            )
+            .unwrap_err();
+
+        assert!(err.contains("disk full"));
+        assert!(rolled_back.get(), "the cfg write is undone when settings cannot be saved");
+        assert!(state.settings().games.cs2_gsi.is_none());
+
+        let ok = state
+            .update_cs2_gsi_with(
+                |_| Ok((Some(endpoint.clone()), 8)),
+                |_| Ok(()),
+                |_: &i32| panic!("no rollback after a successful save"),
+            )
+            .unwrap();
+        assert_eq!(ok, 8);
+        assert_eq!(state.settings().games.cs2_gsi, Some(endpoint));
     }
 }
