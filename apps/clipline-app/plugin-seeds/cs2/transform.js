@@ -224,6 +224,19 @@ function createPlugin() {
     state.active_round_num = null;
   }
 
+  // Attach an outcome that arrived after the round already closed on its first
+  // result snapshot (on a later `over` heartbeat or on `gameover`). Times are
+  // omitted, so the closed round's boundaries are left untouched.
+  function attachLateOutcome(state, outputs, outcomeBadge) {
+    if (!state.over_round_id || !outcomeBadge) return;
+    outputs.push({
+      op: "upsert_interval",
+      id: state.over_round_id,
+      title: "Round " + state.over_round_num,
+      badges: [outcomeBadge],
+    });
+  }
+
   function trackRoundInterval(state, outputs, payload, tS, roundOutcome) {
     const map = payload && payload.map;
     const round = payload && payload.round;
@@ -240,15 +253,10 @@ function createPlugin() {
         state.over_round_id = state.active_round_id;
         state.over_round_num = state.active_round_num;
         closeActiveRound(state, outputs, tS, roundOutcome);
-      } else if (state.over_round_id && roundOutcome) {
+      } else {
         // Result-screen heartbeats never move the closed round; they only
         // attach an outcome that arrived after the first result snapshot.
-        outputs.push({
-          op: "upsert_interval",
-          id: state.over_round_id,
-          title: "Round " + state.over_round_num,
-          badges: [roundOutcome],
-        });
+        attachLateOutcome(state, outputs, roundOutcome);
       }
       // No active round means we joined on the result screen: the round was
       // never seen live and its number is ambiguous, so no interval is made.
@@ -480,7 +488,15 @@ function createPlugin() {
       }
 
       if (state.in_match && !matchRunning) {
-        closeActiveRound(state, outputs, tS, roundOutcomeBadge);
+        if (state.active_round_id) {
+          closeActiveRound(state, outputs, tS, roundOutcomeBadge);
+        } else {
+          // The final round closed on its first result snapshot; the winner
+          // may only arrive now, on `gameover`.
+          attachLateOutcome(state, outputs, roundOutcomeBadge);
+        }
+        state.over_round_id = null;
+        state.over_round_num = null;
         state.in_match = false;
         outputs.push({ op: "end_match" });
       }

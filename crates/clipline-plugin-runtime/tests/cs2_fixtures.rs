@@ -515,3 +515,30 @@ fn joining_during_the_result_screen_records_no_phantom_round_interval() {
     let data = replay_fixture(&replayed, None, None).plugin_data;
     assert!(data.intervals.is_empty(), "{:?}", data.intervals);
 }
+
+#[test]
+fn final_round_outcome_arriving_on_gameover_is_attached_to_the_closed_round() {
+    let lines = fixture_lines("bomb-defuse.jsonl");
+    let mut over_without_winner: serde_json::Value = serde_json::from_str(&lines[2]).unwrap();
+    over_without_winner["round"]
+        .as_object_mut()
+        .unwrap()
+        .remove("win_team");
+    let mut gameover: serde_json::Value = serde_json::from_str(&lines[2]).unwrap();
+    gameover["map"]["phase"] = serde_json::json!("gameover");
+    let replayed = vec![
+        lines[0].clone(),
+        lines[1].clone(),
+        over_without_winner.to_string(),
+        gameover.to_string(),
+    ];
+    let data = replay_fixture(&replayed, None, None).plugin_data;
+
+    let round = interval(&data, "round-5");
+    assert_eq!(
+        round.t_end_s,
+        Some(2.0),
+        "closed at the first over snapshot"
+    );
+    assert_eq!(round.badges, vec!["Won (CT)".to_string()]);
+}
