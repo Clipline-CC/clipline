@@ -88,6 +88,7 @@ fn replay_fixture(
         let res = rt
             .step(StepInput {
                 now_unix_ms: 1_700_000_000_000 + (idx as i64) * 500,
+                step_seq: idx as u64 + 1,
                 obs_recording_s: obs_s,
                 telemetry_dropped: drop_at_step == Some(idx),
                 state_json: &state,
@@ -95,7 +96,12 @@ fn replay_fixture(
             })
             .unwrap_or_else(|e| panic!("step {idx} failed: {e}"));
         state = res.state_json.get().to_string();
-        let log_ops: Vec<_> = res.outputs.iter().cloned().map(StepOutputOp::into_log_op).collect();
+        let log_ops: Vec<_> = res
+            .outputs
+            .iter()
+            .cloned()
+            .map(StepOutputOp::into_log_op)
+            .collect();
         log.apply_ops(&log_ops, obs_s, obs_s, DEFAULT_CLOCK_SKEW_TOLERANCE_S);
         all_ops.extend(res.outputs);
     }
@@ -122,9 +128,15 @@ fn bundled_cs2_manifest_declares_replays_only_and_png_asset() {
     assert_eq!(manifest["remote_image_origins"], serde_json::json!([]));
     assert_eq!(manifest["assets"]["icon"], "assets/icon.png");
 
-    let icon_path = cs2_manifest_path().parent().unwrap().join("assets/icon.png");
+    let icon_path = cs2_manifest_path()
+        .parent()
+        .unwrap()
+        .join("assets/icon.png");
     let icon_bytes = std::fs::read(&icon_path).expect("read CS2 icon.png");
-    assert!(icon_bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "icon must be valid PNG");
+    assert!(
+        icon_bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "icon must be valid PNG"
+    );
 }
 
 #[test]
@@ -151,7 +163,10 @@ fn casual_round_fixture_is_stripped_of_auth_and_matches_exact_checkpoint_story()
         .filter(|op| matches!(op, StepOutputOp::EndMatch))
         .count();
     assert_eq!((starts, ends), (1, 1));
-    assert!(matches!(outcome.all_ops.last(), Some(StepOutputOp::EndMatch)));
+    assert!(matches!(
+        outcome.all_ops.last(),
+        Some(StepOutputOp::EndMatch)
+    ));
 
     let data = &outcome.plugin_data;
     let count_kind = |k: &str| data.markers.iter().filter(|m| m.kind == k).count();
@@ -210,9 +225,16 @@ fn casual_round_fixture_is_stripped_of_auth_and_matches_exact_checkpoint_story()
     // Card, metadata, facets, and round intervals describe LocalPlayer on CT (3/1/1, Inferno).
     let card = data.card.as_ref().expect("card snapshot populated");
     assert_eq!(card.title, "Inferno");
-    assert!(card.subtitle.as_deref().unwrap_or("").contains("LocalPlayer"));
+    assert!(card
+        .subtitle
+        .as_deref()
+        .unwrap_or("")
+        .contains("LocalPlayer"));
     assert!(card.subtitle.as_deref().unwrap_or("").contains("CT"));
-    assert!(card.stats.iter().any(|s| s.label == "K/D/A" && s.value == "3/1/1"));
+    assert!(card
+        .stats
+        .iter()
+        .any(|s| s.label == "K/D/A" && s.value == "3/1/1"));
     assert!(data
         .facets
         .iter()
@@ -408,4 +430,88 @@ fn deterministic_state_rehydration_across_fresh_contexts_is_byte_identical() {
         serde_json::to_string(&continuous.plugin_data).unwrap(),
         "restarting Boa context mid-replay must yield byte-identical PluginDataV1"
     );
+}
+
+fn interval<'a>(data: &'a PluginDataV1, id: &str) -> &'a clipline_events::PluginInterval {
+    data.intervals
+        .iter()
+        .find(|i| i.id == id)
+        .unwrap_or_else(|| panic!("interval {id} missing from {:?}", data.intervals))
+}
+
+#[test]
+fn casual_round_intervals_close_on_the_first_over_snapshot_even_when_map_round_advances() {
+    // Replay time is idx * 0.5 + 1.0. Round 10 goes live at line 6 (4.0 s); CS2
+    // advances map.round on its first `over` snapshot at line 15 (8.5 s); Round 11
+    // enters freeze time at line 25 (13.5 s) and the match ends at line 91 (46.5 s).
+    let data = replay_fixture(&fixture_lines("casual-round.jsonl"), None, None).plugin_data;
+
+    let round10 = interval(&data, "round-10");
+    assert_eq!(round10.t_start_s, 4.0);
+    assert_eq!(
+        round10.t_end_s,
+        Some(8.5),
+        "round ends at its result, not the next freeze"
+    );
+    // The recording joins mid-round as a spectator, so the local team (and with
+    // it the outcome) is unknown until the first self post after Round 10 ends.
+    assert!(round10.badges.is_empty(), "{:?}", round10.badges);
+
+    let round11 = interval(&data, "round-11");
+    assert_eq!(round11.t_start_s, 13.5);
+    assert_eq!(round11.t_end_s, Some(46.5));
+    assert_eq!(round11.badges, vec!["Lost (T)".to_string()]);
+    assert_eq!(data.intervals.len(), 2, "{:?}", data.intervals);
+}
+
+#[test]
+fn repeated_over_heartbeats_never_rewrite_a_completed_round() {
+    let lines = fixture_lines("bomb-defuse.jsonl");
+    // Duplicate the `over` result snapshot (line 2) several times before the match ends.
+    let replayed: Vec<String> = [0, 1, 2, 2, 2, 3]
+        .iter()
+        .map(|&i| lines[i].clone())
+        .collect();
+    let data = replay_fixture(&replayed, None, None).plugin_data;
+
+    let round = interval(&data, "round-5");
+    assert_eq!(round.t_start_s, 1.0);
+    assert_eq!(round.t_end_s, Some(2.0));
+    assert_eq!(round.badges, vec!["Won (CT)".to_string()]);
+    assert_eq!(data.intervals.len(), 1, "{:?}", data.intervals);
+}
+
+#[test]
+fn round_outcome_arriving_on_a_later_over_heartbeat_is_attached_without_moving_the_round() {
+    let lines = fixture_lines("bomb-defuse.jsonl");
+    let mut early_over: serde_json::Value = serde_json::from_str(&lines[2]).unwrap();
+    early_over["round"]
+        .as_object_mut()
+        .unwrap()
+        .remove("win_team");
+    let replayed = vec![
+        lines[0].clone(),
+        lines[1].clone(),
+        early_over.to_string(),
+        lines[2].clone(),
+        lines[3].clone(),
+    ];
+    let data = replay_fixture(&replayed, None, None).plugin_data;
+
+    let round = interval(&data, "round-5");
+    assert_eq!(round.t_start_s, 1.0);
+    assert_eq!(
+        round.t_end_s,
+        Some(2.0),
+        "closed at the first over snapshot"
+    );
+    assert_eq!(round.badges, vec!["Won (CT)".to_string()]);
+}
+
+#[test]
+fn joining_during_the_result_screen_records_no_phantom_round_interval() {
+    let lines = fixture_lines("bomb-defuse.jsonl");
+    let replayed = vec![lines[2].clone(), lines[2].clone(), lines[3].clone()];
+    let data = replay_fixture(&replayed, None, None).plugin_data;
+    assert!(data.intervals.is_empty(), "{:?}", data.intervals);
 }

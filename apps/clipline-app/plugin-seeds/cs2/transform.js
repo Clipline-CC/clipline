@@ -49,6 +49,8 @@ function createPlugin() {
       death_emitted_this_round: false,
       active_round_id: null,
       active_round_num: null,
+      over_round_id: null,
+      over_round_num: null,
       last_snapshot_sig: null,
       last_map_name: "",
     };
@@ -69,6 +71,8 @@ function createPlugin() {
       death_emitted_this_round: Boolean(s && s.death_emitted_this_round),
       active_round_id: (s && typeof s.active_round_id === "string") ? s.active_round_id : null,
       active_round_num: (s && typeof s.active_round_num === "number") ? s.active_round_num : null,
+      over_round_id: (s && typeof s.over_round_id === "string") ? s.over_round_id : null,
+      over_round_num: (s && typeof s.over_round_num === "number") ? s.over_round_num : null,
       last_snapshot_sig: (s && typeof s.last_snapshot_sig === "string") ? s.last_snapshot_sig : null,
       last_map_name: (s && typeof s.last_map_name === "string") ? s.last_map_name : "",
     };
@@ -229,22 +233,30 @@ function createPlugin() {
 
     const roundId = "round-" + roundNum;
     if (round.phase === "over") {
-      if (state.active_round_id === roundId) {
+      // CS2 may advance `map.round` on the very first result snapshot, so the
+      // round that just ended is the *active* one, not the one `map.round`
+      // now names. Close it by its stored id the first time the result shows.
+      if (state.active_round_id) {
+        state.over_round_id = state.active_round_id;
+        state.over_round_num = state.active_round_num;
         closeActiveRound(state, outputs, tS, roundOutcome);
-      } else if (!state.active_round_id) {
+      } else if (state.over_round_id && roundOutcome) {
+        // Result-screen heartbeats never move the closed round; they only
+        // attach an outcome that arrived after the first result snapshot.
         outputs.push({
           op: "upsert_interval",
-          id: roundId,
-          t_start_recording_s: tS,
-          t_end_recording_s: tS,
-          title: "Round " + roundNum,
-          badges: roundOutcome ? [roundOutcome] : [],
-          estimated: false,
-          exportable: true,
+          id: state.over_round_id,
+          title: "Round " + state.over_round_num,
+          badges: [roundOutcome],
         });
       }
+      // No active round means we joined on the result screen: the round was
+      // never seen live and its number is ambiguous, so no interval is made.
+      // The round_won / round_lost marker still records the outcome.
       return;
     }
+    state.over_round_id = null;
+    state.over_round_num = null;
 
     if (state.active_round_id && state.active_round_id !== roundId) {
       closeActiveRound(state, outputs, tS, roundOutcome);
@@ -313,6 +325,8 @@ function createPlugin() {
         state.death_emitted_this_round = false;
         state.active_round_id = null;
         state.active_round_num = null;
+        state.over_round_id = null;
+        state.over_round_num = null;
         state.last_snapshot_sig = null;
         state.last_map_name = payload && payload.map && typeof payload.map.name === "string"
           ? payload.map.name
