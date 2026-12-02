@@ -99,13 +99,27 @@ impl StorageSettings {
     }
 }
 
+fn deserialize_optional_league_queue_lenient<'de, D>(
+    deserializer: D,
+) -> Result<Option<clipline_lol::LeagueQueue>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<serde_json::Value> = serde::Deserialize::deserialize(deserializer)?;
+    Ok(raw.and_then(|value| serde_json::from_value(value).ok()))
+}
+
 /// The game a clip's session folder is attributed to (see
 /// `clipline-session.json`). Drives the library's per-clip game icon.
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct ClipGame {
     pub id: String,
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_league_queue_lenient"
+    )]
     pub queue: Option<clipline_lol::LeagueQueue>,
 }
 

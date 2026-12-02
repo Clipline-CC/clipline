@@ -158,6 +158,11 @@ pub struct ClipMarkers {
     /// and defaulted so sidecars written before bookmarks existed still read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bookmarks: Vec<ClipBookmark>,
+    /// Opaque plugin-authored data section (v1 schema frozen in M2). Kept as raw
+    /// JSON on the general reader so unsupported, high-precision, or malformed
+    /// plugin data never fails sidecar parsing or loses numeric precision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_data: Option<Box<serde_json::value::RawValue>>,
 }
 
 impl MarkerLog {
@@ -256,6 +261,7 @@ impl MarkerLog {
             plays: Vec::new(),
             markers,
             bookmarks,
+            plugin_data: None,
         }
     }
 }
@@ -545,6 +551,7 @@ mod tests {
             selected_audio_track_ids: None,
             markers: Vec::new(),
             bookmarks: Vec::new(),
+            plugin_data: None,
             plays: vec![ClipPlay {
                 game_id: GameId::Osu,
                 source: "osu_api".into(),

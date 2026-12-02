@@ -131,7 +131,7 @@ pub(crate) fn push_clips_from(
         let size_mb = meta
             .map(|m| m.len() as f64 / (1024.0 * 1024.0))
             .unwrap_or(0.0);
-        let raw_markers = util::read_markers_raw(&path).map(filter_review_markers);
+        let raw_markers = read_scan_markers(&path);
         let clip_metadata = read_clip_metadata(&path).unwrap_or_default();
         let duration_s = raw_markers
             .as_ref()
@@ -169,6 +169,13 @@ pub(crate) fn push_clips_from(
         });
     }
     Ok(())
+}
+
+/// Read review markers for a Library scan, recovering audio tracks and any
+/// saved audio selection (`selected_audio_track_ids: []`) when an unfamiliar
+/// legacy marker kind prevents full typed `ClipMarkers` deserialization.
+fn read_scan_markers(path: &Path) -> Option<ClipMarkers> {
+    util::read_markers_or_audio_fallback(path).map(filter_review_markers)
 }
 
 /// Fall back to the game named in a clip's markers when its session folder has
@@ -339,6 +346,7 @@ mod tests {
                 selected_audio_track_ids: None,
                 plays: Vec::new(),
                 markers: vec![marker(1.0)],
+                plugin_data: None,
             };
             std::fs::write(
                 clip.with_extension("markers.json"),
@@ -376,6 +384,48 @@ mod tests {
                 .expect("queue metadata should survive the library scan");
             assert_eq!(queue.id, 420);
             assert_eq!(queue.label, "Ranked Solo/Duo");
+        }
+        #[test]
+        fn list_clips_tolerates_unknown_league_queue_category_and_future_plugin_data() {
+            let dir = TestDir::new("clipline-library", "unknown-queue-future-plugin");
+            let media = dir.path().join("media");
+            let session = media.join("future-match");
+            let clip = session.join("session_1.mp4");
+            touch_mp4(&clip);
+            std::fs::write(
+                session.join("clipline-session.json"),
+                r#"{
+                  "id":"league_of_legends",
+                  "name":"League of Legends",
+                  "queue":{"id":9999,"category":"future-unknown-mode","label":"Future Mode"}
+                }"#,
+            )
+            .unwrap();
+            std::fs::write(
+                clip.with_extension("markers.json"),
+                r#"{
+                  "recording_start_s": 0.0,
+                  "duration_s": 30.0,
+                  "selected_audio_track_ids": [],
+                  "markers": [],
+                  "plugin_data": { "schema_version": 99, "future": true }
+                }"#,
+            )
+            .unwrap();
+
+            let clips = list_clips_from_dir(media).unwrap().clips;
+            let game = clips[0]
+                .game
+                .as_ref()
+                .expect("unknown queue category must not drop session game attribution");
+            assert_eq!(game.id, "league_of_legends");
+            assert_eq!(game.name, "League of Legends");
+            assert!(game.queue.is_none());
+            let markers = clips[0].markers.as_ref().expect("markers should parse");
+            assert_eq!(markers.selected_audio_track_ids, Some(Vec::new()));
+            let plugin_data: serde_json::Value =
+                serde_json::from_str(markers.plugin_data.as_ref().unwrap().get()).unwrap();
+            assert_eq!(plugin_data["schema_version"], 99);
         }
         #[test]
         fn list_clips_treats_discovered_steam_game_meta_as_opaque_strings() {
@@ -469,5 +519,73 @@ mod tests {
                 "Library listing is a read path and must not restage or delete session folders"
             );
             assert!(keep.exists());
+        }
+        #[test]
+        fn list_clips_preserves_saved_mute_with_unknown_marker_kind() {
+            let dir = TestDir::new("clipline-library", "scan-mute-unknown-marker");
+            let clip = dir.path().join("clip.mp4");
+            std::fs::write(&clip, two_real_opus_audio_mp4()).unwrap();
+            let sidecar = clip.with_extension("markers.json");
+            std::fs::write(
+                &sidecar,
+                r#"{
+                  "recording_start_s": 0.0,
+                  "duration_s": 12.0,
+                  "markers": [{ "t_s": 3.0, "kind": "SomeUnknownFutureKind", "game_id": "SomeFutureGame" }]
+                }"#,
+            )
+            .unwrap();
+
+            audio_selection::set_clip_audio_selection_file(&clip, Vec::new()).unwrap();
+
+            let clips = list_clips_from_dir(dir.path().to_path_buf()).unwrap().clips;
+            let markers = clips[0]
+                .markers
+                .as_ref()
+                .expect("scan must recover saved audio selection when marker kinds are unknown");
+            assert_eq!(markers.selected_audio_track_ids, Some(Vec::new()));
+            assert_eq!(markers.audio_tracks.len(), 2);
+            let on_disk = std::fs::read_to_string(&sidecar).unwrap();
+            assert!(on_disk.contains("SomeUnknownFutureKind"));
+        }
+        #[test]
+        fn audio_preview_share_and_upload_match_scan_track_ids_with_unknown_marker_kind() {
+            let dir = TestDir::new("clipline-library", "audio-resolvers-unknown-marker");
+            let clip = dir.path().join("clip.mp4");
+            std::fs::write(&clip, two_real_opus_audio_mp4()).unwrap();
+            let sidecar = clip.with_extension("markers.json");
+            std::fs::write(
+                &sidecar,
+                r#"{
+                  "recording_start_s": 0.0,
+                  "duration_s": 12.0,
+                  "audio_tracks": [
+                    { "id": "playback:0", "track_index": 0, "label": "Game", "kind": "playback_endpoint" },
+                    { "id": "microphone", "track_index": 1, "label": "Mic", "kind": "microphone" }
+                  ],
+                  "selected_audio_track_ids": ["microphone"],
+                  "markers": [{ "t_s": 3.0, "kind": "SomeUnknownFutureKind", "game_id": "SomeFutureGame" }]
+                }"#,
+            )
+            .unwrap();
+
+            let selected = vec!["microphone".to_string()];
+            let clips = list_clips_from_dir(dir.path().to_path_buf()).unwrap().clips;
+            let scanned = clips[0].markers.as_ref().unwrap();
+            assert_eq!(scanned.selected_audio_track_ids, Some(selected.clone()));
+
+            let preview = audio_sidecars::resolve_audio_sidecar_tracks(&clip, &selected).unwrap();
+            assert_eq!(preview.len(), 1);
+            assert_eq!(preview[0].audio_track_id, "microphone");
+            assert_eq!(preview[0].audio_stream_index, 1);
+
+            let share_mode = share::clipboard_share_export_mode(&clip, Some(&selected)).unwrap();
+            assert_eq!(share_mode, Some(ShareAudioExportMode::Remux(vec![1])));
+
+            let upload_markers = util::read_markers_or_audio_fallback(&clip).unwrap();
+            assert_eq!(
+                util::selected_audio_track_indices(&upload_markers, &selected).unwrap(),
+                vec![1]
+            );
         }
 }

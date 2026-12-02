@@ -2,6 +2,7 @@
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::files::{
     CLIP_OWNERSHIP_MARKER_SUFFIX, OSU_ENRICHMENT_SUFFIX, clip_sidecar_path,
@@ -10,6 +11,7 @@ use crate::files::{
 use crate::files::remove_file_if_exists;
 use crate::lock_session_mutations;
 pub(crate) const SESSION_META_FILE: &str = "clipline-session.json";
+static SESSION_META_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Return the metadata sidecar that proves Clipline owns `path`.
 ///
@@ -111,10 +113,127 @@ pub fn write_session_metadata(
         Err(error) if error.kind() == ErrorKind::NotFound => {},
         Err(error) => return Err(error),
     }
-    let mut file = fs::OpenOptions::new().write(true).create_new(!replace_existing)
-        .create(replace_existing).truncate(replace_existing).open(path)?;
-    file.write_all(bytes)?;
+    write_session_metadata_atomically(session_dir, &path, bytes, replace_existing)?;
     Ok(true)
+}
+
+/// Read-modify-write Clipline's session attribution file under the same lock
+/// used by emptied-session cleanup. Returns `false` when an existing file was
+/// kept because `replace_existing` is `false`.
+pub fn update_session_metadata<F>(
+    session_dir: &Path,
+    replace_existing: bool,
+    max_existing_bytes: u64,
+    update: F,
+) -> io::Result<bool>
+where
+    F: FnOnce(Option<&[u8]>) -> io::Result<Vec<u8>>,
+{
+    use std::io::Read;
+
+    let _guard = lock_session_mutations();
+    validate_session_directory(session_dir)?;
+    let path = session_dir.join(SESSION_META_FILE);
+    let existing = match fs::symlink_metadata(&path) {
+        Ok(metadata) if !metadata.is_file() || crate::files::is_link_or_reparse_point(&metadata) => {
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                "refusing linked session metadata",
+            ));
+        }
+        Ok(_) if !replace_existing => return Ok(false),
+        Ok(_) => {
+            let file = fs::File::open(&path)?;
+            let mut bytes = Vec::new();
+            file.take(max_existing_bytes.saturating_add(1))
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > max_existing_bytes {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "session metadata exceeds size limit",
+                ));
+            }
+            Some(bytes)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let next = update(existing.as_deref())?;
+    write_session_metadata_atomically(session_dir, &path, &next, replace_existing)?;
+    Ok(true)
+}
+
+fn write_session_metadata_atomically(
+    session_dir: &Path,
+    target: &Path,
+    bytes: &[u8],
+    replace_existing: bool,
+) -> io::Result<()> {
+    write_session_metadata_atomically_with(
+        session_dir,
+        target,
+        bytes,
+        replace_existing,
+        |from, to| fs::rename(from, to),
+    )
+}
+
+fn write_session_metadata_atomically_with(
+    session_dir: &Path,
+    target: &Path,
+    bytes: &[u8],
+    replace_existing: bool,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    if !replace_existing {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(target)?;
+        let write_result = (|| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })();
+        if let Err(error) = write_result {
+            drop(file);
+            let _ = fs::remove_file(target);
+            return Err(error);
+        }
+        return Ok(());
+    }
+
+    let (tmp_path, mut file) = create_session_meta_temp(session_dir)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        rename(&tmp_path, target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    result
+}
+
+fn create_session_meta_temp(session_dir: &Path) -> io::Result<(PathBuf, fs::File)> {
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let counter = SESSION_META_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = session_dir.join(format!("{SESSION_META_FILE}.tmp.{pid}.{counter}"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        ErrorKind::AlreadyExists,
+        "could not allocate a unique temporary session metadata file",
+    ))
 }
 
 fn validate_session_directory(dir: &Path) -> io::Result<()> {
@@ -268,5 +387,80 @@ fn full_session_reservation_waits_for_cleanup_lock_before_creating_the_folder() 
     drop(file);
     worker.join().unwrap();
     assert!(recording.is_file());
+}
+
+#[test]
+fn update_session_metadata_replaces_atomically_without_leaving_temp_debris() {
+    let dir = TestDir::new("clipline-storage", "session-meta-atomic-update");
+    let session = dir.path().join("2026-12-01 18-00");
+    fs::create_dir_all(&session).unwrap();
+    let meta = session.join(SESSION_META_FILE);
+
+    assert!(
+        update_session_metadata(&session, false, 1024, |existing| {
+            assert!(existing.is_none());
+            Ok(br#"{"id":"cs2","custom":1}"#.to_vec())
+        })
+        .unwrap()
+    );
+    assert!(
+        !update_session_metadata(&session, false, 1024, |_| {
+            panic!("should not invoke update when replace_existing is false and file exists")
+        })
+        .unwrap()
+    );
+    assert!(
+        update_session_metadata(&session, true, 1024, |existing| {
+            assert_eq!(existing, Some(br#"{"id":"cs2","custom":1}"#.as_slice()));
+            Err(io::Error::other("simulated update failure"))
+        })
+        .is_err()
+    );
+    assert_eq!(fs::read(&meta).unwrap(), br#"{"id":"cs2","custom":1}"#);
+
+    assert!(
+        update_session_metadata(&session, true, 1024, |existing| {
+            assert_eq!(existing, Some(br#"{"id":"cs2","custom":1}"#.as_slice()));
+            Ok(br#"{"id":"cs2","custom":1,"queue":{"id":420}}"#.to_vec())
+        })
+        .unwrap()
+    );
+    assert_eq!(
+        fs::read(&meta).unwrap(),
+        br#"{"id":"cs2","custom":1,"queue":{"id":420}}"#
+    );
+    let entries: Vec<_> = fs::read_dir(&session)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec![SESSION_META_FILE.to_string()]);
+}
+
+#[test]
+fn failed_session_metadata_rename_preserves_original_and_removes_temp_file() {
+    let dir = TestDir::new("clipline-storage", "session-meta-rename-failure");
+    let session = dir.path().join("2026-12-01 18-01");
+    fs::create_dir_all(&session).unwrap();
+    let meta = session.join(SESSION_META_FILE);
+    fs::write(&meta, br#"{"id":"cs2","keep":true}"#).unwrap();
+
+    let err = write_session_metadata_atomically_with(
+        &session,
+        &meta,
+        br#"{"id":"cs2","keep":false}"#,
+        true,
+        |tmp, _| {
+            assert!(tmp.is_file(), "temp file must be written before rename");
+            Err(io::Error::other("simulated rename failure"))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Other);
+    assert_eq!(fs::read(&meta).unwrap(), br#"{"id":"cs2","keep":true}"#);
+    let entries: Vec<_> = fs::read_dir(&session)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec![SESSION_META_FILE.to_string()]);
 }
 }

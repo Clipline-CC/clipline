@@ -27,20 +27,47 @@ pub(crate) fn set_clip_audio_selection_file(
     audio_track_ids: Vec<String>,
 ) -> Result<Vec<String>, String> {
     let _guard = crate::gc::lock_clip_mutations();
-    let mut markers = util::markers_with_inferred_audio_tracks(source, util::read_markers_checked(source)?)
+    let target = source.with_extension("markers.json");
+    let existing = util::read_sidecar_bytes_bounded(&target)?;
+    let parsed_audio = existing
+        .as_deref()
+        .map(|bytes| {
+            clipline_events::extract_audio_metadata(bytes)
+                .map_err(|error| format!("parse sidecar {target:?}: {error}"))
+        })
+        .transpose()?;
+    let had_audio_tracks = parsed_audio
+        .as_ref()
+        .is_some_and(|view| !view.audio_tracks.is_empty());
+    let had_valid_duration = parsed_audio
+        .as_ref()
+        .is_some_and(|view| view.duration_s.is_finite() && view.duration_s > 0.0);
+    let mut audio = util::audio_view_with_inferred_tracks(source, parsed_audio)
         .ok_or_else(|| "this clip has no selectable audio tracks".to_string())?;
-    if markers.audio_tracks.is_empty() {
+    if audio.audio_tracks.is_empty() {
         return Err("this clip has no selectable audio tracks".into());
     }
-    if !markers.duration_s.is_finite() || markers.duration_s <= 0.0 {
-        markers.duration_s = clipline_mp4::movie_duration_s_file(source)
+    if !had_valid_duration {
+        audio.duration_s = clipline_mp4::movie_duration_s_file(source)
             .map_err(|error| format!("inspect clip duration: {error}"))?
             .filter(|duration| duration.is_finite() && *duration > 0.0)
             .ok_or_else(|| "this clip has no valid duration".to_string())?;
     }
-    let _ = util::selected_audio_track_indices(&markers, &audio_track_ids)?;
-    markers.selected_audio_track_ids = Some(audio_track_ids.clone());
-    write_marker_sidecar_atomically(source, &markers)?;
+    let _ = util::selected_audio_track_indices_from_tracks(&audio.audio_tracks, &audio_track_ids)?;
+    let bytes = clipline_events::patch_marker_sidecar_bytes(existing.as_deref(), |object| {
+        if !had_valid_duration {
+            object.insert_serialize("duration_s", &audio.duration_s)?;
+        }
+        if !had_audio_tracks {
+            object.insert_serialize("audio_tracks", &audio.audio_tracks)?;
+        }
+        object.insert_serialize("selected_audio_track_ids", &audio_track_ids)?;
+        Ok(())
+    })?;
+    if bytes.len() as u64 > util::MAX_JSON_SIDECAR_BYTES {
+        return Err("sidecar exceeds size limit".into());
+    }
+    write_marker_sidecar_bytes_atomically(source, &bytes)?;
     Ok(audio_track_ids)
 }
 
@@ -48,8 +75,12 @@ pub(crate) fn write_marker_sidecar_atomically(
     source: &Path,
     markers: &ClipMarkers,
 ) -> Result<(), String> {
-    let target = source.with_extension("markers.json");
     let bytes = util::serialize_json_sidecar(markers)?;
+    write_marker_sidecar_bytes_atomically(source, &bytes)
+}
+
+fn write_marker_sidecar_bytes_atomically(source: &Path, bytes: &[u8]) -> Result<(), String> {
+    let target = source.with_extension("markers.json");
     let tmp = crate::settings::persistence::sibling_tmp_path(&target)?;
     let result = (|| {
         let mut file = std::fs::OpenOptions::new()
@@ -57,7 +88,7 @@ pub(crate) fn write_marker_sidecar_atomically(
             .create_new(true)
             .open(&tmp)
             .map_err(|error| format!("create marker sidecar: {error}"))?;
-        file.write_all(&bytes)
+        file.write_all(bytes)
             .map_err(|error| format!("write marker sidecar: {error}"))?;
         file.sync_all()
             .map_err(|error| format!("sync marker sidecar: {error}"))?;
@@ -100,6 +131,7 @@ mod tests {
             plays: Vec::new(),
             markers: Vec::new(),
             bookmarks: Vec::new(),
+            plugin_data: None,
         };
         std::fs::write(
             source.with_extension("markers.json"),
@@ -169,5 +201,76 @@ mod tests {
             std::fs::read(source.with_extension("markers.json")).unwrap(),
             before
         );
+    }
+
+    #[test]
+    fn audio_selection_patches_in_place_preserving_plugin_data_track_fields_nested_bookmarks_and_extra_keys() {
+        let dir = TestDir::new("clipline-library", "lossless-audio-selection");
+        let source = dir.path().join("clip.mp4");
+        std::fs::write(&source, b"mp4").unwrap();
+        let sidecar = r#"{
+            "recording_start_s": 0.0,
+            "duration_s": 10.0,
+            "audio_tracks": [
+                { "id": "playback:0", "track_index": 0, "label": "Game", "kind": "playback_endpoint", "language": "en" },
+                { "id": "playback:1", "track_index": 1, "label": "Chat", "kind": "playback_endpoint" }
+            ],
+            "markers": [],
+            "bookmarks": [{ "t_s": 4.0, "label": "clutch" }],
+            "plugin_data": {
+                "schema_version": 99,
+                "huge_id": 170141183460469231731687303715884105727,
+                "overflow": 1e400,
+                "nested": { "keep": true }
+            },
+            "future_key": "keep-me"
+        }"#;
+        std::fs::write(source.with_extension("markers.json"), sidecar).unwrap();
+
+        set_clip_audio_selection_file(&source, Vec::new()).unwrap();
+
+        let raw = std::fs::read_to_string(source.with_extension("markers.json")).unwrap();
+        assert!(raw.contains("170141183460469231731687303715884105727"));
+        assert!(raw.contains("1e400"));
+        assert!(raw.contains(r#""language": "en""#));
+        assert!(raw.contains(r#""label": "clutch""#));
+        assert!(raw.contains(r#""future_key": "keep-me""#));
+        let parsed = util::read_markers_raw(&source).unwrap();
+        assert_eq!(parsed.selected_audio_track_ids, Some(Vec::new()));
+    }
+
+    #[test]
+    fn audio_selection_backfills_missing_markers_and_rejects_corrupt_core_fields() {
+        let dir = TestDir::new("clipline-library", "partial-and-corrupt-audio-selection");
+        let source = dir.path().join("clip.mp4");
+        std::fs::write(&source, b"mp4").unwrap();
+        let sidecar = source.with_extension("markers.json");
+
+        std::fs::write(
+            &sidecar,
+            r#"{
+                "duration_s": 10.0,
+                "audio_tracks": [
+                    { "id": "playback:0", "track_index": 0, "label": "Game", "kind": "playback_endpoint" }
+                ]
+            }"#,
+        )
+        .unwrap();
+        set_clip_audio_selection_file(&source, Vec::new()).unwrap();
+        let parsed = util::read_markers_raw(&source).unwrap();
+        assert!(parsed.markers.is_empty());
+        assert_eq!(parsed.selected_audio_track_ids, Some(Vec::new()));
+
+        let corrupt = br#"{
+            "recording_start_s": 0.0,
+            "duration_s": 10.0,
+            "audio_tracks": [
+                { "id": "playback:0", "track_index": 0, "label": "Game", "kind": "playback_endpoint" }
+            ],
+            "markers": "not-an-array"
+        }"#;
+        std::fs::write(&sidecar, corrupt).unwrap();
+        assert!(set_clip_audio_selection_file(&source, Vec::new()).is_err());
+        assert_eq!(std::fs::read(&sidecar).unwrap(), corrupt);
     }
 }

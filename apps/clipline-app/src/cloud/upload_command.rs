@@ -57,7 +57,7 @@ pub async fn upload_clip_to_cloud<R: Runtime>(
             if meta.len() == 0 {
                 return Err("clip file is empty".into());
             }
-            let markers = crate::util::read_markers_raw(&target);
+            let markers = crate::util::read_markers_or_audio_fallback(&target);
             Ok::<_, String>((target, media_root, cloud, command, meta, markers))
         })
         .await

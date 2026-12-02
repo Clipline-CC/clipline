@@ -156,67 +156,7 @@ pub(crate) fn filter_review_markers(mut markers: ClipMarkers) -> ClipMarkers {
     markers
 }
 
-pub(crate) fn has_marker_sidecar_content(markers: &ClipMarkers) -> bool {
-    !markers.markers.is_empty()
-        || !markers.bookmarks.is_empty()
-        || markers.player_summary.is_some()
-        || !markers.audio_tracks.is_empty()
-        || markers.selected_audio_track_ids.is_some()
-        || !markers.plays.is_empty()
-}
-
-pub(crate) fn crop_markers(markers: &ClipMarkers, start_s: f64, end_s: f64) -> ClipMarkers {
-    let cropped = markers
-        .markers
-        .iter()
-        .filter(|m| m.t_s >= start_s && m.t_s < end_s)
-        .map(|m| ClipMarker {
-            t_s: m.t_s - start_s,
-            event: m.event.clone(),
-        })
-        .collect();
-    let plays = markers
-        .plays
-        .iter()
-        .filter_map(|play| crop_play(play, start_s, end_s))
-        .collect();
-    let bookmarks = markers
-        .bookmarks
-        .iter()
-        .filter(|bookmark| bookmark.t_s >= start_s && bookmark.t_s < end_s)
-        .map(|bookmark| ClipBookmark {
-            t_s: bookmark.t_s - start_s,
-        })
-        .collect();
-    ClipMarkers {
-        recording_start_s: markers.recording_start_s + start_s,
-        duration_s: end_s - start_s,
-        player_summary: markers.player_summary.clone(),
-        audio_tracks: markers.audio_tracks.clone(),
-        selected_audio_track_ids: markers.selected_audio_track_ids.clone(),
-        plays,
-        markers: cropped,
-        bookmarks,
-    }
-}
-
-pub(crate) fn crop_play(play: &ClipPlay, start_s: f64, end_s: f64) -> Option<ClipPlay> {
-    if let Some(play_end_s) = play.t_end_s {
-        if play_end_s <= start_s || play.t_start_s >= end_s {
-            return None;
-        }
-        let mut cropped = play.clone();
-        cropped.t_start_s = play.t_start_s.max(start_s) - start_s;
-        cropped.t_end_s = Some(play_end_s.min(end_s) - start_s);
-        Some(cropped)
-    } else if play.t_start_s >= start_s && play.t_start_s < end_s {
-        let mut cropped = play.clone();
-        cropped.t_start_s -= start_s;
-        Some(cropped)
-    } else {
-        None
-    }
-}
+pub(crate) use clipline_events::{crop_markers, has_marker_sidecar_content};
 
 pub(crate) fn export_markers_for_range(
     source: &Path,
@@ -236,6 +176,7 @@ pub(crate) fn export_markers_for_range(
         markers.plays.clear();
         markers.markers.clear();
         markers.bookmarks.clear();
+        markers.plugin_data = None;
     }
     let cropped = crop_markers(&markers, start_s, end_s);
     Ok(has_marker_sidecar_content(&cropped).then_some(cropped))
@@ -563,6 +504,7 @@ mod tests {
             plays: Vec::new(),
             markers: vec![marker(0.25), marker(0.75), marker(1.25)],
             bookmarks: vec![ClipBookmark { t_s: 0.75 }],
+            plugin_data: None,
         };
         std::fs::write(
             source.with_extension("markers.json"),
@@ -737,6 +679,7 @@ mod tests {
                 selected_audio_track_ids: None,
                 plays: Vec::new(),
                 markers: vec![marker(0.5), marker(1.5), marker(2.5)],
+                plugin_data: None,
             };
 
             let cropped = crop_markers(&markers, 1.0, 2.0);
@@ -770,6 +713,7 @@ mod tests {
                     ClipBookmark { t_s: 1.5 },
                     ClipBookmark { t_s: 2.0 },
                 ],
+                plugin_data: None,
             };
 
             let cropped = crop_markers(&markers, 1.0, 2.0);
@@ -817,6 +761,7 @@ mod tests {
                     marker_with(8.0, EventKind::FirstBrick, true),
                     marker_with(9.0, EventKind::Ace, true),
                 ],
+                plugin_data: None,
             };
 
             let filtered = filter_review_markers(markers);
@@ -869,6 +814,7 @@ mod tests {
                 selected_audio_track_ids: None,
                 plays: Vec::new(),
                 markers: Vec::new(),
+                plugin_data: None,
             };
 
             assert!(has_marker_sidecar_content(&markers));
@@ -884,6 +830,7 @@ mod tests {
                 selected_audio_track_ids: None,
                 plays: Vec::new(),
                 markers: Vec::new(),
+                plugin_data: None,
             };
 
             assert!(!has_marker_sidecar_content(&markers));
@@ -899,6 +846,7 @@ mod tests {
                 selected_audio_track_ids: None,
                 plays: vec![osu_play(2.0, Some(8.0), "score-1")],
                 markers: Vec::new(),
+                plugin_data: None,
             };
 
             assert!(has_marker_sidecar_content(&markers));
@@ -917,6 +865,7 @@ mod tests {
                 selected_audio_track_ids: None,
                 plays: vec![osu_play(2.0, Some(8.0), "score-1")],
                 markers: Vec::new(),
+                plugin_data: None,
             };
             std::fs::write(
                 source.with_extension("markers.json"),
@@ -927,6 +876,37 @@ mod tests {
             assert!(export_markers_for_range(&source, 2.0, 8.0, false)
                 .unwrap()
                 .is_none());
+        }
+        #[test]
+        fn export_markers_drops_opaque_plugin_data_and_preserves_explicit_mute() {
+            let dir = TestDir::new("clipline-library", "export-future-plugin-mute");
+            let source = dir.path().join("session.mp4");
+            std::fs::write(&source, b"mp4").unwrap();
+            std::fs::write(
+                source.with_extension("markers.json"),
+                r#"{
+                  "recording_start_s": 0.0,
+                  "duration_s": 10.0,
+                  "audio_tracks": [
+                    { "id": "playback:0", "track_index": 0, "label": "Game", "kind": "playback_endpoint" }
+                  ],
+                  "selected_audio_track_ids": [],
+                  "markers": [],
+                  "plugin_data": { "schema_version": 99, "markers": [{ "t_s": 5.0 }] }
+                }"#,
+            )
+            .unwrap();
+
+            for include_markers in [true, false] {
+                let cropped = export_markers_for_range(&source, 1.0, 4.0, include_markers)
+                    .unwrap()
+                    .expect("explicit mute keeps sidecar content");
+                assert!(
+                    cropped.plugin_data.is_none(),
+                    "opaque plugin_data must be dropped on trim (include_markers={include_markers})"
+                );
+                assert_eq!(cropped.selected_audio_track_ids, Some(Vec::new()));
+            }
         }
         #[test]
         fn crop_markers_keeps_and_clamps_overlapping_plays() {
@@ -944,6 +924,7 @@ mod tests {
                     osu_play(8.0, Some(12.0), "after"),
                 ],
                 markers: Vec::new(),
+                plugin_data: None,
             };
 
             let cropped = crop_markers(&markers, 4.0, 6.0);
@@ -976,6 +957,7 @@ mod tests {
                 selected_audio_track_ids: Some(vec!["microphone".into()]),
                 plays: Vec::new(),
                 markers: Vec::new(),
+                plugin_data: None,
             };
 
             assert!(has_marker_sidecar_content(&markers));

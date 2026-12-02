@@ -74,6 +74,7 @@ pub(crate) fn write_audio_track_markers(source: &Path, tracks: Vec<(&str, u32, &
         selected_audio_track_ids: None,
         plays: Vec::new(),
         markers: Vec::new(),
+        plugin_data: None,
     };
     std::fs::write(
         source.with_extension("markers.json"),

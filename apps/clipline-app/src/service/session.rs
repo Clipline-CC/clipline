@@ -112,21 +112,24 @@ pub(super) fn write_session_game_meta(
     league_queue: Option<&LeagueQueue>,
 ) {
     let Some(game) = active_game else { return };
-    let mut doc = serde_json::json!({ "id": game.identity.id(), "name": game.name });
-    if let Some(queue) = league_queue {
-        doc["queue"] = serde_json::json!(queue);
-    }
-    match serde_json::to_string(&doc) {
-        Ok(json) => {
-            if let Err(e) = write_session_metadata(
-                session_dir,
-                json.as_bytes(),
-                league_queue.is_some(),
-            ) {
-                tracing::warn!(event = "session_game_metadata_write_failed", error = %e);
-            }
-        }
-        Err(e) => tracing::warn!(event = "session_game_metadata_serialize_failed", error = %e),
+    let result = update_session_metadata(
+        session_dir,
+        league_queue.is_some(),
+        crate::util::MAX_JSON_SIDECAR_BYTES,
+        |existing| {
+            clipline_events::patch_json_object_bytes(existing, |object| {
+                object.insert_serialize("id", &game.identity.id())?;
+                object.insert_serialize("name", &game.name)?;
+                if let Some(queue) = league_queue {
+                    object.insert_serialize("queue", queue)?;
+                }
+                Ok(())
+            })
+            .map_err(std::io::Error::other)
+        },
+    );
+    if let Err(e) = result {
+        tracing::warn!(event = "session_game_metadata_write_failed", error = %e);
     }
 }
 

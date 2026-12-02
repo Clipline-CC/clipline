@@ -290,6 +290,8 @@ fn is_clipline_sidecar_debris(name: &str) -> bool {
         || [".tmp", ".clipline-osu-tmp"]
             .iter()
             .any(|tag| strip_numbered_suffix(name, tag, 2).is_some_and(is_clip_sidecar_filename))
+        || strip_numbered_suffix(name, ".tmp", 2)
+            .is_some_and(|stem| stem.eq_ignore_ascii_case(SESSION_META_FILE))
         || strip_ascii_suffix(name, ".osu-enrichment.rename.tmp").is_some()
         || strip_ascii_suffix(name, ".osu-enrichment.rename.backup").is_some()
         || is_legacy_upload_payload(name)
@@ -600,6 +602,7 @@ mod tests {
             "clip.osu-enrichment.rename.tmp",
             "clip.osu-enrichment.rename.backup",
             "clip.mp4.clipline-upload-123-4.tmp",
+            "clipline-session.json.tmp.123.4",
         ] {
             std::fs::write(session.join(name), b"interrupted write").unwrap();
         }
