@@ -10,7 +10,7 @@ use boa_engine::module::{Module, ModuleLoader, Referrer};
 use boa_engine::object::JsObject;
 use boa_engine::property::Attribute;
 use boa_engine::vm::RuntimeLimits;
-use boa_engine::{js_string, Context, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Source};
+use boa_engine::{js_string, Context, JsNativeError, JsResult, JsString, JsValue, Source};
 use clipline_plugin_protocol::{
     ConsoleEntry, StepOutputOp, MAX_BUNDLE_BYTES, MAX_EVENT_BYTES, MAX_OUTPUTS_PER_STEP,
     MAX_STATE_BYTES,
@@ -18,7 +18,7 @@ use clipline_plugin_protocol::{
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use crate::console::ConsoleCapture;
+use crate::sandbox;
 
 struct RejectingModuleLoader;
 
@@ -84,6 +84,10 @@ impl Default for RuntimeConfig {
 #[derive(Debug, Clone)]
 pub struct StepInput<'a> {
     pub now_unix_ms: i64,
+    /// Monotonic step sequence owned by the host (the supervisor's `req_id`).
+    /// `Math.random()` is reseeded from `(rng_seed, step_seq)` at the start of
+    /// every step, so a respawned worker reproduces the same random stream.
+    pub step_seq: u64,
     pub obs_recording_s: f64,
     pub telemetry_dropped: bool,
     pub state_json: &'a str,
@@ -100,8 +104,7 @@ pub struct PluginStepResult {
 pub struct PluginRuntime {
     context: Context,
     job_executor: Rc<StrictSyncJobExecutor>,
-    console: ConsoleCapture,
-    now_unix_ms: Rc<Cell<i64>>,
+    rng_seed: u64,
     initial_state_json: Box<RawValue>,
 }
 
@@ -242,25 +245,16 @@ impl PluginRuntime {
         }
         context.set_runtime_limits(limits);
 
-        let console = ConsoleCapture::new();
-        console
-            .install(&mut context)
-            .map_err(|e| format!("install console: {e}"))?;
-
-        let clock_cell = Rc::new(Cell::new(now_unix_ms));
-        let rng_cell = Rc::new(Cell::new(if rng_seed == 0 {
-            0x9E37_79B9_7F4A_7C15
-        } else {
-            rng_seed
-        }));
-        install_determinism_and_hardening(&mut context, clock_cell.clone(), rng_cell)?;
+        sandbox::install(&mut context, now_unix_ms, rng_seed)
+            .map_err(|e| format!("install sandbox: {e}"))?;
+        install_determinism_and_hardening(&mut context)?;
 
         context
             .eval(Source::from_bytes(INVOKER_HELPER_JS))
             .map_err(|e| format!("install plugin invoker: {e}"))?;
 
         job_executor.reset();
-        console.clear();
+        sandbox::clear_console(&context);
 
         let eval_val = context
             .eval(Source::from_bytes(bundle_js))
@@ -294,8 +288,7 @@ impl PluginRuntime {
         Ok(Self {
             context,
             job_executor,
-            console,
-            now_unix_ms: clock_cell,
+            rng_seed,
             initial_state_json,
         })
     }
@@ -318,9 +311,13 @@ impl PluginRuntime {
             ));
         }
 
-        self.now_unix_ms.set(input.now_unix_ms);
+        sandbox::begin_step(
+            &self.context,
+            input.now_unix_ms,
+            self.rng_seed,
+            input.step_seq,
+        )?;
         self.job_executor.reset();
-        self.console.clear();
 
         let step_fn = get_global_fn(&mut self.context, "__cliplineStep")?;
         let args = [
@@ -364,36 +361,18 @@ impl PluginRuntime {
         Ok(PluginStepResult {
             state_json: envelope.state,
             outputs: envelope.outputs,
-            console: self.console.take(),
+            console: sandbox::take_console(&self.context),
         })
     }
 
     pub fn take_console(&self) -> Vec<ConsoleEntry> {
-        self.console.take()
+        sandbox::take_console(&self.context)
     }
 }
 
-fn install_determinism_and_hardening(
-    context: &mut Context,
-    clock: Rc<Cell<i64>>,
-    rng_state: Rc<Cell<u64>>,
-) -> Result<(), String> {
-    // SAFETY: `clock` and `rng_state` hold primitive `Cell`s, no `Gc` handles.
-    let now_fn = unsafe {
-        NativeFunction::from_closure(move |_this, _args, _ctx| Ok(JsValue::from(clock.get() as f64)))
-    };
-    let rand_fn = unsafe {
-        NativeFunction::from_closure(move |_this, _args, _ctx| {
-            // SplitMix64 step -> 53-bit IEEE-754 uniform float in [0, 1).
-            let mut z = rng_state.get().wrapping_add(0x9E37_79B9_7F4A_7C15);
-            rng_state.set(z);
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            let bits = (z ^ (z >> 31)) >> 11;
-            let unit = (bits as f64) * (1.0 / ((1u64 << 53) as f64));
-            Ok(JsValue::from(unit))
-        })
-    };
+fn install_determinism_and_hardening(context: &mut Context) -> Result<(), String> {
+    let now_fn = sandbox::host_now_fn();
+    let rand_fn = sandbox::host_random_fn();
 
     let bootstrap_fn = context
         .eval(Source::from_bytes(SANDBOX_BOOTSTRAP_JS))
@@ -434,10 +413,7 @@ fn ensure_sync_clean(
     executor: &StrictSyncJobExecutor,
     phase: &str,
 ) -> Result<(), String> {
-    if value
-        .as_object()
-        .is_some_and(|obj| obj.is::<Promise>())
-    {
+    if value.as_object().is_some_and(|obj| obj.is::<Promise>()) {
         return Err(format!("{phase} must not return a Promise"));
     }
     if executor.count() > 0 {
@@ -499,6 +475,7 @@ mod tests {
         let res = rt
             .step(StepInput {
                 now_unix_ms: 1_700_000_001_000,
+                step_seq: 1,
                 obs_recording_s: 4.5,
                 telemetry_dropped: false,
                 state_json: r#"{"count":0}"#,
@@ -545,6 +522,7 @@ mod tests {
         let r1 = rt1
             .step(StepInput {
                 now_unix_ms: 1_700_000_123_456,
+                step_seq: 1,
                 obs_recording_s: 1.0,
                 telemetry_dropped: false,
                 state_json: "{}",
@@ -554,6 +532,7 @@ mod tests {
         let r2 = rt2
             .step(StepInput {
                 now_unix_ms: 1_700_000_123_456,
+                step_seq: 1,
                 obs_recording_s: 1.0,
                 telemetry_dropped: false,
                 state_json: "{}",
@@ -598,6 +577,7 @@ mod tests {
         assert!(rt_dyn
             .step(StepInput {
                 now_unix_ms: 1_700_000_000_000,
+                step_seq: 1,
                 obs_recording_s: 1.0,
                 telemetry_dropped: false,
                 state_json: "{}",
@@ -619,6 +599,7 @@ mod tests {
         assert!(rt1
             .step(StepInput {
                 now_unix_ms: 1_700_000_000_000,
+                step_seq: 1,
                 obs_recording_s: 1.0,
                 telemetry_dropped: false,
                 state_json: "{}",
@@ -640,6 +621,7 @@ mod tests {
         assert!(rt2
             .step(StepInput {
                 now_unix_ms: 1_700_000_000_000,
+                step_seq: 1,
                 obs_recording_s: 1.0,
                 telemetry_dropped: false,
                 state_json: "{}",
@@ -655,7 +637,11 @@ mod tests {
                 return {
                     init() { return { sum: 0, seq: 0 }; },
                     step(state, event, meta) {
-                        const next = { sum: state.sum + event.v, seq: state.seq + 1 };
+                        const next = {
+                            sum: state.sum + event.v,
+                            seq: state.seq + 1,
+                            rnd: Math.random(),
+                        };
                         return {
                             state: next,
                             outputs: [{
@@ -682,6 +668,7 @@ mod tests {
             let res = continuous
                 .step(StepInput {
                     now_unix_ms: 1_700_000_000_000 + (i as i64) * 1000,
+                    step_seq: i as u64 + 1,
                     obs_recording_s: i as f64,
                     telemetry_dropped: false,
                     state_json: &cont_state,
@@ -700,6 +687,7 @@ mod tests {
             let res = part1
                 .step(StepInput {
                     now_unix_ms: 1_700_000_000_000 + (i as i64) * 1000,
+                    step_seq: i as u64 + 1,
                     obs_recording_s: i as f64,
                     telemetry_dropped: false,
                     state_json: &split_state,
@@ -717,6 +705,7 @@ mod tests {
             let res = part2
                 .step(StepInput {
                     now_unix_ms: 1_700_000_000_000 + (i as i64) * 1000,
+                    step_seq: i as u64 + 1,
                     obs_recording_s: i as f64,
                     telemetry_dropped: false,
                     state_json: &split_state,

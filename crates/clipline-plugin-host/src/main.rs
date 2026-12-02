@@ -207,6 +207,7 @@ fn run_worker() -> Result<(), String> {
                 }
                 match runtime.step(StepInput {
                     now_unix_ms,
+                    step_seq: req_id,
                     obs_recording_s,
                     telemetry_dropped,
                     state_json: state_json.get(),

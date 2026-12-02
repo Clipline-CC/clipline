@@ -593,3 +593,35 @@ fn missing_worker_executable_fails_launch_with_actionable_diagnostic() {
     assert!(diag.contains("Reinstall Clipline"), "{diag}");
     assert!(diag.contains("Recording continues normally"), "{diag}");
 }
+
+#[test]
+fn math_random_stream_is_identical_across_real_worker_respawns() {
+    let bundle = r#"
+function createPlugin() {
+  return {
+    init() { return { draws: [] }; },
+    step(state) {
+      return { state: { draws: state.draws.concat([Math.random()]) }, outputs: [] };
+    }
+  };
+}
+"#;
+    let run = |kill_before: Option<usize>| -> String {
+        let mut sup = PluginSupervisor::new(make_spec(bundle, SupervisorTimeouts::default()));
+        for i in 0..4usize {
+            if kill_before == Some(i) {
+                sup.kill_active_worker_for_test();
+            }
+            sup.step(1_700_000_000_000 + i as i64, i as f64, false, "{}")
+                .unwrap_or_else(|e| panic!("step {i}: {e}"));
+        }
+        let state = sup.committed_state_json().unwrap().to_string();
+        sup.shutdown();
+        state
+    };
+    assert_eq!(
+        run(None),
+        run(Some(2)),
+        "a respawned worker must continue the same Math.random() stream"
+    );
+}

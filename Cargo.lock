@@ -966,6 +966,7 @@ name = "clipline-plugin-runtime"
 version = "0.1.0"
 dependencies = [
  "boa_engine",
+ "boa_gc",
  "clipline-events",
  "clipline-plugin-protocol",
  "serde",
