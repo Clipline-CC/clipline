@@ -316,6 +316,31 @@ impl RuntimeState {
         Ok(inner.settings.clone())
     }
 
+    /// Backend-owned CS2 GSI endpoint updates. `update` sees the current
+    /// endpoint and returns the one to persist (`None`: unchanged) plus a
+    /// result; nothing is committed in memory unless the save succeeds.
+    pub(crate) fn update_cs2_gsi_with<T>(
+        &self,
+        update: impl FnOnce(
+            Option<&crate::settings::Cs2GsiSettings>,
+        ) -> Result<(Option<crate::settings::Cs2GsiSettings>, T), String>,
+        save: impl FnOnce(&AppSettings) -> Result<(), String>,
+    ) -> Result<T, String> {
+        let _save_guard = CLOUD_SETTINGS_SAVE_LOCK
+            .lock()
+            .map_err(|_| "settings save lock poisoned")?;
+        let mut next = self.settings();
+        let (updated, result) = update(next.games.cs2_gsi.as_ref())?;
+        let Some(updated) = updated else {
+            return Ok(result);
+        };
+        next.games.cs2_gsi = Some(updated);
+        save(&next)?;
+        let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
+        inner.settings.games.cs2_gsi = next.games.cs2_gsi;
+        Ok(result)
+    }
+
     pub(crate) fn lock_cloud_settings_save() -> Result<MutexGuard<'static, ()>, String> {
         CLOUD_SETTINGS_SAVE_LOCK
             .lock()

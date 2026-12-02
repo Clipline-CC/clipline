@@ -163,6 +163,21 @@ pub struct GameSettings {
     /// again". Backend-owned: only the prompt and the Settings list edit it.
     #[serde(default)]
     pub ignored_steam_games: Vec<IgnoredSteamGame>,
+    /// CS2 Game State Integration endpoint and installed cfg. Backend-owned:
+    /// only the CS2 setup commands change it; UI saves preserve it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cs2_gsi: Option<Cs2GsiSettings>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Cs2GsiSettings {
+    /// Loopback port the cfg points CS2 at.
+    pub port: u16,
+    /// Shared secret CS2 echoes in every post; never forwarded to plugins.
+    pub token: crate::cs2_config::GsiToken,
+    /// The cfg Clipline wrote, for drift detection and safe removal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_cfg: Option<crate::cs2_config::InstalledCs2Cfg>,
 }
 
 /// Detection keys on `app_id`; the name only labels the Settings list.
@@ -191,6 +206,9 @@ struct GameSettingsWire {
     custom_games: Vec<CustomGameSettings>,
     #[serde(default)]
     ignored_steam_games: Vec<IgnoredSteamGame>,
+    /// Kept as raw JSON so a corrupt entry drops only itself.
+    #[serde(default)]
+    cs2_gsi: Option<serde_json::Value>,
 }
 
 impl Default for GameSettings {
@@ -203,6 +221,7 @@ impl Default for GameSettings {
             plugins: BTreeMap::new(),
             custom_games: Vec::new(),
             ignored_steam_games: Vec::new(),
+            cs2_gsi: None,
         }
     }
 }
@@ -227,6 +246,9 @@ impl<'de> Deserialize<'de> for GameSettings {
             plugins: wire.plugins,
             custom_games: wire.custom_games,
             ignored_steam_games: wire.ignored_steam_games,
+            cs2_gsi: wire
+                .cs2_gsi
+                .and_then(|value| serde_json::from_value(value).ok()),
         })
     }
 }

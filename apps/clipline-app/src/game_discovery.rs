@@ -687,6 +687,30 @@ fn read_steam_manifests(steamapps_dir: &Path) -> Vec<SteamAppManifest> {
         .collect()
 }
 
+/// Install directory of Steam app `app_id` in `library`, read from that app's
+/// own `appmanifest_<id>.acf` only (no library-wide scan or exe probing).
+pub(crate) fn steam_app_install_dir_in_library(library: &Path, app_id: u32) -> Option<PathBuf> {
+    let steamapps = library.join("steamapps");
+    let contents =
+        std::fs::read_to_string(steamapps.join(format!("appmanifest_{app_id}.acf"))).ok()?;
+    let manifest = steam_app_from_manifest(&parse_vdf(&contents).ok()?)?;
+    (manifest.app_id == app_id).then(|| steamapps.join("common").join(manifest.install_dir_name))
+}
+
+/// Install directories of Steam app `app_id` across every Steam library.
+pub(crate) fn steam_app_install_dirs(app_id: u32) -> Vec<PathBuf> {
+    let mut libraries = Vec::new();
+    for root in steam_install_roots().unwrap_or_default() {
+        for library in steam_libraries_from_root(&root).unwrap_or_default() {
+            add_unique_path(&mut libraries, library);
+        }
+    }
+    libraries
+        .iter()
+        .filter_map(|library| steam_app_install_dir_in_library(library, app_id))
+        .collect()
+}
+
 pub(crate) fn steam_libraries_from_root(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut libraries = vec![root.to_path_buf()];
     let libraryfolders = root.join("steamapps").join("libraryfolders.vdf");

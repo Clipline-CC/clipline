@@ -393,6 +393,7 @@ impl RuntimeState {
                 plugins: games.plugins.clone(),
                 custom_games,
                 ignored_steam_games: games.ignored_steam_games.clone(),
+                cs2_gsi: None,  // detection never needs the CS2 endpoint or its token
             },
             inner.recording_desired && !inner.exiting && inner.settings.league.has_gate(),
         )

@@ -1239,6 +1239,19 @@
     </div>
   </dialog>
 
+  <dialog id="cs2-gsi-confirm-dialog" aria-labelledby="cs2-gsi-confirm-title">
+    <div class="confirm-body">
+      <strong id="cs2-gsi-confirm-title">Install the CS2 game events config?</strong>
+      <span>Clipline will write this file:</span>
+      <code id="cs2-gsi-confirm-path"></code>
+      <span id="cs2-gsi-confirm-replace" class="hint" hidden></span>
+      <span class="hint">It only tells Counter-Strike 2 to send game state to Clipline on this computer.</span>
+    </div>
+    <div class="confirm-actions">
+      <button id="cs2-gsi-confirm-accept">Install</button>
+      <button id="cs2-gsi-confirm-cancel">Cancel</button>
+    </div>
+  </dialog>
   <dialog id="quit-dialog">
     <div class="confirm-body">
       <strong>Close Clipline?</strong>
@@ -1407,6 +1420,7 @@
         <button type="button" class="tab" role="tab" aria-selected="false" data-game-plugin-settings-tab="timeline_markers" tabindex="-1">Timeline markers</button>
         <button type="button" class="tab" role="tab" aria-selected="false" data-game-plugin-settings-tab="osu_account" tabindex="-1">Account</button>
         <button type="button" class="tab" role="tab" aria-selected="false" data-game-plugin-settings-tab="osu_plays" tabindex="-1">Plays</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-game-plugin-settings-tab="cs2_gsi" tabindex="-1">Game events</button>
       </nav>
       <div id="game-plugin-settings-body" class="game-plugin-settings-body"></div>
     </div>

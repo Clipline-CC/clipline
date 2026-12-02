@@ -111,6 +111,7 @@ const GAME_PLUGIN_SETTINGS_TAB_DEFINITIONS = {
   timeline_markers: { label: "Timeline markers", requiresEventMarkers: true },
   osu_account: { label: "Account", pluginIds: ["osu"] },
   osu_plays: { label: "Plays", pluginIds: ["osu"] },
+  cs2_gsi: { label: "Game events", pluginIds: ["cs2"] },
 };
 
 const GAME_PLUGIN_SETTINGS_TABS = Object.keys(GAME_PLUGIN_SETTINGS_TAB_DEFINITIONS);
@@ -550,6 +551,142 @@ function renderGamePluginSettingsTimelineMarkersTab(plugin, settings) {
   return root;
 }
 
+// --- CS2 Game State Integration setup (tab "cs2_gsi") ---------------------
+// Install is two-phase: a read-only plan, an explicit in-app confirmation
+// showing the exact cfg path, then install(confirmed). Cancel writes nothing.
+
+let cs2GsiNotice = "";
+
+function cs2GsiStatusText(status) {
+  if (!status || status.port == null) return "Not set up.";
+  if (status.cfg_status === "drifted") {
+    return "The config file was changed outside Clipline. Install it again to repair it.";
+  }
+  if (status.cfg_status === "current") {
+    return `Installed at ${status.cfg_path}. Clipline listens on 127.0.0.1:${status.port}.`;
+  }
+  return "Not installed.";
+}
+
+function confirmCs2GsiInstall(plan) {
+  const dlg = $("cs2-gsi-confirm-dialog");
+  if (dlg.open) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    $("cs2-gsi-confirm-path").textContent = plan.cfg_path;
+    $("cs2-gsi-confirm-replace").hidden = plan.existing === "none";
+    $("cs2-gsi-confirm-replace").textContent = plan.existing === "ours"
+      ? "This replaces the config Clipline installed earlier."
+      : "A file with this name already exists and will be replaced.";
+    const finish = (ok) => {
+      dlg.removeEventListener("close", onClose);
+      if (dlg.open) dlg.close();
+      resolve(ok);
+    };
+    const onClose = () => {
+      if (!dlg.open) finish(false);
+    };
+    dlg.addEventListener("close", onClose);
+    $("cs2-gsi-confirm-cancel").onclick = () => finish(false);
+    $("cs2-gsi-confirm-accept").onclick = () => finish(true);
+    dlg.showModal();
+  });
+}
+
+async function runCs2GsiInstall(folder) {
+  const plan = await invoke("cs2_gsi_plan_install", { folder: folder || null });
+  const confirmed = await confirmCs2GsiInstall(plan);
+  const result = await invoke("cs2_gsi_install", {
+    cfgPath: plan.cfg_path,
+    confirmed,
+  });
+  if (!confirmed) return;
+  if (result.port_conflict) {
+    cs2GsiNotice = `Port ${result.port} is used by another app. Choose "Use a different port", then install again.`;
+  } else if (result.installed) {
+    cs2GsiNotice = result.restart_cs2
+      ? "Installed. Restart Counter-Strike 2 so it loads the new config."
+      : "Installed. Counter-Strike 2 will send game events next time it starts.";
+  }
+}
+
+async function runCs2GsiAction(action) {
+  try {
+    $("error").textContent = "";
+    await action();
+  } catch (e) {
+    $("error").textContent = String(e);
+  }
+  if (gamePluginSettingsDialogTab === "cs2_gsi") renderGamePluginSettingsDialog();
+}
+
+function cs2GsiButton(label, action) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.addEventListener("click", () => runCs2GsiAction(action));
+  return button;
+}
+
+function renderCs2GsiSettingsTab() {
+  const root = document.createElement("div");
+  root.className = "game-plugin-settings-panel cs2-gsi-panel";
+  const section = document.createElement("section");
+  section.className = "game-plugin-settings-section";
+  const title = document.createElement("strong");
+  title.textContent = "Game State Integration";
+  const intro = document.createElement("p");
+  intro.className = "hint";
+  intro.textContent = "Counter-Strike 2 reports kills, rounds, and bomb events to Clipline through "
+    + "Valve's Game State Integration. Clipline writes one config file into your CS2 folder; "
+    + "nothing is injected into the game.";
+  const statusLine = document.createElement("p");
+  statusLine.className = "cs2-gsi-status";
+  statusLine.textContent = "Checking...";
+  const notice = document.createElement("p");
+  notice.className = "cs2-gsi-notice";
+  notice.hidden = !cs2GsiNotice;
+  notice.textContent = cs2GsiNotice;
+  const actions = document.createElement("div");
+  actions.className = "cs2-gsi-actions";
+  section.append(title, intro, statusLine, notice, actions);
+  root.appendChild(section);
+
+  invoke("cs2_gsi_status").then((status) => {
+    statusLine.textContent = cs2GsiStatusText(status);
+    const buttons = [];
+    if (status.port_in_use) {
+      const conflict = document.createElement("p");
+      conflict.className = "cs2-gsi-conflict";
+      conflict.textContent = `Port ${status.port} is used by another app.`;
+      section.insertBefore(conflict, actions);
+      buttons.push(cs2GsiButton("Use a different port", async () => {
+        const result = await invoke("cs2_gsi_rebind");
+        cs2GsiNotice = result.installed && result.restart_cs2
+          ? `Now using port ${result.port}. Restart Counter-Strike 2 so it loads the new config.`
+          : `Now using port ${result.port}.`;
+      }));
+    }
+    const installLabel = status.cfg_status === "current" ? "Reinstall" : "Install";
+    if (status.detected_cfg_dirs.length) {
+      buttons.push(cs2GsiButton(installLabel, () => runCs2GsiInstall(null)));
+    }
+    buttons.push(cs2GsiButton("Choose CS2 folder...", async () => {
+      const folder = await invoke("cs2_gsi_browse_folder");
+      if (folder) await runCs2GsiInstall(folder);
+    }));
+    if (status.cfg_path) {
+      buttons.push(cs2GsiButton("Remove config", async () => {
+        await invoke("cs2_gsi_remove_cfg");
+        cs2GsiNotice = "Config removed.";
+      }));
+    }
+    actions.replaceChildren(...buttons);
+  }).catch((e) => {
+    statusLine.textContent = `Could not read CS2 setup: ${e}`;
+  });
+  return root;
+}
+
 function renderGamePluginSettingsDialog(plugin = gamePluginSettingsDialogPlugin()) {
   if (!plugin) return;
   const settings = gamePluginSetting(plugin);
@@ -579,6 +716,8 @@ function renderGamePluginSettingsDialog(plugin = gamePluginSettingsDialogPlugin(
     body.replaceChildren(renderOsuAccountSettingsTab(plugin, settings));
   } else if (tab === "osu_plays") {
     body.replaceChildren(renderOsuPlaysSettingsTab(plugin, settings));
+  } else if (tab === "cs2_gsi") {
+    body.replaceChildren(renderCs2GsiSettingsTab());
   } else {
     body.replaceChildren(renderGamePluginSettingsGeneralTab(plugin, settings));
   }

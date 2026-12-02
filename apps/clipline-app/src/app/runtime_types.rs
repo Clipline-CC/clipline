@@ -239,6 +239,7 @@ pub(crate) fn preserve_backend_owned_settings_fields(settings: &mut AppSettings,
     settings.cloud.uploads = backend.cloud.uploads.clone();
     settings.osu = backend.osu.clone();
     settings.games.ignored_steam_games = backend.games.ignored_steam_games.clone();
+    settings.games.cs2_gsi = backend.games.cs2_gsi.clone();
     settings.cursor_overlay_prompt_answered = backend.cursor_overlay_prompt_answered;
 }
 
@@ -414,6 +415,27 @@ mod tests {
 
         assert!(frontend.cursor_overlay_prompt_answered);
         assert!(frontend.record_cursor_overlays, "the preference itself stays the form's");
+    }
+
+    #[test]
+    fn preserve_backend_owned_settings_fields_keeps_cs2_gsi_from_backend() {
+        let mut backend = AppSettings::default();
+        backend.games.cs2_gsi = Some(crate::settings::Cs2GsiSettings {
+            port: 27893,
+            token: crate::cs2_config::GsiToken::parse("abcdef0123456789ABCDEF").unwrap(),
+            installed_cfg: Some(crate::cs2_config::InstalledCs2Cfg {
+                path: "D:\\CS2\\game\\csgo\\cfg\\gamestate_integration_clipline.cfg".into(),
+                sha256: "00ff".into(),
+            }),
+        });
+        // A whole-object UI save that never saw (or dropped) the CS2 state.
+        let mut frontend = AppSettings::default();
+        frontend.games.auto_detect = false;
+
+        preserve_backend_owned_settings_fields(&mut frontend, &backend);
+
+        assert_eq!(frontend.games.cs2_gsi, backend.games.cs2_gsi);
+        assert!(!frontend.games.auto_detect, "user preferences still apply");
     }
 
     #[test]

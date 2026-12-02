@@ -118,18 +118,22 @@ fn child_process_ids(root_pid: u32) -> Result<Vec<ProcessEntry>, String> {
     ))
 }
 
-fn process_snapshot(root_pid: u32) -> Result<Vec<ProcessEntry>, String> {
-    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| format!("memory snapshot clock: {error}"))?;
-    let latest_creation_time = u64::try_from(time.as_nanos() / 100 + 116_444_736_000_000_000)
-        .map_err(|error| format!("memory snapshot clock: {error}"))?;
+/// Whether any process with this executable name (case-insensitive) runs.
+pub(crate) fn process_running(exe_name: &str) -> bool {
+    all_processes().is_ok_and(|processes| {
+        processes
+            .iter()
+            .any(|process| process.name.eq_ignore_ascii_case(exe_name))
+    })
+}
+
+fn all_processes() -> Result<Vec<ProcessEntry>, String> {
     let snapshot = Snapshot::new()?;
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..unsafe { zeroed() }
     };
     let mut processes = Vec::new();
-
     let mut ok = unsafe { Process32FirstW(snapshot.handle, &mut entry) };
     while ok != 0 {
         processes.push(ProcessEntry {
@@ -140,6 +144,15 @@ fn process_snapshot(root_pid: u32) -> Result<Vec<ProcessEntry>, String> {
         });
         ok = unsafe { Process32NextW(snapshot.handle, &mut entry) };
     }
+    Ok(processes)
+}
+
+fn process_snapshot(root_pid: u32) -> Result<Vec<ProcessEntry>, String> {
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("memory snapshot clock: {error}"))?;
+    let latest_creation_time = u64::try_from(time.as_nanos() / 100 + 116_444_736_000_000_000)
+        .map_err(|error| format!("memory snapshot clock: {error}"))?;
+    let processes = all_processes()?;
 
     // Only open snapshot descendants, not every unrelated process on the machine.
     Ok(child_process_ids_from_entries(root_pid, 0, &processes).into_iter().filter_map(|mut process| {

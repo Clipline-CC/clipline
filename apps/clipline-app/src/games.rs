@@ -772,6 +772,7 @@ mod tests {
             pause_when_no_game: false,
             auto_detect_steam_launches: false,
             ignored_steam_games: Vec::new(),
+            cs2_gsi: None,
             plugins: settings_with_all_plugins_disabled().plugins,
             custom_games: Vec::new(),
         }));
@@ -780,6 +781,7 @@ mod tests {
             pause_when_no_game: false,
             auto_detect_steam_launches: false,
             ignored_steam_games: Vec::new(),
+            cs2_gsi: None,
             plugins: settings_with_all_plugins_disabled().plugins,
             custom_games: vec![CustomGameSettings {
                 enabled: false,
@@ -966,6 +968,7 @@ mod tests {
             pause_when_no_game: false,
             auto_detect_steam_launches: false,
             ignored_steam_games: Vec::new(),
+            cs2_gsi: None,
             plugins: settings_with_league(false, GameRecordingMode::FullSession).plugins,
             custom_games: vec![game()],
         };
@@ -1229,6 +1232,7 @@ mod tests {
             pause_when_no_game: false,
             auto_detect_steam_launches: true,
             ignored_steam_games: Vec::new(),
+            cs2_gsi: None,
             plugins: settings_with_league(false, GameRecordingMode::FullSession).plugins,
             custom_games: Vec::new(),
         };

@@ -87,3 +87,4 @@ clipline-test-utils = { path = "../../crates/clipline-test-utils" }
 httpmock = { workspace = true }
 png = "0.17"
 serde_json = { workspace = true }
+sha2 = "0.10"

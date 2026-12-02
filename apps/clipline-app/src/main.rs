@@ -37,6 +37,13 @@ mod cloud_upload;
 #[cfg(windows)]
 mod credential_transaction;
 #[cfg(windows)]
+mod cs2_config;
+#[cfg(windows)]
+#[allow(dead_code)] // listener runtime lifecycle is wired by M2 Slice 6 recorder integration
+mod cs2_gsi;
+#[cfg(windows)]
+mod cs2_setup;
+#[cfg(windows)]
 #[allow(dead_code)] // matrix+verifier backing ffmpeg_install commands + service capability identity
 mod ffmpeg_runtime;
 #[cfg(windows)]
@@ -63,6 +70,8 @@ mod library;
 mod markers;
 #[cfg(windows)]
 mod memory;
+#[cfg(any(windows, test))]
+mod owned_file;
 #[cfg(windows)]
 mod osu_api;
 #[cfg(windows)]

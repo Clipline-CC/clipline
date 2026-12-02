@@ -8156,3 +8156,43 @@ fn game_plugin_ids_matching_the_plugin_grammar_are_kept_verbatim_in_the_ui() {
         "normalizeGamePluginId must keep valid plugin ids (e.g. a__b) instead of collapsing underscores"
     );
 }
+
+#[test]
+fn cs2_settings_tab_confirms_before_writing_and_offers_rebind_browse_and_restart_notice() {
+    let plugins_js = read_ui_js("settings-game-plugins.js");
+    let html = index_html();
+    assert!(
+        plugins_js.contains(r#"cs2_gsi: { label: "Game events", pluginIds: ["cs2"] }"#),
+        "CS2 setup lives in a CS2-only settings tab"
+    );
+    assert!(
+        html.contains(r#"data-game-plugin-settings-tab="cs2_gsi""#)
+            && html.contains(r#"<dialog id="cs2-gsi-confirm-dialog""#)
+            && html.contains(r#"id="cs2-gsi-confirm-path""#),
+        "the install confirmation dialog shows the exact cfg path"
+    );
+    for command in [
+        "cs2_gsi_status",
+        "cs2_gsi_plan_install",
+        "cs2_gsi_install",
+        "cs2_gsi_rebind",
+        "cs2_gsi_browse_folder",
+        "cs2_gsi_remove_cfg",
+    ] {
+        assert!(plugins_js.contains(command), "CS2 tab must invoke {command}");
+    }
+    // Install is two-phase: plan (read-only) -> confirmation -> install(confirmed).
+    let plan = plugins_js.find(r#"invoke("cs2_gsi_plan_install""#).unwrap();
+    let confirm = plugins_js.find("confirmCs2GsiInstall(").unwrap();
+    let install = plugins_js.find(r#"invoke("cs2_gsi_install""#).unwrap();
+    assert!(plan < install && confirm < install);
+    assert!(plugins_js.contains("confirmed,"), "the user's answer is passed through");
+    assert!(
+        plugins_js.contains("restart_cs2") && plugins_js.contains("Restart Counter-Strike 2"),
+        "a running CS2 gets an explicit restart notice"
+    );
+    assert!(
+        plugins_js.contains("port_conflict") && plugins_js.contains("port_in_use"),
+        "port conflicts surface with a one-click rebind"
+    );
+}
