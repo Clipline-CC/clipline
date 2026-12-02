@@ -6,8 +6,9 @@
 //! anti-cheat-safe: no injection, no memory reads, no game-process hooks. Event
 //! ingestion stays behind built-in capability names.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Instant;
 
 use clipline_capture::windows::CapturableWindow;
@@ -15,12 +16,14 @@ use clipline_events::GameId;
 use serde::{Deserialize, Serialize};
 
 use crate::markers::MarkerSource;
+use crate::plugin_assets::PluginAssetPolicy;
 use crate::settings::{
     GamePluginReviewSettings, GamePluginSettings, GameRecordingMode, GameSettings,
 };
 
-pub use crate::game_identity::{LEAGUE_OF_LEGENDS_ID, OSU_ID};
+pub use crate::game_identity::{CS2_ID, LEAGUE_OF_LEGENDS_ID, OSU_ID};
 pub const LEAGUE_LIVE_CLIENT_EVENT_SOURCE: &str = "league_live_client";
+pub const CS2_GSI_EVENT_SOURCE: &str = "cs2_gsi";
 pub const GAME_PROFILE_SCHEMA_VERSION: u32 = 1;
 
 pub type EventSourceSpawner = fn(GameEventSourceContext) -> MarkerSource;
@@ -98,7 +101,7 @@ impl GameProfileManifest {
         }
         self.window_match.validate()?;
         if let Some(event_source) = self.event_source.as_deref() {
-            if event_source_spawner(event_source).is_none() {
+            if !is_supported_event_source(event_source) {
                 return Err(format!("unsupported game event source {event_source:?}"));
             }
         }
@@ -272,8 +275,7 @@ impl GamePlugin {
                 .manifest
                 .event_source
                 .as_deref()
-                .and_then(event_source_spawner)
-                .is_some(),
+                .is_some_and(is_supported_event_source),
             presentation: self.presentation_value(),
             icon,
         }
@@ -399,10 +401,178 @@ pub fn ensure_plugin_icon_cached(profile_id: &str, exe_path: &str) {
     }
 }
 
-pub fn all() -> &'static [GamePlugin] {
-    static PROFILES: OnceLock<Vec<GamePlugin>> = OnceLock::new();
-    PROFILES
-        .get_or_init(|| {
+/// Manifest describing a worker-hosted JS game-tracker plugin package
+/// (`clipline-plugin.json`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerPluginManifest {
+    pub schema_version: u32,
+    pub id: String,
+    pub version: String,
+    pub game_key: String,
+    pub game_name: String,
+    pub summary: String,
+    pub recording_mode: GameRecordingMode,
+    pub executable_names: Vec<String>,
+    pub telemetry_source: String,
+    pub entry: String,
+    #[serde(default)]
+    pub remote_image_origins: Vec<String>,
+    #[serde(default)]
+    pub assets: BTreeMap<String, String>,
+}
+
+impl WorkerPluginManifest {
+    pub fn from_json(json: &str) -> Result<Self, String> {
+        let manifest: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != GAME_PROFILE_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported worker plugin schema {}; expected {}",
+                self.schema_version, GAME_PROFILE_SCHEMA_VERSION
+            ));
+        }
+        clipline_plugin_protocol::validate_plugin_id(&self.id)
+            .map_err(|e| format!("invalid worker plugin id {:?}: {e}", self.id))?;
+        clipline_plugin_protocol::validate_plugin_id(&self.game_key)
+            .map_err(|e| format!("invalid worker plugin game_key {:?}: {e}", self.game_key))?;
+        if self.version.trim().is_empty() {
+            return Err("worker plugin version is required".into());
+        }
+        if self.game_name.trim().is_empty() {
+            return Err("worker plugin game_name is required".into());
+        }
+        if self.summary.trim().is_empty() {
+            return Err("worker plugin summary is required".into());
+        }
+        if self.executable_names.is_empty()
+            || self.executable_names.iter().any(|exe| exe.trim().is_empty())
+        {
+            return Err("worker plugin executable_names must contain at least one non-empty exe".into());
+        }
+        if !is_plugin_hosted_event_source(&self.telemetry_source) {
+            return Err(format!(
+                "unsupported plugin telemetry source {:?}",
+                self.telemetry_source
+            ));
+        }
+        if crate::plugin_assets::normalize_relative_asset_path(&self.entry).is_none() {
+            return Err(format!("invalid worker plugin entry path {:?}", self.entry));
+        }
+        Ok(())
+    }
+
+    pub fn to_profile_manifest(&self, icon_data_url: Option<String>) -> Result<GameProfileManifest, String> {
+        let replays_only = self.recording_mode == GameRecordingMode::ReplaysOnly;
+        let profile = GameProfileManifest {
+            schema_version: GAME_PROFILE_SCHEMA_VERSION,
+            id: self.id.clone(),
+            name: self.game_name.clone(),
+            summary: self.summary.clone(),
+            default_enabled: true,
+            default_recording_mode: self.recording_mode,
+            replays_only,
+            icon: icon_data_url.map(|data| GameProfileIcon::DataUrl { data }),
+            window_match: WindowMatchRule {
+                exe_name: self.executable_names[0].clone(),
+                selection: WindowSelection::LongestTitle,
+                reject_title_exact: Vec::new(),
+                reject_title_contains: Vec::new(),
+                require_title_contains: Vec::new(),
+            },
+            event_source: Some(self.telemetry_source.clone()),
+            presentation: None,
+        };
+        profile.validate()?;
+        Ok(profile)
+    }
+}
+
+/// Loaded worker-hosted plugin ready for supervisor execution and host asset enforcement.
+#[derive(Debug, Clone)]
+pub struct WorkerPluginPackage {
+    pub manifest: WorkerPluginManifest,
+    pub bundle_js: String,
+    pub(crate) asset_policy: PluginAssetPolicy,
+}
+
+/// Reloadable registry replacing static `PROFILES` and `CATALOG` caches.
+#[derive(Debug, Clone)]
+pub struct GameRegistry {
+    profiles: Vec<GamePlugin>,
+    catalog_base: Vec<GamePluginInfo>,
+    worker_plugins: BTreeMap<String, WorkerPluginPackage>,
+    exe_owners: BTreeMap<String, String>,
+}
+
+impl GameRegistry {
+    pub fn build(
+        native_profiles: Vec<GamePlugin>,
+        worker_packages: Vec<WorkerPluginPackage>,
+    ) -> Result<Self, String> {
+        let mut profiles = Vec::with_capacity(native_profiles.len() + worker_packages.len());
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut exe_owners = BTreeMap::new();
+        let mut worker_plugins = BTreeMap::new();
+
+        for plugin in native_profiles {
+            plugin.manifest.validate()?;
+            let id_key = plugin.id().to_ascii_lowercase();
+            if !seen_ids.insert(id_key) {
+                return Err(format!("duplicate game plugin id {:?}", plugin.id()));
+            }
+            let exe_key = plugin.manifest.window_match.exe_name.trim().to_ascii_lowercase();
+            if let Some(existing) = exe_owners.insert(exe_key.clone(), plugin.id().to_string()) {
+                return Err(format!(
+                    "duplicate executable registration {exe_key:?} between {existing:?} and {:?}",
+                    plugin.id()
+                ));
+            }
+            profiles.push(plugin);
+        }
+
+        for pkg in worker_packages {
+            pkg.manifest.validate()?;
+            let id_key = pkg.manifest.id.to_ascii_lowercase();
+            if !seen_ids.insert(id_key) {
+                return Err(format!("duplicate game plugin id {:?}", pkg.manifest.id));
+            }
+            for exe in &pkg.manifest.executable_names {
+                let exe_key = exe.trim().to_ascii_lowercase();
+                if let Some(existing) =
+                    exe_owners.insert(exe_key.clone(), pkg.manifest.id.clone())
+                {
+                    return Err(format!(
+                        "duplicate executable registration {exe_key:?} between {existing:?} and {:?}",
+                        pkg.manifest.id
+                    ));
+                }
+            }
+            let icon_data_url = pkg
+                .manifest
+                .assets
+                .get("icon")
+                .and_then(|rel| pkg.asset_policy.resolve_asset(rel).ok())
+                .map(|validated| validated.data_url);
+            let manifest = pkg.manifest.to_profile_manifest(icon_data_url)?;
+            profiles.push(GamePlugin { manifest });
+            worker_plugins.insert(pkg.manifest.id.clone(), pkg);
+        }
+
+        let catalog_base = profiles.iter().map(GamePlugin::immutable_info).collect();
+        Ok(Self {
+            profiles,
+            catalog_base,
+            worker_plugins,
+            exe_owners,
+        })
+    }
+
+    pub fn default_registry() -> Self {
+        Self::build(
             vec![
                 GamePlugin {
                     manifest: league_profile_manifest(),
@@ -410,26 +580,97 @@ pub fn all() -> &'static [GamePlugin] {
                 GamePlugin {
                     manifest: osu_profile_manifest(),
                 },
-            ]
+            ],
+            vec![bundled_cs2_worker_plugin()],
+        )
+        .expect("default built-in game registry is valid")
+    }
+
+    pub fn profiles(&self) -> &[GamePlugin] {
+        &self.profiles
+    }
+
+    pub fn catalog_base(&self) -> &[GamePluginInfo] {
+        &self.catalog_base
+    }
+
+    pub fn catalog(&self) -> Vec<GamePluginInfo> {
+        let mut catalog = self.catalog_base.clone();
+        for (profile, info) in self.profiles.iter().zip(&mut catalog) {
+            if profile.uses_extracted_icon() {
+                info.icon = profile.icon_string();
+            }
+        }
+        catalog
+    }
+
+    pub fn worker_plugin(&self, id: &str) -> Option<&WorkerPluginPackage> {
+        self.worker_plugins.get(id)
+    }
+
+    pub(crate) fn asset_policy(&self, id: &str) -> Option<&PluginAssetPolicy> {
+        self.worker_plugins.get(id).map(|pkg| &pkg.asset_policy)
+    }
+
+    pub fn owner_for_executable(&self, exe_name: &str) -> Option<&str> {
+        self.exe_owners
+            .get(&exe_name.trim().to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
+    pub fn has_event_source(&self, profile_id: Option<&str>) -> bool {
+        let Some(id) = profile_id else {
+            return false;
+        };
+        self.profiles.iter().any(|profile| {
+            profile.id() == id
+                && profile
+                    .manifest
+                    .event_source
+                    .as_deref()
+                    .is_some_and(is_supported_event_source)
         })
-        .as_slice()
+    }
 }
 
-fn catalog_base() -> &'static [GamePluginInfo] {
-    static CATALOG: OnceLock<Vec<GamePluginInfo>> = OnceLock::new();
-    CATALOG
-        .get_or_init(|| all().iter().map(GamePlugin::immutable_info).collect())
-        .as_slice()
+fn registry_lock() -> &'static RwLock<Arc<GameRegistry>> {
+    static REGISTRY: OnceLock<RwLock<Arc<GameRegistry>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| RwLock::new(Arc::new(GameRegistry::default_registry())))
+}
+
+pub fn registry() -> Arc<GameRegistry> {
+    registry_lock()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+#[cfg(test)]
+pub(crate) fn swap_registry_for_test(next: Arc<GameRegistry>) -> Arc<GameRegistry> {
+    let mut guard = registry_lock()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::replace(&mut *guard, next)
+}
+
+pub fn all() -> Vec<GamePlugin> {
+    registry().profiles().to_vec()
 }
 
 pub fn catalog() -> Vec<GamePluginInfo> {
-    let mut catalog = catalog_base().to_vec();
-    for (profile, info) in all().iter().zip(&mut catalog) {
-        if profile.uses_extracted_icon() {
-            info.icon = profile.icon_string();
-        }
-    }
-    catalog
+    registry().catalog()
+}
+
+pub fn worker_plugin(id: &str) -> Option<WorkerPluginPackage> {
+    registry().worker_plugin(id).cloned()
+}
+
+pub(crate) fn asset_policy(id: &str) -> Option<PluginAssetPolicy> {
+    registry().asset_policy(id).cloned()
+}
+
+pub fn owner_for_executable(exe_name: &str) -> Option<String> {
+    registry().owner_for_executable(exe_name).map(str::to_string)
 }
 
 pub fn plugin_id_for_game_id(game_id: GameId) -> &'static str {
@@ -445,24 +686,13 @@ pub fn display_name_for_game_id(game_id: GameId) -> &'static str {
     match game_id {
         GameId::LeagueOfLegends => "League of Legends",
         GameId::Valorant => "Valorant",
-        GameId::Cs2 => "CS2",
+        GameId::Cs2 => "Counter-Strike 2",
         GameId::Osu => "osu!",
     }
 }
 
 pub fn has_event_source(profile_id: Option<&str>) -> bool {
-    let Some(id) = profile_id else {
-        return false;
-    };
-    all().iter().any(|profile| {
-        profile.id() == id
-            && profile
-                .manifest
-                .event_source
-                .as_deref()
-                .and_then(event_source_spawner)
-                .is_some()
-    })
+    registry().has_event_source(profile_id)
 }
 
 pub fn spawn_event_source(
@@ -470,13 +700,33 @@ pub fn spawn_event_source(
     context: GameEventSourceContext,
 ) -> Option<MarkerSource> {
     let id = profile_id?;
-    let profile = all().iter().find(|profile| profile.id() == id)?;
+    let reg = registry();
+    let profile = reg.profiles().iter().find(|profile| profile.id() == id)?;
     let spawn = profile
         .manifest
         .event_source
         .as_deref()
         .and_then(event_source_spawner)?;
     Some(spawn(context))
+}
+
+pub fn bundled_cs2_worker_plugin() -> WorkerPluginPackage {
+    const CS2_MANIFEST_JSON: &str = include_str!("../plugin-seeds/cs2/clipline-plugin.json");
+    const CS2_TRANSFORM_JS: &str = include_str!("../plugin-seeds/cs2/transform.js");
+    const CS2_ICON_PNG: &[u8] = include_bytes!("../plugin-seeds/cs2/assets/icon.png");
+
+    let manifest = WorkerPluginManifest::from_json(CS2_MANIFEST_JSON)
+        .expect("bundled CS2 plugin manifest is valid");
+    let mut assets = BTreeMap::new();
+    assets.insert("assets/icon.png".to_string(), CS2_ICON_PNG);
+    let asset_policy =
+        PluginAssetPolicy::bundled(assets, manifest.remote_image_origins.clone())
+            .expect("bundled CS2 plugin asset policy is valid");
+    WorkerPluginPackage {
+        manifest,
+        bundle_js: CS2_TRANSFORM_JS.to_string(),
+        asset_policy,
+    }
 }
 
 pub fn league_profile_manifest() -> GameProfileManifest {
@@ -487,6 +737,14 @@ pub fn league_profile_manifest() -> GameProfileManifest {
 pub fn osu_profile_manifest() -> GameProfileManifest {
     GameProfileManifest::from_json(OSU_PROFILE_MANIFEST_JSON)
         .expect("built-in osu! profile manifest is valid")
+}
+
+pub fn is_plugin_hosted_event_source(name: &str) -> bool {
+    matches!(name, CS2_GSI_EVENT_SOURCE)
+}
+
+pub fn is_supported_event_source(name: &str) -> bool {
+    event_source_spawner(name).is_some() || is_plugin_hosted_event_source(name)
 }
 
 fn event_source_spawner(name: &str) -> Option<EventSourceSpawner> {
