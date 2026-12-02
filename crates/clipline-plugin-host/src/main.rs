@@ -160,7 +160,9 @@ fn run_worker() -> Result<(), String> {
         }
     };
 
-    // Main step loop.
+    // Main step loop. `req_id` seeds Math.random() for its step, so it must
+    // strictly increase; a repeat would silently replay that step's draws.
+    let mut last_req_id: Option<u64> = None;
     while let Some(line) = read_bounded_line(&mut reader, MAX_STEP_FRAME_BYTES)
         .map_err(|e| format!("read step frame: {e}"))?
     {
@@ -205,6 +207,21 @@ fn run_worker() -> Result<(), String> {
                     )?;
                     continue;
                 }
+                if let Some(last) = last_req_id.filter(|&last| req_id <= last) {
+                    send_message(
+                        &mut writer,
+                        &WorkerMessage::Error {
+                            req_id: Some(req_id),
+                            session_generation: req_gen,
+                            message: format!(
+                                "req_id must strictly increase within a worker session: got {req_id} after {last}"
+                            ),
+                            console: Vec::new(),
+                        },
+                    )?;
+                    continue;
+                }
+                last_req_id = Some(req_id);
                 match runtime.step(StepInput {
                     now_unix_ms,
                     step_seq: req_id,

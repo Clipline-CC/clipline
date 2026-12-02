@@ -625,3 +625,83 @@ function createPlugin() {
         "a respawned worker must continue the same Math.random() stream"
     );
 }
+
+#[test]
+fn worker_rejects_a_non_increasing_req_id_instead_of_repeating_random_draws() {
+    let mut child = Command::new(worker_exe())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn clipline-plugin-host");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut read_msg = || -> WorkerMessage {
+        let line = read_bounded_line(&mut stdout, MAX_STEP_FRAME_BYTES)
+            .unwrap()
+            .expect("worker reply");
+        serde_json::from_str(&line).unwrap()
+    };
+
+    validate_hello(&read_msg()).unwrap();
+    let init = HostMessage::Init {
+        protocol_version: PROTOCOL_VERSION,
+        session_generation: 1,
+        plugin_id: "cs2".into(),
+        plugin_version: "1.0.0".into(),
+        bundle_js: SIMPLE_BUNDLE.into(),
+        settings_json: raw("{}"),
+        now_unix_ms: 1_700_000_000_000,
+        rng_seed: 7,
+    };
+    write_bounded_line(
+        &mut stdin,
+        &encode_init_frame(&init).unwrap(),
+        MAX_INIT_FRAME_BYTES,
+    )
+    .unwrap();
+    validate_ready(&read_msg(), 1, "cs2", "1.0.0").unwrap();
+
+    let step = |req_id: u64| HostMessage::Step {
+        req_id,
+        session_generation: 1,
+        now_unix_ms: 1_700_000_001_000,
+        obs_recording_s: 1.0,
+        telemetry_dropped: false,
+        state_json: raw(r#"{"kills":0}"#),
+        event_json: raw("{}"),
+    };
+    for (req_id, expect_ok) in [(5, true), (5, false), (4, false), (6, true)] {
+        write_bounded_line(
+            &mut stdin,
+            &encode_step_frame(&step(req_id)).unwrap(),
+            MAX_STEP_FRAME_BYTES,
+        )
+        .unwrap();
+        let reply = read_msg();
+        match (&reply, expect_ok) {
+            (WorkerMessage::Result { req_id: got, .. }, true) => assert_eq!(*got, req_id),
+            (
+                WorkerMessage::Error {
+                    req_id: got,
+                    message,
+                    ..
+                },
+                false,
+            ) => {
+                assert_eq!(*got, Some(req_id));
+                assert!(message.contains("req_id"), "{message}");
+            }
+            other => panic!("req_id {req_id}: unexpected reply {other:?}"),
+        }
+    }
+
+    write_bounded_line(
+        &mut stdin,
+        &serde_json::to_vec(&HostMessage::Shutdown).unwrap(),
+        MAX_STEP_FRAME_BYTES,
+    )
+    .unwrap();
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}

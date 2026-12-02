@@ -49,6 +49,11 @@ pub enum HostMessage {
         rng_seed: u64,
     },
     Step {
+        /// Host-owned step sequence. Must strictly increase across the whole
+        /// plugin session, including across worker respawns (the supervisor
+        /// keeps it outside the worker). The worker reseeds `Math.random()`
+        /// from `(rng_seed, req_id)` for each step and rejects a non-increasing
+        /// value, so reusing an id can never silently replay a step's draws.
         req_id: u64,
         session_generation: u64,
         now_unix_ms: i64,
