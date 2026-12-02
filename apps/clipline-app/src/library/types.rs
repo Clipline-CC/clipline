@@ -123,6 +123,33 @@ pub struct ClipGame {
     pub queue: Option<clipline_lol::LeagueQueue>,
 }
 
+/// Bounded gallery summary extracted from `plugin_data` v1 so `list_clips`
+/// never ships full marker/interval arrays across IPC.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PluginClipSummary {
+    pub schema_version: u32,
+    pub game_key: String,
+    pub game_name: String,
+    pub producer_id: String,
+    pub producer_version: String,
+    pub partial: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<clipline_events::CardSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facets: Vec<clipline_events::StoredFacet>,
+    pub marker_count: usize,
+    pub interval_count: usize,
+    pub has_detail: bool,
+}
+
+/// Full clip markers detail returned on Review open via `get_clip_markers`.
+#[derive(serde::Serialize)]
+pub struct ClipMarkersDetail {
+    pub markers: ClipMarkers,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_data_v1: Option<clipline_events::PluginDataV1>,
+}
+
 #[derive(serde::Serialize)]
 pub struct ClipInfo {
     pub path: String,
@@ -137,6 +164,9 @@ pub struct ClipInfo {
     pub modified_unix: u64,
     pub duration_s: Option<f64>,
     pub markers: Option<ClipMarkers>,
+    /// Compact summary extracted from `plugin_data` v1 for gallery cards/filtering.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_summary: Option<PluginClipSummary>,
     /// Game this clip's session belongs to, if recorded under a detected game.
     pub game: Option<ClipGame>,
     #[serde(skip_serializing_if = "Option::is_none")]

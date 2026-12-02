@@ -133,6 +133,7 @@ fn publish_group_compilation(
         modified_unix,
         duration_s: Some(duration_s),
         markers: Some(markers),
+        plugin_summary: None,
         game: None,
         group: None,
         source_group: Some(name.to_string()),

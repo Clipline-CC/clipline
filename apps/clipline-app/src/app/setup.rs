@@ -256,6 +256,7 @@ pub fn run() {
             crate::osu_api::test_osu_api_connection,
             crate::osu_api::open_osu_api_setup_guide,
             crate::library::list_clips,
+            crate::library::get_clip_markers,
             crate::library::clip_poster,
             crate::library::delete_clip,
             crate::library::delete_clips,
