@@ -7,6 +7,8 @@ members = [
     "crates/clipline-storage",
     "crates/clipline-capture",
     "crates/clipline-mp4",
+    "crates/clipline-plugin-protocol",
+    "crates/clipline-plugin-runtime",
     "crates/clipline-test-utils",
     "apps/clipline-app",
 ]

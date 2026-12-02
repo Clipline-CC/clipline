@@ -222,6 +222,15 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for FieldUpdate<T> {
     }
 }
 
+impl<T: Serialize> Serialize for FieldUpdate<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Unchanged | Self::Clear => serializer.serialize_none(),
+            Self::Set(value) => value.serialize(serializer),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginProducerMeta {
     pub game_key: String,

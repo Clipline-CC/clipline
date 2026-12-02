@@ -941,6 +941,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "clipline-plugin-protocol"
+version = "0.1.0"
+dependencies = [
+ "clipline-events",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "clipline-plugin-runtime"
+version = "0.1.0"
+dependencies = [
+ "boa_engine",
+ "clipline-events",
+ "clipline-plugin-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "clipline-storage"
 version = "0.1.0"
 dependencies = [
