@@ -76,6 +76,9 @@ mod owned_file;
 mod osu_api;
 #[cfg(windows)]
 mod osu_enrichment;
+#[cfg(any(windows, test))]
+#[allow(dead_code)] // wired into game_plugins + library/review commands in Slice 6
+mod plugin_assets;
 #[cfg(windows)]
 mod poster;
 #[cfg(windows)]
