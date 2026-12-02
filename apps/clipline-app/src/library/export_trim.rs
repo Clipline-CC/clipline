@@ -909,6 +909,73 @@ mod tests {
             }
         }
         #[test]
+        fn export_markers_rebases_v1_plugin_data_when_included_and_strips_when_excluded() {
+            let dir = TestDir::new("clipline-library", "export-v1-plugin-rebase");
+            let source = dir.path().join("session.mp4");
+            std::fs::write(&source, b"mp4").unwrap();
+            std::fs::write(
+                source.with_extension("markers.json"),
+                r#"{
+                  "recording_start_s": 0.0,
+                  "duration_s": 30.0,
+                  "audio_tracks": [
+                    { "id": "playback:0", "track_index": 0, "label": "Game", "kind": "playback_endpoint" }
+                  ],
+                  "selected_audio_track_ids": [],
+                  "markers": [],
+                  "plugin_data": {
+                    "schema_version": 1,
+                    "game_key": "cs2",
+                    "game_name": "Counter-Strike 2",
+                    "producer_id": "cs2",
+                    "producer_version": "1.0.0",
+                    "kinds": {
+                      "kill": { "category": "combat", "label": "Kill", "glyph": "crosshair" }
+                    },
+                    "markers": [
+                      { "id": "k1", "t_s": 12.0, "kind": "kill", "importance": 8, "involves_local_player": true }
+                    ],
+                    "intervals": [
+                      { "id": "r1", "t_start_s": 5.0, "t_end_s": 25.0, "title": "Round 1", "estimated": false, "exportable": true },
+                      { "id": "pt", "t_start_s": 15.0, "title": "Point Inside", "estimated": false, "exportable": false }
+                    ],
+                    "card": { "title": "Whole Match" },
+                    "metadata_groups": [{ "kind": "stats", "title": "Whole Match", "stats": [{ "label": "K", "value": "3" }] }],
+                    "facets": [{ "key": "map", "label": "Map", "value": "de_inferno", "value_label": "Inferno" }]
+                  }
+                }"#,
+            )
+            .unwrap();
+
+            let included = export_markers_for_range(&source, 10.0, 20.0, true)
+                .unwrap()
+                .expect("included trim keeps sidecar");
+            assert_eq!(included.selected_audio_track_ids, Some(Vec::new()));
+            let clipline_events::ParsedPluginData::V1(rebased) =
+                clipline_events::parse_plugin_data(included.plugin_data.as_deref())
+            else {
+                panic!("expected rebased PluginDataV1");
+            };
+            assert_eq!(rebased.game_key, "cs2");
+            assert_eq!(rebased.game_name, "Counter-Strike 2");
+            assert_eq!(rebased.markers.len(), 1);
+            assert_eq!(rebased.markers[0].t_s, 2.0);
+            assert_eq!(rebased.intervals.len(), 2);
+            assert_eq!(rebased.intervals[0].t_start_s, 0.0);
+            assert_eq!(rebased.intervals[0].t_end_s, Some(10.0));
+            assert_eq!(rebased.intervals[1].t_start_s, 5.0);
+            assert_eq!(rebased.intervals[1].t_end_s, None);
+            assert!(rebased.card.is_none());
+            assert!(rebased.metadata_groups.is_empty());
+            assert_eq!(rebased.facets.len(), 1);
+
+            let excluded = export_markers_for_range(&source, 10.0, 20.0, false)
+                .unwrap()
+                .expect("explicit mute keeps sidecar when markers excluded");
+            assert!(excluded.plugin_data.is_none());
+            assert_eq!(excluded.selected_audio_track_ids, Some(Vec::new()));
+        }
+        #[test]
         fn crop_markers_keeps_and_clamps_overlapping_plays() {
             let markers = ClipMarkers {
                 bookmarks: Vec::new(),

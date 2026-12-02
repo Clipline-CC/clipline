@@ -585,26 +585,35 @@ pub(super) fn write_marker_sidecar(
     clip.markers.retain(|m| is_review_event(&m.event));
     clip.player_summary = player_summary.cloned();
     clip.audio_tracks = audio_tracks.to_vec();
-    // User-placed bookmarks are markers to the review timeline, so they count
-    // toward the clip's marker total and keep the sidecar worth writing.
-    let markers = clip.markers.len() + clip.bookmarks.len();
-    if markers == 0
-        && clip.player_summary.is_none()
-        && clip.audio_tracks.is_empty()
-        && clip.plays.is_empty()
-    {
+    write_clip_markers_sidecar(events, &mut clip, path)
+}
+
+pub(super) fn write_clip_markers_sidecar(
+    events: &Sender<Event>,
+    clip: &mut clipline_events::ClipMarkers,
+    path: &Path,
+) -> usize {
+    let budget = clipline_events::PluginDataBudget {
+        max_total_sidecar_bytes: crate::util::MAX_JSON_SIDECAR_BYTES as usize,
+        ..clipline_events::PluginDataBudget::default()
+    };
+    if let Err(e) = clipline_events::fit_plugin_data_to_budget(clip, &budget) {
+        warn_user(events, format!("fit marker sidecar for {path:?}: {e}"));
+        clip.plugin_data = None;
+    }
+    let plugin_markers = match clipline_events::parse_plugin_data(clip.plugin_data.as_deref()) {
+        clipline_events::ParsedPluginData::V1(data) => data.markers.len(),
+        clipline_events::ParsedPluginData::Absent
+        | clipline_events::ParsedPluginData::Unsupported => 0,
+    };
+    // User-placed bookmarks and plugin markers count toward the clip's marker
+    // total; interval-only or plugin-only clips still satisfy has_marker_sidecar_content.
+    let markers = clip.markers.len() + clip.bookmarks.len() + plugin_markers;
+    if !clipline_events::has_marker_sidecar_content(clip) {
         return 0;
     }
-    match crate::util::serialize_json_sidecar(&clip) {
-        Ok(json) => {
-            if let Err(e) = std::fs::write(path.with_extension("markers.json"), json) {
-                warn_user(events, format!("write marker sidecar for {path:?}: {e}"));
-            }
-        }
-        Err(e) => warn_user(
-            events,
-            format!("serialize marker sidecar for {path:?}: {e}"),
-        ),
+    if let Err(e) = crate::library::write_marker_sidecar_atomically(path, clip) {
+        warn_user(events, format!("write marker sidecar for {path:?}: {e}"));
     }
     markers
 }
