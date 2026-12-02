@@ -944,6 +944,7 @@ dependencies = [
 name = "clipline-plugin-host"
 version = "0.1.0"
 dependencies = [
+ "clipline-events",
  "clipline-plugin-protocol",
  "clipline-plugin-runtime",
  "serde",

@@ -1,8 +1,14 @@
 //! Standalone isolated plugin worker (`clipline-plugin-host`) and its host
 //! supervisor + Windows Job Object wrappers.
 
+pub mod supervisor;
 #[cfg(windows)]
 pub mod windows;
+
+pub use supervisor::{
+    PluginSessionSpec, PluginSupervisor, SpawnedWorker, SupervisedStepOutput, SupervisorError,
+    SupervisorStatus, SupervisorTimeouts, WorkerHandle, WorkerLauncher, MAX_STDERR_BYTES,
+};
 
 /// Compute the Windows `JOBOBJECT_CPU_RATE_CONTROL_INFORMATION.CpuRate` value
 /// (in 1/100th-percent units of total system CPU, `1..=10000`) targeting 25% of

@@ -94,7 +94,15 @@ fn run_worker() -> Result<(), String> {
                 );
                 return Err(err);
             }
-            let config = RuntimeConfig::default();
+            // In the isolated worker the host supervisor's spawn/step watchdogs
+            // (wall + Job CPU time) are the authoritative execution-time bound.
+            // Boa's 50M loop-iteration cap would take far longer than any step
+            // deadline under the 25%-of-one-core Job CPU cap, so it adds nothing
+            // here except a second, slower failure mode.
+            let config = RuntimeConfig {
+                loop_iteration_limit: None,
+                ..RuntimeConfig::default()
+            };
             let rt = match PluginRuntime::load(
                 &plugin_id,
                 &plugin_version,
@@ -118,10 +126,9 @@ fn run_worker() -> Result<(), String> {
                     return Err(err);
                 }
             };
-            let initial_state_json = serde_json::value::RawValue::from_string(
-                rt.initial_state_json().get().to_string(),
-            )
-            .map_err(|e| format!("clone initial state: {e}"))?;
+            let initial_state_json =
+                serde_json::value::RawValue::from_string(rt.initial_state_json().get().to_string())
+                    .map_err(|e| format!("clone initial state: {e}"))?;
             send_message(
                 &mut writer,
                 &WorkerMessage::Ready {
