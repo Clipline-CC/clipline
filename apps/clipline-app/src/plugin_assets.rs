@@ -17,11 +17,16 @@
 //!   cleanly to built-in glyphs/text.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
 use std::fs;
+#[cfg(test)]
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
+#[cfg(test)]
+use std::path::PathBuf;
 
 use base64::Engine as _;
+#[cfg(test)]
 use clipline_storage::is_link_or_reparse_point;
 
 pub(crate) const MAX_PLUGIN_ASSET_BYTES: usize = 512 * 1024;
@@ -55,8 +60,11 @@ pub(crate) struct ValidatedRaster {
 pub(crate) enum AssetError {
     NotAllowlisted,
     InvalidPath,
+    #[cfg(test)]
     LinkOrReparsePoint,
+    #[cfg(test)]
     NotRegularFile,
+    #[cfg(test)]
     Io(String),
     TooLarge { bytes: usize },
     UnsupportedFormat,
@@ -68,6 +76,7 @@ pub(crate) enum PluginAssetSource {
     /// Embedded read-only bytes keyed by normalized relative path (`assets/icon.png`).
     Bundled(BTreeMap<String, &'static [u8]>),
     /// On-disk plugin package root directory (checked segment-by-segment for links/reparse points).
+    #[cfg(test)]
     Directory(PathBuf),
 }
 
@@ -99,6 +108,7 @@ impl PluginAssetPolicy {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn directory(
         root: PathBuf,
         allowed: impl IntoIterator<Item = String>,
@@ -132,6 +142,7 @@ impl PluginAssetPolicy {
                 .copied()
                 .ok_or(AssetError::NotAllowlisted)?
                 .to_vec(),
+            #[cfg(test)]
             PluginAssetSource::Directory(root) => read_verified_file_under_root(root, &norm)?,
         };
 
@@ -314,6 +325,7 @@ pub(crate) fn normalize_relative_asset_path(raw: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+#[cfg(test)]
 fn read_verified_file_under_root(root: &Path, normalized_rel: &str) -> Result<Vec<u8>, AssetError> {
     // Reject symlinks/reparse points on `root` itself and every segment down to the file.
     let root_meta = fs::symlink_metadata(root).map_err(|e| AssetError::Io(e.to_string()))?;

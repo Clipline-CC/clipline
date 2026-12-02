@@ -284,6 +284,16 @@ pub fn run() {
             }
             app.state::<StartupWarnings>().extend(recovery_warnings);
             configure_bundled_ffmpeg(app);
+            {
+                let plugin_app = app.handle().clone();
+                let runtime_state = app.state::<RuntimeState>();
+                runtime_state.set_plugin_status_emitter(std::sync::Arc::new(move |snapshot| {
+                    let _ = plugin_app.emit("plugin-status", snapshot);
+                }));
+                runtime_state
+                    .cs2_gsi_host()
+                    .sync_from_settings(&runtime_state.settings());
+            }
             let osu_app = app.handle().clone();
             let osu_media_root = media_dir_for_setup.clone();
             tauri::async_runtime::spawn(async move {

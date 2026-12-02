@@ -243,6 +243,7 @@ fn save_settings_blocking<R: Runtime>(
         let _ = app.emit("error", message);
     }
     storage_settings.set_quota_bytes(quota_bytes);
+    state.cs2_gsi_host().sync_from_settings(&settings);
     storage_settings.set_media_dir(media_dir.clone());
     if let Err(error) = state.recheck_storage_quota(
         app.clone(),

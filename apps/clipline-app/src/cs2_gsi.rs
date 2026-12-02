@@ -117,6 +117,7 @@ pub(crate) struct GsiPost {
     pub(crate) dropped_before: bool,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct GsiStats {
     pub(crate) forwarded: u64,
@@ -259,6 +260,7 @@ impl GsiListener {
         self.addr.port()
     }
 
+    #[cfg(test)]
     pub(crate) fn stats(&self) -> GsiStats {
         let c = &self.shared.counters;
         GsiStats {

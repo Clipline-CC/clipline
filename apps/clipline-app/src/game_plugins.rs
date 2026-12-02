@@ -21,7 +21,9 @@ use crate::settings::{
     GamePluginReviewSettings, GamePluginSettings, GameRecordingMode, GameSettings,
 };
 
-pub use crate::game_identity::{CS2_ID, LEAGUE_OF_LEGENDS_ID, OSU_ID};
+#[cfg(test)]
+pub use crate::game_identity::CS2_ID;
+pub use crate::game_identity::{LEAGUE_OF_LEGENDS_ID, OSU_ID};
 pub const LEAGUE_LIVE_CLIENT_EVENT_SOURCE: &str = "league_live_client";
 pub const CS2_GSI_EVENT_SOURCE: &str = "cs2_gsi";
 pub const GAME_PROFILE_SCHEMA_VERSION: u32 = 1;
@@ -590,6 +592,7 @@ impl GameRegistry {
         &self.profiles
     }
 
+    #[cfg(test)]
     pub fn catalog_base(&self) -> &[GamePluginInfo] {
         &self.catalog_base
     }
@@ -643,14 +646,6 @@ pub fn registry() -> Arc<GameRegistry> {
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
-}
-
-#[cfg(test)]
-pub(crate) fn swap_registry_for_test(next: Arc<GameRegistry>) -> Arc<GameRegistry> {
-    let mut guard = registry_lock()
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    std::mem::replace(&mut *guard, next)
 }
 
 pub fn all() -> Vec<GamePlugin> {

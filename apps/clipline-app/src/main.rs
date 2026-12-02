@@ -39,7 +39,6 @@ mod credential_transaction;
 #[cfg(windows)]
 mod cs2_config;
 #[cfg(any(windows, test))]
-#[allow(dead_code)] // listener runtime lifecycle is wired by M2 Slice 6 recorder integration
 mod cs2_gsi;
 #[cfg(windows)]
 mod cs2_setup;
@@ -77,8 +76,9 @@ mod osu_api;
 #[cfg(windows)]
 mod osu_enrichment;
 #[cfg(any(windows, test))]
-#[allow(dead_code)] // wired into game_plugins + library/review commands in Slice 6
 mod plugin_assets;
+#[cfg(windows)]
+mod plugin_driver;
 #[cfg(windows)]
 mod poster;
 #[cfg(windows)]

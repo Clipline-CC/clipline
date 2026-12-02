@@ -193,6 +193,7 @@ pub(crate) fn frontend_ready<R: Runtime>(
     if let Some(event) = runtime.durable_quota_event_for_replay() {
         let _ = app.emit("storage-quota-full", event);
     }
+    let _ = app.emit("plugin-status", runtime.plugin_status_for_replay());
     resume_hotkeys_after_ui_gone(&app);
     FrontendReadyResponse {
         warnings: startup_warnings.snapshot(),

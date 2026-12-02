@@ -306,13 +306,14 @@ fn current(state: &RuntimeState) -> Option<Cs2GsiSettings> {
 
 #[tauri::command]
 pub(crate) fn cs2_gsi_status(state: State<'_, RuntimeState>) -> Cs2GsiStatus {
+    let gsi_host = state.cs2_gsi_host();
     status_with(
         current(&state).as_ref(),
         discover_cfg_dirs()
             .into_iter()
             .map(|dir| dir.path().to_path_buf())
             .collect(),
-        crate::cs2_gsi::loopback_port_free,
+        |port| gsi_host.is_port_available(port),
         cs2_running(),
     )
 }
@@ -341,25 +342,31 @@ pub(crate) fn cs2_gsi_install(
         Confirmation::Declined
     };
     let running = cs2_running();
-    commit_cfg_transaction(&state, |current| {
+    let gsi_host = state.cs2_gsi_host();
+    let result = commit_cfg_transaction(&state, |current| {
         install_with(
             current,
             Path::new(&cfg_path),
             confirmation,
-            crate::cs2_gsi::loopback_port_free,
+            |port| gsi_host.is_port_available(port),
             crate::cs2_gsi::free_loopback_port,
             running,
         )
-    })
+    })?;
+    gsi_host.sync_from_settings(&state.settings());
+    Ok(result)
 }
 
 #[tauri::command]
 pub(crate) fn cs2_gsi_rebind(state: State<'_, RuntimeState>) -> Result<Cs2InstallResult, String> {
     let new_port = crate::cs2_gsi::free_loopback_port()?;
     let running = cs2_running();
-    commit_cfg_transaction(&state, |current| {
+    let gsi_host = state.cs2_gsi_host();
+    let result = commit_cfg_transaction(&state, |current| {
         rebind_with(current, new_port, running).map(|(next, txn)| (Some(next), txn))
-    })
+    })?;
+    gsi_host.sync_from_settings(&state.settings());
+    Ok(result)
 }
 
 #[tauri::command]
@@ -390,6 +397,7 @@ pub(crate) fn cs2_gsi_remove_cfg(state: State<'_, RuntimeState>) -> Result<Cs2Gs
         AppSettings::save,
         |_| {},
     )?;
+    state.cs2_gsi_host().sync_from_settings(&state.settings());
     Ok(cs2_gsi_status(state))
 }
 
