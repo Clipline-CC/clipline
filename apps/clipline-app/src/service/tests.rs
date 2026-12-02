@@ -1154,6 +1154,135 @@ fn clips_dir_resolved_with_probe(
     }
 
     #[test]
+    fn write_marker_sidecar_writes_interval_only_plugin_clip_without_audio_or_legacy_markers() {
+        let dir = TestDir::new("clipline-service", "sidecar-plugin-interval-only");
+        let path = dir.path().join("clip.mp4");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut log = MarkerLog::new();
+        log.set_plugin_producer(clipline_events::PluginProducerMeta {
+            game_key: "cs2".into(),
+            game_name: "Counter-Strike 2".into(),
+            producer_id: "cs2".into(),
+            producer_version: "1.0.0".into(),
+        });
+        log.plugin_log_mut().unwrap().apply_ops(
+            &[
+                clipline_events::PluginLogOp::StartMatch,
+                clipline_events::PluginLogOp::UpsertInterval(
+                    clipline_events::PluginIntervalUpsert {
+                        id: "round-1".into(),
+                        t_start_recording_s: Some(12.0),
+                        t_end_recording_s: clipline_events::FieldUpdate::Unchanged,
+                        title: "Round 1".into(),
+                        subtitle: clipline_events::FieldUpdate::Unchanged,
+                        image_ref: clipline_events::FieldUpdate::Unchanged,
+                        badges: clipline_events::FieldUpdate::Unchanged,
+                        stats: clipline_events::FieldUpdate::Unchanged,
+                        url: clipline_events::FieldUpdate::Unchanged,
+                        estimated: Some(false),
+                        exportable: Some(true),
+                    },
+                ),
+            ],
+            12.0,
+            12.0,
+            5.0,
+        );
+
+        let count = write_marker_sidecar(&tx, &log, &path, 10.0, 20.0, None, &[]);
+        assert_eq!(count, 0);
+        let sidecar_path = path.with_extension("markers.json");
+        assert!(
+            sidecar_path.is_file(),
+            "interval-only plugin clip must write .markers.json even without audio or legacy markers"
+        );
+        let sidecar: clipline_events::ClipMarkers =
+            serde_json::from_str(&std::fs::read_to_string(&sidecar_path).unwrap()).unwrap();
+        let clipline_events::ParsedPluginData::V1(data) =
+            clipline_events::parse_plugin_data(sidecar.plugin_data.as_deref())
+        else {
+            panic!("expected PluginDataV1");
+        };
+        assert_eq!(data.game_key, "cs2");
+        assert_eq!(data.intervals.len(), 1);
+        assert_eq!(data.intervals[0].t_start_s, 2.0);
+        assert_eq!(data.intervals[0].t_end_s, Some(10.0));
+        assert!(data.intervals[0].estimated);
+    }
+
+    #[test]
+    fn write_marker_sidecar_fits_plugin_data_within_8mib_ceiling_preserving_bookmark_and_mute() {
+        let dir = TestDir::new("clipline-service", "sidecar-8mib-budget");
+        let path = dir.path().join("clip.mp4");
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Build a near-8-MiB core payload carrying a bookmark and explicit audio mute.
+        let filler_name = "x".repeat(7_900_000);
+        let mut clip = clipline_events::ClipMarkers {
+            recording_start_s: 0.0,
+            duration_s: 30.0,
+            player_summary: Some(PlayerSummary {
+                champion_name: filler_name,
+                kills: 1,
+                deaths: 0,
+                assists: 0,
+                creep_score: None,
+                game_time_s: None,
+                player_name: String::new(),
+                team: String::new(),
+                participants: Vec::new(),
+                summoner_spells: Vec::new(),
+                items: Vec::new(),
+            }),
+            audio_tracks: vec![audio_track("playback:0", 0, "Game", "playback_endpoint")],
+            selected_audio_track_ids: Some(Vec::new()),
+            plays: Vec::new(),
+            markers: Vec::new(),
+            bookmarks: vec![clipline_events::ClipBookmark { t_s: 4.0 }],
+            plugin_data: Some(
+                clipline_events::encode_plugin_data_v1(&clipline_events::PluginDataV1 {
+                    schema_version: 1,
+                    game_key: "cs2".into(),
+                    game_name: "Counter-Strike 2".into(),
+                    producer_id: "cs2".into(),
+                    producer_version: "1.0.0".into(),
+                    partial: false,
+                    kinds: std::collections::BTreeMap::new(),
+                    markers: Vec::new(),
+                    intervals: Vec::new(),
+                    metadata_groups: vec![clipline_events::MetadataGroup::Stats {
+                        title: "Big".into(),
+                        stats: vec![clipline_events::PluginStat {
+                            label: "Blob".into(),
+                            value: "y".repeat(600_000),
+                        }],
+                    }],
+                    card: None,
+                    facets: Vec::new(),
+                })
+                .unwrap(),
+            ),
+        };
+
+        let count = write_clip_markers_sidecar(&tx, &mut clip, &path);
+        assert_eq!(count, 1);
+        assert!(
+            rx.try_recv().is_err(),
+            "fitting oversized plugin_data must not emit a sidecar write error"
+        );
+        let written_bytes = std::fs::read(path.with_extension("markers.json")).unwrap();
+        assert!(
+            written_bytes.len() as u64 <= crate::util::MAX_JSON_SIDECAR_BYTES,
+            "published sidecar must fit within 8 MiB"
+        );
+        let parsed: clipline_events::ClipMarkers = serde_json::from_slice(&written_bytes).unwrap();
+        assert_eq!(parsed.selected_audio_track_ids, Some(Vec::new()));
+        assert_eq!(
+            parsed.bookmarks,
+            vec![clipline_events::ClipBookmark { t_s: 4.0 }]
+        );
+    }
+
+    #[test]
     fn cadenced_capture_takes_ownership_of_seed_payload_without_clone() {
         let payload = vec![7, 8, 9, 10];
         let original = payload.as_ptr();

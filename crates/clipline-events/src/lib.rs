@@ -1,4 +1,5 @@
 mod markers;
+mod plugin_data;
 mod schema;
 mod sidecar;
 mod sync;
@@ -6,6 +7,16 @@ mod sync;
 pub use markers::{
     ClipAudioTrack, ClipBookmark, ClipMarker, ClipMarkers, ClipPlay, MarkerLog, PlayerItem,
     PlayerParticipant, PlayerSummary, PlayerSummonerSpell,
+};
+pub use plugin_data::{
+    crop_plugin_data_v1, encode_plugin_data_v1, fit_plugin_data_to_budget, parse_plugin_data,
+    validate_recording_time, CardSummary, FieldUpdate, MarkerAllegiance, MarkerKindDef,
+    MetadataGroup, MetadataIconItem, ParsedPluginData, PluginDataBudget, PluginDataV1,
+    PluginInterval, PluginIntervalUpsert, PluginLogOp, PluginMarker, PluginMarkerLog,
+    PluginMarkerUpsert, PluginProducerMeta, PluginSnapshotUpdate, PluginStat, StoredFacet,
+    DEFAULT_CLOCK_SKEW_TOLERANCE_S, DEFAULT_MAX_PLUGIN_FACETS, DEFAULT_MAX_PLUGIN_INTERVALS,
+    DEFAULT_MAX_PLUGIN_KINDS, DEFAULT_MAX_PLUGIN_MARKERS, DEFAULT_MAX_PLUGIN_METADATA_GROUPS,
+    DEFAULT_MAX_TOTAL_SIDECAR_BYTES, MAX_PLUGIN_DATA_BYTES, PLUGIN_DATA_SCHEMA_VERSION_V1,
 };
 pub use schema::{is_review_event, EventKind, GameEvent, GameId};
 pub use sidecar::{

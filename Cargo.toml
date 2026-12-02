@@ -7,6 +7,9 @@ members = [
     "crates/clipline-storage",
     "crates/clipline-capture",
     "crates/clipline-mp4",
+    "crates/clipline-plugin-protocol",
+    "crates/clipline-plugin-runtime",
+    "crates/clipline-plugin-host",
     "crates/clipline-test-utils",
     "apps/clipline-app",
 ]
@@ -34,3 +37,14 @@ wayland-scanner = { git = "https://github.com/Smithay/wayland-rs", rev = "a55c54
 # Keep private symbols so release panic backtraces can be resolved from the
 # access-controlled CI artifact. Symbols are not bundled with the installer.
 debug = 1
+
+[profile.plugin-host]
+# Size-optimized profile for the standalone clipline-plugin-host.exe sidecar so
+# the Boa JS runtime stays well inside the NSIS installer budget without
+# stripping clipline-app's release backtrace symbols.
+inherits = "release"
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = true
+debug = 0

@@ -215,6 +215,12 @@ jobs:
         shell: pwsh
         run: .\scripts\verify-webview2-runtime.ps1
 
+      - name: Stage plugin worker sidecar
+        shell: pwsh
+        run: |
+          .\scripts\stage-plugin-host.ps1
+          .\scripts\verify-plugin-host.ps1
+
       - name: Build regular installer
         shell: pwsh
         working-directory: apps/clipline-app
@@ -222,12 +228,12 @@ jobs:
           CLIPLINE_BUG_REPORT_ENDPOINT: https://support.dain.cafe/api/v1/reports
           CLIPLINE_DEFAULT_UPDATE_CHANNEL: nightly
         run: |
-          # Release command: cargo tauri build
+          # Release command: cargo tauri build --config tauri.plugin-host.conf.json
           ..\..\scripts\benchmark-windows-nightly.ps1 `
             -Action Measure `
             -Name regular-tauri-build `
             -Executable cargo `
-            -CommandArguments @('tauri', 'build') `
+            -CommandArguments @('tauri', 'build', '--config', 'tauri.plugin-host.conf.json') `
             -WorkingDirectory (Get-Location).Path `
             -MonitorProcess makensis
           if ($env:BENCHMARK_CACHE_STRATEGY -eq 'sccache') {
@@ -267,12 +273,12 @@ jobs:
           CLIPLINE_BUG_REPORT_ENDPOINT: https://support.dain.cafe/api/v1/reports
           CLIPLINE_DEFAULT_UPDATE_CHANNEL: nightly
         run: |
-          # Release command: cargo tauri build --config tauri.standalone.conf.json
+          # Release command: cargo tauri build --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json
           ..\..\scripts\benchmark-windows-nightly.ps1 `
             -Action Measure `
             -Name standalone-tauri-build `
             -Executable cargo `
-            -CommandArguments @('tauri', 'build', '--config', 'tauri.standalone.conf.json') `
+            -CommandArguments @('tauri', 'build', '--config', 'tauri.plugin-host.conf.json', '--config', 'tauri.standalone.conf.json') `
             -WorkingDirectory (Get-Location).Path `
             -MonitorProcess makensis
           if ($env:BENCHMARK_CACHE_STRATEGY -eq 'sccache') {
@@ -312,6 +318,8 @@ jobs:
             -CommandArguments @(
               'tauri',
               'bundle',
+              '--config',
+              'tauri.plugin-host.conf.json',
               '--config',
               $configPath
             ) `

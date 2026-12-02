@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::plugin_data::{encode_plugin_data_v1, PluginMarkerLog, PluginProducerMeta};
 use crate::schema::{GameEvent, GameId};
 
 /// All anchored events of the current recording session, in arrival order.
@@ -13,6 +14,7 @@ pub struct MarkerLog {
     /// User-placed bookmark offsets on the recording timeline, in arrival order.
     bookmarks: Vec<f64>,
     retained_from_s: Option<f64>,
+    plugin_log: Option<PluginMarkerLog>,
 }
 
 /// One marker inside a saved clip, `t_s` seconds from clip start.
@@ -201,6 +203,22 @@ impl MarkerLog {
         self.bookmarks.push(offset_s);
     }
 
+    pub fn set_plugin_producer(&mut self, meta: PluginProducerMeta) {
+        let mut log = PluginMarkerLog::new(meta);
+        if let Some(floor) = self.retained_from_s {
+            log.retain_from_recording_offset(floor);
+        }
+        self.plugin_log = Some(log);
+    }
+
+    pub fn plugin_log(&self) -> Option<&PluginMarkerLog> {
+        self.plugin_log.as_ref()
+    }
+
+    pub fn plugin_log_mut(&mut self) -> Option<&mut PluginMarkerLog> {
+        self.plugin_log.as_mut()
+    }
+
     /// Discard markers that the recorder can no longer include in a future
     /// replay. The caller supplies the actual oldest retained media timestamp,
     /// including keyframe coverage and encoder lag, rather than deriving a
@@ -220,6 +238,9 @@ impl MarkerLog {
         });
         self.bookmarks
             .retain(|offset_s| *offset_s >= retained_from_s);
+        if let Some(plugin_log) = self.plugin_log.as_mut() {
+            plugin_log.retain_from_recording_offset(retained_from_s);
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -230,8 +251,19 @@ impl MarkerLog {
         self.events.is_empty()
     }
 
-    /// Markers and bookmarks within [start, end), re-based to clip time.
+    /// Markers, bookmarks, and any plugin data within `[start_s, end_s)`, re-based to clip time.
     pub fn clip_markers(&self, start_s: f64, end_s: f64) -> ClipMarkers {
+        self.clip_markers_with_plugin_partial(start_s, end_s, false)
+    }
+
+    /// Like [`Self::clip_markers`], allowing the host to force `plugin_data.partial = true`
+    /// when a save-flush deadline expired or the plugin circuit breaker tripped.
+    pub fn clip_markers_with_plugin_partial(
+        &self,
+        start_s: f64,
+        end_s: f64,
+        force_plugin_partial: bool,
+    ) -> ClipMarkers {
         let markers = self
             .events
             .iter()
@@ -252,6 +284,11 @@ impl MarkerLog {
             .map(|off| ClipBookmark { t_s: off - start_s })
             .collect::<Vec<_>>();
         bookmarks.sort_by(|a, b| a.t_s.total_cmp(&b.t_s));
+        let plugin_data = self
+            .plugin_log
+            .as_ref()
+            .and_then(|log| log.snapshot_plugin_data(start_s, end_s, force_plugin_partial))
+            .and_then(|data| encode_plugin_data_v1(&data).ok());
         ClipMarkers {
             recording_start_s: start_s,
             duration_s: end_s - start_s,
@@ -261,7 +298,7 @@ impl MarkerLog {
             plays: Vec::new(),
             markers,
             bookmarks,
-            plugin_data: None,
+            plugin_data,
         }
     }
 }

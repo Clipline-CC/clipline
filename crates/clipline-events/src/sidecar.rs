@@ -18,6 +18,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use crate::markers::{ClipAudioTrack, ClipBookmark, ClipMarker, ClipMarkers, ClipPlay};
+use crate::plugin_data::{
+    crop_plugin_data_v1, encode_plugin_data_v1, parse_plugin_data, ParsedPluginData,
+};
 
 /// Narrow typed view of a `.markers.json` sidecar's audio metadata.
 ///
@@ -246,11 +249,13 @@ pub fn has_marker_sidecar_content(markers: &ClipMarkers) -> bool {
         || markers.plugin_data.is_some()
 }
 
-/// Project a clip's markers, plays, and bookmarks into a keyframe-aligned trim
-/// window `[start_s, end_s)`.
+/// Project a clip's markers, plays, bookmarks, and supported `plugin_data` v1
+/// into a keyframe-aligned trim window `[start_s, end_s)`.
 ///
-/// Opaque `plugin_data` (M1) is intentionally dropped so un-rebased
-/// time-bearing plugin data is never copied into a trimmed derivative.
+/// Known `plugin_data` v1 is rebased (preserving game attribution and facets,
+/// dropping whole-match card/metadata). Unsupported future `schema_version` or
+/// malformed `plugin_data` is dropped so un-rebased time-bearing data is never
+/// copied into a trimmed derivative.
 pub fn crop_markers(markers: &ClipMarkers, start_s: f64, end_s: f64) -> ClipMarkers {
     let cropped = markers
         .markers
@@ -274,6 +279,13 @@ pub fn crop_markers(markers: &ClipMarkers, start_s: f64, end_s: f64) -> ClipMark
             t_s: bookmark.t_s - start_s,
         })
         .collect();
+    let plugin_data = match parse_plugin_data(markers.plugin_data.as_deref()) {
+        ParsedPluginData::V1(v1) => {
+            let rebased = crop_plugin_data_v1(&v1, start_s, end_s);
+            encode_plugin_data_v1(&rebased).ok()
+        }
+        ParsedPluginData::Absent | ParsedPluginData::Unsupported => None,
+    };
     ClipMarkers {
         recording_start_s: markers.recording_start_s + start_s,
         duration_s: end_s - start_s,
@@ -283,7 +295,7 @@ pub fn crop_markers(markers: &ClipMarkers, start_s: f64, end_s: f64) -> ClipMark
         plays,
         markers: cropped,
         bookmarks,
-        plugin_data: None,
+        plugin_data,
     }
 }
 
@@ -644,5 +656,55 @@ mod tests {
         assert_eq!(cropped.plays[0].external_id, "closed");
         assert_eq!(cropped.plays[0].t_start_s, 0.0);
         assert_eq!(cropped.plays[0].t_end_s, Some(10.0));
+    }
+
+    #[test]
+    fn crop_markers_rebases_supported_v1_plugin_data() {
+        let v1_json = r#"{
+            "schema_version": 1,
+            "game_key": "cs2",
+            "game_name": "Counter-Strike 2",
+            "producer_id": "cs2",
+            "producer_version": "1.0.0",
+            "kinds": {
+                "kill": { "category": "combat", "label": "Kill", "glyph": "crosshair" }
+            },
+            "markers": [
+                { "id": "k1", "t_s": 12.5, "kind": "kill", "importance": 7, "involves_local_player": true }
+            ],
+            "intervals": [
+                { "id": "r1", "t_start_s": 5.0, "t_end_s": 25.0, "title": "Round 1", "estimated": false, "exportable": true }
+            ],
+            "card": { "title": "Whole Match" },
+            "metadata_groups": [{ "kind": "stats", "title": "Match", "stats": [{ "label": "K", "value": "3" }] }],
+            "facets": [{ "key": "map", "label": "Map", "value": "de_inferno", "value_label": "Inferno" }]
+        }"#;
+        let markers = ClipMarkers {
+            recording_start_s: 0.0,
+            duration_s: 30.0,
+            player_summary: None,
+            audio_tracks: Vec::new(),
+            selected_audio_track_ids: Some(Vec::new()),
+            plays: Vec::new(),
+            markers: Vec::new(),
+            bookmarks: Vec::new(),
+            plugin_data: Some(RawValue::from_string(v1_json.into()).unwrap()),
+        };
+
+        let cropped = crop_markers(&markers, 10.0, 20.0);
+        let ParsedPluginData::V1(rebased) = parse_plugin_data(cropped.plugin_data.as_deref())
+        else {
+            panic!("expected rebased PluginDataV1");
+        };
+        assert_eq!(rebased.game_key, "cs2");
+        assert_eq!(rebased.game_name, "Counter-Strike 2");
+        assert_eq!(rebased.markers.len(), 1);
+        assert_eq!(rebased.markers[0].t_s, 2.5);
+        assert_eq!(rebased.intervals.len(), 1);
+        assert_eq!(rebased.intervals[0].t_start_s, 0.0);
+        assert_eq!(rebased.intervals[0].t_end_s, Some(10.0));
+        assert!(rebased.card.is_none());
+        assert!(rebased.metadata_groups.is_empty());
+        assert_eq!(rebased.facets.len(), 1);
     }
 }

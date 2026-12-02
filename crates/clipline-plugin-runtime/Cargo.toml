@@ -1,0 +1,13 @@
+[package]
+name = "clipline-plugin-runtime"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+boa_engine = "0.21.1"
+boa_gc = "0.21.1"
+clipline-events = { path = "../clipline-events" }
+clipline-plugin-protocol = { path = "../clipline-plugin-protocol" }
+serde = { workspace = true }
+serde_json = { workspace = true }

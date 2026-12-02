@@ -15,3 +15,5 @@ apps/clipline-app/ffmpeg/*
 # `webview2-fixed/` is the pre-`wv2` staging folder of older checkouts.
 apps/clipline-app/wv2/
 apps/clipline-app/webview2-fixed/
+# Release builds stage clipline-plugin-host-<triple>.exe here before packaging.
+apps/clipline-app/bin/clipline-plugin-host*.exe

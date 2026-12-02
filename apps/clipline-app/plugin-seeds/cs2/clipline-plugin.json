@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "cs2",
+  "version": "1.0.0",
+  "game_key": "cs2",
+  "game_name": "Counter-Strike 2",
+  "summary": "Automatic kills, headshots, multikills, bomb events, and round timelines via Valve Game State Integration.",
+  "recording_mode": "replays_only",
+  "executable_names": ["cs2.exe"],
+  "telemetry_source": "cs2_gsi",
+  "entry": "transform.js",
+  "remote_image_origins": [],
+  "assets": {
+    "icon": "assets/icon.png"
+  }
+}
