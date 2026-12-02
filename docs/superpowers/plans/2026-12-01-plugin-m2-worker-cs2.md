@@ -89,13 +89,13 @@ Slice 6 (app + UI: recorder integration, race-free off-loop save, gallery bounds
 - [ ] Write failing unit tests in `crates/clipline-events/src/plugin_data.rs` and `sidecar.rs`:
   - `PluginDataV1` parses from `ClipMarkers.plugin_data: Option<Box<RawValue>>` when `schema_version == 1` (carrying `game_key`, `game_name`, `producer_id`, `producer_version`, `partial`, `kinds`, `markers`, `intervals`, `metadata_groups`, `card`, `facets`), while `schema_version: 99` or malformed JSON (`"plugin_data": "bad"`) decodes leniently as `ParsedPluginData::Unsupported` (never failing `ClipMarkers` read).
   - `PluginMarkerLog` live ingestion & `[start_s, end_s)` snapshot projection:
-    - Markers use half-open `[start_s, end_s)` rebased by `-start_s`; `t_s == end_s` is excluded; preserves `estimated: true` timestamp flag.
+    - Markers use half-open `[start_s, end_s)` rebased by `-start_s`; `t_s == end_s` is excluded.
     - **Stable-ID upserts:** updating an existing marker or interval by stable `id` replaces in place without duplicates; **omitted** optional fields keep prior values while **explicitly cleared** (`null`/empty) fields clear them.
     - **Ordered match boundaries:** `[EndMatch, StartMatch]` within a single step closes the prior match's open intervals before opening the new match's state.
     - **Snapshot active at clip `end_s`:** `card`, `facets`, and `metadata_groups` reflect the snapshot active at `end_s` (later updates after `end_s` do not bleed into an earlier save).
     - Closed intervals overlapping `[start_s, end_s)` clamp to `[max(t_start_s, start_s) - start_s, min(t_end_s, end_s) - start_s]`; non-overlapping intervals (`t_end_s <= start_s` or `t_start_s >= end_s`) are dropped.
-    - Ongoing intervals (`t_end_s: None`) active during `[start_s, end_s)` are retained across replay buffer pruning, projected to `[max(t_start_s, start_s) - start_s, end_s - start_s]` in the saved copy (so an interval opened *inside* the clip starts at `t_start_s - start_s`, NOT `0`), and remain open (`None`) in the live log.
-    - Host-enforced closing of all open intervals at match end / session end sets `t_end_s = Some(end_s)`.
+    - Ongoing intervals (`t_end_s: None`) active during `[start_s, end_s)` are retained across replay buffer pruning, projected to `[max(t_start_s, start_s) - start_s, end_s - start_s]` with **`estimated: true`** in the saved copy (so an interval opened *inside* the clip starts at `t_start_s - start_s`, NOT `0`), and **remain open (`t_end_s: None`) in the live log** for future saves.
+    - Host-enforced closing of all open intervals at match end / session end sets `t_end_s = Some(end_s)` with **`estimated: true`**.
     - Validates worker-supplied `t_recording_s` (finite, non-negative, bounded by `now_recording_s + skew_tolerance`).
   - `fit_plugin_data_to_budget(&mut ClipMarkers, max_total_bytes, max_plugin_bytes, count_caps)`:
     - Enforces per-section **count caps**, the **2 MiB** `plugin_data` cap, AND the total **8 MiB** serialized sidecar ceiling (`util::MAX_JSON_SIDECAR_BYTES`).
@@ -220,8 +220,9 @@ Slice 6 (app + UI: recorder integration, race-free off-loop save, gallery bounds
     - Replies with mismatched `req_id`, stale `session_generation`, invalid schema, or oversized state/outputs are rejected **before** mutating committed state or emitting outputs.
     - Flooding stderr (> 64 KiB) never blocks the worker or deadlocks the host.
     - Worker OOM / exceeding Job memory cap -> killed -> respawned; 3 failures in 60 s trips circuit breaker (surfaces visible status, marks saves `partial: true`).
-  - **Windows Job Object verification:**
-    - Verifies active `JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP`, `ActiveProcessLimit = 1` (child spawning `cmd.exe` fails), `KILL_ON_JOB_CLOSE`, `DIE_ON_UNHANDLED_EXCEPTION`, **Job UI restrictions** (verified via `QueryInformationJobObject` for `JobObjectBasicUIRestrictions`), and **nested-job** spawn (spawning supervisor inside an existing outer Job Object succeeds cleanly).
+  - **Windows Job Object verification (split into two cases per Windows `AssignProcessToJobObject` rules):**
+    - **Supported launch:** verifies every restriction is active **before** JS runs — `JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP`, `ActiveProcessLimit = 1` (child spawning `cmd.exe` fails), `KILL_ON_JOB_CLOSE`, `DIE_ON_UNHANDLED_EXCEPTION`, stdio-only handle allowlist, and **Job UI restrictions** (verified via `QueryInformationJobObject` for `JobObjectBasicUIRestrictions`).
+    - **Incompatible outer Job:** when an existing outer Job prevents applying the worker's required restrictions (e.g., incompatible UI-limited / non-breakaway outer Job), spawn fails closed (terminates and leaves no worker process alive), surfaces the actionable Settings diagnostic, and lets recording/capture continue unaffected.
   - **Blocked-launch diagnostic (`apps/clipline-app/src/plugin_host.rs`):**
     - Missing or blocked worker executable surfaces an actionable diagnostic in Settings while capture/recording continues without error.
 - [ ] Implement full `supervisor.rs`, hardened `windows/plugin_job.rs`, `apps/clipline-app/src/plugin_host.rs`, workflow updates (`nightly.yml`, `stable.yml`, `_windows-nightly-benchmark-job.yml`, `ci.yml`), `repository_security.rs`, and `AGENTS.md`.
@@ -289,7 +290,7 @@ Slice 6 (app + UI: recorder integration, race-free off-loop save, gallery bounds
     - Simulate `RunEnd::StartupResize` with an active open CS2 round interval and committed worker state; assert the listener, supervisor, committed state, and open interval survive and re-anchor cleanly onto the new `recording_t0`.
   - **Race-free off-capture-loop save cutoff & overlapping saves (replay + full session):**
     - Observation accepted with `obs_recording_s < end_s` that is still **queued** (not yet in-flight) when Save is pressed is stamped with `(seq, obs_recording_s, detection_generation)` at acceptance and included in the saved clip.
-    - Two overlapping saves with queued + in-flight steps, replay buffer pruning during the wait, and a later match/interval update each get their own independent cutoff, snapshot, and deadline; ongoing intervals project to `[max(t_start_s, start_s) - start_s, end_s - start_s]` in saved copies while remaining open in live log.
+    - Two overlapping saves with queued + in-flight steps, replay buffer pruning during the wait, and a later match/interval update each get their own independent cutoff, snapshot, and deadline; ongoing intervals project to `[max(t_start_s, start_s) - start_s, end_s - start_s]` with `estimated: true` in saved copies while remaining open (`t_end_s: None`) in the live log.
     - **Scan/rename race test during wait:** while the off-loop finalizer is awaiting the flush, the MP4 stays pending (`.mp4.tmp` for replays, `.mp4.recording` for full sessions) so a concurrent Library scan does NOT discover a sidecar-less MP4 and a rename cannot race it; once flushed, media and `.markers.json` publish together under one `gc::lock_clip_mutations()`, the lock is released BEFORE `emit_saved_clip` (avoiding non-reentrant deadlock with `gc.rs:56`), and quota baseline/reconciliation stays accurate.
     - Timeout or tripped circuit breaker sets `partial: true` without stalling the capture loop.
     - Full-session finalization (`service/session.rs:209`) closes open intervals, flushes up to cutoff, and publishes pending MP4 + sidecar atomically before `Event::Saved`.
