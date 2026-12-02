@@ -5,6 +5,17 @@ function updateGamePluginSummary(plugin) {
 }
 
 function renderGamePluginModeControl(plugin, settings) {
+  if (plugin.replays_only) {
+    // No Full session choice: the profile cannot tell matches from menus.
+    const fixed = document.createElement("div");
+    fixed.className = "segmented-control game-profile-mode game-profile-mode-fixed";
+    fixed.setAttribute("aria-label", `${plugin.name} recording mode`);
+    const text = document.createElement("span");
+    text.textContent = "Replays only";
+    text.title = `${plugin.name} supports replay clips only.`;
+    fixed.appendChild(text);
+    return fixed;
+  }
   const control = document.createElement("div");
   control.className = "segmented-control game-profile-mode";
   control.setAttribute("role", "radiogroup");

@@ -8132,3 +8132,18 @@ fn review_audio_output_loads_between_player_core_and_the_review_player() {
     let player = html.find(r#"<script src="review-player.js"></script>"#).expect("review player loads");
     assert!(core < writer && writer < player, "player-core, then the writer, then the review player");
 }
+
+#[test]
+fn replays_only_supported_games_never_offer_full_session() {
+    let plugins_js = read_ui_js("settings-game-plugins.js");
+    let settings_js = read_ui_js("settings.js");
+    assert!(
+        plugins_js.contains("plugin.replays_only")
+            && plugins_js.contains("game-profile-mode-fixed"),
+        "replays-only profiles must render a fixed Replays only mode instead of the Full session choice"
+    );
+    assert!(
+        settings_js.contains("plugin && plugin.replays_only"),
+        "normalizeGamePluginSettings must clamp replays-only profiles to replays_only"
+    );
+}

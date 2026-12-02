@@ -653,9 +653,13 @@ function normalizeGamePluginSettings(settings, plugin = null) {
     enabled: settings && Object.prototype.hasOwnProperty.call(settings, "enabled")
       ? settings.enabled !== false
       : defaults.enabled,
-    recording_mode: normalizeGameRecordingMode(
-      settings && settings.recording_mode ? settings.recording_mode : defaults.recording_mode
-    ),
+    // Replays-only profiles (e.g. CS2, whose window persists through menus)
+    // can never record full sessions; Rust clamps too, this keeps the UI honest.
+    recording_mode: plugin && plugin.replays_only
+      ? "replays_only"
+      : normalizeGameRecordingMode(
+        settings && settings.recording_mode ? settings.recording_mode : defaults.recording_mode
+      ),
     review: normalizeGamePluginReviewSettings(settings && settings.review ? settings.review : defaults.review),
   };
 }
