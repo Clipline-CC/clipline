@@ -934,8 +934,10 @@ fn nightly_tags_publish_both_verified_updater_variants_transactionally() {
         "save-if: false",
         "scripts\\install-pinned-tauri-cli.ps1",
         "scripts\\stage-webview2-runtime.ps1",
+        "scripts\\stage-plugin-host.ps1",
+        "scripts\\verify-plugin-host.ps1",
         "scripts\\stage-ffmpeg-resource.ps1",
-        "cargo tauri build --config tauri.standalone.conf.json",
+        "cargo tauri build --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json",
         "scripts\\prepare-nightly-assets.ps1",
         "uses: ./.github/workflows/_sign-release.yml",
         "nightly-staging-",
@@ -959,17 +961,23 @@ fn nightly_tags_publish_both_verified_updater_variants_transactionally() {
     );
 
     let regular_build = workflow
-        .find("cargo tauri build --config tauri.unsigned.conf.json\n")
+        .find("cargo tauri build --config tauri.plugin-host.conf.json --config tauri.unsigned.conf.json\n")
         .expect("regular Tauri build");
     let ffmpeg_stage = workflow
         .find("scripts\\stage-ffmpeg-resource.ps1")
         .expect("standalone FFmpeg stage");
     let standalone_build = workflow
-        .find("cargo tauri build --config tauri.standalone.conf.json")
+        .find("cargo tauri build --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json")
         .expect("standalone Tauri build");
     assert!(
         regular_build < ffmpeg_stage && ffmpeg_stage < standalone_build,
         "standalone-only FFmpeg must be staged after preserving the regular installer"
+    );
+    let worker_stage = workflow.find("scripts\\stage-plugin-host.ps1").expect("plugin worker stage");
+    let worker_verify = workflow.find("scripts\\verify-plugin-host.ps1").expect("plugin worker verify");
+    assert!(
+        worker_stage < worker_verify && worker_verify < regular_build,
+        "the plugin worker must be staged and verified before either installer is built"
     );
 
     for field in [
@@ -983,6 +991,24 @@ fn nightly_tags_publish_both_verified_updater_variants_transactionally() {
             "WebView2 release input must pin {field}"
         );
     }
+}
+
+#[test]
+fn windows_ci_stages_and_verifies_the_plugin_worker_sidecar() {
+    let workflow = fs::read_to_string(workspace_root().join(".github/workflows/ci.yml"))
+        .expect("read CI workflow");
+    let stage = workflow
+        .find("scripts\\stage-plugin-host.ps1")
+        .expect("Windows CI must stage the plugin worker sidecar");
+    let verify = workflow
+        .find("scripts\\verify-plugin-host.ps1")
+        .expect("Windows CI must smoke-test the staged plugin worker");
+    assert!(stage < verify, "verify must run after staging");
+    let step_start = workflow[..stage].rfind("- name:").expect("step name");
+    assert!(
+        workflow[step_start..stage].contains("if: runner.os == 'Windows'"),
+        "plugin worker staging is Windows-only"
+    );
 }
 
 #[test]
@@ -1021,8 +1047,8 @@ fn windows_nightly_benchmark_keeps_release_work_identical_and_reviewable() {
         "cargo test --workspace",
         "cargo clippy --workspace --all-targets -- -D warnings",
         "cargo install tauri-cli --version 2.11.2 --locked",
-        "cargo tauri build",
-        "cargo tauri build --config tauri.standalone.conf.json",
+        "cargo tauri build --config tauri.plugin-host.conf.json\n",
+        "cargo tauri build --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json\n",
         "scripts\\verify-webview2-runtime.ps1",
         "scripts\\stage-webview2-runtime.ps1",
         "scripts\\stage-ffmpeg-resource.ps1",
@@ -1032,6 +1058,11 @@ fn windows_nightly_benchmark_keeps_release_work_identical_and_reviewable() {
         "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
         "mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba",
         "compression = 'zlib'",
+        "scripts\\stage-plugin-host.ps1",
+        "scripts\\verify-plugin-host.ps1",
+        "@('tauri', 'build', '--config', 'tauri.plugin-host.conf.json')",
+        "@('tauri', 'build', '--config', 'tauri.plugin-host.conf.json', '--config', 'tauri.standalone.conf.json')",
+        "'--config',\n              'tauri.plugin-host.conf.json',",
         "payloads_identical",
         "compression-level: 0",
     ] {
@@ -1166,8 +1197,10 @@ fn stable_tags_publish_both_verified_updater_variants_transactionally() {
         "cargo test --workspace",
         "cargo clippy --workspace --all-targets -- -D warnings",
         "scripts\\stage-webview2-runtime.ps1",
+        "scripts\\stage-plugin-host.ps1",
+        "scripts\\verify-plugin-host.ps1",
         "scripts\\stage-ffmpeg-resource.ps1",
-        "cargo tauri build --config tauri.standalone.conf.json",
+        "cargo tauri build --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json",
         "scripts\\prepare-nightly-assets.ps1",
         "-Channel Stable",
         "uses: ./.github/workflows/_sign-release.yml",
@@ -1197,17 +1230,23 @@ fn stable_tags_publish_both_verified_updater_variants_transactionally() {
     );
 
     let regular_build = workflow
-        .find("cargo tauri build --config tauri.unsigned.conf.json\n")
+        .find("cargo tauri build --config tauri.plugin-host.conf.json --config tauri.unsigned.conf.json\n")
         .expect("regular Tauri build");
     let ffmpeg_stage = workflow
         .find("scripts\\stage-ffmpeg-resource.ps1")
         .expect("standalone FFmpeg stage");
     let standalone_build = workflow
-        .find("cargo tauri build --config tauri.standalone.conf.json")
+        .find("cargo tauri build --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json")
         .expect("standalone Tauri build");
     assert!(
         regular_build < ffmpeg_stage && ffmpeg_stage < standalone_build,
         "standalone-only FFmpeg must be staged after preserving the regular installer"
+    );
+    let worker_stage = workflow.find("scripts\\stage-plugin-host.ps1").expect("plugin worker stage");
+    let worker_verify = workflow.find("scripts\\verify-plugin-host.ps1").expect("plugin worker verify");
+    assert!(
+        worker_stage < worker_verify && worker_verify < regular_build,
+        "the plugin worker must be staged and verified before either installer is built"
     );
 
     assert!(

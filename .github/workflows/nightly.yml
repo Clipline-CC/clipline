@@ -104,13 +104,20 @@ jobs:
         shell: pwsh
         run: .\scripts\verify-webview2-runtime.ps1
 
+      - name: Stage plugin worker sidecar
+        if: steps.release_state.outputs.already_published != 'true'
+        shell: pwsh
+        run: |
+          .\scripts\stage-plugin-host.ps1
+          .\scripts\verify-plugin-host.ps1
+
       - name: Build and preserve regular installer
         if: steps.release_state.outputs.already_published != 'true'
         working-directory: apps/clipline-app
         env:
           CLIPLINE_BUG_REPORT_ENDPOINT: https://support.dain.cafe/api/v1/reports
           CLIPLINE_DEFAULT_UPDATE_CHANNEL: nightly
-        run: cargo tauri build --config tauri.unsigned.conf.json
+        run: cargo tauri build --config tauri.plugin-host.conf.json --config tauri.unsigned.conf.json
 
       - name: Preserve regular updater assets
         if: steps.release_state.outputs.already_published != 'true'
@@ -141,7 +148,7 @@ jobs:
         env:
           CLIPLINE_BUG_REPORT_ENDPOINT: https://support.dain.cafe/api/v1/reports
           CLIPLINE_DEFAULT_UPDATE_CHANNEL: nightly
-        run: cargo tauri build --config tauri.standalone.conf.json --config tauri.unsigned.conf.json
+        run: cargo tauri build --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json --config tauri.unsigned.conf.json
 
       - name: Preserve standalone installer
         if: steps.release_state.outputs.already_published != 'true'

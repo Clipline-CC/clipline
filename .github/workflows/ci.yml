@@ -145,3 +145,12 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # Builds the size-optimized worker exactly as the release workflows do
+      # and smoke-tests its protocol Hello, so packaging breaks surface on PRs.
+      - name: Stage and verify plugin worker sidecar
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\scripts\stage-plugin-host.ps1
+          .\scripts\verify-plugin-host.ps1

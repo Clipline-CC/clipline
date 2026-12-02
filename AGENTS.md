@@ -5,6 +5,8 @@
 | What | Command |
 |---|---|
 | Build & run the app | `cargo run -p clipline-app` |
+| Build the plugin worker for dev runs | `cargo build -p clipline-plugin-host` (lands next to `clipline-app.exe` in `target/debug/`; without it, game-event plugins report "worker not found" and recording continues) |
+| Stage + smoke-test the packaged worker | `.\scripts\stage-plugin-host.ps1; .\scripts\verify-plugin-host.ps1` (release builds pass `--config tauri.plugin-host.conf.json`) |
 | Test everything | `cargo test --workspace` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Test + lint in one shot | `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings` |
