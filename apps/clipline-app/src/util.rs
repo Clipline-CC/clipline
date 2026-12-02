@@ -61,6 +61,34 @@ pub(crate) fn read_audio_metadata_checked(path: &Path) -> Result<Option<AudioSid
         .map_err(|error| format!("parse sidecar {sidecar:?}: {error}"))
 }
 
+/// Read `ClipMarkers`, falling back to audio metadata (`audio_tracks` and
+/// `selected_audio_track_ids`) when an unfamiliar legacy marker kind prevents
+/// full typed deserialization.
+pub(crate) fn read_markers_or_audio_fallback(path: &Path) -> Option<ClipMarkers> {
+    if let Some(markers) = read_markers_raw(path) {
+        return Some(markers);
+    }
+    let audio = read_audio_metadata_checked(path).ok().flatten()?;
+    if audio.audio_tracks.is_empty() && audio.selected_audio_track_ids.is_none() {
+        return None;
+    }
+    Some(ClipMarkers {
+        recording_start_s: 0.0,
+        duration_s: if audio.duration_s.is_finite() && audio.duration_s >= 0.0 {
+            audio.duration_s
+        } else {
+            0.0
+        },
+        player_summary: None,
+        audio_tracks: audio.audio_tracks,
+        selected_audio_track_ids: audio.selected_audio_track_ids,
+        plays: Vec::new(),
+        markers: Vec::new(),
+        bookmarks: Vec::new(),
+        plugin_data: None,
+    })
+}
+
 #[cfg(test)]
 #[test]
 fn security_scan_sidecar_read_is_bounded() {

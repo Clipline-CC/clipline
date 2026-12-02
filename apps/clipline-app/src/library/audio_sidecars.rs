@@ -294,20 +294,24 @@ pub(crate) fn resolve_audio_sidecar_tracks(
     if selected_audio_track_ids.is_empty() {
         return Err("audio track selection must not be empty".into());
     }
-    let Some(markers) =
-        util::markers_with_inferred_audio_tracks(source, util::read_markers_raw(source))
-    else {
+    let Some(audio) = util::audio_view_with_inferred_tracks(
+        source,
+        util::read_audio_metadata_checked(source)?,
+    ) else {
         return Err("this clip has no selectable audio track metadata".into());
     };
-    if markers.audio_tracks.is_empty() {
+    if audio.audio_tracks.is_empty() {
         return Err("this clip has no selectable audio track metadata".into());
     }
-    let _ = util::selected_audio_track_indices(&markers, selected_audio_track_ids)?;
+    let _ = util::selected_audio_track_indices_from_tracks(
+        &audio.audio_tracks,
+        selected_audio_track_ids,
+    )?;
     let selected_id_set: std::collections::BTreeSet<&str> = selected_audio_track_ids
         .iter()
         .map(String::as_str)
         .collect();
-    Ok(markers
+    Ok(audio
         .audio_tracks
         .iter()
         .filter(|track| selected_id_set.contains(track.id.as_str()))

@@ -175,28 +175,7 @@ pub(crate) fn push_clips_from(
 /// saved audio selection (`selected_audio_track_ids: []`) when an unfamiliar
 /// legacy marker kind prevents full typed `ClipMarkers` deserialization.
 fn read_scan_markers(path: &Path) -> Option<ClipMarkers> {
-    if let Some(markers) = util::read_markers_raw(path) {
-        return Some(filter_review_markers(markers));
-    }
-    let audio = util::read_audio_metadata_checked(path).ok().flatten()?;
-    if audio.audio_tracks.is_empty() && audio.selected_audio_track_ids.is_none() {
-        return None;
-    }
-    Some(ClipMarkers {
-        recording_start_s: 0.0,
-        duration_s: if audio.duration_s.is_finite() && audio.duration_s >= 0.0 {
-            audio.duration_s
-        } else {
-            0.0
-        },
-        player_summary: None,
-        audio_tracks: audio.audio_tracks,
-        selected_audio_track_ids: audio.selected_audio_track_ids,
-        plays: Vec::new(),
-        markers: Vec::new(),
-        bookmarks: Vec::new(),
-        plugin_data: None,
-    })
+    util::read_markers_or_audio_fallback(path).map(filter_review_markers)
 }
 
 /// Fall back to the game named in a clip's markers when its session folder has
@@ -568,5 +547,45 @@ mod tests {
             assert_eq!(markers.audio_tracks.len(), 2);
             let on_disk = std::fs::read_to_string(&sidecar).unwrap();
             assert!(on_disk.contains("SomeUnknownFutureKind"));
+        }
+        #[test]
+        fn audio_preview_share_and_upload_match_scan_track_ids_with_unknown_marker_kind() {
+            let dir = TestDir::new("clipline-library", "audio-resolvers-unknown-marker");
+            let clip = dir.path().join("clip.mp4");
+            std::fs::write(&clip, two_real_opus_audio_mp4()).unwrap();
+            let sidecar = clip.with_extension("markers.json");
+            std::fs::write(
+                &sidecar,
+                r#"{
+                  "recording_start_s": 0.0,
+                  "duration_s": 12.0,
+                  "audio_tracks": [
+                    { "id": "playback:0", "track_index": 0, "label": "Game", "kind": "playback_endpoint" },
+                    { "id": "microphone", "track_index": 1, "label": "Mic", "kind": "microphone" }
+                  ],
+                  "selected_audio_track_ids": ["microphone"],
+                  "markers": [{ "t_s": 3.0, "kind": "SomeUnknownFutureKind", "game_id": "SomeFutureGame" }]
+                }"#,
+            )
+            .unwrap();
+
+            let selected = vec!["microphone".to_string()];
+            let clips = list_clips_from_dir(dir.path().to_path_buf()).unwrap().clips;
+            let scanned = clips[0].markers.as_ref().unwrap();
+            assert_eq!(scanned.selected_audio_track_ids, Some(selected.clone()));
+
+            let preview = audio_sidecars::resolve_audio_sidecar_tracks(&clip, &selected).unwrap();
+            assert_eq!(preview.len(), 1);
+            assert_eq!(preview[0].audio_track_id, "microphone");
+            assert_eq!(preview[0].audio_stream_index, 1);
+
+            let share_mode = share::clipboard_share_export_mode(&clip, Some(&selected)).unwrap();
+            assert_eq!(share_mode, Some(ShareAudioExportMode::Remux(vec![1])));
+
+            let upload_markers = util::read_markers_or_audio_fallback(&clip).unwrap();
+            assert_eq!(
+                util::selected_audio_track_indices(&upload_markers, &selected).unwrap(),
+                vec![1]
+            );
         }
 }

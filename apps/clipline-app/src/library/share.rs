@@ -75,19 +75,21 @@ pub(crate) fn clipboard_share_export_mode(
     let Some(selected_audio_track_ids) = selected_audio_track_ids else {
         return Ok(None);
     };
-    let Some(markers) =
-        util::markers_with_inferred_audio_tracks(source, util::read_markers_raw(source))
-    else {
+    let Some(audio) = util::audio_view_with_inferred_tracks(
+        source,
+        util::read_audio_metadata_checked(source)?,
+    ) else {
         return Ok(None);
     };
-    let tracks = markers.audio_tracks.as_slice();
+    let tracks = audio.audio_tracks.as_slice();
     if tracks.is_empty() {
         if selected_audio_track_ids.is_empty() {
             return Ok(Some(ShareAudioExportMode::Remux(Vec::new())));
         }
         return Err("this clip has no selectable audio track metadata".into());
     }
-    let selected_indices = util::selected_audio_track_indices(&markers, selected_audio_track_ids)?;
+    let selected_indices =
+        util::selected_audio_track_indices_from_tracks(tracks, selected_audio_track_ids)?;
     if selected_indices.len() > 1 {
         Ok(Some(ShareAudioExportMode::Mix(selected_indices)))
     } else {
