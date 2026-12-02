@@ -573,8 +573,9 @@ impl PluginSupervisor {
             Ok(spawned) => spawned,
             Err(err) => {
                 let diag = format!(
-                    "could not launch plugin worker {}: {err}",
-                    self.spec.worker_exe.display()
+                    "could not launch plugin worker {}: {err}. {}",
+                    self.spec.worker_exe.display(),
+                    crate::locate::launch_failure_hint(&err)
                 );
                 self.record_failure(diag.clone());
                 return Err(SupervisorError::LaunchFailed(diag));

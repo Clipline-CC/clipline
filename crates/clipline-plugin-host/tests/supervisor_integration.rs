@@ -575,3 +575,21 @@ fn windows_incompatible_outer_job_fails_closed_with_no_worker_alive() {
         status.last_diagnostic
     );
 }
+
+#[test]
+fn missing_worker_executable_fails_launch_with_actionable_diagnostic() {
+    let mut spec = make_spec(SIMPLE_BUNDLE, SupervisorTimeouts::default());
+    spec.worker_exe = workspace_root().join("target/does-not-exist/clipline-plugin-host.exe");
+    let mut sup = PluginSupervisor::new(spec);
+
+    let err = sup
+        .ensure_started()
+        .expect_err("a missing worker must fail to launch");
+    assert!(matches!(err, SupervisorError::LaunchFailed(_)), "{err:?}");
+    let status = sup.status();
+    assert!(!status.running);
+    let diag = status.last_diagnostic.unwrap_or_default();
+    assert!(diag.contains("does-not-exist"), "{diag}");
+    assert!(diag.contains("Reinstall Clipline"), "{diag}");
+    assert!(diag.contains("Recording continues normally"), "{diag}");
+}

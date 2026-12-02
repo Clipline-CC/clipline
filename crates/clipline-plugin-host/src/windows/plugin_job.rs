@@ -639,7 +639,11 @@ where
             TerminateProcess(proc_owned.as_raw_handle() as HANDLE, 1);
             WaitForSingleObject(proc_owned.as_raw_handle() as HANDLE, 5000);
         }
-        return Err(err);
+        // Keep the kind (for the Settings hint) but say which step failed.
+        return Err(io::Error::new(
+            err.kind(),
+            format!("could not apply plugin worker Job Object isolation: {err}"),
+        ));
     }
 
     // Resume child now that all Job restrictions are active.

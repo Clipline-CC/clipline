@@ -1,6 +1,7 @@
 //! Standalone isolated plugin worker (`clipline-plugin-host`) and its host
 //! supervisor + Windows Job Object wrappers.
 
+pub mod locate;
 pub mod supervisor;
 #[cfg(windows)]
 pub mod windows;
