@@ -188,13 +188,7 @@ impl RuntimeState {
         let end = end.unwrap_or_else(unix_now_i64);
         self.0
             .lock()
-            .map(|inner| {
-                crate::osu_enrichment::carry_forward_title(
-                    &inner.osu_title_events,
-                    start,
-                    filter_osu_title_events(&inner.osu_title_events, start, end),
-                )
-            })
+            .map(|inner| osu_title_events_for_clip(&inner.osu_title_events, start, end))
             .unwrap_or_default()
     }
 
@@ -541,7 +535,7 @@ impl RuntimeState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{RuntimeInner, RuntimeState, active_game_still_configured, detected_game, record_osu_title_event, recorder_should_run};
+    use crate::app::{OsuProcessKey, OsuTitleRecord, RuntimeInner, RuntimeState, active_game_still_configured, detected_game, record_osu_title_event_with, recorder_should_run};
     use crate::settings::{GameRecordingMode};
     use std::sync::mpsc;
 
@@ -783,10 +777,11 @@ mod tests {
             ..osu.clone()
         };
 
-        record_osu_title_event(&mut inner, Some(&osu), 100);
-        record_osu_title_event(&mut inner, Some(&osu), 101);
-        record_osu_title_event(&mut inner, Some(&league), 102);
-        record_osu_title_event(
+        let launch = |_pid| Some(1);
+        record_osu_title_event_with(&mut inner, Some(&osu), 100, launch);
+        record_osu_title_event_with(&mut inner, Some(&osu), 101, launch);
+        record_osu_title_event_with(&mut inner, Some(&league), 102, launch);
+        record_osu_title_event_with(
             &mut inner,
             Some(&DetectedGame {
                 identity: crate::game_identity::GameIdentity::custom(crate::game_plugins::OSU_ID),
@@ -796,27 +791,46 @@ mod tests {
                 ..osu.clone()
             }),
             102,
+            launch,
         );
-        record_osu_title_event(
+        record_osu_title_event_with(
             &mut inner,
             Some(&DetectedGame {
                 window_title: "osu!".into(),
                 ..osu.clone()
             }),
             103,
+            launch,
+        );
+        // A process whose identity cannot be read is never recorded.
+        record_osu_title_event_with(
+            &mut inner,
+            Some(&DetectedGame {
+                window_title: "unidentified".into(),
+                ..osu.clone()
+            }),
+            104,
+            |_pid| None,
         );
 
+        let process = OsuProcessKey { pid: 7, creation_time: 1 };
         assert_eq!(
             inner.osu_title_events,
             vec![
-                OsuTitleEvent {
-                    unix_s: 100,
-                    title: "osu! - xi - Blue Zenith [FOUR DIMENSIONS]".into(),
+                OsuTitleRecord {
+                    process,
+                    event: OsuTitleEvent {
+                        unix_s: 100,
+                        title: "osu! - xi - Blue Zenith [FOUR DIMENSIONS]".into(),
+                    },
                 },
-                OsuTitleEvent {
-                    unix_s: 103,
-                    title: "osu!".into(),
-                }
+                OsuTitleRecord {
+                    process,
+                    event: OsuTitleEvent {
+                        unix_s: 103,
+                        title: "osu!".into(),
+                    },
+                },
             ]
         );
     }
@@ -843,18 +857,9 @@ mod tests {
         {
             let mut inner = state.0.lock().unwrap();
             inner.osu_title_events = vec![
-                OsuTitleEvent {
-                    unix_s: 90,
-                    title: "carried".into(),
-                },
-                OsuTitleEvent {
-                    unix_s: 150,
-                    title: "inside".into(),
-                },
-                OsuTitleEvent {
-                    unix_s: 206,
-                    title: "too late".into(),
-                },
+                title_record(LAUNCH_1, 90, "carried"),
+                title_record(LAUNCH_1, 150, "inside"),
+                title_record(LAUNCH_1, 206, "too late"),
             ];
         }
 
@@ -873,13 +878,9 @@ mod tests {
         // it covers recording start and must not be duplicated by an older title.
         {
             let mut inner = state.0.lock().unwrap();
-            inner.osu_title_events.insert(
-                1,
-                OsuTitleEvent {
-                    unix_s: 96,
-                    title: "start margin".into(),
-                },
-            );
+            inner
+                .osu_title_events
+                .insert(1, title_record(LAUNCH_1, 96, "start margin"));
         }
 
         let with_margin: Vec<_> = state
@@ -922,5 +923,81 @@ mod tests {
             },
         );
         assert!(!active_game_still_configured(&settings, Some(&active)));
+    }
+    const LAUNCH_1: OsuProcessKey = OsuProcessKey { pid: 7, creation_time: 1 };
+    // Same PID recycled by a later launch: only the creation time differs.
+    const LAUNCH_2: OsuProcessKey = OsuProcessKey { pid: 7, creation_time: 2 };
+
+    fn title_record(process: OsuProcessKey, unix_s: i64, title: &str) -> OsuTitleRecord {
+        OsuTitleRecord {
+            process,
+            event: OsuTitleEvent {
+                unix_s,
+                title: title.into(),
+            },
+        }
+    }
+
+    fn window_titles(state: &RuntimeState, start: i64, end: i64) -> Vec<(i64, String)> {
+        state
+            .osu_title_events_for_window(Some(start), Some(end))
+            .into_iter()
+            .map(|event| (event.unix_s, event.title))
+            .collect()
+    }
+
+    #[test]
+    fn osu_title_from_a_previous_launch_never_leaks_into_a_new_launchs_clip() {
+        let state = RuntimeState::new(AppSettings::default(), None);
+        state.0.lock().unwrap().osu_title_events = vec![
+            title_record(LAUNCH_1, 50, "Launch 1 song"),
+            // Inside the 5 s pre-roll of the new clip, but from the old launch.
+            title_record(LAUNCH_1, 97, "Launch 1 last song"),
+            // Launch 2's first usable title arrives after its clip started.
+            title_record(LAUNCH_2, 103, "Launch 2 song"),
+        ];
+
+        assert_eq!(
+            window_titles(&state, 100, 200),
+            vec![(103, "Launch 2 song".to_string())]
+        );
+        // A clip inside Launch 1 still carries Launch 1's own pre-roll title.
+        assert_eq!(
+            window_titles(&state, 60, 98),
+            vec![(60, "Launch 1 song".to_string()), (97, "Launch 1 last song".to_string())]
+        );
+    }
+
+    #[test]
+    fn identical_osu_titles_from_two_launches_are_each_recorded() {
+        let state = RuntimeState::new(AppSettings::default(), None);
+        let osu = DetectedGame {
+            identity: crate::game_identity::GameIdentity::built_in_plugin(
+                crate::game_plugins::OSU_ID,
+            )
+            .unwrap(),
+            name: "osu!".into(),
+            hwnd: 42,
+            window_title: "osu!".into(),
+            process_id: 7,
+            exe_name: "osu!.exe".into(),
+            exe_path: None,
+            recording_mode: GameRecordingMode::FullSession,
+        };
+        {
+            let mut inner = state.0.lock().unwrap();
+            record_osu_title_event_with(&mut inner, Some(&osu), 50, |_| Some(1));
+            record_osu_title_event_with(&mut inner, Some(&osu), 51, |_| Some(1));
+            record_osu_title_event_with(&mut inner, Some(&osu), 100, |_| Some(2));
+            assert_eq!(
+                inner.osu_title_events,
+                vec![
+                    title_record(LAUNCH_1, 50, "osu!"),
+                    title_record(LAUNCH_2, 100, "osu!"),
+                ]
+            );
+        }
+        // Launch 2's clip carries its own idle title, not Launch 1's.
+        assert_eq!(window_titles(&state, 110, 200), vec![(110, "osu!".to_string())]);
     }
 }

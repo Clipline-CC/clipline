@@ -10,7 +10,6 @@ use tauri::{
 use clipline_lol::LeagueQueue;
 
 use crate::games::DetectedGame;
-use crate::osu_enrichment::OsuTitleEvent;
 use crate::service::{self, Cmd, Event};
 use crate::settings::AppSettings;
 use super::*;
@@ -32,7 +31,7 @@ pub(crate) struct RuntimeInner {
     pub(crate) settings: AppSettings,
     pub(crate) lol_url: Option<String>,
     pub(crate) active_game: Option<DetectedGame>,
-    pub(crate) osu_title_events: Vec<OsuTitleEvent>,
+    pub(crate) osu_title_events: Vec<super::runtime_types::OsuTitleRecord>,
     pub(crate) last_save_request: Option<Instant>,
     /// Codecs WebView2 can decode, reported by the frontend. Drives the
     /// recorder's Automatic selection; H.264 is the always-safe default.
