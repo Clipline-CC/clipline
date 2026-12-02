@@ -53,7 +53,9 @@ pub(crate) fn inspect(path: &Path) -> Result<FileState, String> {
     })
 }
 
-/// The bytes of a regular, non-link file of at most `MAX_OWNED_FILE_BYTES`.
+/// The bytes of a regular, non-link file of at most `MAX_OWNED_FILE_BYTES`
+/// (rollback backups for the Windows-only CS2 setup).
+#[cfg(windows)]
 pub(crate) fn read_regular_bounded(path: &Path) -> Option<Vec<u8>> {
     let metadata = fs::symlink_metadata(path).ok()?;
     if is_link_or_reparse_point(&metadata)
