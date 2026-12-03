@@ -77,11 +77,13 @@ pub(crate) const MAX_BODY_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_HEADER_BYTES: usize = 8 * 1024;
 
 /// Whether a loopback port can be bound right now (bind, then release).
+#[cfg(windows)]
 pub(crate) fn loopback_port_free(port: u16) -> bool {
     TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
 /// A loopback port that was free a moment ago, for one-click rebind.
+#[cfg(windows)]
 pub(crate) fn free_loopback_port() -> Result<u16, String> {
     TcpListener::bind(("127.0.0.1", 0))
         .and_then(|listener| listener.local_addr())
