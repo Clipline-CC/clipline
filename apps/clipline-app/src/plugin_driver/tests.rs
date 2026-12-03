@@ -12,44 +12,61 @@ use clipline_plugin_protocol::{
 use clipline_test_utils::TestDir;
 use serde_json::value::RawValue;
 
-fn find_built_worker_exe() -> PathBuf {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
-    let candidate = workspace_root
-        .join("target")
-        .join("debug")
-        .join(format!("clipline-plugin-host{}", std::env::consts::EXE_SUFFIX));
-    if candidate.is_file() {
-        return candidate;
+fn locate_built_worker_exe(workspace_root: &Path) -> Option<PathBuf> {
+    let exe_name = format!("clipline-plugin-host{}", std::env::consts::EXE_SUFFIX);
+    if let Some(target_dir) = std::env::var_os("CARGO_TARGET_DIR") {
+        let p = PathBuf::from(target_dir).join("debug").join(&exe_name);
+        if p.is_file() {
+            return Some(p);
+        }
     }
-    // Check next to current test binary as fallback (handles custom CARGO_TARGET_DIR in CI).
     if let Ok(exe) = std::env::current_exe() {
         if let Some(deps_or_out) = exe.parent() {
-            for ancestor in deps_or_out.ancestors().take(4) {
-                let p = ancestor.join(format!(
-                    "clipline-plugin-host{}",
-                    std::env::consts::EXE_SUFFIX
-                ));
-                if p.is_file() {
-                    return p;
+            for ancestor in deps_or_out.ancestors().take(5) {
+                let direct = ancestor.join(&exe_name);
+                if direct.is_file() {
+                    return Some(direct);
+                }
+                let in_debug = ancestor.join("debug").join(&exe_name);
+                if in_debug.is_file() {
+                    return Some(in_debug);
                 }
             }
         }
     }
-    // Build the worker binary on demand for test runs where `cargo build -p clipline-plugin-host`
-    // hasn't been invoked yet.
-    let status = std::process::Command::new("cargo")
-        .args(["build", "-p", "clipline-plugin-host"])
-        .current_dir(workspace_root)
-        .status()
-        .expect("build clipline-plugin-host for integration test");
-    assert!(status.success(), "cargo build -p clipline-plugin-host failed");
-    assert!(
-        candidate.is_file(),
-        "expected built worker at {}",
-        candidate.display()
-    );
-    candidate
+    let default_candidate = workspace_root.join("target").join("debug").join(&exe_name);
+    if default_candidate.is_file() {
+        return Some(default_candidate);
+    }
+    None
+}
+
+fn find_built_worker_exe() -> PathBuf {
+    static WORKER_EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    WORKER_EXE
+        .get_or_init(|| {
+            let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
+            if let Some(found) = locate_built_worker_exe(workspace_root) {
+                return found;
+            }
+            // Build the worker binary once on demand for test runs where
+            // `cargo build -p clipline-plugin-host` hasn't been invoked yet.
+            let status = std::process::Command::new("cargo")
+                .args(["build", "-p", "clipline-plugin-host"])
+                .current_dir(workspace_root)
+                .status()
+                .expect("build clipline-plugin-host for integration test");
+            assert!(status.success(), "cargo build -p clipline-plugin-host failed");
+            locate_built_worker_exe(workspace_root).unwrap_or_else(|| {
+                panic!(
+                    "expected built clipline-plugin-host worker under CARGO_TARGET_DIR ({:?}) or {}",
+                    std::env::var_os("CARGO_TARGET_DIR"),
+                    workspace_root.join("target").join("debug").display()
+                )
+            })
+        })
+        .clone()
 }
 
 fn post_gsi(port: u16, body: &str) -> u16 {
