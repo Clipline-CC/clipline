@@ -44,6 +44,7 @@ function metadataPanelPolicy(clip) {
   if (
     clip
     && clip.plugin_data_v1
+    && gameReviewEnabledForClip(clip)
     && (clip.plugin_data_v1.partial
       || (Array.isArray(clip.plugin_data_v1.metadata_groups) && clip.plugin_data_v1.metadata_groups.length))
   ) {

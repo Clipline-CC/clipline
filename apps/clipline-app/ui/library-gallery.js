@@ -373,6 +373,11 @@ function onGallerySearchKeydown(ev) {
   }
 }
 
+function galleryClipMarkerCount(clip) {
+  if (typeof clipMarkerCount === "function") return clipMarkerCount(clip);
+  return clipMarkers(clip).length;
+}
+
 function filterGalleryClips(clips, { groupName = "" } = {}) {
   const items = [];
   let maxModifiedUnix = 0;
@@ -382,7 +387,7 @@ function filterGalleryClips(clips, { groupName = "" } = {}) {
     if ((galleryFilter === "replay" || galleryFilter === "session" || galleryFilter === "trim")
       && kind !== galleryFilter) continue;
     if (galleryFilter === "favorite" && !c.favorite) continue;
-    if (galleryFilter === "marked" && !clipMarkers(c).length) continue;
+    if (galleryFilter === "marked" && !galleryClipMarkerCount(c)) continue;
     if (galleryGameType !== "all") {
       const category = c.game && c.game.id === "league_of_legends"
         ? (c.game.queue && c.game.queue.category || "unknown")
@@ -410,8 +415,8 @@ function sortGalleryClips(clips) {
   else if (gallerySort === "big") out.sort((a, b) => b.size_mb - a.size_mb);
   else if (gallerySort === "marks") {
     const markerCount = (c) => c.members
-      ? c.members.reduce((sum, member) => sum + clipMarkers(member).length, 0)
-      : clipMarkers(c).length;
+      ? c.members.reduce((sum, member) => sum + galleryClipMarkerCount(member), 0)
+      : galleryClipMarkerCount(c);
     const counts = new Map(out.map((clip) => [clip, markerCount(clip)]));
     out.sort((a, b) => counts.get(b) - counts.get(a));
   }

@@ -160,14 +160,15 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
     thread::sleep(Duration::from_millis(80));
 
     let end_s = t0.elapsed().as_secs_f64() + 1.0;
-    let flush_rx = controller.request_save_flush(0.0, end_s, Duration::from_secs(5), false);
+    let flush = controller.request_save_flush(0.0, end_s, Duration::from_secs(5), false);
 
     let dir = TestDir::new("clipline-plugin-driver", "e2e-gsi-save");
     let media = dir.path().join("media");
     std::fs::create_dir_all(&media).unwrap();
     let final_mp4 = media.join("clip_e2e.mp4");
-    let pending_mp4 = final_mp4.with_extension("mp4.tmp");
+    let pending_mp4 = final_mp4.with_extension("mp4.recording");
     std::fs::write(&pending_mp4, minimal_mp4_bytes()).unwrap();
+    clipline_storage::ensure_clip_owned(&final_mp4).unwrap();
 
     let (events_tx, events_rx) = mpsc::channel();
     let mut finalizer = SaveFinalizer::spawn();
@@ -192,7 +193,7 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
                 selected_audio_track_ids: None,
                 plugin_data: None,
             },
-            plugin_rx: Some(flush_rx),
+            plugin_flush: Some(flush),
             flush_deadline: Duration::from_secs(5),
             clips_dir: media.clone(),
             opts,
@@ -270,7 +271,7 @@ fn stale_and_menu_generation_gsi_payloads_are_ignored() {
     ));
     let flush = controller.request_save_flush(0.0, 5.0, Duration::from_secs(2), false);
     assert!(
-        flush.recv_timeout(Duration::from_secs(2)).unwrap().is_none(),
+        flush.rx.recv_timeout(Duration::from_secs(2)).unwrap().is_none(),
         "stale-generation payload must not produce any plugin_data"
     );
     controller.shutdown();
@@ -288,13 +289,15 @@ fn flood_caps_per_tick_drain_at_8_drops_excess_and_resets_cs2_diffing_without_ph
     assert_eq!(drain_bounded(&rx, MAX_POLLER_DRAIN_PER_TICK).len(), 4);
     assert_eq!(drain_bounded(&rx, MAX_POLLER_DRAIN_PER_TICK).len(), 0);
 
-    // 2. Flood > 64 observations into the CS2 worker while driver is gated ->
-    //    queue caps at 64, drops oldest, escalates telemetry_dropped, and
-    //    CS2 re-baselines on the next full snapshot with ZERO phantom kills!
+    // 2. Establish a committed 0-kill CS2 baseline, then gate the worker and
+    //    overflow the queue (> 64 entries) so kills 1..2 happen in evicted
+    //    snapshots. The FIRST surviving snapshot reports kills=2 and MUST
+    //    carry `telemetry_dropped = true` so CS2 rebaselines with ZERO
+    //    phantom `player_kill` markers!
     let t0 = Instant::now();
-    let gate_released = Arc::new(AtomicBool::new(false));
-    let gate_check = Arc::clone(&gate_released);
     let worker_exe = find_built_worker_exe();
+    let step_gate = Arc::new((Mutex::new(1usize), Condvar::new()));
+    let gate_for_worker = Arc::clone(&step_gate);
 
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
@@ -304,15 +307,12 @@ fn flood_caps_per_tick_drain_at_8_drops_excess_and_resets_cs2_diffing_without_ph
             worker_location: WorkerLocation::Found(worker_exe.clone()),
             timeouts: SupervisorTimeouts {
                 init_wall_timeout: Duration::from_secs(10),
-                step_wall_timeout: Duration::from_secs(5),
+                step_wall_timeout: Duration::from_secs(10),
                 step_cpu_timeout: Some(Duration::from_secs(2)),
                 ..SupervisorTimeouts::default()
             },
             custom_launcher: Some(Box::new(move |spec| {
-                while !gate_check.load(Ordering::Acquire) {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                spawn_real_worker_handle(spec)
+                spawn_step_gated_real_worker(spec, Arc::clone(&gate_for_worker))
             })),
             status_callback: None,
         },
@@ -320,13 +320,9 @@ fn flood_caps_per_tick_drain_at_8_drops_excess_and_resets_cs2_diffing_without_ph
     );
 
     let ingress = controller.ingress();
-    // Baseline at kills = 0, then flood 80 posts where kills jump to 10 across
-    // dropped frames so the surviving snapshot jumps directly from baseline to kills=10
-    // with `telemetry_dropped = true` -> CS2 MUST re-baseline instead of emitting 10 phantom kills!
-    for i in 0u32..80 {
-        let kills = if i < 20 { 0 } else { 10 };
-        let body = serde_json::json!({
-            "provider": { "steamid": "76561198000000001", "timestamp": 1700000000 + i },
+    let cs2_obs = |ts: u32, kills: u32| {
+        serde_json::json!({
+            "provider": { "steamid": "76561198000000001", "timestamp": 1700000000 + ts },
             "map": { "name": "de_mirage", "phase": "live", "round": 3 },
             "round": { "phase": "live" },
             "player": {
@@ -334,36 +330,60 @@ fn flood_caps_per_tick_drain_at_8_drops_excess_and_resets_cs2_diffing_without_ph
                 "name": "LocalPlayer",
                 "team": "CT",
                 "activity": "playing",
-                "state": { "health": 100, "round_kills": 0, "round_killhs": 0 },
+                "state": { "health": 100, "round_kills": kills, "round_killhs": 0 },
                 "match_stats": { "kills": kills, "deaths": 0, "assists": 0, "mvps": 0 }
             }
         })
-        .to_string();
+        .to_string()
+    };
+
+    // Step 1 commits kills = 0 (baseline).
+    assert!(ingress.accept_observation(1, t0 + Duration::from_millis(10), 1_700_000_000_010, false, cs2_obs(0, 0)));
+    let _ = controller
+        .request_save_flush(0.0, 0.5, Duration::from_secs(10), false)
+        .rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("baseline flush");
+
+    // Step 2 (`i = 1`, still `kills = 0`) is popped by the driver and blocks on
+    // the gate while `i = 2..=75` overflow the queue (kills jump 0 -> 2 inside
+    // evicted snapshots; all survivors report `kills = 2`).
+    for i in 1u32..=75 {
+        let kills = if i == 1 { 0 } else if i < 5 { 1 } else { 2 };
         assert!(ingress.accept_observation(
             1,
-            t0 + Duration::from_millis(u64::from(i) * 10),
-            1_700_000_000_000 + i64::from(i) * 10,
+            t0 + Duration::from_millis(100 + u64::from(i) * 10),
+            1_700_000_000_100 + i64::from(i) * 10,
             false,
-            body,
+            cs2_obs(i, kills),
         ));
     }
     assert!(
-        ingress.dropped_count() >= 15,
-        "queue max 64 must have dropped >= 15 oldest entries, got {}",
+        ingress.dropped_count() >= 10,
+        "queue max 64 must have dropped >= 10 oldest entries, got {}",
         ingress.dropped_count()
     );
 
-    // Release launcher and let the surviving 64 entries drain cleanly.
-    gate_released.store(true, Ordering::Release);
-    let rx = controller.request_save_flush(0.0, 5.0, Duration::from_secs(10), false);
-    let data = rx
+    // Release gate for all remaining observations.
+    {
+        let (lock, cvar) = &*step_gate;
+        *lock.lock().unwrap() = 200;
+        cvar.notify_all();
+    }
+    let flush = controller.request_save_flush(0.0, 5.0, Duration::from_secs(10), false);
+    let data = flush
+        .rx
         .recv_timeout(Duration::from_secs(10))
         .expect("flush reply")
         .expect("plugin data present");
-    let kill_count = data.markers.iter().filter(|m| m.kind == "kill").count();
+    let kill_count = data
+        .markers
+        .iter()
+        .filter(|m| m.kind == "player_kill")
+        .count();
     assert_eq!(
         kill_count, 0,
-        "telemetry_dropped re-baseline must emit zero phantom kills, got {:?}",
+        "first surviving post after queue overflow must carry telemetry_dropped and emit zero phantom player_kill markers, got {:?}",
         data.markers
     );
     controller.shutdown();
@@ -420,6 +440,7 @@ fn plugin_session_survives_startup_resize_with_open_interval_and_reanchors_clean
     // Wait for step 1 to commit before StartupResize.
     let _ = controller
         .request_save_flush(0.0, 12.0, Duration::from_secs(5), false)
+        .rx
         .recv_timeout(Duration::from_secs(5))
         .unwrap();
 
@@ -451,6 +472,7 @@ fn plugin_session_survives_startup_resize_with_open_interval_and_reanchors_clean
 
     let data = controller
         .request_save_flush(0.0, 12.0, Duration::from_secs(5), false)
+        .rx
         .recv_timeout(Duration::from_secs(5))
         .unwrap()
         .expect("re-anchored plugin data");
@@ -528,7 +550,7 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
     );
 
     // Save 1 pressed for [4s, 10s] BEFORE obs 1 or obs 2 finish!
-    let save1_rx = controller.request_save_flush(4.0, 10.0, Duration::from_secs(30), false);
+    let save1_flush = controller.request_save_flush(4.0, 10.0, Duration::from_secs(30), false);
 
     // Simulate replay buffer pruning to 5s WHILE Save 1 (starting at 4s) is waiting!
     controller.prune_older_than(5.0);
@@ -542,21 +564,22 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
         r#"{"action":"k3"}"#.into(),
     );
     // Save 2 pressed for [5s, 15s] (overlapping with Save 1!).
-    let save2_rx = controller.request_save_flush(5.0, 15.0, Duration::from_secs(30), false);
+    let save2_flush = controller.request_save_flush(5.0, 15.0, Duration::from_secs(30), false);
 
-    // Create pending `.mp4.tmp` for Save 1 and verify concurrent Library scan
+    // Create pending `.mp4.recording` for Save 1 and verify concurrent Library scan
     // CANNOT see a sidecar-less `.mp4` while Save 1 is awaiting flush!
     let dir = TestDir::new("clipline-plugin-driver", "overlap-scan-race");
     let media = dir.path().join("media");
     std::fs::create_dir_all(&media).unwrap();
     let final1 = media.join("clip_1.mp4");
-    let pending1 = final1.with_extension("mp4.tmp");
+    let pending1 = final1.with_extension("mp4.recording");
     std::fs::write(&pending1, minimal_mp4_bytes()).unwrap();
+    clipline_storage::ensure_clip_owned(&final1).unwrap();
 
     let during_wait = crate::library::list_clips_from_dir(media.clone()).unwrap();
     assert!(
         during_wait.clips.is_empty(),
-        "concurrent Library scan must NOT see pending .mp4.tmp before flush"
+        "concurrent Library scan must NOT see pending .mp4.recording before flush"
     );
 
     // Release all 3 steps now!
@@ -592,7 +615,7 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
                 selected_audio_track_ids: None,
                 plugin_data: None,
             },
-            plugin_rx: Some(save1_rx),
+            plugin_flush: Some(save1_flush),
             flush_deadline: Duration::from_secs(5),
             clips_dir: media.clone(),
             opts,
@@ -601,7 +624,8 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
         .expect("enqueue save");
 
     // Check Save 2 independently!
-    let save2 = save2_rx
+    let save2 = save2_flush
+        .rx
         .recv_timeout(Duration::from_secs(5))
         .unwrap()
         .expect("save 2 plugin data");
@@ -635,8 +659,9 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
     assert!(round1.estimated);
 
     // Full-session close_open_intervals proves live interval was STILL OPEN after Save 1 & Save 2!
-    let closed_rx = controller.request_save_flush(0.0, 20.0, Duration::from_secs(5), true);
-    let closed = closed_rx
+    let closed_flush = controller.request_save_flush(0.0, 20.0, Duration::from_secs(5), true);
+    let closed = closed_flush
+        .rx
         .recv_timeout(Duration::from_secs(5))
         .unwrap()
         .expect("closed full-session data");
@@ -701,7 +726,7 @@ function createPlugin() {
 
     // Request save flush — MUST return immediately on capture thread (< 20ms)!
     let req_start = Instant::now();
-    let rx = controller.request_save_flush(0.0, 5.0, Duration::from_millis(120), false);
+    let flush = controller.request_save_flush(0.0, 5.0, Duration::from_millis(120), false);
     assert!(
         req_start.elapsed() < Duration::from_millis(50),
         "request_save_flush must never stall capture"
@@ -718,13 +743,12 @@ function createPlugin() {
         selected_audio_track_ids: None,
         plugin_data: None,
     };
-    let meta = PluginProducerMeta {
-        game_key: "cs2".into(),
-        game_name: "Counter-Strike 2".into(),
-        producer_id: "cs2".into(),
-        producer_version: "1.0.0".into(),
-    };
-    await_and_attach_plugin_data(&mut clip, Some(rx), Duration::from_millis(250), Some(&meta));
+    await_and_attach_plugin_data(
+        &mut clip,
+        Some(flush.rx),
+        Duration::from_millis(250),
+        Some(&flush.producer),
+    );
     let ParsedPluginData::V1(v1) = parse_plugin_data(clip.plugin_data.as_deref()) else {
         panic!("expected partial PluginDataV1 after timeout/breaker");
     };
@@ -767,8 +791,8 @@ fn missing_worker_surfaces_unavailable_diagnostic_while_saves_continue() {
     assert!(diag.contains("Recording continues"), "{diag}");
 
     // Save flush resolves immediately without hanging even with missing worker.
-    let rx = controller.request_save_flush(0.0, 10.0, Duration::from_secs(1), false);
-    assert!(rx.recv_timeout(Duration::from_millis(500)).is_ok());
+    let flush = controller.request_save_flush(0.0, 10.0, Duration::from_secs(1), false);
+    assert!(flush.rx.recv_timeout(Duration::from_millis(500)).is_ok());
 
     controller.shutdown();
 }
@@ -1041,4 +1065,251 @@ fn spawn_gated_mock_worker(gate: Arc<(Mutex<usize>, Condvar)>) -> SpawnedWorker 
         stdout: Box::new(host_out_r),
         stderr: Box::new(host_err_r),
     }
+}
+
+/// Wraps a real `clipline-plugin-host` worker process with a step-count gate on
+/// its stdin `Write` handle so tests can deterministically commit step 1, then
+/// hold step 2 while flooding the ingress queue to verify first-survivor
+/// `telemetry_dropped`.
+fn spawn_step_gated_real_worker(
+    spec: &PluginSessionSpec,
+    step_gate: Arc<(Mutex<usize>, Condvar)>,
+) -> std::io::Result<SpawnedWorker> {
+    struct GatedStdin {
+        inner: Box<dyn Write + Send>,
+        buf: Vec<u8>,
+        step_gate: Arc<(Mutex<usize>, Condvar)>,
+        steps_forwarded: usize,
+    }
+    impl Write for GatedStdin {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.buf.extend_from_slice(data);
+            while let Some(nl) = self.buf.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = self.buf.drain(..=nl).collect();
+                if let Ok(HostMessage::Step { .. }) =
+                    serde_json::from_slice::<HostMessage>(&line[..line.len().saturating_sub(1)])
+                {
+                    self.steps_forwarded += 1;
+                    let (lock, cvar) = &*self.step_gate;
+                    let mut allowed = lock.lock().unwrap();
+                    while *allowed < self.steps_forwarded {
+                        allowed = cvar.wait(allowed).unwrap();
+                    }
+                }
+                self.inner.write_all(&line)?;
+            }
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    let real = spawn_real_worker_handle(spec)?;
+    Ok(SpawnedWorker {
+        handle: real.handle,
+        stdin: Box::new(GatedStdin {
+            inner: real.stdin,
+            buf: Vec::new(),
+            step_gate,
+            steps_forwarded: 0,
+        }),
+        stdout: real.stdout,
+        stderr: real.stderr,
+    })
+}
+
+#[test]
+fn pending_save_retains_original_window_when_startup_resize_happens_before_step_finishes() {
+    let t0 = Instant::now();
+    let step_gate = Arc::new((Mutex::new(0usize), Condvar::new()));
+    let gate_for_worker = Arc::clone(&step_gate);
+
+    let controller = PluginSessionController::start_with_config(
+        PluginDriverConfig {
+            package: game_plugins::bundled_cs2_worker_plugin(),
+            detection_generation: 1,
+            recording_t0: t0,
+            worker_location: WorkerLocation::Found(PathBuf::from("mock-worker.exe")),
+            timeouts: SupervisorTimeouts {
+                init_wall_timeout: Duration::from_secs(10),
+                step_wall_timeout: Duration::from_secs(10),
+                step_cpu_timeout: None,
+                ..SupervisorTimeouts::default()
+            },
+            custom_launcher: Some(Box::new(move |_spec| {
+                Ok(spawn_gated_mock_worker(Arc::clone(&gate_for_worker)))
+            })),
+            status_callback: None,
+        },
+        None,
+    );
+
+    let ingress = controller.ingress();
+    // Observation arrives at old t = 4.0s and blocks in the gated worker.
+    assert!(ingress.accept_observation(
+        1,
+        t0 + Duration::from_secs(4),
+        1_700_000_004_000,
+        false,
+        r#"{"action":"k2"}"#.into(),
+    ));
+    // Replay saved for old [1.0s, 7.0s] while the step is still in flight.
+    let pending_save = controller.request_save_flush(1.0, 7.0, Duration::from_secs(10), false);
+
+    // StartupResize happens at old t = 8.0s BEFORE the step finishes!
+    controller.reanchor_recording_origin(t0 + Duration::from_secs(8));
+
+    // Now release the gated step.
+    {
+        let (lock, cvar) = &*step_gate;
+        *lock.lock().unwrap() = 1;
+        cvar.notify_all();
+    }
+
+    let data = pending_save
+        .rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("pending save reply")
+        .expect("pending save plugin data");
+    let k2 = data
+        .markers
+        .iter()
+        .find(|m| m.id == "k2")
+        .expect("kill at old t=4s must remain inside pending replay [1s, 7s]");
+    assert!(
+        (k2.t_s - 3.0).abs() < 0.05,
+        "kill at old t=4s in [1s, 7s] replay must land at clip t=3.0s, got {}",
+        k2.t_s
+    );
+    controller.shutdown();
+}
+
+#[test]
+fn pending_replay_is_counted_by_quota_protected_from_gc_and_recovered_on_crash() {
+    let dir = TestDir::new("clipline-plugin-driver", "pending-replay-quota-recovery");
+    let media = dir.path().join("media");
+    std::fs::create_dir_all(&media).unwrap();
+    let final_mp4 = media.join("clip_pending.mp4");
+    let pending_mp4 = final_mp4.with_extension("mp4.recording");
+    let bytes = vec![0u8; 4096];
+    std::fs::write(&pending_mp4, &bytes).unwrap();
+    clipline_storage::ensure_clip_owned(&final_mp4).unwrap();
+
+    // 1. Pending replay is invisible to Library scans.
+    let scan = crate::library::list_clips_from_dir(media.clone()).unwrap();
+    assert!(scan.clips.is_empty(), "pending .mp4.recording must stay hidden from Library");
+
+    // 2. Pending replay bytes ARE counted by quota inventory (blocking repeat
+    //    saves from bypassing quota) and are protected from quota GC deletion!
+    let status = clipline_storage::storage_status(&media, Some(2048)).unwrap();
+    assert_eq!(status.clip_count, 0, "pending clip is not yet a finalized clip");
+    assert!(
+        status.total_bytes >= 4096,
+        "pending replay bytes must count toward storage quota, got {}",
+        status.total_bytes
+    );
+    let report = clipline_storage::enforce_quota(&media, Some(2048), None).unwrap();
+    assert_eq!(report.deleted_clips, 0, "quota GC must not delete pending replay");
+    assert!(pending_mp4.exists());
+
+    // 3. If Clipline crashes while awaiting plugin flush, startup recovery
+    //    publishes the completed pending replay to `final_mp4`!
+    let recovery = clipline_storage::recover_recording_files(&media, |_path| {
+        Ok(clipline_storage::RecordingFinalization::Unchanged)
+    })
+    .unwrap();
+    assert_eq!(recovery.recovered, vec![final_mp4.clone()]);
+    assert!(final_mp4.exists());
+    assert!(!pending_mp4.exists());
+}
+
+#[test]
+fn save_finalizer_flush_timeout_writes_partial_true_with_producer_attribution() {
+    let dir = TestDir::new("clipline-plugin-driver", "finalizer-timeout-partial");
+    let media = dir.path().join("media");
+    std::fs::create_dir_all(&media).unwrap();
+    let final_mp4 = media.join("clip_timeout.mp4");
+    let pending_mp4 = final_mp4.with_extension("mp4.recording");
+    std::fs::write(&pending_mp4, minimal_mp4_bytes()).unwrap();
+    clipline_storage::ensure_clip_owned(&final_mp4).unwrap();
+
+    // Keep `_hung_tx` alive so `flush.rx.recv_timeout(...)` times out cleanly.
+    let (_hung_tx, hung_rx) = mpsc::channel::<Option<PluginDataV1>>();
+    let flush = PluginSaveFlush {
+        rx: hung_rx,
+        producer: PluginProducerMeta {
+            game_key: "cs2".into(),
+            game_name: "Counter-Strike 2".into(),
+            producer_id: "cs2".into(),
+            producer_version: "1.0.0".into(),
+        },
+    };
+    let (ev_tx, _ev_rx) = mpsc::channel();
+    let mut finalizer = SaveFinalizer::spawn();
+    finalizer
+        .enqueue(PendingReplayFinalize {
+            pending_mp4_path: pending_mp4,
+            final_mp4_path: final_mp4.clone(),
+            seconds: 10.0,
+            clip_markers: ClipMarkers {
+                recording_start_s: 0.0,
+                duration_s: 10.0,
+                markers: Vec::new(),
+                plays: Vec::new(),
+                player_summary: None,
+                bookmarks: Vec::new(),
+                audio_tracks: Vec::new(),
+                selected_audio_track_ids: None,
+                plugin_data: None,
+            },
+            plugin_flush: Some(flush),
+            flush_deadline: Duration::from_millis(60),
+            clips_dir: media.clone(),
+            opts: ServiceOptions {
+                media_dir: media.clone(),
+                disk_quota_bytes: None,
+                ..ServiceOptions::default()
+            },
+            events: ev_tx,
+        })
+        .expect("enqueue timeout job");
+    finalizer.finish_all();
+
+    let sidecar_text =
+        std::fs::read_to_string(final_mp4.with_extension("markers.json")).expect("sidecar written");
+    let parsed: ClipMarkers = serde_json::from_str(&sidecar_text).expect("valid ClipMarkers");
+    let ParsedPluginData::V1(v1) = parse_plugin_data(parsed.plugin_data.as_deref()) else {
+        panic!("expected partial PluginDataV1 on SaveFinalizer timeout");
+    };
+    assert!(v1.partial, "SaveFinalizer timeout must set partial: true");
+    assert_eq!(v1.game_key, "cs2");
+    assert_eq!(v1.game_name, "Counter-Strike 2");
+}
+
+#[test]
+fn gsi_host_stop_does_not_block_on_unauthenticated_partial_connection() {
+    let host = Cs2GsiHost::new();
+    let port = host
+        .bind_endpoint(0, GsiToken::generate())
+        .expect("bind loopback port");
+
+    // Open a raw TCP client and send an incomplete unauthenticated HTTP header,
+    // keeping the socket open without closing it.
+    let mut partial_client = TcpStream::connect(("127.0.0.1", port)).expect("connect loopback");
+    partial_client
+        .write_all(b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        .expect("write partial header");
+    partial_client.flush().unwrap();
+    thread::sleep(Duration::from_millis(30));
+
+    let stop_start = Instant::now();
+    host.stop();
+    let elapsed = stop_start.elapsed();
+    drop(partial_client);
+
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "Cs2GsiHost::stop must not wait on an open unauthenticated socket's 2s read timeout; took {elapsed:?}"
+    );
 }

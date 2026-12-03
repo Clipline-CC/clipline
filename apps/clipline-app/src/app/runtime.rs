@@ -576,6 +576,18 @@ impl RuntimeState {
         Ok(opts)
     }
 
+    pub(crate) fn decorate_runtime_options(
+        inner: &RuntimeInner,
+        options: &mut service::ServiceOptions,
+    ) {
+        if inner.manual_full_session_desired {
+            options.recording_mode = service::RecordingMode::FullSession;
+        }
+        options.detection_generation = inner.recording_generation.wrapping_add(1).max(1);
+        options.cs2_gsi_host = Some(inner.plugins.cs2_gsi_host.clone());
+        options.plugin_status_callback = Some(inner.plugins.callback());
+    }
+
     pub(crate) fn options(inner: &RuntimeInner) -> Result<service::ServiceOptions, String> {
         let mut options = Self::options_for(
             &inner.settings,
@@ -583,12 +595,7 @@ impl RuntimeState {
             inner.active_game.as_ref(),
             &inner.decodable_codecs,
         )?;
-        if inner.manual_full_session_desired {
-            options.recording_mode = service::RecordingMode::FullSession;
-        }
-        options.detection_generation = inner.recording_generation.wrapping_add(1).max(1);
-        options.cs2_gsi_host = Some(inner.plugins.cs2_gsi_host.clone());
-        options.plugin_status_callback = Some(inner.plugins.callback());
+        Self::decorate_runtime_options(inner, &mut options);
         Ok(options)
     }
 

@@ -381,6 +381,22 @@ function clipMarkers(clip = currentClip) {
   return PlayerCore.withBookmarks(combined, rawClipBookmarks(clip));
 }
 
+function clipMarkerCount(clip = currentClip) {
+  const nativeCount = PlayerCore.reviewTimelineMarkers(
+    rawClipMarkers(clip),
+    clipPlayerSummary(clip),
+    gameReviewSettingsForClip(clip),
+    pluginPresentationForClip(clip),
+  ).length;
+  const bookmarkCount = PlayerCore.bookmarkMarkers(rawClipBookmarks(clip)).length;
+  const pluginCount = gameReviewEnabledForClip(clip)
+    ? (clip && clip.plugin_data_v1
+      ? PlayerCore.pluginReviewMarkers(clip.plugin_data_v1).length
+      : Math.max(0, Number(clip && clip.plugin_summary && clip.plugin_summary.marker_count) || 0))
+    : 0;
+  return nativeCount + bookmarkCount + pluginCount;
+}
+
 function timelineMarkers(clip = currentClip) {
   return PlayerCore.filterTimelineMarkers(clipMarkers(clip), timelineMarkerFilter, pluginPresentationForClip(clip));
 }

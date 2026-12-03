@@ -212,7 +212,7 @@ pub(super) fn finish_full_session_recording(
             clip.player_summary = ctx.player_summary.cloned();
             clip.audio_tracks = ctx.audio_tracks.to_vec();
             if let Some(controller) = ctx.plugin_controller {
-                let plugin_rx = controller.request_save_flush(
+                let flush = controller.request_save_flush(
                     summary.start_s,
                     summary.end_s,
                     crate::plugin_driver::DEFAULT_SAVE_FLUSH_DEADLINE,
@@ -220,9 +220,9 @@ pub(super) fn finish_full_session_recording(
                 );
                 crate::plugin_driver::await_and_attach_plugin_data(
                     &mut clip,
-                    Some(plugin_rx),
+                    Some(flush.rx),
                     crate::plugin_driver::DEFAULT_SAVE_FLUSH_DEADLINE,
-                    None,
+                    Some(&flush.producer),
                 );
             }
             // Publish the pending `.mp4.recording` and its atomic `.markers.json`
@@ -729,13 +729,17 @@ pub(crate) fn emit_saved_clip_public(
 }
 
 pub(super) fn pending_replay_path(final_path: &Path) -> PathBuf {
-    final_path.with_extension("mp4.tmp")
+    final_path.with_extension("mp4.recording")
 }
 
-/// Write a replay clip to its pending sibling path (`<clip>.mp4.tmp`) so
-/// Library scans cannot discover it before the off-loop finalizer attaches
-/// plugin markers and publishes `<clip>.mp4` + `<clip>.markers.json` under one
-/// mutation lock.
+/// Write a replay clip to its pending owned path (`<clip>.mp4.recording`) so:
+/// - Library scans cannot discover it before the off-loop finalizer attaches
+///   plugin markers and publishes `<clip>.mp4` + `<clip>.markers.json` under
+///   one mutation lock;
+/// - Quota inventory counts its bytes immediately (preventing repeat saves
+///   from bypassing storage quota) while marking it ineligible for GC deletion;
+/// - Startup recovery (`recover_recording_files`) safely publishes completed
+///   pending replays if the app crashes before finalization completes.
 pub(super) fn save_to_pending_path(
     rec: &Recorder<impl CaptureEngine, impl Encoder>,
     final_path: &Path,

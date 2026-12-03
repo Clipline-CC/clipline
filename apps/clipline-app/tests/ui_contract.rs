@@ -7253,7 +7253,7 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
         "groups need truthful homogeneous or mixed game and session classifications"
     );
     assert!(
-        js.contains("c.members.reduce((sum, member) => sum + clipMarkers(member).length, 0)"),
+        js.contains("c.members.reduce((sum, member) => sum + galleryClipMarkerCount(member), 0)"),
         "Most markers sorting must count markers across a group's members"
     );
     for required in [
@@ -8267,5 +8267,18 @@ fn plugin_status_replay_awaits_listener_before_frontend_ready_and_review_loads_d
             && timeline.contains("PlayerCore.pluginMarkerSublabel(m)")
             && styles_css().contains(".marker .marker-sublabel"),
         "plugin timeline markers must map glyph names to mask images/SVGs and render round_start sublabels below the icon"
+    );
+    let app_core = read_ui_js("app-core.js");
+    let gallery = read_ui_js("library-gallery.js");
+    assert!(
+        app_core.contains("function clipMarkerCount(")
+            && app_core.contains("clip.plugin_summary.marker_count")
+            && gallery.contains(r#"galleryFilter === "marked" && !galleryClipMarkerCount(c)"#)
+            && gallery.contains("galleryClipMarkerCount(member)"),
+        "Library Marked filter and sort must include plugin_summary.marker_count before Review opens"
+    );
+    assert!(
+        rails.contains("clip.plugin_data_v1\n    && gameReviewEnabledForClip(clip)"),
+        "plugin metadata panel must honor gameReviewEnabledForClip(clip)"
     );
 }

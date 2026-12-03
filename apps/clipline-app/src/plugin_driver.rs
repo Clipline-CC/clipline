@@ -9,14 +9,16 @@
 //! - `PluginSessionController` is owned **outside** `service::run()`'s
 //!   `StartupResize` restart loop so the worker process, committed state, and
 //!   open intervals survive startup resizes and re-anchor cleanly.
-//! - Replays write to `<final>.mp4.tmp` and full sessions write to
-//!   `<final>.mp4.recording`, staying invisible to Library scans until the
-//!   off-loop finalizer completes the plugin flush and publishes media +
-//!   atomic `.markers.json` together under one `gc::lock_clip_mutations()`
-//!   guard — releasing the guard **before** `emit_saved_clip`.
+//! - Replays and full sessions write to owned `<final>.mp4.recording` files,
+//!   staying invisible to Library scans (while counted toward quota inventory
+//!   and recoverable on crash) until the off-loop finalizer completes the
+//!   plugin flush and publishes media + atomic `.markers.json` together under
+//!   one `gc::lock_clip_mutations()` guard — releasing the guard **before**
+//!   `emit_saved_clip`.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -189,8 +191,15 @@ struct SaveFlushRequest {
     reply_tx: Sender<Option<PluginDataV1>>,
 }
 
+/// Handle returned by [`PluginSessionController::request_save_flush`], pairing
+/// the flush channel with the active producer metadata so timeout fallbacks
+/// always preserve attribution and set `partial: true`.
+pub(crate) struct PluginSaveFlush {
+    pub(crate) rx: Receiver<Option<PluginDataV1>>,
+    pub(crate) producer: PluginProducerMeta,
+}
+
 enum DriverControl {
-    Reanchor { shift_s: f64 },
     Prune { oldest_media_s: f64 },
     FlushSave(SaveFlushRequest),
     Shutdown,
@@ -198,7 +207,11 @@ enum DriverControl {
 
 struct IngressQueue {
     detection_generation: u64,
-    recording_t0: Instant,
+    /// Stable session-wide recording origin. Never mutated on `StartupResize`;
+    /// instead `run_offset_s` records the current run's offset from `session_t0`
+    /// so pending saves from an earlier run keep their exact original window.
+    session_t0: Instant,
+    run_offset_s: f64,
     next_seq: u64,
     last_processed_seq: u64,
     in_flight: Option<(u64, f64)>,
@@ -210,10 +223,11 @@ struct IngressQueue {
 }
 
 impl IngressQueue {
-    fn new(detection_generation: u64, recording_t0: Instant) -> Self {
+    fn new(detection_generation: u64, session_t0: Instant) -> Self {
         Self {
             detection_generation,
-            recording_t0,
+            session_t0,
+            run_offset_s: 0.0,
             next_seq: 1,
             last_processed_seq: 0,
             in_flight: None,
@@ -251,7 +265,9 @@ pub(crate) struct PluginIngressHandle {
 impl PluginIngressHandle {
     /// Stamp and enqueue one observation. Drops stale/mismatched
     /// `detection_generation` payloads; on queue overflow (> 64), drops the
-    /// oldest queued entry and escalates `telemetry_dropped`.
+    /// oldest queued entry and flags the **first surviving observation** after
+    /// the gap with `telemetry_dropped` so cumulative-diff plugins (like CS2)
+    /// rebaseline cleanly without emitting phantom events.
     pub(crate) fn accept_observation(
         &self,
         detection_generation: u64,
@@ -268,14 +284,18 @@ impl PluginIngressHandle {
             return false;
         }
         let obs_recording_s = received_at
-            .saturating_duration_since(guard.recording_t0)
+            .saturating_duration_since(guard.session_t0)
             .as_secs_f64();
         let seq = guard.next_seq;
         guard.next_seq = guard.next_seq.saturating_add(1);
 
         if guard.queue.len() >= MAX_PLUGIN_INGRESS_QUEUE {
             guard.queue.pop_front();
-            guard.overflow_dropped = true;
+            if let Some(front) = guard.queue.front_mut() {
+                front.dropped_before = true;
+            } else {
+                guard.overflow_dropped = true;
+            }
             guard.total_dropped = guard.total_dropped.saturating_add(1);
         }
         let effective_dropped = dropped_before || std::mem::take(&mut guard.overflow_dropped);
@@ -313,6 +333,7 @@ pub(crate) struct PluginDriverConfig {
 /// Owns a live plugin driver thread across `StartupResize` restarts.
 pub(crate) struct PluginSessionController {
     plugin_id: String,
+    producer: PluginProducerMeta,
     detection_generation: u64,
     ingress: PluginIngressHandle,
     boundary_rx: Receiver<PollerMsg>,
@@ -352,6 +373,12 @@ impl PluginSessionController {
         gsi_host: Option<Cs2GsiHost>,
     ) -> Self {
         let plugin_id = config.package.manifest.id.clone();
+        let producer = PluginProducerMeta {
+            game_key: config.package.manifest.game_key.clone(),
+            game_name: config.package.manifest.game_name.clone(),
+            producer_id: config.package.manifest.id.clone(),
+            producer_version: config.package.manifest.version.clone(),
+        };
         let detection_generation = config.detection_generation;
         let shared = Arc::new((
             Mutex::new(IngressQueue::new(detection_generation, config.recording_t0)),
@@ -403,6 +430,7 @@ impl PluginSessionController {
 
         Self {
             plugin_id,
+            producer,
             detection_generation,
             ingress,
             boundary_rx,
@@ -432,28 +460,25 @@ impl PluginSessionController {
         drain_bounded(&self.boundary_rx, MAX_POLLER_DRAIN_PER_TICK)
     }
 
-    /// Re-anchor live recording timestamps across a `StartupResize` restart
-    /// while keeping the worker process, committed JS state, and open intervals
-    /// alive.
+    /// Update the active recorder run's offset relative to the stable
+    /// session-wide origin across a `StartupResize` restart. Committed log
+    /// timestamps and pending saves from earlier runs remain untouched so
+    /// already-written replays keep their exact original marker windows.
     pub(crate) fn reanchor_recording_origin(&self, new_recording_t0: Instant) {
-        let (lock, cvar) = &*self.ingress.shared;
+        let (lock, _cvar) = &*self.ingress.shared;
         let mut guard = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let old_t0 = guard.recording_t0;
-        let shift_s = if new_recording_t0 >= old_t0 {
-            -new_recording_t0.duration_since(old_t0).as_secs_f64()
+        guard.run_offset_s = if new_recording_t0 >= guard.session_t0 {
+            new_recording_t0
+                .duration_since(guard.session_t0)
+                .as_secs_f64()
         } else {
-            old_t0.duration_since(new_recording_t0).as_secs_f64()
+            -guard
+                .session_t0
+                .duration_since(new_recording_t0)
+                .as_secs_f64()
         };
-        guard.recording_t0 = new_recording_t0;
-        // Re-base already-queued observations onto the new origin so their
-        // `obs_recording_s` stays consistent with the shifted PluginMarkerLog.
-        for obs in &mut guard.queue {
-            obs.obs_recording_s = (obs.obs_recording_s + shift_s).max(0.0);
-        }
-        guard.commands.push_back(DriverControl::Reanchor { shift_s });
-        cvar.notify_one();
     }
 
     /// Notify the driver of the replay ring's oldest retained recording offset.
@@ -463,39 +488,46 @@ impl PluginSessionController {
         let mut guard = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .commands
-            .push_back(DriverControl::Prune { oldest_media_s });
+        let session_oldest_s = oldest_media_s + guard.run_offset_s;
+        guard.commands.push_back(DriverControl::Prune {
+            oldest_media_s: session_oldest_s,
+        });
         cvar.notify_one();
     }
 
-    /// Request an asynchronous, non-blocking save flush for `[start_s, end_s]`.
-    /// Captures the exact `cutoff_seq` of every observation accepted with
-    /// `obs_recording_s <= end_s` (including queued and in-flight observations)
-    /// and returns immediately so the capture loop never stalls.
+    /// Request an asynchronous, non-blocking save flush for `[start_s, end_s]`
+    /// in the current recorder run's clock. Translates `[start_s, end_s]` into
+    /// the stable session-wide timeline via `run_offset_s` and captures the
+    /// exact `cutoff_seq` of every observation accepted with
+    /// `obs_recording_s <= session_end_s`.
     pub(crate) fn request_save_flush(
         &self,
         start_s: f64,
         end_s: f64,
         flush_timeout: Duration,
         close_open_intervals: bool,
-    ) -> Receiver<Option<PluginDataV1>> {
+    ) -> PluginSaveFlush {
         let (reply_tx, reply_rx) = mpsc::channel();
         let (lock, cvar) = &*self.ingress.shared;
         let mut guard = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cutoff_seq = guard.cutoff_seq_for_end_s(end_s);
+        let session_start_s = start_s + guard.run_offset_s;
+        let session_end_s = end_s + guard.run_offset_s;
+        let cutoff_seq = guard.cutoff_seq_for_end_s(session_end_s);
         guard.commands.push_back(DriverControl::FlushSave(SaveFlushRequest {
-            start_s,
-            end_s,
+            start_s: session_start_s,
+            end_s: session_end_s,
             cutoff_seq,
             deadline: Instant::now() + flush_timeout,
             close_open_intervals,
             reply_tx,
         }));
         cvar.notify_one();
-        reply_rx
+        PluginSaveFlush {
+            rx: reply_rx,
+            producer: self.producer.clone(),
+        }
     }
 
     pub(crate) fn shutdown(mut self) {
@@ -660,15 +692,12 @@ fn run_plugin_driver_loop(
                 }
                 popped
             };
-            (cmds, obs, guard.recording_t0)
+            (cmds, obs, guard.session_t0)
         };
 
         let mut shutting_down = false;
         for cmd in commands {
             match cmd {
-                DriverControl::Reanchor { shift_s } => {
-                    plugin_log.shift_recording_timeline(shift_s);
-                }
                 DriverControl::Prune { oldest_media_s } => {
                     deferred_prune_s = Some(
                         deferred_prune_s.map_or(oldest_media_s, |prev| prev.max(oldest_media_s)),
@@ -815,7 +844,7 @@ pub(crate) struct PendingReplayFinalize {
     pub(crate) final_mp4_path: PathBuf,
     pub(crate) seconds: f64,
     pub(crate) clip_markers: ClipMarkers,
-    pub(crate) plugin_rx: Option<Receiver<Option<PluginDataV1>>>,
+    pub(crate) plugin_flush: Option<PluginSaveFlush>,
     pub(crate) flush_deadline: Duration,
     pub(crate) clips_dir: PathBuf,
     pub(crate) opts: ServiceOptions,
@@ -931,11 +960,15 @@ impl SaveFinalizer {
             .name("clipline-save-finalizer".into())
             .spawn(move || {
                 while let Ok(mut job) = job_rx.recv() {
+                    let (plugin_rx, fallback_meta) = match job.plugin_flush {
+                        Some(flush) => (Some(flush.rx), Some(flush.producer)),
+                        None => (None, None),
+                    };
                     await_and_attach_plugin_data(
                         &mut job.clip_markers,
-                        job.plugin_rx,
+                        plugin_rx,
                         job.flush_deadline,
-                        None,
+                        fallback_meta.as_ref(),
                     );
                     match publish_pending_media_and_sidecar(
                         &job.pending_mp4_path,
@@ -1015,11 +1048,13 @@ struct ActiveGsiListener {
     port: u16,
     token: GsiToken,
     listener: Option<GsiListener>,
+    router_stop: Arc<AtomicBool>,
     router_thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for ActiveGsiListener {
     fn drop(&mut self) {
+        self.router_stop.store(true, Ordering::Release);
         if let Some(listener) = self.listener.take() {
             listener.shutdown();
         }
@@ -1133,10 +1168,17 @@ impl Cs2GsiHost {
         };
         let actual_port = listener.port();
         let consumer_ref = Arc::clone(&guard.consumer);
+        let router_stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&router_stop);
         let router_thread = thread::Builder::new()
             .name("clipline-cs2-gsi-router".into())
             .spawn(move || {
-                while let Ok(post) = rx.recv() {
+                while !stop_flag.load(Ordering::Acquire) {
+                    let post = match rx.recv_timeout(Duration::from_millis(50)) {
+                        Ok(post) => post,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
                     let consumer = consumer_ref
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1160,6 +1202,7 @@ impl Cs2GsiHost {
             port: actual_port,
             token,
             listener: Some(listener),
+            router_stop,
             router_thread: Some(router_thread),
         });
         Ok(actual_port)

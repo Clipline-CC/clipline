@@ -844,7 +844,7 @@ fn run(
                             clip_markers.player_summary =
                                 player_summary.active_replay_summary().cloned();
                             clip_markers.audio_tracks = audio_track_metadata.clone();
-                            let plugin_rx = plugin_controller.map(|controller| {
+                            let plugin_flush = plugin_controller.map(|controller| {
                                 controller.request_save_flush(
                                     start_s,
                                     end,
@@ -858,7 +858,7 @@ fn run(
                                     final_mp4_path: path.clone(),
                                     seconds,
                                     clip_markers,
-                                    plugin_rx,
+                                    plugin_flush,
                                     flush_deadline: crate::plugin_driver::DEFAULT_SAVE_FLUSH_DEADLINE,
                                     clips_dir: clips_dir.clone(),
                                     opts: opts.clone(),
