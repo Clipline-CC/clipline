@@ -1192,11 +1192,47 @@ fn pending_replay_is_counted_by_quota_protected_from_gc_and_recovered_on_crash()
     std::fs::create_dir_all(&media).unwrap();
     let final_mp4 = media.join("clip_pending.mp4");
     let pending_mp4 = final_mp4.with_extension("mp4.recording");
-    let bytes = vec![0u8; 4096];
-    std::fs::write(&pending_mp4, &bytes).unwrap();
+
+    // Write a real finalized HybridMp4Writer replay to `pending_mp4` (simulating
+    // a crash after `save_to_pending_path` finished but before SaveFinalizer
+    // published it).
+    let mut mp4_buf = std::io::Cursor::new(Vec::<u8>::new());
+    {
+        let mut writer = clipline_mp4::HybridMp4Writer::new(
+            &mut mp4_buf,
+            clipline_mp4::VideoTrackConfig {
+                width: 1280,
+                height: 720,
+                timescale: 90_000,
+                codec: clipline_mp4::VideoCodecParams::H264 {
+                    sps: vec![vec![0x67, 0x42, 0x00, 0x1e, 0xab, 0x40, 0x28, 0x02, 0xdd, 0x80]],
+                    pps: vec![vec![0x68, 0xce, 0x3c, 0x80]],
+                },
+            },
+        )
+        .unwrap();
+        let payload = vec![0u8; 4096];
+        writer
+            .write_fragment(&[clipline_mp4::FragSample {
+                data: payload,
+                duration: 3000,
+                is_sync: true,
+            }])
+            .unwrap();
+        writer.finalize().unwrap();
+    }
+    let finalized_bytes = mp4_buf.into_inner();
+    std::fs::write(&pending_mp4, &finalized_bytes).unwrap();
     clipline_storage::ensure_clip_owned(&final_mp4).unwrap();
 
-    // 1. Pending replay is invisible to Library scans.
+    // Also stage a truncated header-only `.mp4.recording` (simulating a crash
+    // partway through `HybridMp4Writer::new_multi` after writing `ftyp`).
+    let truncated_final = media.join("clip_truncated.mp4");
+    let truncated_pending = truncated_final.with_extension("mp4.recording");
+    std::fs::write(&truncated_pending, &finalized_bytes[..28]).unwrap();
+    clipline_storage::ensure_clip_owned(&truncated_final).unwrap();
+
+    // 1. Pending replays are invisible to Library scans.
     let scan = crate::library::list_clips_from_dir(media.clone()).unwrap();
     assert!(scan.clips.is_empty(), "pending .mp4.recording must stay hidden from Library");
 
@@ -1213,15 +1249,29 @@ fn pending_replay_is_counted_by_quota_protected_from_gc_and_recovered_on_crash()
     assert_eq!(report.deleted_clips, 0, "quota GC must not delete pending replay");
     assert!(pending_mp4.exists());
 
-    // 3. If Clipline crashes while awaiting plugin flush, startup recovery
-    //    publishes the completed pending replay to `final_mp4`!
-    let recovery = clipline_storage::recover_recording_files(&media, |_path| {
-        Ok(clipline_storage::RecordingFinalization::Unchanged)
+    // 3. Exercise the production MP4 recovery probe: finalized pending replay
+    //    is published to `final_mp4`, while truncated header-only recording is
+    //    discarded as NoMedia and NEVER published as an unplayable `.mp4`.
+    let recovery = clipline_storage::recover_recording_files(&media, |path| {
+        Ok(match clipline_mp4::finalize_interrupted_recording_file(path)? {
+            clipline_mp4::InterruptedRecording::NotInterrupted => {
+                clipline_storage::RecordingFinalization::Unchanged
+            }
+            clipline_mp4::InterruptedRecording::Empty => {
+                clipline_storage::RecordingFinalization::NoMedia
+            }
+            clipline_mp4::InterruptedRecording::Finalized { .. } => {
+                clipline_storage::RecordingFinalization::Finalized
+            }
+        })
     })
     .unwrap();
     assert_eq!(recovery.recovered, vec![final_mp4.clone()]);
+    assert_eq!(recovery.deleted_empty, 1);
     assert!(final_mp4.exists());
     assert!(!pending_mp4.exists());
+    assert!(!truncated_final.exists(), "truncated header must never publish");
+    assert!(!truncated_pending.exists(), "truncated header must be deleted");
 }
 
 #[test]

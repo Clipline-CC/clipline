@@ -75,8 +75,10 @@ impl RecoveryTarget for Cursor<Vec<u8>> {
 pub fn finalize_interrupted_recording<T: RecoveryTarget>(
     target: &mut T,
 ) -> io::Result<InterruptedRecording> {
-    if probe(target)?.is_none() {
-        return Ok(InterruptedRecording::NotInterrupted);
+    match probe(target)? {
+        None => return Ok(InterruptedRecording::NotInterrupted),
+        Some(Header::Truncated) => return Ok(InterruptedRecording::Empty),
+        Some(Header::Placeholder | Header::Flipped) => {}
     }
     let file_len = target.seek(SeekFrom::End(0))?;
     let ftyp = ftyp();
@@ -166,6 +168,8 @@ pub fn is_interrupted_recording<R: Read + Seek>(r: &mut R) -> io::Result<bool> {
 const HEADER_LEN: u64 = 44;
 
 enum Header {
+    /// Died partway through writing `ftyp` + `free_placeholder` (< 44 bytes).
+    Truncated,
     /// The free placeholder: `finalize()` never started its header flip.
     Placeholder,
     /// The header was flipped but the moov it points at never fully landed.
@@ -174,7 +178,16 @@ enum Header {
 
 fn probe<R: Read + Seek>(r: &mut R) -> io::Result<Option<Header>> {
     let file_len = r.seek(SeekFrom::End(0))?;
+    if file_len == 0 {
+        return Ok(None);
+    }
     if file_len < HEADER_LEN {
+        let head = read_at(r, 0, file_len)?;
+        let mut expected = ftyp();
+        expected.extend_from_slice(&free_placeholder());
+        if expected.starts_with(&head) {
+            return Ok(Some(Header::Truncated));
+        }
         return Ok(None);
     }
     let head = read_at(r, 0, HEADER_LEN)?;
@@ -881,6 +894,20 @@ mod tests {
         let (outcome, bytes) = recover(killed.clone());
         assert_eq!(outcome.unwrap(), InterruptedRecording::Empty);
         assert!(bytes == killed);
+
+        // Truncated initial header (e.g. crash between `ftyp` and placeholder)
+        // must also report Empty so recovery discards it instead of publishing
+        // an unplayable header-only MP4.
+        for cut in [1usize, 8, 28, 36, 43] {
+            let truncated = killed[..cut].to_vec();
+            let (outcome, bytes) = recover(truncated.clone());
+            assert_eq!(
+                outcome.unwrap(),
+                InterruptedRecording::Empty,
+                "truncated header of {cut} bytes must report Empty"
+            );
+            assert_eq!(bytes, truncated);
+        }
     }
 
     #[test]
