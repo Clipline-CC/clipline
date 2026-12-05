@@ -8867,3 +8867,351 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
         r#"{"leagueTabIds":["general","match_events","timeline_markers"],"leagueReplayOff":true,"matchEventSections":["Your events","Team fights","Map events"],"subInputsDisabled":true,"osuTabIds":["general","osu_account","osu_plays"],"hasClearButton":false,"testCalledAfterFailedSave":false,"blankSecretSentAsNull":true,"bothDisabledInFlight":true,"osuStillPeppy":true,"cs2HasDetectedText":true,"visibleCs2Labels":["Use a different port","Reinstall","Choose CS2 folder...","Remove config"],"confirmPathShown":"C:\\CS2\\cfg\\gamestate_integration_clipline.cfg","confirmedInstall":true,"restartNoticeSet":true,"cancelledInstall":false,"browseCancelPlanned":false,"rebindNoticeOk":true,"enableOpenedCs2Setup":true,"tpTabIds":["general","options"],"tpConfig":{"show_banner":true,"level":"high","tag":"clutch"},"tpIndicatorsUpdated":true,"helpLinkInvoked":true}"#
     );
 }
+
+#[test]
+fn m3_dead_branch_architecture_guard() {
+    let generic_renderers = [
+        ("gallery-search-core.js", read_ui_js("gallery-search-core.js")),
+        ("library-gallery.js", read_ui_js("library-gallery.js")),
+        ("library-cards.js", read_ui_js("library-cards.js")),
+        ("review-timeline.js", read_ui_js("review-timeline.js")),
+        ("library-rails.js", read_ui_js("library-rails.js")),
+        ("settings-game-plugins.js", read_ui_js("settings-game-plugins.js")),
+    ];
+    let forbidden = [
+        r#"plugin.id === "league_of_legends""#,
+        r#"plugin.id === "osu""#,
+        r#"plugin.id === "cs2""#,
+        "LOL_TYPE",
+        "MARKER_TICK_VARS",
+        "const MARKER_IMAGES =",
+        "const MARKER_ICONS =",
+        r#""Rounds""#,
+        "summoner_spells",
+        "item_build",
+        "GAME_PLUGIN_SETTINGS_TAB_DEFINITIONS",
+        "function renderOsuAccountSettingsTab",
+        "function renderOsuPlaysSettingsTab",
+        "function renderCs2GsiSettingsTab",
+    ];
+    for (filename, source) in &generic_renderers {
+        for pattern in forbidden {
+            assert!(
+                !source.contains(pattern),
+                "generic UI renderer {filename} must not contain hardcoded dead branch `{pattern}`"
+            );
+        }
+    }
+    let core = player_core_js();
+    assert!(
+        core.contains("const adaptLegacyGalleryCard =")
+            && core.contains("const adaptLegacyMetadataGroups =")
+            && core.contains("const pluginMarkerSublabel ="),
+        "legacy sidecar translation and the allowlisted Round <N> sublabel helper must remain isolated inside player-core.js"
+    );
+}
+
+#[test]
+fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_clips() {
+    use boa_engine::{Context, Source};
+
+    let mut ctx = Context::default();
+    let cs2_manifest = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin-seeds/cs2/clipline-plugin.json"),
+    )
+    .expect("read cs2 manifest");
+    let game_plugins_rs = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/game_plugins.rs"),
+    )
+    .expect("read src/game_plugins.rs");
+    let league_json = game_plugins_rs
+        .split("const LEAGUE_PROFILE_MANIFEST_JSON: &str = r#\"")
+        .nth(1)
+        .and_then(|rest| rest.split("\"#;").next())
+        .expect("LEAGUE_PROFILE_MANIFEST_JSON");
+    let osu_json = game_plugins_rs
+        .split("const OSU_PROFILE_MANIFEST_JSON: &str = r#\"")
+        .nth(1)
+        .and_then(|rest| rest.split("\"#;").next())
+        .expect("OSU_PROFILE_MANIFEST_JSON");
+
+    ctx.eval(Source::from_bytes(
+        br#"
+        var currentClip = null;
+        var activeGroupName = "";
+        var gamePlugins = [];
+        var gamePluginSettings = {};
+        var timelineMarkerFilter = { defaultVisible: true, categories: new Map() };
+        function customGameForRecordedGame() { return null; }
+        "#,
+    ))
+    .unwrap();
+    for file in [
+        "presentation-core.js",
+        "player-core.js",
+        "gallery-search-core.js",
+        "settings.js",
+    ] {
+        let src = read_ui_js(file);
+        ctx.eval(Source::from_bytes(src.as_bytes())).unwrap();
+    }
+    ctx.eval(Source::from_bytes(
+        b"var normalizeGameReviewSettings = PlayerCore.normalizeGameReviewSettings;",
+    ))
+    .unwrap();
+    let app_core = read_ui_js("app-core.js");
+    let astart = app_core.find("function rawClipMarkers(").unwrap();
+    let aend = app_core.find("function clipAudioTracks(").unwrap();
+    ctx.eval(Source::from_bytes(&app_core[astart..aend])).unwrap();
+    let library = read_ui_js("library.js");
+    let lstart = library.find("function pluginForGameId(").unwrap();
+    let lend = library.find("function markerDisplayLabel(").unwrap();
+    ctx.eval(Source::from_bytes(&library[lstart..lend])).unwrap();
+    let cards = read_ui_js("library-cards.js");
+    let cend = cards.find("function cloudVisibilityEl(").unwrap();
+    ctx.eval(Source::from_bytes(&cards[..cend])).unwrap();
+    let tstart = cards.find("function clipPreviewTicks(").unwrap();
+    let tend = cards.find("function thumbGradient(").unwrap();
+    ctx.eval(Source::from_bytes(&cards[tstart..tend])).unwrap();
+
+    let script = format!(
+        r#"JSON.stringify((() => {{
+            const leagueManifest = {league_json};
+            const osuManifest = {osu_json};
+            const cs2Manifest = {cs2_manifest};
+            gamePlugins = [
+                {{ id: leagueManifest.id, name: leagueManifest.name, presentation: leagueManifest.presentation }},
+                {{ id: osuManifest.id, name: osuManifest.name, presentation: osuManifest.presentation }},
+                {{ id: cs2Manifest.id, name: cs2Manifest.game_name, presentation: cs2Manifest.presentation }},
+            ];
+            gamePluginSettings = {{
+                league_of_legends: {{ enabled: true, review: {{ enabled: true, match_events: {{ enabled: true }}, timeline_markers: {{ enabled: false }} }} }},
+                osu: {{ enabled: true, review: {{ enabled: true }} }},
+                cs2: {{ enabled: true, review: {{ enabled: false }} }},
+            }};
+
+            // 1. League clip
+            const leagueClip = {{
+                path: "C:/lol.mp4", name: "session_lol.mp4", kind: "session", duration_s: 1200,
+                game: {{ id: "league_of_legends", name: "League of Legends", queue: {{ category: "aram", label: "ARAM" }} }},
+                markers: {{
+                    duration_s: 1200,
+                    player_summary: {{
+                        player_name: "Dain", champion_name: "Ahri", team: "ORDER",
+                        kills: 10, deaths: 2, assists: 8, creep_score: 180, game_time_s: 1200,
+                        summoner_spells: [{{ name: "Flash", asset_key: "SummonerFlash" }}],
+                        items: [{{ id: 3089, name: "Rabadon's Deathcap" }}],
+                        participants: [
+                            {{ player_name: "Dain", champion_name: "Ahri", team: "ORDER" }},
+                            {{ player_name: "Ally", champion_name: "Lux", team: "ORDER" }},
+                            {{ player_name: "Enemy", champion_name: "Zed", team: "CHAOS" }},
+                        ]
+                    }},
+                    markers: [
+                        {{ t_s: 40, kind: "ChampionAssist", actor: "Ally", victim: "Enemy", assisters: ["Dain"], involves_local_player: true }},
+                        {{ t_s: 90, kind: "TurretKilled", actor: "Minion_T200LS29N0" }},
+                    ],
+                    bookmarks: [{{ t_s: 100 }}],
+                }}
+            }};
+
+            // 2. osu! clip (with plays + empty plays)
+            const osuClip = {{
+                path: "C:/osu.mp4", name: "session_osu.mp4", kind: "session", duration_s: 180,
+                game: {{ id: "osu", name: "osu!" }},
+                markers: {{
+                    duration_s: 180,
+                    plays: [
+                        {{ external_id: "1", t_start_s: 5, t_end_s: 80, artist: "xi", title: "Blue Zenith", difficulty: "FOUR DIMENSIONS", mods: ["HD", "HR"], star_rating: 7.27, beatmapset_id: 1, passed: true, rank: "S", accuracy: 0.99, pp: 500 }},
+                        {{ external_id: "2", t_start_s: 90, t_end_s: 140, artist: "xi", title: "Freedom Dive", difficulty: "Another", mods: ["CL"], passed: false, rank: "F" }}
+                    ]
+                }}
+            }};
+            const osuEmptyClip = {{
+                path: "C:/osu_empty.mp4", name: "session_osu_empty.mp4", kind: "session", duration_s: 60,
+                game: {{ id: "osu", name: "osu!" }}, markers: {{ plays: [] }}
+            }};
+
+            // 3. CS2 clip (enabled explicitly when testing CS2 active, then disabled for uninstalled isolation)
+            const cs2ExportedTrim = {{
+                path: "C:/cs2_trim.mp4", name: "cs2_trim.mp4", kind: "trim", duration_s: 45,
+                game: {{ id: "cs2", name: "Counter-Strike 2" }},
+                plugin_summary: {{
+                    producer_id: "cs2", game_key: "cs2", game_name: "Counter-Strike 2",
+                    marker_count: 2, interval_count: 0, has_detail: true, partial: false,
+                    card: {{ title: "Mirage", subtitle: "CT · 14-12", search_text: "de_mirage CT" }},
+                    facets: [
+                        {{ key: "map", label: "Map", value: "de_mirage", value_label: "Mirage" }},
+                        {{ key: "team", label: "Team", value: "CT", value_label: "CT" }}
+                    ],
+                    ticks: [{{ t_s: 2, category: "info" }}, {{ t_s: 18, category: "kill" }}]
+                }},
+                plugin_data_v1: {{
+                    producer_id: "cs2",
+                    kinds: {{
+                        round_start: {{ category: "info", label: "Round Start", glyph: "round_start" }},
+                        player_kill: {{ category: "kill", label: "Kill", glyph: "crosshair" }}
+                    }},
+                    markers: [
+                        {{ id: "r14", t_s: 2, kind: "round_start", label_override: "Round 14", allegiance: "neutral" }},
+                        {{ id: "k1", t_s: 18, kind: "player_kill", actor: "Dain", target: "Enemy", badges: ["HS"], allegiance: "friendly" }}
+                    ],
+                    metadata_groups: [
+                        {{ kind: "portrait", title: "Dain", subtitle: "CT · Mirage", stats: [{{ label: "K/D/A", value: "21/14/5" }}] }}
+                    ]
+                }}
+            }};
+
+            // 4. Uninstalled producer for CS2 (while bundled cs2 has review.enabled === false!) + Unknown game + Mixed clip
+            const uninstalledCs2Clip = {{
+                path: "C:/uninstalled_cs2.mp4", name: "uninstalled_cs2.mp4", kind: "replay", duration_s: 40,
+                game: {{ id: "cs2", name: "Counter-Strike 2" }},
+                plugin_summary: {{
+                    producer_id: "community_cs2_v2", game_key: "cs2", game_name: "Counter-Strike 2",
+                    marker_count: 0, interval_count: 1, has_detail: true,
+                    card: {{ title: "Community Mirage" }},
+                    facets: [{{ key: "map", label: "Map", value: "de_mirage", value_label: "Mirage" }}]
+                }},
+                plugin_data_v1: {{
+                    producer_id: "community_cs2_v2",
+                    intervals: [{{ id: "r1", t_start_s: 5, t_end_s: 35, title: "Round 1", exportable: true, url: "https://example.com/r/1" }}],
+                    metadata_groups: [{{ kind: "portrait", title: "Dain", subtitle: "Community" }}]
+                }}
+            }};
+            const unknownGameClip = {{
+                path: "C:/unknown.mp4", name: "unknown.mp4", kind: "replay", duration_s: 30,
+                game: {{ id: "custom_arena", name: "Custom Arena" }},
+                plugin_summary: {{
+                    producer_id: "custom_arena_plugin", game_key: "custom_arena", game_name: "Custom Arena",
+                    marker_count: 1, card: {{ title: "Arena Win" }},
+                    ticks: [{{ t_s: 12, category: "kill" }}]
+                }}
+            }};
+            const mixedClip = {{
+                path: "C:/mixed.mp4", name: "mixed.mp4", kind: "replay", duration_s: 40,
+                game: {{ id: "cs2", name: "Counter-Strike 2" }},
+                markers: {{ markers: [{{ t_s: 4, kind: "ChampionKill", actor: "Dain", involves_local_player: true }}], bookmarks: [{{ t_s: 25 }}] }},
+                plugin_data_v1: {{
+                    producer_id: "community_cs2_v2",
+                    kinds: {{ bomb: {{ category: "objective", label: "Bomb Planted" }} }},
+                    markers: [{{ id: "b1", t_s: 15, kind: "bomb", allegiance: "enemy" }}]
+                }}
+            }};
+
+            // Search registry built from all manifests + clips
+            const registry = GallerySearchCore.buildRegistry(gamePlugins, [leagueClip, osuClip, cs2ExportedTrim, uninstalledCs2Clip, unknownGameClip]);
+            GallerySearchCore.setRegistry(registry);
+
+            // League assertions (timeline_markers off -> only Bookmark on timeline, while match_events rail stays on!)
+            const lolCard = clipGalleryCardPreview(leagueClip, "session", "Fallback");
+            const lolTimelineKinds = clipMarkers(leagueClip).map((m) => m.kind);
+            const lolRail = PlayerCore.resolveReviewRail(leagueClip, {{
+                reviewEnabled: gameReviewEnabledForClip(leagueClip),
+                reviewSettings: gameReviewSettingsForClip(leagueClip),
+                presentation: pluginPresentationForClip(leagueClip),
+                markers: clipMatchEventMarkers(leagueClip),
+            }});
+            const lolMeta = PlayerCore.resolveMetadataGroups(leagueClip, pluginPresentationForClip(leagueClip), {{
+                reviewEnabled: gameReviewEnabledForClip(leagueClip),
+            }});
+            const lolFacetMatch = GallerySearchCore.clipMatchesFacet(leagueClip, {{ id: "league_of_legends::lol-type", producerId: "league_of_legends", key: "lol-type", value: "aram" }});
+
+            // osu! assertions
+            const osuCard = clipGalleryCardPreview(osuClip, "session", "Fallback");
+            const osuRail = PlayerCore.resolveReviewRail(osuClip, {{
+                reviewEnabled: gameReviewEnabledForClip(osuClip),
+                presentation: pluginPresentationForClip(osuClip),
+                plays: clipPlays(osuClip),
+            }});
+            const osuEmptyRail = PlayerCore.resolveReviewRail(osuEmptyClip, {{
+                reviewEnabled: gameReviewEnabledForClip(osuEmptyClip),
+                presentation: pluginPresentationForClip(osuEmptyClip),
+                plays: clipPlays(osuEmptyClip),
+            }});
+
+            // Uninstalled CS2 assertions (WHILE bundled cs2 has review.enabled === false!)
+            const uninstalledReviewOn = gameReviewEnabledForClip(uninstalledCs2Clip);
+            const uninstalledPresentation = pluginPresentationForClip(uninstalledCs2Clip);
+            const uninstalledCard = clipGalleryCardPreview(uninstalledCs2Clip, "replay", "Fallback");
+            const uninstalledRail = PlayerCore.resolveReviewRail(uninstalledCs2Clip, {{
+                reviewEnabled: uninstalledReviewOn,
+                presentation: uninstalledPresentation,
+            }});
+            const uninstalledMeta = PlayerCore.resolveMetadataGroups(uninstalledCs2Clip, uninstalledPresentation, {{
+                reviewEnabled: uninstalledReviewOn,
+            }});
+
+            // Unknown game & mixed sidecar assertions
+            const unknownTicks = clipPreviewTicks(unknownGameClip, []);
+            const mixedRail = PlayerCore.resolveReviewRail(mixedClip, {{
+                reviewEnabled: gameReviewEnabledForClip(mixedClip),
+                presentation: pluginPresentationForClip(mixedClip),
+                markers: clipMatchEventMarkers(mixedClip),
+            }});
+            const mixedTimelineKinds = clipMarkers(mixedClip).map((m) => m.kind);
+
+            // Enable CS2 review and verify CS2 card, ticks, facets, sublabel, metadata, and Group Review override
+            gamePluginSettings.cs2.review.enabled = true;
+            const cs2TicksBeforeDetail = clipPreviewTicks(cs2ExportedTrim, []);
+            const cs2FacetMatch = GallerySearchCore.clipMatchesFacet(cs2ExportedTrim, {{ id: "cs2::map", producerId: "cs2", key: "map", value: "de_mirage" }});
+            const cs2Markers = clipMatchEventMarkers(cs2ExportedTrim);
+            const cs2RoundSublabel = PlayerCore.pluginMarkerSublabel(cs2Markers[0]);
+            const cs2Meta = PlayerCore.resolveMetadataGroups(cs2ExportedTrim, pluginPresentationForClip(cs2ExportedTrim), {{
+                reviewEnabled: gameReviewEnabledForClip(cs2ExportedTrim),
+            }});
+            const groupOverridesCs2 = PlayerCore.resolveReviewRail(cs2ExportedTrim, {{
+                activeGroup: {{ name: "Best of Mirage", members: [cs2ExportedTrim] }},
+                reviewEnabled: true,
+                presentation: pluginPresentationForClip(cs2ExportedTrim),
+                markers: cs2Markers,
+            }});
+            const groupHidesMeta = PlayerCore.resolveMetadataGroups(cs2ExportedTrim, pluginPresentationForClip(cs2ExportedTrim), {{
+                reviewEnabled: true,
+                groupMode: true,
+            }});
+
+            return {{
+                lolCardTitle: lolCard.title,
+                lolTimelineKinds,
+                lolRailMode: lolRail.mode,
+                lolRailLayouts: lolRail.items.map((it) => it.view.layout),
+                lolMetaTypes: lolMeta.map((g) => g.type),
+                lolMetaLayouts: lolMeta.filter((g) => g.type === "icon_strip").map((g) => g.layout),
+                lolFacetMatch,
+                osuCardTitle: osuCard.title,
+                osuCardSummary: osuCard.summary,
+                osuRailMode: osuRail.mode,
+                osuPlay0Mods: osuRail.items[0].mods,
+                osuPlay1Mods: osuRail.items[1].mods,
+                osuEmptyRailMode: osuEmptyRail.mode,
+                uninstalledReviewOn,
+                uninstalledPresentation,
+                uninstalledCardTitle: uninstalledCard.title,
+                uninstalledRailMode: uninstalledRail.mode,
+                uninstalledRailTitle: uninstalledRail.title,
+                uninstalledMetaLen: uninstalledMeta.length,
+                unknownTicksLen: unknownTicks.length,
+                mixedRailKinds: mixedRail.items.map((it) => it.marker.kind),
+                mixedTimelineKinds,
+                cs2TicksBeforeDetailLen: cs2TicksBeforeDetail.length,
+                cs2FacetMatch,
+                cs2RoundSublabel,
+                cs2MetaTypes: cs2Meta.map((g) => g.type),
+                groupOverrideMode: groupOverridesCs2.mode,
+                groupHidesMetaLen: groupHidesMeta.length,
+            }};
+        }})())"#
+    );
+
+    let out = ctx
+        .eval(Source::from_bytes(script.as_bytes()))
+        .expect("eval M3 cross-surface parity test")
+        .as_string()
+        .expect("json string")
+        .to_std_string_escaped();
+
+    assert_eq!(
+        out,
+        r#"{"lolCardTitle":"10/2/8 | 9.0 CS/min","lolTimelineKinds":["Bookmark"],"lolRailMode":"events","lolRailLayouts":["duel","actor_event"],"lolMetaTypes":["portrait","icon_strip","stats","icon_strip"],"lolMetaLayouts":["stack","row"],"lolFacetMatch":true,"osuCardTitle":"2 submitted plays","osuCardSummary":"1 pass · 1 fail","osuRailMode":"intervals","osuPlay0Mods":"+HDHR","osuPlay1Mods":"","osuEmptyRailMode":"none","uninstalledReviewOn":true,"uninstalledPresentation":null,"uninstalledCardTitle":"Community Mirage","uninstalledRailMode":"intervals","uninstalledRailTitle":"Intervals","uninstalledMetaLen":1,"unknownTicksLen":1,"mixedRailKinds":["bomb"],"mixedTimelineKinds":["bomb","Bookmark"],"cs2TicksBeforeDetailLen":2,"cs2FacetMatch":true,"cs2RoundSublabel":"14","cs2MetaTypes":["portrait","stats"],"groupOverrideMode":"group","groupHidesMetaLen":0}"#
+    );
+}

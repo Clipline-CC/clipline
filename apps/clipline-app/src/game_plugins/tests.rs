@@ -823,5 +823,5 @@ fn league_and_cs2_manifests_declare_search_facets_in_serialized_catalog() {
         .iter()
         .filter_map(|f| f["key"].as_str())
         .collect();
-    assert_eq!(cs2_keys, vec!["map", "team"]);
+    assert_eq!(cs2_keys, vec!["map"]);
 }

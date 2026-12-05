@@ -4,6 +4,32 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-05): Plugin System M3 — Declarative Host UI Contracts: League & osu! Parity (`feat/plugin-m3-slice6-parity-audit`)
+
+- **Approved M3 plan:** `docs/superpowers/plans/2026-12-05-plugin-m3-declarative-ui.md` (committee-reviewed by Fable 5.2 and GPT-6.2-Astra). Slices 1–5 merged to `develop` (PRs #344, #345, #346, #347, #348; `83a4af43`). Slice 6 adds cross-surface parity regressions and the automated dead-branch architecture guard.
+- **Slice 1 (PR #344, `a134d62c`) — Plugin config, typed `PresentationManifest`, & `resolveImageRef`:**
+  - Added `GamePluginSettings.config: BTreeMap<String, Value>` with lenient per-entry loading + iterative stack-safe recovery (`sanitize_unparseable_plugin_configs`) so corrupt `1e309` / deeply nested plugin configs never quarantine `settings.json`. Save-path validation enforces 64-key / 6-depth / 64 KiB / JS safe-integer bounds and complete 2 MiB `Init`-frame fit; active-plugin config threads into `PluginDriverConfig.settings_json` across recorder restarts and worker respawns.
+  - Added typed, validated `PresentationManifest` (`src/game_plugins/presentation.rs`) shared by `GameProfileManifest` and `WorkerPluginManifest` (`to_profile_manifest` projects it), reconciling `FirstBrick` -> `structure` and dropping dead `play_rail.empty` / `gallery.card.subtitle`.
+  - Added sink-typed `PlayerCore.resolveImageRef(raw, options)` (with M4 `proxyUrl` hook) and `<img class="marker-remote-icon">` with glyph fallback for remote `https://` timeline marker icons.
+- **Slice 2 (PR #345, `e3e24d15`) — Dynamic manifest & stored search facets:**
+  - Declared `search_facets` on League (`lol-type`) and CS2 (`map`); aligned `MAX_GALLERY_FACETS = DEFAULT_MAX_PLUGIN_FACETS` (32) with markup/spoofed-prefix validation in `library/scan.rs`; projected `plugin_summary` onto `ExportedClipInfo` so marker-inclusive trim exports are searchable immediately before rescan.
+  - Replaced hardcoded `LOL_TYPE` in `ui/gallery-search-core.js` with `buildRegistry(plugins, clips)`, stable `{ id, producerId, key, value }` filter identity, deterministic collision disambiguation, case-insensitive matching, partial-prefix free-text preservation, and viewport-bounded scrollable `.gallery-search-menu`.
+- **Slice 3 (PR #346, `b4e9754d`) — Bounded preview ticks, unified gallery cards, & generic timeline overlays:**
+  - Added bounded `PluginPreviewTick` (`MAX_GALLERY_PREVIEW_TICKS = 64`) on `PluginClipSummary` across scan and trim export.
+  - Isolated legacy League/osu! gallery card logic behind `adaptLegacyGalleryCard` + `PlayerCore.resolveGalleryCard`, deleted `MARKER_TICK_VARS` / `MARKER_IMAGES` / `MARKER_ICONS` in favor of manifest `glyph_icon` + host-owned `HOST_GLYPH_IMAGES` / `HOST_GLYPH_ICONS` / `CATEGORY_GLYPH_FALLBACK`, added `--mc-bookmark`, and unified `hasEnd` / open-end interval semantics while keeping timeline play-block highlights updating when the rail is hidden.
+- **Slice 4 (PR #347, `9381fba0`) — Unified `#review-side-rail`, generic metadata panel, & visibility split:**
+  - Fixed mixed-sidecar `plugin_data` v1 identity precedence ahead of legacy markers across `library/scan.rs`, `cloud/upload_request.rs`, `ui/app-core.js`, and `ui/player-core.js` (always preserving user bookmarks).
+  - Separated uninstalled producer availability (`presentation === null`, `reviewEnabled === true`) from disabled review (`reviewEnabled === false`) and keyed v1 settings/presentation/timeline caches on `producer_id` while keeping `game_key` for attribution.
+  - Added `PlayerCore.resolveMetadataGroups` (with isolated `adaptLegacyMetadataGroups`) and moved `renderGameMetadataPanel` + `styles.css` onto generic group types (`portrait`, `icon_strip` `.layout-stack`/`.layout-row`, `stats`, `key_values`, `partial_notice`) with zero `summoner_spells` / `item_build` checks.
+  - Consolidated `#game-event-rail` + `#game-play-rail` into unified `#review-side-rail` backed by `PlayerCore.resolveReviewRail` (`group` / `events` / `intervals` / `none`) with Group Review top precedence, League/osu!/CS2 parity, and zero hardcoded `"Rounds"`.
+- **Slice 5 (PR #348, `83a4af43`) — Declarative Settings dialog tabs & scoped host workflows:**
+  - Extended `PresentationManifest` with `on_enable_workflow`, `row_notice_provider`, `checkbox_group` sections/items, `visible_when` / `label_when` predicates, and strict per-plugin ownership validation; declared full `settings_tabs` on League, osu!, and bundled CS2.
+  - Replaced `GAME_PLUGIN_SETTINGS_TAB_DEFINITIONS`, specialized tab renderers, and all `plugin.id === ...` branches in `ui/settings-game-plugins.js` with a generic declarative control renderer + dynamic `#game-plugin-settings-tabs` backed by `HOST_STATUS_PROVIDERS`, `HOST_SETTINGS_WORKFLOWS`, and `HOST_ROW_NOTICE_PROVIDERS`.
+- **Slice 6 (`feat/plugin-m3-slice6-parity-audit`) — Cross-surface parity & dead-branch audit:**
+  - Added `m3_dead_branch_architecture_guard` (enforcing zero hardcoded League/osu!/CS2 branches across all 6 generic UI renderers) and `m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_clips` in `tests/ui_contract.rs`.
+  - **Quality gates:** full `$env:CI = "1"; cargo test --workspace` green (992 `clipline-app` unit tests + 224 `player_core` + 175 `ui_contract` + 6 `library_groups` + 4 `gallery_search_core` + all library crates) and fresh-cache `cargo clippy --workspace --all-targets -- -D warnings` zero warnings.
+- **Release ordering reminder (carried from M2):** M2/M3 write `plugin_data` v1 into saved CS2 clip sidecars. Publish a **Stable** release containing M1 before cutting a Nightly or Stable release with M2/M3.
+
 ## Checkpoint (2026-12-01): Plugin System M2 Slice 6 — Recorder Integration, Race-Free Off-Loop Save, Gallery Bounds, Asset Allowlist, Tray Replay & Windows Gates (`feat/plugin-m2-slice6-integration`)
 
 - Slices 1–5 merged to `develop` (PRs #340, #341, #342; `31e0ae06`). Slice 6 is implemented on `feat/plugin-m2-slice6-integration`.
