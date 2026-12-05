@@ -3468,6 +3468,9 @@ button.primary.settings-save-glow::after {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  max-height: min(360px, calc(100vh - 140px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -3476,6 +3479,7 @@ button.primary.settings-save-glow::after {
 }
 .gallery-search-menu[hidden] { display: none; }
 .gallery-search-menu-head {
+  flex: 0 0 auto;
   padding: 4px 8px 6px;
   color: var(--muted);
   font-size: 11px;
@@ -3483,6 +3487,7 @@ button.primary.settings-save-glow::after {
   text-transform: uppercase;
 }
 .gallery-search-option {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   align-items: flex-start;

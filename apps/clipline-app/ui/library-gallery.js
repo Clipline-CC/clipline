@@ -194,6 +194,10 @@ function highlightGallerySearchMenu(index) {
   if (!items.length) return;
   gallerySearchMenuIndex = ((index % items.length) + items.length) % items.length;
   items.forEach((item, i) => item.classList.toggle("is-active", i === gallerySearchMenuIndex));
+  const active = items[gallerySearchMenuIndex];
+  if (active && typeof active.scrollIntoView === "function") {
+    active.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function updateGallerySearchMenu() {
@@ -281,6 +285,13 @@ function updateGallerySearchMenu() {
     return;
   }
   menu.hidden = false;
+  if (typeof menu.getBoundingClientRect === "function" && typeof window !== "undefined") {
+    const available = Math.floor(window.innerHeight - menu.getBoundingClientRect().top - 16);
+    if (Number.isFinite(available) && available > 0) {
+      menu.style.maxHeight = `${Math.max(140, Math.min(360, available))}px`;
+    }
+  }
+  menu.scrollTop = 0;
   highlightGallerySearchMenu(0);
 }
 

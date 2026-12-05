@@ -7851,6 +7851,13 @@ fn league_game_type_metadata_filters_the_local_library() {
         review_clips.contains("plugin_summary: exported.plugin_summary || null"),
         "freshly exported marker-inclusive trims must populate plugin_summary in clipsCache before rescan"
     );
+    let css = styles_css();
+    assert!(
+        css.contains("max-height: min(360px, calc(100vh - 140px));")
+            && css.contains("overflow-y: auto;")
+            && library.contains(r#"active.scrollIntoView({ block: "nearest" })"#),
+        "gallery search suggestion menu must scroll vertically within viewport bounds and keep keyboard-highlighted options in view"
+    );
 }
 
 #[test]
