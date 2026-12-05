@@ -138,6 +138,11 @@ fn validate_plugin_config_value(
                         "plugin '{plugin_id}' config contains non-finite number"
                     ));
                 }
+                if f.fract() == 0.0 && f.abs() > MAX_JS_SAFE_INTEGER as f64 {
+                    return Err(format!(
+                        "plugin '{plugin_id}' config integer {f} exceeds JS safe-integer range"
+                    ));
+                }
             }
             Ok(())
         }

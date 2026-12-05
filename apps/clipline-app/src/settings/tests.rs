@@ -2627,3 +2627,123 @@ fn game_plugin_config_save_validation_rejects_caps_and_init_frame_overflow() {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn game_plugin_config_rejects_large_exponent_floats_on_load_and_save() {
+    // Integer-valued float literals like 1e16 and -1e16 exceed JS MAX_SAFE_INTEGER
+    // and would reserialize from JS as plain integers that fail save validation.
+    let exp_cfg: BTreeMap<String, Value> =
+        serde_json::from_str(r#"{"threshold": 1e16}"#).unwrap();
+    assert!(games::validate_plugin_config("cs2", &exp_cfg).is_err());
+
+    let neg_exp_cfg: BTreeMap<String, Value> =
+        serde_json::from_str(r#"{"threshold": -1e16}"#).unwrap();
+    assert!(games::validate_plugin_config("cs2", &neg_exp_cfg).is_err());
+
+    let decimal_unsafe: BTreeMap<String, Value> =
+        serde_json::from_str(r#"{"threshold": 9007199254740992.0}"#).unwrap();
+    assert!(games::validate_plugin_config("cs2", &decimal_unsafe).is_err());
+
+    // Normal floats and safe integers remain valid.
+    let ok_cfg: BTreeMap<String, Value> =
+        serde_json::from_str(r#"{"ratio": 3.14, "safe_exp": 1e15, "whole": 100.0}"#).unwrap();
+    games::validate_plugin_config("cs2", &ok_cfg).expect("safe float/exponent values allowed");
+
+    // Startup loader must clear an unsafe exponent config without quarantining siblings.
+    let dir = TestDir::new("clipline-settings", "plugin-config-exp-float-load");
+    let path = dir.path().join("settings.json");
+    std::fs::write(
+        &path,
+        r#"{
+            "hotkey": "F9",
+            "games": {
+                "plugins": {
+                    "cs2": { "enabled": true, "recording_mode": "replays_only", "config": { "threshold": 1e16 } }
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    let loaded = AppSettings::load_for_startup_from(&path);
+    assert!(loaded.warnings.is_empty(), "warnings: {:?}", loaded.warnings);
+    assert_eq!(loaded.settings.hotkey, "F9");
+    assert!(loaded.settings.games.plugins["cs2"].config.is_empty());
+}
+
+#[test]
+fn game_plugin_config_startup_loader_recovers_from_exponent_overflow_and_deep_nesting() {
+    let dir = TestDir::new("clipline-settings", "plugin-config-raw-overflow-and-depth");
+    let path = dir.path().join("settings.json");
+
+    // 200 levels of nesting exceeds serde_json's 128-level recursion limit.
+    let mut deep_json = String::new();
+    for _ in 0..200 {
+        deep_json.push_str(r#"{"n":"#);
+    }
+    deep_json.push('1');
+    for _ in 0..200 {
+        deep_json.push('}');
+    }
+
+    let raw = format!(
+        r#"{{
+            "hotkey": "F8",
+            "games": {{
+                "auto_detect": true,
+                "cs2_gsi": {{
+                    "port": 27895,
+                    "token": "abcdef0123456789ABCDEF"
+                }},
+                "plugins": {{
+                    "cs2": {{
+                        "enabled": true,
+                        "recording_mode": "replays_only",
+                        "config": {{ "ok": true }}
+                    }},
+                    "overflow_num": {{
+                        "enabled": false,
+                        "recording_mode": "replays_only",
+                        "config": {{ "threshold": 1e309 }}
+                    }},
+                    "extreme_depth": {{
+                        "enabled": false,
+                        "recording_mode": "replays_only",
+                        "config": {deep_json}
+                    }}
+                }}
+            }}
+        }}"#
+    );
+    std::fs::write(&path, raw).unwrap();
+
+    let loaded = AppSettings::load_for_startup_from(&path);
+    assert!(
+        loaded.warnings.is_empty(),
+        "valid JSON with 1e309 or >128-deep plugin config must not quarantine settings.json; warnings: {:?}",
+        loaded.warnings
+    );
+    assert_eq!(loaded.settings.hotkey, "F8");
+    assert_eq!(loaded.settings.games.cs2_gsi.as_ref().unwrap().port, 27895);
+    assert_eq!(
+        loaded.settings.games.plugins["cs2"].config.get("ok"),
+        Some(&serde_json::json!(true))
+    );
+    for id in ["overflow_num", "extreme_depth"] {
+        let entry = &loaded.settings.games.plugins[id];
+        assert!(!entry.enabled);
+        assert!(entry.config.is_empty(), "{id} config must be cleared");
+    }
+
+    // Genuinely invalid JSON syntax inside config must still trigger whole-file recovery.
+    let broken_path = dir.path().join("broken.json");
+    std::fs::write(
+        &broken_path,
+        r#"{"hotkey":"F8","games":{"plugins":{"cs2":{"config":{broken}}}}}"#,
+    )
+    .unwrap();
+    let broken = AppSettings::load_for_startup_from(&broken_path);
+    assert!(
+        !broken.warnings.is_empty(),
+        "syntactically invalid JSON must still trigger whole-file recovery"
+    );
+}
