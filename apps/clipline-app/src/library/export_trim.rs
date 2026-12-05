@@ -133,6 +133,7 @@ pub(crate) fn export_clip_file(
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let plugin_summary = scan::summarize_plugin_data(exported_markers.as_ref());
     Ok(ExportedClipInfo {
         path: target.display().to_string(),
         name: target
@@ -147,6 +148,7 @@ pub(crate) fn export_clip_file(
         aligned_end_s: info.aligned_end_s,
         duration_s: info.duration_s,
         markers: exported_markers,
+        plugin_summary,
         group,
     })
 }
@@ -1071,5 +1073,50 @@ mod tests {
                 path.file_name().unwrap().to_string_lossy(),
                 "I MY ME MINE - Trouble.mp4"
             );
+        }
+
+        #[test]
+        fn exported_plugin_trim_markers_project_same_plugin_summary_as_scan() {
+            let dir = TestDir::new("clipline-library", "export-plugin-summary");
+            let source = dir.path().join("cs2_session.mp4");
+            std::fs::write(&source, b"source").unwrap();
+            std::fs::write(
+                source.with_extension("markers.json"),
+                serde_json::json!({
+                    "recording_start_s": 0.0,
+                    "duration_s": 40.0,
+                    "markers": [],
+                    "plugin_data": {
+                        "schema_version": 1,
+                        "game_key": "cs2",
+                        "game_name": "Counter-Strike 2",
+                        "producer_id": "cs2",
+                        "producer_version": "1.0.0",
+                        "markers": [
+                            { "id": "k1", "t_s": 12.0, "kind": "player_kill", "importance": 5, "involves_local_player": true }
+                        ],
+                        "facets": [
+                            { "key": "map", "label": "Map", "value": "de_mirage", "value_label": "Mirage" },
+                            { "key": "team", "label": "Team", "value": "CT", "value_label": "CT" }
+                        ],
+                        "card": {
+                            "title": "Mirage",
+                            "subtitle": "CT · 14-12",
+                            "search_text": "mirage ct"
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+            let exported_markers =
+                export_markers_for_range(&source, 10.0, 20.0, true).expect("export markers");
+            let summary = scan::summarize_plugin_data(exported_markers.as_ref())
+                .expect("exported marker-inclusive trim must project plugin_summary");
+            assert_eq!(summary.producer_id, "cs2");
+            assert_eq!(summary.marker_count, 1);
+            assert!(summary.facets.iter().any(|f| f.key == "map" && f.value == "de_mirage"));
+            assert!(summary.facets.iter().any(|f| f.key == "team" && f.value == "CT"));
         }
 }

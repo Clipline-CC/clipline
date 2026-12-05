@@ -18,6 +18,24 @@
     "event_rail": {
       "enabled": true,
       "title": "Match events"
-    }
+    },
+    "search_facets": [
+      {
+        "key": "map",
+        "prefixes": ["map"],
+        "chip_label": "Map",
+        "hint": "Mirage, Inferno, Dust II, …"
+      },
+      {
+        "key": "team",
+        "prefixes": ["team"],
+        "chip_label": "Team",
+        "hint": "CT, T",
+        "values": [
+          { "value": "CT", "label": "CT" },
+          { "value": "T", "label": "T" }
+        ]
+      }
+    ]
   }
 }

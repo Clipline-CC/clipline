@@ -2,7 +2,7 @@ use super::*;
 
 const MAX_GALLERY_CARD_STATS: usize = 6;
 const MAX_GALLERY_CARD_SEARCH_CHARS: usize = 512;
-const MAX_GALLERY_FACETS: usize = 16;
+const MAX_GALLERY_FACETS: usize = clipline_events::DEFAULT_MAX_PLUGIN_FACETS;
 
 #[tauri::command]
 pub fn open_plugin_external_url(url: String) -> Result<(), String> {
@@ -89,7 +89,32 @@ pub(crate) fn sanitize_plugin_data_v1(
     data
 }
 
-fn summarize_plugin_data(markers: Option<&ClipMarkers>) -> Option<PluginClipSummary> {
+fn is_valid_sidecar_facet(producer_id: &str, facet: &clipline_events::StoredFacet) -> bool {
+    let key = facet.key.trim();
+    if key.is_empty()
+        || key.len() > 64
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    {
+        return false;
+    }
+    if producer_id != crate::game_plugins::LEAGUE_OF_LEGENDS_ID
+        && matches!(key, "lol-type" | "loltype" | "lol_type")
+    {
+        return false;
+    }
+    if facet.value.trim().is_empty()
+        || facet.label.trim().is_empty()
+        || facet.value_label.trim().is_empty()
+    {
+        return false;
+    }
+    let has_markup = |s: &str| s.contains('<') || s.contains('>');
+    !has_markup(&facet.label) && !has_markup(&facet.value) && !has_markup(&facet.value_label)
+}
+
+pub(crate) fn summarize_plugin_data(markers: Option<&ClipMarkers>) -> Option<PluginClipSummary> {
     let clipline_events::ParsedPluginData::V1(v1) =
         clipline_events::parse_plugin_data(markers?.plugin_data.as_deref())
     else {
@@ -111,13 +136,18 @@ fn summarize_plugin_data(markers: Option<&ClipMarkers>) -> Option<PluginClipSumm
         }
         card
     });
-    let mut facets = v1.facets;
+    let producer_id = v1.producer_id;
+    let mut facets: Vec<clipline_events::StoredFacet> = v1
+        .facets
+        .into_iter()
+        .filter(|facet| is_valid_sidecar_facet(&producer_id, facet))
+        .collect();
     facets.truncate(MAX_GALLERY_FACETS);
     Some(PluginClipSummary {
         schema_version: v1.schema_version,
         game_key: v1.game_key,
         game_name: v1.game_name,
-        producer_id: v1.producer_id,
+        producer_id,
         producer_version: v1.producer_version,
         partial: v1.partial,
         card,
@@ -959,5 +989,77 @@ mod tests {
                 .is_some_and(|u| u.starts_with("data:image/png;base64,")));
             assert_eq!(v1.intervals[0].image_ref, None, "osu! CDN blocked for CS2");
             assert_eq!(v1.intervals[0].url, None, "javascript: URL blocked");
+        }
+
+        #[test]
+        fn summarize_plugin_data_preserves_32_facets_and_blocks_reserved_or_malformed_keys() {
+            let mut facets: Vec<serde_json::Value> = (0..32)
+                .map(|i| {
+                    serde_json::json!({
+                        "key": format!("facet_{i}"),
+                        "label": format!("Facet {i}"),
+                        "value": format!("val_{i}"),
+                        "value_label": format!("Value {i}")
+                    })
+                })
+                .collect();
+            let raw_32 = serde_json::value::RawValue::from_string(
+                serde_json::json!({
+                    "schema_version": 1,
+                    "game_key": "cs2",
+                    "game_name": "Counter-Strike 2",
+                    "producer_id": "cs2",
+                    "producer_version": "1.0.0",
+                    "facets": facets
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let markers_32 = ClipMarkers {
+                recording_start_s: 0.0,
+                duration_s: 20.0,
+                markers: Vec::new(),
+                plays: Vec::new(),
+                player_summary: None,
+                bookmarks: Vec::new(),
+                audio_tracks: Vec::new(),
+                selected_audio_track_ids: None,
+                plugin_data: Some(raw_32),
+            };
+            let summary_32 = summarize_plugin_data(Some(&markers_32)).expect("summary");
+            assert_eq!(
+                summary_32.facets.len(),
+                32,
+                "gallery summary must preserve up to DEFAULT_MAX_PLUGIN_FACETS (32) facets without truncating at 16"
+            );
+
+            // Spoofed native prefixes and invalid/markup facet keys are filtered out.
+            facets = vec![
+                serde_json::json!({"key": "lol-type", "label": "Spoof", "value": "aram", "value_label": "ARAM"}),
+                serde_json::json!({"key": "loltype", "label": "Spoof2", "value": "aram", "value_label": "ARAM"}),
+                serde_json::json!({"key": "bad key:1", "label": "Bad", "value": "x", "value_label": "X"}),
+                serde_json::json!({"key": "map", "label": "<script>", "value": "de_mirage", "value_label": "Mirage"}),
+                serde_json::json!({"key": "map", "label": "Map", "value": "de_mirage", "value_label": "Mirage"}),
+                serde_json::json!({"key": "team", "label": "Team", "value": "CT", "value_label": "CT"}),
+            ];
+            let raw_mixed = serde_json::value::RawValue::from_string(
+                serde_json::json!({
+                    "schema_version": 1,
+                    "game_key": "cs2",
+                    "game_name": "Counter-Strike 2",
+                    "producer_id": "cs2",
+                    "producer_version": "1.0.0",
+                    "facets": facets
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let markers_mixed = ClipMarkers {
+                plugin_data: Some(raw_mixed),
+                ..markers_32
+            };
+            let summary_mixed = summarize_plugin_data(Some(&markers_mixed)).expect("summary");
+            let keys: Vec<&str> = summary_mixed.facets.iter().map(|f| f.key.as_str()).collect();
+            assert_eq!(keys, vec!["map", "team"]);
         }
 }
