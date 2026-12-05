@@ -1746,7 +1746,11 @@ fn reopen_window_after_update_is_an_option_the_installer_relaunch_honors() {
 #[test]
 fn league_game_type_recording_gate_controls_are_persisted_and_wired() {
     let settings = settings_js();
-    let general_tab = js_function_body(&settings, "renderGamePluginSettingsGeneralTab");
+    let bound_checkbox = js_function_body(&settings, "renderBoundCheckbox");
+    let game_plugins_rs = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/game_plugins.rs"),
+    )
+    .expect("read src/game_plugins.rs");
     let settings_module = fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/settings/league.rs"),
     )
@@ -1778,15 +1782,15 @@ fn league_game_type_recording_gate_controls_are_persisted_and_wired() {
             && settings.contains("record_ranked_solo_duo")
             && settings.contains("record_replay")
             && settings.contains("record_normal")
-            && settings.contains("Record game types")
-            && settings.contains("Automatic recording is skipped for unchecked game types")
+            && game_plugins_rs.contains("Record game types")
+            && game_plugins_rs.contains("Automatic recording is skipped for unchecked game types")
             && settings.contains("league: { ...leagueModeSettings }"),
         "the League settings tab must render per-game-type toggles that survive dialog close and save"
     );
     assert!(
-        general_tab.contains("plugin.id === \"league_of_legends\"")
-            && general_tab.contains("input.dataset.leagueModeRecord = key"),
-        "the game-type toggles must render inside the League plugin's General tab"
+        bound_checkbox.contains("binding.startsWith(\"league.\")")
+            && bound_checkbox.contains("input.dataset.leagueModeRecord = key"),
+        "the game-type toggles must bind declaratively via league.* inside the League plugin's General tab"
     );
 }
 
@@ -2290,6 +2294,10 @@ fn review_player_owns_all_controls() {
             && styles_css().contains(".game-profile-mode"),
         "supported games must render from backend profiles without package install/update actions"
     );
+    let game_plugins_rs = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/game_plugins.rs"),
+    )
+    .expect("read src/game_plugins.rs");
     assert!(
         main_js().contains("function defaultGamePluginReviewSettings")
             && main_js().contains("function normalizeGamePluginReviewSettings")
@@ -2298,44 +2306,40 @@ fn review_player_owns_all_controls() {
             && main_js().contains("function showGamePluginSettingsDialog")
             && main_js().contains("function hideGamePluginSettingsDialog")
             && main_js().contains("function renderGamePluginSettingsDialog")
-            && main_js().contains("function renderGamePluginSettingsGeneralTab")
-            && main_js().contains("function renderGamePluginSettingsMatchEventsTab")
-            && main_js().contains("function renderGamePluginSettingsTimelineMarkersTab")
-            && main_js().contains("function renderOsuAccountSettingsTab")
-            && main_js().contains("function renderOsuPlaysSettingsTab")
-            && main_js().contains("const GAME_REVIEW_OPTION_GROUPS")
-            && main_js().contains("const GAME_PLUGIN_SETTINGS_TAB_DEFINITIONS")
-            && main_js().contains("function renderGamePluginOptionGroup")
-            && main_js().contains("Your events")
-            && main_js().contains("Team fights")
-            && main_js().contains("Map events")
-            && main_js().contains("Your markers")
-            && main_js().contains("Map markers")
-            && main_js().contains("Show League match details")
-            && main_js().contains("Use your own osu! OAuth app")
-            && main_js().contains("Test osu! API connection")
-            && main_js().contains(
+            && main_js().contains("function renderDeclarativeSettingsTab")
+            && main_js().contains("const HOST_SETTINGS_WORKFLOWS")
+            && main_js().contains("const HOST_STATUS_PROVIDERS")
+            && !main_js().contains("const GAME_PLUGIN_SETTINGS_TAB_DEFINITIONS")
+            && !main_js().contains("function renderOsuAccountSettingsTab")
+            && !main_js().contains("function renderOsuPlaysSettingsTab")
+            && !main_js().contains("function renderCs2GsiSettingsTab")
+            && game_plugins_rs.contains("Your events")
+            && game_plugins_rs.contains("Team fights")
+            && game_plugins_rs.contains("Map events")
+            && game_plugins_rs.contains("Your markers")
+            && game_plugins_rs.contains("Map markers")
+            && game_plugins_rs.contains("Show League match details")
+            && game_plugins_rs.contains("Use your own osu! OAuth app")
+            && game_plugins_rs.contains("Test osu! API connection")
+            && game_plugins_rs.contains(
                 "Recent submitted plays are fetched after a full-session recording is saved."
             )
-            && main_js().contains("Some plays may be missing")
+            && game_plugins_rs.contains("Some plays may be missing")
             && !main_js().contains("Enhanced review view")
             && main_js().contains("data-game-plugin-review-enabled")
             && main_js().contains("data-game-plugin-review-setting")
-            && main_js().contains("match_events")
-            && main_js().contains("timeline_markers")
-            && main_js().contains("osu_account")
-            && main_js().contains("osu_plays")
-            && main_js().contains("team_kills")
-            && main_js().contains("enemy_deaths")
+            && game_plugins_rs.contains("match_events")
+            && game_plugins_rs.contains("timeline_markers")
+            && game_plugins_rs.contains("osu_account")
+            && game_plugins_rs.contains("osu_plays")
+            && game_plugins_rs.contains("team_kills")
+            && game_plugins_rs.contains("enemy_deaths")
             && main_js().contains("PlayerCore.reviewMatchEventMarkers")
             && main_js().contains("PlayerCore.reviewTimelineMarkers")
             && index_html().contains("id=\"game-plugin-settings-dialog\"")
             && index_html().contains("id=\"game-plugin-settings-tabs\"")
-            && index_html().contains("General")
-            && index_html().contains("Match events")
-            && index_html().contains("Timeline markers")
-            && index_html().contains("Account")
-            && index_html().contains("Plays")
+            && !index_html().contains("data-game-plugin-settings-tab=\"osu_account\"")
+            && !index_html().contains("data-game-plugin-settings-tab=\"cs2_gsi\"")
             && main_js().matches("game-plugin-settings-dialog").count() >= 2
             && styles_css().contains(".game-profile-settings")
             && styles_css().contains(".game-plugin-settings-dialog")
@@ -2350,7 +2354,7 @@ fn review_player_owns_all_controls() {
             && styles_css().contains("align-items: start")
             && styles_css().contains("align-content: start")
             && !main_js().contains("is_timeline_marker"),
-        "supported games must expose persisted League match detail controls in the settings dialog"
+        "supported games must expose declarative settings tabs backed by manifest descriptors and scoped host workflows"
     );
     let settings = settings_js();
     let render_games = js_function_body(&settings, "renderGamePlugins");    assert!(
@@ -3099,13 +3103,18 @@ fn osu_account_settings_use_direct_api_credentials_and_guide() {
             && app.contains("crate::osu_api::open_osu_api_setup_guide"),
         "osu! account settings must call direct osu! API commands instead of Cloud proxy commands"
     );
+    let game_plugins_rs = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/game_plugins.rs"),
+    )
+    .expect("read src/game_plugins.rs");
     assert!(
-        js.contains("Client ID")
-            && js.contains("Client Secret")
-            && js.contains("osu! User ID or Username")
-            && js.contains("Test osu! API connection")
-            && js.contains("setAttribute(\"aria-label\", \"Open osu! API setup guide\")"),
-        "osu! account settings should collect direct API credentials and expose a setup guide button"
+        game_plugins_rs.contains("Client ID")
+            && game_plugins_rs.contains("Client Secret")
+            && game_plugins_rs.contains("osu! User ID or Username")
+            && game_plugins_rs.contains("Test osu! API connection")
+            && game_plugins_rs.contains("Open osu! API setup guide")
+            && js.contains("setAttribute(\"aria-label\", control.aria_label)"),
+        "osu! account settings should collect direct API credentials and expose a setup guide button via declarative manifest controls"
     );
     assert!(
         !js.contains("Connect Clipline Cloud to enable osu! login.")
@@ -8169,22 +8178,30 @@ fn game_plugin_ids_matching_the_plugin_grammar_are_kept_verbatim_in_the_ui() {
 #[test]
 fn cs2_settings_tab_confirms_before_writing_and_offers_rebind_browse_and_restart_notice() {
     let plugins_js = read_ui_js("settings-game-plugins.js");
+    let cs2_manifest = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin-seeds/cs2/clipline-plugin.json"),
+    )
+    .expect("read cs2 manifest");
     let html = index_html();
     assert!(
-        plugins_js.contains(r#"cs2_gsi: { label: "Setup", pluginIds: ["cs2"] }"#),
-        "CS2 setup lives in a CS2-only Setup tab"
+        cs2_manifest.contains(r#""id": "cs2_gsi""#)
+            && cs2_manifest.contains(r#""label": "Setup""#)
+            && cs2_manifest.contains(r#""on_enable_workflow": "cs2_gsi_prompt_on_enable""#)
+            && !plugins_js.contains(r#"plugin.id === "cs2""#)
+            && !plugins_js.contains(r#"plugin.id === "osu""#)
+            && !plugins_js.contains(r#"plugin.id === "league_of_legends""#),
+        "CS2 setup tab and enable workflow must be manifest-driven with zero hardcoded plugin.id switches in settings-game-plugins.js"
     );
     assert!(
-        html.contains(r#"data-game-plugin-settings-tab="cs2_gsi" tabindex="-1">Setup</button>"#)
-            && html.contains(r#"<dialog id="cs2-gsi-confirm-dialog""#)
+        html.contains(r#"<dialog id="cs2-gsi-confirm-dialog""#)
             && html.contains(r#"id="cs2-gsi-confirm-path""#),
-        "the Setup tab and install confirmation dialog show the exact cfg path"
+        "the install confirmation dialog shows the exact cfg path"
     );
     assert!(
         plugins_js.contains("function promptCs2GsiOnEnable(")
-            && plugins_js.contains(r#"if (plugin.id === "cs2" && checkbox.checked)"#)
-            && plugins_js.contains("promptCs2GsiOnEnable(plugin)"),
-        "enabling CS2 in Supported games immediately triggers the GSI setup confirmation flow"
+            && plugins_js.contains("plugin.presentation.on_enable_workflow")
+            && plugins_js.contains("HOST_SETTINGS_WORKFLOWS[onEnableWorkflow]"),
+        "enabling a plugin with on_enable_workflow triggers its scoped host workflow"
     );
     for command in [
         "cs2_gsi_status",
@@ -8194,7 +8211,7 @@ fn cs2_settings_tab_confirms_before_writing_and_offers_rebind_browse_and_restart
         "cs2_gsi_browse_folder",
         "cs2_gsi_remove_cfg",
     ] {
-        assert!(plugins_js.contains(command), "CS2 tab must invoke {command}");
+        assert!(plugins_js.contains(command), "CS2 workflow registry must invoke {command}");
     }
     // Install is two-phase: plan (read-only) -> confirmation -> install(confirmed).
     let plan = plugins_js.find(r#"invoke("cs2_gsi_plan_install""#).unwrap();
@@ -8211,18 +8228,13 @@ fn cs2_settings_tab_confirms_before_writing_and_offers_rebind_browse_and_restart
         "port conflicts surface with a one-click rebind"
     );
     assert!(
-        plugins_js.contains(r#"match_events: { label: "Match events", requiresEventMarkers: true, pluginIds: ["league_of_legends"] }"#)
-            && plugins_js.contains(r#"timeline_markers: { label: "Timeline markers", requiresEventMarkers: true, pluginIds: ["league_of_legends"] }"#),
-        "League-only ally/structure filter tabs must stay scoped to league_of_legends so CS2 does not show League options"
-    );
-    assert!(
-        plugins_js.contains("Show ${plugin.name} match details"),
-        "non-League plugins like CS2 must not say 'Show League match details'"
+        plugins_js.contains("Show ${name} match details"),
+        "generic plugins must synthesize a neutral default review toggle"
     );
     assert!(
         plugins_js.contains("Detected CS2 folder location:")
             && plugins_js.contains("detected_cs2_dirs"),
-        "CS2 Game events tab must show the detected CS2 folder location"
+        "CS2 status provider must show the detected CS2 folder location"
     );
 }
 
@@ -8373,5 +8385,485 @@ fn normalize_game_plugin_settings_preserves_non_empty_config_and_omits_empty() {
     assert_eq!(
         out,
         r#"{"preservedThreshold":3,"preservedFlags":["a"],"hasEmptyConfig":false,"hasBadConfig":false,"mappedValue":42}"#
+    );
+}
+
+#[test]
+fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity() {
+    use boa_engine::{Context, Source};
+
+    let mut ctx = Context::default();
+    let presentation_core = read_ui_js("presentation-core.js");
+    let player_core = read_ui_js("player-core.js");
+    let settings_js = read_ui_js("settings.js");
+    let plugins_js = read_ui_js("settings-game-plugins.js");
+    let cs2_manifest = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin-seeds/cs2/clipline-plugin.json"),
+    )
+    .expect("read cs2 manifest");
+    let game_plugins_rs = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/game_plugins.rs"),
+    )
+    .expect("read src/game_plugins.rs");
+    let league_json = game_plugins_rs
+        .split("const LEAGUE_PROFILE_MANIFEST_JSON: &str = r#\"")
+        .nth(1)
+        .and_then(|rest| rest.split("\"#;").next())
+        .expect("LEAGUE_PROFILE_MANIFEST_JSON");
+    let osu_json = game_plugins_rs
+        .split("const OSU_PROFILE_MANIFEST_JSON: &str = r#\"")
+        .nth(1)
+        .and_then(|rest| rest.split("\"#;").next())
+        .expect("OSU_PROFILE_MANIFEST_JSON");
+
+    ctx.eval(Source::from_bytes(
+        br##"
+        class ClassList {
+            constructor() { this.set = new Set(); }
+            add(...xs) { for (const x of xs) this.set.add(x); }
+            remove(...xs) { for (const x of xs) this.set.delete(x); }
+            toggle(x, force) {
+                const on = force === undefined ? !this.set.has(x) : Boolean(force);
+                if (on) this.set.add(x); else this.set.delete(x);
+                return on;
+            }
+            contains(x) { return this.set.has(x); }
+        }
+        class Node {
+            constructor(tag = "div") {
+                this.tag = tag;
+                this.children = [];
+                this.dataset = {};
+                this.attributes = {};
+                this.listeners = {};
+                this.classList = new ClassList();
+                this.className = "";
+                this.hidden = false;
+                this.disabled = false;
+                this.checked = false;
+                this.value = "";
+                this.placeholder = "";
+                this.textContent = "";
+                this.open = false;
+                this.onclick = null;
+            }
+            append(...xs) { this.children.push(...xs); }
+            appendChild(x) { this.children.push(x); return x; }
+            replaceChildren(...xs) { this.children = [...xs]; }
+            addEventListener(name, fn) {
+                (this.listeners[name] ||= []).push(fn);
+            }
+            removeEventListener(name, fn) {
+                if (!this.listeners[name]) return;
+                this.listeners[name] = this.listeners[name].filter((f) => f !== fn);
+            }
+            dispatch(name, ev = {}) {
+                if (name === "click" && typeof this.onclick === "function") this.onclick(ev);
+                for (const fn of [...(this.listeners[name] || [])]) fn(ev);
+            }
+            setAttribute(k, v) { this.attributes[k] = String(v); }
+            getAttribute(k) { return this.attributes[k]; }
+            showModal() { this.open = true; }
+            close() { this.open = false; this.dispatch("close"); }
+            walk(fn) {
+                fn(this);
+                for (const c of this.children) if (c && typeof c.walk === "function") c.walk(fn);
+            }
+            querySelectorAll(sel) {
+                const out = [];
+                this.walk((n) => { if (matchesSelector(n, sel)) out.push(n); });
+                return out;
+            }
+            querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+            fullText() {
+                if (this.tag === "#text") return this.textContent;
+                return [this.textContent, ...this.children.map((c) => c.fullText ? c.fullText() : "")].join("");
+            }
+        }
+        function attrKeyToDataset(attr) {
+            return attr.replace(/^data-/, "").replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+        }
+        function matchesSelector(node, sel) {
+            if (/^[a-z]+$/i.test(sel)) return node.tag === sel;
+            const m = sel.match(/^\[([a-z0-9-]+)="([^"]+)"\]$/);
+            if (m) {
+                const key = attrKeyToDataset(m[1]);
+                return String(node.dataset[key] ?? "") === m[2];
+            }
+            return false;
+        }
+        const domNodes = Object.fromEntries([
+            "game-plugin-settings-dialog", "game-plugin-settings-title", "game-plugin-settings-subtitle",
+            "game-plugin-settings-tabs", "game-plugin-settings-body", "supported-games", "error",
+            "cs2-gsi-confirm-dialog", "cs2-gsi-confirm-path", "cs2-gsi-confirm-replace",
+            "cs2-gsi-confirm-cancel", "cs2-gsi-confirm-accept"
+        ].map((id) => [id, new Node(id.includes("dialog") ? "dialog" : "div")]));
+        var $ = (id) => domNodes[id] || new Node();
+        var document = {
+            createElement: (tag) => new Node(tag),
+            createTextNode: (text) => { const n = new Node("#text"); n.textContent = text; return n; },
+            querySelectorAll: (sel) => {
+                const out = [];
+                for (const n of Object.values(domNodes)) out.push(...n.querySelectorAll(sel));
+                return out;
+            },
+            querySelector: (sel) => document.querySelectorAll(sel)[0] || null,
+        };
+        var settingsOpen = true;
+        var currentClip = null;
+        var clipsCache = [];
+        var gamePlugins = [];
+        var gamePluginSettings = {};
+        var currentSettings = { games: { plugins: {} }, osu: {}, league: {} };
+        var settingsDraft = { games: { plugins: {} }, osu: {}, league: {} };
+        var settingsIndicatorBaseline = { games: { plugins: {} }, osu: {}, league: {} };
+        var draftSyncCount = 0;
+        var indicatorSyncCount = 0;
+        var foregroundCurrent = true;
+        var refreshCalls = 0;
+        function captureForegroundWork() { return { id: 1 }; }
+        function isForegroundWorkCurrent() { return foregroundCurrent; }
+        function updateGameDetectionStatus() {}
+        function gameIconEl() { return new Node("span"); }
+        function syncSettingsChangeIndicators() { indicatorSyncCount += 1; }
+        function syncSettingsDirtyState() { syncSettingsChangeIndicators(); }
+        function syncSettingsDraftFromForm() { draftSyncCount += 1; syncSettingsDirtyState(); }
+        function readSettings() {
+            return {
+                games: { plugins: JSON.parse(JSON.stringify(gamePluginSettings)) },
+                osu: { ...(currentSettings.osu || {}) },
+                league: { ...(leagueModeSettings || {}) }
+            };
+        }
+        function refresh() { refreshCalls += 1; return Promise.resolve(); }
+        function renderClips() {}
+        function renderReviewSideRail() {}
+        function renderGameMetadataPanel() {}
+        function renderMarkers() {}
+        function renderPlayBlocks() {}
+        "##,
+    ))
+    .unwrap();
+    ctx.eval(Source::from_bytes(presentation_core.as_bytes())).unwrap();
+    ctx.eval(Source::from_bytes(player_core.as_bytes())).unwrap();
+    ctx.eval(Source::from_bytes(settings_js.as_bytes())).unwrap();
+    ctx.eval(Source::from_bytes(plugins_js.as_bytes())).unwrap();
+    ctx.eval(Source::from_bytes(
+        br#"
+        syncSettingsChangeIndicators = function () { indicatorSyncCount += 1; };
+        syncSettingsDirtyState = function () { syncSettingsChangeIndicators(); };
+        syncSettingsDraftFromForm = function () { draftSyncCount += 1; syncSettingsDirtyState(); };
+        currentSettings = { games: { plugins: {} }, osu: {}, league: {} };
+        settingsDraft = { games: { plugins: {} }, osu: {}, league: {} };
+        settingsIndicatorBaseline = { games: { plugins: {} }, osu: {}, league: {} };
+        readSettings = function () {
+            return {
+                games: { plugins: JSON.parse(JSON.stringify(gamePluginSettings)) },
+                osu: { ...(currentSettings.osu || {}) },
+                league: { ...(leagueModeSettings || {}) }
+            };
+        };
+        "#,
+    ))
+    .unwrap();
+
+    // Inject serialized real manifests for League, osu!, CS2, plus a third-party worker plugin.
+    let setup_plugins = format!(
+        r#"
+        const leagueManifest = {league_json};
+        const osuManifest = {osu_json};
+        const cs2Manifest = {cs2_manifest};
+        const leaguePlugin = {{
+            id: leagueManifest.id, name: leagueManifest.name, replays_only: false,
+            default_enabled: true, default_recording_mode: "full_session", event_markers: true,
+            presentation: leagueManifest.presentation
+        }};
+        const osuPlugin = {{
+            id: osuManifest.id, name: osuManifest.name, replays_only: false,
+            default_enabled: true, default_recording_mode: "full_session", event_markers: false,
+            presentation: osuManifest.presentation
+        }};
+        const cs2Plugin = {{
+            id: cs2Manifest.id, name: cs2Manifest.game_name, replays_only: true,
+            default_enabled: false, default_recording_mode: "replays_only", event_markers: true,
+            presentation: cs2Manifest.presentation
+        }};
+        const thirdPartyPlugin = {{
+            id: "arena_tracker", name: "Arena Tracker", replays_only: true,
+            default_enabled: false, default_recording_mode: "replays_only", event_markers: true,
+            presentation: {{
+                settings_tabs: [{{
+                    id: "options",
+                    label: "Options",
+                    controls: [
+                        {{ type: "toggle", label: "Show clutch banner", binding: "config.show_banner", default_value: false }},
+                        {{ type: "select", label: "Sensitivity", binding: "config.level", default_value: "med",
+                           options: [{{ value: "low", label: "Low" }}, {{ value: "med", label: "Medium" }}, {{ value: "high", label: "High" }}] }},
+                        {{ type: "text", label: "Tag", binding: "config.tag", default_value: "" }},
+                        {{ type: "help_link", label: "Plugin Docs", href: "https://example.com/docs" }}
+                    ]
+                }}]
+            }}
+        }};
+        gamePlugins = [leaguePlugin, osuPlugin, cs2Plugin, thirdPartyPlugin];
+        ensureGamePluginDefaults();
+        leagueModeSettings = defaultLeagueModeSettings();
+        "#
+    );
+    ctx.eval(Source::from_bytes(setup_plugins.as_bytes())).unwrap();
+
+    // Run async parity assertions across all 4 plugins.
+    ctx.eval(Source::from_bytes(
+        br#"
+        var testReport = null;
+        var invokeLog = [];
+        var pendingOsuStatusResolve = null;
+        var failNextOsuSave = false;
+        var cs2StatusFixture = {
+            port: 3001,
+            port_in_use: true,
+            cfg_status: "current",
+            cfg_path: "C:\\CS2\\cfg\\gamestate_integration_clipline.cfg",
+            detected_cs2_dirs: ["C:\\CS2"],
+            detected_cfg_dirs: ["C:\\CS2\\cfg"]
+        };
+        var nextBrowseFolder = null;
+        var nextConfirmAccept = true;
+
+        globalThis.invoke = (cmd, args = {}) => {
+            invokeLog.push([cmd, args]);
+            if (cmd === "osu_api_status") {
+                return new Promise((resolve) => { pendingOsuStatusResolve = resolve; });
+            }
+            if (cmd === "save_osu_api_settings") {
+                if (failNextOsuSave) return Promise.reject("Invalid client secret");
+                return Promise.resolve({
+                    configured: false, secret_present: true,
+                    client_id: args.request.client_id, user: args.request.user,
+                    credential_target: "clipline:osu", username: null
+                });
+            }
+            if (cmd === "test_osu_api_connection") {
+                return Promise.resolve({
+                    status: {
+                        configured: true, secret_present: true,
+                        client_id: "1234", user: "peppy",
+                        credential_target: "clipline:osu", username: "peppy"
+                    },
+                    score_count: 12, failed_count: 2, pagination_ceiling_reached: false
+                });
+            }
+            if (cmd === "open_osu_api_setup_guide") return Promise.resolve();
+            if (cmd === "cs2_gsi_status") return Promise.resolve({ ...cs2StatusFixture });
+            if (cmd === "cs2_gsi_plan_install") {
+                return Promise.resolve({ cfg_path: "C:\\CS2\\cfg\\gamestate_integration_clipline.cfg", existing: "ours" });
+            }
+            if (cmd === "cs2_gsi_install") {
+                return Promise.resolve({ installed: Boolean(args.confirmed), restart_cs2: true });
+            }
+            if (cmd === "cs2_gsi_browse_folder") return Promise.resolve(nextBrowseFolder);
+            if (cmd === "cs2_gsi_rebind") return Promise.resolve({ port: 3002, installed: true, restart_cs2: true });
+            if (cmd === "cs2_gsi_remove_cfg") return Promise.resolve();
+            if (cmd === "open_plugin_external_url") return Promise.resolve();
+            return Promise.resolve();
+        };
+
+        let step = "init";
+        (async () => {
+            step = "league";
+            // 1. League: dynamic tabs, top-level settings.league checkboxes, master toggle cascade.
+            showGamePluginSettingsDialog(leaguePlugin);
+            const leagueTabIds = $("game-plugin-settings-tabs").children.map((b) => b.dataset.gamePluginSettingsTab);
+            const replayBox = document.querySelector('[data-league-mode-record="record_replay"]');
+            replayBox.checked = false;
+            replayBox.dispatch("change");
+            const leagueReplayOff = leagueModeSettings.record_replay === false;
+
+            step = "league-match-events";
+            // Click Match events tab via rendered tab button.
+            $("game-plugin-settings-tabs").children[1].dispatch("click");
+            const matchEventSections = $("game-plugin-settings-body").querySelectorAll("section")
+                .filter((s) => s.className === "game-review-option-group")
+                .map((s) => s.children[0].textContent);
+            const matchGroupEnabledBox = document.querySelector('[data-review-key="enabled"]');
+            matchGroupEnabledBox.checked = false;
+            matchGroupEnabledBox.dispatch("change");
+            const subInputsDisabled = $("game-plugin-settings-body").querySelectorAll("input")
+                .filter((i) => i.dataset.reviewKey !== "enabled")
+                .every((i) => i.disabled === true);
+
+            step = "osu-open";
+            // 2. osu!: Account tab, save-before-test, shared busy state, failed-save abort, generation guard, native guide.
+            invokeLog = [];
+            showGamePluginSettingsDialog(osuPlugin, "osu_account");
+            const osuTabIds = $("game-plugin-settings-tabs").children.map((b) => b.dataset.gamePluginSettingsTab);
+            const bodyInputs = $("game-plugin-settings-body").querySelectorAll("input");
+            const bodyButtons = [];
+            $("game-plugin-settings-body").walk((n) => { if (n.tag === "button") bodyButtons.push(n); });
+            const guideBtn = bodyButtons.find((b) => b.getAttribute("aria-label") === "Open osu! API setup guide");
+            const saveBtn = bodyButtons.find((b) => b.textContent === "Save");
+            const testBtn = bodyButtons.find((b) => b.textContent === "Test osu! API connection");
+            const hasClearButton = bodyButtons.some((b) => b.textContent.includes("Clear"));
+
+            step = "osu-guide";
+            // Trigger setup guide -> invokes native command.
+            guideBtn.dispatch("click");
+            await Promise.resolve();
+
+            step = "osu-fail-save";
+            // Failed save aborts test_osu_api_connection.
+            bodyInputs[0].value = "1234";
+            bodyInputs[1].value = "   "; // blank secret -> null
+            bodyInputs[2].value = "peppy";
+            failNextOsuSave = true;
+            testBtn.dispatch("click");
+            await Promise.resolve();
+            await Promise.resolve();
+            const testCalledAfterFailedSave = invokeLog.some(([c]) => c === "test_osu_api_connection");
+            const blankSecretSentAsNull = invokeLog.find(([c]) => c === "save_osu_api_settings")[1].request.client_secret === null;
+
+            step = "osu-save-test";
+            // Successful save-and-test -> patches draft & baseline; stale osu_api_status cannot overwrite!
+            failNextOsuSave = false;
+            const staleResolve = pendingOsuStatusResolve;
+            testBtn.dispatch("click");
+            const bothDisabledInFlight = saveBtn.disabled === true && testBtn.disabled === true;
+            for (let i = 0; i < 6; i++) await Promise.resolve();
+            // Now resolve the stale status request from before save -- osuStatusGeneration must discard it.
+            staleResolve({ configured: false, secret_present: false, client_id: "9999", user: "stale" });
+            await Promise.resolve();
+            const osuStillPeppy = currentSettings.osu.user === "peppy"
+                && settingsDraft.osu.user === "peppy"
+                && settingsIndicatorBaseline.osu.user === "peppy";
+
+            step = "cs2-open";
+            // 3. CS2: dynamic status predicates, two-phase confirm AND cancel, rebind, browse, enable prompt.
+            invokeLog = [];
+            showGamePluginSettingsDialog(cs2Plugin, "cs2_gsi");
+            await Promise.resolve();
+            await Promise.resolve();
+            const cs2BodyText = $("game-plugin-settings-body").fullText();
+            const cs2Btns = [];
+            $("game-plugin-settings-body").walk((n) => { if (n.tag === "button") cs2Btns.push(n); });
+            const visibleCs2Labels = cs2Btns.filter((b) => !b.hidden).map((b) => b.textContent);
+
+            step = "cs2-confirm";
+            // Click Reinstall -> confirm -> invokes cs2_gsi_install(confirmed: true) + restart notice.
+            const installBtn = cs2Btns.find((b) => b.dataset.workflowControlId === "cs2_gsi_install");
+            installBtn.dispatch("click");
+            await Promise.resolve();
+            await Promise.resolve();
+            const confirmPathShown = $("cs2-gsi-confirm-path").textContent;
+            $("cs2-gsi-confirm-accept").dispatch("click");
+            for (let i = 0; i < 6; i++) await Promise.resolve();
+            const confirmedInstallArg = invokeLog.filter(([c]) => c === "cs2_gsi_install").pop()[1];
+            const restartNoticeSet = cs2GsiNotice.includes("Restart Counter-Strike 2");
+
+            step = "cs2-cancel";
+            // Click Reinstall again -> cancel -> STILL invokes cs2_gsi_install(confirmed: false)!
+            const cs2Btns2 = [];
+            $("game-plugin-settings-body").walk((n) => { if (n.tag === "button") cs2Btns2.push(n); });
+            const installBtn2 = cs2Btns2.find((b) => b.dataset.workflowControlId === "cs2_gsi_install");
+            installBtn2.dispatch("click");
+            await Promise.resolve();
+            await Promise.resolve();
+            $("cs2-gsi-confirm-cancel").dispatch("click");
+            for (let i = 0; i < 6; i++) await Promise.resolve();
+            const cancelledInstallArg = invokeLog.filter(([c]) => c === "cs2_gsi_install").pop()[1];
+
+            // Browse cancel (null folder) does NOT plan install; Rebind invokes cs2_gsi_rebind and updates notice.
+            invokeLog = [];
+            nextBrowseFolder = null;
+            const cs2Btns3 = [];
+            $("game-plugin-settings-body").walk((n) => { if (n.tag === "button") cs2Btns3.push(n); });
+            const browseBtn = cs2Btns3.find((b) => b.dataset.workflowControlId === "cs2_gsi_browse");
+            browseBtn.dispatch("click");
+            for (let i = 0; i < 4; i++) await Promise.resolve();
+            const browseCancelPlanned = invokeLog.some(([c]) => c === "cs2_gsi_plan_install");
+
+            const cs2Btns4 = [];
+            $("game-plugin-settings-body").walk((n) => { if (n.tag === "button") cs2Btns4.push(n); });
+            const rebindBtn = cs2Btns4.find((b) => b.dataset.workflowControlId === "cs2_gsi_rebind");
+            rebindBtn.dispatch("click");
+            for (let i = 0; i < 4; i++) await Promise.resolve();
+            const rebindNoticeOk = cs2GsiNotice.includes("3002") && cs2GsiNotice.includes("Restart Counter-Strike 2");
+
+            step = "cs2-enable";
+            // Enable checkbox in Supported Games triggers on_enable_workflow (cs2_gsi_prompt_on_enable).
+            invokeLog = [];
+            cs2StatusFixture.cfg_status = "missing";
+            cs2StatusFixture.port_in_use = false;
+            cs2StatusFixture.detected_cfg_dirs = [];
+            renderGamePlugins();
+            const cs2EnableBox = document.querySelector('[data-game-plugin-enabled="cs2"]');
+            cs2EnableBox.checked = true;
+            cs2EnableBox.dispatch("change");
+            for (let i = 0; i < 6; i++) await Promise.resolve();
+            const enableOpenedCs2Setup = gamePluginSettingsDialogPluginId === "cs2"
+                && gamePluginSettingsDialogTab === "cs2_gsi";
+
+            step = "third-party";
+            // 4. Third-party worker plugin: generic config.* controls + https help_link.
+            invokeLog = [];
+            const indicatorsBefore = indicatorSyncCount;
+            showGamePluginSettingsDialog(thirdPartyPlugin, "options");
+            const tpTabIds = $("game-plugin-settings-tabs").children.map((b) => b.dataset.gamePluginSettingsTab);
+            const tpToggle = document.querySelector('[data-game-plugin-config-key="show_banner"]');
+            tpToggle.checked = true;
+            tpToggle.dispatch("change");
+            const tpSelect = document.querySelector('[data-game-plugin-config-key="level"]');
+            tpSelect.value = "high";
+            tpSelect.dispatch("change");
+            const tpText = document.querySelector('[data-game-plugin-config-key="tag"]');
+            tpText.value = "clutch";
+            tpText.dispatch("input");
+            const tpBtns = [];
+            $("game-plugin-settings-body").walk((n) => { if (n.tag === "button") tpBtns.push(n); });
+            const helpBtn = tpBtns.find((b) => b.textContent === "Plugin Docs");
+            helpBtn.dispatch("click");
+            await Promise.resolve();
+
+            testReport = {
+                leagueTabIds,
+                leagueReplayOff,
+                matchEventSections,
+                subInputsDisabled,
+                osuTabIds,
+                hasClearButton,
+                testCalledAfterFailedSave,
+                blankSecretSentAsNull,
+                bothDisabledInFlight,
+                osuStillPeppy,
+                cs2HasDetectedText: cs2BodyText.includes("Detected CS2 folder location:"),
+                visibleCs2Labels,
+                confirmPathShown,
+                confirmedInstall: confirmedInstallArg.confirmed,
+                restartNoticeSet,
+                cancelledInstall: cancelledInstallArg.confirmed,
+                browseCancelPlanned,
+                rebindNoticeOk,
+                enableOpenedCs2Setup,
+                tpTabIds,
+                tpConfig: gamePluginSettings.arena_tracker.config,
+                tpIndicatorsUpdated: indicatorSyncCount > indicatorsBefore,
+                helpLinkInvoked: invokeLog.some(([c, a]) => c === "open_plugin_external_url" && a.url === "https://example.com/docs")
+            };
+        })().catch((err) => {
+            testReport = { step, error: String(err && err.stack || err) };
+        });
+        "#,
+    ))
+    .unwrap();
+    ctx.run_jobs().unwrap();
+
+    let out = ctx
+        .eval(Source::from_bytes(b"JSON.stringify(testReport)"))
+        .unwrap()
+        .as_string()
+        .unwrap()
+        .to_std_string_escaped();
+    assert_eq!(
+        out,
+        r#"{"leagueTabIds":["general","match_events","timeline_markers"],"leagueReplayOff":true,"matchEventSections":["Your events","Team fights","Map events"],"subInputsDisabled":true,"osuTabIds":["general","osu_account","osu_plays"],"hasClearButton":false,"testCalledAfterFailedSave":false,"blankSecretSentAsNull":true,"bothDisabledInFlight":true,"osuStillPeppy":true,"cs2HasDetectedText":true,"visibleCs2Labels":["Use a different port","Reinstall","Choose CS2 folder...","Remove config"],"confirmPathShown":"C:\\CS2\\cfg\\gamestate_integration_clipline.cfg","confirmedInstall":true,"restartNoticeSet":true,"cancelledInstall":false,"browseCancelPlanned":false,"rebindNoticeOk":true,"enableOpenedCs2Setup":true,"tpTabIds":["general","options"],"tpConfig":{"show_banner":true,"level":"high","tag":"clutch"},"tpIndicatorsUpdated":true,"helpLinkInvoked":true}"#
     );
 }

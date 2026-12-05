@@ -19,6 +19,8 @@
       "enabled": true,
       "title": "Match events"
     },
+    "on_enable_workflow": "cs2_gsi_prompt_on_enable",
+    "row_notice_provider": "cs2_gsi_status",
     "search_facets": [
       {
         "key": "map",
@@ -34,6 +36,62 @@
         "values": [
           { "value": "CT", "label": "CT" },
           { "value": "T", "label": "T" }
+        ]
+      }
+    ],
+    "settings_tabs": [
+      {
+        "id": "general",
+        "label": "General",
+        "controls": [
+          {
+            "type": "toggle",
+            "id": "review_master",
+            "binding": "review.enabled",
+            "label": "Show Counter-Strike 2 match details",
+            "variant": "master_card"
+          }
+        ]
+      },
+      {
+        "id": "cs2_gsi",
+        "label": "Setup",
+        "status_provider": "cs2_gsi_status",
+        "controls": [
+          {
+            "type": "info_list",
+            "id": "cs2_gsi_status_info",
+            "label": "Game State Integration",
+            "description": "Counter-Strike 2 reports kills, rounds, and bomb events to Clipline through Valve's Game State Integration. Clipline writes one config file into your CS2 folder; nothing is injected into the game."
+          },
+          {
+            "type": "workflow_action",
+            "id": "cs2_gsi_rebind",
+            "label": "Use a different port",
+            "workflow_action": "cs2_gsi_rebind",
+            "visible_when": "port_in_use"
+          },
+          {
+            "type": "workflow_action",
+            "id": "cs2_gsi_install",
+            "label": "Install",
+            "label_when": { "cfg_current": "Reinstall" },
+            "workflow_action": "cs2_gsi_install",
+            "visible_when": "has_detected_cfg_dirs"
+          },
+          {
+            "type": "workflow_action",
+            "id": "cs2_gsi_browse",
+            "label": "Choose CS2 folder...",
+            "workflow_action": "cs2_gsi_browse_folder"
+          },
+          {
+            "type": "workflow_action",
+            "id": "cs2_gsi_remove",
+            "label": "Remove config",
+            "workflow_action": "cs2_gsi_remove",
+            "visible_when": "has_cfg_path"
+          }
         ]
       }
     ]
