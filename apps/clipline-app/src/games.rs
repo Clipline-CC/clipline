@@ -616,6 +616,7 @@ mod tests {
                 enabled,
                 recording_mode,
                 review: Default::default(),
+                config: Default::default(),
             },
         );
         settings
@@ -630,6 +631,7 @@ mod tests {
                     enabled: false,
                     recording_mode: plugin.manifest.default_recording_mode,
                     review: Default::default(),
+                    config: Default::default(),
                 },
             );
         }
@@ -1774,6 +1776,7 @@ mod tests {
                 enabled: true,
                 recording_mode: GameRecordingMode::FullSession,
                 review: Default::default(),
+                config: Default::default(),
             },
         );
 

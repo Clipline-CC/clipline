@@ -627,20 +627,39 @@ function renderMarkers() {
 
     const glyph = document.createElement("span");
     glyph.className = "glyph";
-    const img = m.pluginMarker
-      ? (PlayerCore.safePluginImageUrl(m.icon) || PlayerCore.safeMarkerImage(PlayerCore.ownObjectValue(PLUGIN_GLYPH_IMAGES, m.glyph)))
+    const applyGlyphFallback = () => {
+      glyph.replaceChildren();
+      glyph.classList.remove("img");
+      glyph.style.removeProperty("--marker-img");
+      if (m.pluginMarker && PlayerCore.ownObjectValue(PLUGIN_GLYPH_ICONS, m.glyph)) {
+        glyph.innerHTML = PlayerCore.ownObjectValue(PLUGIN_GLYPH_ICONS, m.glyph);
+      } else if (m.pluginMarker && m.glyph && m.glyph.length <= 2) {
+        glyph.textContent = m.glyph;
+      } else {
+        glyph.innerHTML = PlayerCore.ownObjectValue(MARKER_ICONS, m.kind)
+          || PlayerCore.ownObjectValue(MARKER_ICON_FALLBACK, style.cls)
+          || MARKER_ICONS.Other;
+      }
+    };
+    const maskImg = m.pluginMarker
+      ? (PlayerCore.resolveImageRef(m.icon, { sink: "mask", allowLocalAsset: false })
+        || PlayerCore.safeMarkerImage(PlayerCore.ownObjectValue(PLUGIN_GLYPH_IMAGES, m.glyph)))
       : markerImageForKind(m.kind, presentation);
-    if (img) {
+    const remoteImg = !maskImg && m.pluginMarker
+      ? PlayerCore.resolveImageRef(m.icon, { sink: "img", allowLocalAsset: false })
+      : "";
+    if (maskImg) {
       glyph.classList.add("img");
-      glyph.style.setProperty("--marker-img", `url("${img}")`);
-    } else if (m.pluginMarker && PlayerCore.ownObjectValue(PLUGIN_GLYPH_ICONS, m.glyph)) {
-      glyph.innerHTML = PlayerCore.ownObjectValue(PLUGIN_GLYPH_ICONS, m.glyph);
-    } else if (m.pluginMarker && m.glyph && m.glyph.length <= 2) {
-      glyph.textContent = m.glyph;
+      glyph.style.setProperty("--marker-img", `url("${maskImg}")`);
+    } else if (remoteImg) {
+      const iconEl = document.createElement("img");
+      iconEl.className = "marker-remote-icon";
+      iconEl.src = remoteImg;
+      iconEl.alt = "";
+      iconEl.onerror = applyGlyphFallback;
+      glyph.appendChild(iconEl);
     } else {
-      glyph.innerHTML = PlayerCore.ownObjectValue(MARKER_ICONS, m.kind)
-        || PlayerCore.ownObjectValue(MARKER_ICON_FALLBACK, style.cls)
-        || MARKER_ICONS.Other;
+      applyGlyphFallback();
     }
     const hair = document.createElement("span");
     hair.className = "hair";

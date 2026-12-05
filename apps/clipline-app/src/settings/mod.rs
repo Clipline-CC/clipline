@@ -287,6 +287,7 @@ impl AppSettings {
             decodable_codecs: vec![clipline_capture::probe::Codec::H264],
             audio: self.audio.to_service_options(),
             detection_generation: 1,
+            plugin_settings_json: "{}".to_owned(),
             cs2_gsi_host: None,
             plugin_status_callback: None,
         })

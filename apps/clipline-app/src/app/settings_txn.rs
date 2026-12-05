@@ -106,7 +106,7 @@ fn save_settings_blocking<R: Runtime>(
     let media_folder_authorization = app.state::<NativeStorageFolderAuthorizations>();
     normalize_settings_hotkeys(&mut settings)?;
     settings.games.normalize();
-    settings.validate()?;
+    validate_settings_for_save(&settings)?;
     let media_dir = settings.media_dir_path()?;
     static SETTINGS_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _save_guard = SETTINGS_SAVE_LOCK
@@ -261,6 +261,12 @@ fn save_settings_blocking<R: Runtime>(
     Ok(settings)
 }
 
+pub(crate) fn validate_settings_for_save(settings: &AppSettings) -> Result<(), String> {
+    settings.validate()?;
+    crate::settings::games::validate_plugin_configs_for_save(&settings.games)?;
+    Ok(())
+}
+
 fn normalize_settings_hotkeys(settings: &mut AppSettings) -> Result<(), String> {
     use crate::settings::normalize_hotkey;
 
@@ -367,5 +373,83 @@ mod tests {
         assert!(error.starts_with("save failed"), "{error}");
         assert!(error.contains("restore autostart failed"), "{error}");
         assert!(error.contains("restore hotkey failed"), "{error}");
+    }
+
+    #[test]
+    fn settings_save_merge_preserves_plugin_config_edits_clears_and_backend_fields() {
+        let mut previous = AppSettings::default();
+        previous.games.plugins.insert(
+            "cs2".into(),
+            crate::settings::GamePluginSettings {
+                config: std::collections::BTreeMap::from([
+                    ("keep_key".into(), serde_json::json!(1)),
+                    ("clear_me".into(), serde_json::json!("old")),
+                ]),
+                ..Default::default()
+            },
+        );
+        previous.games.plugins.insert(
+            "uncatalogued_plugin".into(),
+            crate::settings::GamePluginSettings {
+                config: std::collections::BTreeMap::from([
+                    ("threshold".into(), serde_json::json!(42)),
+                ]),
+                ..Default::default()
+            },
+        );
+
+        let mut submitted = previous.clone();
+        // Edit one key and explicitly clear another on `cs2`, keep uncatalogued plugin config.
+        let cs2_cfg = &mut submitted.games.plugins.get_mut("cs2").unwrap().config;
+        cs2_cfg.insert("keep_key".into(), serde_json::json!(2));
+        cs2_cfg.remove("clear_me");
+        cs2_cfg.insert("added_flag".into(), serde_json::json!(true));
+
+        // Concurrent backend updates to osu! and CS2 GSI must survive merge.
+        let mut latest = previous.clone();
+        latest.osu.client_id = Some("99999".into());
+        latest.osu.user = Some("peppy".into());
+        latest.osu.credential_target = Some("clipline/osu".into());
+        latest.osu.last_connected_username = Some("peppy".into());
+        latest.games.cs2_gsi = Some(crate::settings::Cs2GsiSettings {
+            port: 27901,
+            token: crate::cs2_config::GsiToken::generate(),
+            installed_cfg: None,
+        });
+
+        merge_settings_save(&mut submitted, &mut previous, latest.clone());
+
+        let merged_cs2 = &submitted.games.plugins["cs2"].config;
+        assert_eq!(merged_cs2.get("keep_key"), Some(&serde_json::json!(2)));
+        assert!(!merged_cs2.contains_key("clear_me"));
+        assert_eq!(merged_cs2.get("added_flag"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            submitted.games.plugins["uncatalogued_plugin"]
+                .config
+                .get("threshold"),
+            Some(&serde_json::json!(42))
+        );
+        assert_eq!(submitted.osu, latest.osu);
+        assert_eq!(submitted.games.cs2_gsi, latest.games.cs2_gsi);
+    }
+
+    #[test]
+    fn settings_save_validation_rejects_over_cap_plugin_config_before_commit() {
+        let mut settings = AppSettings::default();
+        let mut bad_cfg = std::collections::BTreeMap::new();
+        for i in 0..=crate::settings::games::MAX_PLUGIN_CONFIG_KEYS {
+            bad_cfg.insert(format!("k{i}"), serde_json::json!(i));
+        }
+        settings.games.plugins.insert(
+            "cs2".into(),
+            crate::settings::GamePluginSettings {
+                config: bad_cfg,
+                ..Default::default()
+            },
+        );
+        assert!(
+            validate_settings_for_save(&settings).is_err(),
+            "save-path validation must reject over-cap plugin config before persistence or recorder retirement"
+        );
     }
 }

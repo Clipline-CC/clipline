@@ -21,6 +21,10 @@ use crate::settings::{
     GamePluginReviewSettings, GamePluginSettings, GameRecordingMode, GameSettings,
 };
 
+#[path = "game_plugins/presentation.rs"]
+pub mod presentation;
+pub use presentation::PresentationManifest;
+
 #[cfg(test)]
 pub use crate::game_identity::CS2_ID;
 pub use crate::game_identity::{LEAGUE_OF_LEGENDS_ID, OSU_ID};
@@ -74,7 +78,7 @@ pub struct GameProfileManifest {
     #[serde(default)]
     pub event_source: Option<String>,
     #[serde(default)]
-    pub presentation: Option<serde_json::Value>,
+    pub presentation: Option<PresentationManifest>,
 }
 
 impl GameProfileManifest {
@@ -106,6 +110,13 @@ impl GameProfileManifest {
             if !is_supported_event_source(event_source) {
                 return Err(format!("unsupported game event source {event_source:?}"));
             }
+        }
+        if let Some(presentation) = self.presentation.as_ref() {
+            let is_worker = self
+                .event_source
+                .as_deref()
+                .is_some_and(is_plugin_hosted_event_source);
+            presentation.validate(&self.id, is_worker)?;
         }
         Ok(())
     }
@@ -231,6 +242,7 @@ impl GamePlugin {
             enabled: self.manifest.default_enabled,
             recording_mode: self.manifest.default_recording_mode,
             review: Default::default(),
+            config: Default::default(),
         }
     }
 
@@ -305,7 +317,7 @@ impl GamePlugin {
     }
 
     fn presentation_value(&self) -> Option<serde_json::Value> {
-        let mut presentation = self.manifest.presentation.clone()?;
+        let mut presentation = serde_json::to_value(self.manifest.presentation.as_ref()?).ok()?;
 
         if let Some(marker_kinds) = presentation
             .get_mut("marker_kinds")
@@ -423,6 +435,8 @@ pub struct WorkerPluginManifest {
     pub remote_image_origins: Vec<String>,
     #[serde(default)]
     pub assets: BTreeMap<String, String>,
+    #[serde(default)]
+    pub presentation: Option<PresentationManifest>,
 }
 
 impl WorkerPluginManifest {
@@ -466,6 +480,9 @@ impl WorkerPluginManifest {
         if crate::plugin_assets::normalize_relative_asset_path(&self.entry).is_none() {
             return Err(format!("invalid worker plugin entry path {:?}", self.entry));
         }
+        if let Some(presentation) = self.presentation.as_ref() {
+            presentation.validate(&self.id, true)?;
+        }
         Ok(())
     }
 
@@ -488,7 +505,7 @@ impl WorkerPluginManifest {
                 require_title_contains: Vec::new(),
             },
             event_source: Some(self.telemetry_source.clone()),
-            presentation: None,
+            presentation: self.presentation.clone(),
         };
         profile.validate()?;
         Ok(profile)
@@ -872,7 +889,7 @@ const LEAGUE_PROFILE_MANIFEST_JSON: &str = r#"{
       "FirstBlood": { "category": "spree" },
       "Multikill": { "category": "spree" },
       "Ace": { "category": "spree" },
-      "FirstBrick": { "category": "info" },
+      "FirstBrick": { "category": "structure" },
       "GameStart": { "category": "info" },
       "MinionsSpawning": { "category": "info" },
       "GameEnd": { "category": "info" }
@@ -1007,15 +1024,13 @@ const OSU_PROFILE_MANIFEST_JSON: &str = r#"{
     },
     "play_rail": {
       "enabled": true,
-      "title": "Set plays",
-      "empty": "No osu! plays loaded yet. Add osu! API credentials in osu! settings to fetch submitted plays."
+      "title": "Set plays"
     },
     "gallery": {
       "summary": "osu_set_plays",
       "full_session_title": "osu_session",
       "card": {
-        "title": "osu_session_summary",
-        "subtitle": "osu_play_count"
+        "title": "osu_session_summary"
       }
     }
   }

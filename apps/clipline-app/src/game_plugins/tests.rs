@@ -164,11 +164,13 @@ fn osu_profile_is_registered_without_live_event_source() {
             .and_then(serde_json::Value::as_str),
         Some("Set plays")
     );
-    assert_eq!(
-        presentation
-            .pointer("/play_rail/empty")
-            .and_then(serde_json::Value::as_str),
-        Some("No osu! plays loaded yet. Add osu! API credentials in osu! settings to fetch submitted plays.")
+    assert!(
+        presentation.pointer("/play_rail/empty").is_none(),
+        "dead play_rail.empty key must be omitted"
+    );
+    assert!(
+        presentation.pointer("/gallery/card/subtitle").is_none(),
+        "dead gallery.card.subtitle key must be omitted"
     );
     assert_eq!(
         presentation
@@ -338,7 +340,7 @@ fn league_profile_declares_categories_for_all_live_client_kinds() {
     let kinds = [
         ("GameStart", "info"),
         ("MinionsSpawning", "info"),
-        ("FirstBrick", "info"),
+        ("FirstBrick", "structure"),
         ("TurretKilled", "structure"),
         ("InhibKilled", "structure"),
         ("DragonKill", "objective"),
@@ -355,8 +357,9 @@ fn league_profile_declares_categories_for_all_live_client_kinds() {
     for (kind, category) in kinds {
         assert_eq!(
             presentation
-                .pointer(&format!("/marker_kinds/{kind}/category"))
-                .and_then(serde_json::Value::as_str),
+                .marker_kinds
+                .get(kind)
+                .map(|entry| entry.category.as_str()),
             Some(category),
             "League profile should categorize {kind}"
         );
@@ -369,20 +372,23 @@ fn league_profile_declares_data_dragon_portrait_provider() {
     let presentation = manifest.presentation.expect("presentation");
 
     assert_eq!(
-        presentation
-            .pointer("/data_dragon/version")
-            .and_then(serde_json::Value::as_str),
+        presentation.data_dragon.as_ref().map(|d| d.version.as_str()),
         Some("16.13.1")
     );
+    let fields = &presentation
+        .metadata_panel
+        .as_ref()
+        .expect("metadata_panel")
+        .fields;
     assert_eq!(
-        presentation
-            .pointer("/metadata_panel/fields/0/asset_provider")
+        fields[0]
+            .get("asset_provider")
             .and_then(serde_json::Value::as_str),
         Some("riot_data_dragon_champion_square")
     );
     assert_eq!(
-        presentation
-            .pointer("/metadata_panel/fields/0/asset_aliases/wukong")
+        fields[0]
+            .pointer("/asset_aliases/wukong")
             .and_then(serde_json::Value::as_str),
         Some("MonkeyKing")
     );
@@ -422,6 +428,7 @@ fn replays_only_profiles_clamp_saved_full_session_settings() {
             enabled: true,
             recording_mode: GameRecordingMode::FullSession,
             review: Default::default(),
+            config: Default::default(),
         },
     );
 
@@ -522,4 +529,160 @@ fn dynamic_registry_routes_cs2_gsi_to_whichever_producer_owns_cs2_exe() {
     assert!(reg.has_event_source(Some("custom_cs2_tracker")));
     assert!(reg.worker_plugin("custom_cs2_tracker").is_some());
     assert!(reg.worker_plugin(CS2_ID).is_none());
+}
+
+#[test]
+fn typed_presentation_projection_preserves_league_osu_golden_keys_and_projects_worker_cs2() {
+    let serialized_catalog = serde_json::to_value(catalog()).expect("catalog serializes");
+    let entries = serialized_catalog.as_array().expect("catalog array");
+
+    // 1. League golden parity: data_dragon, marker_categories, marker_kinds (FirstBrick=structure),
+    //    gallery wrapper (summary, full_session_title, card), event_rail, metadata_panel.
+    let league = entries
+        .iter()
+        .find(|e| e["id"] == LEAGUE_OF_LEGENDS_ID)
+        .expect("league catalog entry");
+    let lp = &league["presentation"];
+    assert_eq!(lp["data_dragon"]["version"], "16.13.1");
+    assert_eq!(lp["marker_categories"]["kill"]["plural"], "kills");
+    assert_eq!(lp["marker_categories"]["structure"]["glyph"], "▣");
+    assert_eq!(lp["marker_kinds"]["FirstBrick"]["category"], "structure");
+    assert_eq!(lp["gallery"]["summary"], "player_summary_kda");
+    assert_eq!(lp["gallery"]["full_session_title"], "summary");
+    assert_eq!(lp["gallery"]["card"]["title"], "summary_for_full_session");
+    assert_eq!(
+        lp["gallery"]["card"]["icon"]["asset_provider"],
+        "riot_data_dragon_champion_square"
+    );
+    assert_eq!(lp["event_rail"]["title"], "Match events");
+    assert_eq!(lp["metadata_panel"]["enabled"], true);
+    assert_eq!(lp["metadata_panel"]["fields"].as_array().unwrap().len(), 4);
+
+    // 2. osu! golden parity: play_blocks, play_rail, gallery wrapper (dead keys removed).
+    let osu = entries
+        .iter()
+        .find(|e| e["id"] == OSU_ID)
+        .expect("osu catalog entry");
+    let op = &osu["presentation"];
+    assert_eq!(op["play_blocks"]["enabled"], true);
+    assert_eq!(op["play_blocks"]["source"], "plays");
+    assert_eq!(op["play_blocks"]["estimated_label"], "estimated");
+    assert_eq!(op["play_rail"]["enabled"], true);
+    assert_eq!(op["play_rail"]["title"], "Set plays");
+    assert!(op["play_rail"].get("empty").is_none());
+    assert_eq!(op["gallery"]["summary"], "osu_set_plays");
+    assert_eq!(op["gallery"]["full_session_title"], "osu_session");
+    assert_eq!(op["gallery"]["card"]["title"], "osu_session_summary");
+    assert!(op["gallery"]["card"].get("subtitle").is_none());
+
+    // 3. Bundled CS2 worker plugin projects typed presentation through list_game_plugins
+    //    even with an empty clip library.
+    let cs2 = entries
+        .iter()
+        .find(|e| e["id"] == CS2_ID)
+        .expect("cs2 catalog entry");
+    assert_eq!(cs2["presentation"]["event_rail"]["enabled"], true);
+    assert_eq!(cs2["presentation"]["event_rail"]["title"], "Match events");
+}
+
+#[test]
+fn presentation_manifest_rejects_markup_bad_links_plaintext_secrets_and_cross_plugin_capabilities() {
+    // 1. Reject raw SVG/HTML markup in marker icon/glyph.
+    let mut bad_svg = PresentationManifest::default();
+    bad_svg.marker_kinds.insert(
+        "Kill".into(),
+        presentation::MarkerKindPresentation {
+            category: "kill".into(),
+            icon: None,
+            glyph: Some("<svg><script>alert(1)</script></svg>".into()),
+            rail: None,
+        },
+    );
+    assert!(bad_svg.validate("cs2", true).is_err());
+
+    // 2. Reject non-https help_link.
+    let bad_link: PresentationManifest = serde_json::from_value(serde_json::json!({
+        "settings_tabs": [{
+            "id": "help",
+            "label": "Help",
+            "controls": [{
+                "type": "help_link",
+                "label": "Docs",
+                "href": "javascript:alert(1)"
+            }]
+        }]
+    }))
+    .unwrap();
+    assert!(bad_link.validate("third_party_game", true).is_err());
+
+    // 3. Reject secret control bound to plaintext config.* (even for first-party plugins).
+    let secret_in_config: PresentationManifest = serde_json::from_value(serde_json::json!({
+        "settings_tabs": [{
+            "id": "creds",
+            "label": "Credentials",
+            "controls": [{
+                "type": "secret",
+                "label": "Token",
+                "binding": "config.api_token"
+            }]
+        }]
+    }))
+    .unwrap();
+    assert!(secret_in_config.validate("osu", false).is_err());
+    assert!(secret_in_config.validate("third_party_game", true).is_err());
+
+    // 4. Reject third-party worker referencing native workflow/status/bindings.
+    let worker_native_action: PresentationManifest = serde_json::from_value(serde_json::json!({
+        "settings_tabs": [{
+            "id": "setup",
+            "label": "Setup",
+            "status_provider": "cs2_gsi_status",
+            "controls": [{
+                "type": "workflow_action",
+                "label": "Install",
+                "workflow_action": "cs2_gsi_install"
+            }]
+        }]
+    }))
+    .unwrap();
+    assert!(worker_native_action.validate("third_party_game", true).is_err());
+
+    // 5. Reject cross-plugin native capability theft (CS2 invoking osu! workflow).
+    let cross_plugin: PresentationManifest = serde_json::from_value(serde_json::json!({
+        "settings_tabs": [{
+            "id": "steal",
+            "label": "Steal",
+            "controls": [{
+                "type": "workflow_action",
+                "label": "Test osu",
+                "workflow_action": "osu_account_save_and_test"
+            }]
+        }]
+    }))
+    .unwrap();
+    assert!(cross_plugin.validate("cs2", true).is_err());
+
+    // 6. Allow third-party worker with non-secret config.* controls + https:// help_link.
+    let valid_worker: PresentationManifest = serde_json::from_value(serde_json::json!({
+        "settings_tabs": [{
+            "id": "options",
+            "label": "Options",
+            "controls": [
+                {
+                    "type": "toggle",
+                    "label": "Show badges",
+                    "binding": "config.show_badges"
+                },
+                {
+                    "type": "help_link",
+                    "label": "Plugin docs",
+                    "href": "https://example.com/docs"
+                }
+            ]
+        }]
+    }))
+    .unwrap();
+    valid_worker
+        .validate("third_party_game", true)
+        .expect("valid non-secret config.* + https help_link allowed for worker plugin");
 }

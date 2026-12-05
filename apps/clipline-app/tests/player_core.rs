@@ -6447,3 +6447,105 @@ fn plugin_markers_use_human_labels_allegiance_and_distinct_categories_in_rail_an
         r#"{"texts":["Round 14","Bomb Planted","Kill · HS · Dain"],"allegiances":["neutral","enemy","friendly"],"categories":["info","objective","kill"],"optionCount":3,"sublabels":["14","",""]}"#
     );
 }
+
+#[test]
+fn resolve_image_ref_enforces_sinks_routes_native_cdns_and_supports_proxy_hook() {
+    let mut ctx = player_core_context();
+    let res = eval_json(
+        &mut ctx,
+        r#"(() => {
+            const localOk = PlayerCore.resolveImageRef("assets/markers/kill.png");
+            const localMask = PlayerCore.resolveImageRef("assets/markers/kill.png", { sink: "mask" });
+            const localTraversal = PlayerCore.resolveImageRef("assets/markers/../kill.png");
+            const localBackslash = PlayerCore.resolveImageRef("assets\\markers\\kill.png");
+            const localQuery = PlayerCore.resolveImageRef("assets/markers/kill.png?v=1");
+            const localSvg = PlayerCore.resolveImageRef("assets/markers/kill.svg");
+
+            const dataPng = PlayerCore.resolveImageRef("data:image/png;base64,a2lsbA==");
+            const dataWebp = PlayerCore.resolveImageRef("data:image/webp;base64,a2lsbA==");
+            const dataSvg = PlayerCore.resolveImageRef("data:image/svg+xml;base64,PHN2Zz4=");
+            const dataJpeg = PlayerCore.resolveImageRef("data:image/jpeg;base64,a2lsbA==");
+            const dataEmpty = PlayerCore.resolveImageRef("data:image/png;base64,");
+
+            const badSchemeJs = PlayerCore.resolveImageRef("javascript:alert(1)");
+            const badSchemeHttp = PlayerCore.resolveImageRef("http://example.com/a.png");
+            const badSchemeFile = PlayerCore.resolveImageRef("file:///C:/secret.png");
+            const badRawAsset = PlayerCore.resolveImageRef("asset:assets/icon.png");
+
+            // CSS mask sink MUST reject cross-origin https:// URLs (prevents silent blank pins).
+            const httpsMask = PlayerCore.resolveImageRef("https://cdn.example/icon.png", { sink: "mask" });
+            const httpsImg = PlayerCore.resolveImageRef("https://cdn.example/icon.png", { sink: "img" });
+            const httpsAllowedHost = PlayerCore.resolveImageRef(
+                "https://assets.ppy.sh/beatmaps/42/covers/list.jpg",
+                { sink: "img", allowedHosts: ["assets.ppy.sh"] }
+            );
+            const httpsDisallowedHost = PlayerCore.resolveImageRef(
+                "https://evil.example/beatmaps/42/covers/list.jpg",
+                { sink: "img", allowedHosts: ["assets.ppy.sh"] }
+            );
+
+            // safePluginImageUrl rejects local assets/ spoofing and rejects https in mask sink.
+            const pluginLocalSpoof = PlayerCore.safePluginImageUrl("assets/markers/kill.png");
+            const pluginHttpsMask = PlayerCore.safePluginImageUrl("https://cdn.example/icon.png", { sink: "mask" });
+            const pluginHttpsImg = PlayerCore.safePluginImageUrl("https://cdn.example/icon.png", { sink: "img" });
+
+            // M4 proxy hook routes both Data Dragon AND osu! beatmap covers cleanly.
+            const proxy = (url) => `http://clipline-img.localhost/?u=${encodeURIComponent(url)}`;
+            const ddProxied = PlayerCore.playerSummaryFields(
+                { champion_name: "Ahri", kills: 5, deaths: 1, assists: 7 },
+                [{
+                    type: "portrait",
+                    source: "player_summary.champion_name",
+                    label: "Champion",
+                    asset_provider: "riot_data_dragon_champion_square",
+                    asset_key_format: "data_dragon_champion"
+                }],
+                { data_dragon: { version: "16.13.1" }, proxyUrl: proxy }
+            )[0].asset;
+            const osuGeneratedCover = PlayerCore.playRailItem(
+                { beatmapset_id: 12345, title: "Track", t_start_s: 1, t_end_s: 10 },
+                { proxyUrl: proxy }
+            ).coverUrl;
+            const osuExplicitCover = PlayerCore.playRailItem(
+                { cover_url: "https://assets.ppy.sh/beatmaps/99/covers/cover.jpg", title: "Track", t_start_s: 1, t_end_s: 10 },
+                { proxyUrl: proxy }
+            ).coverUrl;
+            const osuBadCover = PlayerCore.playRailItem(
+                { cover_url: "javascript:alert(1)", title: "Track", t_start_s: 1, t_end_s: 10 }
+            ).coverUrl;
+
+            return {
+                localOk,
+                localMask,
+                localTraversal,
+                localBackslash,
+                localQuery,
+                localSvg,
+                dataPngOk: dataPng === "data:image/png;base64,a2lsbA==",
+                dataWebpOk: dataWebp === "data:image/webp;base64,a2lsbA==",
+                dataSvg,
+                dataJpeg,
+                dataEmpty,
+                badSchemeJs,
+                badSchemeHttp,
+                badSchemeFile,
+                badRawAsset,
+                httpsMask,
+                httpsImg,
+                httpsAllowedHost,
+                httpsDisallowedHost,
+                pluginLocalSpoof,
+                pluginHttpsMask,
+                pluginHttpsImg,
+                ddProxiedStarts: ddProxied.startsWith("http://clipline-img.localhost/?u=https%3A%2F%2Fddragon.leagueoflegends.com%2F"),
+                osuGeneratedStarts: osuGeneratedCover.startsWith("http://clipline-img.localhost/?u=https%3A%2F%2Fassets.ppy.sh%2Fbeatmaps%2F12345%2Fcovers%2Flist.jpg"),
+                osuExplicitStarts: osuExplicitCover.startsWith("http://clipline-img.localhost/?u=https%3A%2F%2Fassets.ppy.sh%2Fbeatmaps%2F99%2Fcovers%2Fcover.jpg"),
+                osuBadCover
+            };
+        })()"#,
+    );
+    assert_eq!(
+        res,
+        r#"{"localOk":"assets/markers/kill.png","localMask":"assets/markers/kill.png","localTraversal":"","localBackslash":"","localQuery":"","localSvg":"","dataPngOk":true,"dataWebpOk":true,"dataSvg":"","dataJpeg":"","dataEmpty":"","badSchemeJs":"","badSchemeHttp":"","badSchemeFile":"","badRawAsset":"","httpsMask":"","httpsImg":"https://cdn.example/icon.png","httpsAllowedHost":"https://assets.ppy.sh/beatmaps/42/covers/list.jpg","httpsDisallowedHost":"","pluginLocalSpoof":"","pluginHttpsMask":"","pluginHttpsImg":"https://cdn.example/icon.png","ddProxiedStarts":true,"osuGeneratedStarts":true,"osuExplicitStarts":true,"osuBadCover":""}"#
+    );
+}
