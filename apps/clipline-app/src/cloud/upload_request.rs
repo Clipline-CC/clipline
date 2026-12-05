@@ -264,14 +264,6 @@ pub(crate) fn read_clip_game(
 }
 
 pub(crate) fn game_from_markers(markers: &ClipMarkers) -> Option<crate::library::ClipGame> {
-    if let Some(game_id) = markers.markers.first().map(|marker| marker.event.game_id) {
-        let id = crate::game_plugins::plugin_id_for_game_id(game_id);
-        return Some(crate::library::ClipGame {
-            id: id.to_string(),
-            name: crate::game_plugins::display_name_for_game_id(game_id).to_string(),
-            queue: None,
-        });
-    }
     if let clipline_events::ParsedPluginData::V1(data) =
         clipline_events::parse_plugin_data(markers.plugin_data.as_deref())
     {
@@ -284,6 +276,14 @@ pub(crate) fn game_from_markers(markers: &ClipMarkers) -> Option<crate::library:
                 queue: None,
             });
         }
+    }
+    if let Some(game_id) = markers.markers.first().map(|marker| marker.event.game_id) {
+        let id = crate::game_plugins::plugin_id_for_game_id(game_id);
+        return Some(crate::library::ClipGame {
+            id: id.to_string(),
+            name: crate::game_plugins::display_name_for_game_id(game_id).to_string(),
+            queue: None,
+        });
     }
     None
 }
@@ -422,6 +422,49 @@ mod tests {
         let game = read_clip_game(&clip_path, Some(&markers)).expect("game from plugin_data");
         assert_eq!(game.id, "uninstalled_arena");
         assert_eq!(game.name, "Uninstalled Arena");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mixed_standalone_sidecar_prefers_plugin_data_v1_identity_over_legacy_markers() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipline-upload-mixed-v1-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip_path = dir.join("mixed_cs2.mp4");
+        std::fs::write(&clip_path, b"mp4").unwrap();
+
+        let markers: ClipMarkers = serde_json::from_value(serde_json::json!({
+            "recording_start_s": 0.0,
+            "duration_s": 30.0,
+            "markers": [{
+                "t_s": 5.0,
+                "game_id": "LeagueOfLegends",
+                "kind": "ChampionKill",
+                "actor": "Dain",
+                "victim": "Enemy",
+                "assisters": [],
+                "subtype": null,
+                "game_time_s": 120.0,
+                "recording_offset_s": 5.0,
+                "importance": 7,
+                "involves_local_player": true
+            }],
+            "plugin_data": {
+                "schema_version": 1,
+                "game_key": "cs2",
+                "game_name": "Counter-Strike 2",
+                "producer_id": "uninstalled_cs2_plugin",
+                "producer_version": "1.2.0"
+            }
+        }))
+        .unwrap();
+
+        let game = read_clip_game(&clip_path, Some(&markers)).expect("game from mixed sidecar");
+        assert_eq!(game.id, "cs2");
+        assert_eq!(game.name, "Counter-Strike 2");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

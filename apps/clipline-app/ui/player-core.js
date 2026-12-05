@@ -1882,6 +1882,134 @@ const PlayerCore = (() => {
     return fields;
   };
 
+  const adaptLegacyMetadataGroups = (summary, metadataPanel, options = {}) => {
+    if (!summary || !metadataPanel || !metadataPanel.enabled || !Array.isArray(metadataPanel.fields)) {
+      return [];
+    }
+    const rawFields = playerSummaryFields(summary, metadataPanel.fields, options);
+    const groups = [];
+    for (const field of rawFields) {
+      if (!field || typeof field !== "object") continue;
+      if (field.type === "portrait") {
+        groups.push({
+          type: "portrait",
+          label: field.label || "",
+          value: field.value || "",
+          secondary: "",
+          asset: field.asset || "",
+          assetKey: field.assetKey || "",
+        });
+      } else if (field.type === "summoner_spells" || field.type === "item_build") {
+        const defaultLayout = field.type === "summoner_spells" ? "stack" : "row";
+        const layout = field.layout === "stack" || field.layout === "row"
+          ? field.layout
+          : defaultLayout;
+        if (Array.isArray(field.items) && field.items.length) {
+          groups.push({
+            type: "icon_strip",
+            layout,
+            label: field.label || "",
+            items: field.items,
+          });
+        }
+      } else if (field.type === "kda" || field.type === "champion" || field.type === "stat") {
+        const item = { label: field.label || "", value: field.value || "" };
+        if (field.secondary) item.secondary = field.secondary;
+        groups.push({ type: "stats", items: [item] });
+      }
+    }
+    return groups;
+  };
+
+  const resolveMetadataGroups = (clip, presentation = null, options = {}) => {
+    if (!clip || (options && options.groupMode) || (options && options.reviewEnabled === false)) {
+      return [];
+    }
+    const pluginDataV1 = clip.plugin_data_v1 && typeof clip.plugin_data_v1 === "object"
+      ? clip.plugin_data_v1
+      : null;
+    if (
+      pluginDataV1
+      && (pluginDataV1.partial
+        || (Array.isArray(pluginDataV1.metadata_groups) && pluginDataV1.metadata_groups.length))
+    ) {
+      const groups = [];
+      if (pluginDataV1.partial) {
+        groups.push({
+          type: "partial_notice",
+          label: "Partial data",
+          value: "Some game events may be missing from this clip.",
+        });
+      }
+      const rawGroups = Array.isArray(pluginDataV1.metadata_groups) ? pluginDataV1.metadata_groups : [];
+      for (const g of rawGroups) {
+        if (!g || typeof g !== "object") continue;
+        if (g.kind === "portrait") {
+          const title = String(g.title || "").trim();
+          const secondary = typeof g.subtitle === "string" ? g.subtitle.trim() : "";
+          const asset = safePluginImageUrl(g.image_ref, options);
+          if (title || secondary || asset) {
+            groups.push({
+              type: "portrait",
+              label: title,
+              value: title,
+              secondary,
+              asset,
+              assetKey: "",
+            });
+          }
+          const stats = (Array.isArray(g.stats) ? g.stats : [])
+            .filter((s) => s && typeof s.label === "string" && typeof s.value === "string")
+            .map((s) => ({ label: s.label, value: s.value }));
+          if (stats.length) {
+            groups.push({ type: "stats", items: stats });
+          }
+        } else if (g.kind === "icon_strip") {
+          const items = (Array.isArray(g.items) ? g.items : []).map((it) => ({
+            value: String((it && it.label) || ""),
+            asset: safePluginImageUrl(it && it.icon_ref, options),
+            assetKey: String((it && it.value) || ""),
+          })).filter((it) => it.value || it.asset || it.assetKey);
+          if (items.length) {
+            groups.push({
+              type: "icon_strip",
+              layout: g.layout === "stack" ? "stack" : "row",
+              label: String(g.title || ""),
+              items,
+            });
+          }
+        } else if (g.kind === "stats") {
+          const entries = (Array.isArray(g.stats) ? g.stats : (Array.isArray(g.entries) ? g.entries : []))
+            .filter((entry) => entry && typeof entry.label === "string" && typeof entry.value === "string")
+            .map((entry) => ({ label: entry.label, value: entry.value }));
+          if (entries.length) {
+            groups.push({ type: "stats", items: entries });
+          }
+        } else if (g.kind === "key_values") {
+          const entries = (Array.isArray(g.entries) ? g.entries : (Array.isArray(g.stats) ? g.stats : []))
+            .filter((entry) => entry && typeof entry.label === "string" && typeof entry.value === "string")
+            .map((entry) => ({ label: entry.label, value: entry.value }));
+          if (entries.length) {
+            groups.push({ type: "key_values", items: entries });
+          }
+        }
+      }
+      return groups;
+    }
+
+    const summary = clip.markers && typeof clip.markers === "object"
+      ? clip.markers.player_summary
+      : null;
+    const metadataPanel = presentation && presentation.metadata_panel && typeof presentation.metadata_panel === "object"
+      ? presentation.metadata_panel
+      : null;
+    const ddOptions = {
+      ...(options && typeof options === "object" ? options : {}),
+      data_dragon: (options && options.data_dragon) || (presentation && presentation.data_dragon) || undefined,
+    };
+    return adaptLegacyMetadataGroups(summary, metadataPanel, ddOptions);
+  };
+
   const markerLabel = (kind, presentation) => {
     const configured = markerKindConfig(kind, presentation);
     return String(
@@ -1923,8 +2051,12 @@ const PlayerCore = (() => {
         ? marker.badges.filter((b) => typeof b === "string" && b.trim() && b.trim().toLowerCase() !== base.toLowerCase())
         : [];
       const badgeSuffix = extraBadges.length ? ` · ${extraBadges.join(" · ")}` : "";
-      const actor = marker.actor ? ` · ${marker.actor}` : "";
-      return `${base}${badgeSuffix}${actor}`;
+      const actor = typeof marker.actor === "string" ? marker.actor.trim() : "";
+      const target = typeof marker.victim === "string" ? marker.victim.trim() : "";
+      const participant = actor && target
+        ? ` · ${actor} → ${target}`
+        : (actor ? ` · ${actor}` : (target ? ` · ${target}` : ""));
+      return `${base}${badgeSuffix}${participant}`;
     }
     const label = markerLabel(marker && marker.kind, presentation);
     const actor = marker && marker.actor ? ` · ${marker.actor}` : "";
@@ -2240,6 +2372,181 @@ const PlayerCore = (() => {
     }
 
     return item;
+  };
+
+  const resolveReviewRail = (clip, options = {}) => {
+    const opts = options && typeof options === "object" ? options : {};
+    const group = opts.activeGroup && typeof opts.activeGroup === "object" ? opts.activeGroup : null;
+    if (group && Array.isArray(group.members)) {
+      const count = group.members.length;
+      return {
+        mode: "group",
+        collapsible: true,
+        toggleSubject: "group clips",
+        title: String(group.name || ""),
+        summary: `${count} clip${count === 1 ? "" : "s"} · drag to reorder`,
+        items: group.members.map((member, index) => ({
+          index,
+          clip: member,
+          path: member && member.path ? member.path : "",
+        })),
+      };
+    }
+
+    if (!clip || opts.reviewEnabled === false) {
+      return { mode: "none", collapsible: false, toggleSubject: "match events", title: "", summary: "", items: [] };
+    }
+
+    const presentation = opts.presentation && typeof opts.presentation === "object" ? opts.presentation : null;
+    const reviewSettings = normalizeGameReviewSettings(opts.reviewSettings);
+    if (!reviewSettings.enabled) {
+      return { mode: "none", collapsible: false, toggleSubject: "match events", title: "", summary: "", items: [] };
+    }
+
+    const rawDuration = Number(opts.duration);
+    const duration = Number.isFinite(rawDuration) && rawDuration > 0
+      ? rawDuration
+      : (Number.isFinite(clip.duration_s)
+        ? clip.duration_s
+        : (clip.markers && Number.isFinite(clip.markers.duration_s) ? clip.markers.duration_s : 0));
+
+    const ddOptions = {
+      ...opts,
+      data_dragon: opts.data_dragon || (presentation && presentation.data_dragon) || undefined,
+    };
+
+    // 1. Events mode (native match events or plugin_data v1 markers).
+    const manifestEventRail = presentation && presentation.event_rail && typeof presentation.event_rail === "object"
+      ? presentation.event_rail
+      : null;
+    const hasPluginMarkers = Boolean(
+      clip.plugin_data_v1
+      && Array.isArray(clip.plugin_data_v1.markers)
+      && clip.plugin_data_v1.markers.length
+    );
+    const eventRailEnabled = manifestEventRail
+      ? Boolean(manifestEventRail.enabled)
+      : hasPluginMarkers;
+
+    let markers = Array.isArray(opts.markers) ? opts.markers : null;
+    if (!markers) {
+      if (clip.plugin_data_v1 || clip.plugin_summary) {
+        markers = hasPluginMarkers ? pluginReviewMarkers(clip.plugin_data_v1) : [];
+      } else {
+        markers = reviewMatchEventMarkers(
+          clip.markers && Array.isArray(clip.markers.markers) ? clip.markers.markers : [],
+          clip.markers ? clip.markers.player_summary : null,
+          reviewSettings,
+          presentation,
+        );
+      }
+    }
+
+    if (eventRailEnabled && markers.length) {
+      const playerSummary = clip.markers ? clip.markers.player_summary : null;
+      const title = (manifestEventRail && typeof manifestEventRail.title === "string" && manifestEventRail.title.trim())
+        || (clip.plugin_data_v1 ? "Match events" : (clip.game && clip.game.name ? `${clip.game.name} events` : "Events"));
+      return {
+        mode: "events",
+        collapsible: true,
+        toggleSubject: "match events",
+        title,
+        summary: markerSummary(markers),
+        items: markers.map((marker, index) => ({
+          index,
+          t_s: Number(marker && marker.t_s) || 0,
+          marker,
+          view: gameEventRailItem(marker, playerSummary, presentation, ddOptions),
+        })),
+      };
+    }
+
+    // 2. Intervals mode (native plays such as osu!, or plugin_data v1 intervals).
+    const manifestPlayRail = presentation && presentation.play_rail && typeof presentation.play_rail === "object"
+      ? presentation.play_rail
+      : null;
+    const plays = Array.isArray(opts.plays)
+      ? opts.plays
+      : (clip.markers && Array.isArray(clip.markers.plays) ? clip.markers.plays : []);
+
+    if (manifestPlayRail && manifestPlayRail.enabled && plays.length) {
+      const blocks = playBlocks(plays, duration);
+      return {
+        mode: "intervals",
+        collapsible: false,
+        toggleSubject: "match events",
+        title: (typeof manifestPlayRail.title === "string" && manifestPlayRail.title.trim()) || "Set plays",
+        summary: playSummary(plays),
+        items: blocks.map((play, index) => {
+          const view = playRailItem(play.play, opts);
+          const exportRange = playExportRange(play.play);
+          return {
+            index,
+            start: play.start,
+            end: play.end,
+            hasEnd: play.hasEnd,
+            title: view.artistTitle || view.title,
+            fullTitle: view.title,
+            difficulty: view.difficulty || "",
+            mods: view.mods || "",
+            starRating: view.starRating || "",
+            coverUrl: view.coverUrl || "",
+            fallbackThumb: "osu!",
+            meta: view.meta || view.time,
+            time: view.time,
+            tooltip: [view.title, view.meta, view.time].filter(Boolean).join("\n"),
+            exportRange: exportRange ? { start: play.start, end: play.end } : null,
+            stats: [],
+            url: "",
+          };
+        }),
+      };
+    }
+
+    const pluginIntervals = pluginReviewIntervals(clip.plugin_data_v1, duration);
+    const pluginIntervalsAllowed = manifestPlayRail ? manifestPlayRail.enabled !== false : true;
+    if (pluginIntervalsAllowed && pluginIntervals.length) {
+      const title = (manifestPlayRail && typeof manifestPlayRail.title === "string" && manifestPlayRail.title.trim())
+        || "Intervals";
+      return {
+        mode: "intervals",
+        collapsible: false,
+        toggleSubject: "match events",
+        title,
+        summary: `${pluginIntervals.length} ${pluginIntervals.length === 1 ? "interval" : "intervals"}`,
+        items: pluginIntervals.map((iv, index) => {
+          const timeLabel = iv.hasEnd
+            ? `${fmtTenths(iv.start)}-${fmtTenths(iv.end)}`
+            : fmtTenths(iv.start);
+          const statsText = Array.isArray(iv.stats) && iv.stats.length
+            ? iv.stats.map((s) => `${s.label}: ${s.value}`).join(" · ")
+            : "";
+          const metaParts = [iv.details, statsText].filter(Boolean);
+          const meta = metaParts.join(" · ") || timeLabel;
+          return {
+            index,
+            start: iv.start,
+            end: iv.end,
+            hasEnd: iv.hasEnd,
+            title: iv.title,
+            fullTitle: iv.title,
+            difficulty: "",
+            mods: "",
+            starRating: "",
+            coverUrl: iv.imageUrl || "",
+            fallbackThumb: "◆",
+            meta,
+            time: timeLabel,
+            tooltip: [iv.title, metaParts.join(" · "), timeLabel].filter(Boolean).join("\n"),
+            exportRange: playExportRange(iv),
+            stats: iv.stats || [],
+            url: safeExternalHttpsUrl(iv.url),
+          };
+        }),
+      };
+    }
+
+    return { mode: "none", collapsible: false, toggleSubject: "match events", title: "", summary: "", items: [] };
   };
 
   const RULER_STEPS_S = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
@@ -3554,9 +3861,11 @@ const PlayerCore = (() => {
     withBookmarks,
     playerSummaryLabel,
     playerSummaryFields,
+    resolveMetadataGroups,
     resolveGalleryCard,
     galleryCardPreview,
     gameEventRailItem,
+    resolveReviewRail,
     rulerMarks,
     rulerMarksRange,
     sessionGroups,

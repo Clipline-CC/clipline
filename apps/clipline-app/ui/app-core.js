@@ -353,9 +353,23 @@ function clipPlayerSummary(clip = currentClip) {
   return clip && clip.markers ? clip.markers.player_summary : null;
 }
 
+function clipPluginProducerId(clip = currentClip) {
+  const v1Id = clip && clip.plugin_data_v1 && typeof clip.plugin_data_v1.producer_id === "string"
+    ? clip.plugin_data_v1.producer_id.trim()
+    : "";
+  if (v1Id) return v1Id;
+  const summaryId = clip && clip.plugin_summary && typeof clip.plugin_summary.producer_id === "string"
+    ? clip.plugin_summary.producer_id.trim()
+    : "";
+  if (summaryId) return summaryId;
+  return clip && clip.game && typeof clip.game.id === "string"
+    ? clip.game.id.trim()
+    : "";
+}
+
 function gameReviewSettingsForClip(clip = currentClip) {
-  const gameId = clip && clip.game && clip.game.id;
-  const settings = gameId && gamePluginSettings[gameId] ? gamePluginSettings[gameId] : null;
+  const producerId = clipPluginProducerId(clip);
+  const settings = producerId && gamePluginSettings[producerId] ? gamePluginSettings[producerId] : null;
   return normalizeGameReviewSettings(settings && settings.review);
 }
 
@@ -366,33 +380,38 @@ function gameReviewEnabledForClip(clip = currentClip) {
 function clipMarkers(clip = currentClip) {
   // User-placed bookmarks join the timeline past the game-review filter, so
   // they survive a clip with no game and any per-game marker settings.
+  if (clip && (clip.plugin_data_v1 || clip.plugin_summary)) {
+    const pluginMarkers = gameReviewEnabledForClip(clip)
+      ? PlayerCore.pluginReviewMarkers(clip.plugin_data_v1)
+      : [];
+    return PlayerCore.withBookmarks(pluginMarkers, rawClipBookmarks(clip));
+  }
   const nativeMarkers = PlayerCore.reviewTimelineMarkers(
     rawClipMarkers(clip),
     clipPlayerSummary(clip),
     gameReviewSettingsForClip(clip),
     pluginPresentationForClip(clip),
   );
-  const pluginMarkers = gameReviewEnabledForClip(clip)
-    ? PlayerCore.pluginReviewMarkers(clip && clip.plugin_data_v1)
-    : [];
-  const combined = pluginMarkers.length ? [...nativeMarkers, ...pluginMarkers] : nativeMarkers;
-  return PlayerCore.withBookmarks(combined, rawClipBookmarks(clip));
+  return PlayerCore.withBookmarks(nativeMarkers, rawClipBookmarks(clip));
 }
 
 function clipMarkerCount(clip = currentClip) {
+  const bookmarkCount = PlayerCore.bookmarkMarkers(rawClipBookmarks(clip)).length;
+  if (clip && (clip.plugin_data_v1 || clip.plugin_summary)) {
+    const pluginCount = gameReviewEnabledForClip(clip)
+      ? (clip.plugin_data_v1
+        ? PlayerCore.pluginReviewMarkers(clip.plugin_data_v1).length
+        : Math.max(0, Number(clip.plugin_summary && clip.plugin_summary.marker_count) || 0))
+      : 0;
+    return bookmarkCount + pluginCount;
+  }
   const nativeCount = PlayerCore.reviewTimelineMarkers(
     rawClipMarkers(clip),
     clipPlayerSummary(clip),
     gameReviewSettingsForClip(clip),
     pluginPresentationForClip(clip),
   ).length;
-  const bookmarkCount = PlayerCore.bookmarkMarkers(rawClipBookmarks(clip)).length;
-  const pluginCount = gameReviewEnabledForClip(clip)
-    ? (clip && clip.plugin_data_v1
-      ? PlayerCore.pluginReviewMarkers(clip.plugin_data_v1).length
-      : Math.max(0, Number(clip && clip.plugin_summary && clip.plugin_summary.marker_count) || 0))
-    : 0;
-  return nativeCount + bookmarkCount + pluginCount;
+  return nativeCount + bookmarkCount;
 }
 
 function timelineMarkers(clip = currentClip) {
@@ -401,22 +420,24 @@ function timelineMarkers(clip = currentClip) {
 
 function clipPlays(clip = currentClip) {
   if (!gameReviewEnabledForClip(clip)) return [];
+  if (clip && (clip.plugin_data_v1 || clip.plugin_summary)) return [];
   return clip && clip.markers && Array.isArray(clip.markers.plays)
     ? clip.markers.plays
     : [];
 }
 
 function clipMatchEventMarkers(clip = currentClip) {
-  const nativeEvents = PlayerCore.reviewMatchEventMarkers(
+  if (clip && (clip.plugin_data_v1 || clip.plugin_summary)) {
+    return gameReviewEnabledForClip(clip)
+      ? PlayerCore.pluginReviewMarkers(clip.plugin_data_v1)
+      : [];
+  }
+  return PlayerCore.reviewMatchEventMarkers(
     rawClipMarkers(clip),
     clipPlayerSummary(clip),
     gameReviewSettingsForClip(clip),
     pluginPresentationForClip(clip),
   );
-  if (nativeEvents.length) return nativeEvents;
-  return gameReviewEnabledForClip(clip)
-    ? PlayerCore.pluginReviewMarkers(clip && clip.plugin_data_v1)
-    : [];
 }
 
 function clipAudioTracks(clip = currentClip) {

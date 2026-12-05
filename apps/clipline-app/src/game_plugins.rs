@@ -993,6 +993,7 @@ const LEAGUE_PROFILE_MANIFEST_JSON: &str = r#"{
         },
         {
           "type": "summoner_spells",
+          "layout": "stack",
           "source": "player_summary.summoner_spells",
           "label": "Summoner spells",
           "asset_provider": "riot_data_dragon_summoner_spell"
@@ -1000,6 +1001,7 @@ const LEAGUE_PROFILE_MANIFEST_JSON: &str = r#"{
         { "type": "kda", "secondary": "kda_ratio" },
         {
           "type": "item_build",
+          "layout": "row",
           "source": "player_summary.items",
           "label": "Build",
           "asset_provider": "riot_data_dragon_item",

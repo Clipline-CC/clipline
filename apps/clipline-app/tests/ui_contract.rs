@@ -206,13 +206,13 @@ fn gallery_posters_evict_beyond_the_scroll_root_and_rails_release_images() {
         assert!(body.contains("img.decoding = \"async\";"));
     }
     let rails = read_ui_js("library-rails.js");
-    for (name, empty_check) in [
-        ("renderGameEventRail", "if (!eventRail"),
-        ("renderGamePlayRail", "if (!playRail"),
-    ] {
-        let body = js_function_body(&rails, name);
+    {
+        let body = js_function_body(&rails, "renderReviewSideRail");
         let blank = body.find("img.src = \"\";").unwrap();
-        assert!(blank < body.find(empty_check).unwrap(), "{name} must release images on clip switches");
+        assert!(
+            blank < body.find("if (railModel.mode === \"group\")").unwrap(),
+            "renderReviewSideRail must release images on clip switches"
+        );
         assert!(blank < body.find("list.replaceChildren();").unwrap());
     }
 }
@@ -1826,11 +1826,11 @@ fn review_player_owns_all_controls() {
         "id=\"keys-close\"",
         "id=\"delete-clip\"",
         "id=\"ruler\"",
-        "id=\"game-event-rail\"",
-        "id=\"game-event-rail-title\"",
-        "id=\"game-event-rail-summary\"",
-        "id=\"game-event-rail-toggle\"",
-        "id=\"game-event-list\"",
+        "id=\"review-side-rail\"",
+        "id=\"review-side-rail-title\"",
+        "id=\"review-side-rail-summary\"",
+        "id=\"review-side-rail-toggle\"",
+        "id=\"review-side-rail-list\"",
         "id=\"game-metadata-panel\"",
         "id=\"game-metadata-fields\"",
         "id=\"trim-mode-toggle\"",
@@ -2372,8 +2372,8 @@ fn review_player_owns_all_controls() {
     assert!(
         main_js().contains("function pluginPresentationForClip(clip)")
             && main_js().contains("function clipGalleryCardPreview(clip, kind, fallbackTitle)")
-            && main_js().contains("function renderGameEventRail")
-            && main_js().contains("gameEventRailItem")
+            && main_js().contains("function renderReviewSideRail")
+            && player_core_js().contains("const gameEventRailItem =")
             && main_js().contains("game-event-duel")
             && main_js().contains("game-event-actor-event")
             && main_js().contains("game-event-objective-icon")
@@ -2388,25 +2388,22 @@ fn review_player_owns_all_controls() {
             && main_js().contains("keepGameEventSelection")
             && main_js().contains("gameEventRailCollapsed")
             && main_js().contains("event-rail-collapsed")
-            && main_js().contains("game-event-rail-toggle\").addEventListener(\"click\"")
+            && main_js().contains("review-side-rail-toggle\").addEventListener(\"click\"")
             && main_js().contains("setGameEventRailCollapsed(!gameEventRailCollapsed)")
             && main_js().contains("syncGameEventRail(video.currentTime || 0, { force: true })")
             && main_js().contains("function renderGameMetadataPanel")
             && main_js().contains("function clipPlays(clip = currentClip)")
             && main_js().contains("function renderPlayBlocks")
-            && main_js().contains("function renderGamePlayRail")
             && main_js().contains("function syncGamePlayRail")
-            && main_js().contains("function renderMetadataIconList(field)")
-            && main_js().contains("field.type === \"summoner_spells\" || field.type === \"item_build\"")
+            && main_js().contains("function renderMetadataIconList(group)")
+            && main_js().contains("group.type === \"icon_strip\"")
+            && main_js().contains("PlayerCore.resolveMetadataGroups(")
+            && main_js().contains("PlayerCore.resolveReviewRail(")
             && main_js().contains("presentation.event_rail")
             && main_js().contains("presentation.metadata_panel")
-            && main_js().contains("playerSummaryFields")
             && main_js().contains("resolveGalleryCard")
-            && main_js().contains("playBlocks(")
-            && main_js().contains("playRailItem(")
             && main_js().contains("playActiveIndex")
             && main_js().contains("data-game-play-index")
-            && main_js().contains("Set plays")
             && main_js().contains("data_dragon: presentation && presentation.data_dragon")
             && main_js().contains("data-game-event-index")
             && player_core_js().contains("gallery.summary === \"osu_set_plays\"")
@@ -2419,8 +2416,8 @@ fn review_player_owns_all_controls() {
             && main_js().contains("cardPreview.titleSource === \"summary\"")
             && main_js().contains("cardPreview.icon")
             && styles_css().contains(".card-game-ico.portrait")
-            && styles_css().contains(".game-metadata-icons.summoner_spells")
-            && styles_css().contains(".game-metadata-icons.item_build")
+            && styles_css().contains(".game-metadata-icons.layout-stack")
+            && styles_css().contains(".game-metadata-icons.layout-row")
             && player_core_js().contains("const dataDragonAsset =")
             && !player_core_js().contains("dataDragonChampionSquareAsset")
             && !player_core_js().contains("dataDragonSummonerSpellAsset")
@@ -2440,9 +2437,9 @@ fn review_player_owns_all_controls() {
             && !main_js().contains("LEAGUE_OF_LEGENDS_ID")
             && !main_js().contains("isLeagueClip")
             && !main_js().contains("function renderGamePanel")
-            && index_html().contains("aria-controls=\"game-event-list\"")
-            && index_html().contains("id=\"game-play-rail\"")
-            && index_html().contains("id=\"game-play-list\"")
+            && index_html().contains("aria-controls=\"review-side-rail-list\"")
+            && index_html().contains("id=\"review-side-rail\"")
+            && !index_html().contains("id=\"game-play-rail\"")
             && index_html().contains("id=\"play-block-layer\"")
             && styles_css().contains(".play-block-layer")
             && styles_css().contains(".play-block")
@@ -8305,8 +8302,14 @@ fn plugin_status_replay_awaits_listener_before_frontend_ready_and_review_loads_d
         "Library Marked filter and sort must include plugin_summary.marker_count before Review opens"
     );
     assert!(
-        rails.contains("clip.plugin_data_v1\n    && gameReviewEnabledForClip(clip)"),
-        "plugin metadata panel must honor gameReviewEnabledForClip(clip)"
+        rails.contains("if (!clip || !gameReviewEnabledForClip(clip)) return { enabled: false };")
+            && rails.contains("PlayerCore.resolveReviewRail(")
+            && rails.contains("PlayerCore.resolveMetadataGroups(")
+            && !rails.contains("summoner_spells")
+            && !rails.contains("item_build")
+            && !rails.contains("\"Rounds\"")
+            && styles_css().contains("#review-side-rail[hidden]"),
+        "unified review side rail and generic metadata panel must honor gameReviewEnabledForClip without hardcoded League/CS2 branches"
     );
 }
 

@@ -393,18 +393,6 @@ fn read_scan_markers(path: &Path) -> Option<ClipMarkers> {
 /// standalone plugin clips moved away from `clipline-session.json`).
 pub(crate) fn game_from_markers(markers: Option<&ClipMarkers>) -> Option<ClipGame> {
     let markers = markers?;
-    if let Some(game_id) = markers.markers.first().map(|marker| marker.event.game_id) {
-        let plugin_id = crate::game_plugins::plugin_id_for_game_id(game_id);
-        let name = crate::game_plugins::all()
-            .into_iter()
-            .find(|plugin| plugin.id() == plugin_id)
-            .map(|plugin| plugin.manifest.name)?;
-        return Some(ClipGame {
-            id: plugin_id.to_string(),
-            name,
-            queue: None,
-        });
-    }
     if let clipline_events::ParsedPluginData::V1(data) =
         clipline_events::parse_plugin_data(markers.plugin_data.as_deref())
     {
@@ -417,6 +405,18 @@ pub(crate) fn game_from_markers(markers: Option<&ClipMarkers>) -> Option<ClipGam
                 queue: None,
             });
         }
+    }
+    if let Some(game_id) = markers.markers.first().map(|marker| marker.event.game_id) {
+        let plugin_id = crate::game_plugins::plugin_id_for_game_id(game_id);
+        let name = crate::game_plugins::all()
+            .into_iter()
+            .find(|plugin| plugin.id() == plugin_id)
+            .map(|plugin| plugin.manifest.name)?;
+        return Some(ClipGame {
+            id: plugin_id.to_string(),
+            name,
+            queue: None,
+        });
     }
     None
 }
@@ -1109,5 +1109,101 @@ mod tests {
             let summary_mixed = summarize_plugin_data(Some(&markers_mixed)).expect("summary");
             let keys: Vec<&str> = summary_mixed.facets.iter().map(|f| f.key.as_str()).collect();
             assert_eq!(keys, vec!["map", "team"]);
+        }
+
+        #[test]
+        fn mixed_standalone_sidecar_prefers_plugin_data_v1_identity_over_legacy_markers() {
+            let dir = TestDir::new("clipline-library", "mixed-v1-precedence");
+            let media = dir.path().join("media");
+            std::fs::create_dir_all(&media).unwrap();
+            let mixed_clip = media.join("mixed_cs2.mp4");
+            touch_mp4(&mixed_clip);
+            std::fs::write(
+                mixed_clip.with_extension("markers.json"),
+                serde_json::json!({
+                    "recording_start_s": 0.0,
+                    "duration_s": 30.0,
+                    "markers": [{
+                        "t_s": 5.0,
+                        "game_id": "LeagueOfLegends",
+                        "kind": "ChampionKill",
+                        "actor": "Dain",
+                        "victim": "Enemy",
+                        "assisters": [],
+                        "subtype": null,
+                        "game_time_s": 120.0,
+                        "recording_offset_s": 5.0,
+                        "importance": 7,
+                        "involves_local_player": true
+                    }],
+                    "plugin_data": {
+                        "schema_version": 1,
+                        "game_key": "cs2",
+                        "game_name": "Counter-Strike 2",
+                        "producer_id": "uninstalled_cs2_plugin",
+                        "producer_version": "1.2.0",
+                        "intervals": [{
+                            "id": "round-1",
+                            "t_start_s": 1.0,
+                            "t_end_s": 25.0,
+                            "title": "Round 1"
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+            let unknown_clip = media.join("unknown_arena.mp4");
+            touch_mp4(&unknown_clip);
+            std::fs::write(
+                unknown_clip.with_extension("markers.json"),
+                serde_json::json!({
+                    "recording_start_s": 0.0,
+                    "duration_s": 20.0,
+                    "markers": [],
+                    "plugin_data": {
+                        "schema_version": 1,
+                        "game_key": "custom_arena",
+                        "game_name": "Custom Arena",
+                        "producer_id": "custom_arena_plugin",
+                        "producer_version": "0.1.0",
+                        "card": { "title": "Arena Match" }
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+            let clips = list_clips_from_dir(media).unwrap().clips;
+            let mixed = clips
+                .iter()
+                .find(|c| c.name == "mixed_cs2.mp4")
+                .expect("mixed clip");
+            let mixed_game = mixed.game.as_ref().expect("mixed game");
+            assert_eq!(mixed_game.id, "cs2");
+            assert_eq!(mixed_game.name, "Counter-Strike 2");
+            assert_eq!(
+                mixed
+                    .plugin_summary
+                    .as_ref()
+                    .map(|s| s.producer_id.as_str()),
+                Some("uninstalled_cs2_plugin")
+            );
+
+            let unknown = clips
+                .iter()
+                .find(|c| c.name == "unknown_arena.mp4")
+                .expect("unknown clip");
+            let unknown_game = unknown.game.as_ref().expect("unknown game");
+            assert_eq!(unknown_game.id, "custom_arena");
+            assert_eq!(unknown_game.name, "Custom Arena");
+            assert_eq!(
+                unknown
+                    .plugin_summary
+                    .as_ref()
+                    .map(|s| s.producer_id.as_str()),
+                Some("custom_arena_plugin")
+            );
         }
 }

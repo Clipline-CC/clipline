@@ -4168,7 +4168,9 @@ button.primary.settings-save-glow::after {
   background: var(--panel);
   overflow: visible;
 }
+#review-side-rail[hidden],
 .game-event-rail[hidden] { display: none; }
+.game-event-rail-tab[hidden] { display: none; }
 .game-event-rail.is-collapsed {
   grid-template-rows: minmax(0, 1fr);
   background: rgba(var(--scrim-f-rgb), 0.5);
@@ -4634,14 +4636,14 @@ button.primary.settings-save-glow::after {
   gap: 4px;
   min-width: 0;
 }
-.game-metadata-icons.summoner_spells {
+.game-metadata-icons.layout-stack {
   width: 20px;
   height: 42px;
   flex-direction: column;
   justify-content: center;
   gap: 3px;
 }
-.game-metadata-icons.item_build {
+.game-metadata-icons.layout-row {
   flex-wrap: wrap;
   max-width: min(260px, 42vw);
 }
@@ -4665,7 +4667,7 @@ button.primary.settings-save-glow::after {
   height: 100%;
   object-fit: cover;
 }
-.game-metadata-icons.item_build .game-metadata-icon {
+.game-metadata-icons.layout-row .game-metadata-icon {
   width: 22px;
   height: 22px;
 }
