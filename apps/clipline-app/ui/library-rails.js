@@ -509,6 +509,13 @@ function renderGamePlayRail(clip = currentClip) {
         seekTo(iv.start, { keepGamePlaySelection: true });
         video.play().catch(() => syncPlayState());
       });
+      button.addEventListener("contextmenu", (ev) => {
+        const exportRange = playExportRange(iv);
+        showGamePlayContextMenu(ev, {
+          title: iv.title,
+          range: exportRange,
+        });
+      });
       gamePlayRows.push(button);
       item.appendChild(button);
       list.appendChild(item);
@@ -596,20 +603,24 @@ function renderGamePlayRail(clip = currentClip) {
 
 function syncGamePlayRail(currentTime = video.currentTime || 0, options = {}) {
   const rail = $("game-play-rail");
-  if (!rail || rail.hidden) return;
+  const railVisible = Boolean(rail && !rail.hidden);
+  const hasTimelineBlocks = typeof timelinePlayBlocks !== "undefined" && timelinePlayBlocks.size > 0;
+  if (!railVisible && !hasTimelineBlocks) return;
   const selectedIndex = selectedGamePlayIndexForTime(currentTime, options);
   const next = playActiveIndex(normalizedReviewPlays(), currentTime, selectedIndex, true);
-  if (next === activeGamePlayIndex && !options.force) return;
-  if (next !== activeGamePlayIndex) setReviewItemActive(gamePlayRows[activeGamePlayIndex], false);
+  if (next === activeGamePlayIndex && next === activeTimelinePlayIndex && !options.force) return;
+  if (railVisible && next !== activeGamePlayIndex) setReviewItemActive(gamePlayRows[activeGamePlayIndex], false);
   if (next !== activeTimelinePlayIndex) {
     setReviewItemActive(timelinePlayBlocks.get(activeTimelinePlayIndex), false);
     activeTimelinePlayIndex = next;
   }
   activeGamePlayIndex = next;
-  const row = gamePlayRows[next];
-  setReviewItemActive(row, true);
   setReviewItemActive(timelinePlayBlocks.get(next), true);
-  if (!dragging) row?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (railVisible) {
+    const row = gamePlayRows[next];
+    setReviewItemActive(row, true);
+    if (!dragging) row?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
 }
 
 function metadataIconFallbackText(value) {

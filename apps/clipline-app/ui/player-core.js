@@ -811,6 +811,13 @@ const PlayerCore = (() => {
   };
 
   const playExportRange = (play) => {
+    if (play && play.pluginInterval) {
+      if (!play.exportable || !play.hasEnd) return null;
+      const start = Number(play.start);
+      const end = Number(play.end);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || !(end > start)) return null;
+      return { start, end };
+    }
     const normalized = normalizedPlay(play, 0, 0);
     if (!normalized || !normalized.hasEnd || !(normalized.end > normalized.start)) return null;
     return { start: normalized.start, end: normalized.end };
@@ -1424,7 +1431,10 @@ const PlayerCore = (() => {
     return parts.join(separator);
   };
 
-  const galleryCardPreview = (clip, kind = "", fallbackTitle = "", presentation = null, options = {}) => {
+  // Explicit legacy host adapter translating League (`player_summary`) and osu!
+  // (`plays`) sidecars into the canonical gallery card descriptor consumed by
+  // `resolveGalleryCard`. Keeps legacy field inspection isolated to one boundary.
+  const adaptLegacyGalleryCard = (clip, kind, fallback, clipDisplayTitle, presentation, options) => {
     const gallery = presentation && presentation.gallery && typeof presentation.gallery === "object"
       ? presentation.gallery
       : {};
@@ -1437,35 +1447,106 @@ const PlayerCore = (() => {
       : (gallery.summary === "osu_set_plays" ? playSummary(plays) : "");
     const detailSummaryLabel = gallery.summary === "osu_set_plays" ? playResultSummary(plays) : summaryLabel;
     const cardSummaryLabel = playerSummaryStatsLabel(summary, card.title_format) || summaryLabel;
-    const fallback = String(fallbackTitle || "").trim();
-    const clipName = clip && typeof clip.name === "string" ? clip.name.trim() : "";
-    const customTitle = clip && typeof clip.title === "string" ? clip.title.trim() : "";
     const legacyTitlePolicy = gallery.full_session_title === "summary" ? "summary_for_full_session" : "clip";
     const titlePolicy = typeof card.title === "string" && card.title.trim()
       ? card.title.trim()
       : legacyTitlePolicy;
-    const clipDisplayTitle = customTitle || clipName.replace(/\.(mp4|mov|mkv|webm)$/i, "").trim() || clipName;
     const usesClipTitle = titlePolicy === "clip" || (titlePolicy === "osu_session_summary" && kind !== "session");
-    const usesSummaryTitle = cardSummaryLabel
+    const usesSummaryTitle = Boolean(
+      cardSummaryLabel
       && (
         titlePolicy === "summary"
         || (titlePolicy === "summary_for_full_session" && kind === "session")
         || (titlePolicy === "osu_session_summary" && kind === "session")
-      );
+      ),
+    );
     const clipTitle = usesClipTitle && clipDisplayTitle ? clipDisplayTitle : fallback;
-    const pluginPreview = !summaryLabel && clip && clip.plugin_summary
+    const icon = galleryCardIcon(summary, card.icon, options) || null;
+    return {
+      hasLegacySummary: Boolean(summaryLabel),
+      title: usesSummaryTitle ? cardSummaryLabel : clipTitle,
+      titleSource: usesSummaryTitle ? "summary" : "clip",
+      subtitle: "",
+      stats: cardSummaryLabel ? [cardSummaryLabel] : [],
+      facets: [],
+      summary: detailSummaryLabel,
+      icon,
+      searchText: [
+        summary && summary.champion_name ? String(summary.champion_name) : "",
+        summaryLabel,
+        detailSummaryLabel,
+      ].filter(Boolean).join(" "),
+      partial: false,
+    };
+  };
+
+  const resolveGalleryCard = (clip, kind = "", fallbackTitle = "", presentation = null, options = {}) => {
+    const fallback = String(fallbackTitle || "").trim();
+    const clipName = clip && typeof clip.name === "string" ? clip.name.trim() : "";
+    const customTitle = clip && typeof clip.title === "string" ? clip.title.trim() : "";
+    const clipDisplayTitle = customTitle || clipName.replace(/\.(mp4|mov|mkv|webm)$/i, "").trim() || clipName;
+    const reviewEnabled = !options || options.reviewEnabled !== false;
+
+    if (!reviewEnabled) {
+      return {
+        title: customTitle || fallback || clipDisplayTitle,
+        titleSource: "clip",
+        subtitle: "",
+        stats: [],
+        facets: [],
+        summary: "",
+        icon: null,
+        searchText: "",
+        partial: false,
+      };
+    }
+
+    const legacy = adaptLegacyGalleryCard(clip, kind, fallback, clipDisplayTitle, presentation, options);
+    const pluginPreview = !legacy.hasLegacySummary && clip && clip.plugin_summary
       ? pluginSummaryCardPreview(clip)
       : null;
-    const out = {
-      title: usesSummaryTitle ? cardSummaryLabel : (pluginPreview && pluginPreview.title && !customTitle ? pluginPreview.title : clipTitle),
-      titleSource: usesSummaryTitle ? "summary" : (pluginPreview && pluginPreview.title && !customTitle ? "summary" : "clip"),
-      summary: detailSummaryLabel || (pluginPreview ? pluginPreview.summary : ""),
-    };
-    const icon = galleryCardIcon(summary, card.icon, options) || (pluginPreview && pluginPreview.icon ? pluginPreview.icon : null);
-    if (icon) out.icon = icon;
+
     if (pluginPreview) {
-      out.partial = pluginPreview.partial;
-      out.facets = pluginPreview.facets;
+      const usePluginTitle = Boolean(pluginPreview.title && !customTitle);
+      const out = {
+        title: usePluginTitle ? pluginPreview.title : legacy.title,
+        titleSource: usePluginTitle ? "summary" : "clip",
+        subtitle: pluginPreview.subtitle || "",
+        stats: pluginPreview.stats || [],
+        facets: pluginPreview.facets || [],
+        summary: pluginPreview.summary || "",
+        icon: legacy.icon || pluginPreview.icon || null,
+        searchText: pluginPreview.searchText || "",
+        partial: Boolean(pluginPreview.partial),
+      };
+      return out;
+    }
+
+    const out = {
+      title: legacy.title,
+      titleSource: legacy.titleSource,
+      subtitle: legacy.subtitle,
+      stats: legacy.stats,
+      facets: legacy.facets,
+      summary: legacy.summary,
+      searchText: legacy.searchText,
+      partial: false,
+    };
+    if (legacy.icon) out.icon = legacy.icon;
+    return out;
+  };
+
+  const galleryCardPreview = (clip, kind = "", fallbackTitle = "", presentation = null, options = {}) => {
+    const resolved = resolveGalleryCard(clip, kind, fallbackTitle, presentation, options);
+    const out = {
+      title: resolved.title,
+      titleSource: resolved.titleSource,
+      summary: resolved.summary,
+    };
+    if (resolved.icon) out.icon = resolved.icon;
+    if (clip && clip.plugin_summary && !resolved.hasLegacySummary) {
+      out.partial = resolved.partial;
+      out.facets = resolved.facets;
     }
     return out;
   };
@@ -1644,9 +1725,12 @@ const PlayerCore = (() => {
     }
     if (ps.partial) summaryParts.push("Partial data");
     const iconUrl = card ? safePluginImageUrl(card.icon_ref) : "";
+    const searchText = card && typeof card.search_text === "string" ? card.search_text.trim() : "";
     return {
       title,
       subtitle,
+      stats,
+      searchText,
       summary: summaryParts.join(" · "),
       icon: iconUrl ? { type: "game", url: iconUrl, label: ps.game_name || "" } : null,
       facets,
@@ -1713,8 +1797,12 @@ const PlayerCore = (() => {
     for (const iv of pluginDataV1.intervals) {
       if (!iv || !Number.isFinite(Number(iv.t_start_s))) continue;
       const start = Math.max(0, Number(iv.t_start_s));
-      const rawEnd = Number.isFinite(Number(iv.t_end_s)) ? Number(iv.t_end_s) : (hasDur ? dur : start);
-      const end = Math.max(start, hasDur ? Math.min(dur, rawEnd) : rawEnd);
+      const rawEnd = iv.t_end_s != null && iv.t_end_s !== "" ? Number(iv.t_end_s) : NaN;
+      const clampedEnd = Number.isFinite(rawEnd)
+        ? Math.max(start, hasDur ? Math.min(dur, rawEnd) : rawEnd)
+        : start;
+      const hasEnd = Number.isFinite(rawEnd) && clampedEnd > start;
+      const end = hasEnd ? clampedEnd : start;
       const title = typeof iv.title === "string" && iv.title.trim() ? iv.title.trim() : "Interval";
       const subtitle = typeof iv.subtitle === "string" ? iv.subtitle.trim() : "";
       const badges = Array.isArray(iv.badges) ? iv.badges.filter((b) => typeof b === "string" && b.trim()) : [];
@@ -1729,6 +1817,7 @@ const PlayerCore = (() => {
         id: String(iv.id || ""),
         start,
         end,
+        hasEnd,
         title,
         subtitle,
         details: detailsParts.join(" · "),
@@ -3450,6 +3539,7 @@ const PlayerCore = (() => {
     applyAudioTrackToggle,
     audioTrackSelectedRowCount,
     markerStyle,
+    markerCategoryFor,
     markerDigest,
     filterTimelineMarkers,
     timelineMarkerOptions,
@@ -3464,6 +3554,7 @@ const PlayerCore = (() => {
     withBookmarks,
     playerSummaryLabel,
     playerSummaryFields,
+    resolveGalleryCard,
     galleryCardPreview,
     gameEventRailItem,
     rulerMarks,

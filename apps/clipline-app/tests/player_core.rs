@@ -6549,3 +6549,202 @@ fn resolve_image_ref_enforces_sinks_routes_native_cdns_and_supports_proxy_hook()
         r#"{"localOk":"assets/markers/kill.png","localMask":"assets/markers/kill.png","localTraversal":"","localBackslash":"","localQuery":"","localSvg":"","dataPngOk":true,"dataWebpOk":true,"dataSvg":"","dataJpeg":"","dataEmpty":"","badSchemeJs":"","badSchemeHttp":"","badSchemeFile":"","badRawAsset":"","httpsMask":"","httpsImg":"https://cdn.example/icon.png","httpsAllowedHost":"https://assets.ppy.sh/beatmaps/42/covers/list.jpg","httpsDisallowedHost":"","pluginLocalSpoof":"","pluginHttpsMask":"","pluginHttpsImg":"https://cdn.example/icon.png","ddProxiedStarts":true,"osuGeneratedStarts":true,"osuExplicitStarts":true,"osuBadCover":""}"#
     );
 }
+
+#[test]
+fn resolve_gallery_card_unifies_league_osu_plugin_and_review_disabled_contracts() {
+    let mut ctx = player_core_context();
+    let res = eval_json(
+        &mut ctx,
+        r#"(() => {
+            const leaguePresentation = {
+                data_dragon: { version: "16.13.1" },
+                gallery: {
+                    summary: "player_summary_kda",
+                    full_session_title: "summary",
+                    card: {
+                        title: "summary_for_full_session",
+                        title_format: {
+                            type: "player_summary_stats",
+                            separator: " | ",
+                            stats: [{ type: "kda" }, { type: "cs_per_min", label: "CS/min" }]
+                        },
+                        icon: {
+                            type: "portrait",
+                            source: "player_summary.champion_name",
+                            label: "Champion",
+                            asset_provider: "riot_data_dragon_champion_square",
+                            asset_key_format: "data_dragon_champion"
+                        }
+                    }
+                }
+            };
+            const leagueClip = {
+                name: "session_01.mp4",
+                markers: {
+                    player_summary: {
+                        champion_name: "Ahri",
+                        kills: 5,
+                        deaths: 1,
+                        assists: 7,
+                        creep_score: 180,
+                        game_time_s: 1200
+                    }
+                }
+            };
+            const leagueSession = PlayerCore.resolveGalleryCard(
+                leagueClip,
+                "session",
+                "May 1 · 12:00",
+                leaguePresentation,
+                { data_dragon: leaguePresentation.data_dragon }
+            );
+            const leagueReplay = PlayerCore.resolveGalleryCard(
+                leagueClip,
+                "replay",
+                "May 1 · 12:00",
+                leaguePresentation,
+                { data_dragon: leaguePresentation.data_dragon }
+            );
+
+            const osuPresentation = {
+                gallery: {
+                    summary: "osu_set_plays",
+                    full_session_title: "osu_session",
+                    card: { title: "osu_session_summary" }
+                }
+            };
+            const osuClip = {
+                name: "osu_trim_01.mp4",
+                markers: {
+                    plays: [
+                        { title: "Map A", passed: true, rank: "S", t_start_s: 1, t_end_s: 10 },
+                        { title: "Map B", passed: false, rank: "F", t_start_s: 20, t_end_s: 30 }
+                    ]
+                }
+            };
+            const osuSession = PlayerCore.resolveGalleryCard(osuClip, "session", "May 1 · 12:00", osuPresentation);
+            const osuTrim = PlayerCore.resolveGalleryCard(osuClip, "trim", "May 1 · 12:00", osuPresentation);
+
+            const cs2Clip = {
+                name: "cs2_01.mp4",
+                plugin_summary: {
+                    producer_id: "cs2",
+                    game_key: "cs2",
+                    game_name: "Counter-Strike 2",
+                    partial: false,
+                    marker_count: 4,
+                    interval_count: 0,
+                    card: {
+                        title: "Mirage",
+                        subtitle: "CT · 14-12",
+                        stats: [{ label: "K/D/A", value: "18/4/3" }],
+                        search_text: "de_mirage CT 3k"
+                    },
+                    facets: [{ key: "map", label: "Map", value: "de_mirage", value_label: "Mirage" }]
+                }
+            };
+            const cs2Card = PlayerCore.resolveGalleryCard(cs2Clip, "replay", "May 1 · 12:00", null);
+            const cs2Renamed = PlayerCore.resolveGalleryCard(
+                { ...cs2Clip, title: "Clutch 3K" },
+                "replay",
+                "May 1 · 12:00",
+                null
+            );
+            const cs2ReviewOff = PlayerCore.resolveGalleryCard(
+                cs2Clip,
+                "replay",
+                "May 1 · 12:00",
+                null,
+                { reviewEnabled: false }
+            );
+            const partialCardless = PlayerCore.resolveGalleryCard(
+                {
+                    name: "cs2_trim.mp4",
+                    plugin_summary: {
+                        producer_id: "cs2",
+                        game_key: "cs2",
+                        game_name: "Counter-Strike 2",
+                        partial: true,
+                        marker_count: 0,
+                        interval_count: 0,
+                        card: null,
+                        facets: []
+                    }
+                },
+                "trim",
+                "May 1 · 12:00",
+                null
+            );
+
+            return {
+                leagueSessionTitle: leagueSession.title,
+                leagueSessionSource: leagueSession.titleSource,
+                leagueSessionIconType: leagueSession.icon && leagueSession.icon.type,
+                leagueReplayTitle: leagueReplay.title,
+                leagueReplaySummary: leagueReplay.summary,
+                osuSessionTitle: osuSession.title,
+                osuSessionSummary: osuSession.summary,
+                osuTrimTitle: osuTrim.title,
+                osuTrimSource: osuTrim.titleSource,
+                cs2Title: cs2Card.title,
+                cs2Source: cs2Card.titleSource,
+                cs2Subtitle: cs2Card.subtitle,
+                cs2Summary: cs2Card.summary,
+                cs2FacetCount: cs2Card.facets.length,
+                cs2SearchText: cs2Card.searchText,
+                cs2RenamedTitle: cs2Renamed.title,
+                cs2RenamedSource: cs2Renamed.titleSource,
+                cs2ReviewOffTitle: cs2ReviewOff.title,
+                cs2ReviewOffSummary: cs2ReviewOff.summary,
+                cs2ReviewOffFacets: cs2ReviewOff.facets.length,
+                partialTitle: partialCardless.title,
+                partialSummary: partialCardless.summary,
+                partialFlag: partialCardless.partial
+            };
+        })()"#,
+    );
+    assert_eq!(
+        res,
+        r#"{"leagueSessionTitle":"5/1/7 | 9.0 CS/min","leagueSessionSource":"summary","leagueSessionIconType":"portrait","leagueReplayTitle":"May 1 · 12:00","leagueReplaySummary":"Ahri | 5/1/7","osuSessionTitle":"2 submitted plays","osuSessionSummary":"1 pass · 1 fail","osuTrimTitle":"osu_trim_01","osuTrimSource":"clip","cs2Title":"Mirage","cs2Source":"summary","cs2Subtitle":"CT · 14-12","cs2Summary":"CT · 14-12","cs2FacetCount":1,"cs2SearchText":"de_mirage CT 3k","cs2RenamedTitle":"Clutch 3K","cs2RenamedSource":"clip","cs2ReviewOffTitle":"May 1 · 12:00","cs2ReviewOffSummary":"","cs2ReviewOffFacets":0,"partialTitle":"cs2_trim","partialSummary":"Partial data","partialFlag":true}"#
+    );
+}
+
+#[test]
+fn plugin_review_intervals_preserve_has_end_active_highlight_and_open_end_export_semantics() {
+    let mut ctx = player_core_context();
+    let res = eval_json(
+        &mut ctx,
+        r#"(() => {
+            const intervals = PlayerCore.pluginReviewIntervals({
+                intervals: [
+                    { id: "closed-exp", t_start_s: 5, t_end_s: 35, title: "Round 1", exportable: true },
+                    { id: "closed-noexp", t_start_s: 40, t_end_s: 50, title: "Round 2", exportable: false },
+                    { id: "open-end", t_start_s: 52, t_end_s: null, title: "Round 3", exportable: true }
+                ]
+            }, 60);
+
+            const closedActiveAt20 = PlayerCore.playActiveIndex(intervals, 20, -1, true);
+            const openActiveAt55 = PlayerCore.playActiveIndex(intervals, 55, -1, true);
+            const openActiveAtStart = PlayerCore.playActiveIndex(intervals, 52, -1, true);
+
+            return {
+                closedHasEnd: intervals[0].hasEnd,
+                closedEnd: intervals[0].end,
+                closedActiveAt20,
+                closedExport: PlayerCore.playExportRange(intervals[0]),
+                nonExpExport: PlayerCore.playExportRange(intervals[1]),
+                openHasEnd: intervals[2].hasEnd,
+                openEnd: intervals[2].end,
+                openActiveAt55,
+                openActiveAtStart,
+                openExport: PlayerCore.playExportRange(intervals[2]),
+                catPlugin: PlayerCore.markerCategoryFor({ pluginMarker: true, category: "objective", kind: "bomb_planted" }, null),
+                catManifest: PlayerCore.markerCategoryFor({ kind: "FirstBrick" }, { marker_kinds: { FirstBrick: { category: "structure" } } })
+            };
+        })()"#,
+    );
+    assert_eq!(
+        res,
+        r#"{"closedHasEnd":true,"closedEnd":35,"closedActiveAt20":0,"closedExport":{"start":5,"end":35},"nonExpExport":null,"openHasEnd":false,"openEnd":52,"openActiveAt55":-1,"openActiveAtStart":2,"openExport":null,"catPlugin":"objective","catManifest":"structure"}"#
+    );
+}

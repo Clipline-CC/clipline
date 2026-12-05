@@ -1,12 +1,18 @@
 // Library: cloud/local clip cards and posters.
 function clipGalleryCardPreview(clip, kind, fallbackTitle) {
   const presentation = pluginPresentationForClip(clip);
-  return galleryCardPreview(
+  const reviewEnabled = typeof gameReviewEnabledForClip === "function"
+    ? gameReviewEnabledForClip(clip)
+    : true;
+  return PlayerCore.resolveGalleryCard(
     clip,
     kind,
     fallbackTitle,
     presentation,
-    { data_dragon: presentation && presentation.data_dragon },
+    {
+      data_dragon: presentation && presentation.data_dragon,
+      reviewEnabled,
+    },
   );
 }
 
@@ -95,16 +101,27 @@ const MARKER_CATEGORY_TICK_VARS = {
   spree: "--mc-spree",
   objective: "--mc-objective",
   structure: "--mc-structure",
+  bookmark: "--mc-bookmark",
   info: "--mc-info",
 };
-const MARKER_TICK_VARS = {
-  ChampionKill: "--mc-kill", FirstBlood: "--mc-kill",
-  ChampionAssist: "--mc-assist",
-  ChampionDeath: "--mc-death",
-  Multikill: "--mc-spree", Ace: "--mc-spree",
-  DragonKill: "--mc-objective", HeraldKill: "--mc-objective", BaronKill: "--mc-objective",
-  TurretKilled: "--mc-structure", InhibKilled: "--mc-structure", FirstBrick: "--mc-structure",
-};
+
+function clipPreviewTicks(clip, markers) {
+  const reviewEnabled = typeof gameReviewEnabledForClip === "function"
+    ? gameReviewEnabledForClip(clip)
+    : true;
+  const hasPluginMarkers = markers.some((m) => m && m.pluginMarker);
+  const summaryTicks = reviewEnabled
+    && !hasPluginMarkers
+    && clip
+    && clip.plugin_summary
+    && Array.isArray(clip.plugin_summary.ticks)
+    ? clip.plugin_summary.ticks
+      .filter((t) => t && Number.isFinite(Number(t.t_s)))
+      .map((t) => ({ t_s: Number(t.t_s), category: t.category || "info", pluginMarker: true }))
+    : [];
+  if (!summaryTicks.length) return markers;
+  return markers.length ? [...markers, ...summaryTicks] : summaryTicks;
+}
 
 // Stable gradient placeholder per clip, shown until the poster loads (and the
 // fallback if poster extraction fails).
@@ -403,14 +420,15 @@ function clipCard(c) {
     thumb.appendChild(dur);
   }
 
-  if (Number.isFinite(duration) && duration > 0 && markers.length) {
+  const previewTicks = clipPreviewTicks(c, markers);
+  if (Number.isFinite(duration) && duration > 0 && previewTicks.length) {
     const strip = document.createElement("div");
     strip.className = "card-markers";
-    for (const m of markers) {
+    for (const m of previewTicks) {
       const tick = document.createElement("i");
       tick.style.left = Math.max(0, Math.min(100, (m.t_s / duration) * 100)) + "%";
-      const style = markerStyle(m.kind, presentation);
-      const tint = MARKER_CATEGORY_TICK_VARS[style.cls] || MARKER_TICK_VARS[m.kind];
+      const category = PlayerCore.markerCategoryFor(m, presentation);
+      const tint = MARKER_CATEGORY_TICK_VARS[category];
       if (tint) tick.style.setProperty("--mc", `var(${tint})`);
       strip.appendChild(tick);
     }
