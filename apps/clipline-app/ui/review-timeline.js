@@ -366,68 +366,62 @@ function stopPlayheadLoop() {
   playheadFrame = 0;
 }
 
-// Per-event glyphs for the marker pins, keyed by EventKind. Kept here (DOM
-// layer) rather than in player-core.js so its tested {glyph,cls} contract stays
-// untouched. Each draws in currentColor so the category tint (--mc) colors it.
-const MARKER_ICONS = {
-  ChampionKill: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 4.5 19.5 19.5M19.5 4.5 4.5 19.5"/><path d="M13 16 16 13M8 13 11 16"/><circle cx="19.5" cy="19.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="4.5" cy="19.5" r="1.15" fill="currentColor" stroke="none"/></svg>`,
-  ChampionAssist: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5 12 19M5 12 19 12"/></svg>`,
-  ChampionDeath: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3.5C7.6 3.5 5 6.7 5 10.5C5 12.8 6 14.4 7.2 15.5C7.6 15.9 7.8 16.3 7.8 16.8L7.8 18.5A1 1 0 0 0 8.8 19.5L15.2 19.5A1 1 0 0 0 16.2 18.5L16.2 16.8C16.2 16.3 16.4 15.9 16.8 15.5C18 14.4 19 12.8 19 10.5C19 6.7 16.4 3.5 12 3.5Z"/><circle cx="9.4" cy="11" r="1.4" fill="currentColor" stroke="none"/><circle cx="14.6" cy="11" r="1.4" fill="currentColor" stroke="none"/></svg>`,
-  FirstBlood: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 3.5C12 3.5 18.5 11 18.5 15.5A6.5 6.5 0 1 1 5.5 15.5C5.5 11 12 3.5 12 3.5Z"/></svg>`,
-  Multikill: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M6 11.5A6 6 0 0 1 18 11.5L18 14.5A1.4 1.4 0 0 1 16.6 15.9L16 15.9 16 18.5 8 18.5 8 15.9 7.4 15.9A1.4 1.4 0 0 1 6 14.5Z"/><circle cx="9.6" cy="12.2" r="1.5" fill="currentColor" stroke="none"/><circle cx="14.4" cy="12.2" r="1.5" fill="currentColor" stroke="none"/></svg>`,
-  Ace: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3 14.12 9.51 20.97 9.51 15.42 13.54 17.55 20.05 12 16.02 6.45 20.05 8.58 13.54 3.03 9.51 9.88 9.51Z"/></svg>`,
-  DragonKill: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M13 3C13.5 7 17 9 17 13.5A5 5 0 0 1 7 13.7C7 11.5 8.3 10.3 8.3 10.3C8.6 12 9.8 12.6 9.8 12.6C11 11.2 9.5 7.5 13 3Z"/></svg>`,
-  HeraldKill: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 12C6 6.5 18 6.5 21 12C18 17.5 6 17.5 3 12Z"/><circle cx="12" cy="12" r="2.7" fill="currentColor" stroke="none"/></svg>`,
-  BaronKill: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 18.5 4 8 8.5 11.5 12 5.5 15.5 11.5 20 8 20 18.5Z"/></svg>`,
-  TurretKilled: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M6 20.5 6 7 8.5 7 8.5 9 11 9 11 7 13 7 13 9 15.5 9 15.5 7 18 7 18 20.5Z"/></svg>`,
-  InhibKilled: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M12 3 17 9 14 20.5 10 20.5 7 9Z"/><path d="M7 9 17 9M12 3 12 20.5"/></svg>`,
-  FirstBrick: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M5 20.5 5 8.5 7 8.5 7 10 9 10 9 8.5 11 8.5 11 10 13 10 13 8.5 14.5 8.5 14.5 20.5Z"/><path d="M19 3.2 19.7 5.6 22.1 6.3 19.7 7 19 9.4 18.3 7 15.9 6.3 18.3 5.6Z" fill="currentColor" stroke="none"/></svg>`,
-  GameStart: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 21 6.5 3"/><path d="M6.5 4 17 7 6.5 10"/></svg>`,
-  MinionsSpawning: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5 12 12 15 14"/></svg>`,
-  GameEnd: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4 17 4 17 7A5 5 0 0 1 7 7Z"/><path d="M7 5 4.5 5A2 2 0 0 0 7 8.7M17 5 19.5 5A2 2 0 0 1 17 8.7"/><path d="M12 12 12 16M8.5 19.5 15.5 19.5 15 16.5 9 16.5Z"/></svg>`,
-  Bookmark: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5 17 3.5 17 20.5 12 16 7 20.5Z"/></svg>`,
-  Other: `<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="12" cy="12" r="3"/></svg>`,
-};
-// Unknown / future kinds fall back to a representative glyph for their category.
-const MARKER_ICON_FALLBACK = {
-  kill: MARKER_ICONS.ChampionKill,
-  assist: MARKER_ICONS.ChampionAssist,
-  spree: MARKER_ICONS.Ace,
-  objective: MARKER_ICONS.BaronKill,
-  structure: MARKER_ICONS.TurretKilled,
-  bookmark: MARKER_ICONS.Bookmark,
-  info: MARKER_ICONS.Other,
-};
-// Game-authentic art for marker kinds shown by the review timeline filter. Used
-// as a CSS mask so each silhouette still tints with its category color (--mc);
-// kinds without art fall back to the SVGs above.
-const MARKER_IMAGES = {
-  ChampionKill: "assets/markers/kill.png",
-  ChampionAssist: "assets/markers/assist.png",
-  ChampionDeath: "assets/markers/death.png",
-  DragonKill: "assets/markers/dragon.png",
-  BaronKill: "assets/markers/baron.png",
-  TurretKilled: "assets/markers/turret.png",
-};
-const PLUGIN_GLYPH_IMAGES = {
+// Host-owned generic glyph registry referenced by manifest `glyph_icon` or
+// `plugin_data` kind `glyph` names. Inline SVG markup stays strictly host-owned
+// (never supplied by plugin manifests) and draws in currentColor so `--mc` tints it.
+const HOST_GLYPH_IMAGES = {
   crosshair: "assets/markers/kill.png",
   handshake: "assets/markers/assist.png",
   skull: "assets/markers/death.png",
 };
-const PLUGIN_GLYPH_ICONS = {
+const HOST_GLYPH_ICONS = {
+  crosshair: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 4.5 19.5 19.5M19.5 4.5 4.5 19.5"/><path d="M13 16 16 13M8 13 11 16"/><circle cx="19.5" cy="19.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="4.5" cy="19.5" r="1.15" fill="currentColor" stroke="none"/></svg>`,
+  handshake: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5 12 19M5 12 19 12"/></svg>`,
+  skull: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3.5C7.6 3.5 5 6.7 5 10.5C5 12.8 6 14.4 7.2 15.5C7.6 15.9 7.8 16.3 7.8 16.8L7.8 18.5A1 1 0 0 0 8.8 19.5L15.2 19.5A1 1 0 0 0 16.2 18.5L16.2 16.8C16.2 16.3 16.4 15.9 16.8 15.5C18 14.4 19 12.8 19 10.5C19 6.7 16.4 3.5 12 3.5Z"/><circle cx="9.4" cy="11" r="1.4" fill="currentColor" stroke="none"/><circle cx="14.6" cy="11" r="1.4" fill="currentColor" stroke="none"/></svg>`,
+  droplet: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 3.5C12 3.5 18.5 11 18.5 15.5A6.5 6.5 0 1 1 5.5 15.5C5.5 11 12 3.5 12 3.5Z"/></svg>`,
+  multikill: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M6 11.5A6 6 0 0 1 18 11.5L18 14.5A1.4 1.4 0 0 1 16.6 15.9L16 15.9 16 18.5 8 18.5 8 15.9 7.4 15.9A1.4 1.4 0 0 1 6 14.5Z"/><circle cx="9.6" cy="12.2" r="1.5" fill="currentColor" stroke="none"/><circle cx="14.4" cy="12.2" r="1.5" fill="currentColor" stroke="none"/></svg>`,
+  star: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3 14.12 9.51 20.97 9.51 15.42 13.54 17.55 20.05 12 16.02 6.45 20.05 8.58 13.54 3.03 9.51 9.88 9.51Z"/></svg>`,
+  dragon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M13 3C13.5 7 17 9 17 13.5A5 5 0 0 1 7 13.7C7 11.5 8.3 10.3 8.3 10.3C8.6 12 9.8 12.6 9.8 12.6C11 11.2 9.5 7.5 13 3Z"/></svg>`,
+  herald: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 12C6 6.5 18 6.5 21 12C18 17.5 6 17.5 3 12Z"/><circle cx="12" cy="12" r="2.7" fill="currentColor" stroke="none"/></svg>`,
+  crown: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 18.5 4 8 8.5 11.5 12 5.5 15.5 11.5 20 8 20 18.5Z"/></svg>`,
+  turret: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M6 20.5 6 7 8.5 7 8.5 9 11 9 11 7 13 7 13 9 15.5 9 15.5 7 18 7 18 20.5Z"/></svg>`,
+  inhibitor: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M12 3 17 9 14 20.5 10 20.5 7 9Z"/><path d="M7 9 17 9M12 3 12 20.5"/></svg>`,
+  first_brick: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M5 20.5 5 8.5 7 8.5 7 10 9 10 9 8.5 11 8.5 11 10 13 10 13 8.5 14.5 8.5 14.5 20.5Z"/><path d="M19 3.2 19.7 5.6 22.1 6.3 19.7 7 19 9.4 18.3 7 15.9 6.3 18.3 5.6Z" fill="currentColor" stroke="none"/></svg>`,
+  flag_pennant: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 21 6.5 3"/><path d="M6.5 4 17 7 6.5 10"/></svg>`,
+  clock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5 12 12 15 14"/></svg>`,
+  trophy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4 17 4 17 7A5 5 0 0 1 7 7Z"/><path d="M7 5 4.5 5A2 2 0 0 0 7 8.7M17 5 19.5 5A2 2 0 0 1 17 8.7"/><path d="M12 12 12 16M8.5 19.5 15.5 19.5 15 16.5 9 16.5Z"/></svg>`,
+  bookmark: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5 17 3.5 17 20.5 12 16 7 20.5Z"/></svg>`,
   round_start: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 20 6 4"/><path d="M6 5 18 9 6 13"/></svg>`,
   bomb: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="14" r="6"/><path d="M14.5 9.5 16.5 7.5"/><path d="M16.5 7.5C17.5 6.5 18.8 6.5 19.5 7.2"/><circle cx="19.5" cy="5.5" r="1.2" fill="currentColor" stroke="none"/></svg>`,
   shield: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 19 6.5V12C19 16.3 15.9 19.6 12 21C8.1 19.6 5 16.3 5 12V6.5Z"/><path d="M9 12 11 14 15 10"/></svg>`,
   flame: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 3.5C13.8 7 17.5 9.2 17.5 13.8A5.5 5.5 0 1 1 6.5 13.8C6.5 11.4 7.7 9.6 9 8.5C9.2 10.2 10.2 11.1 10.2 11.1C11.3 9.7 10.8 6.5 12.5 3.5Z"/></svg>`,
-  star: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3.2 14.4 9.1 20.8 9.6 15.9 13.8 17.4 20.1 12 16.7 6.6 20.1 8.1 13.8 3.2 9.6 9.6 9.1Z"/></svg>`,
-  trophy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 4.5 16.5 4.5 16.5 8.5A4.5 4.5 0 0 1 7.5 8.5Z"/><path d="M7.5 6 5 6A2 2 0 0 0 7.5 9.5M16.5 6 19 6A2 2 0 0 1 16.5 9.5"/><path d="M12 13 12 16.5M8.5 19.5 15.5 19.5 14.8 16.5 9.2 16.5Z"/></svg>`,
   flag: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 20.5 6.5 4"/><path d="M6.5 5 18 5 15.5 9 18 13 6.5 13"/></svg>`,
+  dot: `<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="12" cy="12" r="3"/></svg>`,
+};
+const CATEGORY_GLYPH_FALLBACK = {
+  kill: "crosshair",
+  assist: "handshake",
+  death: "skull",
+  spree: "star",
+  objective: "crown",
+  structure: "turret",
+  bookmark: "bookmark",
+  info: "dot",
 };
 
 function markerImageForKind(kind, presentation) {
   const configured = PlayerCore.markerKindConfig(kind, presentation).icon;
-  const fallback = PlayerCore.ownObjectValue(MARKER_IMAGES, kind);
-  return PlayerCore.safeMarkerImage(configured) || PlayerCore.safeMarkerImage(fallback);
+  return PlayerCore.safeMarkerImage(configured);
+}
+
+function hostGlyphIconForMarker(marker, category, presentation) {
+  if (PlayerCore.isBookmarkMarker(marker)) return HOST_GLYPH_ICONS.bookmark;
+  const glyphName = marker && marker.pluginMarker
+    ? marker.glyph
+    : PlayerCore.markerKindConfig(marker && marker.kind, presentation).glyph_icon;
+  const namedSvg = PlayerCore.ownObjectValue(HOST_GLYPH_ICONS, glyphName);
+  if (namedSvg) return namedSvg;
+  return null;
 }
 
 var cachedReviewTimelineData = null;
@@ -526,8 +520,11 @@ function renderPlayBlocks() {
   }
   const view = timelineView();
   normalizedReviewPlays().forEach((play, index) => {
-    const left = percentForView(clampTime(play.start, dur), view.start, view.span);
-    const right = percentForView(clampTime(play.end, dur), view.start, view.span);
+    const startT = clampTime(play.start, dur);
+    const hasEnd = Boolean(play.hasEnd) && Number.isFinite(play.end) && play.end > play.start;
+    const endT = hasEnd ? clampTime(play.end, dur) : startT;
+    const left = percentForView(startT, view.start, view.span);
+    const right = percentForView(endT, view.start, view.span);
     if (right < -2 || left > 102) return;
     const block = document.createElement("button");
     block.type = "button";
@@ -537,8 +534,9 @@ function renderPlayBlocks() {
       + (play.estimated ? " estimated" : "");
     block.setAttribute("data-game-play-index", String(index));
     block.style.left = `${left}%`;
-    block.style.width = `${Math.max(0.4, right - left)}%`;
-    block.setAttribute("aria-label", `${play.title}\n${play.details}\n${fmtTenths(play.start)}-${fmtTenths(play.end)}`);
+    block.style.width = `${hasEnd ? Math.max(0.4, right - left) : 0.4}%`;
+    const timeLabel = hasEnd ? `${fmtTenths(play.start)}-${fmtTenths(play.end)}` : fmtTenths(play.start);
+    block.setAttribute("aria-label", `${play.title}\n${play.details}\n${timeLabel}`);
     if (index === activeGamePlayIndex) {
       block.classList.add("active");
       block.setAttribute("aria-current", "true");
@@ -631,19 +629,19 @@ function renderMarkers() {
       glyph.replaceChildren();
       glyph.classList.remove("img");
       glyph.style.removeProperty("--marker-img");
-      if (m.pluginMarker && PlayerCore.ownObjectValue(PLUGIN_GLYPH_ICONS, m.glyph)) {
-        glyph.innerHTML = PlayerCore.ownObjectValue(PLUGIN_GLYPH_ICONS, m.glyph);
+      const namedSvg = hostGlyphIconForMarker(m, style.cls, presentation);
+      if (namedSvg) {
+        glyph.innerHTML = namedSvg;
       } else if (m.pluginMarker && m.glyph && m.glyph.length <= 2) {
         glyph.textContent = m.glyph;
       } else {
-        glyph.innerHTML = PlayerCore.ownObjectValue(MARKER_ICONS, m.kind)
-          || PlayerCore.ownObjectValue(MARKER_ICON_FALLBACK, style.cls)
-          || MARKER_ICONS.Other;
+        const fallbackName = PlayerCore.ownObjectValue(CATEGORY_GLYPH_FALLBACK, style.cls) || "dot";
+        glyph.innerHTML = PlayerCore.ownObjectValue(HOST_GLYPH_ICONS, fallbackName) || HOST_GLYPH_ICONS.dot;
       }
     };
     const maskImg = m.pluginMarker
       ? (PlayerCore.resolveImageRef(m.icon, { sink: "mask", allowLocalAsset: false })
-        || PlayerCore.safeMarkerImage(PlayerCore.ownObjectValue(PLUGIN_GLYPH_IMAGES, m.glyph)))
+        || PlayerCore.safeMarkerImage(PlayerCore.ownObjectValue(HOST_GLYPH_IMAGES, m.glyph)))
       : markerImageForKind(m.kind, presentation);
     const remoteImg = !maskImg && m.pluginMarker
       ? PlayerCore.resolveImageRef(m.icon, { sink: "img", allowLocalAsset: false })

@@ -28,6 +28,7 @@
   --mc-spree: #ffc77d;
   --mc-objective: #cdb2ff;
   --mc-structure: #f0cd7a;
+  --mc-bookmark: #8ff0c4;
   --mc-info: #c0b4aa;
   /* Theme tokens (Booth defaults). Alternate [data-theme] palettes below
      override the same token set; keep those blocks in sync when adding one. */
@@ -4988,7 +4989,7 @@ button.primary.settings-save-glow::after {
 .marker-structure { --mc: #f0cd7a; --hair-top: rgba(232, 179, 65, 0.6); --hair-bot: rgba(232, 179, 65, 0.12); }
 .marker-info { --mc: var(--mc-info); --hair-top: rgba(var(--soft-rgb), 0.55); --hair-bot: rgba(var(--soft-rgb), 0.12); }
 /* user-placed, so it reads brighter than any game-derived category */
-.marker-bookmark { --mc: #8ff0c4; --hair-top: rgba(64, 224, 160, 0.68); --hair-bot: rgba(64, 224, 160, 0.14); }
+.marker-bookmark { --mc: var(--mc-bookmark); --hair-top: rgba(64, 224, 160, 0.68); --hair-bot: rgba(64, 224, 160, 0.14); }
 
 .ruler {
   position: relative;

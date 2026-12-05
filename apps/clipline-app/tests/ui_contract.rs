@@ -2401,7 +2401,7 @@ fn review_player_owns_all_controls() {
             && main_js().contains("presentation.event_rail")
             && main_js().contains("presentation.metadata_panel")
             && main_js().contains("playerSummaryFields")
-            && main_js().contains("galleryCardPreview")
+            && main_js().contains("resolveGalleryCard")
             && main_js().contains("playBlocks(")
             && main_js().contains("playRailItem(")
             && main_js().contains("playActiveIndex")
@@ -8273,12 +8273,27 @@ fn plugin_status_replay_awaits_listener_before_frontend_ready_and_review_loads_d
         "playRailPolicy must keep .review-body single-rail when Match events is active"
     );
     let timeline = read_ui_js("review-timeline.js");
+    let cards = read_ui_js("library-cards.js");
     assert!(
-        timeline.contains("const PLUGIN_GLYPH_IMAGES =")
-            && timeline.contains("const PLUGIN_GLYPH_ICONS =")
+        timeline.contains("const HOST_GLYPH_IMAGES =")
+            && timeline.contains("const HOST_GLYPH_ICONS =")
+            && timeline.contains("const CATEGORY_GLYPH_FALLBACK =")
+            && !timeline.contains("const MARKER_IMAGES =")
+            && !timeline.contains("const MARKER_ICONS =")
             && timeline.contains("PlayerCore.pluginMarkerSublabel(m)")
             && styles_css().contains(".marker .marker-sublabel"),
-        "plugin timeline markers must map glyph names to mask images/SVGs and render round_start sublabels below the icon"
+        "timeline markers must resolve via host-owned glyph registry without hardcoded League MARKER_IMAGES/MARKER_ICONS tables"
+    );
+    assert!(
+        !cards.contains("const MARKER_TICK_VARS =")
+            && cards.contains("PlayerCore.markerCategoryFor(m, presentation)")
+            && cards.contains("clip.plugin_summary.ticks")
+            && cards.contains("PlayerCore.resolveGalleryCard("),
+        "gallery cards must use resolveGalleryCard, markerCategoryFor, and bounded plugin_summary.ticks without MARKER_TICK_VARS"
+    );
+    assert!(
+        rails.contains("if (!railVisible && !hasTimelineBlocks) return;"),
+        "syncGamePlayRail must still update timelinePlayBlocks active highlight when the play rail is hidden"
     );
     let app_core = read_ui_js("app-core.js");
     let gallery = read_ui_js("library-gallery.js");

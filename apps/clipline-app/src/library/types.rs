@@ -123,9 +123,17 @@ pub struct ClipGame {
     pub queue: Option<clipline_lol::LeagueQueue>,
 }
 
+/// Compact timeline tick projected from `plugin_data` v1 markers so gallery
+/// cards can tint preview ticks on initial scan without loading full detail.
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct PluginPreviewTick {
+    pub t_s: f64,
+    pub category: String,
+}
+
 /// Bounded gallery summary extracted from `plugin_data` v1 so `list_clips`
 /// never ships full marker/interval arrays across IPC.
-#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub struct PluginClipSummary {
     pub schema_version: u32,
     pub game_key: String,
@@ -137,6 +145,8 @@ pub struct PluginClipSummary {
     pub card: Option<clipline_events::CardSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub facets: Vec<clipline_events::StoredFacet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ticks: Vec<PluginPreviewTick>,
     pub marker_count: usize,
     pub interval_count: usize,
     pub has_detail: bool,

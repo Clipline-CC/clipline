@@ -44,6 +44,9 @@ pub struct MarkerKindPresentation {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glyph: Option<String>,
+    /// Host-owned SVG glyph registry name (distinct from short text `glyph`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glyph_icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rail: Option<MarkerKindRailPresentation>,
 }
@@ -225,6 +228,9 @@ impl PresentationManifest {
             }
             if let Some(glyph) = kind.glyph.as_deref() {
                 reject_markup(glyph, "marker_kinds.glyph", plugin_id)?;
+            }
+            if let Some(glyph_icon) = kind.glyph_icon.as_deref() {
+                reject_markup(glyph_icon, "marker_kinds.glyph_icon", plugin_id)?;
             }
         }
 

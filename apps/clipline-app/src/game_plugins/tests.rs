@@ -595,6 +595,7 @@ fn presentation_manifest_rejects_markup_bad_links_plaintext_secrets_and_cross_pl
             category: "kill".into(),
             icon: None,
             glyph: Some("<svg><script>alert(1)</script></svg>".into()),
+            glyph_icon: None,
             rail: None,
         },
     );
