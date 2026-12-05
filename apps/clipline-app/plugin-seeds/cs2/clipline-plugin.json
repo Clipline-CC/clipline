@@ -13,5 +13,11 @@
   "remote_image_origins": [],
   "assets": {
     "icon": "assets/icon.png"
+  },
+  "presentation": {
+    "event_rail": {
+      "enabled": true,
+      "title": "Match events"
+    }
   }
 }

@@ -13,6 +13,7 @@ use crate::service::VideoEncoder;
 use crate::updates::normalize_channel;
 use crate::updates::UpdateChannel;
 
+use super::games::GameSettings;
 use super::hotkey::normalize_hotkey;
 use super::types::{
     AdvancedRecordingSettings, AudioSettings, CaptureMode, CaptureRegionSettings, ReplayStorageMode,
@@ -160,7 +161,7 @@ impl AppSettings {
             window_title: string_field(object, "window_title")
                 .unwrap_or_else(|| defaults.window_title.clone()),
             capture_region: CaptureRegionSettings::load_from_value(object.get("capture_region")),
-            games: deserialize_field(object, "games").unwrap_or_default(),
+            games: GameSettings::load_from_value(object.get("games")),
             audio: AudioSettings::load_from_value(object.get("audio")),
             buffer_seconds: defaults.buffer_seconds,
             replay_window_s: f64_field(object, "replay_window_s")

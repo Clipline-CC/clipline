@@ -717,6 +717,7 @@ fn supported_game_review_settings_default_to_current_enhanced_view() {
                     enabled: true,
                     recording_mode: GameRecordingMode::FullSession,
                     review: Default::default(),
+                    config: Default::default(),
                 },
             )]),
             custom_games: Vec::new(),
@@ -1749,6 +1750,7 @@ fn settings_round_trip_json() {
                     enabled: true,
                     recording_mode: GameRecordingMode::FullSession,
                     review: Default::default(),
+                    config: Default::default(),
                 },
             )]),
             custom_games: vec![CustomGameSettings {
@@ -2375,6 +2377,7 @@ fn normalize_game_plugin_ids_keeps_distinct_valid_ids_and_prefers_them_over_lega
         enabled: true,
         recording_mode: mode,
         review: Default::default(),
+        config: Default::default(),
     };
     games.plugins = BTreeMap::from([
         ("a__b".to_string(), with_mode(GameRecordingMode::ReplaysOnly)),
@@ -2423,4 +2426,204 @@ fn cs2_gsi_settings_round_trip_and_a_corrupt_entry_only_drops_itself() {
     let games: GameSettings = serde_json::from_value(corrupt).unwrap();
     assert!(games.cs2_gsi.is_none(), "an invalid token drops only the CS2 entry");
     assert!(!games.auto_detect, "the rest of the games settings still load");
+}
+
+#[test]
+fn game_plugin_config_defaults_empty_and_omits_when_empty() {
+    let parsed: GamePluginSettings = serde_json::from_str("{}").unwrap();
+    assert!(parsed.config.is_empty());
+
+    let serialized = serde_json::to_value(&parsed).unwrap();
+    assert!(
+        serialized.get("config").is_none(),
+        "empty plugin config must be omitted from settings.json for zero diff"
+    );
+
+    let mut with_config = parsed;
+    with_config
+        .config
+        .insert("show_round_badges".into(), serde_json::json!(true));
+    with_config
+        .config
+        .insert("min_kills".into(), serde_json::json!(3));
+    with_config
+        .config
+        .insert("maps".into(), serde_json::json!(["de_mirage", "de_inferno"]));
+    let json = serde_json::to_value(&with_config).unwrap();
+    assert_eq!(json["config"]["show_round_badges"], true);
+    assert_eq!(json["config"]["min_kills"], 3);
+    assert_eq!(json["config"]["maps"], serde_json::json!(["de_mirage", "de_inferno"]));
+    let round_trip: GamePluginSettings = serde_json::from_value(json).unwrap();
+    assert_eq!(round_trip, with_config);
+}
+
+#[test]
+fn game_plugin_config_load_recovers_leniently_for_bad_types_and_over_cap_without_quarantine() {
+    let dir = TestDir::new("clipline-settings", "plugin-config-lenient-load");
+    let path = dir.path().join("settings.json");
+
+    // Build an over-cap config (more than MAX_PLUGIN_CONFIG_KEYS entries) and
+    // a deeply nested config, plus wrong-type configs alongside valid siblings.
+    let mut too_many_keys = serde_json::Map::new();
+    for i in 0..=games::MAX_PLUGIN_CONFIG_KEYS {
+        too_many_keys.insert(format!("k{i}"), serde_json::json!(i));
+    }
+    let mut too_deep = serde_json::json!(1);
+    for _ in 0..=games::MAX_PLUGIN_CONFIG_DEPTH {
+        too_deep = serde_json::json!({ "nested": too_deep });
+    }
+    let oversized_str = "x".repeat(games::MAX_PLUGIN_CONFIG_BYTES + 1024);
+
+    let raw = serde_json::json!({
+        "hotkey": "F8",
+        "games": {
+            "auto_detect": true,
+            "custom_games": [
+                {
+                    "id": "custom-hades",
+                    "name": "Hades",
+                    "exe_name": "Hades.exe",
+                    "enabled": true,
+                    "recording_mode": "replays_only"
+                }
+            ],
+            "ignored_steam_games": [
+                { "app_id": 1145360, "name": "Hades" }
+            ],
+            "cs2_gsi": {
+                "port": 27894,
+                "token": "abcdef0123456789ABCDEF"
+            },
+            "plugins": {
+                "cs2": {
+                    "enabled": true,
+                    "recording_mode": "replays_only",
+                    "config": { "round_label": true, "threshold": 2 }
+                },
+                "bad_null": {
+                    "enabled": false,
+                    "recording_mode": "replays_only",
+                    "config": null
+                },
+                "bad_string": {
+                    "enabled": false,
+                    "recording_mode": "replays_only",
+                    "config": "not-an-object"
+                },
+                "bad_array": {
+                    "enabled": false,
+                    "recording_mode": "replays_only",
+                    "config": [1, 2, 3]
+                },
+                "over_keys": {
+                    "enabled": false,
+                    "recording_mode": "replays_only",
+                    "config": too_many_keys
+                },
+                "over_depth": {
+                    "enabled": false,
+                    "recording_mode": "replays_only",
+                    "config": { "root": too_deep }
+                },
+                "over_bytes": {
+                    "enabled": false,
+                    "recording_mode": "replays_only",
+                    "config": { "blob": oversized_str }
+                }
+            }
+        }
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+    // Production startup loader must succeed cleanly with zero warnings/quarantine.
+    let loaded = AppSettings::load_for_startup_from(&path);
+    assert!(
+        loaded.warnings.is_empty(),
+        "bad/over-cap plugin config must not quarantine settings.json; warnings: {:?}",
+        loaded.warnings
+    );
+    assert_eq!(loaded.settings.hotkey, "F8");
+    assert_eq!(loaded.settings.games.custom_games.len(), 1);
+    assert_eq!(loaded.settings.games.custom_games[0].id, "custom-hades");
+    assert_eq!(loaded.settings.games.ignored_steam_games.len(), 1);
+    assert_eq!(loaded.settings.games.cs2_gsi.as_ref().unwrap().port, 27894);
+
+    // Valid sibling plugin config survives intact.
+    assert_eq!(
+        loaded.settings.games.plugins["cs2"].config.get("round_label"),
+        Some(&serde_json::json!(true))
+    );
+    assert_eq!(
+        loaded.settings.games.plugins["cs2"].config.get("threshold"),
+        Some(&serde_json::json!(2))
+    );
+
+    // Every malformed or over-cap plugin resets ONLY its own `config`, keeping enabled/mode.
+    for id in ["bad_null", "bad_string", "bad_array", "over_keys", "over_depth", "over_bytes"] {
+        let entry = loaded
+            .settings
+            .games
+            .plugins
+            .get(id)
+            .unwrap_or_else(|| panic!("plugin entry {id} must survive"));
+        assert!(!entry.enabled, "{id} enabled flag must survive");
+        assert!(
+            entry.config.is_empty(),
+            "{id} malformed/over-cap config must reset to empty"
+        );
+    }
+}
+
+#[test]
+fn game_plugin_config_save_validation_rejects_caps_and_init_frame_overflow() {
+    // 1. Key-count cap
+    let mut too_many = BTreeMap::new();
+    for i in 0..=games::MAX_PLUGIN_CONFIG_KEYS {
+        too_many.insert(format!("k{i}"), serde_json::json!(true));
+    }
+    assert!(games::validate_plugin_config("cs2", &too_many).is_err());
+
+    // 2. Depth cap
+    let mut deep = serde_json::json!(1);
+    for _ in 0..=games::MAX_PLUGIN_CONFIG_DEPTH {
+        deep = serde_json::json!({ "n": deep });
+    }
+    let deep_map = BTreeMap::from([("root".into(), deep)]);
+    assert!(games::validate_plugin_config("cs2", &deep_map).is_err());
+
+    // 3. Byte cap
+    let huge_map = BTreeMap::from([(
+        "blob".into(),
+        serde_json::json!("a".repeat(games::MAX_PLUGIN_CONFIG_BYTES + 1)),
+    )]);
+    assert!(games::validate_plugin_config("cs2", &huge_map).is_err());
+
+    // 4. JS-unsafe integer rejected on save
+    let unsafe_int = BTreeMap::from([(
+        "big".into(),
+        serde_json::json!(games::MAX_JS_SAFE_INTEGER + 1),
+    )]);
+    assert!(games::validate_plugin_config("cs2", &unsafe_int).is_err());
+
+    // 5. Complete encoded Init-frame fit check: quote-heavy bundle fits with empty
+    // config `{}` but exceeds 2 MiB once a valid-sized config is added.
+    let mut package = crate::game_plugins::bundled_cs2_worker_plugin();
+    // Quote-heavy bundle (~1 MiB raw quotes -> ~2 MiB JSON-escaped), sized so
+    // empty settings_json fits under MAX_INIT_FRAME_BYTES while adding 4 KiB
+    // of valid config tips the complete encoded Init frame over 2 MiB.
+    let quote_count = (clipline_plugin_protocol::MAX_INIT_FRAME_BYTES / 2) - 1024;
+    package.bundle_js = "\"".repeat(quote_count);
+    let empty = BTreeMap::new();
+    games::validate_worker_init_frame_fit(&package, &empty)
+        .expect("empty config fits within 2 MiB Init frame");
+
+    let small_valid_config = BTreeMap::from([("pad".into(), serde_json::json!("x".repeat(4096)))]);
+    games::validate_plugin_config("cs2", &small_valid_config)
+        .expect("config alone is well under per-config byte cap");
+    let err = games::validate_worker_init_frame_fit(&package, &small_valid_config)
+        .expect_err("complete encoded Init frame exceeding 2 MiB must be rejected before save");
+    assert!(
+        err.contains("2 MiB") || err.contains(&clipline_plugin_protocol::MAX_INIT_FRAME_BYTES.to_string()),
+        "unexpected error: {err}"
+    );
 }

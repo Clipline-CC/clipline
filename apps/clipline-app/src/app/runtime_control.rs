@@ -957,6 +957,7 @@ mod tests {
                 enabled: false,
                 recording_mode: GameRecordingMode::FullSession,
                 review: Default::default(),
+                config: Default::default(),
             },
         );
         assert!(!active_game_still_configured(&settings, Some(&active)));

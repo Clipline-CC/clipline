@@ -564,6 +564,12 @@ impl RuntimeState {
                 title: game.window_title.clone(),
             };
             opts.recording_mode = game.recording_mode.into();
+            if let Some(plugin_id) = game.identity.plugin_id() {
+                if let Some(plugin_cfg) = settings.games.plugins.get(plugin_id) {
+                    opts.plugin_settings_json =
+                        crate::settings::games::serialize_plugin_config_json(&plugin_cfg.config);
+                }
+            }
             opts.active_game = Some(service::ActiveGame {
                 identity: game.identity.clone(),
                 name: game.name.clone(),

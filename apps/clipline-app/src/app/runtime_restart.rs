@@ -984,6 +984,7 @@ mod tests {
                 enabled: true,
                 recording_mode: crate::settings::GameRecordingMode::ReplaysOnly,
                 review: Default::default(),
+                config: Default::default(),
             },
         );
         let active_cs2 = DetectedGame {
@@ -1052,6 +1053,79 @@ mod tests {
         assert_eq!(
             opts.detection_generation, 4,
             "settings restart must bump detection_generation"
+        );
+    }
+
+    #[test]
+    fn settings_restart_delivers_submitted_plugin_config_not_stale_inner_config() {
+        let mut old_settings = AppSettings::default();
+        old_settings.games.plugins.insert(
+            "cs2".into(),
+            crate::settings::GamePluginSettings {
+                enabled: true,
+                recording_mode: GameRecordingMode::ReplaysOnly,
+                review: Default::default(),
+                config: std::collections::BTreeMap::from([(
+                    "version".into(),
+                    serde_json::json!("config_a"),
+                )]),
+            },
+        );
+        let active_cs2 = detected_built_in_game("cs2", "Counter-Strike 2", 42);
+        let mut inner = RuntimeInner {
+            tx: None,
+            recorder: None,
+            recorder_may_finalize_session: false,
+            exiting: false,
+            quit_requested: false,
+            settings_restart_pending: false,
+            recording_generation: 3,
+            recording_desired: true,
+            manual_full_session_desired: false,
+            settings: old_settings.clone(),
+            lol_url: None,
+            active_game: Some(active_cs2),
+            osu_title_events: Vec::new(),
+            last_save_request: None,
+            decodable_codecs: vec![service::Codec::H264],
+            last_recorder_status: None,
+            last_storage_status: None,
+            recent_recorder_error: false,
+            quota_blocked: None,
+            league_gate: None,
+            league_gate_rx: None,
+            steam_prompt: Default::default(),
+            cursor_overlay_prompt: Default::default(),
+            plugins: Default::default(),
+        };
+
+        let mut next_settings = old_settings;
+        next_settings
+            .games
+            .plugins
+            .get_mut("cs2")
+            .unwrap()
+            .config
+            .insert("version".into(), serde_json::json!("config_b"));
+
+        let prepared = PreparedRuntimeRestart {
+            settings: next_settings,
+        };
+        let mut observed_opts: Option<ServiceOptions> = None;
+        let committed = RuntimeState::commit_prepared_restart_with(&mut inner, prepared, |opts| {
+            observed_opts = Some(opts);
+            let (tx, _rx) = std::sync::mpsc::channel();
+            (tx, ())
+        })
+        .expect("settings restart succeeds");
+
+        assert!(committed.replacement.is_some());
+        let opts = observed_opts.expect("replacement recorder spawned");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&opts.plugin_settings_json).expect("valid settings json");
+        assert_eq!(
+            parsed["version"], "config_b",
+            "replacement recorder must receive submitted config B, not stale inner config A"
         );
     }
 
