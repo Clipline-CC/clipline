@@ -27,16 +27,6 @@
         "prefixes": ["map"],
         "chip_label": "Map",
         "hint": "Mirage, Inferno, Dust II, …"
-      },
-      {
-        "key": "team",
-        "prefixes": ["team"],
-        "chip_label": "Team",
-        "hint": "CT, T",
-        "values": [
-          { "value": "CT", "label": "CT" },
-          { "value": "T", "label": "T" }
-        ]
       }
     ],
     "settings_tabs": [

@@ -12,7 +12,7 @@
   - Added typed, validated `PresentationManifest` (`src/game_plugins/presentation.rs`) shared by `GameProfileManifest` and `WorkerPluginManifest` (`to_profile_manifest` projects it), reconciling `FirstBrick` -> `structure` and dropping dead `play_rail.empty` / `gallery.card.subtitle`.
   - Added sink-typed `PlayerCore.resolveImageRef(raw, options)` (with M4 `proxyUrl` hook) and `<img class="marker-remote-icon">` with glyph fallback for remote `https://` timeline marker icons.
 - **Slice 2 (PR #345, `e3e24d15`) — Dynamic manifest & stored search facets:**
-  - Declared `search_facets` on League (`lol-type`) and CS2 (`map`, `team`); aligned `MAX_GALLERY_FACETS = DEFAULT_MAX_PLUGIN_FACETS` (32) with markup/spoofed-prefix validation in `library/scan.rs`; projected `plugin_summary` onto `ExportedClipInfo` so marker-inclusive trim exports are searchable immediately before rescan.
+  - Declared `search_facets` on League (`lol-type`) and CS2 (`map`); aligned `MAX_GALLERY_FACETS = DEFAULT_MAX_PLUGIN_FACETS` (32) with markup/spoofed-prefix validation in `library/scan.rs`; projected `plugin_summary` onto `ExportedClipInfo` so marker-inclusive trim exports are searchable immediately before rescan.
   - Replaced hardcoded `LOL_TYPE` in `ui/gallery-search-core.js` with `buildRegistry(plugins, clips)`, stable `{ id, producerId, key, value }` filter identity, deterministic collision disambiguation, case-insensitive matching, partial-prefix free-text preservation, and viewport-bounded scrollable `.gallery-search-menu`.
 - **Slice 3 (PR #346, `b4e9754d`) — Bounded preview ticks, unified gallery cards, & generic timeline overlays:**
   - Added bounded `PluginPreviewTick` (`MAX_GALLERY_PREVIEW_TICKS = 64`) on `PluginClipSummary` across scan and trim export.

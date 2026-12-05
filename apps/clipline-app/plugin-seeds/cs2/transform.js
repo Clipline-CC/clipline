@@ -170,14 +170,6 @@ function createPlugin() {
         value_label: mapLabel,
       });
     }
-    if (team) {
-      facets.push({
-        key: "team",
-        label: "Team",
-        value: team,
-        value_label: team,
-      });
-    }
 
     const detailStats = [
       { label: "Kills", value: String(k) },
