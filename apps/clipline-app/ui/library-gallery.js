@@ -92,23 +92,29 @@ function syncBulkBar() {
 
 /* ---- gallery: filter / sort / group ---- */
 
-function syncLeagueGameTypeFilter() {
-  const present = [];
-  const seen = new Set();
-  for (const c of clipsCache) {
-    if (!c.game || c.game.id !== "league_of_legends") continue;
-    const category = c.game.queue && c.game.queue.category ? c.game.queue.category : "unknown";
-    if (seen.has(category)) continue;
-    seen.add(category);
-    present.push(category);
-  }
-  leagueGameTypePresent = present;
-  const optionsKey = present.slice().sort().join("|");
-  leagueGameTypeOptionsKey = optionsKey;
-  // Empty `present` still clears: a Replay chip with no League clips left
-  // would otherwise hide every remaining non-League card.
-  if (galleryGameType !== "all" && !seen.has(galleryGameType)) {
-    clearGallerySearchToken({ render: false });
+function syncGallerySearchFacets() {
+  const plugins = typeof gamePlugins !== "undefined" ? gamePlugins : [];
+  const clips = typeof clipsCache !== "undefined" ? clipsCache : [];
+  const registry = GallerySearchCore.setRegistry(GallerySearchCore.buildRegistry(plugins, clips));
+  const nextPresentKey = registry
+    .map((f) => `${f.id}:${f.presentValues.slice().sort().join(",")}`)
+    .join("|");
+  const libraryChanged = nextPresentKey !== gallerySearchPresentKey;
+  gallerySearchPresentKey = nextPresentKey;
+  if (gallerySearchToken) {
+    const activeFilter = GallerySearchCore.filterByKey(gallerySearchToken.id || gallerySearchToken.key);
+    if (!activeFilter) {
+      clearGallerySearchToken({ render: false });
+      return;
+    }
+    if (libraryChanged && gallerySearchToken.value) {
+      const target = String(gallerySearchToken.value).toLowerCase();
+      const stillPresent = activeFilter.presentValues.some((v) => String(v).toLowerCase() === target);
+      if (!stillPresent) {
+        clearGallerySearchToken({ render: false });
+        return;
+      }
+    }
   }
   renderGallerySearchToken();
 }
@@ -121,15 +127,17 @@ function renderGallerySearchToken() {
     root.hidden = true;
     return;
   }
+  const tokenId = gallerySearchToken.id || gallerySearchToken.key;
+  const activeFilter = GallerySearchCore.filterByKey(tokenId);
   const chip = document.createElement("span");
   chip.className = "gallery-search-chip";
   const label = document.createElement("span");
-  label.textContent = GallerySearchCore.chipText(gallerySearchToken.key, gallerySearchToken.value);
+  label.textContent = GallerySearchCore.chipText(tokenId, gallerySearchToken.value);
   const clear = document.createElement("button");
   clear.type = "button";
   clear.className = "gallery-search-chip-clear";
   clear.title = "Clear filter";
-  clear.setAttribute("aria-label", "Clear LoL Type filter");
+  clear.setAttribute("aria-label", `Clear ${activeFilter ? activeFilter.chipLabel : "search"} filter`);
   clear.textContent = "×";
   clear.addEventListener("click", (ev) => {
     ev.preventDefault();
@@ -145,14 +153,22 @@ function renderGallerySearchToken() {
 
 function clearGallerySearchToken({ render = true } = {}) {
   gallerySearchToken = null;
-  galleryGameType = "all";
   renderGallerySearchToken();
   if (render) renderClips();
 }
 
-function applyGallerySearchToken(key, value, { clearInput = true, render = true } = {}) {
-  gallerySearchToken = { key, value: value || null };
-  galleryGameType = value || "all";
+function applyGallerySearchToken(filterIdOrKey, value, { clearInput = true, render = true } = {}) {
+  const filter = GallerySearchCore.filterByKey(filterIdOrKey);
+  if (!filter) {
+    clearGallerySearchToken({ render });
+    return;
+  }
+  gallerySearchToken = {
+    id: filter.id,
+    producerId: filter.producerId,
+    key: filter.key,
+    value: value || null,
+  };
   const input = $("gallery-search");
   if (clearInput && input) input.value = "";
   gallerySearch = input ? input.value.trim().toLowerCase() : "";
@@ -196,18 +212,20 @@ function updateGallerySearchMenu() {
     return;
   }
 
-  const pendingKey = gallerySearchToken && !gallerySearchToken.value ? gallerySearchToken.key : null;
+  const pendingId = gallerySearchToken && !gallerySearchToken.value
+    ? (gallerySearchToken.id || gallerySearchToken.key)
+    : null;
   const inspected = GallerySearchCore.inspect(input.value);
   let mode = "none";
-  let filterKey = pendingKey;
+  let filterId = pendingId;
   let valueDraft = input.value;
-  if (pendingKey) {
+  if (pendingId) {
     mode = "values";
   } else if (inspected.kind === "empty" || inspected.kind === "filters") {
     mode = "filters";
   } else if (inspected.kind === "values") {
     mode = "values";
-    filterKey = inspected.filterKey;
+    filterId = inspected.filterId;
     valueDraft = inspected.valueDraft;
   }
 
@@ -227,7 +245,7 @@ function updateGallerySearchMenu() {
       button.type = "button";
       button.className = "gallery-search-option";
       button.dataset.searchAction = "filter";
-      button.dataset.filterKey = filter.key;
+      button.dataset.filterKey = filter.id;
       const title = document.createElement("strong");
       title.textContent = `${filter.chipLabel}:`;
       const hint = document.createElement("span");
@@ -236,12 +254,12 @@ function updateGallerySearchMenu() {
       menu.appendChild(button);
     }
   } else if (mode === "values") {
-    const values = GallerySearchCore.matchingValues(filterKey, valueDraft, leagueGameTypePresent);
+    const values = GallerySearchCore.matchingValues(filterId, valueDraft);
     if (!values.length) {
       hideGallerySearchMenu();
       return;
     }
-    const filter = GallerySearchCore.filterByKey(filterKey);
+    const filter = GallerySearchCore.filterByKey(filterId);
     const head = document.createElement("div");
     head.className = "gallery-search-menu-head";
     head.textContent = filter ? filter.chipLabel : "Filter";
@@ -251,7 +269,7 @@ function updateGallerySearchMenu() {
       button.type = "button";
       button.className = "gallery-search-option";
       button.dataset.searchAction = "value";
-      button.dataset.filterKey = filterKey;
+      button.dataset.filterKey = filter ? filter.id : filterId;
       button.dataset.filterValue = item.value;
       const title = document.createElement("strong");
       title.textContent = item.label;
@@ -306,19 +324,15 @@ function onGallerySearchInput() {
     return;
   }
   const inspected = GallerySearchCore.inspect(input.value);
-  if (inspected.kind === "values" && inspected.filterKey) {
-    applyGallerySearchToken(inspected.filterKey, null, { render: false });
+  if (inspected.kind === "values" && inspected.filterId) {
+    applyGallerySearchToken(inspected.filterId, null, { render: false });
     input.value = inspected.valueDraft;
     gallerySearch = "";
-    const exact = GallerySearchCore.matchingValues(
-      inspected.filterKey,
-      inspected.valueDraft,
-      leagueGameTypePresent,
-    );
+    const exact = GallerySearchCore.matchingValues(inspected.filterId, inspected.valueDraft);
     if (exact.length === 1 && inspected.valueDraft.trim()) {
       const draft = inspected.valueDraft.trim().toLowerCase();
-      if (draft === exact[0].label.toLowerCase() || draft === exact[0].value) {
-        applyGallerySearchToken(inspected.filterKey, exact[0].value, { render: false });
+      if (draft === exact[0].label.toLowerCase() || draft === exact[0].value.toLowerCase()) {
+        applyGallerySearchToken(inspected.filterId, exact[0].value, { render: false });
         scheduleGallerySearchRender();
         return;
       }
@@ -327,7 +341,10 @@ function onGallerySearchInput() {
     scheduleGallerySearchRender();
     return;
   }
-  gallerySearch = inspected.kind === "query" ? inspected.remainder.trim().toLowerCase() : "";
+  // Keep free-text filtering active even when input is a partial facet prefix (e.g. "ma" or "team").
+  gallerySearch = (inspected.kind === "query" || inspected.kind === "filters")
+    ? inspected.remainder.trim().toLowerCase()
+    : "";
   updateGallerySearchMenu();
   scheduleGallerySearchRender();
 }
@@ -365,7 +382,7 @@ function onGallerySearchKeydown(ev) {
   if (ev.key === "Backspace" && $("gallery-search").value === "" && gallerySearchToken) {
     ev.preventDefault();
     if (gallerySearchToken.value) {
-      applyGallerySearchToken(gallerySearchToken.key, null);
+      applyGallerySearchToken(gallerySearchToken.id || gallerySearchToken.key, null);
     } else {
       clearGallerySearchToken({ render: true });
       updateGallerySearchMenu();
@@ -388,16 +405,16 @@ function filterGalleryClips(clips, { groupName = "" } = {}) {
       && kind !== galleryFilter) continue;
     if (galleryFilter === "favorite" && !c.favorite) continue;
     if (galleryFilter === "marked" && !galleryClipMarkerCount(c)) continue;
-    if (galleryGameType !== "all") {
-      const category = c.game && c.game.id === "league_of_legends"
-        ? (c.game.queue && c.game.queue.category || "unknown")
-        : null;
-      if (category !== galleryGameType) continue;
+    if (typeof gallerySearchToken !== "undefined" && gallerySearchToken && gallerySearchToken.value) {
+      if (!GallerySearchCore.clipMatchesFacet(c, gallerySearchToken)) continue;
     }
     if (gallerySearch) {
       const champ = c.markers && c.markers.player_summary ? c.markers.player_summary.champion_name : "";
       const queue = c.game && c.game.queue ? c.game.queue.label : "";
-      const hay = `${groupName} ${clipDisplayTitle(c)} ${c.name} ${champ} ${c.session || ""} ${c.game ? c.game.name : ""} ${queue}`.toLowerCase();
+      const pluginExtras = typeof GallerySearchCore !== "undefined"
+        ? GallerySearchCore.clipSearchHaystackExtras(c)
+        : "";
+      const hay = `${groupName} ${clipDisplayTitle(c)} ${c.name} ${champ} ${c.session || ""} ${c.game ? c.game.name : ""} ${queue} ${pluginExtras}`.toLowerCase();
       if (!hay.includes(gallerySearch)) continue;
     }
     items.push(c);
@@ -598,7 +615,7 @@ function renderClips() {
     loadCloudClips();
     return;
   }
-  syncLeagueGameTypeFilter();
+  syncGallerySearchFacets();
   beginBoundedGalleryRender();
   pruneLocalPosterCache(clipsCache);
   const allLibraryGroups = localGroups();
@@ -613,8 +630,9 @@ function renderClips() {
   const lastGroup = groups[groups.length - 1];
   const firstItems = firstGroup && firstGroup.clips || [];
   const lastItems = lastGroup && lastGroup.clips || [];
+  const tokenId = GallerySearchCore.tokenIdentity(gallerySearchToken);
   const identity = groupedGalleryIdentity(
-    `local|${galleryFilter}|${galleryGameType}|${gallerySort}|${galleryGroup}|${gallerySearch}|${libraryGroups.map((group) => `${group.name}:${group.members.map((clip) => clip.group.order).join(",")}`).join("|")}`,
+    `local|${galleryFilter}|${tokenId}|${gallerySort}|${galleryGroup}|${gallerySearch}|${libraryGroups.map((group) => `${group.name}:${group.members.map((clip) => clip.group.order).join(",")}`).join("|")}`,
     items.length,
     firstItems[0],
     lastItems[lastItems.length - 1],

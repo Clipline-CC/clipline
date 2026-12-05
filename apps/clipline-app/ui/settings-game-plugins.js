@@ -837,6 +837,7 @@ function syncGamePluginCatalog(nextPlugins) {
     settingsDraft = settingsWithGamePluginDefaults(settingsDraft);
     settingsIndicatorBaseline = settingsWithGamePluginDefaults(settingsIndicatorBaseline);
     renderGamePlugins();
+    if (typeof syncGallerySearchFacets === "function") syncGallerySearchFacets();
     if (gamePluginSettingsDialogPluginId && !gamePluginSettingsDialogPlugin()) {
       hideGamePluginSettingsDialog();
     } else if (gamePluginSettingsDialogPluginId) {

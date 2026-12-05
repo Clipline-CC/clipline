@@ -8,6 +8,7 @@ fn context() -> Context {
     .unwrap();
     for source in [
         include_str!("../ui/gallery-window-core.js"),
+        include_str!("../ui/gallery-search-core.js"),
         include_str!("../ui/library.js"),
         include_str!("../ui/library-cards.js"),
         include_str!("../ui/library-gallery.js"),
@@ -35,7 +36,7 @@ fn split_gallery_sorts_and_paginates_groups_with_clips() {
     let mut ctx = context();
     ctx.eval(Source::from_bytes(
         r#"
-        var galleryFilter = 'all', galleryGameType = 'all', gallerySearch = '';
+        var galleryFilter = 'all', gallerySearchToken = null, gallerySearch = '';
         var gallerySort = 'marks', galleryGroup = 'game';
         function clipMarkers(c) { return c.markers || []; }
         clipsCache = [
@@ -109,4 +110,51 @@ fn reordering_back_does_not_reuse_a_deleted_compilation() {
         .eval(Source::from_bytes("completed"))
         .unwrap()
         .to_boolean());
+}
+
+#[test]
+fn grouped_gallery_filters_members_by_dynamic_plugin_facet() {
+    let mut ctx = context();
+    ctx.eval(Source::from_bytes(
+        r#"
+        var galleryFilter = 'all', gallerySearch = '';
+        var gallerySort = 'new', galleryGroup = 'game';
+        function clipMarkers(c) { return c.markers || []; }
+        clipsCache = [
+            {
+                path: 'C:/mirage.mp4',
+                group: { name: 'Mirage Highlights', order: 0 },
+                game: { name: 'Counter-Strike 2' },
+                modified_unix: 20,
+                size_mb: 10,
+                plugin_summary: {
+                    producer_id: 'cs2',
+                    game_key: 'cs2',
+                    game_name: 'Counter-Strike 2',
+                    facets: [{ key: 'map', label: 'Map', value: 'de_mirage', value_label: 'Mirage' }]
+                }
+            },
+            {
+                path: 'C:/inferno.mp4',
+                group: { name: 'Inferno Highlights', order: 0 },
+                game: { name: 'Counter-Strike 2' },
+                modified_unix: 10,
+                size_mb: 10,
+                plugin_summary: {
+                    producer_id: 'cs2',
+                    game_key: 'cs2',
+                    game_name: 'Counter-Strike 2',
+                    facets: [{ key: 'map', label: 'Map', value: 'de_inferno', value_label: 'Inferno' }]
+                }
+            }
+        ];
+        GallerySearchCore.setRegistry(GallerySearchCore.buildRegistry([], clipsCache));
+        var gallerySearchToken = { id: 'cs2::map', producerId: 'cs2', key: 'map', value: 'de_mirage' };
+        var visible = visibleLocalGroups();
+        if (visible.length !== 1 || visible[0].name !== 'Mirage Highlights') {
+            throw 'expected only Mirage Highlights group under cs2::map=de_mirage, got ' + JSON.stringify(visible);
+        }
+    "#,
+    ))
+    .unwrap();
 }
