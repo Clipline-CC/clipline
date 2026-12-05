@@ -852,13 +852,19 @@ function pluginForGameId(gameId) {
 }
 
 function pluginForClip(clip) {
+  const v1ProducerId = (clip && clip.plugin_data_v1 && typeof clip.plugin_data_v1.producer_id === "string"
+    ? clip.plugin_data_v1.producer_id.trim()
+    : "")
+    || (clip && clip.plugin_summary && typeof clip.plugin_summary.producer_id === "string"
+      ? clip.plugin_summary.producer_id.trim()
+      : "");
+  if (v1ProducerId) return pluginForGameId(v1ProducerId);
   const gameId = clip && clip.game && clip.game.id;
   if (clip && customGameForRecordedGame(clip.game)) return null;
   return gameId ? pluginForGameId(gameId) : null;
 }
 
 function pluginPresentationForClip(clip) {
-  if (!gameReviewEnabledForClip(clip)) return null;
   const plugin = pluginForClip(clip);
   return plugin && plugin.presentation ? plugin.presentation : null;
 }
@@ -868,6 +874,7 @@ function currentPluginPresentation() {
 }
 
 function pluginGalleryPolicy(clip) {
+  if (!gameReviewEnabledForClip(clip)) return null;
   const presentation = pluginPresentationForClip(clip);
   return presentation && presentation.gallery ? presentation.gallery : null;
 }

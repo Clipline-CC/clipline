@@ -1,4 +1,4 @@
-// Library: game event/play rails, metadata panel.
+// Library: unified review side rail (group, events, intervals) and generic metadata panel.
 var activeGameEventIndex = -1;
 var selectedGameEventIndex = -1;
 var selectedGameEventTime = null;
@@ -13,9 +13,10 @@ var gamePlayRows = [];
 
 function eventRailPolicy(clip) {
   if (activeGroupName) return { enabled: true, group: true, title: "group clips" };
+  if (!clip || !gameReviewEnabledForClip(clip)) return { enabled: false };
   const presentation = pluginPresentationForClip(clip);
   if (presentation && presentation.event_rail) return presentation.event_rail;
-  if (clip && clip.plugin_data_v1 && Array.isArray(clip.plugin_data_v1.markers) && clip.plugin_data_v1.markers.length) {
+  if (clip.plugin_data_v1 && Array.isArray(clip.plugin_data_v1.markers) && clip.plugin_data_v1.markers.length) {
     return { enabled: true, plugin: true, title: "Match events" };
   }
   return null;
@@ -23,28 +24,28 @@ function eventRailPolicy(clip) {
 
 function playRailPolicy(clip) {
   if (activeGroupName) return { enabled: false };
+  if (!clip || !gameReviewEnabledForClip(clip)) return { enabled: false };
   const presentation = pluginPresentationForClip(clip);
   if (presentation && presentation.play_rail) return presentation.play_rail;
   // Keep .review-body's 2-column grid single-rail: when Match events is active,
-  // do not also open the second rail underneath the video stage.
+  // do not also open intervals in the side rail.
   const eventRail = eventRailPolicy(clip);
   if (eventRail && eventRail.enabled && clipMatchEventMarkers(clip).length) {
     return { enabled: false };
   }
-  if (clip && clip.plugin_data_v1 && Array.isArray(clip.plugin_data_v1.intervals) && clip.plugin_data_v1.intervals.length) {
-    return { enabled: true, plugin: true, title: "Rounds" };
+  if (clip.plugin_data_v1 && Array.isArray(clip.plugin_data_v1.intervals) && clip.plugin_data_v1.intervals.length) {
+    return { enabled: true, plugin: true, title: "Intervals" };
   }
   return null;
 }
 
 function metadataPanelPolicy(clip) {
   if (activeGroupName) return { enabled: false };
+  if (!clip || !gameReviewEnabledForClip(clip)) return { enabled: false };
   const presentation = pluginPresentationForClip(clip);
   if (presentation && presentation.metadata_panel) return presentation.metadata_panel;
   if (
-    clip
-    && clip.plugin_data_v1
-    && gameReviewEnabledForClip(clip)
+    clip.plugin_data_v1
     && (clip.plugin_data_v1.partial
       || (Array.isArray(clip.plugin_data_v1.metadata_groups) && clip.plugin_data_v1.metadata_groups.length))
   ) {
@@ -54,18 +55,15 @@ function metadataPanelPolicy(clip) {
 }
 
 function syncReviewSideRailLayout() {
-  const eventRail = $("game-event-rail");
-  const playRail = $("game-play-rail");
-  const reviewBody = eventRail
-    ? eventRail.closest(".review-body")
-    : (playRail ? playRail.closest(".review-body") : null);
+  const rail = $("review-side-rail");
+  const reviewBody = rail ? rail.closest(".review-body") : null;
   if (!reviewBody) return;
-  const eventVisible = eventRail && !eventRail.hidden;
-  const playVisible = playRail && !playRail.hidden;
-  reviewBody.classList.toggle("has-event-rail", Boolean(eventVisible || playVisible));
+  const visible = Boolean(rail && !rail.hidden);
+  const collapsible = Boolean(visible && rail.dataset.railMode !== "intervals");
+  reviewBody.classList.toggle("has-event-rail", visible);
   reviewBody.classList.toggle(
     "event-rail-collapsed",
-    Boolean(eventVisible && !playVisible && gameEventRailCollapsed),
+    Boolean(collapsible && gameEventRailCollapsed),
   );
 }
 
@@ -195,13 +193,18 @@ function renderGroupClipRail() {
   const group = activeGroup();
   if (!group) return;
   activeGameEventIndex = -1;
-  const rail = $("game-event-rail");
-  const list = $("game-event-list");
+  const rail = $("review-side-rail");
+  const toggle = $("review-side-rail-toggle");
+  const list = $("review-side-rail-list");
+  rail.dataset.railMode = "group";
   rail.classList.add("group-clip-rail");
-  $("game-event-rail-title").textContent = group.name;
-  $("game-event-rail-summary").textContent = `${group.members.length} clip${group.members.length === 1 ? "" : "s"} · drag to reorder`;
+  rail.classList.remove("game-play-rail");
+  if (toggle) toggle.hidden = false;
+  $("review-side-rail-title").textContent = group.name;
+  $("review-side-rail-summary").textContent = `${group.members.length} clip${group.members.length === 1 ? "" : "s"} · drag to reorder`;
   list.replaceChildren();
   gameEventRows = [];
+  gamePlayRows = [];
   group.members.forEach((clip, index) => {
     const item = document.createElement("li");
     item.className = "group-clip-row";
@@ -281,102 +284,227 @@ function renderGroupClipRail() {
   syncGroupClipRail();
 }
 
-function renderGameEventRail(clip = currentClip) {
-  const rail = $("game-event-rail");
-  const title = $("game-event-rail-title");
-  const summary = $("game-event-rail-summary");
-  const list = $("game-event-list");
-  const presentation = pluginPresentationForClip(clip);
-  const eventRail = eventRailPolicy(clip);
-  const markers = clipMatchEventMarkers(clip);
+function renderReviewSideRail(clip = currentClip) {
+  const rail = $("review-side-rail");
+  const toggle = $("review-side-rail-toggle");
+  const title = $("review-side-rail-title");
+  const summary = $("review-side-rail-summary");
+  const list = $("review-side-rail-list");
   activeGameEventIndex = -1;
+  activeGamePlayIndex = -1;
   clearGameEventSelection();
+  clearGamePlaySelection();
+  if (!rail || !title || !summary || !list) return;
   list.querySelectorAll("img").forEach((img) => { img.src = ""; });
-  if (eventRail && eventRail.group) {
+
+  const presentation = pluginPresentationForClip(clip);
+  const reviewEnabled = gameReviewEnabledForClip(clip);
+  const reviewSettings = gameReviewSettingsForClip(clip);
+  const duration = clip && Number.isFinite(clip.duration_s)
+    ? clip.duration_s
+    : (clip && clip.markers && Number.isFinite(clip.markers.duration_s) ? clip.markers.duration_s : 0);
+  const group = typeof activeGroup === "function" ? activeGroup() : null;
+  const railModel = PlayerCore.resolveReviewRail(clip, {
+    activeGroup: group,
+    reviewEnabled,
+    reviewSettings,
+    presentation,
+    duration,
+    markers: clipMatchEventMarkers(clip),
+    plays: clipPlays(clip),
+    data_dragon: presentation && presentation.data_dragon,
+  });
+
+  if (railModel.mode === "group") {
     renderGroupClipRail();
     return;
   }
+
   rail.classList.remove("group-clip-rail");
-  if (!eventRail || !eventRail.enabled || !markers.length) {
+  if (railModel.mode === "none" || !railModel.items.length) {
+    rail.dataset.railMode = "none";
     rail.hidden = true;
-    rail.classList.remove("is-collapsed");
-    syncReviewSideRailLayout();
+    rail.classList.remove("is-collapsed", "game-play-rail");
+    if (toggle) toggle.hidden = true;
     title.textContent = "";
     summary.textContent = "";
     list.replaceChildren();
     gameEventRows = [];
+    gamePlayRows = [];
+    syncReviewSideRailLayout();
     return;
   }
-  title.textContent = eventRail.title || (clip && clip.game ? `${clip.game.name} events` : "Game events");
-  summary.textContent = markerSummary(markers);
+
+  title.textContent = railModel.title;
+  summary.textContent = railModel.summary;
   list.replaceChildren();
   gameEventRows = [];
-  const playerSummary = clip && clip.markers ? clip.markers.player_summary : null;
-  markers.forEach((marker, index) => {
-    const item = document.createElement("li");
-    const button = document.createElement("button");
-    const view = gameEventRailItem(marker, playerSummary, presentation, {
-      data_dragon: presentation && presentation.data_dragon,
-    });
-    button.type = "button";
-    button.setAttribute("data-game-event-index", String(index));
-    button.setAttribute("data-game-event-time", String(marker.t_s || 0));
-    button.className = `marker-${view.category} game-event-row-${view.allegiance || "neutral"}`;
-    const time = document.createElement("span");
-    time.className = "game-event-time";
-    time.textContent = fmtDur(marker.t_s || 0);
-    button.title = markerDisplayLabel(marker, presentation);
-    if (view.layout === "duel" && view.actor && view.victim) {
-      button.classList.add("game-event-duel");
-      button.append(
-        time,
-        gameEventPortrait(view.actor),
-        gameEventIcon(view, marker, presentation),
-        gameEventPortrait(view.victim),
-      );
-    } else if (view.layout === "actor_event") {
-      const icon = gameEventIcon(view, marker, presentation);
-      icon.classList.add("game-event-objective-icon");
-      button.classList.add("game-event-actor-event");
-      if (view.actor) {
+  gamePlayRows = [];
+
+  if (railModel.mode === "events") {
+    rail.dataset.railMode = "events";
+    rail.classList.remove("game-play-rail");
+    if (toggle) toggle.hidden = false;
+    railModel.items.forEach(({ marker, view }, index) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("data-game-event-index", String(index));
+      button.setAttribute("data-game-event-time", String(marker.t_s || 0));
+      button.className = `marker-${view.category} game-event-row-${view.allegiance || "neutral"}`;
+      const time = document.createElement("span");
+      time.className = "game-event-time";
+      time.textContent = fmtDur(marker.t_s || 0);
+      button.title = markerDisplayLabel(marker, presentation);
+      if (view.layout === "duel" && view.actor && view.victim) {
+        button.classList.add("game-event-duel");
         button.append(
           time,
           gameEventPortrait(view.actor),
-          icon,
+          gameEventIcon(view, marker, presentation),
+          gameEventPortrait(view.victim),
         );
+      } else if (view.layout === "actor_event") {
+        const icon = gameEventIcon(view, marker, presentation);
+        icon.classList.add("game-event-objective-icon");
+        button.classList.add("game-event-actor-event");
+        if (view.actor) {
+          button.append(
+            time,
+            gameEventPortrait(view.actor),
+            icon,
+          );
+        } else {
+          const label = document.createElement("span");
+          label.className = "game-event-label";
+          label.textContent = view.text || markerEventText(marker, presentation);
+          button.append(time, label, icon);
+        }
       } else {
         const label = document.createElement("span");
         label.className = "game-event-label";
         label.textContent = view.text || markerEventText(marker, presentation);
-        button.append(time, label, icon);
+        button.append(time, label);
       }
+      button.addEventListener("click", () => {
+        const markerTime = marker.t_s || 0;
+        selectGameEvent(index, markerTime);
+        seekTo(markerTime - MARKER_LEAD_S, { keepGameEventSelection: true });
+        video.play().catch(() => syncPlayState());
+      });
+      gameEventRows.push(button);
+      item.appendChild(button);
+      list.appendChild(item);
+    });
+    rail.hidden = false;
+    syncReviewSideRailLayout();
+    setGameEventRailCollapsed(gameEventRailCollapsed);
+    return;
+  }
+
+  // Intervals mode (native osu! plays or plugin_data v1 intervals).
+  rail.dataset.railMode = "intervals";
+  rail.classList.remove("is-collapsed");
+  rail.classList.add("game-play-rail");
+  if (toggle) toggle.hidden = true;
+  railModel.items.forEach((entry, index) => {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("data-game-play-index", String(index));
+    button.setAttribute("data-game-play-time", String(entry.start || 0));
+    button.title = entry.tooltip || entry.title;
+    const thumbnail = document.createElement("span");
+    thumbnail.className = "game-play-thumb";
+    if (entry.coverUrl) {
+      const image = document.createElement("img");
+      image.src = entry.coverUrl;
+      image.alt = "";
+      image.loading = "lazy";
+      image.decoding = "async";
+      image.addEventListener("error", () => {
+        image.remove();
+        thumbnail.textContent = entry.fallbackThumb || "◆";
+      }, { once: true });
+      thumbnail.appendChild(image);
     } else {
-      const label = document.createElement("span");
-      label.className = "game-event-label";
-      label.textContent = view.text || markerEventText(marker, presentation);
-      button.append(time, label);
+      thumbnail.textContent = entry.fallbackThumb || "◆";
     }
+    const text = document.createElement("span");
+    text.className = "game-play-body";
+    const playTitleEl = document.createElement("span");
+    playTitleEl.className = "game-play-title";
+    const song = document.createElement("span");
+    song.className = "game-play-song";
+    song.textContent = entry.title;
+    playTitleEl.appendChild(song);
+    if (entry.difficulty) {
+      const difficulty = document.createElement("span");
+      difficulty.className = "game-play-difficulty";
+      difficulty.textContent = `[${entry.difficulty}]`;
+      playTitleEl.appendChild(difficulty);
+    }
+    if (entry.mods) {
+      const mods = document.createElement("span");
+      mods.className = "game-play-mods";
+      mods.textContent = entry.mods;
+      playTitleEl.appendChild(mods);
+    }
+    if (entry.starRating) {
+      const starRating = document.createElement("span");
+      starRating.className = "game-play-stars";
+      starRating.textContent = entry.starRating;
+      playTitleEl.appendChild(starRating);
+    }
+    const meta = document.createElement("span");
+    meta.className = "game-play-meta";
+    meta.textContent = entry.meta || entry.time;
+    text.append(playTitleEl, meta);
+    if (entry.url) {
+      const safeUrl = PlayerCore.safeExternalHttpsUrl(entry.url);
+      if (safeUrl) {
+        const linkBtn = document.createElement("button");
+        linkBtn.type = "button";
+        linkBtn.className = "plugin-external-link";
+        linkBtn.textContent = "Open link";
+        linkBtn.title = safeUrl;
+        linkBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          invoke("open_plugin_external_url", { url: safeUrl }).catch((error) => {
+            $("error").textContent = String(error);
+          });
+        });
+        text.appendChild(linkBtn);
+      }
+    }
+    button.append(thumbnail, text);
     button.addEventListener("click", () => {
-      const markerTime = marker.t_s || 0;
-      selectGameEvent(index, markerTime);
-      seekTo(markerTime - MARKER_LEAD_S, { keepGameEventSelection: true });
+      selectGamePlay(index, entry.start, entry.end);
+      seekTo(entry.start, { keepGamePlaySelection: true });
       video.play().catch(() => syncPlayState());
     });
-    gameEventRows.push(button);
+    button.addEventListener("contextmenu", (ev) => {
+      showGamePlayContextMenu(ev, {
+        title: entry.title,
+        range: entry.exportRange,
+      });
+    });
+    gamePlayRows.push(button);
     item.appendChild(button);
     list.appendChild(item);
   });
   rail.hidden = false;
   syncReviewSideRailLayout();
-  setGameEventRailCollapsed(gameEventRailCollapsed);
+  syncGamePlayRail(video.currentTime || 0, { force: true });
 }
 
 function setGameEventRailCollapsed(collapsed) {
   gameEventRailCollapsed = Boolean(collapsed);
-  const rail = $("game-event-rail");
-  const toggle = $("game-event-rail-toggle");
+  const rail = $("review-side-rail");
+  const toggle = $("review-side-rail-toggle");
   if (!rail) return;
-  rail.classList.toggle("is-collapsed", gameEventRailCollapsed);
+  const collapsible = !rail.dataset || rail.dataset.railMode !== "intervals";
+  rail.classList.toggle("is-collapsed", Boolean(collapsible && gameEventRailCollapsed));
   syncReviewSideRailLayout();
   if (toggle) {
     const policy = eventRailPolicy(currentClip);
@@ -392,9 +520,10 @@ function setGameEventRailCollapsed(collapsed) {
 }
 
 function syncGameEventRail(currentTime = video.currentTime || 0, options = {}) {
-  const rail = $("game-event-rail");
+  const rail = $("review-side-rail");
   if (!rail || rail.hidden || rail.classList.contains("is-collapsed")
-      || rail.classList.contains("group-clip-rail")) return;
+      || rail.classList.contains("group-clip-rail")
+      || (rail.dataset && rail.dataset.railMode && rail.dataset.railMode !== "events")) return;
   if (!gameEventRows.length) return;
   const markers = cachedMatchEventMarkers();
   const selectedIndex = selectedGameEventIndexForTime(currentTime);
@@ -413,197 +542,13 @@ function setReviewItemActive(item, active) {
   item.setAttribute("aria-current", String(active));
 }
 
-function renderGamePlayRail(clip = currentClip) {
-  const rail = $("game-play-rail");
-  const title = $("game-play-rail-title");
-  const summary = $("game-play-rail-summary");
-  const list = $("game-play-list");
-  const playRail = playRailPolicy(clip);
-  const plays = clipPlays(clip);
-  activeGamePlayIndex = -1;
-  clearGamePlaySelection();
-  if (!rail || !title || !summary || !list) return;
-  list.querySelectorAll("img").forEach((img) => { img.src = ""; });
-  if (!playRail || !playRail.enabled || (!plays.length && !playRail.plugin)) {
-    rail.hidden = true;
-    title.textContent = "Set plays";
-    summary.textContent = "";
-    list.replaceChildren();
-    gamePlayRows = [];
-    syncReviewSideRailLayout();
-    return;
-  }
-
-  const duration = clip && Number.isFinite(clip.duration_s)
-    ? clip.duration_s
-    : (clip && clip.markers && Number.isFinite(clip.markers.duration_s) ? clip.markers.duration_s : 0);
-
-  if (playRail.plugin) {
-    const intervals = PlayerCore.pluginReviewIntervals(clip && clip.plugin_data_v1, duration);
-    if (!intervals.length) {
-      rail.hidden = true;
-      list.replaceChildren();
-      gamePlayRows = [];
-      syncReviewSideRailLayout();
-      return;
-    }
-    title.textContent = playRail.title || "Rounds";
-    summary.textContent = `${intervals.length} ${intervals.length === 1 ? "round" : "rounds"}`;
-    list.replaceChildren();
-    gamePlayRows = [];
-    intervals.forEach((iv, index) => {
-      const item = document.createElement("li");
-      const button = document.createElement("button");
-      button.type = "button";
-      button.setAttribute("data-game-play-index", String(index));
-      button.setAttribute("data-game-play-time", String(iv.start || 0));
-      button.title = [iv.title, iv.details, `${fmtTenths(iv.start)}-${fmtTenths(iv.end)}`].filter(Boolean).join("\n");
-      const thumbnail = document.createElement("span");
-      thumbnail.className = "game-play-thumb";
-      if (iv.imageUrl) {
-        const image = document.createElement("img");
-        image.src = iv.imageUrl;
-        image.alt = "";
-        image.loading = "lazy";
-        image.decoding = "async";
-        image.addEventListener("error", () => {
-          image.remove();
-          thumbnail.textContent = "◆";
-        }, { once: true });
-        thumbnail.appendChild(image);
-      } else {
-        thumbnail.textContent = "◆";
-      }
-      const text = document.createElement("span");
-      text.className = "game-play-body";
-      const playTitleEl = document.createElement("span");
-      playTitleEl.className = "game-play-title";
-      const heading = document.createElement("span");
-      heading.className = "game-play-song";
-      heading.textContent = iv.title;
-      playTitleEl.appendChild(heading);
-      const meta = document.createElement("span");
-      meta.className = "game-play-meta";
-      meta.textContent = iv.details || `${fmtTenths(iv.start)}-${fmtTenths(iv.end)}`;
-      text.append(playTitleEl, meta);
-      if (iv.url) {
-        const safeUrl = PlayerCore.safeExternalHttpsUrl(iv.url);
-        if (safeUrl) {
-          const linkBtn = document.createElement("button");
-          linkBtn.type = "button";
-          linkBtn.className = "plugin-external-link";
-          linkBtn.textContent = "Open link";
-          linkBtn.title = safeUrl;
-          linkBtn.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            invoke("open_plugin_external_url", { url: safeUrl }).catch((error) => {
-              $("error").textContent = String(error);
-            });
-          });
-          text.appendChild(linkBtn);
-        }
-      }
-      button.append(thumbnail, text);
-      button.addEventListener("click", () => {
-        selectGamePlay(index, iv.start, iv.end);
-        seekTo(iv.start, { keepGamePlaySelection: true });
-        video.play().catch(() => syncPlayState());
-      });
-      button.addEventListener("contextmenu", (ev) => {
-        const exportRange = playExportRange(iv);
-        showGamePlayContextMenu(ev, {
-          title: iv.title,
-          range: exportRange,
-        });
-      });
-      gamePlayRows.push(button);
-      item.appendChild(button);
-      list.appendChild(item);
-    });
-    rail.hidden = false;
-    syncReviewSideRailLayout();
-    syncGamePlayRail(video.currentTime || 0, { force: true });
-    return;
-  }
-  title.textContent = playRail.title || "Set plays";
-  summary.textContent = playSummary(plays);
-  list.replaceChildren();
-  gamePlayRows = [];
-  playBlocks(plays, duration).forEach((play, index) => {
-    const view = playRailItem(play.play);
-    const item = document.createElement("li");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.setAttribute("data-game-play-index", String(index));
-    button.setAttribute("data-game-play-time", String(play.start || 0));
-    button.title = [view.title, view.meta, view.time].filter(Boolean).join("\n");
-    const thumbnail = document.createElement("span");
-    thumbnail.className = "game-play-thumb";
-    if (view.coverUrl) {
-      const image = document.createElement("img");
-      image.src = view.coverUrl;
-      image.alt = "";
-      image.loading = "lazy";
-      image.decoding = "async";
-      thumbnail.appendChild(image);
-    } else {
-      thumbnail.textContent = "osu!";
-    }
-    const text = document.createElement("span");
-    text.className = "game-play-body";
-    const playTitleEl = document.createElement("span");
-    playTitleEl.className = "game-play-title";
-    const song = document.createElement("span");
-    song.className = "game-play-song";
-    song.textContent = view.artistTitle || view.title;
-    playTitleEl.appendChild(song);
-    if (view.difficulty) {
-      const difficulty = document.createElement("span");
-      difficulty.className = "game-play-difficulty";
-      difficulty.textContent = `[${view.difficulty}]`;
-      playTitleEl.appendChild(difficulty);
-    }
-    if (view.mods) {
-      const mods = document.createElement("span");
-      mods.className = "game-play-mods";
-      mods.textContent = view.mods;
-      playTitleEl.appendChild(mods);
-    }
-    if (view.starRating) {
-      const starRating = document.createElement("span");
-      starRating.className = "game-play-stars";
-      starRating.textContent = view.starRating;
-      playTitleEl.appendChild(starRating);
-    }
-    const meta = document.createElement("span");
-    meta.className = "game-play-meta";
-    meta.textContent = view.meta || view.time;
-    text.append(playTitleEl, meta);
-    button.append(thumbnail, text);
-    button.addEventListener("click", () => {
-      selectGamePlay(index, play.start, play.end);
-      seekTo(play.start, { keepGamePlaySelection: true });
-      video.play().catch(() => syncPlayState());
-    });
-    button.addEventListener("contextmenu", (ev) => {
-      const exportRange = playExportRange(play.play);
-      showGamePlayContextMenu(ev, {
-        title: view.artistTitle || view.title,
-        range: exportRange ? { start: play.start, end: play.end } : null,
-      });
-    });
-    gamePlayRows.push(button);
-    item.appendChild(button);
-    list.appendChild(item);
-  });
-  rail.hidden = false;
-  syncReviewSideRailLayout();
-  syncGamePlayRail(video.currentTime || 0, { force: true });
-}
-
 function syncGamePlayRail(currentTime = video.currentTime || 0, options = {}) {
-  const rail = $("game-play-rail");
-  const railVisible = Boolean(rail && !rail.hidden);
+  const rail = $("review-side-rail");
+  const railVisible = Boolean(
+    rail
+    && !rail.hidden
+    && (!rail.dataset || !rail.dataset.railMode || rail.dataset.railMode === "intervals")
+  );
   const hasTimelineBlocks = typeof timelinePlayBlocks !== "undefined" && timelinePlayBlocks.size > 0;
   if (!railVisible && !hasTimelineBlocks) return;
   const selectedIndex = selectedGamePlayIndexForTime(currentTime, options);
@@ -648,14 +593,34 @@ function renderMetadataIcon(entry, className) {
   return icon;
 }
 
-function renderMetadataIconList(field) {
+function renderMetadataIconList(group) {
+  const layout = group.layout === "stack" ? "stack" : "row";
   const list = document.createElement("div");
-  list.className = `game-metadata-icons ${field.type}`;
-  list.setAttribute("aria-label", field.label || field.type);
-  for (const entry of field.items || []) {
+  list.className = `game-metadata-icons layout-${layout}`;
+  list.setAttribute("aria-label", group.label || "Metadata icons");
+  for (const entry of group.items || []) {
     list.appendChild(renderMetadataIcon(entry, "game-metadata-icon"));
   }
   return list;
+}
+
+function renderMetadataFieldNode(entry, typeClass) {
+  const item = document.createElement("div");
+  item.className = `game-metadata-field ${typeClass}`;
+  if (entry.label) {
+    const label = document.createElement("strong");
+    label.textContent = entry.label;
+    item.appendChild(label);
+  }
+  const value = document.createElement("span");
+  value.textContent = entry.value;
+  item.appendChild(value);
+  if (entry.secondary) {
+    const secondary = document.createElement("small");
+    secondary.textContent = entry.secondary;
+    item.appendChild(secondary);
+  }
+  return item;
 }
 
 function renderGameMetadataPanel(clip = currentClip) {
@@ -668,60 +633,57 @@ function renderGameMetadataPanel(clip = currentClip) {
   }
   const presentation = pluginPresentationForClip(clip);
   const metadataPanel = metadataPanelPolicy(clip);
-  const summary = clip && clip.markers ? clip.markers.player_summary : null;
-  const fields = metadataPanel && metadataPanel.plugin
-    ? PlayerCore.pluginMetadataFields(clip && clip.plugin_data_v1)
-    : (metadataPanel && metadataPanel.fields
-      ? playerSummaryFields(summary, metadataPanel.fields, {
-        data_dragon: presentation && presentation.data_dragon,
-      })
-      : []);
-  if (!metadataPanel || !metadataPanel.enabled || !fields.length) {
+  const groups = PlayerCore.resolveMetadataGroups(clip, presentation, {
+    reviewEnabled: gameReviewEnabledForClip(clip),
+    groupMode: Boolean(activeGroupName),
+    data_dragon: presentation && presentation.data_dragon,
+  });
+  if (!metadataPanel || !metadataPanel.enabled || !groups.length) {
     panel.hidden = true;
     fieldsRoot.replaceChildren();
     return;
   }
   fieldsRoot.replaceChildren();
-  for (const field of fields) {
-    if (field.type === "portrait") {
+  for (const group of groups) {
+    if (group.type === "portrait") {
       const portrait = document.createElement("div");
       portrait.className = "game-metadata-portrait";
-      portrait.title = field.value;
-      if (field.asset) {
+      portrait.title = group.value || "";
+      if (group.asset) {
         const img = document.createElement("img");
-        img.src = field.asset;
-        img.alt = field.value;
+        img.src = group.asset;
+        img.alt = group.value || "";
         img.addEventListener("error", () => {
           img.remove();
-          portrait.textContent = String(field.value || "?").slice(0, 2).toUpperCase();
+          portrait.textContent = String(group.value || "?").slice(0, 2).toUpperCase();
         }, { once: true });
         portrait.appendChild(img);
       } else {
-        portrait.textContent = String(field.value || "?").slice(0, 2).toUpperCase();
+        portrait.textContent = String(group.value || "?").slice(0, 2).toUpperCase();
       }
       fieldsRoot.appendChild(portrait);
+      if (group.secondary) {
+        fieldsRoot.appendChild(renderMetadataFieldNode({
+          label: "",
+          value: group.value || "",
+          secondary: group.secondary,
+        }, "portrait-meta"));
+      }
       continue;
     }
-    if (field.type === "summoner_spells" || field.type === "item_build") {
-      fieldsRoot.appendChild(renderMetadataIconList(field));
+    if (group.type === "icon_strip") {
+      fieldsRoot.appendChild(renderMetadataIconList(group));
       continue;
     }
-    const item = document.createElement("div");
-    item.className = `game-metadata-field ${field.type}`;
-    if (field.label) {
-      const label = document.createElement("strong");
-      label.textContent = field.label;
-      item.appendChild(label);
+    if (group.type === "stats" || group.type === "key_values") {
+      for (const entry of group.items || []) {
+        fieldsRoot.appendChild(renderMetadataFieldNode(entry, group.type));
+      }
+      continue;
     }
-    const value = document.createElement("span");
-    value.textContent = field.value;
-    item.appendChild(value);
-    if (field.secondary) {
-      const secondary = document.createElement("small");
-      secondary.textContent = field.secondary;
-      item.appendChild(secondary);
+    if (group.type === "partial_notice") {
+      fieldsRoot.appendChild(renderMetadataFieldNode(group, "partial_notice"));
     }
-    fieldsRoot.appendChild(item);
   }
   panel.hidden = false;
 }

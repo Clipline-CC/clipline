@@ -432,7 +432,10 @@ var activeTimelinePlayIndex = -1;
 function reviewTimelineData() {
   const path = currentClip?.path;
   const markers = currentClip?.markers;
-  const settings = gamePluginSettings[currentClip?.game?.id]?.review;
+  const producerId = typeof clipPluginProducerId === "function"
+    ? clipPluginProducerId(currentClip)
+    : (currentClip?.game?.id || "");
+  const settings = producerId ? gamePluginSettings[producerId]?.review : undefined;
   const presentation = currentPluginPresentation();
   const cached = cachedReviewTimelineData;
   if (cached && cached.path === path && cached.markers === markers

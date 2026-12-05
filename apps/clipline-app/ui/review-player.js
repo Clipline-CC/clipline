@@ -501,8 +501,7 @@ function suspendReviewPlayback({ renderGallery = true } = {}) {
   $("play-block-layer").replaceChildren();
   $("marker-layer").replaceChildren();
   renderAudioTrackPanel();
-  renderGameEventRail(null);
-  renderGamePlayRail(null);
+  renderReviewSideRail(null);
   renderGameMetadataPanel(null);
   if (renderGallery) renderClips();
 }
@@ -720,8 +719,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
   setTrim(0, clip.duration_s ?? (clip.markers ? clip.markers.duration_s : 0), { paint: false });
   applyTimelineEditorPreference({ paint: false });
   renderAudioTrackPanel();
-  renderGameEventRail(clip);
-  renderGamePlayRail(clip);
+  renderReviewSideRail(clip);
   applyView({ start: 0, span: 0 });
   renderGameMetadataPanel(clip);
   noteActivity();
@@ -742,8 +740,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
           if (detail.markers) clip.markers = detail.markers;
           clip.plugin_data_v1 = detail.plugin_data_v1 || null;
           cachedReviewTimelineData = null;
-          renderGameEventRail(clip);
-          renderGamePlayRail(clip);
+          renderReviewSideRail(clip);
           renderGameMetadataPanel(clip);
           renderPlayBlocks();
           renderMarkers();
@@ -786,8 +783,7 @@ function closeReview() {
   $("play-block-layer").replaceChildren();
   $("marker-layer").replaceChildren();
   renderAudioTrackPanel();
-  renderGameEventRail(null);
-  renderGamePlayRail(null);
+  renderReviewSideRail(null);
   renderGameMetadataPanel(null);
   renderClips();
   galleryScrollRoot().scrollTop = galleryScrollTopBeforeReview;

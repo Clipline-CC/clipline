@@ -1691,7 +1691,7 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
         .find("$(\"timeline-marker-list\").addEventListener")
         .unwrap();
     let end = main
-        .find("$(\"game-event-rail-toggle\").addEventListener")
+        .find("$(\"review-side-rail-toggle\").addEventListener")
         .unwrap();
     ctx.eval(Source::from_bytes(&main[start..end])).unwrap();
 
@@ -6746,5 +6746,396 @@ fn plugin_review_intervals_preserve_has_end_active_highlight_and_open_end_export
     assert_eq!(
         res,
         r#"{"closedHasEnd":true,"closedEnd":35,"closedActiveAt20":0,"closedExport":{"start":5,"end":35},"nonExpExport":null,"openHasEnd":false,"openEnd":52,"openActiveAt55":-1,"openActiveAtStart":2,"openExport":null,"catPlugin":"objective","catManifest":"structure"}"#
+    );
+}
+
+#[test]
+fn resolve_metadata_groups_unifies_legacy_league_and_plugin_v1_with_visibility_split() {
+    let mut ctx = player_core_context();
+    let res = eval_json(
+        &mut ctx,
+        r#"(() => {
+            const leaguePresentation = {
+                data_dragon: { version: "16.13.1" },
+                metadata_panel: {
+                    enabled: true,
+                    fields: [
+                        {
+                            type: "portrait",
+                            source: "player_summary.champion_name",
+                            label: "Champion",
+                            asset_provider: "riot_data_dragon_champion_square",
+                            asset_key_format: "data_dragon_champion"
+                        },
+                        {
+                            type: "summoner_spells",
+                            source: "player_summary.summoner_spells",
+                            label: "Summoner spells",
+                            asset_provider: "riot_data_dragon_summoner_spell"
+                        },
+                        { type: "kda", secondary: "kda_ratio" },
+                        {
+                            type: "item_build",
+                            source: "player_summary.items",
+                            label: "Build",
+                            asset_provider: "riot_data_dragon_item",
+                            max_items: 7
+                        }
+                    ]
+                }
+            };
+            const leagueClip = {
+                game: { id: "league_of_legends", name: "League of Legends" },
+                markers: {
+                    player_summary: {
+                        champion_name: "Ahri",
+                        kills: 11,
+                        deaths: 2,
+                        assists: 7,
+                        summoner_spells: [
+                            { name: "Ignite", asset_key: "SummonerDot" },
+                            { name: "Flash", asset_key: "SummonerFlash" }
+                        ],
+                        items: [
+                            { id: 1056, name: "Doran's Ring" },
+                            { id: 3020, name: "Sorcerer's Shoes" }
+                        ]
+                    }
+                }
+            };
+            const cs2Clip = {
+                game: { id: "cs2", name: "Counter-Strike 2" },
+                plugin_data_v1: {
+                    producer_id: "uninstalled_cs2_plugin",
+                    partial: true,
+                    metadata_groups: [
+                        {
+                            kind: "portrait",
+                            title: "Dain",
+                            subtitle: "CT · Mirage",
+                            stats: [{ label: "K/D/A", value: "21/14/5" }]
+                        },
+                        {
+                            kind: "icon_strip",
+                            title: "Loadout",
+                            items: [{ label: "AK-47", value: "ak47" }]
+                        },
+                        {
+                            kind: "key_values",
+                            entries: [{ label: "Mode", value: "Premier" }]
+                        }
+                    ]
+                }
+            };
+
+            const leagueGroups = PlayerCore.resolveMetadataGroups(leagueClip, leaguePresentation, {
+                reviewEnabled: true,
+                data_dragon: leaguePresentation.data_dragon
+            });
+            const cs2Uninstalled = PlayerCore.resolveMetadataGroups(cs2Clip, null, {
+                reviewEnabled: true
+            });
+            const leagueDisabled = PlayerCore.resolveMetadataGroups(leagueClip, leaguePresentation, {
+                reviewEnabled: false,
+                data_dragon: leaguePresentation.data_dragon
+            });
+            const cs2Disabled = PlayerCore.resolveMetadataGroups(cs2Clip, null, {
+                reviewEnabled: false
+            });
+            const cs2GroupMode = PlayerCore.resolveMetadataGroups(cs2Clip, null, {
+                reviewEnabled: true,
+                groupMode: true
+            });
+
+            return {
+                leagueTypes: leagueGroups.map((g) => g.type),
+                leagueLayouts: leagueGroups.filter((g) => g.type === "icon_strip").map((g) => g.layout),
+                leagueKda: leagueGroups.find((g) => g.type === "stats")?.items[0],
+                cs2Types: cs2Uninstalled.map((g) => g.type),
+                cs2PortraitSecondary: cs2Uninstalled.find((g) => g.type === "portrait")?.secondary,
+                cs2Stats: cs2Uninstalled.find((g) => g.type === "stats")?.items,
+                cs2KeyValues: cs2Uninstalled.find((g) => g.type === "key_values")?.items,
+                leagueDisabledLen: leagueDisabled.length,
+                cs2DisabledLen: cs2Disabled.length,
+                cs2GroupModeLen: cs2GroupMode.length
+            };
+        })()"#,
+    );
+    assert_eq!(
+        res,
+        r#"{"leagueTypes":["portrait","icon_strip","stats","icon_strip"],"leagueLayouts":["stack","row"],"leagueKda":{"label":"","value":"11/2/7","secondary":"9.00 KDA"},"cs2Types":["partial_notice","portrait","stats","icon_strip","key_values"],"cs2PortraitSecondary":"CT · Mirage","cs2Stats":[{"label":"K/D/A","value":"21/14/5"}],"cs2KeyValues":[{"label":"Mode","value":"Premier"}],"leagueDisabledLen":0,"cs2DisabledLen":0,"cs2GroupModeLen":0}"#
+    );
+}
+
+#[test]
+fn resolve_review_rail_unifies_group_events_and_intervals_with_parity_and_visibility() {
+    let mut ctx = player_core_context();
+    let res = eval_json(
+        &mut ctx,
+        r#"(() => {
+            const leaguePresentation = {
+                data_dragon: { version: "16.13.1" },
+                marker_kinds: {
+                    ChampionAssist: { category: "assist", rail: { layout: "duel", allegiance: "friendly" } },
+                    TurretKilled: { category: "structure", rail: { layout: "actor_event", allegiance: "actor_team" } }
+                },
+                event_rail: {
+                    enabled: true,
+                    title: "Match events",
+                    icons: {
+                        ChampionAssist: "assets/markers/assist.png",
+                        TurretKilled: "assets/event-rail/turret.png"
+                    },
+                    actor_icons: [
+                        { prefix: "Minion_T200", name: "Minion", asset: "assets/event-rail/minion-200.png" }
+                    ]
+                }
+            };
+            const leagueClip = {
+                duration_s: 60,
+                game: { id: "league_of_legends", name: "League of Legends" },
+                markers: {
+                    player_summary: {
+                        player_name: "Dain",
+                        champion_name: "Ahri",
+                        team: "ORDER",
+                        participants: [
+                            { player_name: "Dain", champion_name: "Ahri", team: "ORDER" },
+                            { player_name: "Ally", champion_name: "LeeSin", team: "ORDER" },
+                            { player_name: "Enemy", champion_name: "Yasuo", team: "CHAOS" }
+                        ]
+                    },
+                    markers: [
+                        { t_s: 12, kind: "ChampionAssist", actor: "Ally", victim: "Enemy", assisters: ["Dain"], involves_local_player: true },
+                        { t_s: 28, kind: "TurretKilled", actor: "Minion_T200LS29N0" }
+                    ]
+                }
+            };
+            const osuPresentation = {
+                play_rail: { enabled: true, title: "Set plays" }
+            };
+            const osuClip = {
+                duration_s: 120,
+                game: { id: "osu", name: "osu!" },
+                markers: {
+                    plays: [
+                        {
+                            external_id: "p1",
+                            t_start_s: 10,
+                            t_end_s: 70,
+                            artist: "Camellia",
+                            title: "Exit This Earth's Atomosphere",
+                            difficulty: "Expert",
+                            mods: ["CL", "NOMOD"],
+                            star_rating: 6.42,
+                            beatmapset_id: 12345,
+                            passed: true,
+                            rank: "S",
+                            accuracy: 0.9875,
+                            pp: 312.4
+                        },
+                        {
+                            external_id: "p2",
+                            t_start_s: 75,
+                            t_end_s: null,
+                            artist: "xi",
+                            title: "Freedom Dive",
+                            difficulty: "FOUR DIMENSIONS",
+                            mods: ["HD", "DT"],
+                            passed: false,
+                            incomplete: true
+                        }
+                    ]
+                }
+            };
+            const osuEmptyClip = {
+                duration_s: 60,
+                game: { id: "osu", name: "osu!" },
+                markers: { plays: [] }
+            };
+            const cs2IntervalOnly = {
+                duration_s: 90,
+                game: { id: "cs2", name: "Counter-Strike 2" },
+                plugin_data_v1: {
+                    producer_id: "uninstalled_cs2_plugin",
+                    intervals: [
+                        {
+                            id: "r1",
+                            t_start_s: 5,
+                            t_end_s: 40,
+                            title: "Round 1",
+                            subtitle: "CT win",
+                            stats: [{ label: "Kills", value: "3" }],
+                            url: "https://example.com/r/1",
+                            exportable: true
+                        },
+                        {
+                            id: "r2",
+                            t_start_s: 45,
+                            t_end_s: null,
+                            title: "Round 2",
+                            url: "javascript:alert(1)",
+                            exportable: true
+                        }
+                    ]
+                }
+            };
+            const cs2EventsClip = {
+                duration_s: 60,
+                game: { id: "cs2", name: "Counter-Strike 2" },
+                plugin_data_v1: {
+                    producer_id: "cs2",
+                    kinds: { player_kill: { category: "kill", label: "Kill", glyph: "crosshair" } },
+                    markers: [
+                        { id: "k1", t_s: 15, kind: "player_kill", actor: "Dain", target: "Enemy", badges: ["HS"], allegiance: "friendly" }
+                    ],
+                    intervals: [{ id: "r1", t_start_s: 0, t_end_s: 55, title: "Round 1" }]
+                }
+            };
+
+            const groupOverridesLeague = PlayerCore.resolveReviewRail(leagueClip, {
+                activeGroup: { name: "Highlights", members: [{ path: "C:/a.mp4" }, { path: "C:/b.mp4" }] },
+                reviewEnabled: true,
+                presentation: leaguePresentation
+            });
+            const leagueEvents = PlayerCore.resolveReviewRail(leagueClip, {
+                reviewEnabled: true,
+                presentation: leaguePresentation
+            });
+            const leagueRailOff = PlayerCore.resolveReviewRail(leagueClip, {
+                reviewEnabled: true,
+                reviewSettings: { enabled: true, match_events: { enabled: false }, timeline_markers: { enabled: true } },
+                presentation: leaguePresentation
+            });
+            const osuPlays = PlayerCore.resolveReviewRail(osuClip, {
+                reviewEnabled: true,
+                presentation: osuPresentation
+            });
+            const osuEmpty = PlayerCore.resolveReviewRail(osuEmptyClip, {
+                reviewEnabled: true,
+                presentation: osuPresentation
+            });
+            const cs2Intervals = PlayerCore.resolveReviewRail(cs2IntervalOnly, {
+                reviewEnabled: true,
+                presentation: null
+            });
+            const cs2IntervalsDisabled = PlayerCore.resolveReviewRail(cs2IntervalOnly, {
+                reviewEnabled: false,
+                presentation: null
+            });
+            const cs2Events = PlayerCore.resolveReviewRail(cs2EventsClip, {
+                reviewEnabled: true,
+                presentation: null
+            });
+
+            return {
+                groupMode: groupOverridesLeague.mode,
+                groupTitle: groupOverridesLeague.title,
+                groupSummary: groupOverridesLeague.summary,
+                leagueMode: leagueEvents.mode,
+                leagueAssistLayout: leagueEvents.items[0].view.layout,
+                leagueAssistAllegiance: leagueEvents.items[0].view.allegiance,
+                leagueMinionLayout: leagueEvents.items[1].view.layout,
+                leagueMinionActor: leagueEvents.items[1].view.actor && leagueEvents.items[1].view.actor.name,
+                leagueMinionIcon: leagueEvents.items[1].view.icon,
+                leagueRailOffMode: leagueRailOff.mode,
+                osuMode: osuPlays.mode,
+                osuTitle: osuPlays.title,
+                osuSummary: osuPlays.summary,
+                osuFirstDiff: osuPlays.items[0].difficulty,
+                osuFirstMods: osuPlays.items[0].mods,
+                osuFirstStars: osuPlays.items[0].starRating,
+                osuFirstExport: osuPlays.items[0].exportRange,
+                osuSecondMods: osuPlays.items[1].mods,
+                osuSecondExport: osuPlays.items[1].exportRange,
+                osuEmptyMode: osuEmpty.mode,
+                cs2IntervalMode: cs2Intervals.mode,
+                cs2IntervalTitle: cs2Intervals.title,
+                cs2IntervalSummary: cs2Intervals.summary,
+                cs2Interval0Meta: cs2Intervals.items[0].meta,
+                cs2Interval0Url: cs2Intervals.items[0].url,
+                cs2Interval0Export: cs2Intervals.items[0].exportRange,
+                cs2Interval1Url: cs2Intervals.items[1].url,
+                cs2Interval1Export: cs2Intervals.items[1].exportRange,
+                cs2DisabledMode: cs2IntervalsDisabled.mode,
+                cs2EventMode: cs2Events.mode,
+                cs2EventText: cs2Events.items[0].view.text
+            };
+        })()"#,
+    );
+    assert_eq!(
+        res,
+        r#"{"groupMode":"group","groupTitle":"Highlights","groupSummary":"2 clips · drag to reorder","leagueMode":"events","leagueAssistLayout":"duel","leagueAssistAllegiance":"friendly","leagueMinionLayout":"actor_event","leagueMinionActor":"Minion","leagueMinionIcon":"assets/event-rail/turret.png","leagueRailOffMode":"none","osuMode":"intervals","osuTitle":"Set plays","osuSummary":"2 submitted plays","osuFirstDiff":"Expert","osuFirstMods":"","osuFirstStars":"6.42★","osuFirstExport":{"start":10,"end":70},"osuSecondMods":"+HDDT","osuSecondExport":null,"osuEmptyMode":"none","cs2IntervalMode":"intervals","cs2IntervalTitle":"Intervals","cs2IntervalSummary":"2 intervals","cs2Interval0Meta":"CT win · Kills: 3","cs2Interval0Url":"https://example.com/r/1","cs2Interval0Export":{"start":5,"end":40},"cs2Interval1Url":"","cs2Interval1Export":null,"cs2DisabledMode":"none","cs2EventMode":"events","cs2EventText":"Kill · HS · Dain → Enemy"}"#
+    );
+}
+
+#[test]
+fn producer_id_isolates_uninstalled_producer_from_installed_same_game_and_preserves_bookmarks() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(r#"
+        var currentClip = null;
+        var normalizeGameReviewSettings = PlayerCore.normalizeGameReviewSettings;
+        var gamePlugins = [
+            { id: "cs2", name: "Counter-Strike 2", presentation: { event_rail: { enabled: true, title: "CS2 events" } } }
+        ];
+        var gamePluginSettings = {
+            cs2: { enabled: true, review: { enabled: false } }
+        };
+        function customGameForRecordedGame() { return null; }
+    "#)).unwrap();
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let app_core = fs::read_to_string(ui.join("app-core.js")).unwrap();
+    let start = app_core.find("function rawClipMarkers(").unwrap();
+    let end = app_core.find("function clipAudioTracks(").unwrap();
+    ctx.eval(Source::from_bytes(&app_core[start..end])).unwrap();
+    let library = fs::read_to_string(ui.join("library.js")).unwrap();
+    let lstart = library.find("function pluginForGameId(").unwrap();
+    let lend = library.find("function markerDisplayLabel(").unwrap();
+    ctx.eval(Source::from_bytes(&library[lstart..lend])).unwrap();
+
+    let res = eval_json(
+        &mut ctx,
+        r#"(() => {
+            const installedDisabledClip = {
+                game: { id: "cs2", name: "Counter-Strike 2" },
+                plugin_summary: { producer_id: "cs2", game_key: "cs2", marker_count: 3 },
+                markers: { bookmarks: [{ t_s: 12 }] },
+                plugin_data_v1: {
+                    producer_id: "cs2",
+                    kinds: { kill: { category: "kill", label: "Kill" } },
+                    markers: [{ id: "k1", t_s: 5, kind: "kill" }]
+                }
+            };
+            const uninstalledSameGameClip = {
+                game: { id: "cs2", name: "Counter-Strike 2" },
+                plugin_summary: { producer_id: "uninstalled_cs2_plugin", game_key: "cs2", marker_count: 1 },
+                plugin_data_v1: {
+                    producer_id: "uninstalled_cs2_plugin",
+                    kinds: { kill: { category: "kill", label: "Kill" } },
+                    markers: [{ id: "k1", t_s: 8, kind: "kill" }]
+                }
+            };
+            const unknownGameClip = {
+                game: { id: "custom_arena", name: "Custom Arena" },
+                plugin_summary: { producer_id: "custom_arena_plugin", game_key: "custom_arena", marker_count: 2 }
+            };
+            return {
+                installedReviewEnabled: gameReviewEnabledForClip(installedDisabledClip),
+                installedHasPresentation: Boolean(pluginPresentationForClip(installedDisabledClip)),
+                installedMarkersKinds: clipMarkers(installedDisabledClip).map((m) => m.kind),
+                installedMatchEventsLen: clipMatchEventMarkers(installedDisabledClip).length,
+                uninstalledReviewEnabled: gameReviewEnabledForClip(uninstalledSameGameClip),
+                uninstalledPresentation: pluginPresentationForClip(uninstalledSameGameClip),
+                uninstalledMarkersLen: clipMarkers(uninstalledSameGameClip).length,
+                uninstalledMatchEventsLen: clipMatchEventMarkers(uninstalledSameGameClip).length,
+                unknownReviewEnabled: gameReviewEnabledForClip(unknownGameClip),
+                unknownPresentation: pluginPresentationForClip(unknownGameClip),
+                unknownMarkerCount: clipMarkerCount(unknownGameClip)
+            };
+        })()"#,
+    );
+    assert_eq!(
+        res,
+        r#"{"installedReviewEnabled":false,"installedHasPresentation":true,"installedMarkersKinds":["Bookmark"],"installedMatchEventsLen":0,"uninstalledReviewEnabled":true,"uninstalledPresentation":null,"uninstalledMarkersLen":1,"uninstalledMatchEventsLen":1,"unknownReviewEnabled":true,"unknownPresentation":null,"unknownMarkerCount":2}"#
     );
 }

@@ -784,8 +784,8 @@ function gamePluginSummary(plugin, settings = gamePluginSetting(plugin)) {
 function refreshReviewForSettingsChange() {
   if (clipsCache.length) renderClips();
   if (!currentClip) return;
+  if (typeof renderPlayBlocks === "function") renderPlayBlocks();
   if (typeof renderMarkers === "function") renderMarkers();
-  renderGameEventRail(currentClip);
-  renderGamePlayRail(currentClip);
+  renderReviewSideRail(currentClip);
   renderGameMetadataPanel(currentClip);
 }

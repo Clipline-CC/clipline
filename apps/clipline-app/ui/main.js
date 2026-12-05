@@ -814,7 +814,7 @@ document.addEventListener("pointerdown", (ev) => {
     if (!panel.contains(ev.target)) panel.open = false;
   }
 }, true);
-$("game-event-rail-toggle").addEventListener("click", () => {
+$("review-side-rail-toggle").addEventListener("click", () => {
   setGameEventRailCollapsed(!gameEventRailCollapsed);
 });
 $("mute-toggle").addEventListener("click", toggleMute);

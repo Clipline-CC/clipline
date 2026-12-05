@@ -353,9 +353,23 @@ function clipPlayerSummary(clip = currentClip) {
   return clip && clip.markers ? clip.markers.player_summary : null;
 }
 
+function clipPluginProducerId(clip = currentClip) {
+  const v1Id = clip && clip.plugin_data_v1 && typeof clip.plugin_data_v1.producer_id === "string"
+    ? clip.plugin_data_v1.producer_id.trim()
+    : "";
+  if (v1Id) return v1Id;
+  const summaryId = clip && clip.plugin_summary && typeof clip.plugin_summary.producer_id === "string"
+    ? clip.plugin_summary.producer_id.trim()
+    : "";
+  if (summaryId) return summaryId;
+  return clip && clip.game && typeof clip.game.id === "string"
+    ? clip.game.id.trim()
+    : "";
+}
+
 function gameReviewSettingsForClip(clip = currentClip) {
-  const gameId = clip && clip.game && clip.game.id;
-  const settings = gameId && gamePluginSettings[gameId] ? gamePluginSettings[gameId] : null;
+  const producerId = clipPluginProducerId(clip);
+  const settings = producerId && gamePluginSettings[producerId] ? gamePluginSettings[producerId] : null;
   return normalizeGameReviewSettings(settings && settings.review);
 }
 

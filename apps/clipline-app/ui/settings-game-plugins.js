@@ -847,7 +847,7 @@ function syncGamePluginCatalog(nextPlugins) {
   updateGameDetectionStatus();
   if (changed && clipsCache.length) renderClips();
   if (changed && currentClip) {
-    renderGameEventRail(currentClip);
+    renderReviewSideRail(currentClip);
     renderGameMetadataPanel(currentClip);
   }
 }

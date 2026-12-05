@@ -174,7 +174,7 @@ async function applyDeletion(removedPaths) {
   else {
     renderClips();
     if (groupBefore) {
-      renderGameEventRail();
+      renderReviewSideRail();
       if (groupBefore.members.some((clip) => removed.has(GalleryWindowCore.clipPathKey(clip.path)))) {
         syncGroupReviewHeader();
         preloadNextGroupMember();
