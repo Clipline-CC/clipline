@@ -696,13 +696,29 @@ const PlayerCore = (() => {
     return Number.isFinite(raw) && raw > 0 ? `${raw.toFixed(2)}★` : "";
   };
 
-  const playCoverUrl = (play) => {
+  const playCoverUrl = (play, options = {}) => {
+    const proxyUrl = options && typeof options.proxyUrl === "function" ? options.proxyUrl : undefined;
     const explicit = String(play && (play.cover_url || play.coverUrl) || "").trim();
-    if (explicit) return explicit;
+    if (explicit) {
+      return resolveImageRef(explicit, {
+        sink: "img",
+        allowLocalAsset: false,
+        allowDataUrl: false,
+        proxyUrl,
+      });
+    }
     const beatmapsetId = Number(play && (play.beatmapset_id || play.beatmapsetId));
-    return Number.isFinite(beatmapsetId) && beatmapsetId > 0
-      ? `https://assets.ppy.sh/beatmaps/${Math.trunc(beatmapsetId)}/covers/list.jpg`
-      : "";
+    if (!Number.isFinite(beatmapsetId) || beatmapsetId <= 0) return "";
+    return resolveImageRef(
+      `https://assets.ppy.sh/beatmaps/${Math.trunc(beatmapsetId)}/covers/list.jpg`,
+      {
+        sink: "img",
+        allowLocalAsset: false,
+        allowDataUrl: false,
+        allowedHosts: ["assets.ppy.sh"],
+        proxyUrl,
+      },
+    );
   };
 
   const playAccuracy = (play) => {
@@ -768,7 +784,7 @@ const PlayerCore = (() => {
     widthPct: play.hasEnd ? Math.max(0, percentFor(play.end, duration) - percentFor(play.start, duration)) : 0,
   }));
 
-  const playRailItem = (play) => {
+  const playRailItem = (play, options = {}) => {
     const normalized = normalizedPlay(play, 0, 0);
     if (!normalized) return { title: "osu! play", meta: "", time: "" };
     const time = normalized.hasEnd
@@ -780,7 +796,7 @@ const PlayerCore = (() => {
       difficulty: playDifficulty(play),
       mods: playMods(play),
       starRating: playStarRating(play),
-      coverUrl: playCoverUrl(play),
+      coverUrl: playCoverUrl(play, options),
       rank: playRank(play),
       pp: playPp(play),
       accuracy: playAccuracy(play),
@@ -1236,7 +1252,16 @@ const PlayerCore = (() => {
     const safeSegment = String(segment || "").trim();
     const safeKey = String(assetKey || "").trim();
     if (!version || !/^[a-z]+$/.test(safeSegment) || !keyPattern.test(safeKey)) return "";
-    return `https://ddragon.leagueoflegends.com/cdn/${version}/img/${safeSegment}/${safeKey}.png`;
+    return resolveImageRef(
+      `https://ddragon.leagueoflegends.com/cdn/${version}/img/${safeSegment}/${safeKey}.png`,
+      {
+        sink: "img",
+        allowLocalAsset: false,
+        allowDataUrl: false,
+        allowedHosts: ["ddragon.leagueoflegends.com"],
+        proxyUrl: options && typeof options.proxyUrl === "function" ? options.proxyUrl : undefined,
+      },
+    );
   };
 
   const playerSummaryArray = (summary, source, fallbackKey) => {
@@ -1518,18 +1543,72 @@ const PlayerCore = (() => {
     return trimmed;
   };
 
-  const safePluginImageUrl = (raw) => {
+  const httpsUrlHost = (url) => {
+    const rest = url.slice("https://".length);
+    const authEnd = rest.search(/[/?#]/);
+    const authority = authEnd === -1 ? rest : rest.slice(0, authEnd);
+    const colon = authority.lastIndexOf(":");
+    const host = colon > 0 && !authority.endsWith("]") ? authority.slice(0, colon) : authority;
+    return host.toLowerCase();
+  };
+
+  /**
+   * Sink-typed validator and M4 proxy seam for host-sanitized image references
+   * and scoped first-party CDN builders.
+   *
+   * Rust (`plugin_assets.rs` / `library/scan.rs`) remains the authoritative trust
+   * boundary for plugin `asset:` resolution and per-producer remote-origin checks;
+   * this function enforces JS sink safety (never placing cross-origin `https://`
+   * into CSS masks, rejecting raw `asset:` / `svg` / unsafe schemes / traversal).
+   */
+  const resolveImageRef = (raw, options = {}) => {
     if (typeof raw !== "string") return "";
     const trimmed = raw.trim();
-    if (!trimmed) return "";
+    if (!trimmed || trimmed.length > 2 * 1024 * 1024) return "";
+    const sink = options && options.sink === "mask" ? "mask" : "img";
+    const allowLocalAsset = !options || options.allowLocalAsset !== false;
+    const allowDataUrl = !options || options.allowDataUrl !== false;
+    const allowRemote = options && Object.prototype.hasOwnProperty.call(options, "allowRemote")
+      ? Boolean(options.allowRemote) && sink !== "mask"
+      : sink !== "mask";
+
     if (
-      /^data:image\/(?:png|webp);base64,(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(trimmed)
-      && trimmed.length > 25
+      allowLocalAsset
+      && !trimmed.includes("..")
+      && /^assets\/(?:[a-z0-9][a-z0-9_-]*\/)*[a-z0-9][a-z0-9_-]*\.(?:png|webp|jpg|jpeg)$/i.test(trimmed)
     ) {
       return trimmed;
     }
-    return safeExternalHttpsUrl(trimmed);
+
+    if (
+      allowDataUrl
+      && /^data:image\/(?:png|webp);base64,(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(trimmed)
+      && trimmed.length - (trimmed.indexOf(",") + 1) >= 4
+    ) {
+      return trimmed;
+    }
+
+    if (!allowRemote) return "";
+    const safeUrl = safeExternalHttpsUrl(trimmed);
+    if (!safeUrl) return "";
+    if (options && Array.isArray(options.allowedHosts)) {
+      const host = httpsUrlHost(safeUrl);
+      const allowed = options.allowedHosts.some(
+        (entry) => String(entry || "").trim().toLowerCase() === host,
+      );
+      if (!allowed) return "";
+    }
+    if (options && typeof options.proxyUrl === "function") {
+      const proxied = options.proxyUrl(safeUrl);
+      return typeof proxied === "string" ? proxied : "";
+    }
+    return safeUrl;
   };
+
+  const safePluginImageUrl = (raw, options = {}) => resolveImageRef(raw, {
+    ...(options && typeof options === "object" ? options : {}),
+    allowLocalAsset: false,
+  });
 
   const pluginSummaryCardPreview = (clip) => {
     const ps = clip && clip.plugin_summary && typeof clip.plugin_summary === "object"
@@ -1738,12 +1817,13 @@ const PlayerCore = (() => {
 
   const safeMarkerImage = (value) => {
     const image = typeof value === "string" ? value.trim() : "";
-    if (/^assets\/markers\/[a-z0-9][a-z0-9-]*\.png$/i.test(image)) return image;
-    if (
-      image !== "data:image/png;base64,"
-      && /^data:image\/png;base64,(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(image)
-    ) return image;
-    return "";
+    if (!image) return "";
+    if (image.startsWith("assets/")) {
+      return /^assets\/markers\/[a-z0-9][a-z0-9-]*\.png$/i.test(image)
+        ? resolveImageRef(image, { sink: "mask", allowRemote: false, allowDataUrl: false })
+        : "";
+    }
+    return resolveImageRef(image, { sink: "mask", allowRemote: false, allowLocalAsset: false });
   };
 
   const markerEventText = (marker, presentation) => {
@@ -3409,6 +3489,7 @@ const PlayerCore = (() => {
     createPluginStatusState,
     applyPluginStatusSnapshot,
     safeExternalHttpsUrl,
+    resolveImageRef,
     safePluginImageUrl,
     pluginSummaryCardPreview,
     pluginReviewMarkers,
