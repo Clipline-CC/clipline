@@ -66,6 +66,7 @@ pub(super) struct RecorderFinishContext<'a> {
     pub(super) clips_dir: &'a Path,
     pub(super) opts: &'a ServiceOptions,
     pub(super) events: &'a Sender<Event>,
+    pub(super) plugin_controller: Option<&'a crate::plugin_driver::PluginSessionController>,
 }
 
 pub(super) fn shutdown_recorder(
@@ -206,19 +207,37 @@ pub(super) fn finish_full_session_recording(
                 );
                 0.0
             };
-            if !rename_finalized_session(&recording, ctx.events) {
-                cleanup_discarded_session(&recording.temp_path, ctx.clips_dir);
-                return None;
+            let mut clip = ctx.marker_log.clip_markers(summary.start_s, summary.end_s);
+            clip.markers.retain(|m| is_review_event(&m.event));
+            clip.player_summary = ctx.player_summary.cloned();
+            clip.audio_tracks = ctx.audio_tracks.to_vec();
+            if let Some(controller) = ctx.plugin_controller {
+                let flush = controller.request_save_flush(
+                    summary.start_s,
+                    summary.end_s,
+                    crate::plugin_driver::DEFAULT_SAVE_FLUSH_DEADLINE,
+                    true,
+                );
+                crate::plugin_driver::await_and_attach_plugin_data(
+                    &mut clip,
+                    Some(flush.rx),
+                    crate::plugin_driver::DEFAULT_SAVE_FLUSH_DEADLINE,
+                    Some(&flush.producer),
+                );
             }
-            let markers = write_marker_sidecar(
-                ctx.events,
-                ctx.marker_log,
-                &recording.final_path,
-                summary.start_s,
-                summary.end_s,
-                ctx.player_summary,
-                ctx.audio_tracks,
-            );
+            // Publish the pending `.mp4.recording` and its atomic `.markers.json`
+            // together under one `gc::lock_clip_mutations()` guard so no Library
+            // scan or rename can observe a sidecar-less `.mp4`, then drop the
+            // guard BEFORE `emit_saved_clip` (which acquires it via quota GC).
+            let markers = {
+                let _guard = crate::gc::lock_clip_mutations();
+                if !rename_finalized_session(&recording, ctx.events) {
+                    drop(_guard);
+                    cleanup_discarded_session(&recording.temp_path, ctx.clips_dir);
+                    return None;
+                }
+                write_clip_markers_sidecar(ctx.events, &mut clip, &recording.final_path)
+            };
             Some(emit_saved_clip(
                 ctx.events,
                 ctx.clips_dir,
@@ -572,6 +591,7 @@ where
     ))
 }
 
+#[cfg(test)]
 pub(super) fn write_marker_sidecar(
     events: &Sender<Event>,
     marker_log: &MarkerLog,
@@ -681,6 +701,81 @@ pub(super) fn emit_saved_clip(
     status
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_saved_clip_public(
+    events: &Sender<Event>,
+    clips_dir: &Path,
+    path: &Path,
+    seconds: f64,
+    markers: usize,
+    full_session: bool,
+    recording_start_unix: Option<i64>,
+    recording_end_unix: Option<i64>,
+    opts: &ServiceOptions,
+) -> StorageStatus {
+    emit_saved_clip(
+        events,
+        clips_dir,
+        path,
+        seconds,
+        SavedClipMeta {
+            markers,
+            full_session,
+            recording_start_unix,
+            recording_end_unix,
+        },
+        opts,
+    )
+}
+
+pub(super) fn pending_replay_path(final_path: &Path) -> PathBuf {
+    final_path.with_extension("mp4.recording")
+}
+
+/// Write a replay clip to its pending owned path (`<clip>.mp4.recording`) so:
+/// - Library scans cannot discover it before the off-loop finalizer attaches
+///   plugin markers and publishes `<clip>.mp4` + `<clip>.markers.json` under
+///   one mutation lock;
+/// - Quota inventory counts its bytes immediately (preventing repeat saves
+///   from bypassing storage quota) while marking it ineligible for GC deletion;
+/// - Startup recovery (`recover_recording_files`) safely publishes completed
+///   pending replays if the app crashes before finalization completes.
+pub(super) fn save_to_pending_path(
+    rec: &Recorder<impl CaptureEngine, impl Encoder>,
+    final_path: &Path,
+    pending_path: &Path,
+    window_s: f64,
+    active_game: Option<&ActiveGame>,
+    league_queue: Option<&LeagueQueue>,
+) -> Result<(f64, f64), String> {
+    let marker_created = ensure_session_clip_owned(final_path)
+        .map_err(|e| format!("mark Clipline-owned clip {final_path:?}: {e}"))?;
+    if let Some(session_dir) = final_path.parent() {
+        write_session_game_meta(session_dir, active_game, league_queue);
+    }
+    let saved_from = rec
+        .save_window_bounds(window_s, None)
+        .map(|(start, _)| start);
+    let result = (|| {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(pending_path)
+            .map_err(|e| format!("create {pending_path:?}: {e}"))?;
+        let saved = rec.save_replay(file, window_s, None);
+        if saved.is_err() {
+            let _ = std::fs::remove_file(pending_path);
+        }
+        let (_, end) = saved.map_err(|e| format!("save: {e}"))?;
+        Ok((end, end - saved_from.unwrap_or(end)))
+    })();
+    if result.is_err() && marker_created {
+        let _ = remove_clip_ownership_marker(final_path);
+    }
+    result
+}
+
+#[cfg(test)]
 pub(super) fn save(
     rec: &Recorder<impl CaptureEngine, impl Encoder>,
     path: &Path,

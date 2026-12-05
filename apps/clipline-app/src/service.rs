@@ -82,6 +82,7 @@ pub use self::config::{
 pub(crate) use self::encoders::ffmpeg_capabilities_cached;
 pub use self::encoders::refresh_ffmpeg_encoder_capabilities;
 pub use self::replay::DEFAULT_DISK_QUOTA_BYTES;
+pub(crate) use self::session::emit_saved_clip_public;
 
 pub enum Cmd {
     Save,
@@ -198,6 +199,14 @@ pub struct ServiceOptions {
     /// frontend reports the real set (canPlayType); H.264 is always safe.
     pub decodable_codecs: Vec<Codec>,
     pub audio: AudioOptions,
+    /// Monotonic detection generation stamped onto plugin telemetry observations
+    /// so stale/menu-generation posts are ignored.
+    pub detection_generation: u64,
+    /// App-level CS2 GSI listener host attached while a CS2 plugin session runs.
+    pub(crate) cs2_gsi_host: Option<crate::plugin_driver::Cs2GsiHost>,
+    /// Callback notified whenever the active plugin session changes status.
+    pub(crate) plugin_status_callback:
+        Option<Arc<dyn Fn(crate::plugin_driver::PluginStatusSnapshot) + Send + Sync>>,
 }
 
 impl Default for ServiceOptions {
@@ -224,6 +233,9 @@ impl Default for ServiceOptions {
             output_resolution_bounds: None,
             decodable_codecs: vec![Codec::H264],
             audio: AudioOptions::default(),
+            detection_generation: 1,
+            cs2_gsi_host: None,
+            plugin_status_callback: None,
         }
     }
 }
@@ -312,10 +324,38 @@ pub(crate) fn spawn(opts: ServiceOptions) -> Result<SpawnedRecorder, String> {
             let _completion = guard;
             let mut opts = opts;
             let mut restarts = 0;
+            // Plugin session & off-loop save finalizer live OUTSIDE the
+            // StartupResize restart loop so the worker process, committed JS
+            // state, open intervals, and pending saves survive startup resizes
+            // and finish cleanly before `RecorderCompletion` resolves.
+            let initial_t0 = Instant::now();
+            let plugin_controller = opts
+                .active_game
+                .as_ref()
+                .and_then(|game| game.identity.plugin_id())
+                .and_then(|plugin_id| {
+                    crate::plugin_driver::PluginSessionController::start_for_active_game(
+                        plugin_id,
+                        opts.detection_generation,
+                        initial_t0,
+                        opts.cs2_gsi_host.clone(),
+                        opts.plugin_status_callback.clone(),
+                    )
+                });
+            let mut save_finalizer = crate::plugin_driver::SaveFinalizer::spawn();
+
             loop {
                 let can_restart = restarts < startup_resize::MAX_STARTUP_RESTARTS;
                 let first_run = restarts == 0;
-                match run(opts.clone(), &cmd_rx, &event_tx, can_restart, first_run) {
+                match run(
+                    opts.clone(),
+                    &cmd_rx,
+                    &event_tx,
+                    can_restart,
+                    first_run,
+                    plugin_controller.as_ref(),
+                    &save_finalizer,
+                ) {
                     Ok(RunEnd::Stopped) => break,
                     Ok(RunEnd::StartupResize { full_session }) => {
                         restarts += 1;
@@ -336,6 +376,13 @@ pub(crate) fn spawn(opts: ServiceOptions) -> Result<SpawnedRecorder, String> {
                         break;
                     }
                 }
+            }
+
+            // Flush all pending off-loop saves BEFORE shutting down the plugin
+            // worker so in-flight save flushes complete with full plugin data.
+            save_finalizer.finish_all();
+            if let Some(controller) = plugin_controller {
+                controller.shutdown();
             }
         })
         .map_err(|e| format!("spawn recorder thread: {e}"))?;
@@ -362,6 +409,8 @@ fn run(
     can_restart: bool,
     // False for a startup-resize restart: its setup warnings were shown once.
     announce_setup: bool,
+    plugin_controller: Option<&crate::plugin_driver::PluginSessionController>,
+    save_finalizer: &crate::plugin_driver::SaveFinalizer,
 ) -> Result<RunEnd, String> {
     let (clips_dir, fell_back) = clips_dir_resolved(&opts.media_dir, default_clips_dir)?;
     let _ = events.send(Event::MediaRootResolved {
@@ -416,6 +465,9 @@ fn run(
     // The wall-clock twin of the capture clock origin (both are QPC under
     // the hood; sampled together they describe one timeline — ddoc §5).
     let recording_t0 = Instant::now();
+    if let Some(controller) = plugin_controller {
+        controller.reanchor_recording_origin(recording_t0);
+    }
     let marker_rx = spawn_marker_source(&opts, recording_t0);
     let mut marker_log = MarkerLog::new();
     let mut player_summary = PlayerSummaryState::default();
@@ -551,13 +603,28 @@ fn run(
                             clips_dir: &clips_dir,
                             opts: &opts,
                             events,
+                            plugin_controller,
                         },
                     )
                 }));
             }
         }
 
-        for msg in marker_rx.iter().flat_map(|source| source.events.try_iter()) {
+        // Cap per-tick poller/plugin message draining so telemetry bursts can
+        // never stall video capture.
+        let mut drained_msgs = marker_rx
+            .as_ref()
+            .map(|source| {
+                crate::plugin_driver::drain_bounded(
+                    &source.events,
+                    crate::plugin_driver::MAX_POLLER_DRAIN_PER_TICK,
+                )
+            })
+            .unwrap_or_default();
+        if let Some(controller) = plugin_controller {
+            drained_msgs.extend(controller.drain_boundaries());
+        }
+        for msg in drained_msgs {
             match msg {
                 PollerMsg::Event(event) => {
                     // GameEnd means the match is over even while the Live
@@ -636,6 +703,7 @@ fn run(
                             clips_dir: &clips_dir,
                             opts: &opts,
                             events,
+                            plugin_controller,
                         },
                     );
                     send_stopped(events);
@@ -647,6 +715,9 @@ fn run(
                     rec.save_window_bounds(opts.replay_window_s, None)
                 {
                     marker_log.retain_from_recording_offset(oldest_media_s);
+                    if let Some(controller) = plugin_controller {
+                        controller.prune_older_than(oldest_media_s);
+                    }
                 }
             }
             send_recording_status(
@@ -669,10 +740,55 @@ fn run(
                                 clips_dir: &clips_dir,
                                 opts: &opts,
                                 events,
+                                plugin_controller,
                             },
                         )
                     }));
                 }
+            }
+        }
+
+        // Feed completed off-loop replay save storage statuses back into the
+        // capture loop's quota-reconciliation state without blocking capture.
+        for status in save_finalizer.drain_storage_updates() {
+            let inventory_known = status.clip_count > 0;
+            let (status, blocked) = reconcile_storage_quota(
+                events,
+                &clips_dir,
+                status,
+                0,
+                opts.auto_delete_when_over_quota,
+            );
+            if inventory_known {
+                match full_session.as_ref() {
+                    Some(recording) => {
+                        if let Ok(metadata) = std::fs::metadata(&recording.temp_path) {
+                            saved_media_baseline_bytes =
+                                Some(status.total_bytes.saturating_sub(metadata.len()));
+                        }
+                    }
+                    None => {
+                        saved_media_baseline_bytes = Some(status.total_bytes);
+                    }
+                }
+            }
+            if let Some(event) = blocked {
+                let _ = events.send(event);
+                let _ = shutdown_recorder(
+                    &mut rec,
+                    &mut full_session,
+                    RecorderFinishContext {
+                        marker_log: &marker_log,
+                        player_summary: player_summary.full_session_summary(),
+                        audio_tracks: &audio_track_metadata,
+                        clips_dir: &clips_dir,
+                        opts: &opts,
+                        events,
+                        plugin_controller,
+                    },
+                );
+                send_stopped(events);
+                return Ok(RunEnd::Stopped);
             }
         }
 
@@ -703,6 +819,7 @@ fn run(
                                     clips_dir: &clips_dir,
                                     opts: &opts,
                                     events,
+                                    plugin_controller,
                                 },
                             );
                             send_stopped(events);
@@ -711,78 +828,47 @@ fn run(
                     }
                     let session_dir = clips_dir.join(session.current());
                     let path = unique_media_path(&session_dir, "clip");
-                    match save(
+                    let pending_path = pending_replay_path(&path);
+                    match save_to_pending_path(
                         &rec,
                         &path,
+                        &pending_path,
                         opts.replay_window_s,
                         opts.active_game.as_ref(),
                         league_queue.as_ref(),
                     ) {
                         Ok((end, seconds)) => {
-                            // Markers and match summary ride along as a
-                            // sidecar (ddoc §5) when either is available.
-                            let markers = write_marker_sidecar(
-                                events,
-                                &marker_log,
-                                &path,
-                                end - seconds,
-                                end,
-                                player_summary.active_replay_summary(),
-                                &audio_track_metadata,
-                            );
-                            let status = emit_saved_clip(
-                                events,
-                                &clips_dir,
-                                &path,
-                                seconds,
-                                SavedClipMeta {
-                                    markers,
-                                    full_session: false,
-                                    recording_start_unix: None,
-                                    recording_end_unix: None,
-                                },
-                                &opts,
-                            );
-                            let inventory_known = status.clip_count > 0;
-                            let (status, blocked) = reconcile_storage_quota(
-                                events,
-                                &clips_dir,
-                                status,
-                                0,
-                                opts.auto_delete_when_over_quota,
-                            );
-                            if inventory_known {
-                                match full_session.as_ref() {
-                                    Some(recording) => {
-                                        if let Ok(metadata) =
-                                            std::fs::metadata(&recording.temp_path)
-                                        {
-                                            saved_media_baseline_bytes = Some(
-                                                status.total_bytes.saturating_sub(metadata.len()),
-                                            );
-                                        }
-                                    }
-                                    None => {
-                                        saved_media_baseline_bytes = Some(status.total_bytes);
-                                    }
-                                }
-                            }
-                            if let Some(event) = blocked {
-                                let _ = events.send(event);
-                                let _ = shutdown_recorder(
-                                    &mut rec,
-                                    &mut full_session,
-                                    RecorderFinishContext {
-                                        marker_log: &marker_log,
-                                        player_summary: player_summary.full_session_summary(),
-                                        audio_tracks: &audio_track_metadata,
-                                        clips_dir: &clips_dir,
-                                        opts: &opts,
-                                        events,
-                                    },
-                                );
-                                send_stopped(events);
-                                return Ok(RunEnd::Stopped);
+                            let start_s = end - seconds;
+                            let mut clip_markers = marker_log.clip_markers(start_s, end);
+                            clip_markers.markers.retain(|m| is_review_event(&m.event));
+                            clip_markers.player_summary =
+                                player_summary.active_replay_summary().cloned();
+                            clip_markers.audio_tracks = audio_track_metadata.clone();
+                            let plugin_flush = plugin_controller.map(|controller| {
+                                controller.request_save_flush(
+                                    start_s,
+                                    end,
+                                    crate::plugin_driver::DEFAULT_SAVE_FLUSH_DEADLINE,
+                                    false,
+                                )
+                            });
+                            if save_finalizer
+                                .enqueue(crate::plugin_driver::PendingReplayFinalize {
+                                    pending_mp4_path: pending_path.clone(),
+                                    final_mp4_path: path.clone(),
+                                    seconds,
+                                    clip_markers,
+                                    plugin_flush,
+                                    flush_deadline: crate::plugin_driver::DEFAULT_SAVE_FLUSH_DEADLINE,
+                                    clips_dir: clips_dir.clone(),
+                                    opts: opts.clone(),
+                                    events: events.clone(),
+                                })
+                                .is_err()
+                            {
+                                let _ = std::fs::remove_file(&pending_path);
+                                cleanup_discarded_session(&path, &clips_dir);
+                                warn_user(events, "save finalizer unavailable".into());
                             }
                         }
                         Err(e) => {
@@ -825,6 +911,7 @@ fn run(
                                     clips_dir: &clips_dir,
                                     opts: &opts,
                                     events,
+                                    plugin_controller,
                                 },
                             );
                             send_stopped(events);
@@ -868,6 +955,7 @@ fn run(
                             clips_dir: &clips_dir,
                             opts: &opts,
                             events,
+                            plugin_controller,
                         },
                     ) {
                         saved_media_baseline_bytes = Some(status.total_bytes);
@@ -891,6 +979,7 @@ fn run(
                             clips_dir: &clips_dir,
                             opts: &opts,
                             events,
+                            plugin_controller,
                         },
                     );
                     if announce {
@@ -909,6 +998,7 @@ fn run(
                             clips_dir: &clips_dir,
                             opts: &opts,
                             events,
+                            plugin_controller,
                         },
                     );
                     send_stopped(events);
@@ -943,6 +1033,7 @@ fn run(
             clips_dir: &clips_dir,
             opts: &opts,
             events,
+            plugin_controller,
         },
     ) {
         return Err(err);

@@ -256,6 +256,8 @@ pub fn run() {
             crate::osu_api::test_osu_api_connection,
             crate::osu_api::open_osu_api_setup_guide,
             crate::library::list_clips,
+            crate::library::get_clip_markers,
+            crate::library::open_plugin_external_url,
             crate::library::clip_poster,
             crate::library::delete_clip,
             crate::library::delete_clips,
@@ -283,6 +285,16 @@ pub fn run() {
             }
             app.state::<StartupWarnings>().extend(recovery_warnings);
             configure_bundled_ffmpeg(app);
+            {
+                let plugin_app = app.handle().clone();
+                let runtime_state = app.state::<RuntimeState>();
+                runtime_state.set_plugin_status_emitter(std::sync::Arc::new(move |snapshot| {
+                    let _ = plugin_app.emit("plugin-status", snapshot);
+                }));
+                runtime_state
+                    .cs2_gsi_host()
+                    .sync_from_settings(&runtime_state.settings());
+            }
             let osu_app = app.handle().clone();
             let osu_media_root = media_dir_for_setup.clone();
             tauri::async_runtime::spawn(async move {

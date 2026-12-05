@@ -1072,6 +1072,18 @@ const PlayerCore = (() => {
     return String(configured.category || ownObjectValue(DEFAULT_MARKER_KINDS, kind) || "info");
   };
 
+  const markerCategoryFor = (marker, presentation = null) => {
+    if (
+      marker
+      && marker.pluginMarker
+      && typeof marker.category === "string"
+      && ownObjectValue(DEFAULT_MARKER_CATEGORIES, marker.category)
+    ) {
+      return marker.category;
+    }
+    return markerCategory(marker && marker.kind, presentation);
+  };
+
   const markerCategoryMeta = (category, presentation) => {
     const configured = markerCategoryConfig(category, presentation);
     const fallback = ownObjectValue(DEFAULT_MARKER_CATEGORIES, category) || DEFAULT_MARKER_CATEGORIES.info;
@@ -1093,12 +1105,12 @@ const PlayerCore = (() => {
     || (filter.categories.has(category) ? filter.categories.get(category) : filter.defaultVisible);
 
   const filterTimelineMarkers = (markers, filter, presentation = null) =>
-    markers.filter((marker) => timelineCategoryVisible(markerCategory(marker.kind, presentation), filter));
+    markers.filter((marker) => timelineCategoryVisible(markerCategoryFor(marker, presentation), filter));
 
   const timelineMarkerOptions = (markers, filter, presentation = null) => {
     const options = new Map();
     for (const marker of markers) {
-      const category = markerCategory(marker.kind, presentation);
+      const category = markerCategoryFor(marker, presentation);
       if (!options.has(category)) {
         options.set(category, {
           category,
@@ -1115,7 +1127,7 @@ const PlayerCore = (() => {
   const markerDigest = (markers, presentation = null) => {
     const counts = {};
     for (const m of markers) {
-      const cls = markerCategory(m.kind, presentation);
+      const cls = markerCategoryFor(m, presentation);
       counts[cls] = (counts[cls] || 0) + 1;
     }
     const configuredOrder = Object.keys((presentation && presentation.marker_categories) || {});
@@ -1416,14 +1428,290 @@ const PlayerCore = (() => {
         || (titlePolicy === "osu_session_summary" && kind === "session")
       );
     const clipTitle = usesClipTitle && clipDisplayTitle ? clipDisplayTitle : fallback;
+    const pluginPreview = !summaryLabel && clip && clip.plugin_summary
+      ? pluginSummaryCardPreview(clip)
+      : null;
     const out = {
-      title: usesSummaryTitle ? cardSummaryLabel : clipTitle,
-      titleSource: usesSummaryTitle ? "summary" : "clip",
-      summary: detailSummaryLabel,
+      title: usesSummaryTitle ? cardSummaryLabel : (pluginPreview && pluginPreview.title && !customTitle ? pluginPreview.title : clipTitle),
+      titleSource: usesSummaryTitle ? "summary" : (pluginPreview && pluginPreview.title && !customTitle ? "summary" : "clip"),
+      summary: detailSummaryLabel || (pluginPreview ? pluginPreview.summary : ""),
     };
-    const icon = galleryCardIcon(summary, card.icon, options);
+    const icon = galleryCardIcon(summary, card.icon, options) || (pluginPreview && pluginPreview.icon ? pluginPreview.icon : null);
     if (icon) out.icon = icon;
+    if (pluginPreview) {
+      out.partial = pluginPreview.partial;
+      out.facets = pluginPreview.facets;
+    }
     return out;
+  };
+
+  // --- Plugin status replay & declarative plugin_data v1 helpers ---
+
+  const createPluginStatusState = () => ({
+    revision: -1,
+    plugin_id: null,
+    state: "idle",
+    diagnostic: null,
+    worker_missing_or_blocked: false,
+    breaker_tripped: false,
+    partial_saves: false,
+  });
+
+  const applyPluginStatusSnapshot = (current, snapshot) => {
+    const base = current && typeof current === "object" ? current : createPluginStatusState();
+    if (!snapshot || typeof snapshot !== "object") {
+      return { accepted: false, cleared: false, state: base };
+    }
+    const rev = Number(snapshot.revision);
+    if (!Number.isFinite(rev) || rev <= Number(base.revision)) {
+      return { accepted: false, cleared: false, state: base };
+    }
+    const rawState = typeof snapshot.state === "string" ? snapshot.state : "idle";
+    const pluginId = typeof snapshot.plugin_id === "string" && snapshot.plugin_id.trim()
+      ? snapshot.plugin_id.trim()
+      : null;
+    if (rawState === "idle" || !pluginId) {
+      return {
+        accepted: true,
+        cleared: true,
+        state: {
+          revision: rev,
+          plugin_id: null,
+          state: "idle",
+          diagnostic: null,
+          worker_missing_or_blocked: false,
+          breaker_tripped: false,
+          partial_saves: false,
+        },
+      };
+    }
+    return {
+      accepted: true,
+      cleared: false,
+      state: {
+        revision: rev,
+        plugin_id: pluginId,
+        state: rawState,
+        diagnostic: typeof snapshot.diagnostic === "string" && snapshot.diagnostic.trim()
+          ? snapshot.diagnostic.trim()
+          : null,
+        worker_missing_or_blocked: Boolean(snapshot.worker_missing_or_blocked),
+        breaker_tripped: Boolean(snapshot.breaker_tripped),
+        partial_saves: Boolean(snapshot.partial_saves),
+      },
+    };
+  };
+
+  const safeExternalHttpsUrl = (raw) => {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 2048 || !trimmed.startsWith("https://")) return "";
+    if (/[\u0000-\u0020\u007f\\"'<>]/.test(trimmed)) return "";
+    const rest = trimmed.slice("https://".length);
+    const authEnd = rest.search(/[/?#]/);
+    const authority = authEnd === -1 ? rest : rest.slice(0, authEnd);
+    if (!authority || authority.includes("@")) return "";
+    const colon = authority.lastIndexOf(":");
+    const host = colon > 0 && !authority.endsWith("]") ? authority.slice(0, colon) : authority;
+    if (!host || host.startsWith(".") || host.endsWith(".") || host.includes("..")) return "";
+    if (!/^[a-z0-9.-]+$/i.test(host)) return "";
+    return trimmed;
+  };
+
+  const safePluginImageUrl = (raw) => {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    if (
+      /^data:image\/(?:png|webp);base64,(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(trimmed)
+      && trimmed.length > 25
+    ) {
+      return trimmed;
+    }
+    return safeExternalHttpsUrl(trimmed);
+  };
+
+  const pluginSummaryCardPreview = (clip) => {
+    const ps = clip && clip.plugin_summary && typeof clip.plugin_summary === "object"
+      ? clip.plugin_summary
+      : null;
+    if (!ps) return null;
+    const card = ps.card && typeof ps.card === "object" ? ps.card : null;
+    const title = card && typeof card.title === "string" ? card.title.trim() : "";
+    const subtitle = card && typeof card.subtitle === "string" ? card.subtitle.trim() : "";
+    const stats = card && Array.isArray(card.stats)
+      ? card.stats
+        .filter((s) => s && typeof s.label === "string" && typeof s.value === "string")
+        .map((s) => `${s.label}: ${s.value}`)
+      : [];
+    const facets = Array.isArray(ps.facets)
+      ? ps.facets
+        .filter((f) => f && typeof f.value_label === "string" && f.value_label.trim())
+        .map((f) => ({
+          key: String(f.key || ""),
+          label: String(f.label || ""),
+          value: String(f.value || ""),
+          valueLabel: f.value_label.trim(),
+        }))
+      : [];
+    const summaryParts = [];
+    if (subtitle) summaryParts.push(subtitle);
+    else if (stats.length) summaryParts.push(stats.slice(0, 2).join(" · "));
+    else if (ps.marker_count > 0 || ps.interval_count > 0) {
+      const counts = [];
+      if (ps.marker_count > 0) counts.push(`${ps.marker_count} ${ps.marker_count === 1 ? "event" : "events"}`);
+      if (ps.interval_count > 0) counts.push(`${ps.interval_count} ${ps.interval_count === 1 ? "round" : "rounds"}`);
+      summaryParts.push(counts.join(" · "));
+    }
+    if (ps.partial) summaryParts.push("Partial data");
+    const iconUrl = card ? safePluginImageUrl(card.icon_ref) : "";
+    return {
+      title,
+      subtitle,
+      summary: summaryParts.join(" · "),
+      icon: iconUrl ? { type: "game", url: iconUrl, label: ps.game_name || "" } : null,
+      facets,
+      partial: Boolean(ps.partial),
+      markerCount: Number(ps.marker_count) || 0,
+      intervalCount: Number(ps.interval_count) || 0,
+    };
+  };
+
+  const pluginReviewMarkers = (pluginDataV1) => {
+    if (!pluginDataV1 || typeof pluginDataV1 !== "object" || !Array.isArray(pluginDataV1.markers)) {
+      return [];
+    }
+    const kinds = pluginDataV1.kinds && typeof pluginDataV1.kinds === "object" ? pluginDataV1.kinds : {};
+    const out = [];
+    for (const m of pluginDataV1.markers) {
+      if (!m || !Number.isFinite(Number(m.t_s))) continue;
+      const kindId = String(m.kind || "info");
+      const kindDef = ownObjectValue(kinds, kindId) || {};
+      const category = typeof kindDef.category === "string" && ownObjectValue(DEFAULT_MARKER_CATEGORIES, kindDef.category)
+        ? kindDef.category
+        : "info";
+      const catDef = ownObjectValue(DEFAULT_MARKER_CATEGORIES, category) || DEFAULT_MARKER_CATEGORIES.info;
+      const icon = safePluginImageUrl(kindDef.icon_ref);
+      const glyph = (typeof kindDef.glyph === "string" && kindDef.glyph.trim()) || catDef.glyph || "•";
+      const label = (typeof m.label_override === "string" && m.label_override.trim())
+        || (typeof kindDef.label === "string" && kindDef.label.trim())
+        || kindId;
+      out.push({
+        id: String(m.id || ""),
+        t_s: Number(m.t_s),
+        kind: kindId,
+        category,
+        label,
+        glyph,
+        icon,
+        actor: typeof m.actor === "string" ? m.actor : "",
+        victim: typeof m.target === "string" ? m.target : "",
+        badges: Array.isArray(m.badges) ? m.badges.filter((b) => typeof b === "string") : [],
+        allegiance: typeof m.allegiance === "string" ? m.allegiance : "neutral",
+        involves_local_player: Boolean(m.involves_local_player),
+        pluginMarker: true,
+      });
+    }
+    out.sort((a, b) => a.t_s - b.t_s);
+    return out;
+  };
+
+  const pluginMarkerSublabel = (marker) => {
+    if (!marker || !marker.pluginMarker || marker.kind !== "round_start") return "";
+    const match = typeof marker.label === "string"
+      ? marker.label.trim().match(/^Round\s+(\d+)$/i)
+      : null;
+    return match ? match[1] : "";
+  };
+
+  const pluginReviewIntervals = (pluginDataV1, duration = 0) => {
+    if (!pluginDataV1 || typeof pluginDataV1 !== "object" || !Array.isArray(pluginDataV1.intervals)) {
+      return [];
+    }
+    const dur = Number(duration);
+    const hasDur = Number.isFinite(dur) && dur > 0;
+    const out = [];
+    for (const iv of pluginDataV1.intervals) {
+      if (!iv || !Number.isFinite(Number(iv.t_start_s))) continue;
+      const start = Math.max(0, Number(iv.t_start_s));
+      const rawEnd = Number.isFinite(Number(iv.t_end_s)) ? Number(iv.t_end_s) : (hasDur ? dur : start);
+      const end = Math.max(start, hasDur ? Math.min(dur, rawEnd) : rawEnd);
+      const title = typeof iv.title === "string" && iv.title.trim() ? iv.title.trim() : "Interval";
+      const subtitle = typeof iv.subtitle === "string" ? iv.subtitle.trim() : "";
+      const badges = Array.isArray(iv.badges) ? iv.badges.filter((b) => typeof b === "string" && b.trim()) : [];
+      const stats = Array.isArray(iv.stats)
+        ? iv.stats.filter((s) => s && typeof s.label === "string" && typeof s.value === "string")
+        : [];
+      const detailsParts = [];
+      if (subtitle) detailsParts.push(subtitle);
+      if (badges.length) detailsParts.push(badges.join(" · "));
+      if (iv.estimated) detailsParts.push("estimated");
+      out.push({
+        id: String(iv.id || ""),
+        start,
+        end,
+        title,
+        subtitle,
+        details: detailsParts.join(" · "),
+        imageUrl: safePluginImageUrl(iv.image_ref),
+        url: safeExternalHttpsUrl(iv.url),
+        badges,
+        stats,
+        estimated: Boolean(iv.estimated),
+        exportable: Boolean(iv.exportable),
+        incomplete: Boolean(iv.estimated),
+        play: { passed: true },
+        pluginInterval: true,
+      });
+    }
+    out.sort((a, b) => a.start - b.start);
+    return out;
+  };
+
+  const pluginMetadataFields = (pluginDataV1) => {
+    if (!pluginDataV1 || typeof pluginDataV1 !== "object") return [];
+    const fields = [];
+    if (pluginDataV1.partial) {
+      fields.push({
+        type: "partial_notice",
+        label: "Partial data",
+        value: "Some game events may be missing from this clip.",
+      });
+    }
+    const groups = Array.isArray(pluginDataV1.metadata_groups) ? pluginDataV1.metadata_groups : [];
+    for (const g of groups) {
+      if (!g || typeof g !== "object") continue;
+      if (g.kind === "portrait") {
+        fields.push({
+          type: "portrait",
+          value: String(g.title || ""),
+          secondary: typeof g.subtitle === "string" ? g.subtitle : "",
+          asset: safePluginImageUrl(g.image_ref),
+        });
+        for (const s of Array.isArray(g.stats) ? g.stats : []) {
+          if (s && typeof s.label === "string" && typeof s.value === "string") {
+            fields.push({ type: "stat", label: s.label, value: s.value });
+          }
+        }
+      } else if (g.kind === "icon_strip") {
+        const items = (Array.isArray(g.items) ? g.items : []).map((it) => ({
+          value: String((it && it.label) || ""),
+          asset: safePluginImageUrl(it && it.icon_ref),
+          assetKey: String((it && it.value) || ""),
+        }));
+        if (items.length) {
+          fields.push({ type: "item_build", label: String(g.title || ""), items });
+        }
+      } else if (g.kind === "stats" || g.kind === "key_values") {
+        const entries = Array.isArray(g.stats) ? g.stats : (Array.isArray(g.entries) ? g.entries : []);
+        for (const entry of entries) {
+          if (entry && typeof entry.label === "string" && typeof entry.value === "string") {
+            fields.push({ type: "stat", label: entry.label, value: entry.value });
+          }
+        }
+      }
+    }
+    return fields;
   };
 
   const markerLabel = (kind, presentation) => {
@@ -1459,6 +1747,16 @@ const PlayerCore = (() => {
   };
 
   const markerEventText = (marker, presentation) => {
+    if (marker && marker.pluginMarker) {
+      const base = (typeof marker.label === "string" && marker.label.trim())
+        || markerLabel(marker.kind, presentation);
+      const extraBadges = Array.isArray(marker.badges)
+        ? marker.badges.filter((b) => typeof b === "string" && b.trim() && b.trim().toLowerCase() !== base.toLowerCase())
+        : [];
+      const badgeSuffix = extraBadges.length ? ` · ${extraBadges.join(" · ")}` : "";
+      const actor = marker.actor ? ` · ${marker.actor}` : "";
+      return `${base}${badgeSuffix}${actor}`;
+    }
     const label = markerLabel(marker && marker.kind, presentation);
     const actor = marker && marker.actor ? ` · ${marker.actor}` : "";
     return `${label}${actor}`;
@@ -1734,14 +2032,18 @@ const PlayerCore = (() => {
 
   const gameEventRailItem = (marker, summary = null, presentation = null, options = {}) => {
     const kind = marker && marker.kind ? marker.kind : "Other";
-    const category = markerCategory(kind, presentation);
-    const label = markerLabel(kind, presentation);
+    const category = markerCategoryFor(marker, presentation);
+    const label = (marker && marker.pluginMarker && typeof marker.label === "string" && marker.label.trim())
+      || markerLabel(kind, presentation);
     const railConfig = markerRailConfig(kind, presentation);
+    const allegiance = marker && marker.pluginMarker && typeof marker.allegiance === "string"
+      ? marker.allegiance
+      : eventAllegiance(summary, null, railConfig);
     const item = {
       layout: "text",
       kind,
       category,
-      allegiance: eventAllegiance(summary, null, railConfig),
+      allegiance,
       label,
       text: markerEventText(marker, presentation),
     };
@@ -3104,6 +3406,15 @@ const PlayerCore = (() => {
     audioOutputMap,
     audioOutputAuditEntry,
     audioOutputAudit,
+    createPluginStatusState,
+    applyPluginStatusSnapshot,
+    safeExternalHttpsUrl,
+    safePluginImageUrl,
+    pluginSummaryCardPreview,
+    pluginReviewMarkers,
+    pluginMarkerSublabel,
+    pluginReviewIntervals,
+    pluginMetadataFields,
   };
 })();
 

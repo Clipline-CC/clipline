@@ -89,9 +89,11 @@ impl<W: Write + Seek> HybridMp4Writer<W> {
     pub fn new_multi(mut w: W, tracks: Vec<TrackConfig>) -> io::Result<Self> {
         validate_track_configs(&tracks)?;
         let ftyp = ftyp();
-        w.write_all(&ftyp)?;
         let free_offset = ftyp.len() as u64;
-        w.write_all(&free_placeholder())?;
+        let mut header = Vec::with_capacity(ftyp.len() + 16);
+        header.extend_from_slice(&ftyp);
+        header.extend_from_slice(&free_placeholder());
+        w.write_all(&header)?;
         w.write_all(&moov_init_multi(&tracks))?;
         Ok(Self::from_parts(w, tracks, free_offset))
     }

@@ -1,5 +1,133 @@
 use super::*;
 
+const MAX_GALLERY_CARD_STATS: usize = 6;
+const MAX_GALLERY_CARD_SEARCH_CHARS: usize = 512;
+const MAX_GALLERY_FACETS: usize = 16;
+
+#[tauri::command]
+pub fn open_plugin_external_url(url: String) -> Result<(), String> {
+    let safe = crate::plugin_assets::validate_external_https_url(&url)
+        .ok_or_else(|| "external plugin links must use https://".to_string())?;
+    crate::windows::open_with_shell(std::ffi::OsStr::new(&safe), "plugin external link")
+}
+
+#[tauri::command]
+pub async fn get_clip_markers(
+    path: String,
+    settings: tauri::State<'_, StorageSettings>,
+) -> Result<Option<ClipMarkersDetail>, String> {
+    let media_dir = settings.media_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = clips_dir(&media_dir)?;
+        let target = validate_clip_path_in_root(&root, &path)?;
+        Ok(load_clip_markers_detail(&target))
+    })
+    .await
+    .map_err(|e| format!("get clip markers task: {e}"))?
+}
+
+pub(crate) fn load_clip_markers_detail(clip_path: &Path) -> Option<ClipMarkersDetail> {
+    let markers = util::markers_with_inferred_audio_tracks(clip_path, read_scan_markers(clip_path))?;
+    let plugin_data_v1 = match clipline_events::parse_plugin_data(markers.plugin_data.as_deref()) {
+        clipline_events::ParsedPluginData::V1(v1) => {
+            let policy = crate::game_plugins::asset_policy(&v1.producer_id);
+            Some(sanitize_plugin_data_v1(*v1, policy.as_ref()))
+        }
+        _ => None,
+    };
+    Some(ClipMarkersDetail {
+        markers,
+        plugin_data_v1,
+    })
+}
+
+pub(crate) fn sanitize_plugin_data_v1(
+    mut data: clipline_events::PluginDataV1,
+    policy: Option<&crate::plugin_assets::PluginAssetPolicy>,
+) -> clipline_events::PluginDataV1 {
+    for kind in data.kinds.values_mut() {
+        kind.icon_ref = kind
+            .icon_ref
+            .as_deref()
+            .and_then(|r| crate::plugin_assets::resolve_plugin_image_ref(policy, r));
+    }
+    for interval in &mut data.intervals {
+        interval.image_ref = interval
+            .image_ref
+            .as_deref()
+            .and_then(|r| crate::plugin_assets::resolve_plugin_image_ref(policy, r));
+        interval.url = interval
+            .url
+            .as_deref()
+            .and_then(crate::plugin_assets::validate_external_https_url);
+    }
+    for group in &mut data.metadata_groups {
+        match group {
+            clipline_events::MetadataGroup::Portrait { image_ref, .. } => {
+                *image_ref = image_ref
+                    .as_deref()
+                    .and_then(|r| crate::plugin_assets::resolve_plugin_image_ref(policy, r));
+            }
+            clipline_events::MetadataGroup::IconStrip { items, .. } => {
+                for item in items {
+                    item.icon_ref = item
+                        .icon_ref
+                        .as_deref()
+                        .and_then(|r| crate::plugin_assets::resolve_plugin_image_ref(policy, r));
+                }
+            }
+            clipline_events::MetadataGroup::Stats { .. }
+            | clipline_events::MetadataGroup::KeyValues { .. } => {}
+        }
+    }
+    if let Some(card) = data.card.as_mut() {
+        card.icon_ref = card
+            .icon_ref
+            .as_deref()
+            .and_then(|r| crate::plugin_assets::resolve_plugin_image_ref(policy, r));
+    }
+    data
+}
+
+fn summarize_plugin_data(markers: Option<&ClipMarkers>) -> Option<PluginClipSummary> {
+    let clipline_events::ParsedPluginData::V1(v1) =
+        clipline_events::parse_plugin_data(markers?.plugin_data.as_deref())
+    else {
+        return None;
+    };
+    let policy = crate::game_plugins::asset_policy(&v1.producer_id);
+    let card = v1.card.map(|mut card| {
+        card.icon_ref = card
+            .icon_ref
+            .as_deref()
+            .and_then(|r| crate::plugin_assets::resolve_plugin_image_ref(policy.as_ref(), r));
+        card.stats.truncate(MAX_GALLERY_CARD_STATS);
+        if card.search_text.chars().count() > MAX_GALLERY_CARD_SEARCH_CHARS {
+            card.search_text = card
+                .search_text
+                .chars()
+                .take(MAX_GALLERY_CARD_SEARCH_CHARS)
+                .collect();
+        }
+        card
+    });
+    let mut facets = v1.facets;
+    facets.truncate(MAX_GALLERY_FACETS);
+    Some(PluginClipSummary {
+        schema_version: v1.schema_version,
+        game_key: v1.game_key,
+        game_name: v1.game_name,
+        producer_id: v1.producer_id,
+        producer_version: v1.producer_version,
+        partial: v1.partial,
+        card,
+        facets,
+        marker_count: v1.markers.len(),
+        interval_count: v1.intervals.len(),
+        has_detail: true,
+    })
+}
+
 #[tauri::command]
 pub async fn list_clips<R: Runtime>(
     app: AppHandle<R>,
@@ -137,17 +265,22 @@ pub(crate) fn push_clips_from(
             .as_ref()
             .map(|markers| markers.duration_s)
             .filter(|duration| duration.is_finite() && *duration >= 0.0);
-        let markers = raw_markers;
         let title = clip_title_from_metadata(&clip_metadata);
         let kind = clip_kind_from_metadata(&path, &clip_metadata).to_string();
         let group = clip_metadata.group.clone();
         let source_group = clip_metadata.source_group.clone();
         let source_group_fingerprint = clip_metadata.source_group_fingerprint.clone();
         // Prefer the session sidecar; fall back to the game named in markers
-        // so clips recorded before session tagging still show an icon.
+        // (legacy events or `plugin_data` v1 game attribution) before stripping
+        // raw `plugin_data` from the gallery summary payload.
         let game = session_game
             .clone()
-            .or_else(|| game_from_markers(markers.as_ref()));
+            .or_else(|| game_from_markers(raw_markers.as_ref()));
+        let plugin_summary = summarize_plugin_data(raw_markers.as_ref());
+        let markers = raw_markers.map(|mut m| {
+            m.plugin_data = None;
+            m
+        });
         clips.push(ClipInfo {
             path: path.display().to_string(),
             name: path
@@ -162,6 +295,7 @@ pub(crate) fn push_clips_from(
             modified_unix,
             duration_s,
             markers,
+            plugin_summary,
             game,
             group,
             source_group,
@@ -179,20 +313,36 @@ fn read_scan_markers(path: &Path) -> Option<ClipMarkers> {
 }
 
 /// Fall back to the game named in a clip's markers when its session folder has
-/// no game sidecar (clips recorded before session tagging existed). Only games
-/// with a matching plugin resolve to an icon in the UI.
+/// no game sidecar (clips recorded before session tagging existed, or
+/// standalone plugin clips moved away from `clipline-session.json`).
 pub(crate) fn game_from_markers(markers: Option<&ClipMarkers>) -> Option<ClipGame> {
-    let game_id = markers?.markers.first()?.event.game_id;
-    let plugin_id = crate::game_plugins::plugin_id_for_game_id(game_id);
-    let name = crate::game_plugins::all()
-        .iter()
-        .find(|plugin| plugin.id() == plugin_id)
-        .map(|plugin| plugin.manifest.name.clone())?;
-    Some(ClipGame {
-        id: plugin_id.to_string(),
-        name,
-        queue: None,
-    })
+    let markers = markers?;
+    if let Some(game_id) = markers.markers.first().map(|marker| marker.event.game_id) {
+        let plugin_id = crate::game_plugins::plugin_id_for_game_id(game_id);
+        let name = crate::game_plugins::all()
+            .into_iter()
+            .find(|plugin| plugin.id() == plugin_id)
+            .map(|plugin| plugin.manifest.name)?;
+        return Some(ClipGame {
+            id: plugin_id.to_string(),
+            name,
+            queue: None,
+        });
+    }
+    if let clipline_events::ParsedPluginData::V1(data) =
+        clipline_events::parse_plugin_data(markers.plugin_data.as_deref())
+    {
+        let key = data.game_key.trim();
+        let name = data.game_name.trim();
+        if !key.is_empty() && !name.is_empty() {
+            return Some(ClipGame {
+                id: key.to_string(),
+                name: name.to_string(),
+                queue: None,
+            });
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -423,8 +573,16 @@ mod tests {
             assert!(game.queue.is_none());
             let markers = clips[0].markers.as_ref().expect("markers should parse");
             assert_eq!(markers.selected_audio_track_ids, Some(Vec::new()));
+            assert!(
+                markers.plugin_data.is_none(),
+                "list_clips gallery payload strips raw plugin_data"
+            );
+            assert!(clips[0].plugin_summary.is_none());
+
+            let detail = load_clip_markers_detail(&clip).expect("detail should load");
+            assert!(detail.plugin_data_v1.is_none());
             let plugin_data: serde_json::Value =
-                serde_json::from_str(markers.plugin_data.as_ref().unwrap().get()).unwrap();
+                serde_json::from_str(detail.markers.plugin_data.as_ref().unwrap().get()).unwrap();
             assert_eq!(plugin_data["schema_version"], 99);
         }
         #[test]
@@ -587,5 +745,219 @@ mod tests {
                 util::selected_audio_track_indices(&upload_markers, &selected).unwrap(),
                 vec![1]
             );
+        }
+
+        #[test]
+        fn list_clips_with_200_large_plugin_sidecars_emits_bounded_gallery_summaries_and_detail_loads_full_data() {
+            let dir = TestDir::new("clipline-library", "bounded-gallery-200");
+            let media = dir.path().join("media");
+            std::fs::create_dir_all(&media).unwrap();
+
+            // Build one ~500 KiB valid plugin_data v1 sidecar payload.
+            let mut markers_arr = Vec::with_capacity(1800);
+            for idx in 0..1800 {
+                markers_arr.push(serde_json::json!({
+                    "id": format!("k-{idx:04}"),
+                    "t_s": (idx as f64) * 0.1,
+                    "kind": "kill",
+                    "actor": "LocalPlayer",
+                    "target": format!("OpponentPlayerNameWithExtraPadding_{idx:04}_XXXXXXXXXXXX"),
+                    "badges": ["Headshot", "ThroughSmoke", "Wallbang", "NoScope"],
+                    "importance": 7,
+                    "involves_local_player": true
+                }));
+            }
+            let sidecar_bytes = serde_json::to_vec(&serde_json::json!({
+                "recording_start_s": 0.0,
+                "duration_s": 180.0,
+                "markers": [],
+                "plugin_data": {
+                    "schema_version": 1,
+                    "game_key": "cs2",
+                    "game_name": "Counter-Strike 2",
+                    "producer_id": "cs2",
+                    "producer_version": "1.0.0",
+                    "partial": false,
+                    "kinds": {
+                        "kill": { "category": "kill", "label": "Kill", "glyph": "✕" }
+                    },
+                    "markers": markers_arr,
+                    "intervals": [{
+                        "id": "round-1",
+                        "t_start_s": 0.0,
+                        "t_end_s": 120.0,
+                        "title": "Round 1",
+                        "subtitle": "CT win"
+                    }],
+                    "card": {
+                        "title": "de_inferno · 18/4/3",
+                        "subtitle": "CT · Counter-Strike 2",
+                        "icon_ref": "asset:assets/icon.png",
+                        "stats": [{ "label": "K/D/A", "value": "18/4/3" }],
+                        "search_text": "de_inferno mirage cs2"
+                    },
+                    "facets": [
+                        { "key": "map", "label": "Map", "value": "de_inferno", "value_label": "Inferno" }
+                    ]
+                }
+            }))
+            .unwrap();
+            assert!(
+                sidecar_bytes.len() > 400 * 1024,
+                "fixture sidecar should be ~500 KiB, got {} B",
+                sidecar_bytes.len()
+            );
+
+            let mut total_raw_sidecars = 0usize;
+            let mut first_clip = PathBuf::new();
+            for i in 0..200 {
+                let clip = media.join(format!("clip_{i:03}.mp4"));
+                touch_mp4(&clip);
+                std::fs::write(clip.with_extension("markers.json"), &sidecar_bytes).unwrap();
+                total_raw_sidecars += sidecar_bytes.len();
+                if i == 0 {
+                    first_clip = clip;
+                }
+            }
+
+            let scan = list_clips_from_dir(media).unwrap();
+            assert_eq!(scan.clips.len(), 200);
+            let ipc_bytes = serde_json::to_vec(&scan).unwrap().len();
+            assert!(
+                ipc_bytes * 20 < total_raw_sidecars,
+                "gallery IPC payload ({ipc_bytes} B) must be << raw sidecar sum ({total_raw_sidecars} B)"
+            );
+            for clip in &scan.clips {
+                assert!(
+                    clip.markers.as_ref().unwrap().plugin_data.is_none(),
+                    "gallery ClipInfo must not carry raw plugin_data"
+                );
+                let summary = clip.plugin_summary.as_ref().expect("bounded plugin summary");
+                assert_eq!(summary.marker_count, 1800);
+                assert_eq!(summary.interval_count, 1);
+                assert!(summary.has_detail);
+                assert_eq!(summary.facets.len(), 1);
+                assert!(summary
+                    .card
+                    .as_ref()
+                    .and_then(|c| c.icon_ref.as_deref())
+                    .is_some_and(|u| u.starts_with("data:image/png;base64,")));
+            }
+
+            let detail = load_clip_markers_detail(&first_clip).expect("detail loaded");
+            let v1 = detail.plugin_data_v1.expect("full PluginDataV1");
+            assert_eq!(v1.markers.len(), 1800);
+            assert_eq!(v1.intervals.len(), 1);
+        }
+
+        #[test]
+        fn standalone_interval_only_clip_with_unregistered_producer_resolves_game_attribution() {
+            let dir = TestDir::new("clipline-library", "standalone-unregistered-plugin");
+            let media = dir.path().join("media");
+            std::fs::create_dir_all(&media).unwrap();
+            let clip = media.join("moved_cs2_clip.mp4");
+            touch_mp4(&clip);
+            // Moved away from clipline-session.json; producer_id is unregistered; zero point markers.
+            std::fs::write(
+                clip.with_extension("markers.json"),
+                serde_json::json!({
+                    "recording_start_s": 0.0,
+                    "duration_s": 40.0,
+                    "markers": [],
+                    "plugin_data": {
+                        "schema_version": 1,
+                        "game_key": "cs2",
+                        "game_name": "Counter-Strike 2",
+                        "producer_id": "uninstalled_cs2_plugin",
+                        "producer_version": "0.9.0",
+                        "intervals": [{
+                            "id": "round-4",
+                            "t_start_s": 5.0,
+                            "t_end_s": 35.0,
+                            "title": "Round 4",
+                            "image_ref": "asset:assets/icon.png",
+                            "url": "https://example.com/round/4"
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+            let clips = list_clips_from_dir(media).unwrap().clips;
+            let game = clips[0]
+                .game
+                .as_ref()
+                .expect("standalone interval-only clip must resolve game attribution");
+            assert_eq!(game.id, "cs2");
+            assert_eq!(game.name, "Counter-Strike 2");
+
+            let detail = load_clip_markers_detail(&clip).expect("detail");
+            let v1 = detail.plugin_data_v1.expect("v1");
+            // Unregistered producer -> image_ref falls back cleanly to None (glyph/text fallback),
+            // while safe https:// link remains available.
+            assert_eq!(v1.intervals[0].image_ref, None);
+            assert_eq!(
+                v1.intervals[0].url.as_deref(),
+                Some("https://example.com/round/4")
+            );
+        }
+
+        #[test]
+        fn get_clip_markers_blocks_native_cdns_and_unsafe_urls_on_cs2_sidecars() {
+            let dir = TestDir::new("clipline-library", "cs2-asset-sanitization");
+            let media = dir.path().join("media");
+            std::fs::create_dir_all(&media).unwrap();
+            let clip = media.join("cs2_clip.mp4");
+            touch_mp4(&clip);
+            std::fs::write(
+                clip.with_extension("markers.json"),
+                serde_json::json!({
+                    "recording_start_s": 0.0,
+                    "duration_s": 30.0,
+                    "markers": [],
+                    "plugin_data": {
+                        "schema_version": 1,
+                        "game_key": "cs2",
+                        "game_name": "Counter-Strike 2",
+                        "producer_id": "cs2",
+                        "producer_version": "1.0.0",
+                        "kinds": {
+                            "kill": {
+                                "category": "kill",
+                                "label": "Kill",
+                                "glyph": "✕",
+                                "icon_ref": "https://ddragon.leagueoflegends.com/cdn/14.1.1/img/champion/Ahri.png"
+                            },
+                            "bomb": {
+                                "category": "objective",
+                                "label": "Bomb",
+                                "glyph": "◆",
+                                "icon_ref": "asset:assets/icon.png"
+                            }
+                        },
+                        "intervals": [{
+                            "id": "round-1",
+                            "t_start_s": 0.0,
+                            "t_end_s": 25.0,
+                            "title": "Round 1",
+                            "image_ref": "https://assets.ppy.sh/beatmaps/1/covers/cover.jpg",
+                            "url": "javascript:alert(1)"
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+            let detail = load_clip_markers_detail(&clip).expect("detail");
+            let v1 = detail.plugin_data_v1.expect("v1");
+            assert_eq!(v1.kinds["kill"].icon_ref, None, "League CDN blocked for CS2");
+            assert!(v1.kinds["bomb"]
+                .icon_ref
+                .as_deref()
+                .is_some_and(|u| u.starts_with("data:image/png;base64,")));
+            assert_eq!(v1.intervals[0].image_ref, None, "osu! CDN blocked for CS2");
+            assert_eq!(v1.intervals[0].url, None, "javascript: URL blocked");
         }
 }

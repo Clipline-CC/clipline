@@ -1738,4 +1738,98 @@ mod tests {
         // left over from before the custom game took the capture.
         assert_eq!(detect(vec![second(), first()]).as_deref(), Some("steam-2"));
     }
+
+    #[test]
+    fn bundled_cs2_plugin_beats_custom_and_steam_and_clamps_replays_only() {
+        let catalog = crate::game_discovery::SteamLaunchCatalog {
+            apps: vec![crate::game_discovery::SteamLaunchApp::new(
+                730,
+                "Counter-Strike 2",
+                r"C:\Steam\steamapps\common\Counter-Strike Global Offensive",
+            )],
+            loaded_at: std::time::Instant::now(),
+        };
+        let mut steam = super::SteamDetectorState::fixed(catalog);
+        let mut settings = GameSettings {
+            auto_detect: true,
+            auto_detect_steam_launches: true,
+            custom_games: vec![CustomGameSettings {
+                id: "custom-cs2".into(),
+                name: "Custom CS2".into(),
+                exe_name: "cs2.exe".into(),
+                process_path: Some(
+                    r"C:\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe"
+                        .into(),
+                ),
+                window_title: "Counter-Strike 2".into(),
+                recording_mode: GameRecordingMode::FullSession,
+                enabled: true,
+                ..game()
+            }],
+            ..GameSettings::default()
+        };
+        settings.plugins.insert(
+            crate::game_plugins::CS2_ID.into(),
+            crate::settings::GamePluginSettings {
+                enabled: true,
+                recording_mode: GameRecordingMode::FullSession,
+                review: Default::default(),
+            },
+        );
+
+        let cs2_win = window(
+            7,
+            "Counter-Strike 2",
+            "cs2.exe",
+            Some(r"C:\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe"),
+        );
+
+        let detected = super::detect_active_game_from_windows_with_steam(
+            &settings,
+            vec![cs2_win.clone()],
+            &mut steam,
+        )
+        .expect("cs2 detected");
+        assert_eq!(detected.identity.plugin_id(), Some(crate::game_plugins::CS2_ID));
+        assert_eq!(detected.recording_mode, GameRecordingMode::ReplaysOnly);
+
+        // If the CS2 plugin is disabled, custom game wins over Steam.
+        settings
+            .plugins
+            .get_mut(crate::game_plugins::CS2_ID)
+            .unwrap()
+            .enabled = false;
+        let detected = super::detect_active_game_from_windows_with_steam(
+            &settings,
+            vec![cs2_win.clone()],
+            &mut steam,
+        )
+        .expect("custom cs2 fallback");
+        assert_eq!(detected.identity.id(), "custom-cs2");
+
+        // If both CS2 plugin and custom rule are disabled, Steam does not revive
+        // the disabled CS2 plugin, while an unrelated Steam game is still detected.
+        settings.custom_games[0].enabled = false;
+        assert!(super::detect_active_game_from_windows_with_steam(
+            &settings,
+            vec![cs2_win],
+            &mut steam,
+        )
+        .is_none());
+
+        let mut other_steam = super::SteamDetectorState::fixed(steam_catalog());
+        let other_win = window(
+            8,
+            "Friendslop",
+            "Friendslop.exe",
+            Some(r"C:\Steam\steamapps\common\Friendslop\Friendslop.exe"),
+        );
+        let detected = super::detect_active_game_from_windows_with_steam(
+            &settings,
+            vec![other_win],
+            &mut other_steam,
+        )
+        .expect("unrelated steam game fallback");
+        assert_eq!(detected.identity.id(), "steam-427520");
+    }
 }

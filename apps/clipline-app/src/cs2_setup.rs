@@ -17,7 +17,7 @@ use crate::cs2_config::{
     write_cfg_atomically, CfgStatus, Confirmation, Cs2CfgDir, ExistingCfg, GsiToken, InstallPlan,
     InstalledCs2Cfg, RemoveOutcome, DEFAULT_GSI_PORT,
 };
-use crate::owned_file::{inspect, read_regular_bounded, FileState};
+use crate::owned_file::{ends_with_ignore_case, inspect, read_regular_bounded, FileState};
 use crate::settings::{AppSettings, Cs2GsiSettings};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -27,6 +27,7 @@ pub(crate) struct Cs2GsiStatus {
     pub(crate) cfg_path: Option<PathBuf>,
     pub(crate) cfg_status: Option<CfgStatus>,
     pub(crate) detected_cfg_dirs: Vec<PathBuf>,
+    pub(crate) detected_cs2_dirs: Vec<PathBuf>,
     pub(crate) cs2_running: bool,
 }
 
@@ -151,6 +152,39 @@ pub(crate) fn ensure_endpoint(existing: Option<&Cs2GsiSettings>) -> Cs2GsiSettin
     })
 }
 
+/// Given a CS2 `...\game\csgo\cfg` directory, return the CS2 install root.
+pub(crate) fn cs2_install_root_from_cfg_dir(cfg_dir: &Path) -> Option<PathBuf> {
+    if ends_with_ignore_case(cfg_dir, &["game", "csgo", "cfg"]) {
+        cfg_dir.ancestors().nth(3).map(Path::to_path_buf)
+    } else {
+        None
+    }
+}
+
+/// Choose the best existing starting directory for the "Choose CS2 folder..."
+/// picker: installed CS2 root -> first detected CS2 root -> Steam common dir.
+pub(crate) fn preferred_browse_dir(
+    current: Option<&Cs2GsiSettings>,
+    detected_cfg_dirs: &[PathBuf],
+    steam_common_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(installed) = current.and_then(|c| c.installed_cfg.as_ref()) {
+        if let Some(cfg_dir) = installed.path.parent() {
+            let root = cs2_install_root_from_cfg_dir(cfg_dir).unwrap_or_else(|| cfg_dir.to_path_buf());
+            if root.is_dir() {
+                return Some(root);
+            }
+        }
+    }
+    for cfg_dir in detected_cfg_dirs {
+        let root = cs2_install_root_from_cfg_dir(cfg_dir).unwrap_or_else(|| cfg_dir.clone());
+        if root.is_dir() {
+            return Some(root);
+        }
+    }
+    steam_common_dirs.iter().find(|dir| dir.is_dir()).cloned()
+}
+
 pub(crate) fn status_with(
     current: Option<&Cs2GsiSettings>,
     detected_cfg_dirs: Vec<PathBuf>,
@@ -158,12 +192,17 @@ pub(crate) fn status_with(
     cs2_running: bool,
 ) -> Cs2GsiStatus {
     let installed = current.and_then(|c| c.installed_cfg.as_ref());
+    let detected_cs2_dirs = detected_cfg_dirs
+        .iter()
+        .map(|dir| cs2_install_root_from_cfg_dir(dir).unwrap_or_else(|| dir.clone()))
+        .collect();
     Cs2GsiStatus {
         port: current.map(|c| c.port),
         port_in_use: current.is_some_and(|c| !port_free(c.port)),
         cfg_path: installed.map(|i| i.path.clone()),
         cfg_status: installed.map(status),
         detected_cfg_dirs,
+        detected_cs2_dirs,
         cs2_running,
     }
 }
@@ -306,13 +345,14 @@ fn current(state: &RuntimeState) -> Option<Cs2GsiSettings> {
 
 #[tauri::command]
 pub(crate) fn cs2_gsi_status(state: State<'_, RuntimeState>) -> Cs2GsiStatus {
+    let gsi_host = state.cs2_gsi_host();
     status_with(
         current(&state).as_ref(),
         discover_cfg_dirs()
             .into_iter()
             .map(|dir| dir.path().to_path_buf())
             .collect(),
-        crate::cs2_gsi::loopback_port_free,
+        |port| gsi_host.is_port_available(port),
         cs2_running(),
     )
 }
@@ -341,25 +381,31 @@ pub(crate) fn cs2_gsi_install(
         Confirmation::Declined
     };
     let running = cs2_running();
-    commit_cfg_transaction(&state, |current| {
+    let gsi_host = state.cs2_gsi_host();
+    let result = commit_cfg_transaction(&state, |current| {
         install_with(
             current,
             Path::new(&cfg_path),
             confirmation,
-            crate::cs2_gsi::loopback_port_free,
+            |port| gsi_host.is_port_available(port),
             crate::cs2_gsi::free_loopback_port,
             running,
         )
-    })
+    })?;
+    gsi_host.sync_from_settings(&state.settings());
+    Ok(result)
 }
 
 #[tauri::command]
 pub(crate) fn cs2_gsi_rebind(state: State<'_, RuntimeState>) -> Result<Cs2InstallResult, String> {
     let new_port = crate::cs2_gsi::free_loopback_port()?;
     let running = cs2_running();
-    commit_cfg_transaction(&state, |current| {
+    let gsi_host = state.cs2_gsi_host();
+    let result = commit_cfg_transaction(&state, |current| {
         rebind_with(current, new_port, running).map(|(next, txn)| (Some(next), txn))
-    })
+    })?;
+    gsi_host.sync_from_settings(&state.settings());
+    Ok(result)
 }
 
 #[tauri::command]
@@ -390,20 +436,49 @@ pub(crate) fn cs2_gsi_remove_cfg(state: State<'_, RuntimeState>) -> Result<Cs2Gs
         AppSettings::save,
         |_| {},
     )?;
+    state.cs2_gsi_host().sync_from_settings(&state.settings());
     Ok(cs2_gsi_status(state))
 }
 
+fn discover_steam_common_dirs() -> Vec<PathBuf> {
+    let Ok(roots) = crate::game_discovery::steam_install_roots() else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        if let Ok(libs) = crate::game_discovery::steam_libraries_from_root(&root) {
+            for lib in libs {
+                let common = lib.join("steamapps").join("common");
+                if common.is_dir() && !dirs.iter().any(|existing| same_location(existing, &common)) {
+                    dirs.push(common);
+                }
+            }
+        }
+    }
+    dirs
+}
+
 #[tauri::command]
-pub(crate) async fn cs2_gsi_browse_folder() -> Option<String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        rfd::FileDialog::new()
-            .set_title("Choose your Counter-Strike 2 folder")
-            .pick_folder()
-            .map(|path| path.display().to_string())
+pub(crate) async fn cs2_gsi_browse_folder(
+    state: State<'_, RuntimeState>,
+) -> Result<Option<String>, String> {
+    let current = current(&state);
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        let detected: Vec<PathBuf> = discover_cfg_dirs()
+            .into_iter()
+            .map(|dir| dir.path().to_path_buf())
+            .collect();
+        let steam_common = discover_steam_common_dirs();
+        let mut dialog =
+            rfd::FileDialog::new().set_title("Choose your Counter-Strike 2 folder");
+        if let Some(dir) = preferred_browse_dir(current.as_ref(), &detected, &steam_common) {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog.pick_folder().map(|path| path.display().to_string())
     })
     .await
     .ok()
-    .flatten()
+    .flatten())
 }
 
 #[cfg(test)]

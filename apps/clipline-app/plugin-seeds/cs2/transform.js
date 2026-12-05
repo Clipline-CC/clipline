@@ -22,16 +22,17 @@ function createPlugin() {
   };
 
   const KIND_DEFS = [
-    { id: "player_kill", category: "combat", label: "Kill", glyph: "crosshair" },
-    { id: "player_death", category: "combat", label: "Death", glyph: "skull" },
-    { id: "player_assist", category: "combat", label: "Assist", glyph: "handshake" },
-    { id: "multikill", category: "highlight", label: "Multikill", glyph: "flame" },
-    { id: "mvp", category: "highlight", label: "MVP", glyph: "star" },
+    { id: "round_start", category: "info", label: "Round Start", glyph: "round_start" },
+    { id: "player_kill", category: "kill", label: "Kill", glyph: "crosshair" },
+    { id: "player_death", category: "death", label: "Death", glyph: "skull" },
+    { id: "player_assist", category: "assist", label: "Assist", glyph: "handshake" },
+    { id: "multikill", category: "spree", label: "Multikill", glyph: "flame" },
+    { id: "mvp", category: "spree", label: "MVP", glyph: "star" },
     { id: "bomb_planted", category: "objective", label: "Bomb Planted", glyph: "bomb" },
     { id: "bomb_defused", category: "objective", label: "Bomb Defused", glyph: "shield" },
     { id: "bomb_exploded", category: "objective", label: "Bomb Exploded", glyph: "flame" },
-    { id: "round_won", category: "round", label: "Round Won", glyph: "trophy" },
-    { id: "round_lost", category: "round", label: "Round Lost", glyph: "flag" },
+    { id: "round_won", category: "info", label: "Round Won", glyph: "trophy" },
+    { id: "round_lost", category: "info", label: "Round Lost", glyph: "flag" },
   ];
 
   function freshState() {
@@ -206,80 +207,28 @@ function createPlugin() {
     });
   }
 
-  function closeActiveRound(state, outputs, tS, outcomeBadge) {
-    if (!state.active_round_id) return;
-    const op = {
-      op: "upsert_interval",
-      id: state.active_round_id,
-      t_end_recording_s: tS,
-      title: "Round " + state.active_round_num,
-      estimated: false,
-      exportable: true,
-    };
-    if (outcomeBadge) {
-      op.badges = [outcomeBadge];
-    }
-    outputs.push(op);
-    state.active_round_id = null;
-    state.active_round_num = null;
-  }
-
-  // Attach an outcome that arrived after the round already closed on its first
-  // result snapshot (on a later `over` heartbeat or on `gameover`). Times are
-  // omitted, so the closed round's boundaries are left untouched.
-  function attachLateOutcome(state, outputs, outcomeBadge) {
-    if (!state.over_round_id || !outcomeBadge) return;
-    outputs.push({
-      op: "upsert_interval",
-      id: state.over_round_id,
-      title: "Round " + state.over_round_num,
-      badges: [outcomeBadge],
-    });
-  }
-
-  function trackRoundInterval(state, outputs, payload, tS, roundOutcome) {
+  function trackRoundStart(state, outputs, payload, tS) {
     const map = payload && payload.map;
     const round = payload && payload.round;
     if (!map || map.phase !== "live" || !round) return;
+    if (round.phase === "over") {
+      return;
+    }
     const roundNum = typeof map.round === "number" ? map.round + 1 : null;
     if (roundNum === null) return;
 
-    const roundId = "round-" + roundNum;
-    if (round.phase === "over") {
-      // CS2 may advance `map.round` on the very first result snapshot, so the
-      // round that just ended is the *active* one, not the one `map.round`
-      // now names. Close it by its stored id the first time the result shows.
-      if (state.active_round_id) {
-        state.over_round_id = state.active_round_id;
-        state.over_round_num = state.active_round_num;
-        closeActiveRound(state, outputs, tS, roundOutcome);
-      } else {
-        // Result-screen heartbeats never move the closed round; they only
-        // attach an outcome that arrived after the first result snapshot.
-        attachLateOutcome(state, outputs, roundOutcome);
-      }
-      // No active round means we joined on the result screen: the round was
-      // never seen live and its number is ambiguous, so no interval is made.
-      // The round_won / round_lost marker still records the outcome.
-      return;
-    }
-    state.over_round_id = null;
-    state.over_round_num = null;
-
-    if (state.active_round_id && state.active_round_id !== roundId) {
-      closeActiveRound(state, outputs, tS, roundOutcome);
-    }
-    if (!state.active_round_id) {
-      state.active_round_id = roundId;
+    if (state.active_round_num !== roundNum) {
       state.active_round_num = roundNum;
+      state.active_round_id = "round_start-" + roundNum;
       outputs.push({
-        op: "upsert_interval",
-        id: roundId,
-        t_start_recording_s: tS,
-        title: "Round " + roundNum,
-        subtitle: formatMapName(map.name),
-        estimated: false,
-        exportable: true,
+        op: "upsert_marker",
+        id: state.active_round_id,
+        t_recording_s: tS,
+        kind: "round_start",
+        label_override: "Round " + roundNum,
+        allegiance: "neutral",
+        importance: 2,
+        involves_local_player: false,
       });
     }
   }
@@ -357,14 +306,13 @@ function createPlugin() {
         rebaselineAfterDrop(state, payload);
         maybeEmitSnapshot(state, outputs, payload);
         if (!matchRunning) {
-          closeActiveRound(state, outputs, tS, null);
+          state.active_round_id = null;
+          state.active_round_num = null;
           state.in_match = false;
           outputs.push({ op: "end_match" });
         }
         return { state, outputs };
       }
-
-      let roundOutcomeBadge = null;
 
       if (state.in_match && payload && payload.round) {
         const round = payload.round;
@@ -389,7 +337,6 @@ function createPlugin() {
         if (winner !== state.last_win_team) {
           if (winner && state.local_team) {
             const won = state.local_team.toUpperCase() === winner.toUpperCase();
-            roundOutcomeBadge = won ? "Won (" + winner + ")" : "Lost (" + winner + ")";
             pushMarker(
               state,
               outputs,
@@ -409,7 +356,7 @@ function createPlugin() {
       }
 
       if (state.in_match) {
-        trackRoundInterval(state, outputs, payload, tS, roundOutcomeBadge);
+        trackRoundStart(state, outputs, payload, tS);
 
         const emitAllowed = mapPhase !== "warmup";
         const local = getLocalPlayer(payload);
@@ -488,13 +435,8 @@ function createPlugin() {
       }
 
       if (state.in_match && !matchRunning) {
-        if (state.active_round_id) {
-          closeActiveRound(state, outputs, tS, roundOutcomeBadge);
-        } else {
-          // The final round closed on its first result snapshot; the winner
-          // may only arrive now, on `gameover`.
-          attachLateOutcome(state, outputs, roundOutcomeBadge);
-        }
+        state.active_round_id = null;
+        state.active_round_num = null;
         state.over_round_id = null;
         state.over_round_num = null;
         state.in_match = false;

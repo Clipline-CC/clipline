@@ -14,19 +14,43 @@ var gamePlayRows = [];
 function eventRailPolicy(clip) {
   if (activeGroupName) return { enabled: true, group: true, title: "group clips" };
   const presentation = pluginPresentationForClip(clip);
-  return presentation && presentation.event_rail ? presentation.event_rail : null;
+  if (presentation && presentation.event_rail) return presentation.event_rail;
+  if (clip && clip.plugin_data_v1 && Array.isArray(clip.plugin_data_v1.markers) && clip.plugin_data_v1.markers.length) {
+    return { enabled: true, plugin: true, title: "Match events" };
+  }
+  return null;
 }
 
 function playRailPolicy(clip) {
   if (activeGroupName) return { enabled: false };
   const presentation = pluginPresentationForClip(clip);
-  return presentation && presentation.play_rail ? presentation.play_rail : null;
+  if (presentation && presentation.play_rail) return presentation.play_rail;
+  // Keep .review-body's 2-column grid single-rail: when Match events is active,
+  // do not also open the second rail underneath the video stage.
+  const eventRail = eventRailPolicy(clip);
+  if (eventRail && eventRail.enabled && clipMatchEventMarkers(clip).length) {
+    return { enabled: false };
+  }
+  if (clip && clip.plugin_data_v1 && Array.isArray(clip.plugin_data_v1.intervals) && clip.plugin_data_v1.intervals.length) {
+    return { enabled: true, plugin: true, title: "Rounds" };
+  }
+  return null;
 }
 
 function metadataPanelPolicy(clip) {
   if (activeGroupName) return { enabled: false };
   const presentation = pluginPresentationForClip(clip);
-  return presentation && presentation.metadata_panel ? presentation.metadata_panel : null;
+  if (presentation && presentation.metadata_panel) return presentation.metadata_panel;
+  if (
+    clip
+    && clip.plugin_data_v1
+    && gameReviewEnabledForClip(clip)
+    && (clip.plugin_data_v1.partial
+      || (Array.isArray(clip.plugin_data_v1.metadata_groups) && clip.plugin_data_v1.metadata_groups.length))
+  ) {
+    return { enabled: true, plugin: true };
+  }
+  return null;
 }
 
 function syncReviewSideRailLayout() {
@@ -400,7 +424,7 @@ function renderGamePlayRail(clip = currentClip) {
   clearGamePlaySelection();
   if (!rail || !title || !summary || !list) return;
   list.querySelectorAll("img").forEach((img) => { img.src = ""; });
-  if (!playRail || !playRail.enabled || !plays.length) {
+  if (!playRail || !playRail.enabled || (!plays.length && !playRail.plugin)) {
     rail.hidden = true;
     title.textContent = "Set plays";
     summary.textContent = "";
@@ -413,6 +437,87 @@ function renderGamePlayRail(clip = currentClip) {
   const duration = clip && Number.isFinite(clip.duration_s)
     ? clip.duration_s
     : (clip && clip.markers && Number.isFinite(clip.markers.duration_s) ? clip.markers.duration_s : 0);
+
+  if (playRail.plugin) {
+    const intervals = PlayerCore.pluginReviewIntervals(clip && clip.plugin_data_v1, duration);
+    if (!intervals.length) {
+      rail.hidden = true;
+      list.replaceChildren();
+      gamePlayRows = [];
+      syncReviewSideRailLayout();
+      return;
+    }
+    title.textContent = playRail.title || "Rounds";
+    summary.textContent = `${intervals.length} ${intervals.length === 1 ? "round" : "rounds"}`;
+    list.replaceChildren();
+    gamePlayRows = [];
+    intervals.forEach((iv, index) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("data-game-play-index", String(index));
+      button.setAttribute("data-game-play-time", String(iv.start || 0));
+      button.title = [iv.title, iv.details, `${fmtTenths(iv.start)}-${fmtTenths(iv.end)}`].filter(Boolean).join("\n");
+      const thumbnail = document.createElement("span");
+      thumbnail.className = "game-play-thumb";
+      if (iv.imageUrl) {
+        const image = document.createElement("img");
+        image.src = iv.imageUrl;
+        image.alt = "";
+        image.loading = "lazy";
+        image.decoding = "async";
+        image.addEventListener("error", () => {
+          image.remove();
+          thumbnail.textContent = "◆";
+        }, { once: true });
+        thumbnail.appendChild(image);
+      } else {
+        thumbnail.textContent = "◆";
+      }
+      const text = document.createElement("span");
+      text.className = "game-play-body";
+      const playTitleEl = document.createElement("span");
+      playTitleEl.className = "game-play-title";
+      const heading = document.createElement("span");
+      heading.className = "game-play-song";
+      heading.textContent = iv.title;
+      playTitleEl.appendChild(heading);
+      const meta = document.createElement("span");
+      meta.className = "game-play-meta";
+      meta.textContent = iv.details || `${fmtTenths(iv.start)}-${fmtTenths(iv.end)}`;
+      text.append(playTitleEl, meta);
+      if (iv.url) {
+        const safeUrl = PlayerCore.safeExternalHttpsUrl(iv.url);
+        if (safeUrl) {
+          const linkBtn = document.createElement("button");
+          linkBtn.type = "button";
+          linkBtn.className = "plugin-external-link";
+          linkBtn.textContent = "Open link";
+          linkBtn.title = safeUrl;
+          linkBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            invoke("open_plugin_external_url", { url: safeUrl }).catch((error) => {
+              $("error").textContent = String(error);
+            });
+          });
+          text.appendChild(linkBtn);
+        }
+      }
+      button.append(thumbnail, text);
+      button.addEventListener("click", () => {
+        selectGamePlay(index, iv.start, iv.end);
+        seekTo(iv.start, { keepGamePlaySelection: true });
+        video.play().catch(() => syncPlayState());
+      });
+      gamePlayRows.push(button);
+      item.appendChild(button);
+      list.appendChild(item);
+    });
+    rail.hidden = false;
+    syncReviewSideRailLayout();
+    syncGamePlayRail(video.currentTime || 0, { force: true });
+    return;
+  }
   title.textContent = playRail.title || "Set plays";
   summary.textContent = playSummary(plays);
   list.replaceChildren();
@@ -553,11 +658,13 @@ function renderGameMetadataPanel(clip = currentClip) {
   const presentation = pluginPresentationForClip(clip);
   const metadataPanel = metadataPanelPolicy(clip);
   const summary = clip && clip.markers ? clip.markers.player_summary : null;
-  const fields = metadataPanel && metadataPanel.fields
-    ? playerSummaryFields(summary, metadataPanel.fields, {
-      data_dragon: presentation && presentation.data_dragon,
-    })
-    : [];
+  const fields = metadataPanel && metadataPanel.plugin
+    ? PlayerCore.pluginMetadataFields(clip && clip.plugin_data_v1)
+    : (metadataPanel && metadataPanel.fields
+      ? playerSummaryFields(summary, metadataPanel.fields, {
+        data_dragon: presentation && presentation.data_dragon,
+      })
+      : []);
   if (!metadataPanel || !metadataPanel.enabled || !fields.length) {
     panel.hidden = true;
     fieldsRoot.replaceChildren();

@@ -113,9 +113,7 @@ impl RuntimeState {
                 active_game,
                 &inner.decodable_codecs,
             )?;
-            if inner.manual_full_session_desired {
-                options.recording_mode = service::RecordingMode::FullSession;
-            }
+            Self::decorate_runtime_options(inner, &mut options);
             options.recover_abandoned_recordings = false;
             Some(options)
         } else {
@@ -382,6 +380,7 @@ mod tests {
             league_gate_rx: None,
             steam_prompt: Default::default(),
             cursor_overlay_prompt: Default::default(),
+            plugins: Default::default(),
         };
 
         let prepared = RuntimeState::prepare_service_restart(&mut inner).unwrap();
@@ -421,6 +420,7 @@ mod tests {
             league_gate_rx: None,
             steam_prompt: Default::default(),
             cursor_overlay_prompt: Default::default(),
+            plugins: Default::default(),
         };
 
         let prepared = RuntimeState::prepare_service_restart(&mut inner).unwrap();
@@ -724,6 +724,7 @@ mod tests {
             league_gate_rx: None,
             steam_prompt: Default::default(),
             cursor_overlay_prompt: Default::default(),
+            plugins: Default::default(),
         };
 
         let err = match RuntimeState::prepare_service_restart(&mut inner) {
@@ -768,6 +769,7 @@ mod tests {
             league_gate_rx: None,
             steam_prompt: Default::default(),
             cursor_overlay_prompt: Default::default(),
+            plugins: Default::default(),
         };
 
         let prepared = RuntimeState::prepare_service_restart(&mut inner).unwrap();
@@ -922,6 +924,7 @@ mod tests {
             league_gate_rx: None,
             steam_prompt: Default::default(),
             cursor_overlay_prompt: Default::default(),
+            plugins: Default::default(),
         };
 
         let err = match RuntimeState::prepare_service_restart(&mut inner) {
@@ -963,12 +966,93 @@ mod tests {
             league_gate_rx: None,
             steam_prompt: Default::default(),
             cursor_overlay_prompt: Default::default(),
+            plugins: Default::default(),
         };
 
         assert!(RuntimeState::prepare_service_restart(&mut inner).is_err());
         assert_eq!(inner.recording_generation, 8);
         assert!(inner.recording_desired);
         assert!(inner.tx.is_none());
+    }
+
+    #[test]
+    fn settings_restart_preserves_cs2_gsi_host_callback_and_bumps_generation() {
+        let mut settings = AppSettings::default();
+        settings.games.plugins.insert(
+            crate::game_plugins::CS2_ID.into(),
+            crate::settings::GamePluginSettings {
+                enabled: true,
+                recording_mode: crate::settings::GameRecordingMode::ReplaysOnly,
+                review: Default::default(),
+            },
+        );
+        let active_cs2 = DetectedGame {
+            identity: crate::game_identity::GameIdentity::built_in_plugin(
+                crate::game_plugins::CS2_ID,
+            )
+            .unwrap(),
+            name: "Counter-Strike 2".into(),
+            hwnd: 42,
+            window_title: "Counter-Strike 2".into(),
+            process_id: 1234,
+            exe_name: "cs2.exe".into(),
+            exe_path: None,
+            recording_mode: GameRecordingMode::ReplaysOnly,
+        };
+        let mut inner = RuntimeInner {
+            tx: None,
+            recorder: None,
+            recorder_may_finalize_session: false,
+            exiting: false,
+            quit_requested: false,
+            settings_restart_pending: false,
+            recording_generation: 3,
+            recording_desired: true,
+            manual_full_session_desired: false,
+            settings: settings.clone(),
+            lol_url: None,
+            active_game: Some(active_cs2),
+            osu_title_events: Vec::new(),
+            last_save_request: None,
+            decodable_codecs: vec![service::Codec::H264],
+            last_recorder_status: None,
+            last_storage_status: None,
+            recent_recorder_error: false,
+            quota_blocked: None,
+            league_gate: None,
+            league_gate_rx: None,
+            steam_prompt: Default::default(),
+            cursor_overlay_prompt: Default::default(),
+            plugins: Default::default(),
+        };
+
+        let mut next_settings = settings;
+        next_settings.replay_window_s = 45.0;
+        let prepared = PreparedRuntimeRestart {
+            settings: next_settings,
+        };
+        let mut observed_opts: Option<ServiceOptions> = None;
+        let committed = RuntimeState::commit_prepared_restart_with(&mut inner, prepared, |opts| {
+            observed_opts = Some(opts);
+            let (tx, _rx) = std::sync::mpsc::channel();
+            (tx, ())
+        })
+        .expect("settings restart succeeds");
+
+        assert!(committed.replacement.is_some());
+        let opts = observed_opts.expect("replacement recorder spawned");
+        assert!(
+            opts.cs2_gsi_host.is_some(),
+            "settings restart must retain app-level Cs2GsiHost"
+        );
+        assert!(
+            opts.plugin_status_callback.is_some(),
+            "settings restart must retain plugin_status_callback"
+        );
+        assert_eq!(
+            opts.detection_generation, 4,
+            "settings restart must bump detection_generation"
+        );
     }
 
     fn invalid_disk_replay_settings() -> AppSettings {

@@ -465,7 +465,11 @@ function clipCard(c) {
   const digest = markerDigest(markers, presentation);
   const infoParts = libraryItemMeta(duration, c.size_mb, c.modified_unix);
   if (c.game && c.game.queue && c.game.queue.label) infoParts.push(c.game.queue.label);
-  if (!cardPreview.summary && digest) infoParts.push(digest);
+  if (cardPreview.facets && cardPreview.facets.length) {
+    for (const facet of cardPreview.facets.slice(0, 2)) infoParts.push(facet.valueLabel);
+  }
+  if (cardPreview.summary && c.plugin_summary) infoParts.push(cardPreview.summary);
+  else if (!cardPreview.summary && digest) infoParts.push(digest);
   info.textContent = infoParts.join(" · ");
 
   meta.append(nameRow, info);

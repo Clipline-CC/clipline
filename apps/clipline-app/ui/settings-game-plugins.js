@@ -2,6 +2,13 @@
 function updateGamePluginSummary(plugin) {
   const summary = document.querySelector(`[data-game-plugin-summary="${plugin.id}"]`);
   if (summary) summary.textContent = gamePluginSummary(plugin);
+  if (plugin.id === "cs2") {
+    const noticeEl = document.querySelector('[data-game-plugin-notice="cs2"]');
+    if (noticeEl) {
+      noticeEl.textContent = cs2GsiNotice;
+      noticeEl.hidden = !cs2GsiNotice;
+    }
+  }
 }
 
 function renderGamePluginModeControl(plugin, settings) {
@@ -107,11 +114,11 @@ const GAME_REVIEW_OPTION_GROUPS = {
 
 const GAME_PLUGIN_SETTINGS_TAB_DEFINITIONS = {
   general: { label: "General" },
-  match_events: { label: "Match events", requiresEventMarkers: true },
-  timeline_markers: { label: "Timeline markers", requiresEventMarkers: true },
+  match_events: { label: "Match events", requiresEventMarkers: true, pluginIds: ["league_of_legends"] },
+  timeline_markers: { label: "Timeline markers", requiresEventMarkers: true, pluginIds: ["league_of_legends"] },
   osu_account: { label: "Account", pluginIds: ["osu"] },
   osu_plays: { label: "Plays", pluginIds: ["osu"] },
-  cs2_gsi: { label: "Game events", pluginIds: ["cs2"] },
+  cs2_gsi: { label: "Setup", pluginIds: ["cs2"] },
 };
 
 const GAME_PLUGIN_SETTINGS_TABS = Object.keys(GAME_PLUGIN_SETTINGS_TAB_DEFINITIONS);
@@ -286,7 +293,9 @@ function renderGamePluginSettingsGeneralTab(plugin, settings) {
   masterInput.dataset.gamePluginReviewEnabled = plugin.id;
   masterInput.addEventListener("change", () => updateGamePluginReviewSetting(plugin));
   const masterText = document.createElement("span");
-  masterText.textContent = "Show League match details";
+  masterText.textContent = plugin.id === "league_of_legends"
+    ? "Show League match details"
+    : `Show ${plugin.name} match details`;
   master.append(masterInput, masterText);
   reviewSection.append(master);
 
@@ -599,11 +608,40 @@ async function runCs2GsiInstall(folder) {
     cfgPath: plan.cfg_path,
     confirmed,
   });
-  if (!confirmed) return;
+  if (!confirmed) return false;
   if (result.installed) {
     cs2GsiNotice = result.restart_cs2
       ? "Installed. Restart Counter-Strike 2 so it loads the new config."
       : "Installed. Counter-Strike 2 will send game events next time it starts.";
+  }
+  return Boolean(result.installed);
+}
+
+async function promptCs2GsiOnEnable(plugin) {
+  try {
+    $("error").textContent = "";
+    const status = await invoke("cs2_gsi_status");
+    if (status && status.cfg_status === "current" && !status.port_in_use) {
+      return;
+    }
+    if (
+      status
+      && !status.port_in_use
+      && Array.isArray(status.detected_cfg_dirs)
+      && status.detected_cfg_dirs.length
+    ) {
+      const installed = await runCs2GsiInstall(null);
+      if (installed) {
+        updateGamePluginSummary(plugin);
+        if (gamePluginSettingsDialogPluginId === plugin.id && gamePluginSettingsDialogTab === "cs2_gsi") {
+          renderGamePluginSettingsDialog();
+        }
+      }
+      return;
+    }
+    showGamePluginSettingsDialog(plugin, "cs2_gsi");
+  } catch (e) {
+    $("error").textContent = String(e);
   }
 }
 
@@ -614,6 +652,8 @@ async function runCs2GsiAction(action) {
   } catch (e) {
     $("error").textContent = String(e);
   }
+  const cs2Plugin = gamePlugins.find((p) => p.id === "cs2");
+  if (cs2Plugin) updateGamePluginSummary(cs2Plugin);
   if (gamePluginSettingsDialogTab === "cs2_gsi") renderGamePluginSettingsDialog();
 }
 
@@ -640,17 +680,37 @@ function renderCs2GsiSettingsTab() {
   const statusLine = document.createElement("p");
   statusLine.className = "cs2-gsi-status";
   statusLine.textContent = "Checking...";
+  const detectedLine = document.createElement("p");
+  detectedLine.className = "cs2-gsi-detected";
+  detectedLine.hidden = true;
   const notice = document.createElement("p");
   notice.className = "cs2-gsi-notice";
   notice.hidden = !cs2GsiNotice;
   notice.textContent = cs2GsiNotice;
   const actions = document.createElement("div");
   actions.className = "cs2-gsi-actions";
-  section.append(title, intro, statusLine, notice, actions);
+  section.append(title, intro, statusLine, detectedLine, notice, actions);
   root.appendChild(section);
 
   invoke("cs2_gsi_status").then((status) => {
     statusLine.textContent = cs2GsiStatusText(status);
+    const detectedDirs = Array.isArray(status.detected_cs2_dirs)
+      ? status.detected_cs2_dirs
+      : [];
+    detectedLine.hidden = false;
+    detectedLine.replaceChildren(document.createTextNode("Detected CS2 folder location: "));
+    if (detectedDirs.length) {
+      detectedDirs.forEach((dir, idx) => {
+        if (idx > 0) detectedLine.appendChild(document.createTextNode(", "));
+        const code = document.createElement("code");
+        code.textContent = dir;
+        detectedLine.appendChild(code);
+      });
+    } else {
+      detectedLine.appendChild(
+        document.createTextNode("Not found automatically — choose your CS2 folder below.")
+      );
+    }
     const buttons = [];
     if (status.port_in_use) {
       const conflict = document.createElement("p");
@@ -826,6 +886,9 @@ function renderGamePlugins() {
       updateGamePluginSummary(plugin);
       updateGameDetectionStatus();
       syncGamePluginSettingsDraft();
+      if (plugin.id === "cs2" && checkbox.checked) {
+        promptCs2GsiOnEnable(plugin);
+      }
     });
     enabled.appendChild(checkbox);
 
@@ -839,6 +902,14 @@ function renderGamePlugins() {
     summary.dataset.gamePluginSummary = plugin.id;
     summary.textContent = gamePluginSummary(plugin, settings);
     meta.append(name, summary);
+    if (plugin.id === "cs2") {
+      const noticeEl = document.createElement("span");
+      noticeEl.className = "cs2-gsi-row-notice";
+      noticeEl.dataset.gamePluginNotice = plugin.id;
+      noticeEl.textContent = cs2GsiNotice;
+      noticeEl.hidden = !cs2GsiNotice;
+      meta.append(noticeEl);
+    }
 
     row.append(
       enabled,

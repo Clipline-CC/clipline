@@ -7253,7 +7253,7 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
         "groups need truthful homogeneous or mixed game and session classifications"
     );
     assert!(
-        js.contains("c.members.reduce((sum, member) => sum + clipMarkers(member).length, 0)"),
+        js.contains("c.members.reduce((sum, member) => sum + galleryClipMarkerCount(member), 0)"),
         "Most markers sorting must count markers across a group's members"
     );
     for required in [
@@ -8162,14 +8162,20 @@ fn cs2_settings_tab_confirms_before_writing_and_offers_rebind_browse_and_restart
     let plugins_js = read_ui_js("settings-game-plugins.js");
     let html = index_html();
     assert!(
-        plugins_js.contains(r#"cs2_gsi: { label: "Game events", pluginIds: ["cs2"] }"#),
-        "CS2 setup lives in a CS2-only settings tab"
+        plugins_js.contains(r#"cs2_gsi: { label: "Setup", pluginIds: ["cs2"] }"#),
+        "CS2 setup lives in a CS2-only Setup tab"
     );
     assert!(
-        html.contains(r#"data-game-plugin-settings-tab="cs2_gsi""#)
+        html.contains(r#"data-game-plugin-settings-tab="cs2_gsi" tabindex="-1">Setup</button>"#)
             && html.contains(r#"<dialog id="cs2-gsi-confirm-dialog""#)
             && html.contains(r#"id="cs2-gsi-confirm-path""#),
-        "the install confirmation dialog shows the exact cfg path"
+        "the Setup tab and install confirmation dialog show the exact cfg path"
+    );
+    assert!(
+        plugins_js.contains("function promptCs2GsiOnEnable(")
+            && plugins_js.contains(r#"if (plugin.id === "cs2" && checkbox.checked)"#)
+            && plugins_js.contains("promptCs2GsiOnEnable(plugin)"),
+        "enabling CS2 in Supported games immediately triggers the GSI setup confirmation flow"
     );
     for command in [
         "cs2_gsi_status",
@@ -8194,5 +8200,85 @@ fn cs2_settings_tab_confirms_before_writing_and_offers_rebind_browse_and_restart
     assert!(
         plugins_js.contains("port_in_use") && plugins_js.contains("cs2_gsi_rebind"),
         "port conflicts surface with a one-click rebind"
+    );
+    assert!(
+        plugins_js.contains(r#"match_events: { label: "Match events", requiresEventMarkers: true, pluginIds: ["league_of_legends"] }"#)
+            && plugins_js.contains(r#"timeline_markers: { label: "Timeline markers", requiresEventMarkers: true, pluginIds: ["league_of_legends"] }"#),
+        "League-only ally/structure filter tabs must stay scoped to league_of_legends so CS2 does not show League options"
+    );
+    assert!(
+        plugins_js.contains("Show ${plugin.name} match details"),
+        "non-League plugins like CS2 must not say 'Show League match details'"
+    );
+    assert!(
+        plugins_js.contains("Detected CS2 folder location:")
+            && plugins_js.contains("detected_cs2_dirs"),
+        "CS2 Game events tab must show the detected CS2 folder location"
+    );
+}
+
+#[test]
+fn plugin_status_replay_awaits_listener_before_frontend_ready_and_review_loads_detail() {
+    let main = read_ui_js("main.js");
+    let review = read_ui_js("review-player.js");
+    let rails = read_ui_js("library-rails.js");
+    let webview = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/webview.rs"),
+    )
+    .expect("read app/webview.rs");
+
+    assert!(
+        main.contains(r#"var pluginStatusListenerReady = listen("plugin-status""#),
+        "main.js must register the plugin-status listener"
+    );
+    let ready_body = js_function_body(&main, "reportFrontendReady");
+    let await_listeners = ready_body
+        .find("pluginStatusListenerReady")
+        .expect("reportFrontendReady must await pluginStatusListenerReady");
+    let invoke_ready = ready_body
+        .find(r#"invoke("frontend_ready")"#)
+        .expect("reportFrontendReady must invoke frontend_ready");
+    assert!(
+        await_listeners < invoke_ready,
+        "pluginStatusListenerReady must be awaited before invoking frontend_ready"
+    );
+    assert!(
+        webview.contains(r#"app.emit("plugin-status", runtime.plugin_status_for_replay())"#),
+        "frontend_ready must replay the latest revisioned plugin-status snapshot"
+    );
+
+    assert!(
+        review.contains(r#"invoke("get_clip_markers""#),
+        "Review open must fetch full clip markers detail via get_clip_markers"
+    );
+    assert!(
+        rails.contains("PlayerCore.safeExternalHttpsUrl(")
+            && rails.contains(r#"invoke("open_plugin_external_url""#),
+        "plugin external links must validate https:// and open only on explicit click"
+    );
+    assert!(
+        rails.contains("eventRail && eventRail.enabled && clipMatchEventMarkers(clip).length"),
+        "playRailPolicy must keep .review-body single-rail when Match events is active"
+    );
+    let timeline = read_ui_js("review-timeline.js");
+    assert!(
+        timeline.contains("const PLUGIN_GLYPH_IMAGES =")
+            && timeline.contains("const PLUGIN_GLYPH_ICONS =")
+            && timeline.contains("PlayerCore.pluginMarkerSublabel(m)")
+            && styles_css().contains(".marker .marker-sublabel"),
+        "plugin timeline markers must map glyph names to mask images/SVGs and render round_start sublabels below the icon"
+    );
+    let app_core = read_ui_js("app-core.js");
+    let gallery = read_ui_js("library-gallery.js");
+    assert!(
+        app_core.contains("function clipMarkerCount(")
+            && app_core.contains("clip.plugin_summary.marker_count")
+            && gallery.contains(r#"galleryFilter === "marked" && !galleryClipMarkerCount(c)"#)
+            && gallery.contains("galleryClipMarkerCount(member)"),
+        "Library Marked filter and sort must include plugin_summary.marker_count before Review opens"
+    );
+    assert!(
+        rails.contains("clip.plugin_data_v1\n    && gameReviewEnabledForClip(clip)"),
+        "plugin metadata panel must honor gameReviewEnabledForClip(clip)"
     );
 }

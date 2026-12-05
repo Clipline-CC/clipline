@@ -18,6 +18,78 @@ pub(crate) struct RuntimeState(pub(crate) Mutex<RuntimeInner>);
 
 pub(crate) static CLOUD_SETTINGS_SAVE_LOCK: Mutex<()> = Mutex::new(());
 
+type PluginStatusEmitter = Arc<dyn Fn(crate::plugin_driver::PluginStatusSnapshot) + Send + Sync>;
+
+/// Shared plugin lifecycle bridge: owns the app-level CS2 GSI listener host
+/// and the revisioned plugin status snapshot replayed on `frontend_ready`.
+#[derive(Clone)]
+pub(crate) struct PluginRuntimeBridge {
+    pub(crate) cs2_gsi_host: crate::plugin_driver::Cs2GsiHost,
+    status: Arc<Mutex<crate::plugin_driver::PluginStatusSnapshot>>,
+    emitter: Arc<Mutex<Option<PluginStatusEmitter>>>,
+}
+
+impl Default for PluginRuntimeBridge {
+    fn default() -> Self {
+        Self {
+            cs2_gsi_host: crate::plugin_driver::Cs2GsiHost::new(),
+            status: Arc::new(Mutex::new(crate::plugin_driver::PluginStatusSnapshot::idle(0))),
+            emitter: Arc::new(Mutex::new(None)),
+        }
+    }
+}
+
+impl PluginRuntimeBridge {
+    pub(crate) fn set_emitter(&self, emitter: PluginStatusEmitter) {
+        *self
+            .emitter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(emitter);
+    }
+
+    pub(crate) fn snapshot(&self) -> crate::plugin_driver::PluginStatusSnapshot {
+        self.status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn record_status(
+        &self,
+        mut next: crate::plugin_driver::PluginStatusSnapshot,
+    ) -> crate::plugin_driver::PluginStatusSnapshot {
+        let published = {
+            let mut guard = self
+                .status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            next.revision = guard.revision.saturating_add(1);
+            *guard = next;
+            guard.clone()
+        };
+        let emitter = self
+            .emitter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(emit) = emitter {
+            emit(published.clone());
+        }
+        published
+    }
+
+    pub(crate) fn clear_to_idle(&self) -> crate::plugin_driver::PluginStatusSnapshot {
+        self.record_status(crate::plugin_driver::PluginStatusSnapshot::idle(0))
+    }
+
+    pub(crate) fn callback(&self) -> PluginStatusEmitter {
+        let bridge = self.clone();
+        Arc::new(move |snapshot| {
+            bridge.record_status(snapshot);
+        })
+    }
+}
+
 pub(crate) struct RuntimeInner {
     pub(crate) tx: Option<Sender<Cmd>>,
     pub(crate) recorder: Option<Arc<service::RecorderCompletion>>,
@@ -48,6 +120,8 @@ pub(crate) struct RuntimeInner {
     pub(crate) steam_prompt: super::steam_prompt::SteamPromptState,
     /// One-time YoloMouse cursor-effects offer; see `cursor_overlay_prompt`.
     pub(crate) cursor_overlay_prompt: super::cursor_overlay_prompt::CursorOverlayPromptState,
+    /// App-level CS2 GSI listener host and revisioned plugin status snapshot.
+    pub(crate) plugins: PluginRuntimeBridge,
 }
 
 pub(crate) struct RecorderShutdown {
@@ -104,6 +178,7 @@ impl RuntimeState {
             league_gate_rx: None,
             steam_prompt: Default::default(),
             cursor_overlay_prompt: Default::default(),
+            plugins: Default::default(),
         };
         if let Some(tx) = tx {
             Self::install_recording_sender(&mut inner, tx);
@@ -159,6 +234,35 @@ impl RuntimeState {
         })
     }
 
+    pub(crate) fn cs2_gsi_host(&self) -> crate::plugin_driver::Cs2GsiHost {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .plugins
+            .cs2_gsi_host
+            .clone()
+    }
+
+    pub(crate) fn set_plugin_status_emitter(&self, emitter: PluginStatusEmitter) {
+        let plugins = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .plugins
+            .clone();
+        plugins.set_emitter(emitter);
+    }
+
+    pub(crate) fn plugin_status_for_replay(&self) -> crate::plugin_driver::PluginStatusSnapshot {
+        let plugins = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .plugins
+            .clone();
+        plugins.snapshot()
+    }
+
     /// Record Quit even when the updater already owns the bounded wait.
     pub(crate) fn prepare_exit(&self, quit_requested: bool) -> Option<RecorderShutdown> {
         let mut inner = self
@@ -171,12 +275,17 @@ impl RuntimeState {
         }
         inner.exiting = true;
         inner.recording_generation = inner.recording_generation.wrapping_add(1);
+        inner.plugins.cs2_gsi_host.stop();
+        let plugins = inner.plugins.clone();
         Self::record_stopped_status(&mut inner);
-        Some(RecorderShutdown {
+        let shutdown = RecorderShutdown {
             tx: inner.tx.take(),
             recorder: inner.recorder.clone(),
             timeout: Self::retirement_deadline(&inner),
-        })
+        };
+        drop(inner);
+        plugins.clear_to_idle();
+        Some(shutdown)
     }
 
     pub(crate) fn shutdown_for_exit(&self) -> Option<bool> {
@@ -240,6 +349,9 @@ impl RuntimeState {
             );
             inner.recording_generation = inner.recording_generation.wrapping_add(1);
             inner.last_save_request = None;
+            let plugins = inner.plugins.clone();
+            drop(inner);
+            plugins.clear_to_idle();
         }
         true
     }
@@ -464,6 +576,18 @@ impl RuntimeState {
         Ok(opts)
     }
 
+    pub(crate) fn decorate_runtime_options(
+        inner: &RuntimeInner,
+        options: &mut service::ServiceOptions,
+    ) {
+        if inner.manual_full_session_desired {
+            options.recording_mode = service::RecordingMode::FullSession;
+        }
+        options.detection_generation = inner.recording_generation.wrapping_add(1).max(1);
+        options.cs2_gsi_host = Some(inner.plugins.cs2_gsi_host.clone());
+        options.plugin_status_callback = Some(inner.plugins.callback());
+    }
+
     pub(crate) fn options(inner: &RuntimeInner) -> Result<service::ServiceOptions, String> {
         let mut options = Self::options_for(
             &inner.settings,
@@ -471,9 +595,7 @@ impl RuntimeState {
             inner.active_game.as_ref(),
             &inner.decodable_codecs,
         )?;
-        if inner.manual_full_session_desired {
-            options.recording_mode = service::RecordingMode::FullSession;
-        }
+        Self::decorate_runtime_options(inner, &mut options);
         Ok(options)
     }
 
@@ -504,6 +626,7 @@ impl RuntimeState {
         inner.recording_generation = inner.recording_generation.wrapping_add(1);
         if next_options.is_none() {
             Self::record_stopped_status(inner);
+            inner.plugins.clear_to_idle();
         }
         let generation = inner.recording_generation;
         inner.last_save_request = None;
@@ -1157,6 +1280,7 @@ mod tests {
             league_gate_rx: None,
             steam_prompt: Default::default(),
             cursor_overlay_prompt: Default::default(),
+            plugins: Default::default(),
         };
 
         let opts = RuntimeState::options(&inner).unwrap();
@@ -1217,6 +1341,7 @@ mod tests {
             league_gate_rx: None,
             steam_prompt: Default::default(),
             cursor_overlay_prompt: Default::default(),
+            plugins: Default::default(),
         };
 
         let opts = RuntimeState::options(&inner).unwrap();

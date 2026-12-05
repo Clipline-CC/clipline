@@ -6300,3 +6300,150 @@ fn audio_executor_observes_a_sidecar_seek_that_never_starts() {
     }})()"#));
     assert_eq!(result, "false,", "the landed no-op seek cleared the claim without a `seeked`");
 }
+
+#[test]
+fn plugin_status_snapshot_replays_monotonically_ignores_stale_and_clears_on_idle() {
+    let mut ctx = player_core_context();
+    let res = eval_json(
+        &mut ctx,
+        r#"(() => {
+            let st = PlayerCore.createPluginStatusState();
+            const r1 = PlayerCore.applyPluginStatusSnapshot(st, {
+                revision: 2,
+                plugin_id: "cs2",
+                state: "breaker_tripped",
+                diagnostic: "CS2 worker crashed 3 times",
+                worker_missing_or_blocked: false,
+                breaker_tripped: true,
+                partial_saves: true
+            });
+            st = r1.state;
+            // Stale older revision must be ignored.
+            const stale = PlayerCore.applyPluginStatusSnapshot(st, {
+                revision: 1,
+                plugin_id: "cs2",
+                state: "running",
+                diagnostic: null
+            });
+            // Hidden session-end idle snapshot clears stale UI cleanly.
+            const cleared = PlayerCore.applyPluginStatusSnapshot(st, {
+                revision: 3,
+                plugin_id: null,
+                state: "idle",
+                diagnostic: null
+            });
+            return {
+                r1Accepted: r1.accepted,
+                r1Breaker: r1.state.breaker_tripped,
+                staleAccepted: stale.accepted,
+                clearedAccepted: cleared.accepted,
+                clearedFlag: cleared.cleared,
+                clearedDiag: cleared.state.diagnostic,
+                clearedPlugin: cleared.state.plugin_id
+            };
+        })()"#,
+    );
+    assert_eq!(
+        res,
+        r#"{"r1Accepted":true,"r1Breaker":true,"staleAccepted":false,"clearedAccepted":true,"clearedFlag":true,"clearedDiag":null,"clearedPlugin":null}"#
+    );
+}
+
+#[test]
+fn plugin_data_v1_helpers_sanitize_urls_images_and_render_glyph_fallback_and_partial_notice() {
+    let mut ctx = player_core_context();
+    let res = eval_json(
+        &mut ctx,
+        r#"(() => {
+            const safeHttps = PlayerCore.safeExternalHttpsUrl("https://example.com/round/4");
+            const badJs = PlayerCore.safeExternalHttpsUrl("javascript:alert(1)");
+            const badHttp = PlayerCore.safeExternalHttpsUrl("http://example.com/");
+            const badSvg = PlayerCore.safePluginImageUrl("data:image/svg+xml;base64,PHN2Zz4=");
+            const badAsset = PlayerCore.safePluginImageUrl("asset:assets/icon.png");
+            const okPng = PlayerCore.safePluginImageUrl("data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==");
+            const markers = PlayerCore.pluginReviewMarkers({
+                kinds: {
+                    player_kill: { category: "kill", label: "Kill", glyph: "✕", icon_ref: null }
+                },
+                markers: [
+                    { id: "k1", t_s: 12.5, kind: "player_kill", actor: "LocalPlayer", involves_local_player: true }
+                ]
+            });
+            const intervals = PlayerCore.pluginReviewIntervals({
+                intervals: [
+                    {
+                        id: "r1",
+                        t_start_s: 5,
+                        t_end_s: 40,
+                        title: "Round 1",
+                        subtitle: "CT win",
+                        image_ref: "asset:unstripped.png",
+                        url: "https://example.com/match/1",
+                        estimated: true
+                    }
+                ]
+            }, 30);
+            const metaFields = PlayerCore.pluginMetadataFields({
+                partial: true,
+                metadata_groups: [
+                    { kind: "stats", title: "Stats", stats: [{ label: "K/D/A", value: "3/1/1" }] }
+                ]
+            });
+            return {
+                safeHttps,
+                badJs,
+                badHttp,
+                badSvg,
+                badAsset,
+                okPngStarts: okPng.startsWith("data:image/png;base64,"),
+                markerGlyph: markers[0].glyph,
+                markerIcon: markers[0].icon,
+                ivEnd: intervals[0].end,
+                ivImage: intervals[0].imageUrl,
+                ivUrl: intervals[0].url,
+                ivEst: intervals[0].estimated,
+                firstMetaType: metaFields[0].type,
+                secondMetaValue: metaFields[1].value
+            };
+        })()"#,
+    );
+    assert_eq!(
+        res,
+        r#"{"safeHttps":"https://example.com/round/4","badJs":"","badHttp":"","badSvg":"","badAsset":"","okPngStarts":true,"markerGlyph":"✕","markerIcon":"","ivEnd":30,"ivImage":"","ivUrl":"https://example.com/match/1","ivEst":true,"firstMetaType":"partial_notice","secondMetaValue":"3/1/1"}"#
+    );
+}
+
+#[test]
+fn plugin_markers_use_human_labels_allegiance_and_distinct_categories_in_rail_and_filter() {
+    let mut ctx = player_core_context();
+    let res = eval_json(
+        &mut ctx,
+        r#"(() => {
+            const markers = PlayerCore.pluginReviewMarkers({
+                kinds: {
+                    round_start: { category: "info", label: "Round Start", glyph: "round_start" },
+                    player_kill: { category: "kill", label: "Kill", glyph: "crosshair" },
+                    bomb_planted: { category: "objective", label: "Bomb Planted", glyph: "bomb" }
+                },
+                markers: [
+                    { id: "r14", t_s: 1.0, kind: "round_start", label_override: "Round 14", allegiance: "neutral" },
+                    { id: "k1", t_s: 9.2, kind: "player_kill", actor: "Dain", badges: ["HS"], allegiance: "friendly" },
+                    { id: "b1", t_s: 4.5, kind: "bomb_planted", allegiance: "enemy" }
+                ]
+            });
+            const rail = markers.map((m) => PlayerCore.gameEventRailItem(m, null, null));
+            const options = PlayerCore.timelineMarkerOptions(markers, null, null);
+            return {
+                texts: rail.map((r) => r.text),
+                allegiances: rail.map((r) => r.allegiance),
+                categories: options.map((o) => o.category),
+                optionCount: options.length,
+                sublabels: markers.map((m) => PlayerCore.pluginMarkerSublabel(m))
+            };
+        })()"#,
+    );
+    assert_eq!(
+        res,
+        r#"{"texts":["Round 14","Bomb Planted","Kill · HS · Dain"],"allegiances":["neutral","enemy","friendly"],"categories":["info","objective","kill"],"optionCount":3,"sublabels":["14","",""]}"#
+    );
+}

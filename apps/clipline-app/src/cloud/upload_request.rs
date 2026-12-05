@@ -264,13 +264,28 @@ pub(crate) fn read_clip_game(
 }
 
 pub(crate) fn game_from_markers(markers: &ClipMarkers) -> Option<crate::library::ClipGame> {
-    let game_id = markers.markers.first()?.event.game_id;
-    let id = crate::game_plugins::plugin_id_for_game_id(game_id);
-    Some(crate::library::ClipGame {
-        id: id.to_string(),
-        name: crate::game_plugins::display_name_for_game_id(game_id).to_string(),
-        queue: None,
-    })
+    if let Some(game_id) = markers.markers.first().map(|marker| marker.event.game_id) {
+        let id = crate::game_plugins::plugin_id_for_game_id(game_id);
+        return Some(crate::library::ClipGame {
+            id: id.to_string(),
+            name: crate::game_plugins::display_name_for_game_id(game_id).to_string(),
+            queue: None,
+        });
+    }
+    if let clipline_events::ParsedPluginData::V1(data) =
+        clipline_events::parse_plugin_data(markers.plugin_data.as_deref())
+    {
+        let key = data.game_key.trim();
+        let name = data.game_name.trim();
+        if !key.is_empty() && !name.is_empty() {
+            return Some(crate::library::ClipGame {
+                id: key.to_string(),
+                name: name.to_string(),
+                queue: None,
+            });
+        }
+    }
+    None
 }
 
 pub(crate) fn clip_duration_ms_file(path: &Path, markers: Option<&ClipMarkers>) -> Option<i64> {
@@ -362,5 +377,52 @@ mod tests {
             .expect_err("unknown track");
 
         assert!(err.contains("unknown audio track"), "{err}");
+    }
+
+    #[test]
+    fn standalone_interval_only_plugin_clip_resolves_game_without_session_or_registered_producer() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipline-upload-standalone-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip_path = dir.join("standalone_cs2.mp4");
+        std::fs::write(&clip_path, b"mp4").unwrap();
+
+        let plugin_raw = serde_json::value::RawValue::from_string(
+            serde_json::json!({
+                "schema_version": 1,
+                "game_key": "uninstalled_arena",
+                "game_name": "Uninstalled Arena",
+                "producer_id": "uninstalled_arena_plugin",
+                "producer_version": "0.1.0",
+                "intervals": [{
+                    "id": "round-1",
+                    "t_start_s": 0.0,
+                    "t_end_s": 25.0,
+                    "title": "Round 1"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let markers = ClipMarkers {
+            recording_start_s: 0.0,
+            duration_s: 25.0,
+            markers: Vec::new(),
+            plays: Vec::new(),
+            player_summary: None,
+            bookmarks: Vec::new(),
+            audio_tracks: Vec::new(),
+            selected_audio_track_ids: None,
+            plugin_data: Some(plugin_raw),
+        };
+
+        // No clipline-session.json and producer_id is NOT registered anywhere.
+        let game = read_clip_game(&clip_path, Some(&markers)).expect("game from plugin_data");
+        assert_eq!(game.id, "uninstalled_arena");
+        assert_eq!(game.name, "Uninstalled Arena");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

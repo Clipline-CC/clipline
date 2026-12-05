@@ -286,6 +286,9 @@ impl AppSettings {
             output_resolution_bounds: self.effective_output_resolution_bounds(),
             decodable_codecs: vec![clipline_capture::probe::Codec::H264],
             audio: self.audio.to_service_options(),
+            detection_generation: 1,
+            cs2_gsi_host: None,
+            plugin_status_callback: None,
         })
     }
 

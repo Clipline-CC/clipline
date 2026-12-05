@@ -409,6 +409,20 @@ const MARKER_IMAGES = {
   BaronKill: "assets/markers/baron.png",
   TurretKilled: "assets/markers/turret.png",
 };
+const PLUGIN_GLYPH_IMAGES = {
+  crosshair: "assets/markers/kill.png",
+  handshake: "assets/markers/assist.png",
+  skull: "assets/markers/death.png",
+};
+const PLUGIN_GLYPH_ICONS = {
+  round_start: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 20 6 4"/><path d="M6 5 18 9 6 13"/></svg>`,
+  bomb: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="14" r="6"/><path d="M14.5 9.5 16.5 7.5"/><path d="M16.5 7.5C17.5 6.5 18.8 6.5 19.5 7.2"/><circle cx="19.5" cy="5.5" r="1.2" fill="currentColor" stroke="none"/></svg>`,
+  shield: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 19 6.5V12C19 16.3 15.9 19.6 12 21C8.1 19.6 5 16.3 5 12V6.5Z"/><path d="M9 12 11 14 15 10"/></svg>`,
+  flame: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 3.5C13.8 7 17.5 9.2 17.5 13.8A5.5 5.5 0 1 1 6.5 13.8C6.5 11.4 7.7 9.6 9 8.5C9.2 10.2 10.2 11.1 10.2 11.1C11.3 9.7 10.8 6.5 12.5 3.5Z"/></svg>`,
+  star: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3.2 14.4 9.1 20.8 9.6 15.9 13.8 17.4 20.1 12 16.7 6.6 20.1 8.1 13.8 3.2 9.6 9.6 9.1Z"/></svg>`,
+  trophy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 4.5 16.5 4.5 16.5 8.5A4.5 4.5 0 0 1 7.5 8.5Z"/><path d="M7.5 6 5 6A2 2 0 0 0 7.5 9.5M16.5 6 19 6A2 2 0 0 1 16.5 9.5"/><path d="M12 13 12 16.5M8.5 19.5 15.5 19.5 14.8 16.5 9.2 16.5Z"/></svg>`,
+  flag: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 20.5 6.5 4"/><path d="M6.5 5 18 5 15.5 9 18 13 6.5 13"/></svg>`,
+};
 
 function markerImageForKind(kind, presentation) {
   const configured = PlayerCore.markerKindConfig(kind, presentation).icon;
@@ -455,9 +469,16 @@ function normalizedReviewPlays() {
   const duration = Number.isFinite(currentClip?.duration_s)
     ? currentClip.duration_s
     : currentClip?.markers?.duration_s || 0;
-  if (data.playDuration !== duration) {
-    data.plays = PlayerCore.normalizedPlays(clipPlays(), duration);
+  const pluginData = currentClip ? currentClip.plugin_data_v1 : null;
+  if (data.playDuration !== duration || data.pluginData !== pluginData) {
+    const nativePlays = PlayerCore.normalizedPlays(clipPlays(), duration);
+    data.plays = nativePlays.length
+      ? nativePlays
+      : (gameReviewEnabledForClip(currentClip)
+        ? PlayerCore.pluginReviewIntervals(pluginData, duration)
+        : []);
     data.playDuration = duration;
+    data.pluginData = pluginData;
   }
   return data.plays;
 }
@@ -589,7 +610,9 @@ function renderMarkers() {
     // The marker band isn't clipped like the track, so drop glyphs that would
     // ride outside the visible window (a small margin keeps edge glyphs whole).
     if (left < -2 || left > 102) continue;
-    const style = markerStyle(m.kind, presentation);
+    const style = m.pluginMarker
+      ? { cls: m.category || "info" }
+      : markerStyle(m.kind, presentation);
     const marker = document.createElement("button");
     marker.type = "button";
     marker.className = `marker marker-${style.cls}`;
@@ -598,14 +621,22 @@ function renderMarkers() {
     // A bookmark has no actor or victim to describe — only when it happened.
     marker.setAttribute("aria-label", PlayerCore.isBookmarkMarker(m)
       ? `Bookmark @ ${m.t_s.toFixed(1)}s`
-      : `${m.kind}${m.subtype ? ` (${m.subtype})` : ""} — ${m.actor}${m.victim ? " → " + m.victim : ""} @ ${m.t_s.toFixed(1)}s`);
+      : m.pluginMarker
+        ? `${m.label || m.kind}${m.actor ? " — " + m.actor : ""}${m.victim ? " → " + m.victim : ""} @ ${m.t_s.toFixed(1)}s`
+        : `${m.kind}${m.subtype ? ` (${m.subtype})` : ""} — ${m.actor}${m.victim ? " → " + m.victim : ""} @ ${m.t_s.toFixed(1)}s`);
 
     const glyph = document.createElement("span");
     glyph.className = "glyph";
-    const img = markerImageForKind(m.kind, presentation);
+    const img = m.pluginMarker
+      ? (PlayerCore.safePluginImageUrl(m.icon) || PlayerCore.safeMarkerImage(PlayerCore.ownObjectValue(PLUGIN_GLYPH_IMAGES, m.glyph)))
+      : markerImageForKind(m.kind, presentation);
     if (img) {
       glyph.classList.add("img");
       glyph.style.setProperty("--marker-img", `url("${img}")`);
+    } else if (m.pluginMarker && PlayerCore.ownObjectValue(PLUGIN_GLYPH_ICONS, m.glyph)) {
+      glyph.innerHTML = PlayerCore.ownObjectValue(PLUGIN_GLYPH_ICONS, m.glyph);
+    } else if (m.pluginMarker && m.glyph && m.glyph.length <= 2) {
+      glyph.textContent = m.glyph;
     } else {
       glyph.innerHTML = PlayerCore.ownObjectValue(MARKER_ICONS, m.kind)
         || PlayerCore.ownObjectValue(MARKER_ICON_FALLBACK, style.cls)
@@ -613,7 +644,15 @@ function renderMarkers() {
     }
     const hair = document.createElement("span");
     hair.className = "hair";
-    marker.append(glyph, hair);
+    const sublabelText = PlayerCore.pluginMarkerSublabel(m);
+    if (sublabelText) {
+      const sublabel = document.createElement("span");
+      sublabel.className = "marker-sublabel";
+      sublabel.textContent = sublabelText;
+      marker.append(glyph, sublabel, hair);
+    } else {
+      marker.append(glyph, hair);
+    }
 
     fragment.appendChild(marker);
   }
