@@ -28,6 +28,10 @@ pub struct PresentationManifest {
     pub metadata_panel: Option<MetadataPanelPresentation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub search_facets: Vec<SearchFacetDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_enable_workflow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_notice_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings_tabs: Vec<SettingsTabDescriptor>,
 }
@@ -183,12 +187,45 @@ pub struct SettingsControlDescriptor {
     pub href: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible_when: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub label_when: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder_when_set: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autocomplete: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aria_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<SettingsSelectOption>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<SettingsCheckboxSection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<SettingsControlDescriptor>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SettingsCheckboxSection {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<SettingsCheckboxItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SettingsCheckboxItem {
+    pub binding: String,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -300,6 +337,13 @@ impl PresentationManifest {
             }
         }
 
+        if let Some(workflow) = self.on_enable_workflow.as_deref() {
+            validate_workflow_action_ownership(plugin_id, workflow, is_worker)?;
+        }
+        if let Some(provider) = self.row_notice_provider.as_deref() {
+            validate_status_provider_ownership(plugin_id, provider, is_worker)?;
+        }
+
         let mut tab_ids = HashSet::new();
         for tab in &self.settings_tabs {
             if tab.id.trim().is_empty() || !tab_ids.insert(tab.id.as_str()) {
@@ -374,10 +418,17 @@ fn validate_workflow_action_ownership(
         ));
     }
     let allowed = match plugin_id {
-        OSU_ID => matches!(action, "osu_account_save_and_test" | "osu_open_setup_guide"),
+        OSU_ID => matches!(
+            action,
+            "osu_account_save" | "osu_account_save_and_test" | "osu_open_setup_guide"
+        ),
         CS2_ID => matches!(
             action,
-            "cs2_gsi_install" | "cs2_gsi_browse_folder" | "cs2_gsi_rebind" | "cs2_gsi_remove"
+            "cs2_gsi_install"
+                | "cs2_gsi_browse_folder"
+                | "cs2_gsi_rebind"
+                | "cs2_gsi_remove"
+                | "cs2_gsi_prompt_on_enable"
         ),
         _ => false,
     };
@@ -460,6 +511,29 @@ fn validate_settings_control(
     if let Some(desc) = control.description.as_deref() {
         reject_markup(desc, "settings_tabs.control.description", plugin_id)?;
     }
+    if let Some(placeholder) = control.placeholder.as_deref() {
+        reject_markup(placeholder, "settings_tabs.control.placeholder", plugin_id)?;
+    }
+    if let Some(placeholder) = control.placeholder_when_set.as_deref() {
+        reject_markup(
+            placeholder,
+            "settings_tabs.control.placeholder_when_set",
+            plugin_id,
+        )?;
+    }
+    if let Some(aria) = control.aria_label.as_deref() {
+        reject_markup(aria, "settings_tabs.control.aria_label", plugin_id)?;
+    }
+    if let Some(variant) = control.variant.as_deref() {
+        reject_markup(variant, "settings_tabs.control.variant", plugin_id)?;
+    }
+    if let Some(pred) = control.visible_when.as_deref() {
+        reject_markup(pred, "settings_tabs.control.visible_when", plugin_id)?;
+    }
+    for (pred, label) in &control.label_when {
+        reject_markup(pred, "settings_tabs.control.label_when key", plugin_id)?;
+        reject_markup(label, "settings_tabs.control.label_when value", plugin_id)?;
+    }
     if control.kind == SettingsControlKind::Secret && is_worker && !is_first_party_plugin(plugin_id)
     {
         return Err(format!(
@@ -491,6 +565,35 @@ fn validate_settings_control(
     }
     for opt in &control.options {
         reject_markup(&opt.label, "settings_tabs.option.label", plugin_id)?;
+    }
+    for section in &control.sections {
+        reject_markup(&section.label, "settings_tabs.section.label", plugin_id)?;
+        for item in &section.items {
+            reject_markup(&item.label, "settings_tabs.section.item.label", plugin_id)?;
+            validate_binding(
+                plugin_id,
+                &item.binding,
+                SettingsControlKind::Toggle,
+                is_worker,
+            )?;
+        }
+    }
+    for item in &control.items {
+        if let Some(text) = item.as_str() {
+            reject_markup(text, "settings_tabs.item", plugin_id)?;
+        } else if let Some(obj) = item.as_object() {
+            if let Some(label) = obj.get("label").and_then(|v| v.as_str()) {
+                reject_markup(label, "settings_tabs.item.label", plugin_id)?;
+            }
+            if let Some(binding) = obj.get("binding").and_then(|v| v.as_str()) {
+                validate_binding(
+                    plugin_id,
+                    binding,
+                    SettingsControlKind::Toggle,
+                    is_worker,
+                )?;
+            }
+        }
     }
     for child in &control.controls {
         validate_settings_control(plugin_id, child, is_worker, depth + 1)?;

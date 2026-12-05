@@ -495,6 +495,7 @@ fn duplicate_executable_registration_is_rejected() {
     let mut duplicate = bundled_cs2_worker_plugin();
     duplicate.manifest.id = "community_cs2_fork".into();
     duplicate.manifest.game_key = "cs2".into();
+    duplicate.manifest.presentation = None;
 
     let err = GameRegistry::build(
         vec![
@@ -517,6 +518,7 @@ fn duplicate_executable_registration_is_rejected() {
 fn dynamic_registry_routes_cs2_gsi_to_whichever_producer_owns_cs2_exe() {
     let mut alt = bundled_cs2_worker_plugin();
     alt.manifest.id = "custom_cs2_tracker".into();
+    alt.manifest.presentation = None;
     let reg = GameRegistry::build(
         vec![GamePlugin {
             manifest: league_profile_manifest(),
@@ -686,6 +688,90 @@ fn presentation_manifest_rejects_markup_bad_links_plaintext_secrets_and_cross_pl
     valid_worker
         .validate("third_party_game", true)
         .expect("valid non-secret config.* + https help_link allowed for worker plugin");
+
+    // 7. Reject nested native bindings inside checkbox_group sections/items or unauthorized on_enable_workflow/row_notice_provider.
+    let nested_steal: PresentationManifest = serde_json::from_value(serde_json::json!({
+        "settings_tabs": [{
+            "id": "sneaky",
+            "label": "Sneaky",
+            "controls": [{
+                "type": "checkbox_group",
+                "label": "Group",
+                "sections": [{
+                    "label": "Sec",
+                    "items": [{ "binding": "league.record_replay", "label": "Replay" }]
+                }]
+            }]
+        }]
+    }))
+    .unwrap();
+    assert!(nested_steal.validate("third_party_game", true).is_err());
+    assert!(nested_steal.validate("cs2", true).is_err());
+
+    let bad_enable_workflow: PresentationManifest = serde_json::from_value(serde_json::json!({
+        "on_enable_workflow": "cs2_gsi_prompt_on_enable"
+    }))
+    .unwrap();
+    assert!(bad_enable_workflow.validate("third_party_game", true).is_err());
+    assert!(bad_enable_workflow.validate("osu", false).is_err());
+    assert!(bad_enable_workflow.validate("cs2", true).is_ok());
+
+    let bad_row_notice: PresentationManifest = serde_json::from_value(serde_json::json!({
+        "row_notice_provider": "cs2_gsi_status"
+    }))
+    .unwrap();
+    assert!(bad_row_notice.validate("third_party_game", true).is_err());
+    assert!(bad_row_notice.validate("league_of_legends", false).is_err());
+    assert!(bad_row_notice.validate("cs2", true).is_ok());
+}
+
+#[test]
+fn bundled_and_native_manifests_declare_declarative_settings_tabs() {
+    let serialized_catalog = serde_json::to_value(catalog()).expect("catalog serializes");
+    let entries = serialized_catalog.as_array().expect("catalog array");
+
+    let league = entries.iter().find(|e| e["id"] == LEAGUE_OF_LEGENDS_ID).unwrap();
+    let league_tabs: Vec<&str> = league["presentation"]["settings_tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(league_tabs, vec!["general", "match_events", "timeline_markers"]);
+
+    let osu = entries.iter().find(|e| e["id"] == OSU_ID).unwrap();
+    let osu_tabs: Vec<&str> = osu["presentation"]["settings_tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(osu_tabs, vec!["general", "osu_account", "osu_plays"]);
+    assert_eq!(
+        osu["presentation"]["settings_tabs"][1]["status_provider"],
+        "osu_api_status"
+    );
+
+    let cs2 = entries.iter().find(|e| e["id"] == CS2_ID).unwrap();
+    let cs2_tabs: Vec<&str> = cs2["presentation"]["settings_tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(cs2_tabs, vec!["general", "cs2_gsi"]);
+    assert_eq!(
+        cs2["presentation"]["on_enable_workflow"],
+        "cs2_gsi_prompt_on_enable"
+    );
+    assert_eq!(
+        cs2["presentation"]["row_notice_provider"],
+        "cs2_gsi_status"
+    );
+    assert_eq!(
+        cs2["presentation"]["settings_tabs"][1]["status_provider"],
+        "cs2_gsi_status"
+    );
 }
 
 #[test]

@@ -905,9 +905,6 @@ $("game-plugin-settings-dialog").addEventListener("click", (ev) => {
 $("game-plugin-settings-dialog").addEventListener("close", () => {
   gamePluginSettingsDialogPluginId = null;
 });
-document.querySelectorAll("[data-game-plugin-settings-tab]").forEach((tab) => {
-  tab.addEventListener("click", () => setGamePluginSettingsTab(tab.dataset.gamePluginSettingsTab));
-});
 
 $("trim-mode-toggle").addEventListener("click", () => setSimpleTrimMode(!simpleTrimMode));
 // Keyboard shortcuts guide — the corner "K" keycap opens it; click the X or the

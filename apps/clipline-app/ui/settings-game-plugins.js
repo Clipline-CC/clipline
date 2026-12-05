@@ -1,12 +1,14 @@
-// Settings: game plugins, review options, osu tabs.
+// Settings: declarative game plugin tabs, controls, and scoped host workflows.
 function updateGamePluginSummary(plugin) {
   const summary = document.querySelector(`[data-game-plugin-summary="${plugin.id}"]`);
   if (summary) summary.textContent = gamePluginSummary(plugin);
-  if (plugin.id === "cs2") {
-    const noticeEl = document.querySelector('[data-game-plugin-notice="cs2"]');
+  const noticeProvider = plugin && plugin.presentation && plugin.presentation.row_notice_provider;
+  if (noticeProvider && Object.prototype.hasOwnProperty.call(HOST_ROW_NOTICE_PROVIDERS, noticeProvider)) {
+    const noticeText = HOST_ROW_NOTICE_PROVIDERS[noticeProvider](plugin) || "";
+    const noticeEl = document.querySelector(`[data-game-plugin-notice="${plugin.id}"]`);
     if (noticeEl) {
-      noticeEl.textContent = cs2GsiNotice;
-      noticeEl.hidden = !cs2GsiNotice;
+      noticeEl.textContent = noticeText;
+      noticeEl.hidden = !noticeText;
     }
   }
 }
@@ -56,89 +58,34 @@ function renderGamePluginModeControl(plugin, settings) {
   return control;
 }
 
-const GAME_REVIEW_GROUPS = [
-  {
-    id: "match_events",
-    label: "Match events",
-    options: [
-      ["user_kills", "User kills"],
-      ["user_deaths", "User deaths"],
-      ["user_assists", "User assists"],
-      ["team_kills", "Ally kills"],
-      ["team_deaths", "Ally deaths"],
-      ["enemy_kills", "Enemy kills"],
-      ["enemy_deaths", "Enemy deaths"],
-      ["objectives", "Objectives"],
-      ["turrets", "Structures"],
+function defaultGeneralSettingsTab(plugin) {
+  const name = plugin && plugin.name ? plugin.name : "Game";
+  return {
+    id: "general",
+    label: "General",
+    controls: [
+      {
+        type: "toggle",
+        id: "review_master",
+        binding: "review.enabled",
+        label: `Show ${name} match details`,
+        variant: "master_card",
+      },
     ],
-  },
-  {
-    id: "timeline_markers",
-    label: "Timeline markers",
-    options: [
-      ["user_kills", "User kills"],
-      ["user_deaths", "User deaths"],
-      ["user_assists", "User assists"],
-      ["objectives", "Objectives"],
-      ["turrets", "Structures"],
-    ],
-  },
-];
+  };
+}
 
-const GAME_REVIEW_OPTION_GROUPS = {
-  match_events: [
-    {
-      label: "Your events",
-      keys: ["user_kills", "user_deaths", "user_assists"],
-    },
-    {
-      label: "Team fights",
-      keys: ["team_kills", "team_deaths", "enemy_kills", "enemy_deaths"],
-    },
-    {
-      label: "Map events",
-      keys: ["objectives", "turrets"],
-    },
-  ],
-  timeline_markers: [
-    {
-      label: "Your markers",
-      keys: ["user_kills", "user_deaths", "user_assists"],
-    },
-    {
-      label: "Map markers",
-      keys: ["objectives", "turrets"],
-    },
-  ],
-};
-
-const GAME_PLUGIN_SETTINGS_TAB_DEFINITIONS = {
-  general: { label: "General" },
-  match_events: { label: "Match events", requiresEventMarkers: true, pluginIds: ["league_of_legends"] },
-  timeline_markers: { label: "Timeline markers", requiresEventMarkers: true, pluginIds: ["league_of_legends"] },
-  osu_account: { label: "Account", pluginIds: ["osu"] },
-  osu_plays: { label: "Plays", pluginIds: ["osu"] },
-  cs2_gsi: { label: "Setup", pluginIds: ["cs2"] },
-};
-
-const GAME_PLUGIN_SETTINGS_TABS = Object.keys(GAME_PLUGIN_SETTINGS_TAB_DEFINITIONS);
+function gamePluginSettingsTabDescriptors(plugin) {
+  if (!plugin) return [defaultGeneralSettingsTab(null)];
+  const declared = plugin.presentation && Array.isArray(plugin.presentation.settings_tabs)
+    ? plugin.presentation.settings_tabs.filter((t) => t && typeof t.id === "string" && t.id.trim())
+    : [];
+  const hasGeneral = declared.some((t) => t.id === "general");
+  return hasGeneral ? declared : [defaultGeneralSettingsTab(plugin), ...declared];
+}
 
 function gamePluginSettingsTabs(plugin) {
-  if (!plugin) return ["general"];
-  return GAME_PLUGIN_SETTINGS_TABS.filter((tab) => {
-    const definition = GAME_PLUGIN_SETTINGS_TAB_DEFINITIONS[tab];
-    if (definition.requiresEventMarkers && !plugin.event_markers) return false;
-    return !definition.pluginIds || definition.pluginIds.includes(plugin.id);
-  });
-}
-
-function gamePluginReviewGroupDefinition(groupId) {
-  return GAME_REVIEW_GROUPS.find((group) => group.id === groupId) || GAME_REVIEW_GROUPS[0];
-}
-
-function gamePluginReviewOptionLabel(group, key) {
-  const option = group.options.find(([optionKey]) => optionKey === key);
-  return option ? option[1] : key;
+  return gamePluginSettingsTabDescriptors(plugin).map((tab) => tab.id);
 }
 
 function syncGamePluginReviewControls(plugin) {
@@ -172,42 +119,24 @@ function updateGamePluginReviewSetting(plugin) {
   refreshReviewForSettingsChange();
 }
 
-function renderReviewCheckbox(plugin, groupId, key, labelText, checked) {
-  const label = document.createElement("label");
-  label.className = "check-line";
-  const input = document.createElement("input");
-  input.type = "checkbox";
-  input.checked = checked;
-  input.dataset.gamePluginReviewSetting = plugin.id;
-  input.dataset.reviewGroup = groupId;
-  input.dataset.reviewKey = key;
-  input.addEventListener("change", () => updateGamePluginReviewSetting(plugin));
-  const text = document.createElement("span");
-  text.textContent = labelText;
-  label.append(input, text);
-  return label;
+function readPluginConfigValue(plugin, key, defaultValue) {
+  const settings = gamePluginSetting(plugin);
+  const cfg = settings.config && typeof settings.config === "object" ? settings.config : {};
+  return Object.prototype.hasOwnProperty.call(cfg, key) ? cfg[key] : defaultValue;
 }
 
-function renderGamePluginOptionGroup(plugin, group, groupSettings, optionGroup) {
-  const section = document.createElement("section");
-  section.className = "game-review-option-group";
-  const title = document.createElement("strong");
-  title.textContent = optionGroup.label;
-
-  const list = document.createElement("div");
-  list.className = "game-review-option-list";
-  for (const key of optionGroup.keys) {
-    list.appendChild(renderReviewCheckbox(
-      plugin,
-      group.id,
-      key,
-      gamePluginReviewOptionLabel(group, key),
-      groupSettings[key],
-    ));
-  }
-
-  section.append(title, list);
-  return section;
+function writePluginConfigValue(plugin, key, value) {
+  const existing = gamePluginSetting(plugin);
+  const nextConfig = {
+    ...(existing.config && typeof existing.config === "object" ? existing.config : {}),
+    [key]: value,
+  };
+  gamePluginSettings[plugin.id] = normalizeGamePluginSettings({
+    ...existing,
+    config: nextConfig,
+  }, plugin);
+  syncGamePluginSettingsDraft();
+  refreshReviewForSettingsChange();
 }
 
 function renderGamePluginSettingsButton(plugin) {
@@ -221,113 +150,7 @@ function renderGamePluginSettingsButton(plugin) {
   return button;
 }
 
-function renderGamePluginReviewGroup(plugin, groupId, review) {
-  const group = gamePluginReviewGroupDefinition(groupId);
-  const groupSettings = review[group.id];
-  const section = document.createElement("section");
-  section.className = "game-review-group";
-  section.dataset.gamePluginReviewGroup = plugin.id;
-  section.dataset.reviewGroup = group.id;
-
-  const head = document.createElement("label");
-  head.className = "check-line game-review-master-card game-review-group-head";
-  const enabled = document.createElement("input");
-  enabled.type = "checkbox";
-  enabled.checked = groupSettings.enabled;
-  enabled.dataset.gamePluginReviewSetting = plugin.id;
-  enabled.dataset.reviewGroup = group.id;
-  enabled.dataset.reviewKey = "enabled";
-  enabled.addEventListener("change", () => updateGamePluginReviewSetting(plugin));
-  const title = document.createElement("strong");
-  title.textContent = group.label;
-  head.append(enabled, title);
-
-  const groups = document.createElement("div");
-  groups.className = "game-review-option-groups";
-  for (const optionGroup of GAME_REVIEW_OPTION_GROUPS[group.id] || []) {
-    groups.appendChild(renderGamePluginOptionGroup(
-      plugin,
-      group,
-      groupSettings,
-      optionGroup,
-    ));
-  }
-
-  section.append(head, groups);
-  return section;
-}
-
-function renderGamePluginSettingsGeneralTab(plugin, settings) {
-  const review = normalizeGamePluginReviewSettings(settings.review);
-  const root = document.createElement("div");
-  root.className = "game-plugin-settings-panel";
-
-  const modeSection = document.createElement("section");
-  modeSection.className = "game-plugin-settings-section";
-  const modeTitle = document.createElement("strong");
-  modeTitle.textContent = "Recording";
-  modeSection.append(modeTitle, renderGamePluginModeControl(plugin, settings));
-
-  root.append(modeSection);
-
-  if (plugin.id === "osu") {
-    const playsSection = document.createElement("section");
-    playsSection.className = "game-plugin-settings-section";
-    const playsTitle = document.createElement("strong");
-    playsTitle.textContent = "Play blocks";
-    const playsHint = document.createElement("span");
-    playsHint.className = "hint";
-    playsHint.textContent = "Recent submitted plays are fetched after a full-session recording is saved.";
-    playsSection.append(playsTitle, playsHint);
-    root.append(playsSection);
-    return root;
-  }
-
-  const reviewSection = document.createElement("section");
-  reviewSection.className = "game-plugin-settings-section";
-  const master = document.createElement("label");
-  master.className = "check-line game-review-master-card game-review-master";
-  const masterInput = document.createElement("input");
-  masterInput.type = "checkbox";
-  masterInput.checked = review.enabled;
-  masterInput.dataset.gamePluginReviewEnabled = plugin.id;
-  masterInput.addEventListener("change", () => updateGamePluginReviewSetting(plugin));
-  const masterText = document.createElement("span");
-  masterText.textContent = plugin.id === "league_of_legends"
-    ? "Show League match details"
-    : `Show ${plugin.name} match details`;
-  master.append(masterInput, masterText);
-  reviewSection.append(master);
-
-  if (plugin.id === "league_of_legends") {
-    const gateSection = document.createElement("section");
-    gateSection.className = "game-plugin-settings-section";
-    const gateTitle = document.createElement("strong");
-    gateTitle.textContent = "Record game types";
-    const gateHint = document.createElement("span");
-    gateHint.className = "hint";
-    gateHint.textContent =
-      "Automatic recording is skipped for unchecked game types. Manual recording always works.";
-    gateSection.append(gateTitle, gateHint);
-    for (const [key, label] of LEAGUE_MODE_RECORD_LABELS) {
-      const check = document.createElement("label");
-      check.className = "check-line";
-      const input = document.createElement("input");
-      input.type = "checkbox";
-      input.checked = (leagueModeSettings || {})[key] !== false;
-      input.dataset.leagueModeRecord = key;
-      input.addEventListener("change", updateLeagueModeSetting);
-      const text = document.createElement("span");
-      text.textContent = label;
-      check.append(input, text);
-      gateSection.append(check);
-    }
-    root.append(gateSection);
-  }
-
-  root.append(reviewSection);
-  return root;
-}
+// --- Scoped host workflows & live status providers -------------------------
 
 function osuApiConnectionLabel(status = osuApiSettings()) {
   const name = status.username || status.last_connected_username;
@@ -353,15 +176,6 @@ function updateOsuApiSettingsFromStatus(status) {
   if (settingsIndicatorBaseline) settingsIndicatorBaseline = { ...settingsIndicatorBaseline, osu: next };
 }
 
-function renderOsuApiField(labelText, input) {
-  const label = document.createElement("label");
-  label.className = "osu-api-field";
-  const labelSpan = document.createElement("span");
-  labelSpan.textContent = labelText;
-  label.append(labelSpan, input);
-  return label;
-}
-
 function osuApiRequestFromInputs(clientIdInput, clientSecretInput, userInput) {
   return {
     client_id: clientIdInput.value.trim(),
@@ -371,12 +185,14 @@ function osuApiRequestFromInputs(clientIdInput, clientSecretInput, userInput) {
 }
 
 function syncOsuApiInputsFromStatus(clientIdInput, clientSecretInput, userInput, status) {
-  if (status.client_id) clientIdInput.value = status.client_id;
-  if (status.user) userInput.value = status.user;
-  clientSecretInput.value = "";
-  clientSecretInput.placeholder = status.secret_present
-    ? "Leave blank to keep saved secret"
-    : "Paste client secret";
+  if (clientIdInput && status.client_id) clientIdInput.value = status.client_id;
+  if (userInput && status.user) userInput.value = status.user;
+  if (clientSecretInput) {
+    clientSecretInput.value = "";
+    clientSecretInput.placeholder = status.secret_present
+      ? "Leave blank to keep saved secret"
+      : "Paste client secret";
+  }
 }
 
 async function saveOsuApiSettingsFromInputs(clientIdInput, clientSecretInput, userInput, status) {
@@ -407,160 +223,7 @@ async function refreshOsuApiStatus(status) {
   }
 }
 
-function renderOsuAccountSettingsTab() {
-  const root = document.createElement("div");
-  root.className = "game-plugin-settings-panel osu-account-panel";
-
-  const accountSection = document.createElement("section");
-  accountSection.className = "game-plugin-settings-section";
-  const heading = document.createElement("div");
-  heading.className = "osu-api-heading";
-  const title = document.createElement("strong");
-  title.textContent = "Account";
-  const guide = document.createElement("button");
-  guide.type = "button";
-  guide.className = "osu-guide-button";
-  guide.title = "Open osu! API setup guide";
-  guide.setAttribute("aria-label", "Open osu! API setup guide");
-  guide.textContent = "?";
-  guide.addEventListener("click", async () => {
-    try {
-      await invoke("open_osu_api_setup_guide");
-    } catch (e) {
-      $("error").textContent = String(e);
-    }
-  });
-  heading.append(title, guide);
-
-  const osu = osuApiSettings();
-  const hint = document.createElement("span");
-  hint.className = "hint";
-  hint.textContent = "Use your own osu! OAuth app. The client secret stays in Windows Credential Manager.";
-
-  const fields = document.createElement("div");
-  fields.className = "osu-api-fields";
-  const clientId = document.createElement("input");
-  clientId.type = "text";
-  clientId.inputMode = "numeric";
-  clientId.autocomplete = "off";
-  clientId.placeholder = "Client ID";
-  clientId.value = osu.client_id || "";
-  const secret = document.createElement("input");
-  secret.type = "password";
-  secret.autocomplete = "off";
-  secret.placeholder = osu.credential_target ? "Leave blank to keep saved secret" : "Paste client secret";
-  const user = document.createElement("input");
-  user.type = "text";
-  user.autocomplete = "username";
-  user.placeholder = "osu! User ID or Username";
-  user.value = osu.user || "";
-  fields.append(
-    renderOsuApiField("Client ID", clientId),
-    renderOsuApiField("Client Secret", secret),
-    renderOsuApiField("osu! User ID or Username", user)
-  );
-
-  const actions = document.createElement("div");
-  actions.className = "osu-account-actions";
-  const save = document.createElement("button");
-  save.type = "button";
-  save.textContent = "Save";
-  const test = document.createElement("button");
-  test.type = "button";
-  test.className = "primary";
-  test.textContent = "Test osu! API connection";
-  const status = document.createElement("span");
-  status.className = "hint";
-  status.textContent = osuApiConnectionLabel(osu);
-  save.addEventListener("click", async () => {
-    $("error").textContent = "";
-    save.disabled = true;
-    test.disabled = true;
-    try {
-      await saveOsuApiSettingsFromInputs(clientId, secret, user, status);
-    } catch (e) {
-      status.textContent = String(e);
-    } finally {
-      save.disabled = false;
-      test.disabled = false;
-    }
-  });
-  test.addEventListener("click", async () => {
-    $("error").textContent = "";
-    save.disabled = true;
-    test.disabled = true;
-    try {
-      await saveOsuApiSettingsFromInputs(clientId, secret, user, status);
-      status.textContent = "Testing...";
-      const result = await invoke("test_osu_api_connection");
-      updateOsuApiSettingsFromStatus(result.status);
-      syncOsuApiInputsFromStatus(clientId, secret, user, result.status);
-      const missing = result.pagination_ceiling_reached ? "; some plays may be missing" : "";
-      status.textContent = `Connected. Recent scores: ${result.score_count}, failed: ${result.failed_count}${missing}`;
-      await refresh();
-    } catch (e) {
-      status.textContent = String(e);
-    } finally {
-      save.disabled = false;
-      test.disabled = false;
-    }
-  });
-  actions.append(save, test, status);
-  refreshOsuApiStatus(status);
-
-  accountSection.append(heading, hint, fields, actions);
-  root.append(accountSection);
-  return root;
-}
-
-function renderOsuPlaysSettingsTab() {
-  const root = document.createElement("div");
-  root.className = "game-plugin-settings-panel";
-
-  const playsSection = document.createElement("section");
-  playsSection.className = "game-plugin-settings-section";
-  const title = document.createElement("strong");
-  title.textContent = "Plays";
-  const list = document.createElement("div");
-  list.className = "osu-play-settings-list";
-  [
-    "Recent submitted plays are fetched after a full-session recording is saved.",
-    "Failed plays stay visible when osu! returns them; retries only appear if they were submitted.",
-    "Some plays may be missing if osu!'s recent-score list reaches the 500 score ceiling.",
-    "v1 tracks osu!standard only.",
-  ].forEach((text) => {
-    const item = document.createElement("div");
-    item.textContent = text;
-    list.appendChild(item);
-  });
-  playsSection.append(title, list);
-  root.append(playsSection);
-  return root;
-}
-
-function renderGamePluginSettingsMatchEventsTab(plugin, settings) {
-  const root = document.createElement("div");
-  root.className = "game-plugin-settings-panel";
-  root.appendChild(renderGamePluginReviewGroup(
-    plugin,
-    "match_events",
-    normalizeGamePluginReviewSettings(settings.review),
-  ));
-  return root;
-}
-
-function renderGamePluginSettingsTimelineMarkersTab(plugin, settings) {
-  const root = document.createElement("div");
-  root.className = "game-plugin-settings-panel";
-  root.appendChild(renderGamePluginReviewGroup(
-    plugin,
-    "timeline_markers",
-    normalizeGamePluginReviewSettings(settings.review),
-  ));
-  return root;
-}
-
-// --- CS2 Game State Integration setup (tab "cs2_gsi") ---------------------
+// CS2 Game State Integration two-phase setup workflow.
 // Install is two-phase: a read-only plan, an explicit in-app confirmation
 // showing the exact cfg path, then install(confirmed). Cancel writes nothing.
 
@@ -645,147 +308,641 @@ async function promptCs2GsiOnEnable(plugin) {
   }
 }
 
-async function runCs2GsiAction(action) {
+async function runCs2GsiAction(plugin, tabId, action) {
   try {
     $("error").textContent = "";
     await action();
   } catch (e) {
     $("error").textContent = String(e);
   }
-  const cs2Plugin = gamePlugins.find((p) => p.id === "cs2");
-  if (cs2Plugin) updateGamePluginSummary(cs2Plugin);
-  if (gamePluginSettingsDialogTab === "cs2_gsi") renderGamePluginSettingsDialog();
+  if (plugin) updateGamePluginSummary(plugin);
+  if (
+    gamePluginSettingsDialogPluginId === (plugin && plugin.id)
+    && (!tabId || gamePluginSettingsDialogTab === tabId)
+  ) {
+    renderGamePluginSettingsDialog();
+  }
 }
 
-function cs2GsiButton(label, action) {
+const HOST_ROW_NOTICE_PROVIDERS = {
+  cs2_gsi_status: () => cs2GsiNotice,
+};
+
+const HOST_STATUS_PROVIDERS = {
+  osu_api_status: (_plugin, ctx) => {
+    const statusEl = ctx.formStatusEl;
+    if (!statusEl) return;
+    statusEl.textContent = osuApiConnectionLabel(osuApiSettings());
+    refreshOsuApiStatus(statusEl);
+  },
+  cs2_gsi_status: (_plugin, ctx) => {
+    const info = ctx.statusInfo;
+    if (!info) return;
+    info.statusLine.textContent = "Checking...";
+    info.noticeLine.hidden = !cs2GsiNotice;
+    info.noticeLine.textContent = cs2GsiNotice;
+    invoke("cs2_gsi_status").then((status) => {
+      info.statusLine.textContent = cs2GsiStatusText(status);
+      const detectedDirs = Array.isArray(status.detected_cs2_dirs)
+        ? status.detected_cs2_dirs
+        : [];
+      info.detectedLine.hidden = false;
+      info.detectedLine.replaceChildren(document.createTextNode("Detected CS2 folder location: "));
+      if (detectedDirs.length) {
+        detectedDirs.forEach((dir, idx) => {
+          if (idx > 0) info.detectedLine.appendChild(document.createTextNode(", "));
+          const code = document.createElement("code");
+          code.textContent = dir;
+          info.detectedLine.appendChild(code);
+        });
+      } else {
+        info.detectedLine.appendChild(
+          document.createTextNode("Not found automatically — choose your CS2 folder below."),
+        );
+      }
+      if (status.port_in_use) {
+        info.conflictLine.hidden = false;
+        info.conflictLine.textContent = `Port ${status.port} is used by another app.`;
+      } else {
+        info.conflictLine.hidden = true;
+        info.conflictLine.textContent = "";
+      }
+      ctx.applyStatus({
+        port_in_use: Boolean(status.port_in_use),
+        has_detected_cfg_dirs: Boolean(Array.isArray(status.detected_cfg_dirs) && status.detected_cfg_dirs.length),
+        has_cfg_path: Boolean(status.cfg_path),
+        cfg_current: status.cfg_status === "current",
+        cfg_drifted: status.cfg_status === "drifted",
+      });
+    }).catch((e) => {
+      info.statusLine.textContent = `Could not read CS2 setup: ${e}`;
+    });
+  },
+};
+
+const HOST_SETTINGS_WORKFLOWS = {
+  osu_open_setup_guide: async () => {
+    try {
+      await invoke("open_osu_api_setup_guide");
+    } catch (e) {
+      $("error").textContent = String(e);
+    }
+  },
+  osu_account_save: async (_plugin, ctx) => {
+    const { inputs, statusEl, setBusy } = ctx.formCtx;
+    $("error").textContent = "";
+    setBusy(true);
+    try {
+      await saveOsuApiSettingsFromInputs(
+        inputs["osu.client_id"],
+        inputs["osu.client_secret"],
+        inputs["osu.user"],
+        statusEl,
+      );
+    } catch (e) {
+      statusEl.textContent = String(e);
+    } finally {
+      setBusy(false);
+    }
+  },
+  osu_account_save_and_test: async (_plugin, ctx) => {
+    const { inputs, statusEl, setBusy } = ctx.formCtx;
+    $("error").textContent = "";
+    setBusy(true);
+    try {
+      await saveOsuApiSettingsFromInputs(
+        inputs["osu.client_id"],
+        inputs["osu.client_secret"],
+        inputs["osu.user"],
+        statusEl,
+      );
+      statusEl.textContent = "Testing...";
+      const result = await invoke("test_osu_api_connection");
+      updateOsuApiSettingsFromStatus(result.status);
+      syncOsuApiInputsFromStatus(
+        inputs["osu.client_id"],
+        inputs["osu.client_secret"],
+        inputs["osu.user"],
+        result.status,
+      );
+      const missing = result.pagination_ceiling_reached ? "; some plays may be missing" : "";
+      statusEl.textContent = `Connected. Recent scores: ${result.score_count}, failed: ${result.failed_count}${missing}`;
+      await refresh();
+    } catch (e) {
+      statusEl.textContent = String(e);
+    } finally {
+      setBusy(false);
+    }
+  },
+  cs2_gsi_install: (plugin, ctx) => runCs2GsiAction(plugin, ctx && ctx.tabId, () => runCs2GsiInstall(null)),
+  cs2_gsi_browse_folder: (plugin, ctx) => runCs2GsiAction(plugin, ctx && ctx.tabId, async () => {
+    const folder = await invoke("cs2_gsi_browse_folder");
+    if (folder) await runCs2GsiInstall(folder);
+  }),
+  cs2_gsi_rebind: (plugin, ctx) => runCs2GsiAction(plugin, ctx && ctx.tabId, async () => {
+    const result = await invoke("cs2_gsi_rebind");
+    cs2GsiNotice = result.installed && result.restart_cs2
+      ? `Now using port ${result.port}. Restart Counter-Strike 2 so it loads the new config.`
+      : `Now using port ${result.port}.`;
+  }),
+  cs2_gsi_remove: (plugin, ctx) => runCs2GsiAction(plugin, ctx && ctx.tabId, async () => {
+    await invoke("cs2_gsi_remove_cfg");
+    cs2GsiNotice = "Config removed.";
+  }),
+  cs2_gsi_prompt_on_enable: (plugin) => promptCs2GsiOnEnable(plugin),
+};
+
+// --- Declarative control renderer ------------------------------------------
+
+function evaluateSettingsPredicate(predicate, flags) {
+  if (!predicate || predicate === "always") return true;
+  if (!flags || typeof flags !== "object") return false;
+  if (predicate.startsWith("!")) {
+    return !flags[predicate.slice(1)];
+  }
+  return Boolean(flags[predicate]);
+}
+
+function resolveSettingsControlLabel(control, flags) {
+  const labelWhen = control && control.label_when && typeof control.label_when === "object"
+    ? control.label_when
+    : null;
+  if (labelWhen && flags) {
+    for (const [pred, text] of Object.entries(labelWhen)) {
+      if (evaluateSettingsPredicate(pred, flags)) return text;
+    }
+  }
+  return control.label || "";
+}
+
+function parseReviewBinding(binding) {
+  if (typeof binding !== "string") return null;
+  if (binding === "review.enabled") return { master: true };
+  const parts = binding.split(".");
+  if (parts.length === 3 && parts[0] === "review") {
+    return { master: false, group: parts[1], key: parts[2] };
+  }
+  return null;
+}
+
+function renderBoundCheckbox(plugin, binding, labelText, settings) {
+  const label = document.createElement("label");
+  label.className = "check-line";
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  const reviewBind = parseReviewBinding(binding);
+  if (reviewBind && !reviewBind.master) {
+    const review = normalizeGamePluginReviewSettings(settings.review);
+    const groupSettings = review[reviewBind.group] || {};
+    input.checked = Boolean(groupSettings[reviewBind.key]);
+    input.dataset.gamePluginReviewSetting = plugin.id;
+    input.dataset.reviewGroup = reviewBind.group;
+    input.dataset.reviewKey = reviewBind.key;
+    input.addEventListener("change", () => updateGamePluginReviewSetting(plugin));
+  } else if (typeof binding === "string" && binding.startsWith("league.")) {
+    const key = binding.slice("league.".length);
+    input.checked = (leagueModeSettings || {})[key] !== false;
+    input.dataset.leagueModeRecord = key;
+    input.addEventListener("change", updateLeagueModeSetting);
+  } else if (typeof binding === "string" && binding.startsWith("config.")) {
+    const key = binding.slice("config.".length);
+    input.checked = Boolean(readPluginConfigValue(plugin, key, false));
+    input.dataset.gamePluginConfigKey = key;
+    input.addEventListener("change", () => writePluginConfigValue(plugin, key, input.checked));
+  }
+  const text = document.createElement("span");
+  text.textContent = labelText || "";
+  label.append(input, text);
+  return label;
+}
+
+function renderDeclarativeToggle(plugin, control, settings) {
+  const section = document.createElement("section");
+  section.className = "game-plugin-settings-section";
+  const binding = control.binding || "";
+  const reviewBind = parseReviewBinding(binding);
+  const label = document.createElement("label");
+  label.className = control.variant === "master_card"
+    ? "check-line game-review-master-card game-review-master"
+    : "check-line";
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  if (reviewBind && reviewBind.master) {
+    const review = normalizeGamePluginReviewSettings(settings.review);
+    input.checked = review.enabled;
+    input.dataset.gamePluginReviewEnabled = plugin.id;
+    input.addEventListener("change", () => updateGamePluginReviewSetting(plugin));
+  } else if (binding.startsWith("config.")) {
+    const key = binding.slice("config.".length);
+    input.checked = Boolean(readPluginConfigValue(plugin, key, Boolean(control.default_value)));
+    input.dataset.gamePluginConfigKey = key;
+    input.addEventListener("change", () => writePluginConfigValue(plugin, key, input.checked));
+  }
+  const text = document.createElement("span");
+  text.textContent = control.label || "";
+  label.append(input, text);
+  section.appendChild(label);
+  if (control.description) {
+    const hint = document.createElement("span");
+    hint.className = "hint";
+    hint.textContent = control.description;
+    section.appendChild(hint);
+  }
+  return section;
+}
+
+function renderDeclarativeCheckboxGroup(plugin, control, settings) {
+  const sections = Array.isArray(control.sections) ? control.sections : [];
+  const reviewMaster = parseReviewBinding(control.binding);
+
+  if (sections.length) {
+    const section = document.createElement("section");
+    section.className = "game-review-group";
+    if (reviewMaster && !reviewMaster.master) {
+      section.dataset.gamePluginReviewGroup = plugin.id;
+      section.dataset.reviewGroup = reviewMaster.group;
+      const review = normalizeGamePluginReviewSettings(settings.review);
+      const groupSettings = review[reviewMaster.group] || {};
+      const head = document.createElement("label");
+      head.className = "check-line game-review-master-card game-review-group-head";
+      const enabled = document.createElement("input");
+      enabled.type = "checkbox";
+      enabled.checked = Boolean(groupSettings[reviewMaster.key]);
+      enabled.dataset.gamePluginReviewSetting = plugin.id;
+      enabled.dataset.reviewGroup = reviewMaster.group;
+      enabled.dataset.reviewKey = reviewMaster.key;
+      enabled.addEventListener("change", () => updateGamePluginReviewSetting(plugin));
+      const title = document.createElement("strong");
+      title.textContent = control.label || "";
+      head.append(enabled, title);
+      section.appendChild(head);
+    } else if (control.label) {
+      const title = document.createElement("strong");
+      title.textContent = control.label;
+      section.appendChild(title);
+    }
+
+    const groups = document.createElement("div");
+    groups.className = "game-review-option-groups";
+    for (const optionGroup of sections) {
+      const groupEl = document.createElement("section");
+      groupEl.className = "game-review-option-group";
+      const title = document.createElement("strong");
+      title.textContent = optionGroup.label || "";
+      const list = document.createElement("div");
+      list.className = "game-review-option-list";
+      for (const item of optionGroup.items || []) {
+        list.appendChild(renderBoundCheckbox(plugin, item.binding, item.label, settings));
+      }
+      groupEl.append(title, list);
+      groups.appendChild(groupEl);
+    }
+    section.appendChild(groups);
+    return section;
+  }
+
+  const section = document.createElement("section");
+  section.className = "game-plugin-settings-section";
+  if (control.label) {
+    const title = document.createElement("strong");
+    title.textContent = control.label;
+    section.appendChild(title);
+  }
+  if (control.description) {
+    const hint = document.createElement("span");
+    hint.className = "hint";
+    hint.textContent = control.description;
+    section.appendChild(hint);
+  }
+  for (const item of Array.isArray(control.items) ? control.items : []) {
+    if (item && typeof item === "object" && item.binding) {
+      section.appendChild(renderBoundCheckbox(plugin, item.binding, item.label, settings));
+    }
+  }
+  return section;
+}
+
+function renderDeclarativeSelect(plugin, control) {
+  const section = document.createElement("section");
+  section.className = "game-plugin-settings-section";
+  const label = document.createElement("label");
+  label.className = "osu-api-field";
+  const labelSpan = document.createElement("span");
+  labelSpan.textContent = control.label || "";
+  const select = document.createElement("select");
+  const key = typeof control.binding === "string" && control.binding.startsWith("config.")
+    ? control.binding.slice("config.".length)
+    : "";
+  const current = key
+    ? readPluginConfigValue(plugin, key, control.default_value != null ? String(control.default_value) : "")
+    : "";
+  for (const opt of Array.isArray(control.options) ? control.options : []) {
+    const option = document.createElement("option");
+    option.value = opt.value;
+    option.textContent = opt.label;
+    if (String(current) === String(opt.value)) option.selected = true;
+    select.appendChild(option);
+  }
+  if (key) {
+    select.dataset.gamePluginConfigKey = key;
+    select.addEventListener("change", () => writePluginConfigValue(plugin, key, select.value));
+  }
+  label.append(labelSpan, select);
+  section.appendChild(label);
+  return section;
+}
+
+function renderDeclarativeInput(plugin, control, formCtx) {
+  const label = document.createElement("label");
+  label.className = "osu-api-field";
+  const labelSpan = document.createElement("span");
+  labelSpan.textContent = control.label || "";
+  const input = document.createElement("input");
+  input.type = control.type === "secret" ? "password" : "text";
+  if (control.input_mode) input.inputMode = control.input_mode;
+  if (control.autocomplete) input.autocomplete = control.autocomplete;
+  const binding = control.binding || "";
+  if (binding.startsWith("osu.")) {
+    const osu = osuApiSettings();
+    const fieldKey = binding.slice("osu.".length);
+    if (control.type === "secret") {
+      input.placeholder = osu.credential_target && control.placeholder_when_set
+        ? control.placeholder_when_set
+        : (control.placeholder || "");
+    } else {
+      input.placeholder = control.placeholder || "";
+      input.value = osu[fieldKey] || "";
+    }
+  } else if (binding.startsWith("config.")) {
+    const key = binding.slice("config.".length);
+    input.placeholder = control.placeholder || "";
+    const stored = readPluginConfigValue(plugin, key, control.default_value != null ? String(control.default_value) : "");
+    input.value = stored == null ? "" : String(stored);
+    input.dataset.gamePluginConfigKey = key;
+    input.addEventListener("input", () => writePluginConfigValue(plugin, key, input.value));
+  }
+  if (formCtx && binding) {
+    formCtx.inputs[binding] = input;
+  }
+  label.append(labelSpan, input);
+  if (formCtx) return label;
+  const section = document.createElement("section");
+  section.className = "game-plugin-settings-section";
+  section.appendChild(label);
+  return section;
+}
+
+function renderDeclarativeInfoList(control, statusCtx) {
+  const section = document.createElement("section");
+  section.className = "game-plugin-settings-section";
+  if (control.label) {
+    const title = document.createElement("strong");
+    title.textContent = control.label;
+    section.appendChild(title);
+  }
+  if (control.description) {
+    const hint = document.createElement(statusCtx && statusCtx.hasProvider ? "p" : "span");
+    hint.className = "hint";
+    hint.textContent = control.description;
+    section.appendChild(hint);
+  }
+  if (Array.isArray(control.items) && control.items.length) {
+    const list = document.createElement("div");
+    list.className = "osu-play-settings-list";
+    for (const entry of control.items) {
+      if (typeof entry !== "string") continue;
+      const item = document.createElement("div");
+      item.textContent = entry;
+      list.appendChild(item);
+    }
+    section.appendChild(list);
+  }
+  if (statusCtx && statusCtx.hasProvider && !statusCtx.statusInfo) {
+    const statusLine = document.createElement("p");
+    statusLine.className = "cs2-gsi-status";
+    statusLine.textContent = "Checking...";
+    const detectedLine = document.createElement("p");
+    detectedLine.className = "cs2-gsi-detected";
+    detectedLine.hidden = true;
+    const noticeLine = document.createElement("p");
+    noticeLine.className = "cs2-gsi-notice";
+    noticeLine.hidden = true;
+    const conflictLine = document.createElement("p");
+    conflictLine.className = "cs2-gsi-conflict";
+    conflictLine.hidden = true;
+    const actionsEl = document.createElement("div");
+    actionsEl.className = "cs2-gsi-actions";
+    actionsEl.hidden = true;
+    section.append(statusLine, detectedLine, noticeLine, conflictLine, actionsEl);
+    statusCtx.statusInfo = { statusLine, detectedLine, noticeLine, conflictLine, actionsEl };
+  }
+  return section;
+}
+
+function renderDeclarativeWorkflowButton(plugin, control, ctx) {
   const button = document.createElement("button");
   button.type = "button";
-  button.textContent = label;
-  button.addEventListener("click", () => runCs2GsiAction(action));
+  if (control.variant === "icon_help") {
+    button.className = "osu-guide-button";
+  } else if (control.primary) {
+    button.className = "primary";
+  }
+  button.textContent = control.label || "";
+  if (control.aria_label) {
+    button.title = control.aria_label;
+    button.setAttribute("aria-label", control.aria_label);
+  }
+  if (control.id) button.dataset.workflowControlId = control.id;
+  if (control.visible_when) button.hidden = true;
+  button.addEventListener("click", () => {
+    const handler = HOST_SETTINGS_WORKFLOWS[control.workflow_action];
+    if (typeof handler === "function") handler(plugin, ctx);
+  });
   return button;
 }
 
-function renderCs2GsiSettingsTab() {
-  const root = document.createElement("div");
-  root.className = "game-plugin-settings-panel cs2-gsi-panel";
+function renderDeclarativeFormGroup(plugin, control, statusCtx) {
   const section = document.createElement("section");
   section.className = "game-plugin-settings-section";
+  const heading = document.createElement("div");
+  heading.className = "osu-api-heading";
   const title = document.createElement("strong");
-  title.textContent = "Game State Integration";
-  const intro = document.createElement("p");
-  intro.className = "hint";
-  intro.textContent = "Counter-Strike 2 reports kills, rounds, and bomb events to Clipline through "
-    + "Valve's Game State Integration. Clipline writes one config file into your CS2 folder; "
-    + "nothing is injected into the game.";
-  const statusLine = document.createElement("p");
-  statusLine.className = "cs2-gsi-status";
-  statusLine.textContent = "Checking...";
-  const detectedLine = document.createElement("p");
-  detectedLine.className = "cs2-gsi-detected";
-  detectedLine.hidden = true;
-  const notice = document.createElement("p");
-  notice.className = "cs2-gsi-notice";
-  notice.hidden = !cs2GsiNotice;
-  notice.textContent = cs2GsiNotice;
-  const actions = document.createElement("div");
-  actions.className = "cs2-gsi-actions";
-  section.append(title, intro, statusLine, detectedLine, notice, actions);
-  root.appendChild(section);
+  title.textContent = control.label || "";
+  heading.appendChild(title);
 
-  invoke("cs2_gsi_status").then((status) => {
-    statusLine.textContent = cs2GsiStatusText(status);
-    const detectedDirs = Array.isArray(status.detected_cs2_dirs)
-      ? status.detected_cs2_dirs
-      : [];
-    detectedLine.hidden = false;
-    detectedLine.replaceChildren(document.createTextNode("Detected CS2 folder location: "));
-    if (detectedDirs.length) {
-      detectedDirs.forEach((dir, idx) => {
-        if (idx > 0) detectedLine.appendChild(document.createTextNode(", "));
-        const code = document.createElement("code");
-        code.textContent = dir;
-        detectedLine.appendChild(code);
-      });
-    } else {
-      detectedLine.appendChild(
-        document.createTextNode("Not found automatically — choose your CS2 folder below.")
-      );
+  const fields = document.createElement("div");
+  fields.className = "osu-api-fields";
+  const actions = document.createElement("div");
+  actions.className = "osu-account-actions";
+  const statusEl = document.createElement("span");
+  statusEl.className = "hint";
+
+  const formCtx = {
+    inputs: {},
+    actionButtons: [],
+    statusEl,
+    setBusy: (busy) => {
+      for (const btn of formCtx.actionButtons) btn.disabled = Boolean(busy);
+    },
+  };
+  const workflowCtx = { formCtx, statusCtx };
+
+  for (const child of Array.isArray(control.controls) ? control.controls : []) {
+    if (child.type === "workflow_action" && child.variant === "icon_help") {
+      heading.appendChild(renderDeclarativeWorkflowButton(plugin, child, workflowCtx));
+    } else if (child.type === "text" || child.type === "secret") {
+      fields.appendChild(renderDeclarativeInput(plugin, child, formCtx));
+    } else if (child.type === "workflow_action") {
+      const btn = renderDeclarativeWorkflowButton(plugin, child, workflowCtx);
+      formCtx.actionButtons.push(btn);
+      actions.appendChild(btn);
     }
-    const buttons = [];
-    if (status.port_in_use) {
-      const conflict = document.createElement("p");
-      conflict.className = "cs2-gsi-conflict";
-      conflict.textContent = `Port ${status.port} is used by another app.`;
-      section.insertBefore(conflict, actions);
-      buttons.push(cs2GsiButton("Use a different port", async () => {
-        const result = await invoke("cs2_gsi_rebind");
-        cs2GsiNotice = result.installed && result.restart_cs2
-          ? `Now using port ${result.port}. Restart Counter-Strike 2 so it loads the new config.`
-          : `Now using port ${result.port}.`;
-      }));
-    }
-    const installLabel = status.cfg_status === "current" ? "Reinstall" : "Install";
-    if (status.detected_cfg_dirs.length) {
-      buttons.push(cs2GsiButton(installLabel, () => runCs2GsiInstall(null)));
-    }
-    buttons.push(cs2GsiButton("Choose CS2 folder...", async () => {
-      const folder = await invoke("cs2_gsi_browse_folder");
-      if (folder) await runCs2GsiInstall(folder);
-    }));
-    if (status.cfg_path) {
-      buttons.push(cs2GsiButton("Remove config", async () => {
-        await invoke("cs2_gsi_remove_cfg");
-        cs2GsiNotice = "Config removed.";
-      }));
-    }
-    actions.replaceChildren(...buttons);
-  }).catch((e) => {
-    statusLine.textContent = `Could not read CS2 setup: ${e}`;
+  }
+  actions.appendChild(statusEl);
+  if (statusCtx) statusCtx.formStatusEl = statusEl;
+
+  section.appendChild(heading);
+  if (control.description) {
+    const hint = document.createElement("span");
+    hint.className = "hint";
+    hint.textContent = control.description;
+    section.appendChild(hint);
+  }
+  section.append(fields, actions);
+  return section;
+}
+
+function renderDeclarativeHelpLink(control) {
+  const safeUrl = PlayerCore.safeExternalHttpsUrl(control.href);
+  if (!safeUrl) return null;
+  const section = document.createElement("section");
+  section.className = "game-plugin-settings-section";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "plugin-external-link";
+  button.textContent = control.label || "Open help";
+  button.title = safeUrl;
+  button.addEventListener("click", () => {
+    invoke("open_plugin_external_url", { url: safeUrl }).catch((e) => {
+      $("error").textContent = String(e);
+    });
   });
+  section.appendChild(button);
+  return section;
+}
+
+function renderDeclarativeSettingsTab(plugin, tabDescriptor, settings) {
+  const root = document.createElement("div");
+  const hasFormGroup = Array.isArray(tabDescriptor.controls)
+    && tabDescriptor.controls.some((c) => c && c.type === "form_group");
+  root.className = hasFormGroup
+    ? "game-plugin-settings-panel osu-account-panel"
+    : "game-plugin-settings-panel";
+
+  if (tabDescriptor.id === "general") {
+    const modeSection = document.createElement("section");
+    modeSection.className = "game-plugin-settings-section";
+    const modeTitle = document.createElement("strong");
+    modeTitle.textContent = "Recording";
+    modeSection.append(modeTitle, renderGamePluginModeControl(plugin, settings));
+    root.appendChild(modeSection);
+  }
+
+  const reactiveControls = [];
+  const statusCtx = {
+    hasProvider: Boolean(tabDescriptor.status_provider),
+    statusInfo: null,
+    formStatusEl: null,
+    applyStatus: (flags) => {
+      for (const entry of reactiveControls) {
+        entry.button.hidden = !evaluateSettingsPredicate(entry.control.visible_when, flags);
+        entry.button.textContent = resolveSettingsControlLabel(entry.control, flags);
+      }
+      if (statusCtx.statusInfo && statusCtx.statusInfo.actionsEl) {
+        statusCtx.statusInfo.actionsEl.hidden = false;
+      }
+    },
+  };
+
+  for (const control of Array.isArray(tabDescriptor.controls) ? tabDescriptor.controls : []) {
+    if (!control || typeof control !== "object") continue;
+    if (control.type === "toggle") {
+      root.appendChild(renderDeclarativeToggle(plugin, control, settings));
+    } else if (control.type === "checkbox_group") {
+      root.appendChild(renderDeclarativeCheckboxGroup(plugin, control, settings));
+    } else if (control.type === "select") {
+      root.appendChild(renderDeclarativeSelect(plugin, control));
+    } else if (control.type === "text" || control.type === "secret") {
+      root.appendChild(renderDeclarativeInput(plugin, control, null));
+    } else if (control.type === "info_list") {
+      root.appendChild(renderDeclarativeInfoList(control, statusCtx));
+    } else if (control.type === "form_group") {
+      root.appendChild(renderDeclarativeFormGroup(plugin, control, statusCtx));
+    } else if (control.type === "workflow_action") {
+      const btn = renderDeclarativeWorkflowButton(plugin, control, { statusCtx, tabId: tabDescriptor.id });
+      reactiveControls.push({ control, button: btn });
+      if (statusCtx.statusInfo && statusCtx.statusInfo.actionsEl) {
+        statusCtx.statusInfo.actionsEl.appendChild(btn);
+      } else {
+        root.appendChild(btn);
+      }
+    } else if (control.type === "help_link") {
+      const link = renderDeclarativeHelpLink(control);
+      if (link) root.appendChild(link);
+    }
+  }
+
+  if (
+    tabDescriptor.status_provider
+    && Object.prototype.hasOwnProperty.call(HOST_STATUS_PROVIDERS, tabDescriptor.status_provider)
+  ) {
+    HOST_STATUS_PROVIDERS[tabDescriptor.status_provider](plugin, statusCtx);
+  }
   return root;
 }
 
 function renderGamePluginSettingsDialog(plugin = gamePluginSettingsDialogPlugin()) {
   if (!plugin) return;
   const settings = gamePluginSetting(plugin);
-  const availableTabs = gamePluginSettingsTabs(plugin);
-  const tab = availableTabs.includes(gamePluginSettingsDialogTab)
+  const tabDescriptors = gamePluginSettingsTabDescriptors(plugin);
+  const availableTabs = tabDescriptors.map((t) => t.id);
+  const tabId = availableTabs.includes(gamePluginSettingsDialogTab)
     ? gamePluginSettingsDialogTab
-    : "general";
-  gamePluginSettingsDialogTab = tab;
+    : availableTabs[0];
+  gamePluginSettingsDialogTab = tabId;
   gamePluginSettings[plugin.id] = settings;
 
   $("game-plugin-settings-title").textContent = `${plugin.name} settings`;
   $("game-plugin-settings-subtitle").textContent = "";
-  document.querySelectorAll("[data-game-plugin-settings-tab]").forEach((button) => {
-    button.hidden = !availableTabs.includes(button.dataset.gamePluginSettingsTab);
-    const active = button.dataset.gamePluginSettingsTab === tab;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-selected", String(active));
-    button.tabIndex = active ? 0 : -1;
-  });
 
-  const body = $("game-plugin-settings-body");
-  if (tab === "match_events") {
-    body.replaceChildren(renderGamePluginSettingsMatchEventsTab(plugin, settings));
-  } else if (tab === "timeline_markers") {
-    body.replaceChildren(renderGamePluginSettingsTimelineMarkersTab(plugin, settings));
-  } else if (tab === "osu_account") {
-    body.replaceChildren(renderOsuAccountSettingsTab(plugin, settings));
-  } else if (tab === "osu_plays") {
-    body.replaceChildren(renderOsuPlaysSettingsTab(plugin, settings));
-  } else if (tab === "cs2_gsi") {
-    body.replaceChildren(renderCs2GsiSettingsTab());
-  } else {
-    body.replaceChildren(renderGamePluginSettingsGeneralTab(plugin, settings));
+  const tabsNav = $("game-plugin-settings-tabs");
+  if (tabsNav) {
+    tabsNav.replaceChildren();
+    for (const descriptor of tabDescriptors) {
+      const button = document.createElement("button");
+      button.type = "button";
+      const active = descriptor.id === tabId;
+      button.className = active ? "tab active" : "tab";
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-selected", String(active));
+      button.dataset.gamePluginSettingsTab = descriptor.id;
+      button.tabIndex = active ? 0 : -1;
+      button.textContent = descriptor.label || descriptor.id;
+      button.addEventListener("click", () => setGamePluginSettingsTab(descriptor.id));
+      tabsNav.appendChild(button);
+    }
   }
+
+  const activeDescriptor = tabDescriptors.find((t) => t.id === tabId) || tabDescriptors[0];
+  const body = $("game-plugin-settings-body");
+  body.replaceChildren(renderDeclarativeSettingsTab(plugin, activeDescriptor, settings));
   syncGamePluginReviewControls(plugin);
 }
 
 function showGamePluginSettingsDialog(plugin, tab = "general") {
   gamePluginSettingsDialogPluginId = plugin.id;
   const availableTabs = gamePluginSettingsTabs(plugin);
-  gamePluginSettingsDialogTab = availableTabs.includes(tab) ? tab : "general";
+  gamePluginSettingsDialogTab = availableTabs.includes(tab) ? tab : availableTabs[0];
   renderGamePluginSettingsDialog(plugin);
   const dialog = $("game-plugin-settings-dialog");
   if (!dialog.open) dialog.showModal();
@@ -887,8 +1044,13 @@ function renderGamePlugins() {
       updateGamePluginSummary(plugin);
       updateGameDetectionStatus();
       syncGamePluginSettingsDraft();
-      if (plugin.id === "cs2" && checkbox.checked) {
-        promptCs2GsiOnEnable(plugin);
+      const onEnableWorkflow = plugin.presentation && plugin.presentation.on_enable_workflow;
+      if (
+        checkbox.checked
+        && onEnableWorkflow
+        && Object.prototype.hasOwnProperty.call(HOST_SETTINGS_WORKFLOWS, onEnableWorkflow)
+      ) {
+        HOST_SETTINGS_WORKFLOWS[onEnableWorkflow](plugin);
       }
     });
     enabled.appendChild(checkbox);
@@ -903,12 +1065,14 @@ function renderGamePlugins() {
     summary.dataset.gamePluginSummary = plugin.id;
     summary.textContent = gamePluginSummary(plugin, settings);
     meta.append(name, summary);
-    if (plugin.id === "cs2") {
+    const noticeProvider = plugin.presentation && plugin.presentation.row_notice_provider;
+    if (noticeProvider && Object.prototype.hasOwnProperty.call(HOST_ROW_NOTICE_PROVIDERS, noticeProvider)) {
+      const noticeText = HOST_ROW_NOTICE_PROVIDERS[noticeProvider](plugin) || "";
       const noticeEl = document.createElement("span");
       noticeEl.className = "cs2-gsi-row-notice";
       noticeEl.dataset.gamePluginNotice = plugin.id;
-      noticeEl.textContent = cs2GsiNotice;
-      noticeEl.hidden = !cs2GsiNotice;
+      noticeEl.textContent = noticeText;
+      noticeEl.hidden = !noticeText;
       meta.append(noticeEl);
     }
 
@@ -916,7 +1080,7 @@ function renderGamePlugins() {
       enabled,
       icon,
       meta,
-      renderGamePluginSettingsButton(plugin)
+      renderGamePluginSettingsButton(plugin),
     );
     root.appendChild(row);
   }

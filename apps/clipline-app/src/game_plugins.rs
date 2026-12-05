@@ -1027,6 +1027,105 @@ const LEAGUE_PROFILE_MANIFEST_JSON: &str = r#"{
           { "value": "unknown", "label": "Unknown" }
         ]
       }
+    ],
+    "settings_tabs": [
+      {
+        "id": "general",
+        "label": "General",
+        "controls": [
+          {
+            "type": "checkbox_group",
+            "id": "league_record_modes",
+            "label": "Record game types",
+            "description": "Automatic recording is skipped for unchecked game types. Manual recording always works.",
+            "items": [
+              { "binding": "league.record_ranked_solo_duo", "label": "Ranked Solo/Duo" },
+              { "binding": "league.record_ranked_flex", "label": "Ranked Flex" },
+              { "binding": "league.record_normal", "label": "Normal" },
+              { "binding": "league.record_aram", "label": "ARAM" },
+              { "binding": "league.record_arena", "label": "Arena" },
+              { "binding": "league.record_custom", "label": "Custom" },
+              { "binding": "league.record_replay", "label": "Replay" },
+              { "binding": "league.record_other", "label": "Other" },
+              { "binding": "league.record_unknown", "label": "Unknown (client lookup failed)" }
+            ]
+          },
+          {
+            "type": "toggle",
+            "id": "review_master",
+            "binding": "review.enabled",
+            "label": "Show League match details",
+            "variant": "master_card"
+          }
+        ]
+      },
+      {
+        "id": "match_events",
+        "label": "Match events",
+        "controls": [
+          {
+            "type": "checkbox_group",
+            "id": "match_events",
+            "label": "Match events",
+            "binding": "review.match_events.enabled",
+            "sections": [
+              {
+                "label": "Your events",
+                "items": [
+                  { "binding": "review.match_events.user_kills", "label": "User kills" },
+                  { "binding": "review.match_events.user_deaths", "label": "User deaths" },
+                  { "binding": "review.match_events.user_assists", "label": "User assists" }
+                ]
+              },
+              {
+                "label": "Team fights",
+                "items": [
+                  { "binding": "review.match_events.team_kills", "label": "Ally kills" },
+                  { "binding": "review.match_events.team_deaths", "label": "Ally deaths" },
+                  { "binding": "review.match_events.enemy_kills", "label": "Enemy kills" },
+                  { "binding": "review.match_events.enemy_deaths", "label": "Enemy deaths" }
+                ]
+              },
+              {
+                "label": "Map events",
+                "items": [
+                  { "binding": "review.match_events.objectives", "label": "Objectives" },
+                  { "binding": "review.match_events.turrets", "label": "Structures" }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "timeline_markers",
+        "label": "Timeline markers",
+        "controls": [
+          {
+            "type": "checkbox_group",
+            "id": "timeline_markers",
+            "label": "Timeline markers",
+            "binding": "review.timeline_markers.enabled",
+            "sections": [
+              {
+                "label": "Your markers",
+                "items": [
+                  { "binding": "review.timeline_markers.user_kills", "label": "User kills" },
+                  { "binding": "review.timeline_markers.user_deaths", "label": "User deaths" },
+                  { "binding": "review.timeline_markers.user_assists", "label": "User assists" }
+                ]
+              },
+              {
+                "label": "Map markers",
+                "items": [
+                  { "binding": "review.timeline_markers.objectives", "label": "Objectives" },
+                  { "binding": "review.timeline_markers.turrets", "label": "Structures" }
+                ]
+              }
+            ]
+          }
+        ]
+      }
     ]
   }
 }"#;
@@ -1061,7 +1160,100 @@ const OSU_PROFILE_MANIFEST_JSON: &str = r#"{
       "card": {
         "title": "osu_session_summary"
       }
-    }
+    },
+    "settings_tabs": [
+      {
+        "id": "general",
+        "label": "General",
+        "controls": [
+          {
+            "type": "info_list",
+            "id": "osu_play_blocks_hint",
+            "label": "Play blocks",
+            "description": "Recent submitted plays are fetched after a full-session recording is saved."
+          }
+        ]
+      },
+      {
+        "id": "osu_account",
+        "label": "Account",
+        "status_provider": "osu_api_status",
+        "controls": [
+          {
+            "type": "form_group",
+            "id": "osu_account_form",
+            "label": "Account",
+            "description": "Use your own osu! OAuth app. The client secret stays in Windows Credential Manager.",
+            "controls": [
+              {
+                "type": "workflow_action",
+                "id": "osu_setup_guide",
+                "label": "?",
+                "aria_label": "Open osu! API setup guide",
+                "variant": "icon_help",
+                "workflow_action": "osu_open_setup_guide"
+              },
+              {
+                "type": "text",
+                "id": "client_id",
+                "binding": "osu.client_id",
+                "label": "Client ID",
+                "placeholder": "Client ID",
+                "input_mode": "numeric",
+                "autocomplete": "off"
+              },
+              {
+                "type": "secret",
+                "id": "client_secret",
+                "binding": "osu.client_secret",
+                "label": "Client Secret",
+                "placeholder": "Paste client secret",
+                "placeholder_when_set": "Leave blank to keep saved secret",
+                "autocomplete": "off"
+              },
+              {
+                "type": "text",
+                "id": "user",
+                "binding": "osu.user",
+                "label": "osu! User ID or Username",
+                "placeholder": "osu! User ID or Username",
+                "autocomplete": "username"
+              },
+              {
+                "type": "workflow_action",
+                "id": "osu_save",
+                "label": "Save",
+                "workflow_action": "osu_account_save"
+              },
+              {
+                "type": "workflow_action",
+                "id": "osu_test",
+                "label": "Test osu! API connection",
+                "primary": true,
+                "workflow_action": "osu_account_save_and_test"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "osu_plays",
+        "label": "Plays",
+        "controls": [
+          {
+            "type": "info_list",
+            "id": "osu_plays_info",
+            "label": "Plays",
+            "items": [
+              "Recent submitted plays are fetched after a full-session recording is saved.",
+              "Failed plays stay visible when osu! returns them; retries only appear if they were submitted.",
+              "Some plays may be missing if osu!'s recent-score list reaches the 500 score ceiling.",
+              "v1 tracks osu!standard only."
+            ]
+          }
+        ]
+      }
+    ]
   }
 }"#;
 
