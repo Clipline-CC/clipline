@@ -210,6 +210,8 @@ pub struct ExportedClipInfo {
     pub duration_s: f64,
     pub markers: Option<ClipMarkers>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_summary: Option<PluginClipSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<ClipGroup>,
 }
 

@@ -998,7 +998,26 @@ const LEAGUE_PROFILE_MANIFEST_JSON: &str = r#"{
           "max_items": 7
         }
       ]
-    }
+    },
+    "search_facets": [
+      {
+        "key": "lol-type",
+        "prefixes": ["lol type", "loltype"],
+        "chip_label": "LoL Type",
+        "hint": "Ranked, ARAM, Replay, …",
+        "values": [
+          { "value": "ranked-solo-duo", "label": "Ranked Solo/Duo" },
+          { "value": "ranked-flex", "label": "Ranked Flex" },
+          { "value": "normal", "label": "Normal" },
+          { "value": "aram", "label": "ARAM" },
+          { "value": "arena", "label": "Arena" },
+          { "value": "custom", "label": "Custom" },
+          { "value": "replay", "label": "Replay" },
+          { "value": "other", "label": "Other" },
+          { "value": "unknown", "label": "Unknown" }
+        ]
+      }
+    ]
   }
 }"#;
 

@@ -686,3 +686,55 @@ fn presentation_manifest_rejects_markup_bad_links_plaintext_secrets_and_cross_pl
         .validate("third_party_game", true)
         .expect("valid non-secret config.* + https help_link allowed for worker plugin");
 }
+
+#[test]
+fn league_and_cs2_manifests_declare_search_facets_in_serialized_catalog() {
+    let serialized = serde_json::to_value(catalog()).expect("catalog serializes");
+    let entries = serialized.as_array().expect("catalog array");
+
+    let league = entries
+        .iter()
+        .find(|e| e["id"] == LEAGUE_OF_LEGENDS_ID)
+        .expect("league entry");
+    let league_facets = league["presentation"]["search_facets"]
+        .as_array()
+        .expect("league search_facets array");
+    assert_eq!(league_facets.len(), 1);
+    let lol_type = &league_facets[0];
+    assert_eq!(lol_type["key"], "lol-type");
+    assert_eq!(lol_type["chip_label"], "LoL Type");
+    assert_eq!(lol_type["prefixes"], serde_json::json!(["lol type", "loltype"]));
+    let values: Vec<&str> = lol_type["values"]
+        .as_array()
+        .expect("values array")
+        .iter()
+        .filter_map(|v| v["value"].as_str())
+        .collect();
+    assert_eq!(
+        values,
+        vec![
+            "ranked-solo-duo",
+            "ranked-flex",
+            "normal",
+            "aram",
+            "arena",
+            "custom",
+            "replay",
+            "other",
+            "unknown"
+        ]
+    );
+
+    let cs2 = entries
+        .iter()
+        .find(|e| e["id"] == CS2_ID)
+        .expect("cs2 entry");
+    let cs2_facets = cs2["presentation"]["search_facets"]
+        .as_array()
+        .expect("cs2 search_facets array");
+    let cs2_keys: Vec<&str> = cs2_facets
+        .iter()
+        .filter_map(|f| f["key"].as_str())
+        .collect();
+    assert_eq!(cs2_keys, vec!["map", "team"]);
+}

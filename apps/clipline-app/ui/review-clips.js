@@ -39,6 +39,7 @@ async function exportRangeAsClip(startS, endS, {
       modified_unix: exported.modified_unix || Math.floor(Date.now() / 1000),
       duration_s: exported.duration_s,
       markers: exported.markers || null,
+      plugin_summary: exported.plugin_summary || null,
       game: sourceClip.game || null,
       group: exported.group || null,
     };

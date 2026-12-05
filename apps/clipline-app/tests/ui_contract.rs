@@ -7821,30 +7821,42 @@ fn league_game_type_metadata_filters_the_local_library() {
         "League game type must be a search token, not a header dropdown"
     );
     assert!(
-        search.contains("LoL Type")
-            && search.contains("replay")
-            && search.contains("lol type")
-            && app_core.contains("galleryGameType")
+        !search.contains("const LOL_TYPE =")
             && app_core.contains("gallerySearchToken")
+            && !app_core.contains("leagueGameTypePresent")
+            && !library.contains("function syncLeagueGameTypeFilter")
+            && !library.contains("c.game.id === \"league_of_legends\"")
+            && !library.contains("Clear LoL Type filter")
+            && library.contains("function syncGallerySearchFacets")
+            && library.contains("GallerySearchCore.clipMatchesFacet(")
+            && library.contains("GallerySearchCore.tokenIdentity(")
+            && library.contains("GallerySearchCore.clipSearchHaystackExtras(")
             && main.contains("onGallerySearchInput")
             && main.contains("updateGallerySearchMenu"),
-        "the search bar must own LoL Type prefix suggestions and stable filter state"
+        "gallery search must use dynamic GallerySearchCore facets with zero hardcoded League-only search branches"
     );
     assert!(
-        library.contains("function syncLeagueGameTypeFilter")
-            && app_core.contains("leagueGameTypeOptionsKey")
-            && library.contains("c.game.queue.category")
-            && library.contains("galleryGameType !== \"all\"")
-            && library.contains("!seen.has(galleryGameType)")
-            && library.contains("c.game.queue.label")
-            && library.contains("galleryGameType}"),
-        "queue metadata must drive filtering, card labels, search, and pagination identity"
+        library.contains("c.game && c.game.queue ? c.game.queue.label")
+            && library.contains("c.markers && c.markers.player_summary ? c.markers.player_summary.champion_name"),
+        "free-text search haystack must keep League champion and queue label alongside plugin search extras"
     );
     assert!(
         library.contains("function onGallerySearchInput")
             && library.contains("gallerySource === \"cloud\"")
             && library.contains("gallerySearch = input.value.trim().toLowerCase()"),
-        "cloud library search must keep the typed query as plain text, not a LoL Type token"
+        "cloud library search must keep the typed query as plain text, not a facet token"
+    );
+    let review_clips = read_ui_js("review-clips.js");
+    assert!(
+        review_clips.contains("plugin_summary: exported.plugin_summary || null"),
+        "freshly exported marker-inclusive trims must populate plugin_summary in clipsCache before rescan"
+    );
+    let css = styles_css();
+    assert!(
+        css.contains("max-height: min(360px, calc(100vh - 140px));")
+            && css.contains("overflow-y: auto;")
+            && library.contains(r#"active.scrollIntoView({ block: "nearest" })"#),
+        "gallery search suggestion menu must scroll vertically within viewport bounds and keep keyboard-highlighted options in view"
     );
 }
 

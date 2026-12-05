@@ -239,6 +239,10 @@ fn casual_round_fixture_is_stripped_of_auth_and_matches_exact_checkpoint_story()
         .facets
         .iter()
         .any(|f| f.key == "map" && f.value == "de_inferno" && f.value_label == "Inferno"));
+    assert!(data
+        .facets
+        .iter()
+        .any(|f| f.key == "team" && f.value == "CT" && f.value_label == "CT"));
     assert!(
         data.intervals.is_empty(),
         "CS2 uses round_start markers instead of interval bars"
