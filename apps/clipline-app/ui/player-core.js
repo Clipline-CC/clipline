@@ -2430,15 +2430,16 @@ const PlayerCore = (() => {
 
     let markers = Array.isArray(opts.markers) ? opts.markers : null;
     if (!markers) {
-      const nativeMarkers = reviewMatchEventMarkers(
-        clip.markers && Array.isArray(clip.markers.markers) ? clip.markers.markers : [],
-        clip.markers ? clip.markers.player_summary : null,
-        reviewSettings,
-        presentation,
-      );
-      markers = nativeMarkers.length
-        ? nativeMarkers
-        : (hasPluginMarkers ? pluginReviewMarkers(clip.plugin_data_v1) : []);
+      if (clip.plugin_data_v1 || clip.plugin_summary) {
+        markers = hasPluginMarkers ? pluginReviewMarkers(clip.plugin_data_v1) : [];
+      } else {
+        markers = reviewMatchEventMarkers(
+          clip.markers && Array.isArray(clip.markers.markers) ? clip.markers.markers : [],
+          clip.markers ? clip.markers.player_summary : null,
+          reviewSettings,
+          presentation,
+        );
+      }
     }
 
     if (eventRailEnabled && markers.length) {

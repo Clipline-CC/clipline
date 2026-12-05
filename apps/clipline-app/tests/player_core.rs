@@ -7138,4 +7138,75 @@ fn producer_id_isolates_uninstalled_producer_from_installed_same_game_and_preser
         res,
         r#"{"installedReviewEnabled":false,"installedHasPresentation":true,"installedMarkersKinds":["Bookmark"],"installedMatchEventsLen":0,"uninstalledReviewEnabled":true,"uninstalledPresentation":null,"uninstalledMarkersLen":1,"uninstalledMatchEventsLen":1,"unknownReviewEnabled":true,"unknownPresentation":null,"unknownMarkerCount":2}"#
     );
+
+    // Mixed standalone clip with both legacy League local ChampionKill and CS2 plugin_data_v1:
+    // v1 markers/intervals take precedence over legacy markers in both accessors and resolveReviewRail.
+    let mixed_res = eval_json(
+        &mut ctx,
+        r#"(() => {
+            gamePluginSettings.cs2 = { enabled: true, review: { enabled: true } };
+            gamePluginSettings.league_of_legends = {
+                enabled: true,
+                review: { enabled: true, match_events: { enabled: false } }
+            };
+            const mixedEventsClip = {
+                duration_s: 60,
+                game: { id: "cs2", name: "Counter-Strike 2" },
+                markers: {
+                    markers: [{ t_s: 5, kind: "ChampionKill", actor: "Dain", victim: "Enemy", involves_local_player: true }],
+                    bookmarks: [{ t_s: 20 }]
+                },
+                plugin_data_v1: {
+                    producer_id: "cs2",
+                    kinds: { bomb_planted: { category: "objective", label: "Bomb Planted" } },
+                    markers: [{ id: "b1", t_s: 15, kind: "bomb_planted", allegiance: "enemy" }]
+                }
+            };
+            const mixedIntervalClip = {
+                duration_s: 60,
+                game: { id: "cs2", name: "Counter-Strike 2" },
+                markers: {
+                    markers: [{ t_s: 5, kind: "ChampionKill", actor: "Dain", victim: "Enemy", involves_local_player: true }]
+                },
+                plugin_data_v1: {
+                    producer_id: "cs2",
+                    intervals: [{ id: "r1", t_start_s: 10, t_end_s: 50, title: "Round 1", exportable: true }]
+                }
+            };
+            const accessorMatchKinds = clipMatchEventMarkers(mixedEventsClip).map((m) => m.kind);
+            const accessorTimelineKinds = clipMarkers(mixedEventsClip).map((m) => m.kind);
+            const railWithAccessor = PlayerCore.resolveReviewRail(mixedEventsClip, {
+                reviewEnabled: gameReviewEnabledForClip(mixedEventsClip),
+                reviewSettings: gameReviewSettingsForClip(mixedEventsClip),
+                presentation: pluginPresentationForClip(mixedEventsClip),
+                markers: clipMatchEventMarkers(mixedEventsClip)
+            });
+            const railPure = PlayerCore.resolveReviewRail(mixedEventsClip, {
+                reviewEnabled: true,
+                presentation: pluginPresentationForClip(mixedEventsClip)
+            });
+            const intervalRailWithAccessor = PlayerCore.resolveReviewRail(mixedIntervalClip, {
+                reviewEnabled: gameReviewEnabledForClip(mixedIntervalClip),
+                reviewSettings: gameReviewSettingsForClip(mixedIntervalClip),
+                presentation: pluginPresentationForClip(mixedIntervalClip),
+                markers: clipMatchEventMarkers(mixedIntervalClip)
+            });
+            const intervalRailPure = PlayerCore.resolveReviewRail(mixedIntervalClip, {
+                reviewEnabled: true,
+                presentation: pluginPresentationForClip(mixedIntervalClip)
+            });
+            return {
+                accessorMatchKinds,
+                accessorTimelineKinds,
+                railWithAccessorKinds: railWithAccessor.items.map((it) => it.marker.kind),
+                railPureKinds: railPure.items.map((it) => it.marker.kind),
+                intervalRailAccessorMode: intervalRailWithAccessor.mode,
+                intervalRailPureMode: intervalRailPure.mode
+            };
+        })()"#,
+    );
+    assert_eq!(
+        mixed_res,
+        r#"{"accessorMatchKinds":["bomb_planted"],"accessorTimelineKinds":["bomb_planted","Bookmark"],"railWithAccessorKinds":["bomb_planted"],"railPureKinds":["bomb_planted"],"intervalRailAccessorMode":"intervals","intervalRailPureMode":"intervals"}"#
+    );
 }
