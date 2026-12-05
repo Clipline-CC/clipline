@@ -1092,6 +1092,9 @@ mod tests {
                         "game_name": "Counter-Strike 2",
                         "producer_id": "cs2",
                         "producer_version": "1.0.0",
+                        "kinds": {
+                            "player_kill": { "category": "kill", "label": "Kill", "glyph": "crosshair" }
+                        },
                         "markers": [
                             { "id": "k1", "t_s": 12.0, "kind": "player_kill", "importance": 5, "involves_local_player": true }
                         ],
@@ -1116,6 +1119,9 @@ mod tests {
                 .expect("exported marker-inclusive trim must project plugin_summary");
             assert_eq!(summary.producer_id, "cs2");
             assert_eq!(summary.marker_count, 1);
+            assert_eq!(summary.ticks.len(), 1);
+            assert_eq!(summary.ticks[0].category, "kill");
+            assert!((summary.ticks[0].t_s - 2.0).abs() < 0.05);
             assert!(summary.facets.iter().any(|f| f.key == "map" && f.value == "de_mirage"));
             assert!(summary.facets.iter().any(|f| f.key == "team" && f.value == "CT"));
         }

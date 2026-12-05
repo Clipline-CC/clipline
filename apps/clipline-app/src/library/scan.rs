@@ -3,6 +3,7 @@ use super::*;
 const MAX_GALLERY_CARD_STATS: usize = 6;
 const MAX_GALLERY_CARD_SEARCH_CHARS: usize = 512;
 const MAX_GALLERY_FACETS: usize = clipline_events::DEFAULT_MAX_PLUGIN_FACETS;
+const MAX_GALLERY_PREVIEW_TICKS: usize = 64;
 
 #[tauri::command]
 pub fn open_plugin_external_url(url: String) -> Result<(), String> {
@@ -114,12 +115,56 @@ fn is_valid_sidecar_facet(producer_id: &str, facet: &clipline_events::StoredFace
     !has_markup(&facet.label) && !has_markup(&facet.value) && !has_markup(&facet.value_label)
 }
 
+fn project_plugin_preview_ticks(v1: &clipline_events::PluginDataV1) -> Vec<PluginPreviewTick> {
+    let mut indexed: Vec<(usize, u8, f64, String)> = v1
+        .markers
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.t_s.is_finite() && m.t_s >= 0.0)
+        .map(|(idx, m)| {
+            let category = v1
+                .kinds
+                .get(&m.kind)
+                .map(|k| k.category.as_str())
+                .filter(|c| {
+                    matches!(
+                        *c,
+                        "kill" | "assist" | "death" | "spree" | "objective" | "structure" | "info"
+                    )
+                })
+                .unwrap_or("info")
+                .to_owned();
+            (idx, m.importance, m.t_s, category)
+        })
+        .collect();
+    if indexed.len() > MAX_GALLERY_PREVIEW_TICKS {
+        // Keep the highest-importance markers first (deterministic tie-break by timestamp/index)
+        // so kills/objectives remain visible on dense 1,800-marker sessions.
+        indexed.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.2.total_cmp(&b.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        indexed.truncate(MAX_GALLERY_PREVIEW_TICKS);
+    }
+    indexed.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+    indexed
+        .into_iter()
+        .map(|(_, _, t_s, category)| PluginPreviewTick {
+            // Round to 0.01s to keep IPC JSON compact.
+            t_s: (t_s * 100.0).round() / 100.0,
+            category,
+        })
+        .collect()
+}
+
 pub(crate) fn summarize_plugin_data(markers: Option<&ClipMarkers>) -> Option<PluginClipSummary> {
     let clipline_events::ParsedPluginData::V1(v1) =
         clipline_events::parse_plugin_data(markers?.plugin_data.as_deref())
     else {
         return None;
     };
+    let ticks = project_plugin_preview_ticks(&v1);
     let policy = crate::game_plugins::asset_policy(&v1.producer_id);
     let card = v1.card.map(|mut card| {
         card.icon_ref = card
@@ -152,6 +197,7 @@ pub(crate) fn summarize_plugin_data(markers: Option<&ClipMarkers>) -> Option<Plu
         partial: v1.partial,
         card,
         facets,
+        ticks,
         marker_count: v1.markers.len(),
         interval_count: v1.intervals.len(),
         has_detail: true,
@@ -864,6 +910,8 @@ mod tests {
                 );
                 let summary = clip.plugin_summary.as_ref().expect("bounded plugin summary");
                 assert_eq!(summary.marker_count, 1800);
+                assert_eq!(summary.ticks.len(), MAX_GALLERY_PREVIEW_TICKS);
+                assert_eq!(summary.ticks[0].category, "kill");
                 assert_eq!(summary.interval_count, 1);
                 assert!(summary.has_detail);
                 assert_eq!(summary.facets.len(), 1);

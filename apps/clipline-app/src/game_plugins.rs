@@ -851,48 +851,56 @@ const LEAGUE_PROFILE_MANIFEST_JSON: &str = r#"{
       "ChampionKill": {
         "category": "kill",
         "icon": "assets/markers/kill.png",
+        "glyph_icon": "crosshair",
         "rail": { "layout": "duel", "allegiance": "friendly" }
       },
       "ChampionAssist": {
         "category": "assist",
         "icon": "assets/markers/assist.png",
+        "glyph_icon": "handshake",
         "rail": { "layout": "duel", "allegiance": "friendly" }
       },
       "ChampionDeath": {
         "category": "death",
         "icon": "assets/markers/death.png",
+        "glyph_icon": "skull",
         "rail": { "layout": "duel", "allegiance": "enemy" }
       },
       "DragonKill": {
         "category": "objective",
         "icon": "assets/markers/dragon.png",
+        "glyph_icon": "dragon",
         "rail": { "layout": "actor_event", "allegiance": "actor_team" }
       },
       "BaronKill": {
         "category": "objective",
         "icon": "assets/markers/baron.png",
+        "glyph_icon": "crown",
         "rail": { "layout": "actor_event", "allegiance": "actor_team" }
       },
       "TurretKilled": {
         "category": "structure",
         "icon": "assets/markers/turret.png",
+        "glyph_icon": "turret",
         "rail": { "layout": "actor_event", "allegiance": "actor_team" }
       },
       "HeraldKill": {
         "category": "objective",
+        "glyph_icon": "herald",
         "rail": { "layout": "actor_event", "allegiance": "actor_team" }
       },
       "InhibKilled": {
         "category": "structure",
+        "glyph_icon": "inhibitor",
         "rail": { "layout": "actor_event", "allegiance": "actor_team" }
       },
-      "FirstBlood": { "category": "spree" },
-      "Multikill": { "category": "spree" },
-      "Ace": { "category": "spree" },
-      "FirstBrick": { "category": "structure" },
-      "GameStart": { "category": "info" },
-      "MinionsSpawning": { "category": "info" },
-      "GameEnd": { "category": "info" }
+      "FirstBlood": { "category": "spree", "glyph_icon": "droplet" },
+      "Multikill": { "category": "spree", "glyph_icon": "multikill" },
+      "Ace": { "category": "spree", "glyph_icon": "star" },
+      "FirstBrick": { "category": "structure", "glyph_icon": "first_brick" },
+      "GameStart": { "category": "info", "glyph_icon": "flag_pennant" },
+      "MinionsSpawning": { "category": "info", "glyph_icon": "clock" },
+      "GameEnd": { "category": "info", "glyph_icon": "trophy" }
     },
     "marker_categories": {
       "kill": { "singular": "kill", "plural": "kills", "glyph": "✕" },
