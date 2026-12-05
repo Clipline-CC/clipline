@@ -651,9 +651,20 @@ function normalizeGamePluginId(raw) {
     .replace(/^_+|_+$/g, "");
 }
 
+function normalizeGamePluginConfig(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const keys = Object.keys(raw);
+  if (!keys.length) return null;
+  try {
+    return JSON.parse(JSON.stringify(raw));
+  } catch {
+    return null;
+  }
+}
+
 function normalizeGamePluginSettings(settings, plugin = null) {
   const defaults = defaultGamePluginSettings(plugin);
-  return {
+  const normalized = {
     enabled: settings && Object.prototype.hasOwnProperty.call(settings, "enabled")
       ? settings.enabled !== false
       : defaults.enabled,
@@ -666,6 +677,9 @@ function normalizeGamePluginSettings(settings, plugin = null) {
       ),
     review: normalizeGamePluginReviewSettings(settings && settings.review ? settings.review : defaults.review),
   };
+  const config = normalizeGamePluginConfig(settings && settings.config);
+  if (config) normalized.config = config;
+  return normalized;
 }
 
 function normalizeGamePluginSettingsMap(settings) {

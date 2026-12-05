@@ -13,6 +13,7 @@ use crate::service::VideoEncoder;
 use crate::updates::normalize_channel;
 use crate::updates::UpdateChannel;
 
+use super::games::GameSettings;
 use super::hotkey::normalize_hotkey;
 use super::types::{
     AdvancedRecordingSettings, AudioSettings, CaptureMode, CaptureRegionSettings, ReplayStorageMode,
@@ -125,8 +126,20 @@ impl AppSettings {
     fn load_from_json_bytes(bytes: &[u8]) -> Result<Self, SettingsLoadError> {
         let json = std::str::from_utf8(bytes)
             .map_err(|e| SettingsLoadError::Invalid(format!("settings are not UTF-8: {e}")))?;
-        let value: Value = serde_json::from_str(json)
-            .map_err(|e| SettingsLoadError::Invalid(format!("invalid settings JSON: {e}")))?;
+        let value: Value = match serde_json::from_str(json) {
+            Ok(v) => v,
+            Err(primary_err) => {
+                if let Some(sanitized) = sanitize_unparseable_plugin_configs(json) {
+                    serde_json::from_str(&sanitized).map_err(|e| {
+                        SettingsLoadError::Invalid(format!("invalid settings JSON: {e}"))
+                    })?
+                } else {
+                    return Err(SettingsLoadError::Invalid(format!(
+                        "invalid settings JSON: {primary_err}"
+                    )));
+                }
+            }
+        };
         let object = value.as_object().ok_or_else(|| {
             SettingsLoadError::Invalid("settings file must be a JSON object".to_string())
         })?;
@@ -160,7 +173,7 @@ impl AppSettings {
             window_title: string_field(object, "window_title")
                 .unwrap_or_else(|| defaults.window_title.clone()),
             capture_region: CaptureRegionSettings::load_from_value(object.get("capture_region")),
-            games: deserialize_field(object, "games").unwrap_or_default(),
+            games: GameSettings::load_from_value(object.get("games")),
             audio: AudioSettings::load_from_value(object.get("audio")),
             buffer_seconds: defaults.buffer_seconds,
             replay_window_s: f64_field(object, "replay_window_s")
@@ -732,4 +745,288 @@ where
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or(VideoEncoder::Auto))
+}
+
+/// Iterative, stack-safe fallback used when whole-file `serde_json::from_str::<Value>`
+/// fails on disk load (e.g. a plugin config containing an f64-overflowing JSON number
+/// like `1e309` or nesting deeper than `serde_json`'s 128-level recursion limit).
+///
+/// Replaces ONLY syntactically valid JSON values at `games.plugins.<id>.config` that
+/// fail `serde_json::Value` parsing with `null` so `load_plugin_settings_lenient`
+/// resets only those entries while sibling settings survive. Syntactically invalid
+/// JSON anywhere in the file still returns `None`, preserving whole-file recovery.
+fn sanitize_unparseable_plugin_configs(json: &str) -> Option<String> {
+    let b = json.as_bytes();
+    let mut i = 0usize;
+    let mut replacements: Vec<(usize, usize)> = Vec::new();
+
+    skip_json_ws(b, &mut i);
+    if !scan_object_for_plugin_configs(json, b, &mut i, 0, &mut replacements) {
+        return None;
+    }
+    skip_json_ws(b, &mut i);
+    if i != b.len() || replacements.is_empty() {
+        return None;
+    }
+
+    let mut out = String::with_capacity(json.len());
+    let mut cursor = 0usize;
+    for (start, end) in replacements {
+        out.push_str(&json[cursor..start]);
+        out.push_str("null");
+        cursor = end;
+    }
+    out.push_str(&json[cursor..]);
+    Some(out)
+}
+
+/// Descends up to depth 3 (`root` -> `games` -> `plugins` -> `<plugin_id>`) looking
+/// for `"config"` values; all other subtrees are scanned iteratively with zero recursion.
+fn scan_object_for_plugin_configs(
+    json: &str,
+    b: &[u8],
+    i: &mut usize,
+    level: u8,
+    replacements: &mut Vec<(usize, usize)>,
+) -> bool {
+    if b.get(*i) != Some(&b'{') {
+        return false;
+    }
+    *i += 1;
+    skip_json_ws(b, i);
+    if b.get(*i) == Some(&b'}') {
+        *i += 1;
+        return true;
+    }
+    loop {
+        skip_json_ws(b, i);
+        let Some(key) = scan_json_string(json, b, i) else {
+            return false;
+        };
+        skip_json_ws(b, i);
+        if b.get(*i) != Some(&b':') {
+            return false;
+        }
+        *i += 1;
+        skip_json_ws(b, i);
+
+        let should_descend = matches!(
+            (level, key.as_str()),
+            (0, "games") | (1, "plugins") | (2, _)
+        ) && b.get(*i) == Some(&b'{');
+
+        if should_descend {
+            if !scan_object_for_plugin_configs(json, b, i, level + 1, replacements) {
+                return false;
+            }
+        } else if level == 3 && key == "config" {
+            let val_start = *i;
+            if !scan_json_value_iterative(json, b, i) {
+                return false;
+            }
+            let val_end = *i;
+            if serde_json::from_str::<Value>(&json[val_start..val_end]).is_err() {
+                replacements.push((val_start, val_end));
+            }
+        } else if !scan_json_value_iterative(json, b, i) {
+            return false;
+        }
+
+        skip_json_ws(b, i);
+        match b.get(*i) {
+            Some(&b',') => *i += 1,
+            Some(&b'}') => {
+                *i += 1;
+                return true;
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn skip_json_ws(b: &[u8], i: &mut usize) {
+    while let Some(&ch) = b.get(*i) {
+        if matches!(ch, b' ' | b'\t' | b'\r' | b'\n') {
+            *i += 1;
+        } else {
+            break;
+        }
+    }
+}
+
+fn scan_json_string_slice(json: &str, b: &[u8], i: &mut usize) -> Option<(usize, usize)> {
+    if b.get(*i) != Some(&b'"') {
+        return None;
+    }
+    let start = *i;
+    *i += 1;
+    while let Some(&ch) = b.get(*i) {
+        if ch == b'"' {
+            *i += 1;
+            let end = *i;
+            // Validate escapes and UTF-16 surrogates strictly via serde_json.
+            serde_json::from_str::<String>(&json[start..end]).ok()?;
+            return Some((start, end));
+        }
+        if ch == b'\\' {
+            *i += 2;
+            continue;
+        }
+        if ch < 0x20 {
+            return None;
+        }
+        *i += 1;
+    }
+    None
+}
+
+fn scan_json_string(json: &str, b: &[u8], i: &mut usize) -> Option<String> {
+    let (start, end) = scan_json_string_slice(json, b, i)?;
+    serde_json::from_str::<String>(&json[start..end]).ok()
+}
+
+fn scan_json_number(b: &[u8], i: &mut usize) -> bool {
+    if b.get(*i) == Some(&b'-') {
+        *i += 1;
+    }
+    match b.get(*i) {
+        Some(&b'0') => *i += 1,
+        Some(b'1'..=b'9') => {
+            *i += 1;
+            while matches!(b.get(*i), Some(b'0'..=b'9')) {
+                *i += 1;
+            }
+        }
+        _ => return false,
+    }
+    if b.get(*i) == Some(&b'.') {
+        *i += 1;
+        if !matches!(b.get(*i), Some(b'0'..=b'9')) {
+            return false;
+        }
+        while matches!(b.get(*i), Some(b'0'..=b'9')) {
+            *i += 1;
+        }
+    }
+    if matches!(b.get(*i), Some(b'e' | b'E')) {
+        *i += 1;
+        if matches!(b.get(*i), Some(b'+' | b'-')) {
+            *i += 1;
+        }
+        if !matches!(b.get(*i), Some(b'0'..=b'9')) {
+            return false;
+        }
+        while matches!(b.get(*i), Some(b'0'..=b'9')) {
+            *i += 1;
+        }
+    }
+    true
+}
+
+fn scan_json_value_iterative(json: &str, b: &[u8], i: &mut usize) -> bool {
+    enum Container {
+        Object,
+        Array,
+    }
+
+    let mut stack: Vec<Container> = Vec::new();
+    let mut expect_value = true;
+
+    loop {
+        skip_json_ws(b, i);
+        if expect_value {
+            match b.get(*i) {
+                Some(&b'{') => {
+                    *i += 1;
+                    skip_json_ws(b, i);
+                    if b.get(*i) == Some(&b'}') {
+                        *i += 1;
+                        expect_value = false;
+                    } else {
+                        stack.push(Container::Object);
+                        if scan_json_string_slice(json, b, i).is_none() {
+                            return false;
+                        }
+                        skip_json_ws(b, i);
+                        if b.get(*i) != Some(&b':') {
+                            return false;
+                        }
+                        *i += 1;
+                    }
+                }
+                Some(&b'[') => {
+                    *i += 1;
+                    skip_json_ws(b, i);
+                    if b.get(*i) == Some(&b']') {
+                        *i += 1;
+                        expect_value = false;
+                    } else {
+                        stack.push(Container::Array);
+                    }
+                }
+                Some(&b'"') => {
+                    if scan_json_string_slice(json, b, i).is_none() {
+                        return false;
+                    }
+                    expect_value = false;
+                }
+                Some(b'-' | b'0'..=b'9') => {
+                    if !scan_json_number(b, i) {
+                        return false;
+                    }
+                    expect_value = false;
+                }
+                Some(&b't') if b[*i..].starts_with(b"true") => {
+                    *i += 4;
+                    expect_value = false;
+                }
+                Some(&b'f') if b[*i..].starts_with(b"false") => {
+                    *i += 5;
+                    expect_value = false;
+                }
+                Some(&b'n') if b[*i..].starts_with(b"null") => {
+                    *i += 4;
+                    expect_value = false;
+                }
+                _ => return false,
+            }
+        } else {
+            let Some(top) = stack.last() else {
+                return true;
+            };
+            match top {
+                Container::Object => match b.get(*i) {
+                    Some(&b',') => {
+                        *i += 1;
+                        skip_json_ws(b, i);
+                        if scan_json_string_slice(json, b, i).is_none() {
+                            return false;
+                        }
+                        skip_json_ws(b, i);
+                        if b.get(*i) != Some(&b':') {
+                            return false;
+                        }
+                        *i += 1;
+                        expect_value = true;
+                    }
+                    Some(&b'}') => {
+                        *i += 1;
+                        stack.pop();
+                    }
+                    _ => return false,
+                },
+                Container::Array => match b.get(*i) {
+                    Some(&b',') => {
+                        *i += 1;
+                        expect_value = true;
+                    }
+                    Some(&b']') => {
+                        *i += 1;
+                        stack.pop();
+                    }
+                    _ => return false,
+                },
+            }
+        }
+    }
 }

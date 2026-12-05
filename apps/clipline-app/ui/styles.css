@@ -4945,6 +4945,13 @@ button.primary.settings-save-glow::after {
           mask: var(--marker-img) center / contain no-repeat;
   filter: drop-shadow(0 1px 1px rgba(var(--scrim-a-rgb), 0.9));
 }
+.marker .glyph img.marker-remote-icon {
+  width: 18px;
+  height: 18px;
+  display: block;
+  object-fit: contain;
+  border-radius: 2px;
+}
 .marker .hair {
   display: none;
 }

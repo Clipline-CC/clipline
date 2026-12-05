@@ -8,6 +8,17 @@ use serde::{Deserialize, Serialize};
 
 use super::types::CustomGameSettings;
 
+/// Bounds for per-plugin non-secret `games.plugins.<id>.config` maps.
+/// Enforced leniently on disk load (resetting only the offending entry) and
+/// strictly on save (rejecting edits before persistence or recorder retirement).
+pub const MAX_PLUGIN_CONFIG_KEYS: usize = 64;
+pub const MAX_PLUGIN_CONFIG_DEPTH: usize = 6;
+pub const MAX_PLUGIN_CONFIG_BYTES: usize = 64 * 1024;
+/// IEEE-754 double safe-integer ceiling (`2^53 - 1`) so config integers survive
+/// whole-form Settings saves across the WebView2 JavaScript `Number` boundary.
+pub const MAX_JS_SAFE_INTEGER: i64 = (1_i64 << 53) - 1;
+pub const MIN_JS_SAFE_INTEGER: i64 = -MAX_JS_SAFE_INTEGER;
+
 fn default_enabled() -> bool {
     true
 }
@@ -45,6 +56,11 @@ pub struct GamePluginSettings {
     pub recording_mode: GameRecordingMode,
     #[serde(default)]
     pub review: GamePluginReviewSettings,
+    /// Plugin-owned non-secret configuration forwarded to the worker's `Init`
+    /// frame (`settings_json`). Omitted when empty for zero-diff backwards
+    /// compatibility with existing `settings.json` files.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub config: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for GamePluginSettings {
@@ -53,8 +69,141 @@ impl Default for GamePluginSettings {
             enabled: true,
             recording_mode: GameRecordingMode::FullSession,
             review: GamePluginReviewSettings::default(),
+            config: BTreeMap::new(),
         }
     }
+}
+
+/// Validate a plugin's non-secret `config` map against key-count, nesting-depth,
+/// byte-size, and JS-interoperable numeric constraints.
+pub fn validate_plugin_config(
+    plugin_id: &str,
+    config: &BTreeMap<String, serde_json::Value>,
+) -> Result<(), String> {
+    if config.len() > MAX_PLUGIN_CONFIG_KEYS {
+        return Err(format!(
+            "plugin '{plugin_id}' config has {} keys (max {MAX_PLUGIN_CONFIG_KEYS})",
+            config.len()
+        ));
+    }
+    for (key, value) in config {
+        if key.trim().is_empty() || key.len() > 128 {
+            return Err(format!(
+                "plugin '{plugin_id}' config key '{key}' must be 1..=128 bytes"
+            ));
+        }
+        validate_plugin_config_value(plugin_id, value, 1)?;
+    }
+    let bytes = serde_json::to_vec(config)
+        .map_err(|e| format!("serialize plugin '{plugin_id}' config: {e}"))?;
+    if bytes.len() > MAX_PLUGIN_CONFIG_BYTES {
+        return Err(format!(
+            "plugin '{plugin_id}' config is {} bytes (max {MAX_PLUGIN_CONFIG_BYTES} bytes)",
+            bytes.len()
+        ));
+    }
+    Ok(())
+}
+
+fn validate_plugin_config_value(
+    plugin_id: &str,
+    value: &serde_json::Value,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_PLUGIN_CONFIG_DEPTH {
+        return Err(format!(
+            "plugin '{plugin_id}' config exceeds max nesting depth of {MAX_PLUGIN_CONFIG_DEPTH}"
+        ));
+    }
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::String(_) => {
+            Ok(())
+        }
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                if !(MIN_JS_SAFE_INTEGER..=MAX_JS_SAFE_INTEGER).contains(&i) {
+                    return Err(format!(
+                        "plugin '{plugin_id}' config integer {i} exceeds JS safe-integer range"
+                    ));
+                }
+            } else if let Some(u) = n.as_u64() {
+                if u > MAX_JS_SAFE_INTEGER as u64 {
+                    return Err(format!(
+                        "plugin '{plugin_id}' config integer {u} exceeds JS safe-integer range"
+                    ));
+                }
+            } else if let Some(f) = n.as_f64() {
+                if !f.is_finite() {
+                    return Err(format!(
+                        "plugin '{plugin_id}' config contains non-finite number"
+                    ));
+                }
+                if f.fract() == 0.0 && f.abs() > MAX_JS_SAFE_INTEGER as f64 {
+                    return Err(format!(
+                        "plugin '{plugin_id}' config integer {f} exceeds JS safe-integer range"
+                    ));
+                }
+            }
+            Ok(())
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                validate_plugin_config_value(plugin_id, item, depth + 1)?;
+            }
+            Ok(())
+        }
+        serde_json::Value::Object(map) => {
+            for child in map.values() {
+                validate_plugin_config_value(plugin_id, child, depth + 1)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Serialize a plugin's config map for the worker `Init` frame (`"{}"` when empty).
+pub fn serialize_plugin_config_json(config: &BTreeMap<String, serde_json::Value>) -> String {
+    if config.is_empty() {
+        "{}".to_owned()
+    } else {
+        serde_json::to_string(config).unwrap_or_else(|_| "{}".to_owned())
+    }
+}
+
+/// Verify that a registered worker plugin's complete encoded `Init` frame
+/// (escaped bundle + protocol envelope + `settings_json`) fits within the
+/// 2 MiB `MAX_INIT_FRAME_BYTES` ceiling.
+pub fn validate_worker_init_frame_fit(
+    package: &crate::game_plugins::WorkerPluginPackage,
+    config: &BTreeMap<String, serde_json::Value>,
+) -> Result<(), String> {
+    let settings_json =
+        serde_json::value::RawValue::from_string(serialize_plugin_config_json(config))
+            .map_err(|e| format!("encode plugin settings JSON: {e}"))?;
+    let init = clipline_plugin_protocol::HostMessage::Init {
+        protocol_version: clipline_plugin_protocol::PROTOCOL_VERSION,
+        session_generation: u64::MAX,
+        plugin_id: package.manifest.id.clone(),
+        plugin_version: package.manifest.version.clone(),
+        bundle_js: package.bundle_js.clone(),
+        settings_json,
+        // Worst-case decimal width so runtime timestamps/seeds can never be larger.
+        now_unix_ms: i64::MAX,
+        rng_seed: u64::MAX,
+    };
+    clipline_plugin_protocol::encode_init_frame(&init).map(|_| ())
+}
+
+/// Strict save-path validator for all plugin configs in `GameSettings`.
+/// Runs before persistence and before recorder retirement.
+pub fn validate_plugin_configs_for_save(games: &GameSettings) -> Result<(), String> {
+    for (plugin_id, entry) in &games.plugins {
+        validate_plugin_config(plugin_id, &entry.config)?;
+        if let Some(package) = crate::game_plugins::worker_plugin(plugin_id) {
+            validate_worker_init_frame_fit(&package, &entry.config)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -254,6 +403,66 @@ impl<'de> Deserialize<'de> for GameSettings {
 }
 
 impl GameSettings {
+    /// Lenient disk-load constructor matching `AudioSettings::load_from_value`.
+    /// A malformed or over-cap `plugins.<id>.config` resets ONLY that plugin's
+    /// `config` map while preserving its enabled/recording_mode/review fields
+    /// and all sibling settings (custom games, ignored Steam games, `cs2_gsi`).
+    pub(crate) fn load_from_value(value: Option<&serde_json::Value>) -> Self {
+        let Some(obj) = value.and_then(serde_json::Value::as_object) else {
+            return Self::default();
+        };
+        let defaults = Self::default();
+        let auto_detect = obj
+            .get("auto_detect")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(defaults.auto_detect);
+        let pause_when_no_game = obj
+            .get("pause_when_no_game")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(defaults.pause_when_no_game);
+        let auto_detect_steam_launches = obj
+            .get("auto_detect_steam_launches")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(pause_when_no_game);
+        let legacy_recording_mode = obj
+            .get("recording_mode")
+            .and_then(|v| serde_json::from_value::<GameRecordingMode>(v.clone()).ok());
+        let mut custom_games: Vec<CustomGameSettings> = obj
+            .get("custom_games")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        if let Some(mode) = legacy_recording_mode {
+            for game in &mut custom_games {
+                game.recording_mode = mode;
+            }
+        }
+        let ignored_steam_games: Vec<IgnoredSteamGame> = obj
+            .get("ignored_steam_games")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let cs2_gsi = obj
+            .get("cs2_gsi")
+            .and_then(|v| serde_json::from_value::<Cs2GsiSettings>(v.clone()).ok());
+        let mut plugins = BTreeMap::new();
+        if let Some(plugin_map) = obj.get("plugins").and_then(serde_json::Value::as_object) {
+            for (plugin_id, raw_entry) in plugin_map {
+                let Some(entry) = load_plugin_settings_lenient(plugin_id, raw_entry) else {
+                    continue;
+                };
+                plugins.insert(plugin_id.clone(), entry);
+            }
+        }
+        Self {
+            auto_detect,
+            pause_when_no_game,
+            auto_detect_steam_launches,
+            plugins,
+            custom_games,
+            ignored_steam_games,
+            cs2_gsi,
+        }
+    }
+
     pub fn normalize(&mut self) {
         // Keys already in the plugin-id grammar are kept verbatim (so `a__b`
         // and `a_b` stay distinct); only legacy keys are normalized, and a
@@ -346,6 +555,65 @@ fn custom_game_match_key(game: &CustomGameSettings) -> Option<(String, String, S
         exe.to_ascii_lowercase(),
         title.to_ascii_lowercase(),
     ))
+}
+
+fn load_plugin_settings_lenient(
+    plugin_id: &str,
+    raw: &serde_json::Value,
+) -> Option<GamePluginSettings> {
+    let obj = raw.as_object()?;
+    let defaults = GamePluginSettings::default();
+    let enabled = obj
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(defaults.enabled);
+    let recording_mode = obj
+        .get("recording_mode")
+        .and_then(|v| serde_json::from_value::<GameRecordingMode>(v.clone()).ok())
+        .unwrap_or(defaults.recording_mode);
+    let review = obj
+        .get("review")
+        .and_then(|v| serde_json::from_value::<GamePluginReviewSettings>(v.clone()).ok())
+        .unwrap_or(defaults.review);
+    let config = match obj.get("config") {
+        Some(serde_json::Value::Object(map)) => {
+            let candidate: BTreeMap<String, serde_json::Value> =
+                map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let valid = validate_plugin_config(plugin_id, &candidate).and_then(|()| {
+                if let Some(package) = crate::game_plugins::worker_plugin(plugin_id) {
+                    validate_worker_init_frame_fit(&package, &candidate)
+                } else {
+                    Ok(())
+                }
+            });
+            match valid {
+                Ok(()) => candidate,
+                Err(error) => {
+                    tracing::warn!(
+                        event = "plugin_config_reset_on_load",
+                        plugin_id = %plugin_id,
+                        error = %error
+                    );
+                    BTreeMap::new()
+                }
+            }
+        }
+        Some(_) => {
+            tracing::warn!(
+                event = "plugin_config_reset_on_load",
+                plugin_id = %plugin_id,
+                error = "plugin config must be a JSON object"
+            );
+            BTreeMap::new()
+        }
+        None => BTreeMap::new(),
+    };
+    Some(GamePluginSettings {
+        enabled,
+        recording_mode,
+        review,
+        config,
+    })
 }
 
 /// Normalize a legacy, non-grammar plugin key (e.g. `" League Of Legends "`).

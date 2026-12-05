@@ -202,6 +202,9 @@ pub struct ServiceOptions {
     /// Monotonic detection generation stamped onto plugin telemetry observations
     /// so stale/menu-generation posts are ignored.
     pub detection_generation: u64,
+    /// Serialized JSON object for the active plugin's `games.plugins.<id>.config`
+    /// forwarded into the worker's `Init` frame (`settings_json`).
+    pub plugin_settings_json: String,
     /// App-level CS2 GSI listener host attached while a CS2 plugin session runs.
     pub(crate) cs2_gsi_host: Option<crate::plugin_driver::Cs2GsiHost>,
     /// Callback notified whenever the active plugin session changes status.
@@ -234,6 +237,7 @@ impl Default for ServiceOptions {
             decodable_codecs: vec![Codec::H264],
             audio: AudioOptions::default(),
             detection_generation: 1,
+            plugin_settings_json: "{}".to_owned(),
             cs2_gsi_host: None,
             plugin_status_callback: None,
         }
@@ -338,6 +342,7 @@ pub(crate) fn spawn(opts: ServiceOptions) -> Result<SpawnedRecorder, String> {
                         plugin_id,
                         opts.detection_generation,
                         initial_t0,
+                        opts.plugin_settings_json.clone(),
                         opts.cs2_gsi_host.clone(),
                         opts.plugin_status_callback.clone(),
                     )

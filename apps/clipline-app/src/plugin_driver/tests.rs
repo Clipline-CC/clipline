@@ -135,6 +135,7 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
             detection_generation: 42,
             recording_t0: t0,
             worker_location: WorkerLocation::Found(worker_exe),
+            settings_json: "{}".into(),
             timeouts: SupervisorTimeouts {
                 init_wall_timeout: Duration::from_secs(10),
                 step_wall_timeout: Duration::from_secs(5),
@@ -253,6 +254,7 @@ fn stale_and_menu_generation_gsi_payloads_are_ignored() {
             detection_generation: 10,
             recording_t0: t0,
             worker_location: WorkerLocation::Found(find_built_worker_exe()),
+            settings_json: "{}".into(),
             timeouts: SupervisorTimeouts::default(),
             custom_launcher: None,
             status_callback: None,
@@ -305,6 +307,7 @@ fn flood_caps_per_tick_drain_at_8_drops_excess_and_resets_cs2_diffing_without_ph
             detection_generation: 1,
             recording_t0: t0,
             worker_location: WorkerLocation::Found(worker_exe.clone()),
+            settings_json: "{}".into(),
             timeouts: SupervisorTimeouts {
                 init_wall_timeout: Duration::from_secs(10),
                 step_wall_timeout: Duration::from_secs(10),
@@ -400,6 +403,7 @@ fn plugin_session_survives_startup_resize_with_open_interval_and_reanchors_clean
             detection_generation: 1,
             recording_t0: t0,
             worker_location: WorkerLocation::Found(find_built_worker_exe()),
+            settings_json: "{}".into(),
             timeouts: SupervisorTimeouts {
                 init_wall_timeout: Duration::from_secs(10),
                 step_wall_timeout: Duration::from_secs(5),
@@ -517,6 +521,7 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
             detection_generation: 1,
             recording_t0: t0,
             worker_location: WorkerLocation::Found(PathBuf::from("mock-worker.exe")),
+            settings_json: "{}".into(),
             timeouts: SupervisorTimeouts {
                 init_wall_timeout: Duration::from_secs(30),
                 step_wall_timeout: Duration::from_secs(30),
@@ -695,6 +700,7 @@ function createPlugin() {
             detection_generation: 1,
             recording_t0: t0,
             worker_location: WorkerLocation::Found(find_built_worker_exe()),
+            settings_json: "{}".into(),
             timeouts: SupervisorTimeouts {
                 init_wall_timeout: Duration::from_secs(5),
                 step_wall_timeout: Duration::from_millis(250),
@@ -776,6 +782,7 @@ fn missing_worker_surfaces_unavailable_diagnostic_while_saves_continue() {
             worker_location: WorkerLocation::Missing {
                 searched: vec![PathBuf::from(r"C:\Missing\clipline-plugin-host.exe")],
             },
+            settings_json: "{}".into(),
             timeouts: SupervisorTimeouts::default(),
             custom_launcher: None,
             status_callback: None,
@@ -1131,6 +1138,7 @@ fn pending_save_retains_original_window_when_startup_resize_happens_before_step_
             detection_generation: 1,
             recording_t0: t0,
             worker_location: WorkerLocation::Found(PathBuf::from("mock-worker.exe")),
+            settings_json: "{}".into(),
             timeouts: SupervisorTimeouts {
                 init_wall_timeout: Duration::from_secs(10),
                 step_wall_timeout: Duration::from_secs(10),
@@ -1362,4 +1370,143 @@ fn gsi_host_stop_does_not_block_on_unauthenticated_partial_connection() {
         elapsed < Duration::from_millis(400),
         "Cs2GsiHost::stop must not wait on an open unauthenticated socket's 2s read timeout; took {elapsed:?}"
     );
+}
+
+#[test]
+fn plugin_driver_delivers_settings_json_in_init_and_retains_on_respawn() {
+    let mut pkg = game_plugins::bundled_cs2_worker_plugin();
+    // Tiny real-worker plugin that echoes `ctx.settings` into a marker label on
+    // normal ticks, and triggers a timeout crash on `event.crash === true` so
+    // the supervisor respawns a fresh worker and re-sends Init with settings_json.
+    pkg.bundle_js = r#"
+function createPlugin() {
+  return {
+    init(settings) {
+      return { settings: settings || {}, defined: false };
+    },
+    step(state, payload, meta) {
+      if (payload && payload.crash) {
+        while (true) {}
+      }
+      const outputs = [];
+      if (!state.defined) {
+        outputs.push({
+          op: "define_kind",
+          id: "player_kill",
+          category: "kill",
+          label: "Kill",
+          glyph: "crosshair"
+        });
+      }
+      outputs.push({
+        op: "upsert_marker",
+        id: "cfg-" + payload.tick,
+        kind: "player_kill",
+        t_recording_s: meta.obs_recording_s,
+        importance: 5,
+        involves_local_player: true,
+        label_override: JSON.stringify(state.settings)
+      });
+      return {
+        state: { settings: state.settings, defined: true },
+        outputs
+      };
+    }
+  };
+}
+"#
+    .into();
+
+    let seen_settings: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen_settings);
+    let t0 = Instant::now();
+    let expected_json = r#"{"min_kills":2,"mode":"config_b"}"#;
+
+    let controller = PluginSessionController::start_with_config(
+        PluginDriverConfig {
+            package: pkg,
+            detection_generation: 7,
+            recording_t0: t0,
+            worker_location: WorkerLocation::Found(find_built_worker_exe()),
+            settings_json: expected_json.into(),
+            timeouts: SupervisorTimeouts {
+                init_wall_timeout: Duration::from_secs(10),
+                step_wall_timeout: Duration::from_millis(300),
+                step_cpu_timeout: Some(Duration::from_millis(80)),
+                breaker_threshold: 5,
+                breaker_window: Duration::from_secs(60),
+                shutdown_timeout: Duration::from_millis(200),
+            },
+            custom_launcher: Some(Box::new(move |spec| {
+                seen_clone.lock().unwrap().push(spec.settings_json.clone());
+                spawn_real_worker_handle(spec)
+            })),
+            status_callback: None,
+        },
+        None,
+    );
+
+    let ingress = controller.ingress();
+    // Observation 1: normal tick on initial worker.
+    ingress.accept_observation(
+        7,
+        t0 + Duration::from_millis(50),
+        1_700_000_000_050,
+        false,
+        r#"{"tick":1}"#.into(),
+    );
+    // Observation 2: force timeout crash so supervisor respawns worker.
+    ingress.accept_observation(
+        7,
+        t0 + Duration::from_millis(100),
+        1_700_000_000_100,
+        false,
+        r#"{"tick":2,"crash":true}"#.into(),
+    );
+    // Observation 3: runs on respawned worker, echoing its Init `ctx.settings`.
+    ingress.accept_observation(
+        7,
+        t0 + Duration::from_millis(150),
+        1_700_000_000_150,
+        false,
+        r#"{"tick":3}"#.into(),
+    );
+
+    let flush = controller.request_save_flush(0.0, 5.0, Duration::from_secs(10), false);
+    let data = flush
+        .rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("flush reply")
+        .expect("plugin data present");
+    controller.shutdown();
+
+    let recorded = seen_settings.lock().unwrap().clone();
+    assert!(
+        recorded.len() >= 2,
+        "expected initial spawn + respawn Init frames, got {:?}",
+        recorded
+    );
+    assert!(
+        recorded.iter().all(|s| s == expected_json),
+        "every Init frame (including respawn) must carry exact settings_json {expected_json}, got {:?}",
+        recorded
+    );
+
+    // Verify both initial worker (tick 1) and respawned worker (tick 3) actually saw ctx.settings!
+    let labels: Vec<&str> = data
+        .markers
+        .iter()
+        .filter_map(|m| m.label_override.as_deref())
+        .collect();
+    assert!(
+        labels.len() >= 2,
+        "expected markers from initial and respawned worker, got {:?}",
+        labels
+    );
+    for label in labels {
+        let parsed: serde_json::Value =
+            serde_json::from_str(label).expect("marker label is JSON settings");
+        assert_eq!(parsed["min_kills"], 2);
+        assert_eq!(parsed["mode"], "config_b");
+    }
 }

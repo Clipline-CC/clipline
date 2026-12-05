@@ -8282,3 +8282,66 @@ fn plugin_status_replay_awaits_listener_before_frontend_ready_and_review_loads_d
         "plugin metadata panel must honor gameReviewEnabledForClip(clip)"
     );
 }
+
+#[test]
+fn timeline_remote_plugin_icons_use_img_with_glyph_fallback_instead_of_css_mask() {
+    let timeline = read_ui_js("review-timeline.js");
+    assert!(
+        timeline.contains(r#"PlayerCore.resolveImageRef(m.icon, { sink: "mask", allowLocalAsset: false })"#)
+            && timeline.contains(r#"PlayerCore.resolveImageRef(m.icon, { sink: "img", allowLocalAsset: false })"#)
+            && timeline.contains("marker-remote-icon")
+            && timeline.contains("onerror"),
+        "remote https plugin marker icons must render via <img> with glyph fallback, never a cross-origin CSS mask"
+    );
+    assert!(
+        styles_css().contains(".marker .glyph img.marker-remote-icon"),
+        "styles.css must size remote marker icon <img> elements cleanly inside .marker .glyph"
+    );
+}
+
+#[test]
+fn normalize_game_plugin_settings_preserves_non_empty_config_and_omits_empty() {
+    use boa_engine::{Context, Source};
+
+    let mut ctx = Context::default();
+    let presentation_core = read_ui_js("presentation-core.js");
+    let player_core = read_ui_js("player-core.js");
+    let settings_js = read_ui_js("settings.js");
+    ctx.eval(Source::from_bytes(presentation_core.as_bytes()))
+        .expect("eval presentation-core.js");
+    ctx.eval(Source::from_bytes(player_core.as_bytes()))
+        .expect("eval player-core.js");
+    ctx.eval(Source::from_bytes(settings_js.as_bytes()))
+        .expect("eval settings.js");
+
+    let out = ctx
+        .eval(Source::from_bytes(
+            br#"JSON.stringify((() => {
+                const preserved = normalizeGamePluginSettings(
+                    { enabled: true, recording_mode: "replays_only", config: { threshold: 3, flags: ["a"] } },
+                    { id: "cs2", replays_only: true, default_enabled: false, default_recording_mode: "replays_only" }
+                );
+                const emptyOmitted = normalizeGamePluginSettings({ enabled: true, config: {} });
+                const badOmitted = normalizeGamePluginSettings({ enabled: true, config: "bad" });
+                const mapped = normalizeGamePluginSettingsMap({
+                    custom_plugin: { enabled: true, config: { k: 42 } }
+                });
+                return {
+                    preservedThreshold: preserved.config && preserved.config.threshold,
+                    preservedFlags: preserved.config && preserved.config.flags,
+                    hasEmptyConfig: Object.prototype.hasOwnProperty.call(emptyOmitted, "config"),
+                    hasBadConfig: Object.prototype.hasOwnProperty.call(badOmitted, "config"),
+                    mappedValue: mapped.custom_plugin && mapped.custom_plugin.config && mapped.custom_plugin.config.k
+                };
+            })())"#,
+        ))
+        .expect("eval settings config test")
+        .as_string()
+        .expect("json string")
+        .to_std_string_escaped();
+
+    assert_eq!(
+        out,
+        r#"{"preservedThreshold":3,"preservedFlags":["a"],"hasEmptyConfig":false,"hasBadConfig":false,"mappedValue":42}"#
+    );
+}
