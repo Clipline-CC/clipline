@@ -22,6 +22,8 @@ mod runtime_restart;
 mod runtime_control;
 #[path = "app/commands.rs"]
 mod commands;
+#[path = "app/dev_plugins_cmd.rs"]
+mod dev_plugins_cmd;
 #[path = "app/steam_prompt.rs"]
 mod steam_prompt;
 #[path = "app/cursor_overlay_prompt.rs"]

@@ -88,7 +88,7 @@ pub fn run() {
     let recovered_from_backup = startup_load.recovered_from_backup;
     let mut settings = startup_load.settings;
     let mut startup_warnings = startup_load.warnings;
-    let _dev_plugin_manager = crate::dev_plugins::hydrate_startup_registry(
+    let dev_plugin_manager = crate::dev_plugins::hydrate_startup_registry(
         &mut settings,
         recovered_from_backup,
         &mut startup_warnings,
@@ -148,7 +148,11 @@ pub fn run() {
         global_hotkeys(&settings).unwrap_or_else(|_| vec![parse_hotkey("F6").unwrap()]);
 
     tauri::Builder::default()
-        .manage(RuntimeState::new(settings.clone(), lol_url))
+        .manage(RuntimeState::new_with_dev_plugins(
+            settings.clone(),
+            lol_url,
+            dev_plugin_manager,
+        ))
         .manage(FirstRunState::new(first_run))
         .manage(StartupWarnings::new(startup_warnings))
         .manage(WindowLifecycleState::default())
@@ -219,6 +223,17 @@ pub fn run() {
             crate::cs2_setup::cs2_gsi_rebind,
             crate::cs2_setup::cs2_gsi_remove_cfg,
             crate::cs2_setup::cs2_gsi_browse_folder,
+            dev_plugins_cmd::get_dev_plugin_state,
+            dev_plugins_cmd::set_dev_mode_enabled,
+            dev_plugins_cmd::browse_dev_plugin_folder,
+            dev_plugins_cmd::load_dev_plugin_folder,
+            dev_plugins_cmd::reload_dev_plugin,
+            dev_plugins_cmd::approve_dev_plugin_permissions,
+            dev_plugins_cmd::dismiss_dev_plugin_approval,
+            dev_plugins_cmd::set_dev_override_bundled_cs2,
+            dev_plugins_cmd::remove_dev_plugin,
+            dev_plugins_cmd::get_dev_plugin_logs,
+            dev_plugins_cmd::clear_dev_plugin_logs,
             cursor_overlay_prompt::cursor_overlay_prompt,
             cursor_overlay_prompt::answer_cursor_overlay_prompt,
             commands::extract_window_icon,

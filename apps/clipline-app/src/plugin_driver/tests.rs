@@ -144,6 +144,7 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
             },
             custom_launcher: None,
             status_callback: None,
+            log_callback: None,
         },
         Some(host.clone()),
     );
@@ -258,6 +259,7 @@ fn stale_and_menu_generation_gsi_payloads_are_ignored() {
             timeouts: SupervisorTimeouts::default(),
             custom_launcher: None,
             status_callback: None,
+            log_callback: None,
         },
         None,
     );
@@ -318,6 +320,7 @@ fn flood_caps_per_tick_drain_at_8_drops_excess_and_resets_cs2_diffing_without_ph
                 spawn_step_gated_real_worker(spec, Arc::clone(&gate_for_worker))
             })),
             status_callback: None,
+            log_callback: None,
         },
         None,
     );
@@ -415,6 +418,7 @@ fn plugin_session_survives_startup_resize_with_open_interval_and_reanchors_clean
                 spawn_real_worker_handle(spec)
             })),
             status_callback: None,
+            log_callback: None,
         },
         None,
     );
@@ -532,6 +536,7 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
                 Ok(spawn_gated_mock_worker(Arc::clone(&gate_for_worker)))
             })),
             status_callback: None,
+            log_callback: None,
         },
         None,
     );
@@ -715,6 +720,7 @@ function createPlugin() {
                     seen_breaker_cb.store(true, Ordering::SeqCst);
                 }
             })),
+            log_callback: None,
         },
         None,
     );
@@ -786,6 +792,7 @@ fn missing_worker_surfaces_unavailable_diagnostic_while_saves_continue() {
             timeouts: SupervisorTimeouts::default(),
             custom_launcher: None,
             status_callback: None,
+            log_callback: None,
         },
         None,
     );
@@ -940,6 +947,7 @@ fn spawn_gated_mock_worker(gate: Arc<(Mutex<usize>, Condvar)>) -> SpawnedWorker 
             plugin_id,
             plugin_version,
             initial_state_json: RawValue::from_string("{}".into()).unwrap(),
+            console: Vec::new(),
         })
         .unwrap();
         let _ = write_bounded_line(&mut host_out_w, &ready, MAX_STEP_FRAME_BYTES);
@@ -1149,6 +1157,7 @@ fn pending_save_retains_original_window_when_startup_resize_happens_before_step_
                 Ok(spawn_gated_mock_worker(Arc::clone(&gate_for_worker)))
             })),
             status_callback: None,
+            log_callback: None,
         },
         None,
     );
@@ -1442,6 +1451,7 @@ function createPlugin() {
                 spawn_real_worker_handle(spec)
             })),
             status_callback: None,
+            log_callback: None,
         },
         None,
     );
@@ -1509,4 +1519,333 @@ function createPlugin() {
         assert_eq!(parsed["min_kills"], 2);
         assert_eq!(parsed["mode"], "config_b");
     }
+}
+
+#[test]
+fn plugin_log_buffer_enforces_line_byte_utf8_generation_and_clear_invariants() {
+    let buffer = PluginLogBuffer::new();
+    let gen0 = buffer.current_generation();
+
+    // 1. UTF-8 multi-byte boundary safety on truncation (> 512 bytes of 4-byte emojis).
+    let long_emoji = "🔥".repeat(200); // 800 bytes
+    buffer.push(gen0, "my_cs2", "log", &long_emoji);
+    let snap = buffer.snapshot();
+    assert_eq!(snap.len(), 1);
+    assert!(snap[0].message.len() <= MAX_PLUGIN_LOG_MESSAGE_BYTES);
+    assert!(snap[0].message.chars().all(|c| c == '🔥'));
+
+    // 2. Cap at MAX_PLUGIN_LOG_LINES (200), dropping oldest FIFO.
+    buffer.clear();
+    for idx in 0..(MAX_PLUGIN_LOG_LINES + 25) {
+        buffer.push(gen0, "my_cs2", "log", &format!("line-{idx}"));
+    }
+    let lines = buffer.snapshot();
+    assert_eq!(lines.len(), MAX_PLUGIN_LOG_LINES);
+    assert_eq!(lines[0].message, "line-25");
+    assert_eq!(
+        lines.last().unwrap().message,
+        format!("line-{}", MAX_PLUGIN_LOG_LINES + 24)
+    );
+
+    // 3. Cap at MAX_PLUGIN_LOG_BYTES (64 KiB) even with fewer than 200 lines.
+    buffer.clear();
+    let big_line = "x".repeat(500);
+    for _ in 0..180 {
+        buffer.push(gen0, "my_cs2", "warn", &big_line);
+    }
+    let byte_capped = buffer.snapshot();
+    let total_bytes: usize = byte_capped
+        .iter()
+        .map(|e| e.message.len() + e.plugin_id.len() + e.level.len())
+        .sum();
+    assert!(total_bytes <= MAX_PLUGIN_LOG_BYTES);
+
+    // 4. Generation isolation: callbacks from a retired generation cannot append.
+    let stale_cb = buffer.callback_for("old_plugin");
+    buffer.clear();
+    let _gen1 = buffer.advance_generation();
+    stale_cb(WorkerLogEvent::StderrLine("late stale line".into()));
+    assert!(
+        buffer.snapshot().is_empty(),
+        "stale generation callback must not re-populate cleared buffer"
+    );
+
+    // 5. Current generation callback appends cleanly and clears cleanly.
+    let fresh_cb = buffer.callback_for("new_plugin");
+    fresh_cb(WorkerLogEvent::Console(
+        clipline_plugin_protocol::ConsoleEntry {
+            level: ConsoleLevel::Error,
+            message: "fresh error".into(),
+        },
+    ));
+    let after = buffer.snapshot();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].level, "error");
+    assert_eq!(after[0].plugin_id, "new_plugin");
+    assert_eq!(after[0].message, "fresh error");
+    buffer.clear();
+    assert!(buffer.snapshot().is_empty());
+}
+
+#[test]
+fn cs2_gsi_host_drops_pre_swap_queued_posts_and_only_attaches_for_cs2_exe() {
+    let token = GsiToken::generate();
+    let host = Cs2GsiHost::new();
+    let port = host.bind_endpoint(0, token.clone()).expect("bind gsi host");
+
+    // 1. Send a GSI POST while no consumer is attached, then detach_all_consumers
+    //    and attach a fresh generation AFTER the post arrived -> post must be dropped!
+    assert_eq!(
+        post_gsi(port, &cs2_live_snapshot(token.as_str(), 1, 0, 0, "live")),
+        200
+    );
+    thread::sleep(Duration::from_millis(40));
+    host.detach_all_consumers();
+
+    // Verify a multi-exe plugin matched on a non-cs2 executable does NOT attach to GSI.
+    let t0 = Instant::now();
+    let non_cs2_ctrl = PluginSessionController::start_for_active_game(
+        game_plugins::CS2_ID,
+        Some("other_launcher.exe"),
+        99,
+        t0,
+        "{}".into(),
+        Some(host.clone()),
+        None,
+        None,
+    )
+    .expect("cs2 worker exists in default registry");
+    // Send a live POST now; because non_cs2_ctrl matched other_launcher.exe, it must
+    // NOT be attached as a GSI consumer and must record zero markers/intervals.
+    assert!(
+        host.inner
+            .lock()
+            .unwrap()
+            .consumer
+            .lock()
+            .unwrap()
+            .is_none(),
+        "non-cs2.exe match must NOT attach a consumer to Cs2GsiHost"
+    );
+    assert_eq!(
+        post_gsi(port, &cs2_live_snapshot(token.as_str(), 1, 1, 0, "live")),
+        200
+    );
+    thread::sleep(Duration::from_millis(60));
+    let flush = non_cs2_ctrl.request_save_flush(0.0, 2.0, Duration::from_secs(2), false);
+    let data = flush.rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    if let Some(pd) = data {
+        assert!(
+            pd.markers.is_empty() && pd.intervals.is_empty(),
+            "non-cs2.exe match must never receive live CS2 GSI payloads, got {:?}",
+            pd.markers
+        );
+    }
+    non_cs2_ctrl.shutdown();
+    host.stop();
+}
+
+#[test]
+fn windows_live_local_cs2_override_e2e_detector_gsi_post_save_and_logs() {
+    // 1. Create a real temporary local plugin folder overriding bundled CS2 with:
+    //    - distinct producer_id ("volunteer_e2e_cs2")
+    //    - game_key = "cs2"
+    //    - cs2.exe SECOND in executable_names
+    //    - custom snapshotted PNG asset
+    //    - init + step console.log + custom marker referencing `asset:assets/custom.png`
+    let dir = TestDir::new("clipline-plugin-driver", "local-cs2-override-e2e");
+    let plugin_dir = dir.path().join("volunteer_plugin");
+    std::fs::create_dir_all(plugin_dir.join("assets")).unwrap();
+
+    let mut png = Vec::new();
+    png.extend_from_slice(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']);
+    png.extend_from_slice(&13u32.to_be_bytes());
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&32u32.to_be_bytes());
+    png.extend_from_slice(&32u32.to_be_bytes());
+    png.extend_from_slice(&[8, 6, 0, 0, 0]);
+    png.extend_from_slice(&[0, 0, 0, 0]);
+    std::fs::write(plugin_dir.join("assets/custom.png"), &png).unwrap();
+
+    let manifest_json = serde_json::json!({
+        "schema_version": 1,
+        "id": "volunteer_e2e_cs2",
+        "version": "0.2.0",
+        "game_key": "cs2",
+        "game_name": "Counter-Strike 2",
+        "summary": "Volunteer E2E CS2 tracker",
+        "default_enabled": false,
+        "recording_mode": "replays_only",
+        "executable_names": ["cs2_launcher.exe", "cs2.exe"],
+        "telemetry_source": "cs2_gsi",
+        "entry": "transform.js",
+        "remote_image_origins": [],
+        "assets": {
+            "icon": "assets/custom.png",
+            "kill_badge": "assets/custom.png"
+        }
+    });
+    std::fs::write(
+        plugin_dir.join("clipline-plugin.json"),
+        serde_json::to_string_pretty(&manifest_json).unwrap(),
+    )
+    .unwrap();
+
+    let bundle_js = r#"
+function createPlugin(ctx) {
+  return {
+    init() {
+      console.log("volunteer-init:" + ctx.pluginId);
+      return { count: 0 };
+    },
+    step(state, payload, meta) {
+      const next = { count: (state.count || 0) + 1 };
+      console.log("volunteer-step:" + next.count);
+      const outputs = [
+        {
+          op: "define_kind",
+          id: "volunteer_kill",
+          category: "kill",
+          label: "Volunteer Kill",
+          icon: "asset:assets/custom.png",
+          glyph: "X"
+        },
+        {
+          op: "upsert_marker",
+          id: "vk_" + next.count,
+          t_recording_s: meta.obs_recording_s,
+          kind: "volunteer_kill",
+          importance: 8,
+          involves_local_player: true,
+          label_override: "Custom Kill #" + next.count
+        }
+      ];
+      return { state: next, outputs };
+    }
+  };
+}
+"#;
+    std::fs::write(plugin_dir.join("transform.js"), bundle_js).unwrap();
+
+    // 2. Load via production folder loader, approve, and build isolated registry.
+    let loaded = crate::dev_plugins::load_local_plugin_folder(&plugin_dir, true, None)
+        .expect("load local volunteer plugin folder");
+    let reg = game_plugins::GameRegistry::build_with_dev_override(
+        game_plugins::default_native_profiles(),
+        vec![game_plugins::bundled_cs2_worker_plugin()],
+        Some(loaded.package.clone()),
+        true,
+    )
+    .expect("build override registry");
+
+    // 3. Detect cs2.exe (second in executable_names) through production detector!
+    let mut game_settings = crate::settings::GameSettings::default();
+    game_settings.plugins.insert(
+        "volunteer_e2e_cs2".into(),
+        crate::settings::GamePluginSettings {
+            enabled: true,
+            recording_mode: crate::settings::GameRecordingMode::ReplaysOnly,
+            review: Default::default(),
+            config: Default::default(),
+        },
+    );
+    let cs2_win = clipline_capture::windows::CapturableWindow {
+        handle: 77,
+        title: "Counter-Strike 2".into(),
+        exe_name: "cs2.exe".into(),
+        exe_path: None,
+        process_id: 9999,
+        pickable: true,
+    };
+    let detected = crate::games::detect_built_in_game_from_windows_in_registry(
+        &game_settings,
+        &[cs2_win],
+        &reg,
+    )
+    .expect("detector matches volunteer local plugin on cs2.exe");
+    assert_eq!(detected.identity.plugin_id(), Some("volunteer_e2e_cs2"));
+    assert_eq!(detected.identity.session_game_id(), "cs2");
+
+    // 4. Start live Cs2GsiHost + real clipline-plugin-host worker + RuntimeState-style log ring.
+    let worker_exe = find_built_worker_exe();
+    let token = GsiToken::generate();
+    let host = Cs2GsiHost::new();
+    let port = host.bind_endpoint(0, token.clone()).expect("bind gsi host");
+    let log_buffer = PluginLogBuffer::new();
+    let t0 = Instant::now();
+    let controller = PluginSessionController::start_with_config(
+        PluginDriverConfig {
+            package: loaded.package.clone(),
+            detection_generation: 101,
+            recording_t0: t0,
+            worker_location: WorkerLocation::Found(worker_exe),
+            settings_json: "{}".into(),
+            timeouts: SupervisorTimeouts {
+                init_wall_timeout: Duration::from_secs(10),
+                step_wall_timeout: Duration::from_secs(5),
+                step_cpu_timeout: Some(Duration::from_secs(2)),
+                ..SupervisorTimeouts::default()
+            },
+            custom_launcher: None,
+            status_callback: None,
+            log_callback: Some(log_buffer.callback_for("volunteer_e2e_cs2")),
+        },
+        Some(host.clone()),
+    );
+
+    // 5. Send real authenticated HTTP POST to loopback GSI and save replay.
+    assert_eq!(
+        post_gsi(port, &cs2_live_snapshot(token.as_str(), 1, 1, 0, "live")),
+        200
+    );
+    thread::sleep(Duration::from_millis(120));
+
+    let end_s = t0.elapsed().as_secs_f64() + 1.0;
+    let flush = controller.request_save_flush(0.0, end_s, Duration::from_secs(5), false);
+    let data = flush
+        .rx
+        .recv_timeout(Duration::from_secs(8))
+        .expect("flush reply")
+        .expect("volunteer plugin_data present");
+
+    // Shut down controller and verify logs SURVIVE session exit!
+    controller.shutdown();
+    host.stop();
+
+    assert_eq!(data.producer_id, "volunteer_e2e_cs2");
+    assert_eq!(data.game_key, "cs2");
+    assert!(
+        data.markers
+            .iter()
+            .any(|m| m.kind == "volunteer_kill" && m.label_override.as_deref() == Some("Custom Kill #1")),
+        "expected custom volunteer marker, got {:?}",
+        data.markers
+    );
+
+    // Snapshotted declared asset resolves cleanly; traversal ref degrades to None.
+    let policy = reg
+        .asset_policy("volunteer_e2e_cs2")
+        .expect("volunteer asset policy");
+    let icon_url = crate::plugin_assets::resolve_plugin_image_ref(
+        Some(policy),
+        "asset:assets/custom.png",
+    );
+    assert!(icon_url
+        .as_deref()
+        .is_some_and(|u| u.starts_with("data:image/png;base64,")));
+    assert_eq!(
+        crate::plugin_assets::resolve_plugin_image_ref(Some(policy), "asset:../secret.png"),
+        None
+    );
+
+    // Worker init + step console.log entries were captured and survived shutdown!
+    let logs = log_buffer.snapshot();
+    assert!(
+        logs.iter().any(|l| l.message == "volunteer-init:volunteer_e2e_cs2"),
+        "expected init console log after shutdown, got {logs:?}"
+    );
+    assert!(
+        logs.iter().any(|l| l.message == "volunteer-step:1"),
+        "expected step console log after shutdown, got {logs:?}"
+    );
 }

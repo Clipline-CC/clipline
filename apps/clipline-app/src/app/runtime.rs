@@ -20,26 +20,42 @@ pub(crate) static CLOUD_SETTINGS_SAVE_LOCK: Mutex<()> = Mutex::new(());
 
 type PluginStatusEmitter = Arc<dyn Fn(crate::plugin_driver::PluginStatusSnapshot) + Send + Sync>;
 
-/// Shared plugin lifecycle bridge: owns the app-level CS2 GSI listener host
-/// and the revisioned plugin status snapshot replayed on `frontend_ready`.
+/// Shared plugin lifecycle bridge: owns the app-level CS2 GSI listener host,
+/// the revisioned plugin status snapshot replayed on `frontend_ready`, the
+/// Developer Mode plugin state machine, and the bounded worker log ring
+/// (surviving session exit and reload until explicitly cleared).
 #[derive(Clone)]
 pub(crate) struct PluginRuntimeBridge {
     pub(crate) cs2_gsi_host: crate::plugin_driver::Cs2GsiHost,
+    pub(crate) dev_plugins: Arc<Mutex<crate::dev_plugins::DevPluginManager>>,
+    pub(crate) logs: crate::plugin_driver::PluginLogBuffer,
     status: Arc<Mutex<crate::plugin_driver::PluginStatusSnapshot>>,
     emitter: Arc<Mutex<Option<PluginStatusEmitter>>>,
 }
 
 impl Default for PluginRuntimeBridge {
     fn default() -> Self {
-        Self {
-            cs2_gsi_host: crate::plugin_driver::Cs2GsiHost::new(),
-            status: Arc::new(Mutex::new(crate::plugin_driver::PluginStatusSnapshot::idle(0))),
-            emitter: Arc::new(Mutex::new(None)),
-        }
+        Self::with_dev_plugins(crate::dev_plugins::DevPluginManager::new())
     }
 }
 
 impl PluginRuntimeBridge {
+    pub(crate) fn with_dev_plugins(manager: crate::dev_plugins::DevPluginManager) -> Self {
+        Self {
+            cs2_gsi_host: crate::plugin_driver::Cs2GsiHost::new(),
+            dev_plugins: Arc::new(Mutex::new(manager)),
+            logs: crate::plugin_driver::PluginLogBuffer::new(),
+            status: Arc::new(Mutex::new(crate::plugin_driver::PluginStatusSnapshot::idle(0))),
+            emitter: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub(crate) fn log_callback(
+        &self,
+        plugin_id: &str,
+    ) -> clipline_plugin_host::WorkerLogCallback {
+        self.logs.callback_for(plugin_id)
+    }
     pub(crate) fn set_emitter(&self, emitter: PluginStatusEmitter) {
         *self
             .emitter
@@ -144,8 +160,17 @@ impl RecorderShutdown {
 }
 
 impl RuntimeState {
+    #[cfg(test)]
     pub(crate) fn new(settings: AppSettings, lol_url: Option<String>) -> Self {
-        Self::from_parts(None, settings, lol_url)
+        Self::new_with_dev_plugins(settings, lol_url, crate::dev_plugins::DevPluginManager::new())
+    }
+
+    pub(crate) fn new_with_dev_plugins(
+        settings: AppSettings,
+        lol_url: Option<String>,
+        dev_plugins: crate::dev_plugins::DevPluginManager,
+    ) -> Self {
+        Self::from_parts_with_dev_plugins(None, settings, lol_url, dev_plugins)
     }
 
     #[cfg(test)]
@@ -153,7 +178,22 @@ impl RuntimeState {
         Self::from_parts(Some(tx), settings, lol_url)
     }
 
+    #[cfg(test)]
     pub(crate) fn from_parts(tx: Option<Sender<Cmd>>, settings: AppSettings, lol_url: Option<String>) -> Self {
+        Self::from_parts_with_dev_plugins(
+            tx,
+            settings,
+            lol_url,
+            crate::dev_plugins::DevPluginManager::new(),
+        )
+    }
+
+    pub(crate) fn from_parts_with_dev_plugins(
+        tx: Option<Sender<Cmd>>,
+        settings: AppSettings,
+        lol_url: Option<String>,
+        dev_plugins: crate::dev_plugins::DevPluginManager,
+    ) -> Self {
         let mut inner = RuntimeInner {
             tx: None,
             recorder: None,
@@ -178,7 +218,7 @@ impl RuntimeState {
             league_gate_rx: None,
             steam_prompt: Default::default(),
             cursor_overlay_prompt: Default::default(),
-            plugins: Default::default(),
+            plugins: PluginRuntimeBridge::with_dev_plugins(dev_plugins),
         };
         if let Some(tx) = tx {
             Self::install_recording_sender(&mut inner, tx);
@@ -235,11 +275,14 @@ impl RuntimeState {
     }
 
     pub(crate) fn cs2_gsi_host(&self) -> crate::plugin_driver::Cs2GsiHost {
+        self.plugin_bridge().cs2_gsi_host
+    }
+
+    pub(crate) fn plugin_bridge(&self) -> PluginRuntimeBridge {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .plugins
-            .cs2_gsi_host
             .clone()
     }
 
@@ -594,6 +637,11 @@ impl RuntimeState {
         options.detection_generation = inner.recording_generation.wrapping_add(1).max(1);
         options.cs2_gsi_host = Some(inner.plugins.cs2_gsi_host.clone());
         options.plugin_status_callback = Some(inner.plugins.callback());
+        options.plugin_log_callback = options
+            .active_game
+            .as_ref()
+            .and_then(|game| game.identity.plugin_id())
+            .map(|plugin_id| inner.plugins.log_callback(plugin_id));
     }
 
     pub(crate) fn options(inner: &RuntimeInner) -> Result<service::ServiceOptions, String> {
