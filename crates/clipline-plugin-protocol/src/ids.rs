@@ -5,6 +5,20 @@
 
 pub const MAX_PLUGIN_ID_LEN: usize = 64;
 
+pub const LEAGUE_OF_LEGENDS_ID: &str = "league_of_legends";
+pub const VALORANT_ID: &str = "valorant";
+pub const CS2_ID: &str = "cs2";
+pub const OSU_ID: &str = "osu";
+
+pub const RESERVED_BUILT_IN_IDS: &[&str] = &[LEAGUE_OF_LEGENDS_ID, VALORANT_ID, CS2_ID, OSU_ID];
+
+pub fn reserved_built_in_id(id: &str) -> Option<&'static str> {
+    RESERVED_BUILT_IN_IDS
+        .iter()
+        .copied()
+        .find(|built_in| *built_in == id)
+}
+
 pub fn validate_plugin_id(id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > MAX_PLUGIN_ID_LEN {
         return Err(format!(
