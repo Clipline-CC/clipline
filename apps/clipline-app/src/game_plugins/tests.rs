@@ -946,12 +946,21 @@ fn dev_override_replaces_bundled_cs2_injects_setup_clamps_replays_only_and_match
         }
     }
 
-    // WindowMatchRule must match cs2.exe even when it is SECOND in executable_names.
+    // WindowMatchRule must match cs2.exe even when it is SECOND in executable_names,
+    // and prefer cs2.exe over a secondary launcher window even if the launcher title is longer.
     let local_profile = reg
         .profiles()
         .iter()
         .find(|p| p.id() == "volunteer_cs2_tracker")
         .expect("local profile");
+    let launcher_win = clipline_capture::windows::CapturableWindow {
+        handle: 88,
+        title: "Counter-Strike 2 Community Launcher — News & Matchmaking".into(),
+        exe_name: "cs2_launcher.exe".into(),
+        exe_path: None,
+        process_id: 1111,
+        pickable: true,
+    };
     let cs2_win = clipline_capture::windows::CapturableWindow {
         handle: 99,
         title: "Counter-Strike 2".into(),
@@ -960,10 +969,20 @@ fn dev_override_replaces_bundled_cs2_injects_setup_clamps_replays_only_and_match
         process_id: 1234,
         pickable: true,
     };
-    assert!(
-        local_profile.match_window(&[cs2_win]).is_some(),
-        "second executable cs2.exe must match WindowMatchRule"
+    let both_windows = [launcher_win.clone(), cs2_win];
+    let matched = local_profile
+        .match_window(&both_windows)
+        .expect("cs2.exe must match even when second in executable_names");
+    assert_eq!(
+        matched.exe_name, "cs2.exe",
+        "cs2.exe must take priority over a longer-titled secondary executable"
     );
+    // When cs2.exe is not open, the other approved executable still matches.
+    let launcher_only = [launcher_win];
+    let fallback_matched = local_profile
+        .match_window(&launcher_only)
+        .expect("secondary approved executable matches when cs2.exe is absent");
+    assert_eq!(fallback_matched.exe_name, "cs2_launcher.exe");
 
     // Removing/disabling restores bundled CS2 cleanly.
     let restored = GameRegistry::build_with_dev_override(

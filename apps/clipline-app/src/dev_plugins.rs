@@ -18,18 +18,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use clipline_plugin_protocol::{
-    encode_init_frame, normalize_https_origin, HostMessage, HostPresentationCapabilities,
-    PluginTrust, WorkerPluginManifest, CS2_GSI_EVENT_SOURCE, MAX_BUNDLE_BYTES, PROTOCOL_VERSION,
+    normalize_https_origin, HostPresentationCapabilities, PluginTrust, WorkerPluginManifest,
+    CS2_GSI_EVENT_SOURCE, MAX_BUNDLE_BYTES,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 
 use crate::game_plugins::{GameRegistry, WorkerPluginPackage};
 use crate::plugin_assets::{
     canonicalize_verified_root, read_verified_text_under_root, PluginAssetPolicy,
     MAX_PLUGIN_MANIFEST_BYTES,
 };
-use crate::settings::games::serialize_plugin_config_json;
+use crate::settings::games::validate_worker_init_frame_fit;
 use crate::settings::{DeveloperPluginSettings, GamePluginSettings, GameRecordingMode};
 
 /// Normalized permission snapshot persisted in `settings.json` once the user
@@ -302,14 +301,6 @@ pub fn load_local_plugin_folder(
         manifest.remote_image_origins.clone(),
     )?;
 
-    // Validate the encoded Init frame against the candidate bundle AND its
-    // actual persisted `games.plugins.<id>.config` map so activation can never
-    // fail later at worker spawn time due to frame overflow.
-    let settings_json = saved_plugin_config
-        .map(serialize_plugin_config_json)
-        .unwrap_or_else(|| "{}".to_string());
-    validate_init_frame_fit(&manifest.id, &manifest.version, &bundle_js, &settings_json)?;
-
     let effective_mode = effective_local_recording_mode(&manifest);
     let snapshot = PluginPermissionSnapshot::from_manifest(
         &canonical_folder,
@@ -324,6 +315,16 @@ pub fn load_local_plugin_folder(
         trust: PluginTrust::LocalUnreviewed,
         asset_policy,
     };
+
+    // Validate the encoded Init frame using the shared worst-case-width
+    // validator against the candidate bundle AND its actual persisted
+    // `games.plugins.<id>.config` map so activation can never fail later at
+    // worker spawn time due to dynamic timestamp/seed expansion.
+    let empty_config = BTreeMap::new();
+    let config = saved_plugin_config.unwrap_or(&empty_config);
+    validate_worker_init_frame_fit(&package, config).map_err(|err| {
+        format!("plugin bundle + saved config exceeds worker Init frame limit: {err}")
+    })?;
 
     Ok(LoadedLocalPlugin {
         package,
@@ -522,16 +523,14 @@ impl DevPluginManager {
 
         // Re-check Init frame against the latest saved config in case a
         // concurrent Settings save modified `games.plugins.<id>.config`.
-        let settings_json = saved_plugins
+        let empty_config = BTreeMap::new();
+        let config = saved_plugins
             .get(&candidate.package.manifest.id)
-            .map(|entry| serialize_plugin_config_json(&entry.config))
-            .unwrap_or_else(|| "{}".to_string());
-        validate_init_frame_fit(
-            &candidate.package.manifest.id,
-            &candidate.package.manifest.version,
-            &candidate.package.bundle_js,
-            &settings_json,
-        )?;
+            .map(|entry| &entry.config)
+            .unwrap_or(&empty_config);
+        validate_worker_init_frame_fit(&candidate.package, config).map_err(|err| {
+            format!("plugin bundle + saved config exceeds worker Init frame limit: {err}")
+        })?;
 
         Ok(candidate.snapshot.clone())
     }
@@ -617,6 +616,26 @@ pub(crate) fn hydrate_startup_registry(
     recovered_from_backup: bool,
     startup_warnings: &mut Vec<String>,
 ) -> DevPluginManager {
+    hydrate_startup_registry_with(
+        settings,
+        recovered_from_backup,
+        startup_warnings,
+        |s| s.save(),
+        crate::game_plugins::replace_registry,
+    )
+}
+
+fn hydrate_startup_registry_with<F, R>(
+    settings: &mut crate::settings::AppSettings,
+    recovered_from_backup: bool,
+    startup_warnings: &mut Vec<String>,
+    persist_settings: F,
+    commit_registry: R,
+) -> DevPluginManager
+where
+    F: FnOnce(&crate::settings::AppSettings) -> Result<(), String>,
+    R: FnOnce(GameRegistry),
+{
     let mut manager = DevPluginManager::new();
     match manager.evaluate_folder(&settings.games.dev_plugin, &settings.games.plugins) {
         DevPluginEvalOutcome::Disabled | DevPluginEvalOutcome::Unconfigured => {}
@@ -626,17 +645,33 @@ pub(crate) fn hydrate_startup_registry(
         } => match manager.build_registry() {
             Ok(registry) => {
                 if let Some(shrunk) = persisted_baseline_update {
+                    let previous = settings.games.dev_plugin.approved_permissions.clone();
                     settings.games.dev_plugin.approved_permissions = Some(shrunk);
-                    if let Err(err) = settings.save() {
+                    if let Err(err) = persist_settings(settings) {
+                        // Fail closed: never activate a narrowed plugin while leaving
+                        // the broader approval persisted on disk.
+                        settings.games.dev_plugin.approved_permissions = previous;
+                        manager.lifecycle = DevPluginLifecycle::LoadError {
+                            message: format!(
+                                "failed to persist narrowed plugin permission baseline: {err}"
+                            ),
+                        };
                         tracing::warn!(
                             event = "dev_plugin_baseline_persist_failed",
                             error = %err
                         );
+                        startup_warnings.push(format!(
+                            "Local Developer Mode plugin narrowed permissions could not be saved; using built-in games instead: {err}"
+                        ));
+                        return manager;
                     }
                 }
-                crate::game_plugins::replace_registry(registry);
+                commit_registry(registry);
             }
             Err(err) => {
+                manager.lifecycle = DevPluginLifecycle::LoadError {
+                    message: err.clone(),
+                };
                 startup_warnings.push(format!(
                     "Local Developer Mode plugin could not be activated on startup; using built-in games instead: {err}"
                 ));
@@ -662,29 +697,6 @@ pub(crate) fn hydrate_startup_registry(
         }
     }
     manager
-}
-
-fn validate_init_frame_fit(
-    plugin_id: &str,
-    plugin_version: &str,
-    bundle_js: &str,
-    settings_json: &str,
-) -> Result<(), String> {
-    let raw_settings = RawValue::from_string(settings_json.to_string())
-        .map_err(|err| format!("invalid serialized plugin config JSON: {err}"))?;
-    let init = HostMessage::Init {
-        protocol_version: PROTOCOL_VERSION,
-        session_generation: 1,
-        plugin_id: plugin_id.to_string(),
-        plugin_version: plugin_version.to_string(),
-        bundle_js: bundle_js.to_string(),
-        settings_json: raw_settings,
-        now_unix_ms: 0,
-        rng_seed: 1,
-    };
-    encode_init_frame(&init)
-        .map(|_| ())
-        .map_err(|err| format!("plugin bundle + saved config exceeds worker Init frame limit: {err}"))
 }
 
 fn peek_manifest_id(root: &Path) -> Option<String> {
@@ -979,6 +991,121 @@ mod tests {
         let loaded = load_local_plugin_folder(&dir, true, None).unwrap();
         let diff = PermissionDiff::between(None, &loaded.snapshot);
         assert!(diff.extra_exe_attribution_warning);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_frame_validation_accounts_for_worst_case_dynamic_field_widths() {
+        // Measure the exact overhead with 1-digit placeholders vs worst-case
+        // `u64::MAX` / `i64::MIN` widths so a bundle that fits only with tiny
+        // placeholders is rejected before activation.
+        let manifest_val = base_manifest("my_cs2_tight");
+        let empty_raw = serde_json::value::RawValue::from_string("{}".into()).unwrap();
+        let small_overhead = clipline_plugin_protocol::encode_init_frame(
+            &clipline_plugin_protocol::HostMessage::Init {
+                protocol_version: clipline_plugin_protocol::PROTOCOL_VERSION,
+                session_generation: 1,
+                plugin_id: "my_cs2_tight".into(),
+                plugin_version: "0.1.0".into(),
+                bundle_js: String::new(),
+                settings_json: empty_raw.clone(),
+                now_unix_ms: 0,
+                rng_seed: 1,
+            },
+        )
+        .unwrap()
+        .len();
+        let max_overhead = clipline_plugin_protocol::encode_init_frame(
+            &clipline_plugin_protocol::HostMessage::Init {
+                protocol_version: clipline_plugin_protocol::PROTOCOL_VERSION,
+                session_generation: u64::MAX,
+                plugin_id: "my_cs2_tight".into(),
+                plugin_version: "0.1.0".into(),
+                bundle_js: String::new(),
+                settings_json: empty_raw,
+                now_unix_ms: i64::MIN,
+                rng_seed: u64::MAX,
+            },
+        )
+        .unwrap()
+        .len();
+        assert!(max_overhead > small_overhead);
+
+        // Pick a quote-heavy bundle whose encoded length lies strictly between
+        // `MAX_INIT_FRAME_BYTES - max_overhead` and `MAX_INIT_FRAME_BYTES - small_overhead`:
+        // fits with 1-digit placeholders, overflows with real runtime timestamps/seeds!
+        let target_escaped_len =
+            clipline_plugin_protocol::MAX_INIT_FRAME_BYTES - small_overhead - 4;
+        // Build `bundle_js` using `"` (2 bytes escaped) + `a` (1 byte escaped) so
+        // raw bundle <= MAX_BUNDLE_BYTES (1 MiB) while encoded length lands right
+        // in the gap between small_overhead and max_overhead.
+        let quotes = target_escaped_len - MAX_BUNDLE_BYTES;
+        let mut bundle = "\"".repeat(quotes);
+        bundle.push_str(&"a".repeat(MAX_BUNDLE_BYTES - quotes));
+        assert_eq!(bundle.len(), MAX_BUNDLE_BYTES);
+
+        let dir = write_sample_plugin_folder("tight-init", &manifest_val, &bundle);
+        let err = load_local_plugin_folder(&dir, true, None)
+            .expect_err("bundle that only fits with 1-digit placeholders must be rejected");
+        assert!(err.contains("Init frame"), "{err}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_hydration_fails_closed_when_shrunk_baseline_persistence_fails() {
+        let mut manifest = base_manifest("my_cs2_shrink_fail");
+        manifest["remote_image_origins"] = serde_json::json!([
+            "https://cdn1.example.com",
+            "https://cdn2.example.com"
+        ]);
+        let dir = write_sample_plugin_folder(
+            "shrink-fail",
+            &manifest,
+            "function createPlugin() { return { step(s) { return { state: s, outputs: [] }; } }; }",
+        );
+
+        let initial_loaded = load_local_plugin_folder(&dir, true, None).unwrap();
+        let broader_approval = initial_loaded.snapshot.clone();
+
+        // Narrow origins on disk so startup hydration must persist the shrunk baseline.
+        manifest["remote_image_origins"] = serde_json::json!(["https://cdn1.example.com"]);
+        fs::write(
+            dir.join("clipline-plugin.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let mut app_settings = crate::settings::AppSettings::default();
+        app_settings.games.dev_plugin = DeveloperPluginSettings {
+            enabled: true,
+            folder: Some(dir.to_string_lossy().into_owned()),
+            override_bundled_cs2: true,
+            approved_permissions: Some(broader_approval.clone()),
+        };
+        let mut warnings = Vec::new();
+        let mut committed = false;
+
+        let manager = hydrate_startup_registry_with(
+            &mut app_settings,
+            false,
+            &mut warnings,
+            |_| Err("simulated disk full".into()),
+            |_| committed = true,
+        );
+
+        assert!(
+            !committed,
+            "failed baseline persistence must NOT commit narrowed plugin into GameRegistry"
+        );
+        assert!(manager.active_package().is_none());
+        assert_eq!(
+            app_settings.games.dev_plugin.approved_permissions,
+            Some(broader_approval),
+            "in-memory settings must roll back on failed persistence"
+        );
+        assert!(warnings.iter().any(|w| w.contains("could not be saved")));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

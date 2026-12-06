@@ -212,6 +212,9 @@ impl WindowMatchRule {
     }
 
     fn match_window<'a>(&self, windows: &'a [CapturableWindow]) -> Option<&'a CapturableWindow> {
+        let prefers_cs2 = self
+            .all_exe_names()
+            .any(|exe| exe.eq_ignore_ascii_case("cs2.exe"));
         match self.selection {
             WindowSelection::LongestTitle => windows
                 .iter()
@@ -220,7 +223,12 @@ impl WindowMatchRule {
                         .any(|exe| window.exe_name.eq_ignore_ascii_case(exe))
                 })
                 .filter(|window| self.allows_title(&window.title))
-                .max_by_key(|window| window.title.len()),
+                .max_by_key(|window| {
+                    (
+                        prefers_cs2 && window.exe_name.eq_ignore_ascii_case("cs2.exe"),
+                        window.title.len(),
+                    )
+                }),
         }
     }
 

@@ -205,8 +205,9 @@ pub fn validate_worker_init_frame_fit(
         plugin_version: package.manifest.version.clone(),
         bundle_js: package.bundle_js.clone(),
         settings_json,
-        // Worst-case decimal width so runtime timestamps/seeds can never be larger.
-        now_unix_ms: i64::MAX,
+        // Worst-case decimal width (`i64::MIN` has 20 chars including `-`) so
+        // runtime timestamps/seeds can never encode wider than this check.
+        now_unix_ms: i64::MIN,
         rng_seed: u64::MAX,
     };
     clipline_plugin_protocol::encode_init_frame(&init).map(|_| ())
