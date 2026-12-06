@@ -103,8 +103,12 @@ pub(crate) fn sanitize_plugin_data_v1_with_cache(
 ) -> clipline_events::PluginDataV1 {
     let producer_id = data.producer_id.clone();
     let resolve = |r: &str| {
-        crate::plugin_assets::resolve_plugin_image_ref_with_cache(policy, r, |norm| {
-            image_cache.is_some_and(|cache| cache.contains_cached(&producer_id, norm))
+        crate::plugin_assets::resolve_plugin_image_ref_with_cache(policy, r, |raw| {
+            let cache = image_cache?;
+            let (_, canonical) = crate::image_proxy::normalize_remote_image_url(raw)?;
+            cache
+                .contains_cached(&producer_id, &canonical)
+                .then_some(canonical)
         })
     };
     for kind in data.kinds.values_mut() {
@@ -223,8 +227,12 @@ pub(crate) fn summarize_plugin_data_with_cache(
     let producer_id_for_cache = v1.producer_id.clone();
     let card = v1.card.map(|mut card| {
         card.icon_ref = card.icon_ref.as_deref().and_then(|r| {
-            crate::plugin_assets::resolve_plugin_image_ref_with_cache(policy.as_ref(), r, |norm| {
-                image_cache.is_some_and(|cache| cache.contains_cached(&producer_id_for_cache, norm))
+            crate::plugin_assets::resolve_plugin_image_ref_with_cache(policy.as_ref(), r, |raw| {
+                let cache = image_cache?;
+                let (_, canonical) = crate::image_proxy::normalize_remote_image_url(raw)?;
+                cache
+                    .contains_cached(&producer_id_for_cache, &canonical)
+                    .then_some(canonical)
             })
         });
         card.stats.truncate(MAX_GALLERY_CARD_STATS);

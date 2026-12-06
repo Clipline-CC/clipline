@@ -15,7 +15,7 @@ use clipline_plugin_protocol::urls::parse_https_url_and_origin;
 use clipline_plugin_protocol::validate_plugin_id;
 use clipline_storage::is_link_or_reparse_point;
 use sha2::{Digest, Sha256};
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{watch, Semaphore};
 
 pub(crate) const IMAGE_PROXY_SCHEME: &str = "clipline-img";
 pub(crate) const IMAGE_PROXY_ALLOW_ORIGIN: &str = "http://tauri.localhost";
@@ -525,7 +525,7 @@ pub(crate) struct ImageProxyCache {
     max_entries: usize,
     index: Mutex<LruIndex>,
     negative_cache: Mutex<HashMap<String, Instant>>,
-    in_flight: Mutex<HashMap<String, Arc<Notify>>>,
+    in_flight: Mutex<HashMap<String, watch::Receiver<bool>>>,
     fetch_semaphore: Arc<Semaphore>,
     authorizer: ScopeAuthFn,
     backfill_queued: Mutex<HashSet<String>>,
@@ -536,7 +536,7 @@ pub(crate) struct ImageProxyCache {
 struct InFlightGuard<'a> {
     cache: &'a ImageProxyCache,
     key: String,
-    notify: Arc<Notify>,
+    tx: watch::Sender<bool>,
 }
 
 impl Drop for InFlightGuard<'_> {
@@ -544,7 +544,7 @@ impl Drop for InFlightGuard<'_> {
         if let Ok(mut map) = self.cache.in_flight.lock() {
             map.remove(&self.key);
         }
-        self.notify.notify_waiters();
+        let _ = self.tx.send(true);
     }
 }
 
@@ -907,46 +907,46 @@ impl ImageProxyCache {
         }
 
         // Single-flight deduplication + bounded pending queue (`MAX_PENDING_FETCHES` = 64).
-        let follower_notify = {
+        // Uses `watch::channel(false)` so followers never miss a leader completion
+        // signal between dropping the map lock and awaiting completion.
+        enum FlightRole {
+            Leader(watch::Sender<bool>),
+            Follower(watch::Receiver<bool>),
+        }
+        let role = {
             let Ok(mut flights) = self.in_flight.lock() else {
                 return ProxyHttpResponse::error(503);
             };
-            if let Some(existing) = flights.get(&key) {
-                Some(Arc::clone(existing))
+            if let Some(existing_rx) = flights.get(&key) {
+                FlightRole::Follower(existing_rx.clone())
             } else {
                 if flights.len() >= MAX_PENDING_FETCHES {
                     return ProxyHttpResponse::error(503);
                 }
-                let notify = Arc::new(Notify::new());
-                flights.insert(key.clone(), notify);
-                None
+                let (tx, rx) = watch::channel(false);
+                flights.insert(key.clone(), rx);
+                FlightRole::Leader(tx)
             }
         };
 
-        if let Some(notify) = follower_notify {
-            notify.notified().await;
-            if !(self.authorizer)(&req.scope, &req.origin) {
-                return ProxyHttpResponse::error(403);
+        let leader_tx = match role {
+            FlightRole::Follower(mut rx) => {
+                let _ = rx.wait_for(|&done| done).await;
+                if !(self.authorizer)(&req.scope, &req.origin) {
+                    return ProxyHttpResponse::error(403);
+                }
+                return match self.read_cached(&req.scope, &req.normalized_url) {
+                    Some(img) => ProxyHttpResponse::ok(img.mime, img.bytes),
+                    None => ProxyHttpResponse::error(404),
+                };
             }
-            return match self.read_cached(&req.scope, &req.normalized_url) {
-                Some(img) => ProxyHttpResponse::ok(img.mime, img.bytes),
-                None => ProxyHttpResponse::error(404),
-            };
-        }
-
-        let notify = {
-            let Ok(flights) = self.in_flight.lock() else {
-                return ProxyHttpResponse::error(503);
-            };
-            match flights.get(&key) {
-                Some(n) => Arc::clone(n),
-                None => return ProxyHttpResponse::error(503),
-            }
+            FlightRole::Leader(tx) => tx,
         };
+
         let _guard = InFlightGuard {
             cache: self,
             key: key.clone(),
-            notify,
+            tx: leader_tx,
         };
 
         let Ok(_permit) = self.fetch_semaphore.acquire().await else {
@@ -1136,6 +1136,54 @@ pub(crate) fn spawn_prefetch_for_markers<R: tauri::Runtime>(
     markers: &ClipMarkers,
 ) {
     let urls = collect_clip_remote_image_urls(markers);
+    if urls.is_empty() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let cached = cache.prefetch_pairs(urls).await;
+        if cached > 0 {
+            use tauri::Emitter as _;
+            let _ = app.emit(IMAGE_CACHE_UPDATED_EVENT, cached);
+        }
+    });
+}
+
+/// Collect per-clip bounded, deduplicated `(scope, normalized_url)` pairs for a
+/// batch of completed osu! enrichment clips (applying `MAX_PREFETCH_URLS_PER_CLIP`
+/// per clip rather than truncating across the whole enrichment pass).
+pub(crate) fn collect_remote_image_urls_for_enriched_osu_clips(
+    per_clip_plays: &[Vec<clipline_events::ClipPlay>],
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for plays in per_clip_plays {
+        let synthetic = ClipMarkers {
+            recording_start_s: 0.0,
+            duration_s: 0.0,
+            player_summary: None,
+            audio_tracks: Vec::new(),
+            selected_audio_track_ids: None,
+            plays: plays.clone(),
+            markers: Vec::new(),
+            bookmarks: Vec::new(),
+            plugin_data: None,
+        };
+        for (scope, url) in collect_clip_remote_image_urls(&synthetic) {
+            if seen.insert(cache_key(&scope, &url)) {
+                out.push((scope, url));
+            }
+        }
+    }
+    out
+}
+
+/// Spawn non-blocking background prefetch for completed osu! enrichment clips.
+pub(crate) fn spawn_prefetch_for_enriched_osu_clips<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    cache: Arc<ImageProxyCache>,
+    per_clip_plays: Vec<Vec<clipline_events::ClipPlay>>,
+) {
+    let urls = collect_remote_image_urls_for_enriched_osu_clips(&per_clip_plays);
     if urls.is_empty() {
         return;
     }
@@ -1493,6 +1541,7 @@ pub(crate) fn collect_gallery_card_remote_image_url(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tokio::sync::Notify;
 
     fn minimal_png(width: u32, height: u32) -> Vec<u8> {
         let mut out = Vec::new();
@@ -2010,8 +2059,19 @@ mod tests {
         let dir = clipline_test_utils::TestDir::new("clipline-img-proxy", "uninstalled-sanitize");
         let cache = ImageProxyCache::open(dir.path().to_path_buf(), 1024 * 1024, 32).unwrap();
         let cached_url = "https://cdn.example.com/cached.png";
-        let key = cache_key("removed_plugin", cached_url);
-        cache.put_cached(&key, &minimal_png(16, 16)).unwrap();
+        cache
+            .put_cached(&cache_key("removed_plugin", cached_url), &minimal_png(16, 16))
+            .unwrap();
+        // Unicode path canonicalized identically to reqwest::Url percent-encoding (`caf%C3%A9.png`).
+        let (_, canonical_unicode_url) =
+            normalize_remote_image_url("https://cdn.example.com/café.png").unwrap();
+        assert_eq!(canonical_unicode_url, "https://cdn.example.com/caf%C3%A9.png");
+        cache
+            .put_cached(
+                &cache_key("removed_plugin", &canonical_unicode_url),
+                &minimal_png(16, 16),
+            )
+            .unwrap();
 
         let mut kinds = std::collections::BTreeMap::new();
         kinds.insert(
@@ -2021,6 +2081,15 @@ mod tests {
                 label: "Hit".into(),
                 glyph: "star".into(),
                 icon_ref: Some("https://CDN.EXAMPLE.COM:443/cached.png".into()),
+            },
+        );
+        kinds.insert(
+            "unicode_hit".into(),
+            clipline_events::MarkerKindDef {
+                category: "kill".into(),
+                label: "Unicode".into(),
+                glyph: "star".into(),
+                icon_ref: Some("https://cdn.example.com/café.png".into()),
             },
         );
         kinds.insert(
@@ -2055,7 +2124,7 @@ mod tests {
             card: Some(clipline_events::CardSummary {
                 title: "Removed".into(),
                 subtitle: None,
-                icon_ref: Some("https://cdn.example.com/cached.png".into()),
+                icon_ref: Some("https://cdn.example.com/café.png".into()),
                 stats: Vec::new(),
                 search_text: String::new(),
             }),
@@ -2068,11 +2137,57 @@ mod tests {
             Some("https://cdn.example.com/cached.png"),
             "cached remote ref for uninstalled producer must be retained normalized for mode=cache UI"
         );
+        assert_eq!(
+            sanitized.kinds["unicode_hit"].icon_ref.as_deref(),
+            Some("https://cdn.example.com/caf%C3%A9.png"),
+            "Unicode path cached under reqwest canonicalization must still hit after uninstall"
+        );
         assert_eq!(sanitized.kinds["miss"].icon_ref, None);
         assert_eq!(sanitized.kinds["spoof"].icon_ref, None);
         assert_eq!(
             sanitized.card.as_ref().unwrap().icon_ref.as_deref(),
-            Some("https://cdn.example.com/cached.png")
+            Some("https://cdn.example.com/caf%C3%A9.png")
+        );
+    }
+
+    #[test]
+    fn osu_enrichment_per_clip_prefetch_preserves_covers_beyond_single_clip_cap() {
+        let make_play = |id: u32| clipline_events::ClipPlay {
+            game_id: clipline_events::GameId::Osu,
+            source: "osu_api".into(),
+            external_id: id.to_string(),
+            url: None,
+            beatmap_id: Some(id),
+            beatmapset_id: Some(id),
+            cover_url: None,
+            title: format!("Map {id}"),
+            artist: "Artist".into(),
+            difficulty: "Hard".into(),
+            mapper: None,
+            star_rating: None,
+            mods: Vec::new(),
+            rank: None,
+            passed: true,
+            accuracy: None,
+            max_combo: None,
+            total_score: None,
+            pp: None,
+            started_at: None,
+            ended_at: "2026-01-01T00:00:00Z".into(),
+            derived_start: false,
+            t_start_s: 0.0,
+            t_end_s: Some(10.0),
+        };
+        let per_clip = vec![
+            (1..=12).map(make_play).collect::<Vec<_>>(),
+            (13..=24).map(make_play).collect::<Vec<_>>(),
+            (25..=36).map(make_play).collect::<Vec<_>>(),
+        ];
+        let collected = collect_remote_image_urls_for_enriched_osu_clips(&per_clip);
+        assert_eq!(
+            collected.len(),
+            36,
+            "3 clips x 12 distinct beatmaps must keep all 36 covers (per-clip 32 cap, not flattened)"
         );
     }
 }

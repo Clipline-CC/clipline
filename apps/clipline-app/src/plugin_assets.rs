@@ -215,7 +215,7 @@ impl PluginAssetPolicy {
 pub(crate) fn resolve_plugin_image_ref_with_cache(
     policy: Option<&PluginAssetPolicy>,
     image_ref: &str,
-    is_cached_remote: impl FnOnce(&str) -> bool,
+    cached_remote: impl FnOnce(&str) -> Option<String>,
 ) -> Option<String> {
     if let Some(rel) = image_ref.strip_prefix("asset:") {
         let policy = policy?;
@@ -226,9 +226,7 @@ pub(crate) fn resolve_plugin_image_ref_with_cache(
             return policy.validate_remote_image_url(image_ref);
         }
         let (_, normalized) = parse_https_url_and_origin(image_ref)?;
-        if is_cached_remote(&normalized) {
-            return Some(normalized);
-        }
+        return cached_remote(&normalized);
     }
     None
 }
@@ -241,7 +239,7 @@ pub(crate) fn resolve_plugin_image_ref(
     policy: Option<&PluginAssetPolicy>,
     image_ref: &str,
 ) -> Option<String> {
-    resolve_plugin_image_ref_with_cache(policy, image_ref, |_| false)
+    resolve_plugin_image_ref_with_cache(policy, image_ref, |_| None)
 }
 
 fn normalize_origins(origins: impl IntoIterator<Item = String>) -> Result<BTreeSet<String>, String> {
@@ -1049,7 +1047,7 @@ mod tests {
             resolve_plugin_image_ref_with_cache(
                 None,
                 "https://CDN.EXAMPLE.COM:443/icon.png",
-                |norm| norm == "https://cdn.example.com/icon.png"
+                |norm| (norm == "https://cdn.example.com/icon.png").then(|| norm.to_string())
             ),
             Some("https://cdn.example.com/icon.png".to_string())
         );
@@ -1057,7 +1055,7 @@ mod tests {
             resolve_plugin_image_ref_with_cache(
                 None,
                 "http://clipline-img.localhost/img?scope=x&mode=cache&url=https%3A%2F%2Fcdn.example.com%2Ficon.png",
-                |_| true
+                |norm| Some(norm.to_string())
             ),
             None
         );
@@ -1065,7 +1063,7 @@ mod tests {
             resolve_plugin_image_ref_with_cache(
                 None,
                 "clipline-img://localhost/img?scope=x&mode=cache&url=https%3A%2F%2Fcdn.example.com%2Ficon.png",
-                |_| true
+                |norm| Some(norm.to_string())
             ),
             None
         );
