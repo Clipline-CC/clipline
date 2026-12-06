@@ -66,6 +66,8 @@ mod gc;
 #[cfg(windows)]
 mod hotkeys;
 #[cfg(windows)]
+mod image_proxy;
+#[cfg(windows)]
 mod library;
 #[cfg(windows)]
 mod markers;

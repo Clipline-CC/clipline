@@ -146,6 +146,8 @@ pub fn run() {
     let media_dir_for_setup = media_dir.clone();
     let startup_global_hotkeys =
         global_hotkeys(&settings).unwrap_or_else(|_| vec![parse_hotkey("F6").unwrap()]);
+    let image_proxy_cache = crate::image_proxy::ImageProxyCache::open_default();
+    let protocol_image_cache = std::sync::Arc::clone(&image_proxy_cache);
 
     tauri::Builder::default()
         .manage(RuntimeState::new_with_dev_plugins(
@@ -153,6 +155,22 @@ pub fn run() {
             lol_url,
             dev_plugin_manager,
         ))
+        .manage(image_proxy_cache)
+        .register_asynchronous_uri_scheme_protocol(
+            crate::image_proxy::IMAGE_PROXY_SCHEME,
+            move |_ctx, request, responder| {
+                let cache = std::sync::Arc::clone(&protocol_image_cache);
+                let method = request.method().as_str().to_string();
+                let uri = request.uri().to_string();
+                tauri::async_runtime::spawn(async move {
+                    let response = match crate::image_proxy::parse_proxy_request(&method, &uri) {
+                        Ok(parsed) => cache.handle_request(parsed).await,
+                        Err(status) => crate::image_proxy::ProxyHttpResponse::error(status),
+                    };
+                    responder.respond(response.into_tauri_http_response());
+                });
+            },
+        )
         .manage(FirstRunState::new(first_run))
         .manage(StartupWarnings::new(startup_warnings))
         .manage(WindowLifecycleState::default())
@@ -278,6 +296,7 @@ pub fn run() {
             crate::osu_api::open_osu_api_setup_guide,
             crate::library::list_clips,
             crate::library::get_clip_markers,
+            crate::library::prefetch_clip_images,
             crate::library::open_plugin_external_url,
             crate::library::clip_poster,
             crate::library::delete_clip,
