@@ -1,0 +1,331 @@
+//! Contract tests keeping `sdk/plugin-sdk/` synchronized with the real
+//! `clipline-plugin-protocol` and `clipline-events` wire schemas and constants.
+
+use std::path::{Path, PathBuf};
+
+use clipline_events::{
+    CardSummary, FieldUpdate, MarkerAllegiance, MarkerKindDef, MetadataGroup, MetadataIconItem,
+    PluginStat, StoredFacet, DEFAULT_MAX_TOTAL_SIDECAR_BYTES, MAX_PLUGIN_DATA_BYTES,
+    PLUGIN_DATA_SCHEMA_VERSION_V1,
+};
+use clipline_plugin_protocol::{
+    HostPresentationCapabilities, PluginTrust, StepOutputOp, WorkerPluginManifest, CS2_ID,
+    MAX_BUNDLE_BYTES, MAX_CONSOLE_ENTRIES_PER_STEP, MAX_CONSOLE_MESSAGE_BYTES, MAX_EVENT_BYTES,
+    MAX_INIT_FRAME_BYTES, MAX_OUTPUTS_PER_STEP, MAX_STATE_BYTES, MAX_STEP_FRAME_BYTES,
+    PROTOCOL_VERSION,
+};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .to_path_buf()
+}
+
+fn sdk_dir() -> PathBuf {
+    repo_root().join("sdk/plugin-sdk")
+}
+
+#[test]
+fn package_json_is_valid_and_dual_licensed_spdx() {
+    let raw = std::fs::read_to_string(sdk_dir().join("package.json"))
+        .expect("read sdk/plugin-sdk/package.json");
+    let pkg: serde_json::Value = serde_json::from_str(&raw).expect("parse package.json");
+    assert_eq!(pkg["name"], "@clipline/plugin-sdk");
+    assert_eq!(pkg["types"], "index.d.ts");
+    assert_eq!(
+        pkg["license"], "(MIT OR Apache-2.0)",
+        "package.json must carry the exact SPDX expression (MIT OR Apache-2.0)"
+    );
+}
+
+#[test]
+fn dts_matches_protocol_constants_and_wire_contracts() {
+    let dts = std::fs::read_to_string(sdk_dir().join("index.d.ts"))
+        .expect("read sdk/plugin-sdk/index.d.ts");
+
+    // 1. Exact protocol and sidecar constants (1 MiB step / 2 MiB init, etc.).
+    let expected_constants = [
+        ("PROTOCOL_VERSION", PROTOCOL_VERSION as usize),
+        ("PLUGIN_DATA_SCHEMA_VERSION_V1", PLUGIN_DATA_SCHEMA_VERSION_V1 as usize),
+        ("MAX_STEP_FRAME_BYTES", MAX_STEP_FRAME_BYTES),
+        ("MAX_INIT_FRAME_BYTES", MAX_INIT_FRAME_BYTES),
+        ("MAX_STATE_BYTES", MAX_STATE_BYTES),
+        ("MAX_EVENT_BYTES", MAX_EVENT_BYTES),
+        ("MAX_BUNDLE_BYTES", MAX_BUNDLE_BYTES),
+        ("MAX_OUTPUTS_PER_STEP", MAX_OUTPUTS_PER_STEP),
+        ("MAX_CONSOLE_ENTRIES_PER_STEP", MAX_CONSOLE_ENTRIES_PER_STEP),
+        ("MAX_CONSOLE_MESSAGE_BYTES", MAX_CONSOLE_MESSAGE_BYTES),
+        ("MAX_PLUGIN_DATA_BYTES", MAX_PLUGIN_DATA_BYTES),
+        ("DEFAULT_MAX_TOTAL_SIDECAR_BYTES", DEFAULT_MAX_TOTAL_SIDECAR_BYTES),
+    ];
+    for (name, value) in expected_constants {
+        let needle = format!("export declare const {name}: {value};");
+        assert!(
+            dts.contains(&needle),
+            "sdk/plugin-sdk/index.d.ts must declare exact constant `{needle}`"
+        );
+    }
+
+    // 2. Synchronous createPlugin(ctx) -> { init?(settings), step(prevState, payload, meta) }.
+    for needle in [
+        "export interface PluginContext",
+        "pluginId: string;",
+        "pluginVersion: string;",
+        "settings: Record<string, unknown>;",
+        "export interface PluginInstance<TState = Record<string, unknown>, TEvent = unknown>",
+        "init?(settings: Record<string, unknown>): TState | void;",
+        "step(prevState: TState, payload: TEvent, meta: StepMeta): StepResult<TState>;",
+        "export type CreatePluginFn<",
+        "(ctx: PluginContext) => PluginInstance<TState, TEvent>",
+    ] {
+        assert!(
+            dts.contains(needle),
+            "sdk/plugin-sdk/index.d.ts missing expected entry-point contract `{needle}`"
+        );
+    }
+
+    // 3. Exact 3 StepMeta fields matching PluginRuntime StepInput / __cliplineStep.
+    let step_meta_start = dts
+        .find("export interface StepMeta")
+        .expect("StepMeta interface must exist");
+    let step_meta_block = &dts[step_meta_start..];
+    let step_meta_end = step_meta_block.find('}').expect("StepMeta closing brace");
+    let step_meta_body = &step_meta_block[..step_meta_end];
+    for field in [
+        "obs_recording_s: number;",
+        "now_unix_ms: number;",
+        "telemetry_dropped: boolean;",
+    ] {
+        assert!(
+            step_meta_body.contains(field),
+            "StepMeta missing required field `{field}`"
+        );
+    }
+    let field_count = step_meta_body
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            !trimmed.is_empty()
+                && !trimmed.starts_with("//")
+                && !trimmed.starts_with('*')
+                && !trimmed.starts_with("/*")
+                && !trimmed.starts_with("export interface")
+                && trimmed.contains(':')
+        })
+        .count();
+    assert_eq!(
+        field_count, 3,
+        "StepMeta must declare exactly the 3 real JS fields (obs_recording_s, now_unix_ms, telemetry_dropped), found {field_count}:\n{step_meta_body}"
+    );
+
+    // 4. Three-state FieldUpdate patch semantics (omitted = unchanged, null = clear, value = set).
+    assert!(
+        dts.contains("export type FieldUpdate<T> = T | null | undefined;"),
+        "index.d.ts must type FieldUpdate<T> = T | null | undefined"
+    );
+
+    // 5. Verify all StepOutputOp tags and flattened define_kind fields match serde output.
+    let define_kind_json = serde_json::to_value(&StepOutputOp::DefineKind {
+        id: "ace".into(),
+        def: MarkerKindDef {
+            category: "spree".into(),
+            label: "Ace".into(),
+            glyph: "star".into(),
+            icon_ref: Some("asset:assets/ace.png".into()),
+        },
+    })
+    .unwrap();
+    assert_eq!(define_kind_json["op"], "define_kind");
+    assert_eq!(define_kind_json["id"], "ace");
+    assert_eq!(define_kind_json["category"], "spree");
+    assert_eq!(define_kind_json["label"], "Ace");
+    assert_eq!(define_kind_json["glyph"], "star");
+    assert_eq!(define_kind_json["icon_ref"], "asset:assets/ace.png");
+    assert!(
+        define_kind_json.get("def").is_none(),
+        "define_kind must remain flattened on the wire"
+    );
+
+    let all_ops = [
+        StepOutputOp::StartMatch,
+        StepOutputOp::EndMatch,
+        StepOutputOp::DefineKind {
+            id: "k".into(),
+            def: MarkerKindDef {
+                category: "kill".into(),
+                label: "Kill".into(),
+                glyph: "crosshair".into(),
+                icon_ref: None,
+            },
+        },
+        StepOutputOp::UpsertMarker {
+            id: "m1".into(),
+            t_recording_s: Some(1.0),
+            kind: "k".into(),
+            label_override: FieldUpdate::Set("Headshot".into()),
+            actor: FieldUpdate::Unchanged,
+            target: FieldUpdate::Clear,
+            allegiance: FieldUpdate::Set(MarkerAllegiance::Friendly),
+            badges: FieldUpdate::Set(vec!["HS".into()]),
+            importance: 2,
+            involves_local_player: true,
+        },
+        StepOutputOp::UpsertInterval {
+            id: "r1".into(),
+            t_start_recording_s: Some(0.0),
+            t_end_recording_s: FieldUpdate::Set(45.0),
+            title: "Round 1".into(),
+            subtitle: FieldUpdate::Set("CT Win".into()),
+            image_ref: FieldUpdate::Clear,
+            badges: FieldUpdate::Unchanged,
+            stats: FieldUpdate::Set(vec![PluginStat {
+                label: "Kills".into(),
+                value: "2".into(),
+            }]),
+            url: FieldUpdate::Unchanged,
+            estimated: Some(false),
+            exportable: Some(true),
+        },
+        StepOutputOp::UpdateSnapshot {
+            card: FieldUpdate::Set(CardSummary {
+                title: "Mirage".into(),
+                subtitle: Some("13 - 9".into()),
+                icon_ref: None,
+                stats: vec![],
+                search_text: "mirage".into(),
+            }),
+            metadata_groups: FieldUpdate::Set(vec![
+                MetadataGroup::Portrait {
+                    title: "Player".into(),
+                    subtitle: None,
+                    image_ref: None,
+                    stats: vec![],
+                },
+                MetadataGroup::IconStrip {
+                    title: "Weapons".into(),
+                    items: vec![MetadataIconItem {
+                        label: "AK-47".into(),
+                        icon_ref: None,
+                        value: None,
+                    }],
+                },
+                MetadataGroup::Stats {
+                    title: "Match".into(),
+                    stats: vec![],
+                },
+                MetadataGroup::KeyValues {
+                    title: "Info".into(),
+                    entries: vec![],
+                },
+            ]),
+            facets: FieldUpdate::Set(vec![StoredFacet {
+                key: "map".into(),
+                label: "Map".into(),
+                value: "de_mirage".into(),
+                value_label: "Mirage".into(),
+            }]),
+        },
+    ];
+    for op in &all_ops {
+        let val = serde_json::to_value(op).unwrap();
+        let tag = val["op"].as_str().unwrap();
+        let needle = format!("op: \"{tag}\";");
+        assert!(
+            dts.contains(&needle),
+            "index.d.ts must declare StepOutputOp variant with `{needle}`"
+        );
+    }
+
+    // 6. MetadataGroup discriminated by `kind` across all 4 variants.
+    for kind in ["portrait", "icon_strip", "stats", "key_values"] {
+        let needle = format!("kind: \"{kind}\";");
+        assert!(
+            dts.contains(&needle),
+            "index.d.ts must declare MetadataGroup variant with `{needle}`"
+        );
+    }
+
+    // 7. MarkerKindDef uses `category: string;` and non-privileged settings controls exclude `secret` / `workflow_action`.
+    assert!(dts.contains("export interface MarkerKindDef"));
+    assert!(dts.contains("category: string;"));
+    let ctrl_start = dts
+        .find("export type VolunteerSettingsControlKind")
+        .expect("VolunteerSettingsControlKind must exist");
+    let ctrl_end = dts[ctrl_start..].find(';').unwrap();
+    let ctrl_decl = &dts[ctrl_start..ctrl_start + ctrl_end];
+    for allowed in [
+        "\"toggle\"",
+        "\"checkbox_group\"",
+        "\"select\"",
+        "\"text\"",
+        "\"info_list\"",
+        "\"form_group\"",
+        "\"help_link\"",
+    ] {
+        assert!(
+            ctrl_decl.contains(allowed),
+            "VolunteerSettingsControlKind missing {allowed}: {ctrl_decl}"
+        );
+    }
+    for forbidden in ["\"secret\"", "\"workflow_action\""] {
+        assert!(
+            !ctrl_decl.contains(forbidden),
+            "VolunteerSettingsControlKind must NOT advertise privileged control {forbidden}: {ctrl_decl}"
+        );
+    }
+}
+
+#[test]
+fn parity_fixtures_validate_bundled_cs2_and_volunteer_quickstart_manifests() {
+    // Bundled CS2 manifest passes BundledFirstParty and fails LocalUnreviewed.
+    let cs2_manifest_raw = std::fs::read_to_string(
+        repo_root().join("apps/clipline-app/plugin-seeds/cs2/clipline-plugin.json"),
+    )
+    .expect("read bundled cs2 manifest");
+    WorkerPluginManifest::from_json(
+        &cs2_manifest_raw,
+        PluginTrust::BundledFirstParty,
+        &HostPresentationCapabilities::for_first_party(CS2_ID),
+    )
+    .expect("bundled cs2 manifest must validate under BundledFirstParty");
+    assert!(
+        WorkerPluginManifest::from_json(
+            &cs2_manifest_raw,
+            PluginTrust::LocalUnreviewed,
+            &HostPresentationCapabilities::none_for_local(),
+        )
+        .is_err(),
+        "bundled cs2 manifest must be rejected under LocalUnreviewed (reserved id + native workflows)"
+    );
+
+    // Volunteer quickstart manifest documented in README.md must validate under LocalUnreviewed.
+    let readme = std::fs::read_to_string(sdk_dir().join("README.md"))
+        .expect("read sdk/plugin-sdk/README.md");
+    assert!(
+        readme.contains("clipline-plugin-test"),
+        "README must document the clipline-plugin-test CLI runner"
+    );
+    assert!(
+        readme.contains("auth"),
+        "README must include an auth-stripped .jsonl capture recipe"
+    );
+
+    let marker = "```json clipline-plugin.json";
+    let start = readme
+        .find(marker)
+        .expect("README must include a ```json clipline-plugin.json volunteer quickstart block")
+        + marker.len();
+    let rest = &readme[start..];
+    let end = rest
+        .find("```")
+        .expect("closing fence for volunteer quickstart manifest");
+    let quickstart_json = rest[..end].trim();
+    let manifest = WorkerPluginManifest::from_json(
+        quickstart_json,
+        PluginTrust::LocalUnreviewed,
+        &HostPresentationCapabilities::none_for_local(),
+    )
+    .expect("volunteer quickstart manifest in README.md must validate under LocalUnreviewed");
+    assert_eq!(manifest.game_key, CS2_ID);
+    assert_ne!(manifest.id, CS2_ID);
+}
