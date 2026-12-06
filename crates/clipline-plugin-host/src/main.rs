@@ -103,7 +103,7 @@ fn run_worker() -> Result<(), String> {
                 loop_iteration_limit: None,
                 ..RuntimeConfig::default()
             };
-            let rt = match PluginRuntime::load(
+            let rt = match PluginRuntime::load_with_console(
                 &plugin_id,
                 &plugin_version,
                 &bundle_js,
@@ -113,14 +113,14 @@ fn run_worker() -> Result<(), String> {
                 config,
             ) {
                 Ok(rt) => rt,
-                Err(err) => {
+                Err((err, console)) => {
                     let _ = send_message(
                         &mut writer,
                         &WorkerMessage::Error {
                             req_id: None,
                             session_generation,
                             message: err.clone(),
-                            console: Vec::new(),
+                            console,
                         },
                     );
                     return Err(err);
@@ -137,6 +137,7 @@ fn run_worker() -> Result<(), String> {
                     plugin_id,
                     plugin_version,
                     initial_state_json,
+                    console: rt.init_console().to_vec(),
                 },
             )?;
             (session_generation, rt)

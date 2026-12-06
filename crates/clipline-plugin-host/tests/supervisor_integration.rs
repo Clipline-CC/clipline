@@ -104,7 +104,7 @@ fn real_child_handshake_step_and_clean_shutdown() {
         .expect("read ready")
         .expect("worker emitted ready");
     let ready: WorkerMessage = serde_json::from_str(&ready_line).expect("parse ready");
-    let state0 = validate_ready(&ready, 1, "cs2", "1.0.0").expect("valid ready");
+    let (state0, _) = validate_ready(&ready, 1, "cs2", "1.0.0").expect("valid ready");
     assert_eq!(state0.get(), r#"{"kills":0}"#);
 
     let step = HostMessage::Step {
@@ -439,6 +439,7 @@ fn windows_supported_job_launch_enforces_all_restrictions_before_js_runs() {
     let ready: WorkerMessage = serde_json::from_str(&ready_line).unwrap();
     let mut state = validate_ready(&ready, 1, "cs2", "1.0.0")
         .unwrap()
+        .0
         .get()
         .to_string();
 
