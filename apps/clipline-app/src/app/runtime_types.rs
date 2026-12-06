@@ -228,6 +228,7 @@ pub(crate) fn preserve_backend_owned_settings_fields(settings: &mut AppSettings,
     settings.osu = backend.osu.clone();
     settings.games.ignored_steam_games = backend.games.ignored_steam_games.clone();
     settings.games.cs2_gsi = backend.games.cs2_gsi.clone();
+    settings.games.dev_plugin = backend.games.dev_plugin.clone();
     settings.cursor_overlay_prompt_answered = backend.cursor_overlay_prompt_answered;
 }
 
@@ -247,7 +248,8 @@ pub(crate) fn active_game_still_configured(settings: &AppSettings, active: Optio
         return false;
     }
     match &active.identity {
-        crate::game_identity::GameIdentity::BuiltInPlugin(_) => {
+        crate::game_identity::GameIdentity::BuiltInPlugin(_)
+        | crate::game_identity::GameIdentity::LocalPlugin { .. } => {
             crate::games::built_in_game_still_configured(&settings.games, &active.identity)
         }
         crate::game_identity::GameIdentity::Custom(id) => settings

@@ -7,7 +7,9 @@ mod webview_memory;
 
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub(crate) use credential_store::{
@@ -22,7 +24,8 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    GetDiskFreeSpaceExW, GetFinalPathNameByHandleW, MoveFileExW, FILE_FLAG_OPEN_REPARSE_POINT,
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, VOLUME_NAME_DOS,
 };
 use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact, SetProcessWorkingSetSizeEx};
 use windows_sys::Win32::System::Registry::{
@@ -535,6 +538,38 @@ pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Open a file without following a leaf symlink/reparse point. Callers should
+/// inspect the opened handle's metadata (`is_link_or_reparse_point`) and
+/// `final_path_from_handle` before trusting the bytes.
+pub(crate) fn open_file_no_reparse(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+/// Query the kernel's final resolved DOS path for an already-opened file handle.
+pub(crate) fn final_path_from_handle(file: &std::fs::File) -> std::io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+
+    let handle = file.as_raw_handle() as HANDLE;
+    // First call with empty buffer returns required UTF-16 length including NUL.
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, VOLUME_NAME_DOS) };
+    if needed == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut buf = vec![0u16; needed as usize];
+    let written = unsafe {
+        GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), needed, VOLUME_NAME_DOS)
+    };
+    if written == 0 || written >= needed {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(
+        &buf[..written as usize],
+    )))
 }
 
 fn last_error(context: String) -> String {

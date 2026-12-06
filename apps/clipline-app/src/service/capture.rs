@@ -735,6 +735,7 @@ mod slice_tests {
                 active_game: Some(ActiveGame {
                     identity,
                     name: "Game".into(),
+                    exe_name: None,
                     exe_path: None,
                     process_id: None,
                     process_creation_time: None,

@@ -84,6 +84,7 @@ tauri-build = { version = "2", features = [] }
 base64 = "0.22"
 shiguredo_opus = { workspace = true }
 boa_engine = "0.21.1"
+clipline-plugin-protocol = { path = "../../crates/clipline-plugin-protocol" }
 clipline-storage = { path = "../../crates/clipline-storage" }
 clipline-test-utils = { path = "../../crates/clipline-test-utils" }
 httpmock = { workspace = true }

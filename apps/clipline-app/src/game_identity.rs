@@ -2,12 +2,9 @@
 
 use std::collections::HashSet;
 
-pub const LEAGUE_OF_LEGENDS_ID: &str = "league_of_legends";
-pub const VALORANT_ID: &str = "valorant";
-pub const CS2_ID: &str = "cs2";
-pub const OSU_ID: &str = "osu";
-
-const BUILT_IN_IDS: &[&str] = &[LEAGUE_OF_LEGENDS_ID, VALORANT_ID, CS2_ID, OSU_ID];
+pub use clipline_plugin_protocol::ids::{
+    reserved_built_in_id as built_in_id, CS2_ID, LEAGUE_OF_LEGENDS_ID, OSU_ID, VALORANT_ID,
+};
 const CUSTOM_PREFIX: &str = "custom-";
 const MIGRATED_PREFIX: &str = "custom-migrated-";
 const MAX_CUSTOM_ID_LEN: usize = 96;
@@ -15,6 +12,10 @@ const MAX_CUSTOM_ID_LEN: usize = 96;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GameIdentity {
     BuiltInPlugin(&'static str),
+    LocalPlugin {
+        producer_id: String,
+        game_key: String,
+    },
     Custom(String),
     DiscoveredSteam { app_id: u32, id: String },
 }
@@ -22,6 +23,13 @@ pub enum GameIdentity {
 impl GameIdentity {
     pub fn built_in_plugin(id: &str) -> Option<Self> {
         built_in_id(id).map(Self::BuiltInPlugin)
+    }
+
+    pub fn local_plugin(producer_id: impl Into<String>, game_key: impl Into<String>) -> Self {
+        Self::LocalPlugin {
+            producer_id: producer_id.into(),
+            game_key: game_key.into(),
+        }
     }
 
     pub fn custom(id: impl Into<String>) -> Self {
@@ -38,14 +46,26 @@ impl GameIdentity {
     pub fn id(&self) -> &str {
         match self {
             Self::BuiltInPlugin(id) => id,
+            Self::LocalPlugin { producer_id, .. } => producer_id,
             Self::Custom(id) => id,
             Self::DiscoveredSteam { id, .. } => id,
         }
     }
 
-    pub fn plugin_id(&self) -> Option<&'static str> {
+    /// Game attribution ID persisted to `clipline-session.json` so Library and
+    /// Cloud attribute local-plugin clips to their canonical `game_key` (e.g.
+    /// `"cs2"`) while `.markers.json` keeps the volunteer's `producer_id`.
+    pub fn session_game_id(&self) -> &str {
+        match self {
+            Self::LocalPlugin { game_key, .. } => game_key,
+            _ => self.id(),
+        }
+    }
+
+    pub fn plugin_id(&self) -> Option<&str> {
         match self {
             Self::BuiltInPlugin(id) => Some(*id),
+            Self::LocalPlugin { producer_id, .. } => Some(producer_id.as_str()),
             Self::Custom(_) => None,
             Self::DiscoveredSteam { .. } => None,
         }
@@ -53,17 +73,10 @@ impl GameIdentity {
 
     pub fn is_built_in_plugin(&self, id: &str) -> bool {
         matches!(
-            (self.plugin_id(), built_in_id(id)),
-            (Some(actual), Some(expected)) if actual == expected
+            (self, built_in_id(id)),
+            (Self::BuiltInPlugin(actual), Some(expected)) if *actual == expected
         )
     }
-}
-
-pub fn built_in_id(id: &str) -> Option<&'static str> {
-    BUILT_IN_IDS
-        .iter()
-        .copied()
-        .find(|built_in| *built_in == id)
 }
 
 pub fn validate_custom_game_id(id: &str) -> Result<(), String> {

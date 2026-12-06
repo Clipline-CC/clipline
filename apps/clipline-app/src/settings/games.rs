@@ -48,6 +48,24 @@ impl From<GameRecordingMode> for crate::service::RecordingMode {
     }
 }
 
+impl From<clipline_plugin_protocol::ManifestRecordingMode> for GameRecordingMode {
+    fn from(value: clipline_plugin_protocol::ManifestRecordingMode) -> Self {
+        match value {
+            clipline_plugin_protocol::ManifestRecordingMode::FullSession => Self::FullSession,
+            clipline_plugin_protocol::ManifestRecordingMode::ReplaysOnly => Self::ReplaysOnly,
+        }
+    }
+}
+
+impl From<GameRecordingMode> for clipline_plugin_protocol::ManifestRecordingMode {
+    fn from(value: GameRecordingMode) -> Self {
+        match value {
+            GameRecordingMode::FullSession => Self::FullSession,
+            GameRecordingMode::ReplaysOnly => Self::ReplaysOnly,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GamePluginSettings {
     #[serde(default = "default_enabled")]
@@ -187,8 +205,9 @@ pub fn validate_worker_init_frame_fit(
         plugin_version: package.manifest.version.clone(),
         bundle_js: package.bundle_js.clone(),
         settings_json,
-        // Worst-case decimal width so runtime timestamps/seeds can never be larger.
-        now_unix_ms: i64::MAX,
+        // Worst-case decimal width (`i64::MIN` has 20 chars including `-`) so
+        // runtime timestamps/seeds can never encode wider than this check.
+        now_unix_ms: i64::MIN,
         rng_seed: u64::MAX,
     };
     clipline_plugin_protocol::encode_init_frame(&init).map(|_| ())
@@ -316,6 +335,32 @@ pub struct GameSettings {
     /// only the CS2 setup commands change it; UI saves preserve it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cs2_gsi: Option<Cs2GsiSettings>,
+    /// Developer Mode local plugin folder settings and approved permission
+    /// snapshot. Backend-owned: only Developer Mode commands edit it; UI saves
+    /// preserve it.
+    #[serde(default, skip_serializing_if = "DeveloperPluginSettings::is_default")]
+    pub dev_plugin: DeveloperPluginSettings,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeveloperPluginSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub override_bundled_cs2: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_permissions: Option<crate::dev_plugins::PluginPermissionSnapshot>,
+}
+
+impl DeveloperPluginSettings {
+    pub fn is_default(&self) -> bool {
+        !self.enabled
+            && self.folder.is_none()
+            && !self.override_bundled_cs2
+            && self.approved_permissions.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -358,6 +403,10 @@ struct GameSettingsWire {
     /// Kept as raw JSON so a corrupt entry drops only itself.
     #[serde(default)]
     cs2_gsi: Option<serde_json::Value>,
+    /// Kept as raw JSON so a corrupt entry degrades to default without
+    /// quarantining the entire settings file.
+    #[serde(default)]
+    dev_plugin: Option<serde_json::Value>,
 }
 
 impl Default for GameSettings {
@@ -371,6 +420,7 @@ impl Default for GameSettings {
             custom_games: Vec::new(),
             ignored_steam_games: Vec::new(),
             cs2_gsi: None,
+            dev_plugin: DeveloperPluginSettings::default(),
         }
     }
 }
@@ -398,6 +448,10 @@ impl<'de> Deserialize<'de> for GameSettings {
             cs2_gsi: wire
                 .cs2_gsi
                 .and_then(|value| serde_json::from_value(value).ok()),
+            dev_plugin: wire
+                .dev_plugin
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or_default(),
         })
     }
 }
@@ -443,6 +497,10 @@ impl GameSettings {
         let cs2_gsi = obj
             .get("cs2_gsi")
             .and_then(|v| serde_json::from_value::<Cs2GsiSettings>(v.clone()).ok());
+        let dev_plugin = obj
+            .get("dev_plugin")
+            .and_then(|v| serde_json::from_value::<DeveloperPluginSettings>(v.clone()).ok())
+            .unwrap_or_default();
         let mut plugins = BTreeMap::new();
         if let Some(plugin_map) = obj.get("plugins").and_then(serde_json::Value::as_object) {
             for (plugin_id, raw_entry) in plugin_map {
@@ -460,6 +518,7 @@ impl GameSettings {
             custom_games,
             ignored_steam_games,
             cs2_gsi,
+            dev_plugin,
         }
     }
 

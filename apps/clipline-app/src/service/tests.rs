@@ -635,6 +635,7 @@ fn clips_dir_resolved_with_probe(
                 )
                 .unwrap(),
                 name: "League of Legends".into(),
+                exe_name: None,
                 exe_path: None,
                 process_id: None,
                 process_creation_time: None,
@@ -654,6 +655,7 @@ fn clips_dir_resolved_with_probe(
             )
             .unwrap(),
             name: "League of Legends".into(),
+            exe_name: None,
             exe_path: None,
             process_id: None,
             process_creation_time: None,
@@ -674,6 +676,28 @@ fn clips_dir_resolved_with_probe(
     }
 
     #[test]
+    fn session_game_metadata_writes_game_key_for_local_plugin_identity() {
+        let dir = TestDir::new("clipline-service", "local-plugin-session-meta");
+        let game = ActiveGame {
+            identity: crate::game_identity::GameIdentity::local_plugin("my_cs2_tracker", "cs2"),
+            name: "Counter-Strike 2".into(),
+            exe_name: Some("cs2.exe".into()),
+            exe_path: None,
+            process_id: None,
+            process_creation_time: None,
+        };
+
+        write_session_game_meta(dir.path(), Some(&game), None);
+
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join(SESSION_META_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(value["id"], "cs2");
+        assert_eq!(value["name"], "Counter-Strike 2");
+        assert_eq!(game.identity.plugin_id(), Some("my_cs2_tracker"));
+    }
+
+    #[test]
     fn session_game_metadata_late_queue_preserves_unowned_session_fields() {
         let dir = TestDir::new("clipline-service", "league-session-lossless");
         std::fs::write(
@@ -687,6 +711,7 @@ fn clips_dir_resolved_with_probe(
             )
             .unwrap(),
             name: "League of Legends".into(),
+            exe_name: None,
             exe_path: None,
             process_id: None,
             process_creation_time: None,
@@ -736,6 +761,7 @@ fn clips_dir_resolved_with_probe(
                     crate::game_plugins::LEAGUE_OF_LEGENDS_ID,
                 ),
                 name: "Community game".into(),
+                exe_name: None,
                 exe_path: None,
                 process_id: None,
                 process_creation_time: None,
@@ -1621,6 +1647,7 @@ fn clips_dir_resolved_with_probe(
         let game = ActiveGame {
             identity: crate::game_identity::GameIdentity::custom("test-game"),
             name: "Test game".into(),
+            exe_name: None,
             exe_path: None,
             process_id: None,
             process_creation_time: None,

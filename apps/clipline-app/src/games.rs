@@ -430,11 +430,24 @@ fn find_best_steam_match<'a>(
 }
 
 pub fn built_in_game_still_configured(settings: &GameSettings, identity: &GameIdentity) -> bool {
+    built_in_game_still_configured_in_registry(
+        settings,
+        identity,
+        &game_plugins::registry(),
+    )
+}
+
+pub fn built_in_game_still_configured_in_registry(
+    settings: &GameSettings,
+    identity: &GameIdentity,
+    registry: &game_plugins::GameRegistry,
+) -> bool {
     let Some(id) = identity.plugin_id() else {
         return false;
     };
     settings.auto_detect
-        && game_plugins::all()
+        && registry
+            .profiles()
             .iter()
             .find(|plugin| plugin.id() == id)
             .is_some_and(|plugin| plugin.settings(settings).enabled)
@@ -444,7 +457,15 @@ fn detect_built_in_game_from_windows(
     settings: &GameSettings,
     windows: &[CapturableWindow],
 ) -> Option<DetectedGame> {
-    for plugin in game_plugins::all() {
+    detect_built_in_game_from_windows_in_registry(settings, windows, &game_plugins::registry())
+}
+
+pub(crate) fn detect_built_in_game_from_windows_in_registry(
+    settings: &GameSettings,
+    windows: &[CapturableWindow],
+    registry: &game_plugins::GameRegistry,
+) -> Option<DetectedGame> {
+    for plugin in registry.profiles() {
         let plugin_settings = plugin.settings(settings);
         if !plugin_settings.enabled {
             continue;
@@ -455,9 +476,10 @@ fn detect_built_in_game_from_windows(
             if let Some(path) = window.exe_path.as_deref() {
                 game_plugins::ensure_plugin_icon_cached(plugin.id(), path);
             }
+            let identity = GameIdentity::built_in_plugin(plugin.id())
+                .unwrap_or_else(|| GameIdentity::local_plugin(plugin.id(), plugin.game_key()));
             return Some(DetectedGame {
-                identity: GameIdentity::built_in_plugin(plugin.id())
-                    .expect("registered game plugin id is reserved"),
+                identity,
                 name: plugin.manifest.name.clone(),
                 hwnd: window.handle,
                 window_title: window.title.clone(),
@@ -775,6 +797,7 @@ mod tests {
             auto_detect_steam_launches: false,
             ignored_steam_games: Vec::new(),
             cs2_gsi: None,
+            dev_plugin: Default::default(),
             plugins: settings_with_all_plugins_disabled().plugins,
             custom_games: Vec::new(),
         }));
@@ -784,6 +807,7 @@ mod tests {
             auto_detect_steam_launches: false,
             ignored_steam_games: Vec::new(),
             cs2_gsi: None,
+            dev_plugin: Default::default(),
             plugins: settings_with_all_plugins_disabled().plugins,
             custom_games: vec![CustomGameSettings {
                 enabled: false,
@@ -971,6 +995,7 @@ mod tests {
             auto_detect_steam_launches: false,
             ignored_steam_games: Vec::new(),
             cs2_gsi: None,
+            dev_plugin: Default::default(),
             plugins: settings_with_league(false, GameRecordingMode::FullSession).plugins,
             custom_games: vec![game()],
         };
@@ -1235,6 +1260,7 @@ mod tests {
             auto_detect_steam_launches: true,
             ignored_steam_games: Vec::new(),
             cs2_gsi: None,
+            dev_plugin: Default::default(),
             plugins: settings_with_league(false, GameRecordingMode::FullSession).plugins,
             custom_games: Vec::new(),
         };
@@ -1834,5 +1860,81 @@ mod tests {
         )
         .expect("unrelated steam game fallback");
         assert_eq!(detected.identity.id(), "steam-427520");
+    }
+
+    #[test]
+    fn local_plugin_detection_matches_second_exe_without_panic_and_isolates_settings() {
+        let mut local_pkg = crate::game_plugins::bundled_cs2_worker_plugin();
+        local_pkg.trust = clipline_plugin_protocol::PluginTrust::LocalUnreviewed;
+        local_pkg.manifest.id = "volunteer_cs2_tracker".into();
+        local_pkg.manifest.game_key = crate::game_identity::CS2_ID.into();
+        local_pkg.manifest.default_enabled = true;
+        local_pkg.manifest.recording_mode =
+            clipline_plugin_protocol::ManifestRecordingMode::FullSession;
+        local_pkg.manifest.executable_names = vec!["other_launcher.exe".into(), "cs2.exe".into()];
+        local_pkg.manifest.presentation = None;
+
+        let reg = crate::game_plugins::GameRegistry::build_with_dev_override(
+            crate::game_plugins::default_native_profiles(),
+            vec![crate::game_plugins::bundled_cs2_worker_plugin()],
+            Some(local_pkg),
+            true,
+        )
+        .expect("override registry");
+
+        let cs2_win = window(
+            42,
+            "Counter-Strike 2",
+            "cs2.exe",
+            Some(r"C:\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe"),
+        );
+
+        // Enabling ONLY bundled `games.plugins.cs2` must NOT enable `volunteer_cs2_tracker`.
+        let mut settings = GameSettings::default();
+        settings.plugins.insert(
+            crate::game_identity::CS2_ID.into(),
+            crate::settings::GamePluginSettings {
+                enabled: true,
+                recording_mode: GameRecordingMode::ReplaysOnly,
+                review: Default::default(),
+                config: Default::default(),
+            },
+        );
+        assert!(
+            super::detect_built_in_game_from_windows_in_registry(
+                &settings,
+                std::slice::from_ref(&cs2_win),
+                &reg
+            )
+            .is_none(),
+            "local plugin defaults disabled and must not inherit games.plugins.cs2.enabled"
+        );
+
+        // Enabling `games.plugins.volunteer_cs2_tracker` (even with full_session saved)
+        // detects without panicking, carries LocalPlugin identity, and clamps ReplaysOnly.
+        settings.plugins.insert(
+            "volunteer_cs2_tracker".into(),
+            crate::settings::GamePluginSettings {
+                enabled: true,
+                recording_mode: GameRecordingMode::FullSession,
+                review: Default::default(),
+                config: Default::default(),
+            },
+        );
+        let detected =
+            super::detect_built_in_game_from_windows_in_registry(&settings, &[cs2_win], &reg)
+                .expect("volunteer plugin must detect cs2.exe without panicking");
+        assert_eq!(
+            detected.identity,
+            GameIdentity::local_plugin("volunteer_cs2_tracker", "cs2")
+        );
+        assert_eq!(detected.identity.plugin_id(), Some("volunteer_cs2_tracker"));
+        assert_eq!(detected.identity.session_game_id(), "cs2");
+        assert_eq!(detected.recording_mode, GameRecordingMode::ReplaysOnly);
+        assert!(super::built_in_game_still_configured_in_registry(
+            &settings,
+            &detected.identity,
+            &reg
+        ));
     }
 }

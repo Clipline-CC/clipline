@@ -589,6 +589,11 @@ fn typed_presentation_projection_preserves_league_osu_golden_keys_and_projects_w
 
 #[test]
 fn presentation_manifest_rejects_markup_bad_links_plaintext_secrets_and_cross_plugin_capabilities() {
+    let cs2_caps = HostPresentationCapabilities::for_first_party(CS2_ID);
+    let osu_caps = HostPresentationCapabilities::for_first_party(OSU_ID);
+    let league_caps = HostPresentationCapabilities::for_first_party(LEAGUE_OF_LEGENDS_ID);
+    let local_caps = HostPresentationCapabilities::none_for_local();
+
     // 1. Reject raw SVG/HTML markup in marker icon/glyph.
     let mut bad_svg = PresentationManifest::default();
     bad_svg.marker_kinds.insert(
@@ -601,7 +606,9 @@ fn presentation_manifest_rejects_markup_bad_links_plaintext_secrets_and_cross_pl
             rail: None,
         },
     );
-    assert!(bad_svg.validate("cs2", true).is_err());
+    assert!(bad_svg
+        .validate("cs2", PluginTrust::BundledFirstParty, &cs2_caps)
+        .is_err());
 
     // 2. Reject non-https help_link.
     let bad_link: PresentationManifest = serde_json::from_value(serde_json::json!({
@@ -616,7 +623,9 @@ fn presentation_manifest_rejects_markup_bad_links_plaintext_secrets_and_cross_pl
         }]
     }))
     .unwrap();
-    assert!(bad_link.validate("third_party_game", true).is_err());
+    assert!(bad_link
+        .validate("third_party_game", PluginTrust::LocalUnreviewed, &local_caps)
+        .is_err());
 
     // 3. Reject secret control bound to plaintext config.* (even for first-party plugins).
     let secret_in_config: PresentationManifest = serde_json::from_value(serde_json::json!({
@@ -631,8 +640,12 @@ fn presentation_manifest_rejects_markup_bad_links_plaintext_secrets_and_cross_pl
         }]
     }))
     .unwrap();
-    assert!(secret_in_config.validate("osu", false).is_err());
-    assert!(secret_in_config.validate("third_party_game", true).is_err());
+    assert!(secret_in_config
+        .validate("osu", PluginTrust::FirstPartyNative, &osu_caps)
+        .is_err());
+    assert!(secret_in_config
+        .validate("third_party_game", PluginTrust::LocalUnreviewed, &local_caps)
+        .is_err());
 
     // 4. Reject third-party worker referencing native workflow/status/bindings.
     let worker_native_action: PresentationManifest = serde_json::from_value(serde_json::json!({
@@ -648,7 +661,13 @@ fn presentation_manifest_rejects_markup_bad_links_plaintext_secrets_and_cross_pl
         }]
     }))
     .unwrap();
-    assert!(worker_native_action.validate("third_party_game", true).is_err());
+    assert!(worker_native_action
+        .validate("third_party_game", PluginTrust::LocalUnreviewed, &local_caps)
+        .is_err());
+    // Even if a local manifest spoofs id = "cs2", LocalUnreviewed trust denies native hooks.
+    assert!(worker_native_action
+        .validate(CS2_ID, PluginTrust::LocalUnreviewed, &cs2_caps)
+        .is_err());
 
     // 5. Reject cross-plugin native capability theft (CS2 invoking osu! workflow).
     let cross_plugin: PresentationManifest = serde_json::from_value(serde_json::json!({
@@ -663,7 +682,9 @@ fn presentation_manifest_rejects_markup_bad_links_plaintext_secrets_and_cross_pl
         }]
     }))
     .unwrap();
-    assert!(cross_plugin.validate("cs2", true).is_err());
+    assert!(cross_plugin
+        .validate("cs2", PluginTrust::BundledFirstParty, &cs2_caps)
+        .is_err());
 
     // 6. Allow third-party worker with non-secret config.* controls + https:// help_link.
     let valid_worker: PresentationManifest = serde_json::from_value(serde_json::json!({
@@ -686,7 +707,7 @@ fn presentation_manifest_rejects_markup_bad_links_plaintext_secrets_and_cross_pl
     }))
     .unwrap();
     valid_worker
-        .validate("third_party_game", true)
+        .validate("third_party_game", PluginTrust::LocalUnreviewed, &local_caps)
         .expect("valid non-secret config.* + https help_link allowed for worker plugin");
 
     // 7. Reject nested native bindings inside checkbox_group sections/items or unauthorized on_enable_workflow/row_notice_provider.
@@ -705,24 +726,40 @@ fn presentation_manifest_rejects_markup_bad_links_plaintext_secrets_and_cross_pl
         }]
     }))
     .unwrap();
-    assert!(nested_steal.validate("third_party_game", true).is_err());
-    assert!(nested_steal.validate("cs2", true).is_err());
+    assert!(nested_steal
+        .validate("third_party_game", PluginTrust::LocalUnreviewed, &local_caps)
+        .is_err());
+    assert!(nested_steal
+        .validate("cs2", PluginTrust::BundledFirstParty, &cs2_caps)
+        .is_err());
 
     let bad_enable_workflow: PresentationManifest = serde_json::from_value(serde_json::json!({
         "on_enable_workflow": "cs2_gsi_prompt_on_enable"
     }))
     .unwrap();
-    assert!(bad_enable_workflow.validate("third_party_game", true).is_err());
-    assert!(bad_enable_workflow.validate("osu", false).is_err());
-    assert!(bad_enable_workflow.validate("cs2", true).is_ok());
+    assert!(bad_enable_workflow
+        .validate("third_party_game", PluginTrust::LocalUnreviewed, &local_caps)
+        .is_err());
+    assert!(bad_enable_workflow
+        .validate("osu", PluginTrust::FirstPartyNative, &osu_caps)
+        .is_err());
+    assert!(bad_enable_workflow
+        .validate("cs2", PluginTrust::BundledFirstParty, &cs2_caps)
+        .is_ok());
 
     let bad_row_notice: PresentationManifest = serde_json::from_value(serde_json::json!({
         "row_notice_provider": "cs2_gsi_status"
     }))
     .unwrap();
-    assert!(bad_row_notice.validate("third_party_game", true).is_err());
-    assert!(bad_row_notice.validate("league_of_legends", false).is_err());
-    assert!(bad_row_notice.validate("cs2", true).is_ok());
+    assert!(bad_row_notice
+        .validate("third_party_game", PluginTrust::LocalUnreviewed, &local_caps)
+        .is_err());
+    assert!(bad_row_notice
+        .validate("league_of_legends", PluginTrust::FirstPartyNative, &league_caps)
+        .is_err());
+    assert!(bad_row_notice
+        .validate("cs2", PluginTrust::BundledFirstParty, &cs2_caps)
+        .is_ok());
 }
 
 #[test]
@@ -824,4 +861,137 @@ fn league_and_cs2_manifests_declare_search_facets_in_serialized_catalog() {
         .filter_map(|f| f["key"].as_str())
         .collect();
     assert_eq!(cs2_keys, vec!["map"]);
+}
+
+#[test]
+fn dev_override_replaces_bundled_cs2_injects_setup_clamps_replays_only_and_matches_all_exes() {
+    let mut local_pkg = bundled_cs2_worker_plugin();
+    local_pkg.trust = PluginTrust::LocalUnreviewed;
+    local_pkg.manifest.id = "volunteer_cs2_tracker".into();
+    local_pkg.manifest.game_key = CS2_ID.into();
+    local_pkg.manifest.default_enabled = true; // must be forced false by host
+    local_pkg.manifest.recording_mode =
+        clipline_plugin_protocol::ManifestRecordingMode::FullSession; // must be clamped to ReplaysOnly
+    local_pkg.manifest.executable_names = vec!["cs2_launcher.exe".into(), "cs2.exe".into()];
+    local_pkg.manifest.presentation = Some(
+        serde_json::from_value(serde_json::json!({
+            "settings_tabs": [{
+                "id": "options",
+                "label": "Options",
+                "controls": [{
+                    "type": "toggle",
+                    "binding": "config.track_aces",
+                    "label": "Track aces"
+                }]
+            }]
+        }))
+        .unwrap(),
+    );
+
+    // Without override_bundled_cs2, claiming cs2.exe is rejected as duplicate.
+    let no_override_err = GameRegistry::build_with_dev_override(
+        default_native_profiles(),
+        vec![bundled_cs2_worker_plugin()],
+        Some(local_pkg.clone()),
+        false,
+    )
+    .expect_err("without override, claiming cs2.exe must fail");
+    assert!(
+        no_override_err.contains("duplicate executable registration"),
+        "{no_override_err}"
+    );
+
+    // With override_bundled_cs2 == true, bundled CS2 is replaced cleanly.
+    let reg = GameRegistry::build_with_dev_override(
+        default_native_profiles(),
+        vec![bundled_cs2_worker_plugin()],
+        Some(local_pkg),
+        true,
+    )
+    .expect("override registry must build");
+
+    assert_eq!(
+        reg.owner_for_executable("cs2.exe"),
+        Some("volunteer_cs2_tracker")
+    );
+    assert_eq!(
+        reg.owner_for_executable("cs2_launcher.exe"),
+        Some("volunteer_cs2_tracker")
+    );
+    assert!(reg.worker_plugin(CS2_ID).is_none());
+
+    let catalog = reg.catalog();
+    for entry in &catalog {
+        if entry.id == "volunteer_cs2_tracker" {
+            assert!(entry.unreviewed_local);
+            assert!(!entry.default_enabled, "local plugin must default disabled");
+            assert!(entry.replays_only, "CS2 local override must be replays_only");
+            assert_eq!(entry.default_recording_mode, GameRecordingMode::ReplaysOnly);
+            let pres = entry.presentation.as_ref().expect("injected presentation");
+            assert_eq!(pres["on_enable_workflow"], "cs2_gsi_prompt_on_enable");
+            assert_eq!(pres["row_notice_provider"], "cs2_gsi_status");
+            let tab_ids: Vec<&str> = pres["settings_tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(tab_ids, vec!["cs2_gsi", "options"]);
+        } else {
+            assert!(
+                !entry.unreviewed_local,
+                "built-in {} must never be marked unreviewed_local",
+                entry.id
+            );
+        }
+    }
+
+    // WindowMatchRule must match cs2.exe even when it is SECOND in executable_names,
+    // and prefer cs2.exe over a secondary launcher window even if the launcher title is longer.
+    let local_profile = reg
+        .profiles()
+        .iter()
+        .find(|p| p.id() == "volunteer_cs2_tracker")
+        .expect("local profile");
+    let launcher_win = clipline_capture::windows::CapturableWindow {
+        handle: 88,
+        title: "Counter-Strike 2 Community Launcher — News & Matchmaking".into(),
+        exe_name: "cs2_launcher.exe".into(),
+        exe_path: None,
+        process_id: 1111,
+        pickable: true,
+    };
+    let cs2_win = clipline_capture::windows::CapturableWindow {
+        handle: 99,
+        title: "Counter-Strike 2".into(),
+        exe_name: "cs2.exe".into(),
+        exe_path: None,
+        process_id: 1234,
+        pickable: true,
+    };
+    let both_windows = [launcher_win.clone(), cs2_win];
+    let matched = local_profile
+        .match_window(&both_windows)
+        .expect("cs2.exe must match even when second in executable_names");
+    assert_eq!(
+        matched.exe_name, "cs2.exe",
+        "cs2.exe must take priority over a longer-titled secondary executable"
+    );
+    // When cs2.exe is not open, the other approved executable still matches.
+    let launcher_only = [launcher_win];
+    let fallback_matched = local_profile
+        .match_window(&launcher_only)
+        .expect("secondary approved executable matches when cs2.exe is absent");
+    assert_eq!(fallback_matched.exe_name, "cs2_launcher.exe");
+
+    // Removing/disabling restores bundled CS2 cleanly.
+    let restored = GameRegistry::build_with_dev_override(
+        default_native_profiles(),
+        vec![bundled_cs2_worker_plugin()],
+        None,
+        false,
+    )
+    .expect("restored registry");
+    assert_eq!(restored.owner_for_executable("cs2.exe"), Some(CS2_ID));
+    assert!(restored.worker_plugin("volunteer_cs2_tracker").is_none());
 }

@@ -711,6 +711,7 @@ fn supported_game_review_settings_default_to_current_enhanced_view() {
             auto_detect_steam_launches: false,
             ignored_steam_games: Vec::new(),
             cs2_gsi: None,
+            dev_plugin: Default::default(),
             plugins: BTreeMap::from([(
                 "league_of_legends".into(),
                 GamePluginSettings {
@@ -1744,6 +1745,7 @@ fn settings_round_trip_json() {
             auto_detect_steam_launches: false,
             ignored_steam_games: Vec::new(),
             cs2_gsi: None,
+            dev_plugin: Default::default(),
             plugins: BTreeMap::from([(
                 "league_of_legends".into(),
                 GamePluginSettings {
@@ -1783,6 +1785,7 @@ fn validation_rejects_custom_game_without_match_identity() {
             auto_detect_steam_launches: false,
             ignored_steam_games: Vec::new(),
             cs2_gsi: None,
+            dev_plugin: Default::default(),
             plugins: BTreeMap::new(),
             custom_games: vec![CustomGameSettings {
                 id: "custom-empty".into(),
@@ -2745,5 +2748,84 @@ fn game_plugin_config_startup_loader_recovers_from_exponent_overflow_and_deep_ne
     assert!(
         !broken.warnings.is_empty(),
         "syntactically invalid JSON must still trigger whole-file recovery"
+    );
+}
+
+#[test]
+fn dev_plugin_settings_load_leniently_preserve_on_save_and_invalidate_approval_on_backup_recovery()
+{
+    let dir = TestDir::new("clipline-settings", "dev-plugin-persistence");
+    let path = dir.path().join("settings.json");
+
+    // 1. Corrupt `dev_plugin` degrades cleanly without quarantining settings.json.
+    std::fs::write(
+        &path,
+        r#"{"hotkey":"F8","games":{"dev_plugin":{"enabled":"not-a-bool","approved_permissions":123}}}"#,
+    )
+    .unwrap();
+    let lenient = AppSettings::load_for_startup_from(&path);
+    assert!(
+        lenient.warnings.is_empty(),
+        "corrupt dev_plugin must not quarantine settings.json: {:?}",
+        lenient.warnings
+    );
+    assert_eq!(lenient.settings.hotkey, "F8");
+    assert_eq!(
+        lenient.settings.games.dev_plugin,
+        DeveloperPluginSettings::default()
+    );
+
+    // 2. Backend-owned preservation across ordinary Settings saves.
+    let approved_snapshot = crate::dev_plugins::PluginPermissionSnapshot {
+        canonical_folder_path: r"c:\plugins\my_cs2".into(),
+        producer_id: "my_cs2_tracker".into(),
+        game_key: "cs2".into(),
+        game_name: "Counter-Strike 2".into(),
+        telemetry_source: "cs2_gsi".into(),
+        executable_names: vec!["cs2.exe".into()],
+        remote_image_origins: vec![],
+        recording_mode: GameRecordingMode::ReplaysOnly,
+        override_bundled_cs2: true,
+    };
+    let mut backend = AppSettings::default();
+    backend.games.dev_plugin = DeveloperPluginSettings {
+        enabled: true,
+        folder: Some(r"C:\plugins\my_cs2".into()),
+        override_bundled_cs2: true,
+        approved_permissions: Some(approved_snapshot),
+    };
+    let mut ui_save = AppSettings {
+        hotkey: "F9".into(),
+        ..AppSettings::default()
+    };
+    crate::app::preserve_backend_owned_settings_fields(&mut ui_save, &backend);
+    assert_eq!(ui_save.games.dev_plugin, backend.games.dev_plugin);
+
+    // 3. Disable/remove followed by recovery from older approved backup MUST NOT
+    //    resurrect the revoked local plugin approval.
+    let recovery_path = dir.path().join("recovery-settings.json");
+    backend.save_to(&recovery_path).unwrap();
+    let mut disabled = backend.clone();
+    disabled.games.dev_plugin.enabled = false;
+    disabled.games.dev_plugin.approved_permissions = None;
+    // Second save rotates the older approved settings into `recovery-settings.json.bak`.
+    disabled.save_to(&recovery_path).unwrap();
+    // Corrupt primary so startup falls back to `.bak`.
+    std::fs::write(&recovery_path, "{not valid json").unwrap();
+
+    let recovered = AppSettings::load_for_startup_from(&recovery_path);
+    assert!(recovered.recovered_from_backup);
+    assert!(
+        recovered.settings.games.dev_plugin.enabled,
+        "backup preferences remain visible for inspection"
+    );
+    assert!(
+        recovered
+            .settings
+            .games
+            .dev_plugin
+            .approved_permissions
+            .is_none(),
+        "backup recovery MUST invalidate approved_permissions so revoked local plugins never auto-activate"
     );
 }
