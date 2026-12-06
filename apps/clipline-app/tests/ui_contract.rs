@@ -9926,6 +9926,38 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
                 renderReviewSideRail(osuClip);
                 const osuRailImg = els["review-side-rail-list"].querySelectorAll("img")[0].src;
 
+                // Review event rail with manifest remote event_rail.icons + actor_icons -> both DOM <img> sinks use mode=fetch.
+                gamePlugins.push({
+                    id: "remote_rail_game",
+                    name: "Remote Rail Game",
+                    icon: manifestDataIcon,
+                    presentation: {
+                        marker_kinds: {
+                            BossKill: { category: "objective", label: "Boss", rail: { layout: "actor_event", allegiance: "enemy" } }
+                        },
+                        event_rail: {
+                            enabled: true,
+                            title: "Boss events",
+                            icons: { BossKill: "https://assets.ppy.sh/icons/boss.png" },
+                            actor_icons: [{ match: "BossUnit", name: "Boss", asset: "https://assets.ppy.sh/icons/actor.png" }]
+                        }
+                    }
+                });
+                const remoteRailClip = {
+                    path: "C:\\clips\\boss.mp4",
+                    name: "boss.mp4",
+                    duration_s: 120,
+                    size_mb: 10,
+                    modified_unix: 1700000000,
+                    game: { id: "remote_rail_game", name: "Remote Rail Game" },
+                    markers: {
+                        markers: [{ t_s: 20, kind: "BossKill", actor: "BossUnit", involves_local_player: true }]
+                    }
+                };
+                globalThis.currentClip = remoteRailClip;
+                renderReviewSideRail(remoteRailClip);
+                const remoteEventRailImgs = els["review-side-rail-list"].querySelectorAll("img").map((i) => i.src);
+
                 // Offline interval-only plugin review & search (zero markers, no network).
                 const intervalOnlyClip = {
                     path: "C:\\clips\\intervals.mp4",
@@ -10011,6 +10043,7 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
                     glyphTextAfterError,
                     pluginMetaImgs,
                     osuRailImg,
+                    remoteEventRailImgs,
                     intervalSearchText: intervalCardPreview.searchText,
                     intervalRailMode,
                     intervalRailImg,
@@ -10061,6 +10094,13 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
     assert_eq!(
         v["osuRailImg"],
         "http://clipline-img.localhost/img?scope=osu&mode=fetch&url=https%3A%2F%2Fassets.ppy.sh%2Fbeatmaps%2F555%2Fcovers%2Flist.jpg"
+    );
+    assert_eq!(
+        v["remoteEventRailImgs"],
+        serde_json::json!([
+            "http://clipline-img.localhost/img?scope=remote_rail_game&mode=fetch&url=https%3A%2F%2Fassets.ppy.sh%2Ficons%2Factor.png",
+            "http://clipline-img.localhost/img?scope=remote_rail_game&mode=fetch&url=https%3A%2F%2Fassets.ppy.sh%2Ficons%2Fboss.png"
+        ])
     );
     assert_eq!(v["intervalSearchText"], "overtime mirage");
     assert_eq!(v["intervalRailMode"], "intervals");

@@ -2211,7 +2211,7 @@ const PlayerCore = (() => {
     return slot;
   };
 
-  const eventRailActorIconSlot = (name, presentation) => {
+  const eventRailActorIconSlot = (name, presentation, options = {}) => {
     const rawName = String(name || "").trim();
     const actorIcons = presentation
       && presentation.event_rail
@@ -2219,13 +2219,15 @@ const PlayerCore = (() => {
       ? presentation.event_rail.actor_icons
       : [];
     if (!rawName || !actorIcons.length) return null;
+    const proxyUrl = options && typeof options.proxyUrl === "function" ? options.proxyUrl : undefined;
     for (const config of actorIcons) {
       if (!config || typeof config !== "object") continue;
       const prefix = String(config.prefix || "").trim();
       const exact = String(config.match || "").trim();
       const matches = exact ? rawName === exact : prefix && rawName.startsWith(prefix);
       if (!matches) continue;
-      const asset = String(config.asset || "").trim();
+      const rawAsset = String(config.asset || "").trim();
+      const asset = resolveImageRef(rawAsset, { sink: "img", proxyUrl });
       const displayName = String(config.name || rawName).trim();
       if (!asset || !displayName) return null;
       return {
@@ -2435,7 +2437,9 @@ const PlayerCore = (() => {
       label,
       text: markerEventText(marker, presentation),
     };
-    const icon = eventRailIcon(kind, presentation);
+    const proxyUrl = options && typeof options.proxyUrl === "function" ? options.proxyUrl : undefined;
+    const rawIcon = eventRailIcon(kind, presentation);
+    const icon = rawIcon ? resolveImageRef(rawIcon, { sink: "img", proxyUrl }) : "";
     if (icon) item.icon = icon;
 
     const railLayout = String(railConfig.layout || "").trim();
@@ -2450,7 +2454,7 @@ const PlayerCore = (() => {
       }
     } else if (railLayout === "actor_event" && item.icon) {
       const actor = participantSlot(marker && marker.actor, summary, presentation, options)
-        || eventRailActorIconSlot(marker && marker.actor, presentation);
+        || eventRailActorIconSlot(marker && marker.actor, presentation, options);
       item.layout = "actor_event";
       if (actor) {
         item.allegiance = eventAllegiance(summary, actor, railConfig);

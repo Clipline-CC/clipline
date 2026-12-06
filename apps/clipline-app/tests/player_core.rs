@@ -3752,7 +3752,7 @@ fn game_event_rail_item_formats_duel_with_data_dragon_portraits() {
           marker_kinds: {
             ChampionKill: {
               category: 'kill',
-              icon: 'data:image/png;base64,kill-icon',
+              icon: 'data:image/png;base64,a2lsbA==',
               rail: { layout: 'duel', allegiance: 'friendly' }
             }
           }
@@ -3767,7 +3767,7 @@ fn game_event_rail_item_formats_duel_with_data_dragon_portraits() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'ChampionKill', actor: 'dain', victim: 'Soupmaster', t_s: 162 }, RAIL_SUMMARY, RAIL_PRESENTATION, RAIL_OPTIONS)"
         ),
-        r#"{"layout":"duel","kind":"ChampionKill","category":"kill","allegiance":"friendly","label":"Champion Kill","text":"Champion Kill · dain","icon":"data:image/png;base64,kill-icon","actor":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Nautilus.png","initials":"DA","local":true},"victim":{"name":"Soupmaster","champion":"Ahri","team":"CHAOS","assetKey":"Ahri","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Ahri.png","initials":"SO","local":false}}"#
+        r#"{"layout":"duel","kind":"ChampionKill","category":"kill","allegiance":"friendly","label":"Champion Kill","text":"Champion Kill · dain","icon":"data:image/png;base64,a2lsbA==","actor":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Nautilus.png","initials":"DA","local":true},"victim":{"name":"Soupmaster","champion":"Ahri","team":"CHAOS","assetKey":"Ahri","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Ahri.png","initials":"SO","local":false}}"#
     );
 }
 
@@ -3788,7 +3788,7 @@ fn game_event_rail_item_marks_deaths_enemy() {
           marker_kinds: {
             ChampionDeath: {
               category: 'death',
-              icon: 'data:image/png;base64,death-icon',
+              icon: 'data:image/png;base64,ZGVhdGg=',
               rail: { layout: 'duel', allegiance: 'enemy' }
             }
           }
@@ -3803,7 +3803,7 @@ fn game_event_rail_item_marks_deaths_enemy() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'ChampionDeath', actor: 'Kcrystal', victim: 'dain', t_s: 160 }, DEATH_SUMMARY, DEATH_PRESENTATION, DEATH_OPTIONS)"
         ),
-        r#"{"layout":"duel","kind":"ChampionDeath","category":"death","allegiance":"enemy","label":"Champion Death","text":"Champion Death · Kcrystal","icon":"data:image/png;base64,death-icon","actor":{"name":"Kcrystal","champion":"Zed","team":"CHAOS","assetKey":"Zed","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Zed.png","initials":"KC","local":false},"victim":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Nautilus.png","initials":"DA","local":true}}"#
+        r#"{"layout":"duel","kind":"ChampionDeath","category":"death","allegiance":"enemy","label":"Champion Death","text":"Champion Death · Kcrystal","icon":"data:image/png;base64,ZGVhdGg=","actor":{"name":"Kcrystal","champion":"Zed","team":"CHAOS","assetKey":"Zed","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Zed.png","initials":"KC","local":false},"victim":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Nautilus.png","initials":"DA","local":true}}"#
     );
 }
 
@@ -3824,13 +3824,13 @@ fn game_event_rail_item_prefers_event_rail_icons_over_timeline_marker_icons() {
           marker_kinds: {
             ChampionDeath: {
               category: 'death',
-              icon: 'data:image/png;base64,timeline-death',
+              icon: 'data:image/png;base64,dGltZWxpbmU=',
               rail: { layout: 'duel', allegiance: 'enemy' }
             }
           },
           event_rail: {
             icons: {
-              ChampionDeath: 'data:image/png;base64,rail-death'
+              ChampionDeath: 'data:image/png;base64,cmFpbA=='
             }
           }
         };
@@ -3843,7 +3843,7 @@ fn game_event_rail_item_prefers_event_rail_icons_over_timeline_marker_icons() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'ChampionDeath', actor: 'Kcrystal', victim: 'dain', t_s: 160 }, RAIL_ICON_SUMMARY, RAIL_ICON_PRESENTATION, {})"
         ),
-        r#"{"layout":"duel","kind":"ChampionDeath","category":"death","allegiance":"enemy","label":"Champion Death","text":"Champion Death · Kcrystal","icon":"data:image/png;base64,rail-death","actor":{"name":"Kcrystal","champion":"Zed","team":"CHAOS","assetKey":"Zed","initials":"KC","local":false},"victim":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","initials":"DA","local":true}}"#
+        r#"{"layout":"duel","kind":"ChampionDeath","category":"death","allegiance":"enemy","label":"Champion Death","text":"Champion Death · Kcrystal","icon":"data:image/png;base64,cmFpbA==","actor":{"name":"Kcrystal","champion":"Zed","team":"CHAOS","assetKey":"Zed","initials":"KC","local":false},"victim":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","initials":"DA","local":true}}"#
     );
 }
 
@@ -3864,7 +3864,7 @@ fn game_event_rail_item_uses_manifest_rail_layout_and_allegiance() {
           marker_kinds: {
             CustomElimination: {
               category: 'kill',
-              icon: 'data:image/png;base64,custom-icon',
+              icon: 'data:image/png;base64,Y3VzdG9t',
               rail: {
                 layout: 'duel',
                 allegiance: 'actor_team'
@@ -3881,7 +3881,7 @@ fn game_event_rail_item_uses_manifest_rail_layout_and_allegiance() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'CustomElimination', actor: 'Kcrystal', victim: 'dain', t_s: 160 }, CUSTOM_RAIL_SUMMARY, CUSTOM_RAIL_PRESENTATION, {})"
         ),
-        r#"{"layout":"duel","kind":"CustomElimination","category":"kill","allegiance":"enemy","label":"Custom Elimination","text":"Custom Elimination · Kcrystal","icon":"data:image/png;base64,custom-icon","actor":{"name":"Kcrystal","champion":"Zed","team":"CHAOS","assetKey":"Zed","initials":"KC","local":false},"victim":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","initials":"DA","local":true}}"#
+        r#"{"layout":"duel","kind":"CustomElimination","category":"kill","allegiance":"enemy","label":"Custom Elimination","text":"Custom Elimination · Kcrystal","icon":"data:image/png;base64,Y3VzdG9t","actor":{"name":"Kcrystal","champion":"Zed","team":"CHAOS","assetKey":"Zed","initials":"KC","local":false},"victim":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","initials":"DA","local":true}}"#
     );
 }
 
@@ -3902,7 +3902,7 @@ fn game_event_rail_item_formats_actor_objectives_with_portrait_and_icon() {
           marker_kinds: {
             TurretKilled: {
               category: 'structure',
-              icon: 'data:image/png;base64,turret-icon',
+              icon: 'data:image/png;base64,dHVycmV0',
               rail: { layout: 'actor_event', allegiance: 'actor_team' }
             }
           }
@@ -3917,7 +3917,7 @@ fn game_event_rail_item_formats_actor_objectives_with_portrait_and_icon() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'TurretKilled', actor: 'Jinmee', t_s: 445 }, OBJECTIVE_SUMMARY, OBJECTIVE_PRESENTATION, OBJECTIVE_OPTIONS)"
         ),
-        r#"{"layout":"actor_event","kind":"TurretKilled","category":"structure","allegiance":"friendly","label":"Turret Killed","text":"Turret Killed · Jinmee","icon":"data:image/png;base64,turret-icon","actor":{"name":"Jinmee","champion":"Ezreal","team":"ORDER","assetKey":"Ezreal","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Ezreal.png","initials":"JI","local":false}}"#
+        r#"{"layout":"actor_event","kind":"TurretKilled","category":"structure","allegiance":"friendly","label":"Turret Killed","text":"Turret Killed · Jinmee","icon":"data:image/png;base64,dHVycmV0","actor":{"name":"Jinmee","champion":"Ezreal","team":"ORDER","assetKey":"Ezreal","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Ezreal.png","initials":"JI","local":false}}"#
     );
 }
 
@@ -3943,7 +3943,7 @@ fn game_event_rail_item_formats_herald_with_event_rail_icon() {
           },
           event_rail: {
             icons: {
-              HeraldKill: 'data:image/png;base64,herald-icon'
+              HeraldKill: 'data:image/png;base64,aGVyYWxk'
             }
           }
         };
@@ -3957,7 +3957,7 @@ fn game_event_rail_item_formats_herald_with_event_rail_icon() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'HeraldKill', actor: 'Jinmee', t_s: 812 }, HERALD_SUMMARY, HERALD_PRESENTATION, HERALD_OPTIONS)"
         ),
-        r#"{"layout":"actor_event","kind":"HeraldKill","category":"objective","allegiance":"friendly","label":"Herald Kill","text":"Herald Kill · Jinmee","icon":"data:image/png;base64,herald-icon","actor":{"name":"Jinmee","champion":"Ezreal","team":"ORDER","assetKey":"Ezreal","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Ezreal.png","initials":"JI","local":false}}"#
+        r#"{"layout":"actor_event","kind":"HeraldKill","category":"objective","allegiance":"friendly","label":"Herald Kill","text":"Herald Kill · Jinmee","icon":"data:image/png;base64,aGVyYWxk","actor":{"name":"Jinmee","champion":"Ezreal","team":"ORDER","assetKey":"Ezreal","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Ezreal.png","initials":"JI","local":false}}"#
     );
 }
 
@@ -3977,14 +3977,14 @@ fn game_event_rail_item_keeps_objective_icon_when_actor_is_not_a_participant() {
           marker_kinds: {
             TurretKilled: {
               category: 'structure',
-              icon: 'data:image/png;base64,turret-icon',
+              icon: 'data:image/png;base64,dHVycmV0',
               rail: { layout: 'actor_event', allegiance: 'actor_team' }
             }
           },
           event_rail: {
             actor_icons: [
-              { prefix: 'Minion_T100', name: 'Minion', asset: 'data:image/png;base64,minion-blue' },
-              { prefix: 'Minion_T200', name: 'Minion', asset: 'data:image/png;base64,minion-red' }
+              { prefix: 'Minion_T100', name: 'Minion', asset: 'data:image/png;base64,bWluaW9uQg==' },
+              { prefix: 'Minion_T200', name: 'Minion', asset: 'data:image/png;base64,bWluaW9uUg==' }
             ]
           }
         };
@@ -3997,7 +3997,7 @@ fn game_event_rail_item_keeps_objective_icon_when_actor_is_not_a_participant() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'TurretKilled', actor: 'Minion_T200LS29N0', t_s: 931 }, MINION_OBJECTIVE_SUMMARY, MINION_OBJECTIVE_PRESENTATION, {})"
         ),
-        r#"{"layout":"actor_event","kind":"TurretKilled","category":"structure","allegiance":"neutral","label":"Turret Killed","text":"Turret Killed · Minion_T200LS29N0","icon":"data:image/png;base64,turret-icon","actor":{"name":"Minion","asset":"data:image/png;base64,minion-red","initials":"MI","local":false}}"#
+        r#"{"layout":"actor_event","kind":"TurretKilled","category":"structure","allegiance":"neutral","label":"Turret Killed","text":"Turret Killed · Minion_T200LS29N0","icon":"data:image/png;base64,dHVycmV0","actor":{"name":"Minion","asset":"data:image/png;base64,bWluaW9uUg==","initials":"MI","local":false}}"#
     );
 }
 
@@ -4010,7 +4010,7 @@ fn game_event_rail_item_falls_back_without_participants() {
           marker_kinds: {
             ChampionKill: {
               category: 'kill',
-              icon: 'data:image/png;base64,kill-icon',
+              icon: 'data:image/png;base64,a2lsbA==',
               rail: { layout: 'duel', allegiance: 'friendly' }
             }
           }
@@ -4024,7 +4024,7 @@ fn game_event_rail_item_falls_back_without_participants() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'ChampionKill', actor: 'dain', victim: 'Soupmaster', t_s: 162 }, null, FALLBACK_PRESENTATION, {})"
         ),
-        r#"{"layout":"text","kind":"ChampionKill","category":"kill","allegiance":"friendly","label":"Champion Kill","text":"Champion Kill · dain","icon":"data:image/png;base64,kill-icon"}"#
+        r#"{"layout":"text","kind":"ChampionKill","category":"kill","allegiance":"friendly","label":"Champion Kill","text":"Champion Kill · dain","icon":"data:image/png;base64,a2lsbA=="}"#
     );
 }
 
@@ -7300,6 +7300,37 @@ fn m4_image_proxy_url_mask_sink_propagation_and_catalog_mode_rules() {
             };
             const resolvedIntervalRail = PlayerCore.resolveReviewRail(intervalOnlyClip, { proxyUrl: fetchProxy });
 
+            // Event rail icons + actor_icons route remote https URLs through proxyUrl and reject unsafe schemes.
+            const remoteEventRailPresentation = {
+                marker_kinds: {
+                    BossKill: {
+                        category: "objective",
+                        label: "Boss",
+                        rail: { layout: "actor_event", allegiance: "enemy" }
+                    }
+                },
+                event_rail: {
+                    enabled: true,
+                    icons: { BossKill: "https://assets.ppy.sh/icons/boss.png" },
+                    actor_icons: [
+                        { match: "BossUnit", name: "Boss", asset: "https://assets.ppy.sh/icons/actor.png" },
+                        { match: "BadUnit", name: "Bad", asset: "javascript:alert(1)" }
+                    ]
+                }
+            };
+            const remoteEventRailItem = PlayerCore.gameEventRailItem(
+                { t_s: 12, kind: "BossKill", actor: "BossUnit" },
+                null,
+                remoteEventRailPresentation,
+                { proxyUrl: fetchProxy }
+            );
+            const badActorRailItem = PlayerCore.gameEventRailItem(
+                { t_s: 15, kind: "BossKill", actor: "BadUnit" },
+                null,
+                remoteEventRailPresentation,
+                { proxyUrl: fetchProxy }
+            );
+
             // Catalog membership mode rules (never relies on plugin_presentation === null!).
             const catalog = [
                 { id: "acme_fps", presentation: null },
@@ -7338,6 +7369,9 @@ fn m4_image_proxy_url_mask_sink_propagation_and_catalog_mode_rules() {
                 resolvedMetaPortrait: resolvedMetaGroups[0].asset,
                 resolvedMetaStripItem: resolvedMetaGroups[1].items[0].asset,
                 resolvedIntervalCover: resolvedIntervalRail.items[0].coverUrl,
+                remoteEventRailIcon: remoteEventRailItem.icon,
+                remoteEventRailActorAsset: remoteEventRailItem.actor && remoteEventRailItem.actor.asset,
+                badActorRailSlot: badActorRailItem.actor || null,
                 galleryModeInstalled,
                 reviewModeInstalledNullPres,
                 reviewModeUninstalled,
@@ -7391,6 +7425,15 @@ fn m4_image_proxy_url_mask_sink_propagation_and_catalog_mode_rules() {
     assert_eq!(v["resolvedMetaPortrait"], v["pluginMetaPortrait"]);
     assert_eq!(v["resolvedMetaStripItem"], v["pluginMetaStripItem"]);
     assert_eq!(v["resolvedIntervalCover"], v["pluginIntervalImg"]);
+    assert_eq!(
+        v["remoteEventRailIcon"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fassets.ppy.sh%2Ficons%2Fboss.png"
+    );
+    assert_eq!(
+        v["remoteEventRailActorAsset"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fassets.ppy.sh%2Ficons%2Factor.png"
+    );
+    assert_eq!(v["badActorRailSlot"], serde_json::Value::Null);
     assert_eq!(v["galleryModeInstalled"], "cache");
     assert_eq!(v["reviewModeInstalledNullPres"], "fetch");
     assert_eq!(v["reviewModeUninstalled"], "cache");

@@ -1537,6 +1537,80 @@ pub(crate) fn collect_gallery_card_remote_image_url(
     None
 }
 
+/// Extract a manifest-declared `gallery.card.icon` asset URL (`src` or `url`),
+/// mirroring `PlayerCore.galleryCardIcon` (`type === "asset"`).
+pub(crate) fn manifest_gallery_card_asset_url(presentation: &serde_json::Value) -> Option<&str> {
+    let icon = presentation.pointer("/gallery/card/icon")?.as_object()?;
+    if icon.get("type").and_then(serde_json::Value::as_str).map(str::trim) != Some("asset") {
+        return None;
+    }
+    icon.get("src")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            icon.get("url")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+}
+
+/// Collect bounded gallery backfill `(scope, normalized_url)` pairs across
+/// scanned clips, including manifest-declared remote `gallery.card.icon` assets.
+pub(crate) fn collect_gallery_backfill_urls_for_clips(
+    clips: &[crate::library::ClipInfo],
+    catalog: &[crate::game_plugins::GamePluginInfo],
+) -> Vec<(String, String)> {
+    let presentations: HashMap<&str, &serde_json::Value> = catalog
+        .iter()
+        .filter_map(|plugin| {
+            plugin
+                .presentation
+                .as_ref()
+                .map(|pres| (plugin.id.as_str(), pres))
+        })
+        .collect();
+    let mut backfill_candidates = Vec::new();
+    for clip in clips {
+        if let Some(markers) = clip.markers.as_ref() {
+            if let Some(pair) = collect_gallery_card_remote_image_url(markers) {
+                backfill_candidates.push(pair);
+            }
+        }
+        if let Some(summary) = clip.plugin_summary.as_ref() {
+            if let Some(icon) = summary
+                .card
+                .as_ref()
+                .and_then(|c| c.icon_ref.as_deref())
+                .filter(|s| s.starts_with("https://"))
+            {
+                backfill_candidates.push((summary.producer_id.clone(), icon.to_string()));
+            }
+        }
+        let producer_id = clip
+            .plugin_summary
+            .as_ref()
+            .map(|s| s.producer_id.as_str())
+            .or_else(|| clip.game.as_ref().map(|g| g.id.as_str()));
+        if let Some(raw_id) = producer_id {
+            let scope = if raw_id.eq_ignore_ascii_case("league") {
+                LEAGUE_OF_LEGENDS_ID
+            } else {
+                raw_id
+            };
+            if let Some(pres) = presentations.get(scope) {
+                if let Some(raw_url) = manifest_gallery_card_asset_url(pres) {
+                    if let Some((_, norm)) = normalize_remote_image_url(raw_url) {
+                        backfill_candidates.push((scope.to_string(), norm));
+                    }
+                }
+            }
+        }
+    }
+    backfill_candidates
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2188,6 +2262,92 @@ mod tests {
             collected.len(),
             36,
             "3 clips x 12 distinct beatmaps must keep all 36 covers (per-clip 32 cap, not flattened)"
+        );
+    }
+
+    #[test]
+    fn gallery_backfill_includes_manifest_declared_remote_card_asset_icons() {
+        let catalog = vec![
+            crate::game_plugins::GamePluginInfo {
+                id: "acme_src".into(),
+                name: "Acme Src".into(),
+                summary: "Acme Src summary".into(),
+                icon: None,
+                default_enabled: true,
+                default_recording_mode: crate::settings::GameRecordingMode::ReplaysOnly,
+                replays_only: true,
+                default_review: Default::default(),
+                event_markers: true,
+                unreviewed_local: true,
+                presentation: Some(serde_json::json!({
+                    "gallery": {
+                        "card": {
+                            "icon": {
+                                "type": "asset",
+                                "src": "https://assets.ppy.sh/beatmaps/42/covers/list.jpg"
+                            }
+                        }
+                    }
+                })),
+            },
+            crate::game_plugins::GamePluginInfo {
+                id: "acme_url".into(),
+                name: "Acme Url".into(),
+                summary: "Acme Url summary".into(),
+                icon: None,
+                default_enabled: true,
+                default_recording_mode: crate::settings::GameRecordingMode::ReplaysOnly,
+                replays_only: true,
+                default_review: Default::default(),
+                event_markers: true,
+                unreviewed_local: true,
+                presentation: Some(serde_json::json!({
+                    "gallery": {
+                        "card": {
+                            "icon": {
+                                "type": "asset",
+                                "url": "https://cdn.example.com/badge.png"
+                            }
+                        }
+                    }
+                })),
+            },
+        ];
+        let make_clip = |game_id: &str| crate::library::ClipInfo {
+            name: format!("{game_id}.mp4"),
+            title: None,
+            kind: "replay".into(),
+            path: format!("C:\\clips\\{game_id}.mp4"),
+            size_mb: 1.0,
+            modified_unix: 1_700_000_000,
+            session: None,
+            game: Some(crate::library::ClipGame {
+                id: game_id.into(),
+                name: game_id.into(),
+                queue: None,
+            }),
+            favorite: false,
+            group: None,
+            source_group: None,
+            source_group_fingerprint: None,
+            duration_s: Some(30.0),
+            markers: None,
+            plugin_summary: None,
+        };
+        let clips = vec![make_clip("acme_src"), make_clip("acme_url")];
+        let candidates = collect_gallery_backfill_urls_for_clips(&clips, &catalog);
+        assert_eq!(
+            candidates,
+            vec![
+                (
+                    "acme_src".to_string(),
+                    "https://assets.ppy.sh/beatmaps/42/covers/list.jpg".to_string()
+                ),
+                (
+                    "acme_url".to_string(),
+                    "https://cdn.example.com/badge.png".to_string()
+                ),
+            ]
         );
     }
 }
