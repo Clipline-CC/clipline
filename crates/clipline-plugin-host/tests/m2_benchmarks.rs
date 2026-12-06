@@ -132,6 +132,7 @@ fn bench_sustained_cs2_gsi_rss_latency_and_save_flush() {
     let ready: WorkerMessage = serde_json::from_str(&ready_line).unwrap();
     let mut state = validate_ready(&ready, 1, "cs2", "1.0.0")
         .unwrap()
+        .0
         .get()
         .to_string();
 

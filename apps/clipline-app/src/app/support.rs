@@ -347,6 +347,7 @@ pub(super) fn safe_settings(settings: &AppSettings) -> serde_json::Value {
             "custom_game_count": settings.games.custom_games.len(),
             "cloud_configured": settings.cloud.connected(),
             "osu_configured": settings.osu.client_id.is_some(),
+            "dev_mode_enabled": settings.games.dev_plugin.enabled,
         }
     })
 }

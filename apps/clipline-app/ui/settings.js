@@ -353,6 +353,8 @@ function renderSettingsGameLists() {
   renderGamePlugins();
   renderCustomGames();
   renderIgnoredSteamGames();
+  if (typeof bindDevPluginControls === "function") bindDevPluginControls();
+  if (typeof refreshDevPluginState === "function") refreshDevPluginState();
 }
 
 // A Steam prompt's Add saves one rule on the backend. Merge just that rule into the

@@ -250,7 +250,11 @@ pub(crate) fn active_game_still_configured(settings: &AppSettings, active: Optio
     match &active.identity {
         crate::game_identity::GameIdentity::BuiltInPlugin(_)
         | crate::game_identity::GameIdentity::LocalPlugin { .. } => {
-            crate::games::built_in_game_still_configured(&settings.games, &active.identity)
+            crate::games::built_in_game_still_configured_for_exe(
+                &settings.games,
+                &active.identity,
+                &active.exe_name,
+            )
         }
         crate::game_identity::GameIdentity::Custom(id) => settings
             .games
@@ -293,6 +297,12 @@ pub(crate) fn discovered_steam_game(hwnd: isize) -> DetectedGame {
 
 #[cfg(test)]
 pub(crate) fn detected_built_in_game(id: &str, name: &str, hwnd: isize) -> DetectedGame {
+    let exe_name = crate::game_plugins::registry()
+        .profiles()
+        .iter()
+        .find(|p| p.id() == id)
+        .map(|p| p.manifest.window_match.exe_name.clone())
+        .unwrap_or_else(|| format!("{name}.exe"));
     DetectedGame {
         identity: crate::game_identity::GameIdentity::built_in_plugin(id)
             .expect("test built-in id"),
@@ -300,7 +310,7 @@ pub(crate) fn detected_built_in_game(id: &str, name: &str, hwnd: isize) -> Detec
         hwnd,
         window_title: format!("{name} Window"),
         process_id: hwnd as u32,
-        exe_name: format!("{name}.exe"),
+        exe_name,
         exe_path: None,
         recording_mode: GameRecordingMode::FullSession,
     }

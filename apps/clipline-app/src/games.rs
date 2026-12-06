@@ -429,14 +429,7 @@ fn find_best_steam_match<'a>(
     Some((best_app, best_window))
 }
 
-pub fn built_in_game_still_configured(settings: &GameSettings, identity: &GameIdentity) -> bool {
-    built_in_game_still_configured_in_registry(
-        settings,
-        identity,
-        &game_plugins::registry(),
-    )
-}
-
+#[cfg(test)]
 pub fn built_in_game_still_configured_in_registry(
     settings: &GameSettings,
     identity: &GameIdentity,
@@ -451,6 +444,45 @@ pub fn built_in_game_still_configured_in_registry(
             .iter()
             .find(|plugin| plugin.id() == id)
             .is_some_and(|plugin| plugin.settings(settings).enabled)
+}
+
+pub fn built_in_game_still_configured_for_exe(
+    settings: &GameSettings,
+    identity: &GameIdentity,
+    exe_name: &str,
+) -> bool {
+    built_in_game_still_configured_for_exe_in_registry(
+        settings,
+        identity,
+        exe_name,
+        &game_plugins::registry(),
+    )
+}
+
+pub fn built_in_game_still_configured_for_exe_in_registry(
+    settings: &GameSettings,
+    identity: &GameIdentity,
+    exe_name: &str,
+    registry: &game_plugins::GameRegistry,
+) -> bool {
+    let Some(id) = identity.plugin_id() else {
+        return false;
+    };
+    let exe_trimmed = exe_name.trim();
+    settings.auto_detect
+        && !exe_trimmed.is_empty()
+        && registry
+            .profiles()
+            .iter()
+            .find(|plugin| plugin.id() == id)
+            .is_some_and(|plugin| {
+                plugin.settings(settings).enabled
+                    && plugin
+                        .manifest
+                        .window_match
+                        .all_exe_names()
+                        .any(|candidate| candidate.eq_ignore_ascii_case(exe_trimmed))
+            })
 }
 
 fn detect_built_in_game_from_windows(

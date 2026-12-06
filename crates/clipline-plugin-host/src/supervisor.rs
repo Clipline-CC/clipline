@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 use clipline_plugin_protocol::{
     encode_init_frame, encode_step_frame, read_bounded_line, validate_hello, validate_ready,
     validate_step_result, write_bounded_line, ConsoleEntry, HostMessage, StepOutputOp,
-    WorkerMessage, MAX_INIT_FRAME_BYTES, MAX_STEP_FRAME_BYTES, PROTOCOL_VERSION,
+    WorkerMessage, MAX_CONSOLE_ENTRIES_PER_STEP, MAX_CONSOLE_MESSAGE_BYTES, MAX_INIT_FRAME_BYTES,
+    MAX_STEP_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use serde_json::value::RawValue;
 
@@ -81,6 +82,14 @@ pub struct SupervisorStatus {
     pub last_diagnostic: Option<String>,
     pub stderr_tail: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerLogEvent {
+    Console(ConsoleEntry),
+    StderrLine(String),
+}
+
+pub type WorkerLogCallback = Arc<dyn Fn(WorkerLogEvent) + Send + Sync>;
 
 #[derive(Debug, Clone)]
 pub struct SupervisedStepOutput {
@@ -276,11 +285,11 @@ struct LiveWorker {
     writer_thread: Option<JoinHandle<()>>,
     reader_thread: Option<JoinHandle<()>>,
     stderr_thread: Option<JoinHandle<()>>,
-    stderr_buf: Arc<Mutex<Vec<u8>>>,
+    stderr_buf: Arc<Mutex<VecDeque<u8>>>,
 }
 
 impl LiveWorker {
-    fn start(spawned: SpawnedWorker) -> Self {
+    fn start(spawned: SpawnedWorker, log_callback: Option<WorkerLogCallback>) -> Self {
         let SpawnedWorker {
             handle,
             mut stdin,
@@ -333,21 +342,61 @@ impl LiveWorker {
             })
             .expect("spawn plugin stdout reader thread");
 
-        let stderr_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let stderr_buf = Arc::new(Mutex::new(VecDeque::<u8>::new()));
         let stderr_sink = stderr_buf.clone();
+        let stderr_log_cb = log_callback;
         let stderr_thread = thread::Builder::new()
             .name("clipline-plugin-stderr".into())
             .spawn(move || {
                 let mut chunk = [0u8; 4096];
+                let mut pending_line = Vec::<u8>::new();
+                let flush_line = |line_bytes: &mut Vec<u8>, cb: &Option<WorkerLogCallback>| {
+                    while line_bytes.last() == Some(&b'\r') {
+                        line_bytes.pop();
+                    }
+                    if line_bytes.is_empty() {
+                        return;
+                    }
+                    if let Some(callback) = cb.as_ref() {
+                        let text = String::from_utf8_lossy(line_bytes).into_owned();
+                        callback(WorkerLogEvent::StderrLine(text));
+                    }
+                    line_bytes.clear();
+                };
                 loop {
                     match stderr.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
+                        Ok(0) | Err(_) => {
+                            flush_line(&mut pending_line, &stderr_log_cb);
+                            break;
+                        }
                         Ok(n) => {
+                            let slice = &chunk[..n];
+                            // Maintain a true rolling tail of the LAST `MAX_STDERR_BYTES`.
                             if let Ok(mut buf) = stderr_sink.lock() {
-                                let remaining = MAX_STDERR_BYTES.saturating_sub(buf.len());
-                                if remaining > 0 {
-                                    let take = remaining.min(n);
-                                    buf.extend_from_slice(&chunk[..take]);
+                                if slice.len() >= MAX_STDERR_BYTES {
+                                    buf.clear();
+                                    buf.extend(
+                                        slice[slice.len() - MAX_STDERR_BYTES..].iter().copied(),
+                                    );
+                                } else {
+                                    let overflow =
+                                        (buf.len() + slice.len()).saturating_sub(MAX_STDERR_BYTES);
+                                    if overflow > 0 {
+                                        buf.drain(..overflow);
+                                    }
+                                    buf.extend(slice.iter().copied());
+                                }
+                            }
+                            if stderr_log_cb.is_some() {
+                                for &byte in slice {
+                                    if byte == b'\n' {
+                                        flush_line(&mut pending_line, &stderr_log_cb);
+                                    } else {
+                                        pending_line.push(byte);
+                                        if pending_line.len() >= MAX_CONSOLE_MESSAGE_BYTES {
+                                            flush_line(&mut pending_line, &stderr_log_cb);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -436,17 +485,21 @@ impl LiveWorker {
     fn stderr_tail(&self) -> String {
         self.stderr_buf
             .lock()
-            .map(|buf| String::from_utf8_lossy(&buf).into_owned())
+            .map(|buf| {
+                let contiguous: Vec<u8> = buf.iter().copied().collect();
+                String::from_utf8_lossy(&contiguous).into_owned()
+            })
             .unwrap_or_default()
     }
 
-    fn force_kill(mut self) {
+    fn force_kill(mut self) -> String {
         self.writer_tx.take();
         self.handle.terminate();
         self.join_io_threads();
+        self.stderr_tail()
     }
 
-    fn graceful_shutdown(mut self, timeout: Duration) {
+    fn graceful_shutdown(mut self, timeout: Duration) -> String {
         if let Some(tx) = self.writer_tx.take() {
             if let Ok(bytes) = serde_json::to_vec(&HostMessage::Shutdown) {
                 let _ = tx.try_send(WriterCmd::Frame {
@@ -460,6 +513,7 @@ impl LiveWorker {
             self.handle.terminate();
         }
         self.join_io_threads();
+        self.stderr_tail()
     }
 
     /// Join the stdio threads once the worker is dead, but never block the
@@ -499,6 +553,7 @@ pub struct PluginSupervisor {
     breaker_tripped: bool,
     last_diagnostic: Option<String>,
     last_stderr_tail: String,
+    log_callback: Option<WorkerLogCallback>,
 }
 
 impl PluginSupervisor {
@@ -519,6 +574,31 @@ impl PluginSupervisor {
             breaker_tripped: false,
             last_diagnostic: None,
             last_stderr_tail: String::new(),
+            log_callback: None,
+        }
+    }
+
+    pub fn set_log_callback(&mut self, callback: Option<WorkerLogCallback>) {
+        self.log_callback = callback;
+    }
+
+    fn emit_console_entries(&self, entries: &[ConsoleEntry]) {
+        let Some(callback) = self.log_callback.as_ref() else {
+            return;
+        };
+        for entry in entries.iter().take(MAX_CONSOLE_ENTRIES_PER_STEP) {
+            let mut msg = entry.message.clone();
+            if msg.len() > MAX_CONSOLE_MESSAGE_BYTES {
+                let mut end = MAX_CONSOLE_MESSAGE_BYTES;
+                while end > 0 && !msg.is_char_boundary(end) {
+                    end -= 1;
+                }
+                msg.truncate(end);
+            }
+            callback(WorkerLogEvent::Console(ConsoleEntry {
+                level: entry.level,
+                message: msg,
+            }));
         }
     }
 
@@ -582,7 +662,7 @@ impl PluginSupervisor {
             }
         };
 
-        let live = LiveWorker::start(spawned);
+        let live = LiveWorker::start(spawned, self.log_callback.clone());
         let init_result = (|| -> Result<String, SupervisorError> {
             let hello_line = live.recv_line_until(deadline, None)?;
             let hello: WorkerMessage = serde_json::from_str(&hello_line)
@@ -609,17 +689,21 @@ impl PluginSupervisor {
             let ready: WorkerMessage = serde_json::from_str(&ready_line)
                 .map_err(|e| SupervisorError::Protocol(format!("parse ready: {e}")))?;
             match &ready {
-                WorkerMessage::Error { message, .. } => {
+                WorkerMessage::Error {
+                    message, console, ..
+                } => {
+                    self.emit_console_entries(console);
                     Err(SupervisorError::InitFailed(message.clone()))
                 }
                 _ => {
-                    let initial_state = validate_ready(
+                    let (initial_state, console) = validate_ready(
                         &ready,
                         gen,
                         &self.spec.plugin_id,
                         &self.spec.plugin_version,
                     )
                     .map_err(SupervisorError::Protocol)?;
+                    self.emit_console_entries(console);
                     Ok(initial_state.get().to_string())
                 }
             }
@@ -634,8 +718,7 @@ impl PluginSupervisor {
                 Ok(())
             }
             Err(err) => {
-                self.last_stderr_tail = live.stderr_tail();
-                live.force_kill();
+                self.last_stderr_tail = live.force_kill();
                 self.record_failure(err.to_string());
                 Err(err)
             }
@@ -703,7 +786,7 @@ impl PluginSupervisor {
                         req_id: err_req_id,
                         session_generation: err_gen,
                         message,
-                        ..
+                        console,
                     } => {
                         if *err_gen != gen {
                             return Err(SupervisorError::Protocol(format!(
@@ -715,12 +798,14 @@ impl PluginSupervisor {
                                 "error reply req_id mismatch: got {err_req_id:?}, expected {req_id}"
                             )));
                         }
+                        self.emit_console_entries(console);
                         Err(SupervisorError::StepFailed(message.clone()))
                     }
                     _ => {
                         let (next_state, outputs, console) =
                             validate_step_result(&reply, req_id, gen)
                                 .map_err(SupervisorError::Protocol)?;
+                        self.emit_console_entries(console);
                         Ok(SupervisedStepOutput {
                             state_json: next_state.get().to_string(),
                             outputs: outputs.to_vec(),
@@ -742,8 +827,7 @@ impl PluginSupervisor {
                 // Kill worker, skip poison event (committed_state_json untouched),
                 // arm telemetry_dropped for the respawned worker, and count failure.
                 if let Some(live) = self.worker.take() {
-                    self.last_stderr_tail = live.stderr_tail();
-                    live.force_kill();
+                    self.last_stderr_tail = live.force_kill();
                 }
                 self.pending_telemetry_dropped = true;
                 self.record_failure(err.to_string());
@@ -765,8 +849,7 @@ impl PluginSupervisor {
             return;
         }
         if let Some(live) = self.worker.take() {
-            self.last_stderr_tail = live.stderr_tail();
-            live.force_kill();
+            self.last_stderr_tail = live.force_kill();
         }
         self.record_failure("plugin worker exited unexpectedly between steps".into());
     }
@@ -775,15 +858,13 @@ impl PluginSupervisor {
     /// mid-session while preserving `committed_state_json`).
     pub fn kill_active_worker_for_test(&mut self) {
         if let Some(live) = self.worker.take() {
-            self.last_stderr_tail = live.stderr_tail();
-            live.force_kill();
+            self.last_stderr_tail = live.force_kill();
         }
     }
 
     pub fn shutdown(&mut self) {
         if let Some(live) = self.worker.take() {
-            self.last_stderr_tail = live.stderr_tail();
-            live.graceful_shutdown(self.spec.timeouts.shutdown_timeout);
+            self.last_stderr_tail = live.graceful_shutdown(self.spec.timeouts.shutdown_timeout);
         }
     }
 
@@ -963,6 +1044,7 @@ mod tests {
                             },
                             plugin_version: "1.0.0".into(),
                             initial_state_json: RawValue::from_string(r#"{"v":0}"#.into()).unwrap(),
+                            console: Vec::new(),
                         })
                         .unwrap();
                         let _ = write_bounded_line(&mut c_out_w, &ready, MAX_STEP_FRAME_BYTES);
@@ -1070,6 +1152,7 @@ mod tests {
                         plugin_id: "cs2".into(),
                         plugin_version: "1.0.0".into(),
                         initial_state_json: RawValue::from_string("{}".into()).unwrap(),
+                        console: Vec::new(),
                     })
                     .unwrap();
                     let _ = write_bounded_line(&mut c_out_w, &ready, MAX_STEP_FRAME_BYTES);
@@ -1122,6 +1205,7 @@ mod tests {
                         plugin_id: "cs2".into(),
                         plugin_version: "1.0.0".into(),
                         initial_state_json: RawValue::from_string("{}".into()).unwrap(),
+                        console: Vec::new(),
                     })
                     .unwrap();
                     let _ = write_bounded_line(&mut c_out_w, &ready, MAX_STEP_FRAME_BYTES);
@@ -1169,6 +1253,7 @@ mod tests {
             plugin_id: "cs2".into(),
             plugin_version: "1.0.0".into(),
             initial_state_json: RawValue::from_string(r#"{"n":0}"#.into()).unwrap(),
+            console: Vec::new(),
         })
         .unwrap();
         write_bounded_line(out, &ready, MAX_STEP_FRAME_BYTES).unwrap();
@@ -1328,5 +1413,120 @@ mod tests {
             t0.elapsed()
         );
         drop(leaked);
+    }
+
+    #[test]
+    fn rolling_stderr_retains_last_64kib_and_surfaces_init_and_error_console() {
+        let terminated = Arc::new(AtomicBool::new(false));
+        let term_clone = terminated.clone();
+        let captured = Arc::new(Mutex::new(Vec::<WorkerLogEvent>::new()));
+        let captured_cb = captured.clone();
+
+        let mut sup = PluginSupervisor::with_launcher(
+            base_spec(SupervisorTimeouts::default()),
+            Box::new(move |_| {
+                let (c_in_r, p_in_w) = pipe_pair();
+                let (p_out_r, mut c_out_w) = pipe_pair();
+                let (p_err_r, mut c_err_w) = pipe_pair();
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(c_in_r);
+                    // Write 80 KiB of 'A' followed by a distinctive tail marker
+                    // plus an unterminated long line.
+                    let _ = c_err_w.write_all(&vec![b'A'; 80 * 1024]);
+                    let _ = c_err_w.write_all(b"\nTAIL_MARKER_END");
+                    let _ = c_err_w.flush();
+
+                    let hello = serde_json::to_vec(&WorkerMessage::Hello {
+                        protocol_version: PROTOCOL_VERSION,
+                        worker_version: "0.1.0".into(),
+                    })
+                    .unwrap();
+                    let _ = write_bounded_line(&mut c_out_w, &hello, MAX_STEP_FRAME_BYTES);
+                    let _ = read_bounded_line(&mut reader, MAX_INIT_FRAME_BYTES);
+                    let ready = serde_json::to_vec(&WorkerMessage::Ready {
+                        protocol_version: PROTOCOL_VERSION,
+                        session_generation: 1,
+                        plugin_id: "cs2".into(),
+                        plugin_version: "1.0.0".into(),
+                        initial_state_json: RawValue::from_string("{}".into()).unwrap(),
+                        console: vec![ConsoleEntry {
+                            level: clipline_plugin_protocol::ConsoleLevel::Log,
+                            message: "init-hello".into(),
+                        }],
+                    })
+                    .unwrap();
+                    let _ = write_bounded_line(&mut c_out_w, &ready, MAX_STEP_FRAME_BYTES);
+
+                    let _ = read_bounded_line(&mut reader, MAX_STEP_FRAME_BYTES);
+                    let err_reply = serde_json::to_vec(&WorkerMessage::Error {
+                        req_id: Some(1),
+                        session_generation: 1,
+                        message: "boom".into(),
+                        console: vec![ConsoleEntry {
+                            level: clipline_plugin_protocol::ConsoleLevel::Warn,
+                            message: "before-throw".into(),
+                        }],
+                    })
+                    .unwrap();
+                    let _ = write_bounded_line(&mut c_out_w, &err_reply, MAX_STEP_FRAME_BYTES);
+                    drop(c_err_w);
+                    drop(c_out_w);
+                });
+                Ok(SpawnedWorker {
+                    handle: Box::new(MockHandle {
+                        terminated: term_clone.clone(),
+                    }),
+                    stdin: Box::new(p_in_w),
+                    stdout: Box::new(p_out_r),
+                    stderr: Box::new(p_err_r),
+                })
+            }),
+        );
+        sup.set_log_callback(Some(Arc::new(move |evt| {
+            captured_cb.lock().unwrap().push(evt);
+        })));
+
+        sup.ensure_started().unwrap();
+        let err = sup.step(1_700_000_000_000, 1.0, false, "{}").unwrap_err();
+        assert!(matches!(err, SupervisorError::StepFailed(_)));
+
+        // The stderr drain thread reads asynchronously from the OS pipe; wait
+        // briefly for it to observe EOF and flush the trailing unterminated line.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let status = loop {
+            let status = sup.status();
+            let has_tail_event = captured.lock().unwrap().iter().any(|e| {
+                matches!(
+                    e,
+                    WorkerLogEvent::StderrLine(line) if line.contains("TAIL_MARKER_END")
+                )
+            });
+            if (status.stderr_tail.ends_with("TAIL_MARKER_END") && has_tail_event)
+                || Instant::now() >= deadline
+            {
+                break status;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(status.stderr_tail.len() <= MAX_STDERR_BYTES);
+        assert!(
+            status.stderr_tail.ends_with("TAIL_MARKER_END"),
+            "rolling stderr must retain the LAST 64 KiB, got tail: {:?}",
+            &status.stderr_tail[status.stderr_tail.len().saturating_sub(40)..]
+        );
+
+        let events = captured.lock().unwrap().clone();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            WorkerLogEvent::Console(c) if c.message == "init-hello"
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            WorkerLogEvent::Console(c) if c.message == "before-throw"
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            WorkerLogEvent::StderrLine(line) if line.contains("TAIL_MARKER_END")
+        )));
     }
 }

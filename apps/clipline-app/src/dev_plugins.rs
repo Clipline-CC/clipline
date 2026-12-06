@@ -379,7 +379,7 @@ pub enum DevPluginEvalOutcome {
 
 /// Durable in-memory state machine for Developer Mode local plugin loading,
 /// immutable candidate staging, approval, dismissal, and registry projection.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct DevPluginManager {
     next_candidate_id: u64,
     next_generation: u64,
@@ -391,9 +391,13 @@ impl DevPluginManager {
         Self::default()
     }
 
-    #[allow(dead_code)] // surfaced by Slice 2 dev_plugins_cmd
     pub fn lifecycle(&self) -> &DevPluginLifecycle {
         &self.lifecycle
+    }
+
+    #[cfg(test)]
+    pub(crate) fn restore_lifecycle(&mut self, lifecycle: DevPluginLifecycle) {
+        self.lifecycle = lifecycle;
     }
 
     #[allow(dead_code)] // surfaced by Slice 2 dev_plugins_cmd

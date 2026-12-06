@@ -83,6 +83,8 @@ pub enum WorkerMessage {
         plugin_id: String,
         plugin_version: String,
         initial_state_json: Box<RawValue>,
+        #[serde(default)]
+        console: Vec<ConsoleEntry>,
     },
     Result {
         req_id: u64,
@@ -337,13 +339,14 @@ pub fn validate_ready<'a>(
     expected_session_generation: u64,
     expected_plugin_id: &str,
     expected_plugin_version: &str,
-) -> Result<&'a RawValue, String> {
+) -> Result<(&'a RawValue, &'a [ConsoleEntry]), String> {
     let WorkerMessage::Ready {
         protocol_version,
         session_generation,
         plugin_id,
         plugin_version,
         initial_state_json,
+        console,
     } = msg
     else {
         return Err("expected WorkerMessage::Ready".into());
@@ -369,7 +372,13 @@ pub fn validate_ready<'a>(
             initial_state_json.get().len()
         ));
     }
-    Ok(initial_state_json.as_ref())
+    if console.len() > MAX_CONSOLE_ENTRIES_PER_STEP {
+        return Err(format!(
+            "ready console count {} exceeds {MAX_CONSOLE_ENTRIES_PER_STEP} limit",
+            console.len()
+        ));
+    }
+    Ok((initial_state_json.as_ref(), console.as_slice()))
 }
 
 pub fn validate_step_result(
@@ -446,8 +455,14 @@ mod tests {
             plugin_id: "cs2".into(),
             plugin_version: "1.0.0".into(),
             initial_state_json: raw("{}"),
+            console: vec![ConsoleEntry {
+                level: ConsoleLevel::Log,
+                message: "init ok".into(),
+            }],
         };
-        assert!(validate_ready(&ready, 7, "cs2", "1.0.0").is_ok());
+        let (_, ready_console) = validate_ready(&ready, 7, "cs2", "1.0.0").unwrap();
+        assert_eq!(ready_console.len(), 1);
+        assert_eq!(ready_console[0].message, "init ok");
         assert!(validate_ready(&ready, 8, "cs2", "1.0.0").is_err());
         assert!(validate_ready(&ready, 7, "other", "1.0.0").is_err());
         assert!(validate_ready(&ready, 7, "cs2", "2.0.0").is_err());
@@ -458,6 +473,7 @@ mod tests {
             plugin_id: "cs2".into(),
             plugin_version: "1.0.0".into(),
             initial_state_json: raw("{}"),
+            console: Vec::new(),
         };
         assert!(validate_ready(&bad_ready_ver, 7, "cs2", "1.0.0").is_err());
     }

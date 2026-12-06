@@ -8,7 +8,8 @@ pub mod windows;
 
 pub use supervisor::{
     PluginSessionSpec, PluginSupervisor, SpawnedWorker, SupervisedStepOutput, SupervisorError,
-    SupervisorStatus, SupervisorTimeouts, WorkerHandle, WorkerLauncher, MAX_STDERR_BYTES,
+    SupervisorStatus, SupervisorTimeouts, WorkerHandle, WorkerLauncher, WorkerLogCallback,
+    WorkerLogEvent, MAX_STDERR_BYTES,
 };
 
 /// Compute the Windows `JOBOBJECT_CPU_RATE_CONTROL_INFORMATION.CpuRate` value

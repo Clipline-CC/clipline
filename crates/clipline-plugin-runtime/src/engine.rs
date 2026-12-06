@@ -106,6 +106,7 @@ pub struct PluginRuntime {
     job_executor: Rc<StrictSyncJobExecutor>,
     rng_seed: u64,
     initial_state_json: Box<RawValue>,
+    init_console: Vec<ConsoleEntry>,
 }
 
 const SANDBOX_BOOTSTRAP_JS: &str = r#"
@@ -221,10 +222,35 @@ impl PluginRuntime {
         rng_seed: u64,
         config: RuntimeConfig,
     ) -> Result<Self, String> {
+        Self::load_with_console(
+            plugin_id,
+            plugin_version,
+            bundle_js,
+            settings_json,
+            now_unix_ms,
+            rng_seed,
+            config,
+        )
+        .map_err(|(err, _)| err)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_with_console(
+        plugin_id: &str,
+        plugin_version: &str,
+        bundle_js: &str,
+        settings_json: &str,
+        now_unix_ms: i64,
+        rng_seed: u64,
+        config: RuntimeConfig,
+    ) -> Result<Self, (String, Vec<ConsoleEntry>)> {
         if bundle_js.len() > MAX_BUNDLE_BYTES {
-            return Err(format!(
-                "plugin bundle size {} exceeds {MAX_BUNDLE_BYTES}-byte limit",
-                bundle_js.len()
+            return Err((
+                format!(
+                    "plugin bundle size {} exceeds {MAX_BUNDLE_BYTES}-byte limit",
+                    bundle_js.len()
+                ),
+                Vec::new(),
             ));
         }
 
@@ -233,7 +259,7 @@ impl PluginRuntime {
             .module_loader(Rc::new(RejectingModuleLoader))
             .job_executor(job_executor.clone())
             .build()
-            .map_err(|e| format!("create Boa context: {e}"))?;
+            .map_err(|e| (format!("create Boa context: {e}"), Vec::new()))?;
 
         let mut limits = RuntimeLimits::default();
         limits.set_recursion_limit(config.recursion_limit);
@@ -246,22 +272,27 @@ impl PluginRuntime {
         context.set_runtime_limits(limits);
 
         sandbox::install(&mut context, now_unix_ms, rng_seed)
-            .map_err(|e| format!("install sandbox: {e}"))?;
-        install_determinism_and_hardening(&mut context)?;
+            .map_err(|e| (format!("install sandbox: {e}"), Vec::new()))?;
+        install_determinism_and_hardening(&mut context).map_err(|e| (e, Vec::new()))?;
 
         context
             .eval(Source::from_bytes(INVOKER_HELPER_JS))
-            .map_err(|e| format!("install plugin invoker: {e}"))?;
+            .map_err(|e| (format!("install plugin invoker: {e}"), Vec::new()))?;
 
         job_executor.reset();
         sandbox::clear_console(&context);
 
         let eval_val = context
             .eval(Source::from_bytes(bundle_js))
-            .map_err(|e| format!("evaluate plugin bundle: {e}"))?;
-        ensure_sync_clean(&eval_val, &job_executor, "bundle evaluation")?;
+            .map_err(|e| (format!("evaluate plugin bundle: {e}"), sandbox::take_console(&context)))?;
+        if let Err(err) = ensure_sync_clean(&eval_val, &job_executor, "bundle evaluation") {
+            return Err((err, sandbox::take_console(&context)));
+        }
 
-        let init_fn = get_global_fn(&mut context, "__cliplineInit")?;
+        let init_fn = match get_global_fn(&mut context, "__cliplineInit") {
+            Ok(f) => f,
+            Err(err) => return Err((err, sandbox::take_console(&context))),
+        };
         let init_args = [
             JsValue::from(js_string!(plugin_id)),
             JsValue::from(js_string!(plugin_version)),
@@ -269,32 +300,44 @@ impl PluginRuntime {
         ];
         let init_res = init_fn
             .call(&JsValue::undefined(), &init_args, &mut context)
-            .map_err(|e| format!("plugin init failed: {e}"))?;
-        ensure_sync_clean(&init_res, &job_executor, "init()")?;
+            .map_err(|e| (format!("plugin init failed: {e}"), sandbox::take_console(&context)))?;
+        if let Err(err) = ensure_sync_clean(&init_res, &job_executor, "init()") {
+            return Err((err, sandbox::take_console(&context)));
+        }
 
-        let state_str = init_res
-            .as_string()
-            .ok_or_else(|| "plugin init did not return JSON string".to_string())?
-            .to_std_string_escaped();
+        let init_console = sandbox::take_console(&context);
+
+        let state_str = match init_res.as_string() {
+            Some(s) => s.to_std_string_escaped(),
+            None => return Err(("plugin init did not return JSON string".to_string(), init_console)),
+        };
         if state_str.len() > MAX_STATE_BYTES {
-            return Err(format!(
-                "initial state size {} exceeds {MAX_STATE_BYTES}-byte limit",
-                state_str.len()
+            return Err((
+                format!(
+                    "initial state size {} exceeds {MAX_STATE_BYTES}-byte limit",
+                    state_str.len()
+                ),
+                init_console,
             ));
         }
         let initial_state_json = RawValue::from_string(state_str)
-            .map_err(|e| format!("initial state is not valid JSON: {e}"))?;
+            .map_err(|e| (format!("initial state is not valid JSON: {e}"), init_console.clone()))?;
 
         Ok(Self {
             context,
             job_executor,
             rng_seed,
             initial_state_json,
+            init_console,
         })
     }
 
     pub fn initial_state_json(&self) -> &RawValue {
         self.initial_state_json.as_ref()
+    }
+
+    pub fn init_console(&self) -> &[ConsoleEntry] {
+        &self.init_console
     }
 
     pub fn step(&mut self, input: StepInput<'_>) -> Result<PluginStepResult, String> {
@@ -718,5 +761,53 @@ mod tests {
 
         assert_eq!(split_state, cont_state);
         assert_eq!(split_outputs, cont_outputs);
+    }
+
+    #[test]
+    fn load_with_console_captures_init_logs_on_both_success_and_error() {
+        let ok_bundle = r#"
+            console.log("eval-banner");
+            function createPlugin() {
+              return {
+                init() { console.warn("init-warn"); return { ready: true }; },
+                step(s) { return { state: s, outputs: [] }; }
+              };
+            }
+        "#;
+        let rt = PluginRuntime::load_with_console(
+            "test_plugin",
+            "1.0.0",
+            ok_bundle,
+            "{}",
+            1_700_000_000_000,
+            42,
+            RuntimeConfig::default(),
+        )
+        .expect("ok bundle loads");
+        let msgs: Vec<&str> = rt.init_console().iter().map(|c| c.message.as_str()).collect();
+        assert_eq!(msgs, vec!["eval-banner", "init-warn"]);
+
+        let err_bundle = r#"
+            function createPlugin() {
+              return {
+                init() { console.error("about-to-fail"); throw new Error("bad init"); },
+                step(s) { return { state: s, outputs: [] }; }
+              };
+            }
+        "#;
+        let (err, console) = PluginRuntime::load_with_console(
+            "test_plugin",
+            "1.0.0",
+            err_bundle,
+            "{}",
+            1_700_000_000_000,
+            42,
+            RuntimeConfig::default(),
+        )
+        .err()
+        .expect("failing init must return Err");
+        assert!(err.contains("bad init"), "{err}");
+        assert_eq!(console.len(), 1);
+        assert_eq!(console[0].message, "about-to-fail");
     }
 }

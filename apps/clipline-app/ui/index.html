@@ -599,6 +599,55 @@
               </div>
               <div id="custom-games" class="custom-games"></div>
             </div>
+            <div id="dev-plugins-panel" class="dev-plugins-panel">
+              <div class="dev-plugins-head">
+                <div class="setting-info">
+                  <div class="dev-plugins-title-row">
+                    <strong>Developer Mode (local plugins)</strong>
+                    <span id="dev-plugin-active-badge" class="unreviewed-local-badge" hidden>Unreviewed local plugin</span>
+                  </div>
+                  <span id="dev-plugin-status">Developer Mode is off. Only built-in and bundled trackers run.</span>
+                </div>
+                <label class="check-line">
+                  <input id="dev-plugin-enabled" type="checkbox" />
+                  <span>Enable Developer Mode</span>
+                </label>
+              </div>
+              <div id="dev-plugin-body" class="dev-plugin-body" hidden>
+                <div class="dev-plugin-controls">
+                  <div class="dev-plugin-folder-row">
+                    <input id="dev-plugin-folder" type="text" readonly placeholder="No local plugin folder selected" aria-label="Local plugin folder" />
+                    <button id="dev-plugin-browse" type="button">Choose folder...</button>
+                    <button id="dev-plugin-reload" type="button" disabled>Reload</button>
+                    <button id="dev-plugin-remove" type="button" class="danger-text" disabled>Remove</button>
+                  </div>
+                  <label class="check-line">
+                    <input id="dev-plugin-override-cs2" type="checkbox" />
+                    <span>Override bundled CS2 tracker</span>
+                  </label>
+                </div>
+                <div id="dev-plugin-error" class="dev-plugin-error" hidden></div>
+                <div id="dev-plugin-approval-panel" class="dev-plugin-approval" hidden>
+                  <strong id="dev-plugin-approval-title">Approve local plugin permissions</strong>
+                  <ul id="dev-plugin-approval-list" class="dev-plugin-approval-list"></ul>
+                  <p id="dev-plugin-approval-warning" class="dev-plugin-approval-warning" hidden></p>
+                  <div class="dev-plugin-approval-actions">
+                    <button id="dev-plugin-approve" type="button" class="primary">Approve &amp; activate</button>
+                    <button id="dev-plugin-dismiss" type="button">Dismiss</button>
+                  </div>
+                </div>
+                <div class="dev-plugin-logs">
+                  <div class="dev-plugin-logs-head">
+                    <strong>Worker logs</strong>
+                    <div class="dev-plugin-logs-actions">
+                      <button id="dev-plugin-logs-refresh" type="button">Refresh</button>
+                      <button id="dev-plugin-logs-clear" type="button">Clear</button>
+                    </div>
+                  </div>
+                  <div id="dev-plugin-logs-list" class="dev-plugin-logs-list" aria-live="polite"></div>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div class="settings-section" id="settings-panel-recording" data-section="recording" role="tabpanel" aria-labelledby="settings-tab-recording" hidden>
@@ -1399,8 +1448,11 @@
   <dialog id="game-plugin-settings-dialog" class="game-plugin-settings-dialog">
     <div class="game-plugin-settings-shell">
       <header class="game-plugin-settings-head">
-        <div>
-          <strong id="game-plugin-settings-title">Game settings</strong>
+        <div class="game-plugin-settings-title-block">
+          <div class="game-profile-name-row">
+            <strong id="game-plugin-settings-title">Game settings</strong>
+            <span id="game-plugin-settings-unreviewed-badge" class="unreviewed-local-badge" hidden>Unreviewed local plugin</span>
+          </div>
           <span id="game-plugin-settings-subtitle" class="hint"></span>
         </div>
         <button id="game-plugin-settings-close" class="icon-button" type="button" title="Close">
@@ -1489,6 +1541,7 @@
   <script src="settings-capture.js"></script>
   <script src="settings-ffmpeg-games.js"></script>
   <script src="settings-game-plugins.js"></script>
+  <script src="settings-dev-plugins.js"></script>
   <script src="library.js"></script>
   <script src="library-cards.js"></script>
   <script src="library-gallery.js"></script>

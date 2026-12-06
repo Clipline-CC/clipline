@@ -210,6 +210,8 @@ pub struct ServiceOptions {
     /// Callback notified whenever the active plugin session changes status.
     pub(crate) plugin_status_callback:
         Option<Arc<dyn Fn(crate::plugin_driver::PluginStatusSnapshot) + Send + Sync>>,
+    /// Callback notified for bounded worker `console.*` and stderr log lines.
+    pub(crate) plugin_log_callback: Option<clipline_plugin_host::WorkerLogCallback>,
 }
 
 impl Default for ServiceOptions {
@@ -240,6 +242,7 @@ impl Default for ServiceOptions {
             plugin_settings_json: "{}".to_owned(),
             cs2_gsi_host: None,
             plugin_status_callback: None,
+            plugin_log_callback: None,
         }
     }
 }
@@ -343,6 +346,7 @@ pub(crate) fn spawn(opts: ServiceOptions) -> Result<SpawnedRecorder, String> {
                     opts.plugin_settings_json.clone(),
                     opts.cs2_gsi_host.clone(),
                     opts.plugin_status_callback.clone(),
+                    opts.plugin_log_callback.clone(),
                 )
             });
             let mut save_finalizer = crate::plugin_driver::SaveFinalizer::spawn();

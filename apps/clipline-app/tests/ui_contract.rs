@@ -22,6 +22,7 @@ const APP_UI_JS: &[&str] = &[
     "settings-capture.js",
     "settings-ffmpeg-games.js",
     "settings-game-plugins.js",
+    "settings-dev-plugins.js",
     "library.js",
     "library-cards.js",
     "library-gallery.js",
@@ -9214,4 +9215,347 @@ fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_cli
         out,
         r#"{"lolCardTitle":"10/2/8 | 9.0 CS/min","lolTimelineKinds":["Bookmark"],"lolRailMode":"events","lolRailLayouts":["duel","actor_event"],"lolMetaTypes":["portrait","icon_strip","stats","icon_strip"],"lolMetaLayouts":["stack","row"],"lolFacetMatch":true,"osuCardTitle":"2 submitted plays","osuCardSummary":"1 pass · 1 fail","osuRailMode":"intervals","osuPlay0Mods":"+HDHR","osuPlay1Mods":"","osuEmptyRailMode":"none","uninstalledReviewOn":true,"uninstalledPresentation":null,"uninstalledCardTitle":"Community Mirage","uninstalledRailMode":"intervals","uninstalledRailTitle":"Intervals","uninstalledMetaLen":1,"unknownTicksLen":1,"mixedRailKinds":["bomb"],"mixedTimelineKinds":["bomb","Bookmark"],"cs2TicksBeforeDetailLen":2,"cs2FacetMatch":true,"cs2RoundSublabel":"14","cs2MetaTypes":["portrait","stats"],"groupOverrideMode":"group","groupHidesMetaLen":0}"#
     );
+}
+
+#[test]
+fn m4_dev_mode_ui_badge_approval_logs_and_catalog_invalidation() {
+    use boa_engine::{Context, Source};
+
+    // 1. HTML + CSS contract: required Dev Mode controls, dialog badge, and explicit [hidden] rules.
+    let html = index_html();
+    for id in [
+        "game-plugin-settings-unreviewed-badge",
+        "dev-plugins-panel",
+        "dev-plugin-enabled",
+        "dev-plugin-body",
+        "dev-plugin-folder",
+        "dev-plugin-browse",
+        "dev-plugin-override-cs2",
+        "dev-plugin-reload",
+        "dev-plugin-remove",
+        "dev-plugin-approval-panel",
+        "dev-plugin-approval-title",
+        "dev-plugin-approval-list",
+        "dev-plugin-approval-warning",
+        "dev-plugin-approve",
+        "dev-plugin-dismiss",
+        "dev-plugin-logs-list",
+        "dev-plugin-logs-refresh",
+        "dev-plugin-logs-clear",
+    ] {
+        assert!(
+            html.contains(&format!("id=\"{id}\"")),
+            "ui/index.html missing required M4 Dev Mode element id={id:?}"
+        );
+    }
+    assert!(
+        html.contains(r#"<script src="settings-dev-plugins.js"></script>"#),
+        "ui/index.html must load settings-dev-plugins.js"
+    );
+
+    let css = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/styles.css"))
+        .expect("read ui/styles.css");
+    for rule in [
+        ".unreviewed-local-badge[hidden]",
+        ".dev-plugin-body[hidden]",
+        ".dev-plugin-error[hidden]",
+        ".dev-plugin-approval[hidden]",
+        ".dev-plugin-approval-warning[hidden]",
+    ] {
+        assert!(
+            css.contains(rule),
+            "ui/styles.css must explicitly hide {rule} (display rules defeat [hidden])"
+        );
+    }
+
+    // 2. Boa + DOM-stub behavioral verification of:
+    //    - Permanent "Unreviewed local plugin" badge in Supported Games row + Settings dialog header
+    //      ONLY when `plugin.unreviewed_local === true` (never on built-in/bundled plugins).
+    //    - Host-injected `cs2_gsi` Setup tab alongside local plugin's own non-secret `config.*` tab.
+    //    - Dev Mode approval panel rendering initial/expanded permissions, extra-exe attribution warning,
+    //      Approve passing exact `candidateId`, Dismiss, Reload, Remove, and hostile log text escaping.
+    //    - `syncGamePluginCatalog` invalidating cached `_pluginDetailLoaded` on catalog swap.
+    let mut ctx = Context::default();
+    let plugins_js = read_ui_js("settings-game-plugins.js");
+    let dev_js = read_ui_js("settings-dev-plugins.js");
+
+    let harness = format!(
+        r#"(function () {{
+            const elementsById = Object.create(null);
+            function makeEl(tag, id) {{
+                const el = {{
+                    tagName: String(tag || "div").toUpperCase(),
+                    id: id || "",
+                    className: "",
+                    textContent: "",
+                    value: "",
+                    type: "",
+                    checked: false,
+                    disabled: false,
+                    hidden: false,
+                    open: false,
+                    tabIndex: 0,
+                    dataset: Object.create(null),
+                    attrs: Object.create(null),
+                    children: [],
+                    listeners: Object.create(null),
+                    classList: {{
+                        add() {{}},
+                        remove() {{}},
+                        toggle() {{}},
+                    }},
+                    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+                    appendChild(child) {{ this.children.push(child); return child; }},
+                    append(...nodes) {{ for (const n of nodes) this.children.push(n); }},
+                    replaceChildren(...nodes) {{ this.children = [...nodes]; }},
+                    addEventListener(type, fn) {{ (this.listeners[type] ||= []).push(fn); }},
+                    dispatch(type) {{ for (const fn of (this.listeners[type] || [])) fn({{ target: this }}); }},
+                    querySelector() {{ return null; }},
+                    querySelectorAll() {{ return []; }},
+                    showModal() {{ this.open = true; }},
+                    close() {{ this.open = false; }},
+                }};
+                if (id) elementsById[id] = el;
+                return el;
+            }}
+            const ids = [
+                "supported-games",
+                "game-plugin-settings-dialog",
+                "game-plugin-settings-title",
+                "game-plugin-settings-subtitle",
+                "game-plugin-settings-unreviewed-badge",
+                "game-plugin-settings-tabs",
+                "game-plugin-settings-body",
+                "dev-plugins-panel",
+                "dev-plugin-enabled",
+                "dev-plugin-body",
+                "dev-plugin-folder",
+                "dev-plugin-browse",
+                "dev-plugin-override-cs2",
+                "dev-plugin-reload",
+                "dev-plugin-remove",
+                "dev-plugin-status",
+                "dev-plugin-error",
+                "dev-plugin-active-badge",
+                "dev-plugin-approval-panel",
+                "dev-plugin-approval-title",
+                "dev-plugin-approval-list",
+                "dev-plugin-approval-warning",
+                "dev-plugin-approve",
+                "dev-plugin-dismiss",
+                "dev-plugin-logs-list",
+                "dev-plugin-logs-refresh",
+                "dev-plugin-logs-clear",
+            ];
+            for (const id of ids) makeEl("div", id);
+
+            globalThis.$ = (id) => elementsById[id] || null;
+            globalThis.document = {{
+                createElement: (tag) => makeEl(tag, ""),
+                querySelector: () => null,
+                querySelectorAll: () => [],
+            }};
+            globalThis.console = {{ log() {{}}, warn() {{}}, error() {{}} }};
+            const invoked = [];
+            globalThis.invoke = async (cmd, args) => {{
+                invoked.push([cmd, args || null]);
+                if (cmd === "list_game_plugins") return globalThis.gamePlugins;
+                if (cmd === "get_dev_plugin_logs") return {{ entries: [] }};
+                return null;
+            }};
+
+            globalThis.settingsOpen = true;
+            globalThis.gamePlugins = [];
+            globalThis.gamePluginSettings = Object.create(null);
+            globalThis.currentSettings = {{ games: {{ plugins: {{}} }} }};
+            globalThis.settingsDraft = {{ games: {{ plugins: {{}} }} }};
+            globalThis.settingsIndicatorBaseline = {{ games: {{ plugins: {{}} }} }};
+            globalThis.clipsCache = [{{ path: "clip1.mp4", _pluginDetailLoaded: true }}];
+            globalThis.currentClip = globalThis.clipsCache[0];
+            globalThis.cachedReviewTimelineData = {{ stale: true }};
+            globalThis.gamePluginSettingsDialogPluginId = null;
+            globalThis.gamePluginSettingsDialogTab = "general";
+            globalThis.gamePluginSettingsDialogPlugin = () =>
+                globalThis.gamePlugins.find((p) => p.id === globalThis.gamePluginSettingsDialogPluginId) || null;
+            globalThis.defaultGamePluginSettings = (p) => ({{
+                enabled: Boolean(p && p.default_enabled),
+                recording_mode: (p && p.default_recording_mode) || "replays_only",
+                review: {{ enabled: true }},
+                config: {{}},
+            }});
+            globalThis.normalizeGamePluginSettings = (s, p) => ({{
+                ...globalThis.defaultGamePluginSettings(p),
+                ...(s || {{}}),
+            }});
+            globalThis.gamePluginSetting = (p) =>
+                globalThis.gamePluginSettings[p.id] || globalThis.defaultGamePluginSettings(p);
+            globalThis.gamePluginSummary = (p) => (p && p.summary) || "";
+            globalThis.gameIconEl = () => makeEl("span", "");
+            globalThis.updateGameDetectionStatus = () => {{}};
+            globalThis.syncSettingsChangeIndicators = () => {{}};
+            globalThis.syncGamePluginSettingsDraft = () => {{}};
+            globalThis.refreshReviewForSettingsChange = () => {{}};
+            globalThis.renderClips = () => {{}};
+            globalThis.renderReviewSideRail = () => {{}};
+            globalThis.renderGameMetadataPanel = () => {{}};
+            globalThis.renderMarkers = () => {{}};
+            globalThis.stableSettingsSnapshot = (v) => v;
+            globalThis.normalizeGamePluginReviewSettings = (r) => ({{
+                enabled: !r || r.enabled !== false,
+            }});
+            globalThis.cs2GsiNotice = "";
+            globalThis.cs2GsiStatus = null;
+            globalThis.osuApiSettings = () => ({{}});
+
+            {plugins_js}
+            {dev_js}
+
+            const builtInPlugin = {{
+                id: "league_of_legends",
+                name: "League of Legends",
+                summary: "LoL",
+                default_enabled: true,
+                default_recording_mode: "full_session",
+                replays_only: false,
+                unreviewed_local: false,
+                presentation: {{ settings_tabs: [{{ id: "general", label: "General", controls: [] }}] }},
+            }};
+            const localCs2Plugin = {{
+                id: "my_cs2_tracker",
+                name: "Counter-Strike 2",
+                summary: "Volunteer CS2",
+                default_enabled: false,
+                default_recording_mode: "replays_only",
+                replays_only: true,
+                unreviewed_local: true,
+                presentation: {{
+                    on_enable_workflow: "cs2_gsi_prompt_on_enable",
+                    row_notice_provider: "cs2_gsi_status",
+                    settings_tabs: [
+                        {{ id: "cs2_gsi", label: "Setup", status_provider: "cs2_gsi_status", controls: [] }},
+                        {{ id: "options", label: "Options", controls: [{{ type: "toggle", binding: "config.aces", label: "Track aces" }}] }},
+                    ],
+                }},
+            }};
+
+            syncGamePluginCatalog([builtInPlugin, localCs2Plugin]);
+            const cacheInvalidated = !globalThis.clipsCache[0]._pluginDetailLoaded
+                && globalThis.cachedReviewTimelineData === null;
+
+            function findBadges(node) {{
+                const found = [];
+                if (node && node.className === "unreviewed-local-badge") found.push(node.dataset.unreviewedLocalBadge || node.textContent);
+                for (const c of (node && node.children) || []) found.push(...findBadges(c));
+                return found;
+            }}
+            const rowBadges = findBadges($("supported-games"));
+
+            // Dialog badge hidden for built-in, visible for local plugin, and exposes injected cs2_gsi + local options tabs.
+            showGamePluginSettingsDialog(builtInPlugin);
+            const builtInDialogBadgeHidden = $("game-plugin-settings-unreviewed-badge").hidden;
+            showGamePluginSettingsDialog(localCs2Plugin);
+            const localDialogBadgeHidden = $("game-plugin-settings-unreviewed-badge").hidden;
+            const localDialogTabIds = $("game-plugin-settings-tabs").children.map((b) => b.dataset.gamePluginSettingsTab);
+
+            // Dev Mode panel: bind controls, apply pending approval state with extra-exe warning & hostile logs.
+            bindDevPluginControls();
+            applyDevPluginState({{
+                enabled: true,
+                folder: "C:\\plugins\\my_cs2",
+                override_bundled_cs2: true,
+                status: "pending_approval",
+                active: null,
+                pending_approval: {{
+                    candidate_id: 42,
+                    snapshot: {{
+                        canonical_folder_path: "c:\\plugins\\my_cs2",
+                        producer_id: "my_cs2_tracker",
+                        game_key: "cs2",
+                        game_name: "Counter-Strike 2",
+                        telemetry_source: "cs2_gsi",
+                        executable_names: ["cs2.exe", "cs2_launcher.exe"],
+                        remote_image_origins: ["https://cdn.example.com"],
+                        recording_mode: "replays_only",
+                        override_bundled_cs2: true,
+                    }},
+                    diff: {{
+                        is_initial_grant: false,
+                        requires_approval: true,
+                        shrunk: false,
+                        identity_or_folder_changed: false,
+                        added_executables: ["cs2_launcher.exe"],
+                        added_remote_image_origins: ["https://cdn.example.com"],
+                        telemetry_source_changed: null,
+                        recording_mode_changed: null,
+                        override_changed: null,
+                        extra_exe_attribution_warning: true,
+                    }},
+                }},
+                error: null,
+            }});
+            const approvalVisible = !$("dev-plugin-approval-panel").hidden;
+            const approvalItems = $("dev-plugin-approval-list").children.map((li) => li.textContent);
+            const extraExeWarnVisible = !$("dev-plugin-approval-warning").hidden;
+
+            // Clicking Approve sends exact candidateId=42; Dismiss calls dismiss_dev_plugin_approval; Reload calls reload_dev_plugin.
+            $("dev-plugin-approve").dispatch("click");
+            $("dev-plugin-dismiss").dispatch("click");
+            $("dev-plugin-reload").dispatch("click");
+
+            // Hostile log line is rendered purely via textContent (never HTML-interpreted).
+            renderDevPluginLogs([
+                {{ timestamp_ms: 1000, level: "warn", plugin_id: "my_cs2_tracker", message: "<img src=x onerror=alert(1)>" }},
+            ]);
+            const renderedLogText = $("dev-plugin-logs-list").children[0].children[1].textContent;
+
+            return JSON.stringify({{
+                cacheInvalidated,
+                rowBadges,
+                builtInDialogBadgeHidden,
+                localDialogBadgeHidden,
+                localDialogTabIds,
+                approvalVisible,
+                approvalItems,
+                extraExeWarnVisible,
+                invoked,
+                renderedLogText,
+            }});
+        }})()"#
+    );
+
+    let out = ctx
+        .eval(Source::from_bytes(harness.as_bytes()))
+        .unwrap_or_else(|e| panic!("eval M4 Dev Mode UI behavioral test: {e}"))
+        .as_string()
+        .expect("json string")
+        .to_std_string_escaped();
+    let parsed: serde_json::Value = serde_json::from_str(&out).expect("parse json output");
+
+    assert_eq!(parsed["cacheInvalidated"], true);
+    assert_eq!(parsed["rowBadges"], serde_json::json!(["my_cs2_tracker"]));
+    assert_eq!(parsed["builtInDialogBadgeHidden"], true);
+    assert_eq!(parsed["localDialogBadgeHidden"], false);
+    assert_eq!(
+        parsed["localDialogTabIds"],
+        serde_json::json!(["general", "cs2_gsi", "options"])
+    );
+    assert_eq!(parsed["approvalVisible"], true);
+    assert_eq!(parsed["extraExeWarnVisible"], true);
+    let items: Vec<&str> = parsed["approvalItems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(items.iter().any(|s| s.contains("cs2_launcher.exe")));
+    assert!(items.iter().any(|s| s.contains("https://cdn.example.com")));
+    assert_eq!(
+        parsed["invoked"],
+        serde_json::json!([
+            ["approve_dev_plugin_permissions", { "candidateId": 42 }],
+            ["dismiss_dev_plugin_approval", null],
+            ["reload_dev_plugin", null],
+        ])
+    );
+    assert_eq!(parsed["renderedLogText"], "<img src=x onerror=alert(1)>");
 }

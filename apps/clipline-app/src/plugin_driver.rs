@@ -33,8 +33,9 @@ use clipline_events::{
 use clipline_plugin_host::locate::{launch_failure_hint, locate_worker_for_current_exe, WorkerLocation};
 use clipline_plugin_host::{
     PluginSessionSpec, PluginSupervisor, SupervisorError, SupervisorTimeouts, WorkerLauncher,
+    WorkerLogCallback, WorkerLogEvent,
 };
-use clipline_plugin_protocol::StepOutputOp;
+use clipline_plugin_protocol::{ConsoleLevel, StepOutputOp};
 use clipline_storage::{remove_clip_ownership_marker, StorageStatus};
 
 use crate::cs2_gsi::{BindError, GsiLimits, GsiListener, GsiPost, GsiToken};
@@ -47,6 +48,144 @@ use crate::util::unix_now_i64;
 pub(crate) const MAX_PLUGIN_INGRESS_QUEUE: usize = 64;
 pub(crate) const MAX_POLLER_DRAIN_PER_TICK: usize = 8;
 pub(crate) const DEFAULT_SAVE_FLUSH_DEADLINE: Duration = Duration::from_millis(500);
+/// Bounded worker log ring limits (survives session exit; never written to tracing/support bundles).
+pub(crate) const MAX_PLUGIN_LOG_LINES: usize = 200;
+pub(crate) const MAX_PLUGIN_LOG_BYTES: usize = 64 * 1024;
+const MAX_PLUGIN_LOG_MESSAGE_BYTES: usize = 512;
+
+/// One bounded, hostile-text worker log entry (`console.*` or rolling stderr).
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub(crate) struct PluginLogEntry {
+    pub(crate) timestamp_ms: i64,
+    pub(crate) level: String,
+    pub(crate) plugin_id: String,
+    pub(crate) message: String,
+}
+
+#[derive(Default)]
+struct PluginLogRing {
+    generation: u64,
+    total_bytes: usize,
+    entries: VecDeque<PluginLogEntry>,
+}
+
+/// Thread-safe, generation-scoped bounded ring buffer of worker `console.*` and
+/// stderr lines. Owned by `RuntimeState` so logs survive driver-thread exit,
+/// worker respawn, and reload until explicitly cleared.
+#[derive(Clone, Default)]
+pub(crate) struct PluginLogBuffer {
+    inner: Arc<Mutex<PluginLogRing>>,
+}
+
+impl PluginLogBuffer {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Advance the active generation (e.g. on plugin reload/swap) so late
+    /// callbacks from a retiring worker cannot append after a swap.
+    pub(crate) fn advance_generation(&self) -> u64 {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.generation = guard.generation.saturating_add(1);
+        guard.generation
+    }
+
+    pub(crate) fn current_generation(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .generation
+    }
+
+    pub(crate) fn push(
+        &self,
+        expected_generation: u64,
+        plugin_id: &str,
+        level: &str,
+        raw_message: &str,
+    ) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.generation != expected_generation {
+            return;
+        }
+        let message = truncate_utf8_bytes(raw_message, MAX_PLUGIN_LOG_MESSAGE_BYTES);
+        let entry = PluginLogEntry {
+            timestamp_ms: unix_now_i64().saturating_mul(1000),
+            level: level.to_string(),
+            plugin_id: plugin_id.to_string(),
+            message,
+        };
+        let entry_bytes = entry.message.len() + entry.plugin_id.len() + entry.level.len();
+        guard.total_bytes = guard.total_bytes.saturating_add(entry_bytes);
+        guard.entries.push_back(entry);
+        while guard.entries.len() > MAX_PLUGIN_LOG_LINES
+            || (guard.total_bytes > MAX_PLUGIN_LOG_BYTES && guard.entries.len() > 1)
+        {
+            if let Some(evicted) = guard.entries.pop_front() {
+                let evicted_bytes =
+                    evicted.message.len() + evicted.plugin_id.len() + evicted.level.len();
+                guard.total_bytes = guard.total_bytes.saturating_sub(evicted_bytes);
+            }
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> Vec<PluginLogEntry> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn clear(&self) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.entries.clear();
+        guard.total_bytes = 0;
+    }
+
+    /// Build a `WorkerLogCallback` bound to `plugin_id` and the current
+    /// generation. Never forwards untrusted worker text to `tracing`.
+    pub(crate) fn callback_for(&self, plugin_id: impl Into<String>) -> WorkerLogCallback {
+        let buffer = self.clone();
+        let plugin_id = plugin_id.into();
+        let generation = self.current_generation();
+        Arc::new(move |event| match event {
+            WorkerLogEvent::Console(entry) => {
+                let level = match entry.level {
+                    ConsoleLevel::Log => "log",
+                    ConsoleLevel::Warn => "warn",
+                    ConsoleLevel::Error => "error",
+                };
+                buffer.push(generation, &plugin_id, level, &entry.message);
+            }
+            WorkerLogEvent::StderrLine(line) => {
+                buffer.push(generation, &plugin_id, "stderr", &line);
+            }
+        })
+    }
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -329,6 +468,7 @@ pub(crate) struct PluginDriverConfig {
     pub(crate) timeouts: SupervisorTimeouts,
     pub(crate) custom_launcher: Option<WorkerLauncher>,
     pub(crate) status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
+    pub(crate) log_callback: Option<WorkerLogCallback>,
 }
 
 /// Owns a live plugin driver thread across `StartupResize` restarts.
@@ -345,6 +485,7 @@ pub(crate) struct PluginSessionController {
 }
 
 impl PluginSessionController {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start_for_active_game(
         plugin_id: &str,
         matched_exe_name: Option<&str>,
@@ -353,14 +494,20 @@ impl PluginSessionController {
         settings_json: String,
         gsi_host: Option<Cs2GsiHost>,
         status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
+        log_callback: Option<WorkerLogCallback>,
     ) -> Option<Self> {
         let package = game_plugins::worker_plugin(plugin_id)?;
         let worker_location = locate_worker_for_current_exe();
         // Only attach CS2 GSI telemetry when the matched executable is actually
-        // `cs2.exe` — a multi-executable plugin matched on another binary must
-        // never receive live CS2 GSI payloads.
-        let effective_gsi_host = if matched_exe_name
-            .is_some_and(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"))
+        // `cs2.exe` AND the active plugin manifest still claims `cs2.exe`.
+        let claims_cs2_exe = package
+            .manifest
+            .executable_names
+            .iter()
+            .any(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"));
+        let effective_gsi_host = if claims_cs2_exe
+            && matched_exe_name
+                .is_some_and(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"))
         {
             gsi_host
         } else {
@@ -376,6 +523,7 @@ impl PluginSessionController {
                 timeouts: SupervisorTimeouts::default(),
                 custom_launcher: None,
                 status_callback,
+                log_callback,
             },
             effective_gsi_host,
         );
@@ -427,8 +575,16 @@ impl PluginSessionController {
         }
         let status = Arc::new(Mutex::new(initial_status));
 
-        // Attach to app-level CS2 GSI host when this plugin consumes `cs2_gsi`.
-        if config.package.manifest.telemetry_source == CS2_GSI_EVENT_SOURCE {
+        // Attach to app-level CS2 GSI host only when this plugin consumes
+        // `cs2_gsi` and its manifest claims `cs2.exe`.
+        if config.package.manifest.telemetry_source == CS2_GSI_EVENT_SOURCE
+            && config
+                .package
+                .manifest
+                .executable_names
+                .iter()
+                .any(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"))
+        {
             if let Some(host) = gsi_host.as_ref() {
                 host.attach_consumer(detection_generation, ingress.clone());
             }
@@ -619,10 +775,12 @@ fn run_plugin_driver_loop(
                 #[cfg(windows)]
                 job_config: clipline_plugin_host::windows::plugin_job::JobConfig::default(),
             };
-            Some(match config.custom_launcher {
+            let mut sup = match config.custom_launcher {
                 Some(launcher) => PluginSupervisor::with_launcher(spec, launcher),
                 None => PluginSupervisor::new(spec),
-            })
+            };
+            sup.set_log_callback(config.log_callback);
+            Some(sup)
         }
         WorkerLocation::Missing { .. } => None,
     };
@@ -1055,6 +1213,7 @@ impl Drop for SaveFinalizer {
 
 struct ActiveGsiConsumer {
     detection_generation: u64,
+    attached_at: Instant,
     handle: PluginIngressHandle,
 }
 
@@ -1197,8 +1356,14 @@ impl Cs2GsiHost {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .as_ref()
-                        .map(|c| (c.detection_generation, c.handle.clone()));
-                    if let Some((gen, handle)) = consumer {
+                        .map(|c| (c.detection_generation, c.attached_at, c.handle.clone()));
+                    if let Some((gen, attached_at, handle)) = consumer {
+                        // Drop posts that arrived BEFORE this consumer generation
+                        // attached so a pre-swap queued post can never enter a new
+                        // plugin generation.
+                        if post.received_at < attached_at {
+                            continue;
+                        }
                         let now_ms = unix_now_i64().saturating_mul(1000);
                         handle.accept_observation(
                             gen,
@@ -1265,8 +1430,41 @@ impl Cs2GsiHost {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *consumer = Some(ActiveGsiConsumer {
             detection_generation,
+            attached_at: Instant::now(),
             handle,
         });
+    }
+
+    /// Immediately stop routing incoming GSI posts to any active consumer
+    /// (called at the start of a Developer Mode reload/swap before retiring the
+    /// old recorder/worker).
+    pub(crate) fn detach_all_consumers(&self) {
+        let consumer_ref = {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(&guard.consumer)
+        };
+        let mut consumer = consumer_ref
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *consumer = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_attached_consumer_for_test(&self) -> bool {
+        let consumer_ref = {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(&guard.consumer)
+        };
+        let consumer = consumer_ref
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        consumer.is_some()
     }
 
     pub(crate) fn detach_consumer(&self, detection_generation: u64) {
