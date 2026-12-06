@@ -499,10 +499,15 @@ impl PluginSessionController {
         let package = game_plugins::worker_plugin(plugin_id)?;
         let worker_location = locate_worker_for_current_exe();
         // Only attach CS2 GSI telemetry when the matched executable is actually
-        // `cs2.exe` — a multi-executable plugin matched on another binary must
-        // never receive live CS2 GSI payloads.
-        let effective_gsi_host = if matched_exe_name
-            .is_some_and(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"))
+        // `cs2.exe` AND the active plugin manifest still claims `cs2.exe`.
+        let claims_cs2_exe = package
+            .manifest
+            .executable_names
+            .iter()
+            .any(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"));
+        let effective_gsi_host = if claims_cs2_exe
+            && matched_exe_name
+                .is_some_and(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"))
         {
             gsi_host
         } else {
@@ -570,8 +575,16 @@ impl PluginSessionController {
         }
         let status = Arc::new(Mutex::new(initial_status));
 
-        // Attach to app-level CS2 GSI host when this plugin consumes `cs2_gsi`.
-        if config.package.manifest.telemetry_source == CS2_GSI_EVENT_SOURCE {
+        // Attach to app-level CS2 GSI host only when this plugin consumes
+        // `cs2_gsi` and its manifest claims `cs2.exe`.
+        if config.package.manifest.telemetry_source == CS2_GSI_EVENT_SOURCE
+            && config
+                .package
+                .manifest
+                .executable_names
+                .iter()
+                .any(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"))
+        {
             if let Some(host) = gsi_host.as_ref() {
                 host.attach_consumer(detection_generation, ingress.clone());
             }
@@ -1437,6 +1450,21 @@ impl Cs2GsiHost {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *consumer = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_attached_consumer_for_test(&self) -> bool {
+        let consumer_ref = {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(&guard.consumer)
+        };
+        let consumer = consumer_ref
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        consumer.is_some()
     }
 
     pub(crate) fn detach_consumer(&self, detection_generation: u64) {

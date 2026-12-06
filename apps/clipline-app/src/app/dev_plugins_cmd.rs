@@ -192,10 +192,10 @@ where
 }
 
 /// Execute a Developer Mode mutation through the full recorder handover
-/// transaction (`detach_all_consumers` -> `prepare_settings_restart` ->
-/// `retire_for_settings` -> persist under `CLOUD_SETTINGS_SAVE_LOCK` ->
-/// `replace_registry` -> `finish_prepared_restart` -> `sync_from_settings` ->
-/// emit UI refresh events).
+/// transaction (stage & validate -> `prepare_settings_restart` ->
+/// `retire_for_settings` -> `detach_all_consumers` -> persist under
+/// `CLOUD_SETTINGS_SAVE_LOCK` -> `replace_registry` -> `finish_prepared_restart`
+/// -> `sync_from_settings` -> emit UI refresh events).
 fn run_dev_plugin_transaction<R: Runtime>(
     app: &AppHandle<R>,
     state: &RuntimeState,
@@ -204,12 +204,9 @@ fn run_dev_plugin_transaction<R: Runtime>(
     let bridge = state.plugin_bridge();
     let old_settings = state.settings();
 
-    // Stop GSI ingress before retiring the recorder so queued pre-swap posts
-    // cannot cross into a new generation.
-    bridge.cs2_gsi_host.detach_all_consumers();
-
-    // Stage candidate mutation on a cloned manager first so validation errors
-    // fail fast without touching the running recorder or disk.
+    // Stage candidate mutation and validate the full registry on a cloned
+    // manager FIRST so any validation/duplicate-exe error fails fast without
+    // touching the live GSI consumer, running recorder, or disk.
     let (staged_dev_settings, staged_manager, staged_registry) = {
         let mgr_guard = bridge
             .dev_plugins
@@ -243,6 +240,12 @@ fn run_dev_plugin_transaction<R: Runtime>(
     let mut prepared = state.prepare_settings_restart(prepared_settings)?;
     let mut retirement = state.retire_for_settings(app.clone())?;
 
+    // Only detach live GSI consumers after validation succeeded and this
+    // transaction owns recorder retirement, so pre-swap queued posts cannot
+    // cross into the next generation while failed validations never disrupt
+    // an active CS2 tracker.
+    bridge.cs2_gsi_host.detach_all_consumers();
+
     let _save_guard = RuntimeState::lock_cloud_settings_save()?;
     // Re-merge with latest settings in memory so any concurrent Settings save
     // is preserved intact while updating only backend-owned `games.dev_plugin`.
@@ -252,7 +255,9 @@ fn run_dev_plugin_transaction<R: Runtime>(
 
     if to_persist.games.dev_plugin != latest_old.games.dev_plugin {
         if let Err(err) = to_persist.save() {
-            // Re-sync GSI host back to existing registry and abort before commit.
+            // Restart against the unchanged settings and registry so live
+            // settings never retain the failed Developer Mode mutation.
+            prepared.settings = latest_old.clone();
             let _ = state.finish_prepared_restart(
                 app.clone(),
                 prepared,
@@ -371,10 +376,21 @@ pub(crate) fn dismiss_dev_plugin_approval(
     app: AppHandle,
     state: State<RuntimeState>,
 ) -> Result<DevPluginStateDto, String> {
-    run_dev_plugin_transaction(&app, &state, |_dev, mgr, _settings| {
-        mgr.dismiss_pending();
-        Ok(false)
-    })
+    // A pending candidate is never active in GameRegistry (bundled trackers are
+    // already active), so dismissing it only updates manager lifecycle without
+    // restarting the recorder or discarding the live replay buffer.
+    let bridge = state.plugin_bridge();
+    let settings = state.settings();
+    let dto = {
+        let mut mgr_guard = bridge
+            .dev_plugins
+            .lock()
+            .map_err(|_| "dev plugin manager lock poisoned")?;
+        mgr_guard.dismiss_pending();
+        project_dev_plugin_state(&settings.games.dev_plugin, &mgr_guard)
+    };
+    let _ = app.emit(DEV_PLUGIN_STATE_CHANGED_EVENT, &dto);
+    Ok(dto)
 }
 
 #[tauri::command]
@@ -628,6 +644,210 @@ mod tests {
         let safe_str = serde_json::to_string(&safe).unwrap();
         assert!(!safe_str.contains(&dir.to_string_lossy().to_string()));
         assert_eq!(safe["features"]["dev_mode_enabled"], true);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn revoked_cs2_exe_on_reload_clears_active_game_and_blocks_gsi_attachment() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipline-dev-revoke-cs2-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let mut manifest = serde_json::json!({
+            "schema_version": 1,
+            "id": "revoke_test_cs2",
+            "version": "0.1.0",
+            "game_key": "cs2",
+            "game_name": "Counter-Strike 2",
+            "summary": "Revoke test",
+            "default_enabled": false,
+            "recording_mode": "replays_only",
+            "executable_names": ["cs2.exe", "cs2_helper.exe"],
+            "telemetry_source": "cs2_gsi",
+            "entry": "transform.js",
+            "remote_image_origins": [],
+            "assets": {}
+        });
+        fs::write(
+            dir.join("clipline-plugin.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("transform.js"),
+            "function createPlugin(){return{step(s){return{state:s,outputs:[]}}};}",
+        )
+        .unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.games.auto_detect = true;
+        settings.games.dev_plugin.enabled = true;
+        settings.games.dev_plugin.override_bundled_cs2 = true;
+        settings.games.dev_plugin.folder = Some(dir.to_string_lossy().into_owned());
+        settings.games.plugins.insert(
+            "revoke_test_cs2".into(),
+            crate::settings::GamePluginSettings {
+                enabled: true,
+                recording_mode: crate::settings::GameRecordingMode::ReplaysOnly,
+                review: crate::settings::GamePluginReviewSettings::default(),
+                config: std::collections::BTreeMap::new(),
+            },
+        );
+
+        let mut mgr = DevPluginManager::new();
+        let eval = mgr.evaluate_folder(&settings.games.dev_plugin, &settings.games.plugins);
+        let cand_id = match eval {
+            DevPluginEvalOutcome::PendingApproval { candidate_id, .. } => candidate_id,
+            other => panic!("expected PendingApproval, got {other:?}"),
+        };
+        let snap = mgr.prepare_approval(cand_id, &settings.games.plugins).unwrap();
+        mgr.commit_approved_candidate(cand_id).unwrap();
+        settings.games.dev_plugin.approved_permissions = Some(snap);
+
+        let reg_before = mgr.build_registry().unwrap();
+        let identity = crate::game_identity::GameIdentity::local_plugin("revoke_test_cs2", "cs2");
+        assert!(crate::games::built_in_game_still_configured_for_exe_in_registry(
+            &settings.games,
+            &identity,
+            "cs2.exe",
+            &reg_before,
+        ));
+
+        // Reload with `cs2.exe` removed (permission shrink -> auto-activates).
+        manifest["executable_names"] = serde_json::json!(["cs2_helper.exe"]);
+        fs::write(
+            dir.join("clipline-plugin.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        match mgr.evaluate_folder(&settings.games.dev_plugin, &settings.games.plugins) {
+            DevPluginEvalOutcome::Activated { .. } => {}
+            other => panic!("expected auto-activation on exe shrink, got {other:?}"),
+        }
+        let reg_after = mgr.build_registry().unwrap();
+        assert!(
+            !crate::games::built_in_game_still_configured_for_exe_in_registry(
+                &settings.games,
+                &identity,
+                "cs2.exe",
+                &reg_after,
+            ),
+            "active cs2.exe session must be cleared when reload removes cs2.exe from executable_names"
+        );
+        assert!(crate::games::built_in_game_still_configured_for_exe_in_registry(
+            &settings.games,
+            &identity,
+            "cs2_helper.exe",
+            &reg_after,
+        ));
+
+        // Defense-in-depth: PluginDriverController::start_with_config must not
+        // attach Cs2GsiHost for a package that no longer claims `cs2.exe`.
+        let pkg = mgr.active_package().unwrap().clone();
+        let gsi_host = crate::plugin_driver::Cs2GsiHost::new();
+        let controller = crate::plugin_driver::PluginSessionController::start_with_config(
+            crate::plugin_driver::PluginDriverConfig {
+                package: pkg,
+                detection_generation: 1,
+                recording_t0: std::time::Instant::now(),
+                worker_location: clipline_plugin_host::locate::WorkerLocation::Missing {
+                    searched: Vec::new(),
+                },
+                settings_json: "{}".into(),
+                timeouts: clipline_plugin_host::SupervisorTimeouts::default(),
+                custom_launcher: None,
+                status_callback: None,
+                log_callback: None,
+            },
+            Some(gsi_host.clone()),
+        );
+        assert!(
+            !gsi_host.has_attached_consumer_for_test(),
+            "package without cs2.exe must never attach to Cs2GsiHost"
+        );
+        drop(controller);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_exe_registration_fails_before_touching_live_state_and_save_failure_keeps_old_settings() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipline-dev-dup-exe-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "id": "dup_exe_cs2",
+            "version": "0.1.0",
+            "game_key": "cs2",
+            "game_name": "Counter-Strike 2",
+            "summary": "Duplicate exe test",
+            "default_enabled": false,
+            "recording_mode": "replays_only",
+            "executable_names": ["cs2.exe", "CS2.EXE"],
+            "telemetry_source": "cs2_gsi",
+            "entry": "transform.js",
+            "remote_image_origins": [],
+            "assets": {}
+        });
+        fs::write(
+            dir.join("clipline-plugin.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("transform.js"),
+            "function createPlugin(){return{step(s){return{state:s,outputs:[]}}};}",
+        )
+        .unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.games.dev_plugin.enabled = true;
+        settings.games.dev_plugin.override_bundled_cs2 = true;
+        settings.games.dev_plugin.folder = Some(dir.to_string_lossy().into_owned());
+
+        let mut mgr = DevPluginManager::new();
+        let cand_id = match mgr.evaluate_folder(&settings.games.dev_plugin, &settings.games.plugins)
+        {
+            DevPluginEvalOutcome::PendingApproval { candidate_id, .. } => candidate_id,
+            other => panic!("expected PendingApproval, got {other:?}"),
+        };
+        let mut preview = mgr.clone();
+        let _ = preview.prepare_approval(cand_id, &settings.games.plugins).unwrap();
+        preview.commit_approved_candidate(cand_id).unwrap();
+        assert!(
+            preview.build_registry().is_err(),
+            "duplicate executable registration must fail during staging before detaching live GSI"
+        );
+
+        // Save-failure restart rollback: restoring `prepared.settings = latest_old`
+        // keeps `inner.settings.games.dev_plugin` identical to the pre-failure state.
+        let state = RuntimeState::new(settings.clone(), None);
+        let mut failed_staged = settings.clone();
+        failed_staged.games.dev_plugin.folder = None;
+        failed_staged.games.dev_plugin.approved_permissions = None;
+        let mut prepared = crate::app::PreparedRuntimeRestart {
+            settings: failed_staged,
+        };
+        // Mirrors run_dev_plugin_transaction's save-error recovery branch:
+        prepared.settings = settings.clone();
+        {
+            let mut inner = state.0.lock().unwrap();
+            let _ = RuntimeState::commit_prepared_restart_with(&mut inner, prepared, |_opts| {
+                let (tx, _rx) = std::sync::mpsc::channel();
+                (tx, ())
+            })
+            .unwrap();
+        }
+        assert_eq!(
+            state.settings().games.dev_plugin,
+            settings.games.dev_plugin,
+            "failed save rollback must not commit staged dev_plugin changes into live settings"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
