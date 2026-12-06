@@ -914,6 +914,10 @@ function renderGamePluginSettingsDialog(plugin = gamePluginSettingsDialogPlugin(
 
   $("game-plugin-settings-title").textContent = `${plugin.name} settings`;
   $("game-plugin-settings-subtitle").textContent = "";
+  const unreviewedBadge = $("game-plugin-settings-unreviewed-badge");
+  if (unreviewedBadge) {
+    unreviewedBadge.hidden = !plugin.unreviewed_local;
+  }
 
   const tabsNav = $("game-plugin-settings-tabs");
   if (tabsNav) {
@@ -1002,10 +1006,22 @@ function syncGamePluginCatalog(nextPlugins) {
     }
   }
   updateGameDetectionStatus();
+  if (changed) {
+    for (const clip of clipsCache) {
+      if (clip && clip._pluginDetailLoaded) {
+        clip._pluginDetailLoaded = false;
+      }
+    }
+    if (typeof cachedReviewTimelineData !== "undefined") {
+      cachedReviewTimelineData = null;
+    }
+  }
   if (changed && clipsCache.length) renderClips();
   if (changed && currentClip) {
+    currentClip._pluginDetailLoaded = false;
     renderReviewSideRail(currentClip);
     renderGameMetadataPanel(currentClip);
+    if (typeof renderMarkers === "function") renderMarkers();
   }
 }
 
@@ -1059,12 +1075,22 @@ function renderGamePlugins() {
 
     const meta = document.createElement("div");
     meta.className = "game-profile-meta";
+    const nameRow = document.createElement("div");
+    nameRow.className = "game-profile-name-row";
     const name = document.createElement("strong");
     name.textContent = plugin.name;
+    nameRow.appendChild(name);
+    if (plugin.unreviewed_local) {
+      const badge = document.createElement("span");
+      badge.className = "unreviewed-local-badge";
+      badge.dataset.unreviewedLocalBadge = plugin.id;
+      badge.textContent = "Unreviewed local plugin";
+      nameRow.appendChild(badge);
+    }
     const summary = document.createElement("span");
     summary.dataset.gamePluginSummary = plugin.id;
     summary.textContent = gamePluginSummary(plugin, settings);
-    meta.append(name, summary);
+    meta.append(nameRow, summary);
     const noticeProvider = plugin.presentation && plugin.presentation.row_notice_provider;
     if (noticeProvider && Object.prototype.hasOwnProperty.call(HOST_ROW_NOTICE_PROVIDERS, noticeProvider)) {
       const noticeText = HOST_ROW_NOTICE_PROVIDERS[noticeProvider](plugin) || "";

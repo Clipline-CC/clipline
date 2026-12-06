@@ -5481,3 +5481,162 @@ button.primary.settings-save-glow::after {
   overflow-wrap: anywhere;
   font-size: 12px;
 }
+
+/* ---- Developer Mode (local plugins) & permanent Unreviewed local plugin badge ---- */
+.game-profile-name-row,
+.dev-plugins-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.unreviewed-local-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.unreviewed-local-badge[hidden] { display: none; }
+
+.dev-plugins-panel {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.dev-plugins-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dev-plugin-body {
+  display: grid;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.dev-plugin-body[hidden] { display: none; }
+
+.dev-plugin-controls {
+  display: grid;
+  gap: 8px;
+}
+
+.dev-plugin-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dev-plugin-folder-row input[type="text"] {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.dev-plugin-error {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.dev-plugin-error[hidden] { display: none; }
+
+.dev-plugin-approval {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--panel-2);
+}
+.dev-plugin-approval[hidden] { display: none; }
+
+.dev-plugin-approval-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.dev-plugin-approval-warning {
+  margin: 0;
+  font-size: 12px;
+  color: var(--accent);
+}
+.dev-plugin-approval-warning[hidden] { display: none; }
+
+.dev-plugin-approval-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dev-plugin-logs {
+  display: grid;
+  gap: 6px;
+}
+
+.dev-plugin-logs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dev-plugin-logs-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.dev-plugin-logs-list {
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  display: grid;
+  gap: 4px;
+}
+
+.dev-plugin-log-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+
+.dev-plugin-log-meta {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.dev-plugin-log-row.level-warn .dev-plugin-log-meta {
+  color: var(--accent);
+}
+
+.dev-plugin-log-row.level-error .dev-plugin-log-meta,
+.dev-plugin-log-row.level-stderr .dev-plugin-log-meta {
+  color: var(--danger);
+}

@@ -141,6 +141,18 @@ var pluginStatusListenerReady = listen("plugin-status", (event) => {
   applyPluginStatusSnapshot(event.payload);
 });
 
+listen("game-plugins-changed", (event) => {
+  if (Array.isArray(event.payload) && typeof syncGamePluginCatalog === "function") {
+    syncGamePluginCatalog(event.payload);
+  }
+});
+
+listen("dev-plugin-state-changed", (event) => {
+  if (typeof applyDevPluginState === "function") {
+    applyDevPluginState(event.payload);
+  }
+});
+
 listen("ffmpeg-install", (event) => {
   applyFfmpegInstallSnapshot(event.payload);
 });
