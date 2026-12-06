@@ -1593,12 +1593,7 @@ pub(crate) fn collect_gallery_backfill_urls_for_clips(
             .as_ref()
             .map(|s| s.producer_id.as_str())
             .or_else(|| clip.game.as_ref().map(|g| g.id.as_str()));
-        if let Some(raw_id) = producer_id {
-            let scope = if raw_id.eq_ignore_ascii_case("league") {
-                LEAGUE_OF_LEGENDS_ID
-            } else {
-                raw_id
-            };
+        if let Some(scope) = producer_id {
             if let Some(pres) = presentations.get(scope) {
                 if let Some(raw_url) = manifest_gallery_card_asset_url(pres) {
                     if let Some((_, norm)) = normalize_remote_image_url(raw_url) {
@@ -2334,7 +2329,30 @@ mod tests {
             markers: None,
             plugin_summary: None,
         };
-        let clips = vec![make_clip("acme_src"), make_clip("acme_url")];
+        let clips = vec![make_clip("acme_src"), make_clip("acme_url"), make_clip("league")];
+        let mut catalog = catalog;
+        catalog.push(crate::game_plugins::GamePluginInfo {
+            id: "league".into(),
+            name: "Local League Plugin".into(),
+            summary: "Distinct local plugin named league".into(),
+            icon: None,
+            default_enabled: false,
+            default_recording_mode: crate::settings::GameRecordingMode::ReplaysOnly,
+            replays_only: true,
+            default_review: Default::default(),
+            event_markers: true,
+            unreviewed_local: true,
+            presentation: Some(serde_json::json!({
+                "gallery": {
+                    "card": {
+                        "icon": {
+                            "type": "asset",
+                            "src": "https://cdn.example.com/local-league.png"
+                        }
+                    }
+                }
+            })),
+        });
         let candidates = collect_gallery_backfill_urls_for_clips(&clips, &catalog);
         assert_eq!(
             candidates,
@@ -2346,6 +2364,10 @@ mod tests {
                 (
                     "acme_url".to_string(),
                     "https://cdn.example.com/badge.png".to_string()
+                ),
+                (
+                    "league".to_string(),
+                    "https://cdn.example.com/local-league.png".to_string()
                 ),
             ]
         );

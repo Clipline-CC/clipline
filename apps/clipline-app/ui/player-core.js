@@ -1649,8 +1649,7 @@ const PlayerCore = (() => {
     if (typeof scope !== "string") return "";
     const trimmed = scope.trim().toLowerCase();
     if (!trimmed) return "";
-    const mapped = trimmed === "league" ? "league_of_legends" : trimmed;
-    return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(mapped) ? mapped : "";
+    return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(trimmed) ? trimmed : "";
   };
 
   const isHostImageProxyUrl = (raw) => {

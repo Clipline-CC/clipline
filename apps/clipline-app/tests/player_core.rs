@@ -7343,6 +7343,11 @@ fn m4_image_proxy_url_mask_sink_propagation_and_catalog_mode_rules() {
             const galleryModeLeague = PlayerCore.clipImageProxyMode({ game: { id: "league_of_legends" } }, "gallery", []);
             const reviewModeLeague = PlayerCore.clipImageProxyMode({ game: { id: "league_of_legends" } }, "review", []);
             const reviewModeOsu = PlayerCore.clipImageProxyMode({ game: { id: "osu" } }, "review", []);
+            // A local plugin named "league" MUST stay scoped to "league", never aliased onto native "league_of_legends".
+            const localLeagueClip = { game: { id: "league" }, plugin_data_v1: { producer_id: "league" } };
+            const localLeagueScope = PlayerCore.clipImageScope(localLeagueClip);
+            const localLeagueUninstalledMode = PlayerCore.clipImageProxyMode(localLeagueClip, "review", []);
+            const localLeagueProxyUrl = PlayerCore.clipImageProxy(localLeagueClip, "review", [{ id: "league", presentation: null }])("https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Ahri.png");
 
             return {
                 validFetch,
@@ -7377,7 +7382,10 @@ fn m4_image_proxy_url_mask_sink_propagation_and_catalog_mode_rules() {
                 reviewModeUninstalled,
                 galleryModeLeague,
                 reviewModeLeague,
-                reviewModeOsu
+                reviewModeOsu,
+                localLeagueScope,
+                localLeagueUninstalledMode,
+                localLeagueProxyUrl
             };
         })()"#,
     );
@@ -7440,4 +7448,10 @@ fn m4_image_proxy_url_mask_sink_propagation_and_catalog_mode_rules() {
     assert_eq!(v["galleryModeLeague"], "cache");
     assert_eq!(v["reviewModeLeague"], "fetch");
     assert_eq!(v["reviewModeOsu"], "fetch");
+    assert_eq!(v["localLeagueScope"], "league");
+    assert_eq!(v["localLeagueUninstalledMode"], "cache");
+    assert_eq!(
+        v["localLeagueProxyUrl"],
+        "http://clipline-img.localhost/img?scope=league&mode=fetch&url=https%3A%2F%2Fddragon.leagueoflegends.com%2Fcdn%2F16.13.1%2Fimg%2Fchampion%2FAhri.png"
+    );
 }
