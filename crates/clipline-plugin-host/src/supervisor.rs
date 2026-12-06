@@ -1493,7 +1493,24 @@ mod tests {
         let err = sup.step(1_700_000_000_000, 1.0, false, "{}").unwrap_err();
         assert!(matches!(err, SupervisorError::StepFailed(_)));
 
-        let status = sup.status();
+        // The stderr drain thread reads asynchronously from the OS pipe; wait
+        // briefly for it to observe EOF and flush the trailing unterminated line.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let status = loop {
+            let status = sup.status();
+            let has_tail_event = captured.lock().unwrap().iter().any(|e| {
+                matches!(
+                    e,
+                    WorkerLogEvent::StderrLine(line) if line.contains("TAIL_MARKER_END")
+                )
+            });
+            if (status.stderr_tail.ends_with("TAIL_MARKER_END") && has_tail_event)
+                || Instant::now() >= deadline
+            {
+                break status;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
         assert!(status.stderr_tail.len() <= MAX_STDERR_BYTES);
         assert!(
             status.stderr_tail.ends_with("TAIL_MARKER_END"),
