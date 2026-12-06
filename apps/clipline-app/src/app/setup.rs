@@ -85,8 +85,14 @@ pub fn run() {
     }
     let startup_load = AppSettings::load_for_startup();
     let first_run = startup_load.first_run;
+    let recovered_from_backup = startup_load.recovered_from_backup;
     let mut settings = startup_load.settings;
     let mut startup_warnings = startup_load.warnings;
+    let _dev_plugin_manager = crate::dev_plugins::hydrate_startup_registry(
+        &mut settings,
+        recovered_from_backup,
+        &mut startup_warnings,
+    );
     for warning in &startup_warnings {
         log_diagnostic(format!("settings recovery: {warning}"));
         tracing::warn!(event = "settings_recovery_warning", message = %warning);

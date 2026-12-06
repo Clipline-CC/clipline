@@ -506,6 +506,7 @@ impl RuntimeState {
                 custom_games,
                 ignored_steam_games: games.ignored_steam_games.clone(),
                 cs2_gsi: None,  // detection never needs the CS2 endpoint or its token
+                dev_plugin: Default::default(),
             },
             inner.recording_desired && !inner.exiting && inner.settings.league.has_gate(),
         )
@@ -573,6 +574,7 @@ impl RuntimeState {
             opts.active_game = Some(service::ActiveGame {
                 identity: game.identity.clone(),
                 name: game.name.clone(),
+                exe_name: Some(game.exe_name.clone()),
                 exe_path: game.exe_path.as_deref().map(PathBuf::from),
                 process_id: Some(game.process_id),
                 process_creation_time: crate::windows::process_creation_time(game.process_id)

@@ -347,6 +347,7 @@ pub(crate) struct PluginSessionController {
 impl PluginSessionController {
     pub(crate) fn start_for_active_game(
         plugin_id: &str,
+        matched_exe_name: Option<&str>,
         detection_generation: u64,
         recording_t0: Instant,
         settings_json: String,
@@ -355,6 +356,16 @@ impl PluginSessionController {
     ) -> Option<Self> {
         let package = game_plugins::worker_plugin(plugin_id)?;
         let worker_location = locate_worker_for_current_exe();
+        // Only attach CS2 GSI telemetry when the matched executable is actually
+        // `cs2.exe` — a multi-executable plugin matched on another binary must
+        // never receive live CS2 GSI payloads.
+        let effective_gsi_host = if matched_exe_name
+            .is_some_and(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"))
+        {
+            gsi_host
+        } else {
+            None
+        };
         let controller = Self::start_with_config(
             PluginDriverConfig {
                 package,
@@ -366,7 +377,7 @@ impl PluginSessionController {
                 custom_launcher: None,
                 status_callback,
             },
-            gsi_host,
+            effective_gsi_host,
         );
         Some(controller)
     }
@@ -1212,14 +1223,11 @@ impl Cs2GsiHost {
     }
 
     pub(crate) fn sync_from_settings(&self, settings: &AppSettings) {
-        let cs2_owner = game_plugins::owner_for_executable("cs2.exe");
-        let plugin_enabled = cs2_owner.as_deref().is_some_and(|owner_id| {
-            settings
-                .games
-                .plugins
-                .get(owner_id)
-                .is_none_or(|p| p.enabled)
-        });
+        let reg = game_plugins::registry();
+        let plugin_enabled = reg
+            .owner_for_executable("cs2.exe")
+            .and_then(|owner_id| reg.profiles().iter().find(|plugin| plugin.id() == owner_id))
+            .is_some_and(|plugin| plugin.settings(&settings.games).enabled);
         let desired = if plugin_enabled {
             settings
                 .games

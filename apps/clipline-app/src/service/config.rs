@@ -273,6 +273,7 @@ impl OutputResolution {
 pub struct ActiveGame {
     pub identity: crate::game_identity::GameIdentity,
     pub name: String,
+    pub exe_name: Option<String>,
     pub exe_path: Option<PathBuf>,
     pub process_id: Option<u32>,
     /// Creation time of `process_id`, captured when the recorder is

@@ -51,6 +51,7 @@ pub(crate) struct SettingsStartupLoad {
     pub(crate) settings: AppSettings,
     pub(crate) warnings: Vec<String>,
     pub(crate) first_run: bool,
+    pub(crate) recovered_from_backup: bool,
 }
 
 impl AppSettings {
@@ -77,21 +78,30 @@ impl AppSettings {
                 settings,
                 warnings: Vec::new(),
                 first_run: false,
+                recovered_from_backup: false,
             },
             Err(SettingsLoadError::Missing) => match load_classified(&backup) {
-                Ok((settings, _)) => SettingsStartupLoad {
-                    settings,
-                    warnings: vec![format!(
-                        "Settings were recovered from {} because {} was missing.",
-                        backup.display(),
-                        path.display()
-                    )],
-                    first_run: false,
-                },
+                Ok((mut settings, _)) => {
+                    // Backup recovery preserves preferences for inspection but
+                    // invalidates local plugin approval so an older backup can
+                    // never resurrect a disabled or removed local plugin.
+                    settings.games.dev_plugin.approved_permissions = None;
+                    SettingsStartupLoad {
+                        settings,
+                        warnings: vec![format!(
+                            "Settings were recovered from {} because {} was missing.",
+                            backup.display(),
+                            path.display()
+                        )],
+                        first_run: false,
+                        recovered_from_backup: true,
+                    }
+                }
                 Err(SettingsLoadError::Missing) => SettingsStartupLoad {
                     settings: Self::default(),
                     warnings: Vec::new(),
                     first_run: true,
+                    recovered_from_backup: false,
                 },
                 Err(backup_error) => startup_defaults_after_failure(
                     path,
@@ -101,7 +111,8 @@ impl AppSettings {
                 ),
             },
             Err(primary_error) => match load_classified(&backup) {
-                Ok((settings, _)) => {
+                Ok((mut settings, _)) => {
+                    settings.games.dev_plugin.approved_permissions = None;
                     let quarantine = quarantine_if_invalid(path, &primary_error);
                     let mut warning = format!(
                         "Settings were recovered from {} after {} could not be loaded: {}.",
@@ -114,6 +125,7 @@ impl AppSettings {
                         settings,
                         warnings: vec![warning],
                         first_run: false,
+                        recovered_from_backup: true,
                     }
                 }
                 Err(backup_error) => {
@@ -447,6 +459,7 @@ fn startup_defaults_after_failure(
         settings: AppSettings::default(),
         warnings: vec![warning],
         first_run: false,
+        recovered_from_backup: false,
     }
 }
 

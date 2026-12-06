@@ -43,6 +43,8 @@ mod cs2_gsi;
 #[cfg(windows)]
 mod cs2_setup;
 #[cfg(windows)]
+mod dev_plugins;
+#[cfg(windows)]
 #[allow(dead_code)] // matrix+verifier backing ffmpeg_install commands + service capability identity
 mod ffmpeg_runtime;
 #[cfg(windows)]
