@@ -492,13 +492,14 @@ impl LiveWorker {
             .unwrap_or_default()
     }
 
-    fn force_kill(mut self) {
+    fn force_kill(mut self) -> String {
         self.writer_tx.take();
         self.handle.terminate();
         self.join_io_threads();
+        self.stderr_tail()
     }
 
-    fn graceful_shutdown(mut self, timeout: Duration) {
+    fn graceful_shutdown(mut self, timeout: Duration) -> String {
         if let Some(tx) = self.writer_tx.take() {
             if let Ok(bytes) = serde_json::to_vec(&HostMessage::Shutdown) {
                 let _ = tx.try_send(WriterCmd::Frame {
@@ -512,6 +513,7 @@ impl LiveWorker {
             self.handle.terminate();
         }
         self.join_io_threads();
+        self.stderr_tail()
     }
 
     /// Join the stdio threads once the worker is dead, but never block the
@@ -716,8 +718,7 @@ impl PluginSupervisor {
                 Ok(())
             }
             Err(err) => {
-                self.last_stderr_tail = live.stderr_tail();
-                live.force_kill();
+                self.last_stderr_tail = live.force_kill();
                 self.record_failure(err.to_string());
                 Err(err)
             }
@@ -826,8 +827,7 @@ impl PluginSupervisor {
                 // Kill worker, skip poison event (committed_state_json untouched),
                 // arm telemetry_dropped for the respawned worker, and count failure.
                 if let Some(live) = self.worker.take() {
-                    self.last_stderr_tail = live.stderr_tail();
-                    live.force_kill();
+                    self.last_stderr_tail = live.force_kill();
                 }
                 self.pending_telemetry_dropped = true;
                 self.record_failure(err.to_string());
@@ -849,8 +849,7 @@ impl PluginSupervisor {
             return;
         }
         if let Some(live) = self.worker.take() {
-            self.last_stderr_tail = live.stderr_tail();
-            live.force_kill();
+            self.last_stderr_tail = live.force_kill();
         }
         self.record_failure("plugin worker exited unexpectedly between steps".into());
     }
@@ -859,15 +858,13 @@ impl PluginSupervisor {
     /// mid-session while preserving `committed_state_json`).
     pub fn kill_active_worker_for_test(&mut self) {
         if let Some(live) = self.worker.take() {
-            self.last_stderr_tail = live.stderr_tail();
-            live.force_kill();
+            self.last_stderr_tail = live.force_kill();
         }
     }
 
     pub fn shutdown(&mut self) {
         if let Some(live) = self.worker.take() {
-            self.last_stderr_tail = live.stderr_tail();
-            live.graceful_shutdown(self.spec.timeouts.shutdown_timeout);
+            self.last_stderr_tail = live.graceful_shutdown(self.spec.timeouts.shutdown_timeout);
         }
     }
 
