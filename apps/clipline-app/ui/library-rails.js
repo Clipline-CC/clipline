@@ -313,6 +313,9 @@ function renderReviewSideRail(clip = currentClip) {
     markers: clipMatchEventMarkers(clip),
     plays: clipPlays(clip),
     data_dragon: presentation && presentation.data_dragon,
+    proxyUrl: typeof reviewProxyUrlForClip === "function"
+      ? reviewProxyUrlForClip(clip)
+      : undefined,
   });
 
   if (railModel.mode === "group") {
@@ -637,6 +640,9 @@ function renderGameMetadataPanel(clip = currentClip) {
     reviewEnabled: gameReviewEnabledForClip(clip),
     groupMode: Boolean(activeGroupName),
     data_dragon: presentation && presentation.data_dragon,
+    proxyUrl: typeof reviewProxyUrlForClip === "function"
+      ? reviewProxyUrlForClip(clip)
+      : undefined,
   });
   if (!metadataPanel || !metadataPanel.enabled || !groups.length) {
     panel.hidden = true;

@@ -12,6 +12,9 @@ function clipGalleryCardPreview(clip, kind, fallbackTitle) {
     {
       data_dragon: presentation && presentation.data_dragon,
       reviewEnabled,
+      proxyUrl: typeof galleryProxyUrlForClip === "function"
+        ? galleryProxyUrlForClip(clip)
+        : undefined,
     },
   );
 }

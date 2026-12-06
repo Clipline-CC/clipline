@@ -297,26 +297,11 @@ pub async fn list_clips<R: Runtime>(
         // Bounded, deduped background gallery-card backfill so upgraded League/osu!
         // libraries or Data Dragon version bumps populate local disk cache cleanly.
         if let Some(cache) = image_cache {
-            let mut backfill_candidates = Vec::new();
-            for clip in &scan.clips {
-                if let Some(markers) = clip.markers.as_ref() {
-                    if let Some(pair) =
-                        crate::image_proxy::collect_gallery_card_remote_image_url(markers)
-                    {
-                        backfill_candidates.push(pair);
-                    }
-                }
-                if let Some(summary) = clip.plugin_summary.as_ref() {
-                    if let Some(icon) = summary
-                        .card
-                        .as_ref()
-                        .and_then(|c| c.icon_ref.as_deref())
-                        .filter(|s| s.starts_with("https://"))
-                    {
-                        backfill_candidates.push((summary.producer_id.clone(), icon.to_string()));
-                    }
-                }
-            }
+            let registry = crate::game_plugins::registry();
+            let backfill_candidates = crate::image_proxy::collect_gallery_backfill_urls_for_clips(
+                &scan.clips,
+                registry.catalog_base(),
+            );
             crate::image_proxy::spawn_gallery_backfill(app.clone(), cache, backfill_candidates);
         }
         Ok(scan)

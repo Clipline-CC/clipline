@@ -3716,7 +3716,7 @@ fn gallery_card_preview_accepts_plugin_asset_icons() {
               title: 'clip',
               icon: {
                 type: 'asset',
-                src: 'data:image/png;base64,plugin-logo',
+                src: 'data:image/png;base64,cGx1Z2luLWxvZ28=',
                 label: 'Arena logo'
               }
             }
@@ -3731,7 +3731,7 @@ fn gallery_card_preview_accepts_plugin_asset_icons() {
             &mut ctx,
             "PlayerCore.galleryCardPreview({ name: 'Named clip', markers: {} }, 'trim', 'Custom title', ASSET_PRESENTATION)"
         ),
-        r#"{"title":"Named clip","titleSource":"clip","summary":"","icon":{"type":"asset","url":"data:image/png;base64,plugin-logo","label":"Arena logo"}}"#
+        r#"{"title":"Named clip","titleSource":"clip","summary":"","icon":{"type":"asset","url":"data:image/png;base64,cGx1Z2luLWxvZ28=","label":"Arena logo"}}"#
     );
 }
 
@@ -3752,7 +3752,7 @@ fn game_event_rail_item_formats_duel_with_data_dragon_portraits() {
           marker_kinds: {
             ChampionKill: {
               category: 'kill',
-              icon: 'data:image/png;base64,kill-icon',
+              icon: 'data:image/png;base64,a2lsbA==',
               rail: { layout: 'duel', allegiance: 'friendly' }
             }
           }
@@ -3767,7 +3767,7 @@ fn game_event_rail_item_formats_duel_with_data_dragon_portraits() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'ChampionKill', actor: 'dain', victim: 'Soupmaster', t_s: 162 }, RAIL_SUMMARY, RAIL_PRESENTATION, RAIL_OPTIONS)"
         ),
-        r#"{"layout":"duel","kind":"ChampionKill","category":"kill","allegiance":"friendly","label":"Champion Kill","text":"Champion Kill · dain","icon":"data:image/png;base64,kill-icon","actor":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Nautilus.png","initials":"DA","local":true},"victim":{"name":"Soupmaster","champion":"Ahri","team":"CHAOS","assetKey":"Ahri","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Ahri.png","initials":"SO","local":false}}"#
+        r#"{"layout":"duel","kind":"ChampionKill","category":"kill","allegiance":"friendly","label":"Champion Kill","text":"Champion Kill · dain","icon":"data:image/png;base64,a2lsbA==","actor":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Nautilus.png","initials":"DA","local":true},"victim":{"name":"Soupmaster","champion":"Ahri","team":"CHAOS","assetKey":"Ahri","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Ahri.png","initials":"SO","local":false}}"#
     );
 }
 
@@ -3788,7 +3788,7 @@ fn game_event_rail_item_marks_deaths_enemy() {
           marker_kinds: {
             ChampionDeath: {
               category: 'death',
-              icon: 'data:image/png;base64,death-icon',
+              icon: 'data:image/png;base64,ZGVhdGg=',
               rail: { layout: 'duel', allegiance: 'enemy' }
             }
           }
@@ -3803,7 +3803,7 @@ fn game_event_rail_item_marks_deaths_enemy() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'ChampionDeath', actor: 'Kcrystal', victim: 'dain', t_s: 160 }, DEATH_SUMMARY, DEATH_PRESENTATION, DEATH_OPTIONS)"
         ),
-        r#"{"layout":"duel","kind":"ChampionDeath","category":"death","allegiance":"enemy","label":"Champion Death","text":"Champion Death · Kcrystal","icon":"data:image/png;base64,death-icon","actor":{"name":"Kcrystal","champion":"Zed","team":"CHAOS","assetKey":"Zed","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Zed.png","initials":"KC","local":false},"victim":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Nautilus.png","initials":"DA","local":true}}"#
+        r#"{"layout":"duel","kind":"ChampionDeath","category":"death","allegiance":"enemy","label":"Champion Death","text":"Champion Death · Kcrystal","icon":"data:image/png;base64,ZGVhdGg=","actor":{"name":"Kcrystal","champion":"Zed","team":"CHAOS","assetKey":"Zed","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Zed.png","initials":"KC","local":false},"victim":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Nautilus.png","initials":"DA","local":true}}"#
     );
 }
 
@@ -3824,13 +3824,13 @@ fn game_event_rail_item_prefers_event_rail_icons_over_timeline_marker_icons() {
           marker_kinds: {
             ChampionDeath: {
               category: 'death',
-              icon: 'data:image/png;base64,timeline-death',
+              icon: 'data:image/png;base64,dGltZWxpbmU=',
               rail: { layout: 'duel', allegiance: 'enemy' }
             }
           },
           event_rail: {
             icons: {
-              ChampionDeath: 'data:image/png;base64,rail-death'
+              ChampionDeath: 'data:image/png;base64,cmFpbA=='
             }
           }
         };
@@ -3843,7 +3843,7 @@ fn game_event_rail_item_prefers_event_rail_icons_over_timeline_marker_icons() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'ChampionDeath', actor: 'Kcrystal', victim: 'dain', t_s: 160 }, RAIL_ICON_SUMMARY, RAIL_ICON_PRESENTATION, {})"
         ),
-        r#"{"layout":"duel","kind":"ChampionDeath","category":"death","allegiance":"enemy","label":"Champion Death","text":"Champion Death · Kcrystal","icon":"data:image/png;base64,rail-death","actor":{"name":"Kcrystal","champion":"Zed","team":"CHAOS","assetKey":"Zed","initials":"KC","local":false},"victim":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","initials":"DA","local":true}}"#
+        r#"{"layout":"duel","kind":"ChampionDeath","category":"death","allegiance":"enemy","label":"Champion Death","text":"Champion Death · Kcrystal","icon":"data:image/png;base64,cmFpbA==","actor":{"name":"Kcrystal","champion":"Zed","team":"CHAOS","assetKey":"Zed","initials":"KC","local":false},"victim":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","initials":"DA","local":true}}"#
     );
 }
 
@@ -3864,7 +3864,7 @@ fn game_event_rail_item_uses_manifest_rail_layout_and_allegiance() {
           marker_kinds: {
             CustomElimination: {
               category: 'kill',
-              icon: 'data:image/png;base64,custom-icon',
+              icon: 'data:image/png;base64,Y3VzdG9t',
               rail: {
                 layout: 'duel',
                 allegiance: 'actor_team'
@@ -3881,7 +3881,7 @@ fn game_event_rail_item_uses_manifest_rail_layout_and_allegiance() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'CustomElimination', actor: 'Kcrystal', victim: 'dain', t_s: 160 }, CUSTOM_RAIL_SUMMARY, CUSTOM_RAIL_PRESENTATION, {})"
         ),
-        r#"{"layout":"duel","kind":"CustomElimination","category":"kill","allegiance":"enemy","label":"Custom Elimination","text":"Custom Elimination · Kcrystal","icon":"data:image/png;base64,custom-icon","actor":{"name":"Kcrystal","champion":"Zed","team":"CHAOS","assetKey":"Zed","initials":"KC","local":false},"victim":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","initials":"DA","local":true}}"#
+        r#"{"layout":"duel","kind":"CustomElimination","category":"kill","allegiance":"enemy","label":"Custom Elimination","text":"Custom Elimination · Kcrystal","icon":"data:image/png;base64,Y3VzdG9t","actor":{"name":"Kcrystal","champion":"Zed","team":"CHAOS","assetKey":"Zed","initials":"KC","local":false},"victim":{"name":"dain","champion":"Nautilus","team":"ORDER","assetKey":"Nautilus","initials":"DA","local":true}}"#
     );
 }
 
@@ -3902,7 +3902,7 @@ fn game_event_rail_item_formats_actor_objectives_with_portrait_and_icon() {
           marker_kinds: {
             TurretKilled: {
               category: 'structure',
-              icon: 'data:image/png;base64,turret-icon',
+              icon: 'data:image/png;base64,dHVycmV0',
               rail: { layout: 'actor_event', allegiance: 'actor_team' }
             }
           }
@@ -3917,7 +3917,7 @@ fn game_event_rail_item_formats_actor_objectives_with_portrait_and_icon() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'TurretKilled', actor: 'Jinmee', t_s: 445 }, OBJECTIVE_SUMMARY, OBJECTIVE_PRESENTATION, OBJECTIVE_OPTIONS)"
         ),
-        r#"{"layout":"actor_event","kind":"TurretKilled","category":"structure","allegiance":"friendly","label":"Turret Killed","text":"Turret Killed · Jinmee","icon":"data:image/png;base64,turret-icon","actor":{"name":"Jinmee","champion":"Ezreal","team":"ORDER","assetKey":"Ezreal","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Ezreal.png","initials":"JI","local":false}}"#
+        r#"{"layout":"actor_event","kind":"TurretKilled","category":"structure","allegiance":"friendly","label":"Turret Killed","text":"Turret Killed · Jinmee","icon":"data:image/png;base64,dHVycmV0","actor":{"name":"Jinmee","champion":"Ezreal","team":"ORDER","assetKey":"Ezreal","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Ezreal.png","initials":"JI","local":false}}"#
     );
 }
 
@@ -3943,7 +3943,7 @@ fn game_event_rail_item_formats_herald_with_event_rail_icon() {
           },
           event_rail: {
             icons: {
-              HeraldKill: 'data:image/png;base64,herald-icon'
+              HeraldKill: 'data:image/png;base64,aGVyYWxk'
             }
           }
         };
@@ -3957,7 +3957,7 @@ fn game_event_rail_item_formats_herald_with_event_rail_icon() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'HeraldKill', actor: 'Jinmee', t_s: 812 }, HERALD_SUMMARY, HERALD_PRESENTATION, HERALD_OPTIONS)"
         ),
-        r#"{"layout":"actor_event","kind":"HeraldKill","category":"objective","allegiance":"friendly","label":"Herald Kill","text":"Herald Kill · Jinmee","icon":"data:image/png;base64,herald-icon","actor":{"name":"Jinmee","champion":"Ezreal","team":"ORDER","assetKey":"Ezreal","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Ezreal.png","initials":"JI","local":false}}"#
+        r#"{"layout":"actor_event","kind":"HeraldKill","category":"objective","allegiance":"friendly","label":"Herald Kill","text":"Herald Kill · Jinmee","icon":"data:image/png;base64,aGVyYWxk","actor":{"name":"Jinmee","champion":"Ezreal","team":"ORDER","assetKey":"Ezreal","asset":"https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Ezreal.png","initials":"JI","local":false}}"#
     );
 }
 
@@ -3977,14 +3977,14 @@ fn game_event_rail_item_keeps_objective_icon_when_actor_is_not_a_participant() {
           marker_kinds: {
             TurretKilled: {
               category: 'structure',
-              icon: 'data:image/png;base64,turret-icon',
+              icon: 'data:image/png;base64,dHVycmV0',
               rail: { layout: 'actor_event', allegiance: 'actor_team' }
             }
           },
           event_rail: {
             actor_icons: [
-              { prefix: 'Minion_T100', name: 'Minion', asset: 'data:image/png;base64,minion-blue' },
-              { prefix: 'Minion_T200', name: 'Minion', asset: 'data:image/png;base64,minion-red' }
+              { prefix: 'Minion_T100', name: 'Minion', asset: 'data:image/png;base64,bWluaW9uQg==' },
+              { prefix: 'Minion_T200', name: 'Minion', asset: 'data:image/png;base64,bWluaW9uUg==' }
             ]
           }
         };
@@ -3997,7 +3997,7 @@ fn game_event_rail_item_keeps_objective_icon_when_actor_is_not_a_participant() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'TurretKilled', actor: 'Minion_T200LS29N0', t_s: 931 }, MINION_OBJECTIVE_SUMMARY, MINION_OBJECTIVE_PRESENTATION, {})"
         ),
-        r#"{"layout":"actor_event","kind":"TurretKilled","category":"structure","allegiance":"neutral","label":"Turret Killed","text":"Turret Killed · Minion_T200LS29N0","icon":"data:image/png;base64,turret-icon","actor":{"name":"Minion","asset":"data:image/png;base64,minion-red","initials":"MI","local":false}}"#
+        r#"{"layout":"actor_event","kind":"TurretKilled","category":"structure","allegiance":"neutral","label":"Turret Killed","text":"Turret Killed · Minion_T200LS29N0","icon":"data:image/png;base64,dHVycmV0","actor":{"name":"Minion","asset":"data:image/png;base64,bWluaW9uUg==","initials":"MI","local":false}}"#
     );
 }
 
@@ -4010,7 +4010,7 @@ fn game_event_rail_item_falls_back_without_participants() {
           marker_kinds: {
             ChampionKill: {
               category: 'kill',
-              icon: 'data:image/png;base64,kill-icon',
+              icon: 'data:image/png;base64,a2lsbA==',
               rail: { layout: 'duel', allegiance: 'friendly' }
             }
           }
@@ -4024,7 +4024,7 @@ fn game_event_rail_item_falls_back_without_participants() {
             &mut ctx,
             "PlayerCore.gameEventRailItem({ kind: 'ChampionKill', actor: 'dain', victim: 'Soupmaster', t_s: 162 }, null, FALLBACK_PRESENTATION, {})"
         ),
-        r#"{"layout":"text","kind":"ChampionKill","category":"kill","allegiance":"friendly","label":"Champion Kill","text":"Champion Kill · dain","icon":"data:image/png;base64,kill-icon"}"#
+        r#"{"layout":"text","kind":"ChampionKill","category":"kill","allegiance":"friendly","label":"Champion Kill","text":"Champion Kill · dain","icon":"data:image/png;base64,a2lsbA=="}"#
     );
 }
 
@@ -6489,8 +6489,9 @@ fn resolve_image_ref_enforces_sinks_routes_native_cdns_and_supports_proxy_hook()
             const pluginHttpsMask = PlayerCore.safePluginImageUrl("https://cdn.example/icon.png", { sink: "mask" });
             const pluginHttpsImg = PlayerCore.safePluginImageUrl("https://cdn.example/icon.png", { sink: "img" });
 
-            // M4 proxy hook routes both Data Dragon AND osu! beatmap covers cleanly.
-            const proxy = (url) => `http://clipline-img.localhost/?u=${encodeURIComponent(url)}`;
+            // M4 proxy hook routes both Data Dragon AND osu! beatmap covers cleanly via /img?scope=&mode=&url=.
+            const lolProxy = (url) => PlayerCore.imageProxyUrl(url, "fetch", "league_of_legends");
+            const osuProxy = (url) => PlayerCore.imageProxyUrl(url, "fetch", "osu");
             const ddProxied = PlayerCore.playerSummaryFields(
                 { champion_name: "Ahri", kills: 5, deaths: 1, assists: 7 },
                 [{
@@ -6500,15 +6501,19 @@ fn resolve_image_ref_enforces_sinks_routes_native_cdns_and_supports_proxy_hook()
                     asset_provider: "riot_data_dragon_champion_square",
                     asset_key_format: "data_dragon_champion"
                 }],
-                { data_dragon: { version: "16.13.1" }, proxyUrl: proxy }
+                { data_dragon: { version: "16.13.1" }, proxyUrl: lolProxy }
             )[0].asset;
             const osuGeneratedCover = PlayerCore.playRailItem(
                 { beatmapset_id: 12345, title: "Track", t_start_s: 1, t_end_s: 10 },
-                { proxyUrl: proxy }
+                { proxyUrl: osuProxy }
             ).coverUrl;
             const osuExplicitCover = PlayerCore.playRailItem(
                 { cover_url: "https://assets.ppy.sh/beatmaps/99/covers/cover.jpg", title: "Track", t_start_s: 1, t_end_s: 10 },
-                { proxyUrl: proxy }
+                { proxyUrl: osuProxy }
+            ).coverUrl;
+            const osuBadHostCover = PlayerCore.playRailItem(
+                { cover_url: "https://evil.example/beatmaps/99/covers/cover.jpg", title: "Track", t_start_s: 1, t_end_s: 10 },
+                { proxyUrl: osuProxy }
             ).coverUrl;
             const osuBadCover = PlayerCore.playRailItem(
                 { cover_url: "javascript:alert(1)", title: "Track", t_start_s: 1, t_end_s: 10 }
@@ -6537,16 +6542,17 @@ fn resolve_image_ref_enforces_sinks_routes_native_cdns_and_supports_proxy_hook()
                 pluginLocalSpoof,
                 pluginHttpsMask,
                 pluginHttpsImg,
-                ddProxiedStarts: ddProxied.startsWith("http://clipline-img.localhost/?u=https%3A%2F%2Fddragon.leagueoflegends.com%2F"),
-                osuGeneratedStarts: osuGeneratedCover.startsWith("http://clipline-img.localhost/?u=https%3A%2F%2Fassets.ppy.sh%2Fbeatmaps%2F12345%2Fcovers%2Flist.jpg"),
-                osuExplicitStarts: osuExplicitCover.startsWith("http://clipline-img.localhost/?u=https%3A%2F%2Fassets.ppy.sh%2Fbeatmaps%2F99%2Fcovers%2Fcover.jpg"),
+                ddProxiedStarts: ddProxied.startsWith("http://clipline-img.localhost/img?scope=league_of_legends&mode=fetch&url=https%3A%2F%2Fddragon.leagueoflegends.com%2F"),
+                osuGeneratedStarts: osuGeneratedCover.startsWith("http://clipline-img.localhost/img?scope=osu&mode=fetch&url=https%3A%2F%2Fassets.ppy.sh%2Fbeatmaps%2F12345%2Fcovers%2Flist.jpg"),
+                osuExplicitStarts: osuExplicitCover.startsWith("http://clipline-img.localhost/img?scope=osu&mode=fetch&url=https%3A%2F%2Fassets.ppy.sh%2Fbeatmaps%2F99%2Fcovers%2Fcover.jpg"),
+                osuBadHostCover,
                 osuBadCover
             };
         })()"#,
     );
     assert_eq!(
         res,
-        r#"{"localOk":"assets/markers/kill.png","localMask":"assets/markers/kill.png","localTraversal":"","localBackslash":"","localQuery":"","localSvg":"","dataPngOk":true,"dataWebpOk":true,"dataSvg":"","dataJpeg":"","dataEmpty":"","badSchemeJs":"","badSchemeHttp":"","badSchemeFile":"","badRawAsset":"","httpsMask":"","httpsImg":"https://cdn.example/icon.png","httpsAllowedHost":"https://assets.ppy.sh/beatmaps/42/covers/list.jpg","httpsDisallowedHost":"","pluginLocalSpoof":"","pluginHttpsMask":"","pluginHttpsImg":"https://cdn.example/icon.png","ddProxiedStarts":true,"osuGeneratedStarts":true,"osuExplicitStarts":true,"osuBadCover":""}"#
+        r#"{"localOk":"assets/markers/kill.png","localMask":"assets/markers/kill.png","localTraversal":"","localBackslash":"","localQuery":"","localSvg":"","dataPngOk":true,"dataWebpOk":true,"dataSvg":"","dataJpeg":"","dataEmpty":"","badSchemeJs":"","badSchemeHttp":"","badSchemeFile":"","badRawAsset":"","httpsMask":"","httpsImg":"https://cdn.example/icon.png","httpsAllowedHost":"https://assets.ppy.sh/beatmaps/42/covers/list.jpg","httpsDisallowedHost":"","pluginLocalSpoof":"","pluginHttpsMask":"","pluginHttpsImg":"https://cdn.example/icon.png","ddProxiedStarts":true,"osuGeneratedStarts":true,"osuExplicitStarts":true,"osuBadHostCover":"","osuBadCover":""}"#
     );
 }
 
@@ -7208,5 +7214,244 @@ fn producer_id_isolates_uninstalled_producer_from_installed_same_game_and_preser
     assert_eq!(
         mixed_res,
         r#"{"accessorMatchKinds":["bomb_planted"],"accessorTimelineKinds":["bomb_planted","Bookmark"],"railWithAccessorKinds":["bomb_planted"],"railPureKinds":["bomb_planted"],"intervalRailAccessorMode":"intervals","intervalRailPureMode":"intervals"}"#
+    );
+}
+
+#[test]
+fn m4_image_proxy_url_mask_sink_propagation_and_catalog_mode_rules() {
+    let mut ctx = player_core_context();
+    let res = eval_json(
+        &mut ctx,
+        r#"(() => {
+            const validFetch = PlayerCore.imageProxyUrl("https://cdn.example.com/a/b.png", "fetch", "acme_fps");
+            const validCache = PlayerCore.imageProxyUrl("https://cdn.example.com/a/b.png", "cache", "acme_fps");
+            const badMode = PlayerCore.imageProxyUrl("https://cdn.example.com/a/b.png", "auto", "acme_fps");
+            const badScope = PlayerCore.imageProxyUrl("https://cdn.example.com/a/b.png", "fetch", "../evil");
+            const badHttp = PlayerCore.imageProxyUrl("http://cdn.example.com/a/b.png", "fetch", "acme_fps");
+            const badProxyScheme = PlayerCore.imageProxyUrl("clipline-img://localhost/img?scope=a&mode=fetch&url=x", "fetch", "acme_fps");
+            const badProxyHost = PlayerCore.imageProxyUrl("http://clipline-img.localhost/img?scope=a&mode=fetch&url=x", "fetch", "acme_fps");
+            const badJs = PlayerCore.imageProxyUrl("javascript:alert(1)", "fetch", "acme_fps");
+
+            const fetchProxy = (u) => PlayerCore.imageProxyUrl(u, "fetch", "acme_fps");
+            const cacheProxy = (u) => PlayerCore.imageProxyUrl(u, "cache", "acme_fps");
+            const evilProxy = () => "javascript:alert(1)";
+            const passthroughProxy = (u) => u;
+
+            // Mask sink: allows remote https ONLY via host proxyUrl, still rejects raw https, raw proxy URLs, and non-proxy returns.
+            const maskWithProxy = PlayerCore.resolveImageRef("https://cdn.example.com/pin.png", { sink: "mask", proxyUrl: fetchProxy });
+            const maskWithoutProxy = PlayerCore.resolveImageRef("https://cdn.example.com/pin.png", { sink: "mask" });
+            const maskRawProxyInput = PlayerCore.resolveImageRef(validFetch, { sink: "mask", proxyUrl: fetchProxy });
+            const maskEvilProxy = PlayerCore.resolveImageRef("https://cdn.example.com/pin.png", { sink: "mask", proxyUrl: evilProxy });
+            const maskPassthroughProxy = PlayerCore.resolveImageRef("https://cdn.example.com/pin.png", { sink: "mask", proxyUrl: passthroughProxy });
+
+            // Propagation through galleryCardIcon type="asset" (closing raw URL bypass) + pluginSummaryCardPreview + resolveGalleryCard.
+            const assetGalleryCard = PlayerCore.resolveGalleryCard(
+                { name: "clip.mp4", game: { id: "acme_fps" } },
+                "replay",
+                "Replay",
+                { gallery: { card: { icon: { type: "asset", src: "https://cdn.example.com/badge.png", label: "Badge" } } } },
+                { proxyUrl: cacheProxy }
+            );
+            const assetGalleryCardJs = PlayerCore.resolveGalleryCard(
+                { name: "clip.mp4", game: { id: "acme_fps" } },
+                "replay",
+                "Replay",
+                { gallery: { card: { icon: { type: "asset", src: "javascript:alert(1)", label: "Bad" } } } },
+                { proxyUrl: cacheProxy }
+            );
+            const pluginClip = {
+                name: "cs_clip.mp4",
+                duration_s: 120,
+                plugin_summary: {
+                    producer_id: "acme_fps",
+                    game_name: "Acme FPS",
+                    card: { title: "16-12", icon_ref: "https://cdn.example.com/card.png", search_text: "dust2 clutch" }
+                },
+                plugin_data_v1: {
+                    producer_id: "acme_fps",
+                    kinds: {
+                        ace: { category: "spree", label: "Ace", glyph: "★", icon_ref: "https://cdn.example.com/ace.png" },
+                        spoof: { category: "info", label: "Spoof", glyph: "!", icon_ref: validFetch }
+                    },
+                    markers: [
+                        { id: "m1", t_s: 10, kind: "ace" },
+                        { id: "m2", t_s: 20, kind: "spoof" }
+                    ],
+                    intervals: [
+                        { id: "r1", t_start_s: 5, t_end_s: 45, title: "Round 1", image_ref: "https://cdn.example.com/map.png" }
+                    ],
+                    metadata_groups: [
+                        { kind: "portrait", title: "Striker", image_ref: "https://cdn.example.com/agent.png" },
+                        { kind: "icon_strip", title: "Loadout", items: [{ label: "Rifle", value: "ak", icon_ref: "https://cdn.example.com/rifle.png" }] }
+                    ]
+                }
+            };
+            const pluginGalleryCard = PlayerCore.resolveGalleryCard(pluginClip, "replay", "Replay", null, { proxyUrl: cacheProxy });
+            const pluginMarkersProxied = PlayerCore.pluginReviewMarkers(pluginClip.plugin_data_v1, { proxyUrl: fetchProxy });
+            const pluginIntervalsProxied = PlayerCore.pluginReviewIntervals(pluginClip.plugin_data_v1, 120, { proxyUrl: fetchProxy });
+            const pluginMetaFieldsProxied = PlayerCore.pluginMetadataFields(pluginClip.plugin_data_v1, { proxyUrl: fetchProxy });
+            const resolvedMetaGroups = PlayerCore.resolveMetadataGroups(pluginClip, null, { proxyUrl: fetchProxy });
+            const intervalOnlyClip = {
+                ...pluginClip,
+                plugin_data_v1: {
+                    producer_id: "acme_fps",
+                    intervals: pluginClip.plugin_data_v1.intervals
+                }
+            };
+            const resolvedIntervalRail = PlayerCore.resolveReviewRail(intervalOnlyClip, { proxyUrl: fetchProxy });
+
+            // Event rail icons + actor_icons route remote https URLs through proxyUrl and reject unsafe schemes.
+            const remoteEventRailPresentation = {
+                marker_kinds: {
+                    BossKill: {
+                        category: "objective",
+                        label: "Boss",
+                        rail: { layout: "actor_event", allegiance: "enemy" }
+                    }
+                },
+                event_rail: {
+                    enabled: true,
+                    icons: { BossKill: "https://assets.ppy.sh/icons/boss.png" },
+                    actor_icons: [
+                        { match: "BossUnit", name: "Boss", asset: "https://assets.ppy.sh/icons/actor.png" },
+                        { match: "BadUnit", name: "Bad", asset: "javascript:alert(1)" }
+                    ]
+                }
+            };
+            const remoteEventRailItem = PlayerCore.gameEventRailItem(
+                { t_s: 12, kind: "BossKill", actor: "BossUnit" },
+                null,
+                remoteEventRailPresentation,
+                { proxyUrl: fetchProxy }
+            );
+            const badActorRailItem = PlayerCore.gameEventRailItem(
+                { t_s: 15, kind: "BossKill", actor: "BadUnit" },
+                null,
+                remoteEventRailPresentation,
+                { proxyUrl: fetchProxy }
+            );
+
+            // Catalog membership mode rules (never relies on plugin_presentation === null!).
+            const catalog = [
+                { id: "acme_fps", presentation: null },
+                { id: "cs2", presentation: { gallery: {} } }
+            ];
+            const galleryModeInstalled = PlayerCore.clipImageProxyMode(pluginClip, "gallery", catalog);
+            const reviewModeInstalledNullPres = PlayerCore.clipImageProxyMode(pluginClip, "review", catalog);
+            const uninstalledClip = { plugin_data_v1: { producer_id: "retired_mod" } };
+            const reviewModeUninstalled = PlayerCore.clipImageProxyMode(uninstalledClip, "review", catalog);
+            const galleryModeLeague = PlayerCore.clipImageProxyMode({ game: { id: "league_of_legends" } }, "gallery", []);
+            const reviewModeLeague = PlayerCore.clipImageProxyMode({ game: { id: "league_of_legends" } }, "review", []);
+            const reviewModeOsu = PlayerCore.clipImageProxyMode({ game: { id: "osu" } }, "review", []);
+            // A local plugin named "league" MUST stay scoped to "league", never aliased onto native "league_of_legends".
+            const localLeagueClip = { game: { id: "league" }, plugin_data_v1: { producer_id: "league" } };
+            const localLeagueScope = PlayerCore.clipImageScope(localLeagueClip);
+            const localLeagueUninstalledMode = PlayerCore.clipImageProxyMode(localLeagueClip, "review", []);
+            const localLeagueProxyUrl = PlayerCore.clipImageProxy(localLeagueClip, "review", [{ id: "league", presentation: null }])("https://ddragon.leagueoflegends.com/cdn/16.13.1/img/champion/Ahri.png");
+
+            return {
+                validFetch,
+                validCache,
+                badMode,
+                badScope,
+                badHttp,
+                badProxyScheme,
+                badProxyHost,
+                badJs,
+                maskWithProxy,
+                maskWithoutProxy,
+                maskRawProxyInput,
+                maskEvilProxy,
+                maskPassthroughProxy,
+                assetGalleryUrl: assetGalleryCard.icon && assetGalleryCard.icon.url,
+                assetGalleryCardJsIcon: assetGalleryCardJs.icon || null,
+                pluginCardUrl: pluginGalleryCard.icon && pluginGalleryCard.icon.url,
+                pluginMarkerAceIcon: pluginMarkersProxied[0].icon,
+                pluginMarkerSpoofIcon: pluginMarkersProxied[1].icon,
+                pluginIntervalImg: pluginIntervalsProxied[0].imageUrl,
+                pluginMetaPortrait: pluginMetaFieldsProxied[0].asset,
+                pluginMetaStripItem: pluginMetaFieldsProxied[1].items[0].asset,
+                resolvedMetaPortrait: resolvedMetaGroups[0].asset,
+                resolvedMetaStripItem: resolvedMetaGroups[1].items[0].asset,
+                resolvedIntervalCover: resolvedIntervalRail.items[0].coverUrl,
+                remoteEventRailIcon: remoteEventRailItem.icon,
+                remoteEventRailActorAsset: remoteEventRailItem.actor && remoteEventRailItem.actor.asset,
+                badActorRailSlot: badActorRailItem.actor || null,
+                galleryModeInstalled,
+                reviewModeInstalledNullPres,
+                reviewModeUninstalled,
+                galleryModeLeague,
+                reviewModeLeague,
+                reviewModeOsu,
+                localLeagueScope,
+                localLeagueUninstalledMode,
+                localLeagueProxyUrl
+            };
+        })()"#,
+    );
+    let v: serde_json::Value = serde_json::from_str(&res).expect("parse json");
+    assert_eq!(
+        v["validFetch"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Fa%2Fb.png"
+    );
+    assert_eq!(
+        v["validCache"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=cache&url=https%3A%2F%2Fcdn.example.com%2Fa%2Fb.png"
+    );
+    for key in ["badMode", "badScope", "badHttp", "badProxyScheme", "badProxyHost", "badJs", "maskWithoutProxy", "maskRawProxyInput", "maskEvilProxy", "maskPassthroughProxy", "pluginMarkerSpoofIcon"] {
+        assert_eq!(v[key], "", "expected empty string for {key}");
+    }
+    assert_eq!(v["assetGalleryCardJsIcon"], serde_json::Value::Null);
+    assert_eq!(
+        v["maskWithProxy"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Fpin.png"
+    );
+    assert_eq!(
+        v["assetGalleryUrl"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=cache&url=https%3A%2F%2Fcdn.example.com%2Fbadge.png"
+    );
+    assert_eq!(
+        v["pluginCardUrl"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=cache&url=https%3A%2F%2Fcdn.example.com%2Fcard.png"
+    );
+    assert_eq!(
+        v["pluginMarkerAceIcon"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Face.png"
+    );
+    assert_eq!(
+        v["pluginIntervalImg"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Fmap.png"
+    );
+    assert_eq!(
+        v["pluginMetaPortrait"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Fagent.png"
+    );
+    assert_eq!(
+        v["pluginMetaStripItem"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Frifle.png"
+    );
+    assert_eq!(v["resolvedMetaPortrait"], v["pluginMetaPortrait"]);
+    assert_eq!(v["resolvedMetaStripItem"], v["pluginMetaStripItem"]);
+    assert_eq!(v["resolvedIntervalCover"], v["pluginIntervalImg"]);
+    assert_eq!(
+        v["remoteEventRailIcon"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fassets.ppy.sh%2Ficons%2Fboss.png"
+    );
+    assert_eq!(
+        v["remoteEventRailActorAsset"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fassets.ppy.sh%2Ficons%2Factor.png"
+    );
+    assert_eq!(v["badActorRailSlot"], serde_json::Value::Null);
+    assert_eq!(v["galleryModeInstalled"], "cache");
+    assert_eq!(v["reviewModeInstalledNullPres"], "fetch");
+    assert_eq!(v["reviewModeUninstalled"], "cache");
+    assert_eq!(v["galleryModeLeague"], "cache");
+    assert_eq!(v["reviewModeLeague"], "fetch");
+    assert_eq!(v["reviewModeOsu"], "fetch");
+    assert_eq!(v["localLeagueScope"], "league");
+    assert_eq!(v["localLeagueUninstalledMode"], "cache");
+    assert_eq!(
+        v["localLeagueProxyUrl"],
+        "http://clipline-img.localhost/img?scope=league&mode=fetch&url=https%3A%2F%2Fddragon.leagueoflegends.com%2Fcdn%2F16.13.1%2Fimg%2Fchampion%2FAhri.png"
     );
 }

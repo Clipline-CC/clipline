@@ -78,6 +78,28 @@ listen("osu-enrichment-updated", () => {
   requestRefresh();
 });
 
+var imageCacheRefreshTimer = 0;
+
+function handleImageCacheUpdated() {
+  if (imageCacheRefreshTimer) return;
+  imageCacheRefreshTimer = setTimeout(() => {
+    imageCacheRefreshTimer = 0;
+    const galleryView = $("gallery-view");
+    if (
+      galleryView
+      && !galleryView.hidden
+      && gallerySource === "local"
+      && typeof renderClips === "function"
+    ) {
+      renderClips();
+    }
+  }, 60);
+}
+
+listen("image-cache-updated", () => {
+  handleImageCacheUpdated();
+});
+
 listen("error", (e) => { $("error").textContent = e.payload; });
 
 listen("mic-test", (e) => {

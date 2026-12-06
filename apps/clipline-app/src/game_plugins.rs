@@ -698,7 +698,6 @@ impl GameRegistry {
         &self.profiles
     }
 
-    #[cfg(test)]
     pub fn catalog_base(&self) -> &[GamePluginInfo] {
         &self.catalog_base
     }
