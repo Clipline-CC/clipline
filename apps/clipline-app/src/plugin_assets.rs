@@ -827,6 +827,23 @@ mod tests {
         )
         .is_ok());
 
+        // Handle-anchored UTF-8 text reads enforce UTF-8 validity and byte cap on all platforms.
+        fs::write(dir.join("manifest.json"), r#"{"ok":true}"#).unwrap();
+        assert_eq!(
+            read_verified_text_under_root(&root, "manifest.json", MAX_PLUGIN_MANIFEST_BYTES),
+            Ok(r#"{"ok":true}"#.to_string())
+        );
+        fs::write(dir.join("bad_utf8.txt"), [0xff, 0xfe, 0xfd]).unwrap();
+        assert_eq!(
+            read_verified_text_under_root(&root, "bad_utf8.txt", MAX_PLUGIN_MANIFEST_BYTES),
+            Err(AssetError::InvalidUtf8)
+        );
+        fs::write(dir.join("oversized.txt"), vec![b'a'; MAX_PLUGIN_MANIFEST_BYTES + 1]).unwrap();
+        assert!(matches!(
+            read_verified_text_under_root(&root, "oversized.txt", MAX_PLUGIN_MANIFEST_BYTES),
+            Err(AssetError::TooLarge { .. })
+        ));
+
         let _ = fs::remove_dir_all(&dir);
     }
 
