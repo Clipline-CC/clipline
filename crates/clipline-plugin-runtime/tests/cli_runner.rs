@@ -516,5 +516,21 @@ function createPlugin() {
     let m4 = parsed4["markers"].as_array().unwrap();
     assert_eq!(m4[4]["t_s"], 0.66);
 
+    // Explicit whole-millisecond obs_recording_s: 0.06 preserves exact 0.66 on +600 ms.
+    let explicit_ms = tmp.join("explicit-ms.jsonl");
+    fs::write(
+        &explicit_ms,
+        "{\"ts_ms\":1700000000000}\n{\"ts_ms\":1700000000060,\"obs_recording_s\":0.06}\n{\"ts_ms\":1700000000660}\n",
+    )
+    .unwrap();
+    let res5 = run_cli(&[
+        plugin_dir.to_str().unwrap(),
+        explicit_ms.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(res5.status.success(), "{}", String::from_utf8_lossy(&res5.stderr));
+    let parsed5: serde_json::Value = serde_json::from_slice(&res5.stdout).unwrap();
+    assert_eq!(parsed5["markers"][2]["t_s"], 0.66);
+
     let _ = fs::remove_dir_all(&tmp);
 }

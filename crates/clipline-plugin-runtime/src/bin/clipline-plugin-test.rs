@@ -174,6 +174,17 @@ enum ObsAnchor {
 }
 
 impl ObsAnchor {
+    fn from_seconds(s: f64) -> Self {
+        let rounded = (s * 1000.0).round();
+        if rounded.is_finite() && rounded >= 0.0 && rounded <= (i64::MAX as f64) {
+            let ms = rounded as i64;
+            if (ms as f64 / 1000.0) == s {
+                return Self::Millis(ms);
+            }
+        }
+        Self::ExactSeconds(s)
+    }
+
     fn add_ms(self, delta_ms: i64) -> Self {
         match self {
             Self::Millis(ms) => Self::Millis(ms.saturating_add(delta_ms).max(0)),
@@ -248,7 +259,7 @@ fn load_fixture_events(path: &Path, step_ms: u64) -> Result<Vec<TimedEvent>, Str
 
         let now_unix_ms = explicit_now.or(ts_ms).unwrap_or(default_now);
         let obs_anchor = if let Some(obs) = explicit_obs {
-            let exact = ObsAnchor::ExactSeconds(obs);
+            let exact = ObsAnchor::from_seconds(obs);
             if let Some(ts) = ts_ms {
                 // Always refresh the anchor when a row provides both clocks.
                 ts_anchor = Some((ts, exact));
