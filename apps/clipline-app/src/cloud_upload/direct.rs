@@ -12,7 +12,7 @@ fn validate_object_upload_url(base: &reqwest::Url, raw: &str) -> Result<reqwest:
     Ok(url)
 }
 
-fn public_object_address(address: std::net::IpAddr) -> bool {
+pub(crate) fn public_object_address(address: std::net::IpAddr) -> bool {
     match address {
         std::net::IpAddr::V4(ip) => {
             let [a, b, _, _] = ip.octets();
