@@ -201,6 +201,24 @@ pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<E
             if let Event::BookmarkAdded { .. } = &event {
                 crate::sound::play_bookmark_added();
             }
+            if let Event::Saved { path, .. } = &event {
+                if let Some(cache) = handle
+                    .try_state::<std::sync::Arc<crate::image_proxy::ImageProxyCache>>()
+                    .map(|s| std::sync::Arc::clone(&*s))
+                {
+                    let prefetch_app = handle.clone();
+                    let clip_path = std::path::PathBuf::from(path);
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if let Some(markers) = crate::util::read_markers_or_audio_fallback(&clip_path) {
+                            crate::image_proxy::spawn_prefetch_for_markers(
+                                prefetch_app,
+                                cache,
+                                &markers,
+                            );
+                        }
+                    });
+                }
+            }
             if let Event::Saved {
                 full_session: false,
                 ..

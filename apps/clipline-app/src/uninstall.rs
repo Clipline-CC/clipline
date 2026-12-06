@@ -122,6 +122,7 @@ fn build_cleanup_plan(layout: &CleanupLayout, delete_recordings: bool) -> Cleanu
             "ffmpeg",
             "ffmpeg-staging",
             "cloud-cache",
+            "image-cache",
             "support-staging",
             "EBWebView",
         ]
@@ -576,6 +577,7 @@ mod tests {
         for path in [
             layout.temp_dir.join("logs/clipline.log"),
             layout.local_cache_dir.join("ffmpeg/ffmpeg.exe"),
+            layout.local_cache_dir.join("image-cache/abc123.img"),
             layout.local_cache_dir.join("EBWebView/Cache/data"),
             layout.local_identifier_dir.join("cache/data"),
             layout.roaming_identifier_dir.join("state/data"),
@@ -593,6 +595,7 @@ mod tests {
         assert!(!layout.temp_dir.exists());
         assert!(!layout.local_identifier_dir.exists());
         assert!(!layout.roaming_identifier_dir.exists());
+        assert!(!layout.local_cache_dir.join("image-cache").exists());
         assert!(layout.local_cache_dir.exists());
         assert!(unrelated.exists());
     }

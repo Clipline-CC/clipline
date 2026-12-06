@@ -1165,6 +1165,10 @@ fn tauri_config_enforces_a_real_csp() {
     assert!(img_src.contains("asset:"), "local posters need asset:");
     assert!(img_src.contains("data:"), "embedded game icons need data:");
     assert!(
+        img_src.contains("clipline-img:") && img_src.contains("http://clipline-img.localhost"),
+        "host image proxy needs clipline-img: and http://clipline-img.localhost"
+    );
+    assert!(
         img_src.contains("https://assets.ppy.sh"),
         "osu! beatmap covers need assets.ppy.sh"
     );
@@ -1172,6 +1176,21 @@ fn tauri_config_enforces_a_real_csp() {
         img_src.contains("https://ddragon.leagueoflegends.com"),
         "League champion icons need ddragon"
     );
+
+    // Pin `useHttpsScheme` unset so WebView2's packaged origin remains `http://tauri.localhost`
+    // (matching the unconditional `Access-Control-Allow-Origin` header on `clipline-img`).
+    let windows = config
+        .get("app")
+        .and_then(|v| v.get("windows"))
+        .and_then(|v| v.as_array())
+        .expect("app.windows array");
+    for window in windows {
+        assert!(
+            window.get("useHttpsScheme").is_none()
+                || window.get("useHttpsScheme") == Some(&serde_json::Value::Bool(false)),
+            "useHttpsScheme must stay unset/false so packaged origin stays http://tauri.localhost"
+        );
+    }
 
     let connect_src = csp
         .get("connect-src")

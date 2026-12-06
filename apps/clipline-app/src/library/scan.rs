@@ -13,26 +13,80 @@ pub fn open_plugin_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn get_clip_markers(
+pub async fn get_clip_markers<R: Runtime>(
+    app: AppHandle<R>,
     path: String,
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<Option<ClipMarkersDetail>, String> {
     let media_dir = settings.media_dir();
+    let image_cache = app
+        .try_state::<Arc<crate::image_proxy::ImageProxyCache>>()
+        .map(|s| Arc::clone(&*s));
+    let prefetch_app = app.clone();
+    let prefetch_cache = image_cache.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let root = clips_dir(&media_dir)?;
         let target = validate_clip_path_in_root(&root, &path)?;
-        Ok(load_clip_markers_detail(&target))
+        let detail = load_clip_markers_detail_with_cache(&target, image_cache.as_deref());
+        if let (Some(detail_ref), Some(cache)) = (detail.as_ref(), prefetch_cache) {
+            crate::image_proxy::spawn_prefetch_for_markers(
+                prefetch_app,
+                cache,
+                &detail_ref.markers,
+            );
+        }
+        Ok(detail)
     })
     .await
     .map_err(|e| format!("get clip markers task: {e}"))?
 }
 
+/// Non-blocking artwork prefetch for local clip Review open (covers League,
+/// osu!, and plugin clips alike, not only clips that call `get_clip_markers`).
+#[tauri::command]
+pub async fn prefetch_clip_images<R: Runtime>(
+    app: AppHandle<R>,
+    path: String,
+    settings: tauri::State<'_, StorageSettings>,
+) -> Result<(), String> {
+    let Some(cache) = app
+        .try_state::<Arc<crate::image_proxy::ImageProxyCache>>()
+        .map(|s| Arc::clone(&*s))
+    else {
+        return Ok(());
+    };
+    let media_dir = settings.media_dir();
+    let prefetch_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = clips_dir(&media_dir)?;
+        let target = validate_clip_path_in_root(&root, &path)?;
+        if let Some(markers) = read_scan_markers(&target) {
+            crate::image_proxy::spawn_prefetch_for_markers(prefetch_app, cache, &markers);
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("prefetch clip images task: {e}"))?
+}
+
+#[cfg(test)]
 pub(crate) fn load_clip_markers_detail(clip_path: &Path) -> Option<ClipMarkersDetail> {
+    load_clip_markers_detail_with_cache(clip_path, None)
+}
+
+pub(crate) fn load_clip_markers_detail_with_cache(
+    clip_path: &Path,
+    image_cache: Option<&crate::image_proxy::ImageProxyCache>,
+) -> Option<ClipMarkersDetail> {
     let markers = util::markers_with_inferred_audio_tracks(clip_path, read_scan_markers(clip_path))?;
     let plugin_data_v1 = match clipline_events::parse_plugin_data(markers.plugin_data.as_deref()) {
         clipline_events::ParsedPluginData::V1(v1) => {
             let policy = crate::game_plugins::asset_policy(&v1.producer_id);
-            Some(sanitize_plugin_data_v1(*v1, policy.as_ref()))
+            Some(sanitize_plugin_data_v1_with_cache(
+                *v1,
+                policy.as_ref(),
+                image_cache,
+            ))
         }
         _ => None,
     };
@@ -42,21 +96,26 @@ pub(crate) fn load_clip_markers_detail(clip_path: &Path) -> Option<ClipMarkersDe
     })
 }
 
-pub(crate) fn sanitize_plugin_data_v1(
+pub(crate) fn sanitize_plugin_data_v1_with_cache(
     mut data: clipline_events::PluginDataV1,
     policy: Option<&crate::plugin_assets::PluginAssetPolicy>,
+    image_cache: Option<&crate::image_proxy::ImageProxyCache>,
 ) -> clipline_events::PluginDataV1 {
+    let producer_id = data.producer_id.clone();
+    let resolve = |r: &str| {
+        crate::plugin_assets::resolve_plugin_image_ref_with_cache(policy, r, |raw| {
+            let cache = image_cache?;
+            let (_, canonical) = crate::image_proxy::normalize_remote_image_url(raw)?;
+            cache
+                .contains_cached(&producer_id, &canonical)
+                .then_some(canonical)
+        })
+    };
     for kind in data.kinds.values_mut() {
-        kind.icon_ref = kind
-            .icon_ref
-            .as_deref()
-            .and_then(|r| crate::plugin_assets::resolve_plugin_image_ref(policy, r));
+        kind.icon_ref = kind.icon_ref.as_deref().and_then(&resolve);
     }
     for interval in &mut data.intervals {
-        interval.image_ref = interval
-            .image_ref
-            .as_deref()
-            .and_then(|r| crate::plugin_assets::resolve_plugin_image_ref(policy, r));
+        interval.image_ref = interval.image_ref.as_deref().and_then(&resolve);
         interval.url = interval
             .url
             .as_deref()
@@ -65,16 +124,11 @@ pub(crate) fn sanitize_plugin_data_v1(
     for group in &mut data.metadata_groups {
         match group {
             clipline_events::MetadataGroup::Portrait { image_ref, .. } => {
-                *image_ref = image_ref
-                    .as_deref()
-                    .and_then(|r| crate::plugin_assets::resolve_plugin_image_ref(policy, r));
+                *image_ref = image_ref.as_deref().and_then(&resolve);
             }
             clipline_events::MetadataGroup::IconStrip { items, .. } => {
                 for item in items {
-                    item.icon_ref = item
-                        .icon_ref
-                        .as_deref()
-                        .and_then(|r| crate::plugin_assets::resolve_plugin_image_ref(policy, r));
+                    item.icon_ref = item.icon_ref.as_deref().and_then(&resolve);
                 }
             }
             clipline_events::MetadataGroup::Stats { .. }
@@ -82,10 +136,7 @@ pub(crate) fn sanitize_plugin_data_v1(
         }
     }
     if let Some(card) = data.card.as_mut() {
-        card.icon_ref = card
-            .icon_ref
-            .as_deref()
-            .and_then(|r| crate::plugin_assets::resolve_plugin_image_ref(policy, r));
+        card.icon_ref = card.icon_ref.as_deref().and_then(&resolve);
     }
     data
 }
@@ -159,6 +210,13 @@ fn project_plugin_preview_ticks(v1: &clipline_events::PluginDataV1) -> Vec<Plugi
 }
 
 pub(crate) fn summarize_plugin_data(markers: Option<&ClipMarkers>) -> Option<PluginClipSummary> {
+    summarize_plugin_data_with_cache(markers, None)
+}
+
+pub(crate) fn summarize_plugin_data_with_cache(
+    markers: Option<&ClipMarkers>,
+    image_cache: Option<&crate::image_proxy::ImageProxyCache>,
+) -> Option<PluginClipSummary> {
     let clipline_events::ParsedPluginData::V1(v1) =
         clipline_events::parse_plugin_data(markers?.plugin_data.as_deref())
     else {
@@ -166,11 +224,17 @@ pub(crate) fn summarize_plugin_data(markers: Option<&ClipMarkers>) -> Option<Plu
     };
     let ticks = project_plugin_preview_ticks(&v1);
     let policy = crate::game_plugins::asset_policy(&v1.producer_id);
+    let producer_id_for_cache = v1.producer_id.clone();
     let card = v1.card.map(|mut card| {
-        card.icon_ref = card
-            .icon_ref
-            .as_deref()
-            .and_then(|r| crate::plugin_assets::resolve_plugin_image_ref(policy.as_ref(), r));
+        card.icon_ref = card.icon_ref.as_deref().and_then(|r| {
+            crate::plugin_assets::resolve_plugin_image_ref_with_cache(policy.as_ref(), r, |raw| {
+                let cache = image_cache?;
+                let (_, canonical) = crate::image_proxy::normalize_remote_image_url(raw)?;
+                cache
+                    .contains_cached(&producer_id_for_cache, &canonical)
+                    .then_some(canonical)
+            })
+        });
         card.stats.truncate(MAX_GALLERY_CARD_STATS);
         if card.search_text.chars().count() > MAX_GALLERY_CARD_SEARCH_CHARS {
             card.search_text = card
@@ -210,6 +274,9 @@ pub async fn list_clips<R: Runtime>(
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<LocalClipScan, String> {
     let media_dir = settings.media_dir();
+    let image_cache = app
+        .try_state::<Arc<crate::image_proxy::ImageProxyCache>>()
+        .map(|s| Arc::clone(&*s));
     tauri::async_runtime::spawn_blocking(move || {
         let dir = clips_dir(&media_dir)?;
         let retry_root = dir.clone();
@@ -222,30 +289,76 @@ pub async fn list_clips<R: Runtime>(
             }
         });
         let scope_root = dir.clone();
-        let mut scan = list_clips_from_dir(dir)?;
+        let mut scan = list_clips_from_dir_with_cache(dir, image_cache.as_deref())?;
         let canonical_scope_root = canonical_media_root(&scope_root)?;
         retain_available_clips(&mut scan, |path| {
             allow_local_clip_asset_from_canonical_root(&app, &canonical_scope_root, path)
         })?;
+        // Bounded, deduped background gallery-card backfill so upgraded League/osu!
+        // libraries or Data Dragon version bumps populate local disk cache cleanly.
+        if let Some(cache) = image_cache {
+            let mut backfill_candidates = Vec::new();
+            for clip in &scan.clips {
+                if let Some(markers) = clip.markers.as_ref() {
+                    if let Some(pair) =
+                        crate::image_proxy::collect_gallery_card_remote_image_url(markers)
+                    {
+                        backfill_candidates.push(pair);
+                    }
+                }
+                if let Some(summary) = clip.plugin_summary.as_ref() {
+                    if let Some(icon) = summary
+                        .card
+                        .as_ref()
+                        .and_then(|c| c.icon_ref.as_deref())
+                        .filter(|s| s.starts_with("https://"))
+                    {
+                        backfill_candidates.push((summary.producer_id.clone(), icon.to_string()));
+                    }
+                }
+            }
+            crate::image_proxy::spawn_gallery_backfill(app.clone(), cache, backfill_candidates);
+        }
         Ok(scan)
     })
     .await
     .map_err(|e| format!("list clips task: {e}"))?
 }
 
+#[cfg(test)]
 pub(crate) fn list_clips_from_dir(dir: PathBuf) -> Result<LocalClipScan, String> {
-    list_clips_from_dir_with_recovery(dir, push_clips_from)
+    list_clips_from_dir_with_cache(dir, None)
 }
 
+pub(crate) fn list_clips_from_dir_with_cache(
+    dir: PathBuf,
+    image_cache: Option<&crate::image_proxy::ImageProxyCache>,
+) -> Result<LocalClipScan, String> {
+    list_clips_from_dir_with_recovery_and_cache(
+        dir,
+        image_cache,
+        |d, session, clips| push_clips_from_with_cache(d, session, clips, image_cache),
+    )
+}
+
+#[cfg(test)]
 fn list_clips_from_dir_with_recovery(
     dir: PathBuf,
+    read_child: impl FnMut(&Path, Option<String>, &mut Vec<ClipInfo>) -> Result<(), String>,
+) -> Result<LocalClipScan, String> {
+    list_clips_from_dir_with_recovery_and_cache(dir, None, read_child)
+}
+
+fn list_clips_from_dir_with_recovery_and_cache(
+    dir: PathBuf,
+    image_cache: Option<&crate::image_proxy::ImageProxyCache>,
     read_child: impl FnMut(&Path, Option<String>, &mut Vec<ClipInfo>) -> Result<(), String>,
 ) -> Result<LocalClipScan, String> {
     // Match export publication so reservations and partial sidecars stay hidden.
     let mut scan = {
         let _guard = crate::gc::lock_clip_mutations();
         groups::recover_group_order_transaction_unlocked(&dir)?;
-        list_clips_from_dir_with_child_reader(dir, read_child)?
+        list_clips_from_dir_with_child_reader_and_cache(dir, image_cache, read_child)?
     };
     for clip in &mut scan.clips {
         clip.markers =
@@ -268,13 +381,22 @@ fn retain_available_clips(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn list_clips_from_dir_with_child_reader(
     dir: PathBuf,
+    read_child: impl FnMut(&Path, Option<String>, &mut Vec<ClipInfo>) -> Result<(), String>,
+) -> Result<LocalClipScan, String> {
+    list_clips_from_dir_with_child_reader_and_cache(dir, None, read_child)
+}
+
+pub(crate) fn list_clips_from_dir_with_child_reader_and_cache(
+    dir: PathBuf,
+    image_cache: Option<&crate::image_proxy::ImageProxyCache>,
     mut read_child: impl FnMut(&Path, Option<String>, &mut Vec<ClipInfo>) -> Result<(), String>,
 ) -> Result<LocalClipScan, String> {
     let mut clips = Vec::new();
     let mut warnings = Vec::new();
-    push_clips_from(&dir, None, &mut clips)?;
+    push_clips_from_with_cache(&dir, None, &mut clips, image_cache)?;
     for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
         let entry = match entry {
             Ok(entry) => entry,
@@ -308,10 +430,20 @@ pub(crate) fn list_clips_from_dir_with_child_reader(
     Ok(LocalClipScan { clips, warnings })
 }
 
+#[cfg(test)]
 pub(crate) fn push_clips_from(
     dir: &Path,
     session: Option<String>,
     clips: &mut Vec<ClipInfo>,
+) -> Result<(), String> {
+    push_clips_from_with_cache(dir, session, clips, None)
+}
+
+pub(crate) fn push_clips_from_with_cache(
+    dir: &Path,
+    session: Option<String>,
+    clips: &mut Vec<ClipInfo>,
+    image_cache: Option<&crate::image_proxy::ImageProxyCache>,
 ) -> Result<(), String> {
     // One game tag per session folder, shared by every clip inside it.
     let session_game: Option<ClipGame> = util::read_json_sidecar(&dir.join("clipline-session.json"))
@@ -352,7 +484,7 @@ pub(crate) fn push_clips_from(
         let game = session_game
             .clone()
             .or_else(|| game_from_markers(raw_markers.as_ref()));
-        let plugin_summary = summarize_plugin_data(raw_markers.as_ref());
+        let plugin_summary = summarize_plugin_data_with_cache(raw_markers.as_ref(), image_cache);
         let markers = raw_markers.map(|mut m| {
             m.plugin_data = None;
             m

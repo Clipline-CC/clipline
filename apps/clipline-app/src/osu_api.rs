@@ -345,9 +345,22 @@ pub async fn retry_pending_enrichment<R: Runtime>(
             .settings
             .osu
             .clone();
-        let (updated, retry_after) = enrichment_pass(&settings, &media_root).await?;
+        let (updated, enriched_clip_plays, retry_after) =
+            enrichment_pass(&settings, &media_root).await?;
         if updated {
             let _ = app.emit("osu-enrichment-updated", ());
+            if !enriched_clip_plays.is_empty() {
+                if let Some(cache) = app
+                    .try_state::<std::sync::Arc<crate::image_proxy::ImageProxyCache>>()
+                    .map(|s| std::sync::Arc::clone(&*s))
+                {
+                    crate::image_proxy::spawn_prefetch_for_enriched_osu_clips(
+                        app.clone(),
+                        cache,
+                        enriched_clip_plays,
+                    );
+                }
+            }
         }
         if let Some(delay) = retry_after {
             lease.wait(delay).await;
@@ -368,16 +381,16 @@ async fn retry_pending_enrichment_with_settings(
 async fn enrichment_pass(
     settings: &OsuApiSettings,
     media_root: &Path,
-) -> Result<(bool, Option<Duration>), String> {
+) -> Result<(bool, Vec<Vec<clipline_events::ClipPlay>>, Option<Duration>), String> {
     let jobs = crate::osu_enrichment::discover_pending(media_root)?;
     if jobs.is_empty() {
-        return Ok((false, None));
+        return Ok((false, Vec::new(), None));
     }
     let config = match config_from_settings(settings) {
         Ok(config) => config,
         Err(e) => {
             tracing::warn!(event = "osu_enrichment_pending", error = %e);
-            return Ok((false, None));
+            return Ok((false, Vec::new(), None));
         }
     };
     let now = crate::util::unix_now();
@@ -385,27 +398,27 @@ async fn enrichment_pass(
         .into_iter()
         .filter_map(|job| Some((job.retry_at()?, job)))
         .partition(|(retry_at, _)| *retry_at <= now);
-    let updated = if pending.is_empty() {
-        false
+    let (updated, enriched_plays) = if pending.is_empty() {
+        (false, Vec::new())
     } else {
         let pending: Vec<_> = pending.into_iter().map(|(_, job)| job).collect();
         let earliest = pending
             .iter()
             .map(|job| job.record().recording_start_unix)
             .min();
-        let updated =
+        let res =
             match apply_pending_fetch(pending, fetch_recent_scores(&config, earliest)).await {
-                Ok(updated) => updated,
+                Ok(res) => res,
                 Err(error) => {
                     tracing::warn!(event = "osu_enrichment_fetch_failed", %error);
-                    false
+                    (false, Vec::new())
                 }
             };
         next_retry = crate::osu_enrichment::discover_pending(media_root)?
             .into_iter()
             .filter_map(|job| Some((job.retry_at()?, job)))
             .collect();
-        updated
+        res
     };
     let now = crate::util::unix_now();
     let retry_after = next_retry
@@ -413,13 +426,13 @@ async fn enrichment_pass(
         .map(|(retry_at, _)| retry_at)
         .min()
         .map(|retry_at| Duration::from_secs(retry_at.saturating_sub(now).max(1)));
-    Ok((updated, retry_after))
+    Ok((updated, enriched_plays, retry_after))
 }
 
 async fn apply_pending_fetch(
     pending: Vec<crate::osu_enrichment::DiscoveredPendingEnrichment>,
     fetch: impl std::future::Future<Output = Result<OsuRecentFetch, String>>,
-) -> Result<bool, String> {
+) -> Result<(bool, Vec<Vec<clipline_events::ClipPlay>>), String> {
     let fetch = match fetch.await {
         Ok(fetch) => fetch,
         Err(error) => {
@@ -433,6 +446,7 @@ async fn apply_pending_fetch(
         }
     };
     let mut updated = false;
+    let mut enriched_clip_plays = Vec::new();
     for job in pending {
         match crate::osu_enrichment::apply_scores_to_pending(
             &job,
@@ -442,6 +456,7 @@ async fn apply_pending_fetch(
             Ok(mapped) => {
                 if !mapped.plays.is_empty() {
                     updated = true;
+                    enriched_clip_plays.push(mapped.plays.clone());
                 }
                 tracing::info!(
                     event = "osu_enrichment_complete",
@@ -454,7 +469,7 @@ async fn apply_pending_fetch(
             }
         }
     }
-    Ok(updated)
+    Ok((updated, enriched_clip_plays))
 }
 
 async fn fetch_recent_scores(
@@ -1147,7 +1162,7 @@ mod stale_worker_tests {
                 assert_eq!(result.unwrap_err(), "delayed test fetch failed");
             } else {
                 assert!(
-                    !result.unwrap(),
+                    !result.unwrap().0,
                     "stale {mutation}/{outcome} must not report an update"
                 );
             }

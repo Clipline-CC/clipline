@@ -208,20 +208,38 @@ impl PluginAssetPolicy {
 }
 
 /// Resolve a plugin `image_ref` (`asset:<rel>` or `https://...`) using the
+/// producer's policy. When the producer is missing/uninstalled (`policy == None`),
+/// falls back to `is_cached_remote` for normalized `https://...` references so
+/// warm scoped disk cache entries still render via `mode=cache` (zero outbound
+/// network I/O), while uncached references and `asset:` paths degrade to `None`.
+pub(crate) fn resolve_plugin_image_ref_with_cache(
+    policy: Option<&PluginAssetPolicy>,
+    image_ref: &str,
+    cached_remote: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    if let Some(rel) = image_ref.strip_prefix("asset:") {
+        let policy = policy?;
+        return policy.resolve_asset(rel).ok().map(|v| v.data_url);
+    }
+    if image_ref.starts_with("https://") {
+        if let Some(policy) = policy {
+            return policy.validate_remote_image_url(image_ref);
+        }
+        let (_, normalized) = parse_https_url_and_origin(image_ref)?;
+        return cached_remote(&normalized);
+    }
+    None
+}
+
+/// Resolve a plugin `image_ref` (`asset:<rel>` or `https://...`) using the
 /// producer's policy. Returns `None` when the producer is missing/uninstalled
 /// or when the reference violates any allowlist/format/security rule.
+#[cfg(test)]
 pub(crate) fn resolve_plugin_image_ref(
     policy: Option<&PluginAssetPolicy>,
     image_ref: &str,
 ) -> Option<String> {
-    let policy = policy?;
-    if let Some(rel) = image_ref.strip_prefix("asset:") {
-        policy.resolve_asset(rel).ok().map(|v| v.data_url)
-    } else if image_ref.starts_with("https://") {
-        policy.validate_remote_image_url(image_ref)
-    } else {
-        None
-    }
+    resolve_plugin_image_ref_with_cache(policy, image_ref, |_| None)
 }
 
 fn normalize_origins(origins: impl IntoIterator<Item = String>) -> Result<BTreeSet<String>, String> {
@@ -1018,10 +1036,35 @@ mod tests {
             None
         );
 
-        // Missing/uninstalled producer falls back cleanly to None.
+        // Missing/uninstalled producer falls back cleanly to None unless the
+        // normalized https:// URL is already present in that producer's scoped disk cache.
         assert_eq!(resolve_plugin_image_ref(None, "asset:assets/icon.png"), None);
         assert_eq!(
             resolve_plugin_image_ref(None, "https://cdn.example.com/icon.png"),
+            None
+        );
+        assert_eq!(
+            resolve_plugin_image_ref_with_cache(
+                None,
+                "https://CDN.EXAMPLE.COM:443/icon.png",
+                |norm| (norm == "https://cdn.example.com/icon.png").then(|| norm.to_string())
+            ),
+            Some("https://cdn.example.com/icon.png".to_string())
+        );
+        assert_eq!(
+            resolve_plugin_image_ref_with_cache(
+                None,
+                "http://clipline-img.localhost/img?scope=x&mode=cache&url=https%3A%2F%2Fcdn.example.com%2Ficon.png",
+                |norm| Some(norm.to_string())
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_plugin_image_ref_with_cache(
+                None,
+                "clipline-img://localhost/img?scope=x&mode=cache&url=https%3A%2F%2Fcdn.example.com%2Ficon.png",
+                |norm| Some(norm.to_string())
+            ),
             None
         );
 

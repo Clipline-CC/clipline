@@ -26,6 +26,13 @@ pub async fn export_clip<R: Runtime>(
             &scope_root,
         )?;
         allow_local_clip_asset(&app, &scope_root, Path::new(&exported.path))?;
+        if let (Some(markers), Some(cache)) = (
+            exported.markers.as_ref(),
+            app.try_state::<Arc<crate::image_proxy::ImageProxyCache>>()
+                .map(|s| Arc::clone(&*s)),
+        ) {
+            crate::image_proxy::spawn_prefetch_for_markers(app.clone(), cache, markers);
+        }
         Ok(exported)
     })
     .await

@@ -729,6 +729,9 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
     requestSelectedAudioPreview();
   }
   syncCloudClipStatus(clip);
+  if (clip && clip.path && !clip.cloud && typeof invoke === "function") {
+    invoke("prefetch_clip_images", { path: clip.path }).catch(() => {});
+  }
   if (clip && clip.path && clip.plugin_summary && clip.plugin_summary.has_detail && !clip._pluginDetailLoaded) {
     const openGen = reviewOpenGeneration;
     const requestedPath = clip.path;

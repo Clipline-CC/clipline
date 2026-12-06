@@ -200,6 +200,7 @@
   RMDir "$INSTDIR\ffmpeg"
   RMDir "$INSTDIR\ffmpeg-staging"
   RMDir "$INSTDIR\cloud-cache"
+  RMDir "$INSTDIR\image-cache"
   RMDir "$INSTDIR\support-staging"
   RMDir "$INSTDIR\EBWebView"
   ; Tauri deletes only the runtime files this release listed.
