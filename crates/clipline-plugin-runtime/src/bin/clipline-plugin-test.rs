@@ -170,9 +170,11 @@ fn load_fixture_events(path: &Path, step_ms: u64) -> Result<Vec<TimedEvent>, Str
     // Strip optional UTF-8 BOM (e.g. files written by Windows PowerShell 5.1 Set-Content -Encoding utf8).
     let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     let mut events = Vec::new();
-    let step_s = step_ms as f64 / 1000.0;
     let mut last_now_unix_ms: Option<i64> = None;
-    let mut last_obs_recording_s: Option<f64> = None;
+    // Anchor synthetic untimed steps in integer milliseconds from the last explicit/timed
+    // observation (defaulting to 1000 ms = 1.0 s on row 0) to avoid floating-point drift
+    // like `1.0 + 5 * 0.2 == 1.9999999999999998`.
+    let mut synthetic_obs_anchor: Option<(f64, u64)> = None;
     let mut ts_anchor: Option<(i64, f64)> = None;
 
     for (line_idx, line) in raw.lines().enumerate() {
@@ -193,9 +195,19 @@ fn load_fixture_events(path: &Path, step_ms: u64) -> Result<Vec<TimedEvent>, Str
         let default_now = last_now_unix_ms
             .map(|prev| prev.saturating_add(step_ms as i64))
             .unwrap_or(DEFAULT_T0_UNIX_MS);
-        let default_obs = last_obs_recording_s
-            .map(|prev| prev + step_s)
-            .unwrap_or(1.0);
+        let next_synthetic_obs = |anchor: &mut Option<(f64, u64)>| -> f64 {
+            match anchor {
+                Some((base_s, steps)) => {
+                    *steps = steps.saturating_add(1);
+                    let delta_ms = steps.saturating_mul(step_ms);
+                    *base_s + (delta_ms as f64 / 1000.0)
+                }
+                None => {
+                    *anchor = Some((1.0, 0));
+                    1.0
+                }
+            }
+        };
 
         let ts_ms = val.get("ts_ms").and_then(|v| {
             v.as_i64().or_else(|| {
@@ -212,16 +224,20 @@ fn load_fixture_events(path: &Path, step_ms: u64) -> Result<Vec<TimedEvent>, Str
 
         let now_unix_ms = explicit_now.or(ts_ms).unwrap_or(default_now);
         let obs_recording_s = if let Some(obs) = explicit_obs {
+            if let Some(ts) = ts_ms {
+                ts_anchor.get_or_insert((ts, obs));
+            }
+            synthetic_obs_anchor = Some((obs, 0));
             obs
         } else if let Some(ts) = ts_ms {
             let (base_ts, base_obs) = match ts_anchor {
                 Some(anchor) => anchor,
                 None => {
                     // First row starting with `ts_ms` anchors at 0.0s; if leading
-                    // untimed rows already advanced the clock, anchor at `default_obs`
-                    // so recording time never rewinds.
-                    let anchor_obs = if last_obs_recording_s.is_some() {
-                        default_obs
+                    // untimed rows already advanced the clock, anchor at the next
+                    // synthetic timestamp so recording time never rewinds.
+                    let anchor_obs = if synthetic_obs_anchor.is_some() {
+                        next_synthetic_obs(&mut synthetic_obs_anchor)
                     } else {
                         0.0
                     };
@@ -229,13 +245,14 @@ fn load_fixture_events(path: &Path, step_ms: u64) -> Result<Vec<TimedEvent>, Str
                     (ts, anchor_obs)
                 }
             };
-            (base_obs + (ts.saturating_sub(base_ts) as f64 / 1000.0)).max(0.0)
+            let obs = (base_obs + (ts.saturating_sub(base_ts) as f64 / 1000.0)).max(0.0);
+            synthetic_obs_anchor = Some((obs, 0));
+            obs
         } else {
-            default_obs
+            next_synthetic_obs(&mut synthetic_obs_anchor)
         };
 
         last_now_unix_ms = Some(now_unix_ms);
-        last_obs_recording_s = Some(obs_recording_s);
 
         events.push(TimedEvent {
             line_no,

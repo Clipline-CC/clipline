@@ -475,5 +475,38 @@ function createPlugin() {
     assert_eq!(m2[2]["t_s"], 4.5);
     assert_eq!(m2[3]["t_s"], 5.0);
 
+    // Row 0 supplies both ts_ms + explicit obs_recording_s; row 1 with ts_ms only preserves the 5.0s gap.
+    let both_clocks = tmp.join("both-clocks.jsonl");
+    fs::write(
+        &both_clocks,
+        "{\"ts_ms\":1700000000000,\"obs_recording_s\":0}\n{\"ts_ms\":1700000005000}\n",
+    )
+    .unwrap();
+    let res3 = run_cli(&[
+        plugin_dir.to_str().unwrap(),
+        both_clocks.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(res3.status.success(), "{}", String::from_utf8_lossy(&res3.stderr));
+    let parsed3: serde_json::Value = serde_json::from_slice(&res3.stdout).unwrap();
+    let m3 = parsed3["markers"].as_array().unwrap();
+    assert_eq!(m3[0]["t_s"], 0.0);
+    assert_eq!(m3[1]["t_s"], 5.0);
+
+    // Six untimed rows with --step-ms 200 hit exactly 2.0 (no floating-point 1.9999999999999998 drift).
+    let six_untimed = tmp.join("six-untimed.jsonl");
+    fs::write(&six_untimed, "{}\n{}\n{}\n{}\n{}\n{}\n").unwrap();
+    let res4 = run_cli(&[
+        plugin_dir.to_str().unwrap(),
+        six_untimed.to_str().unwrap(),
+        "--step-ms",
+        "200",
+        "--json",
+    ]);
+    assert!(res4.status.success(), "{}", String::from_utf8_lossy(&res4.stderr));
+    let parsed4: serde_json::Value = serde_json::from_slice(&res4.stdout).unwrap();
+    let m4 = parsed4["markers"].as_array().unwrap();
+    assert_eq!(m4[5]["t_s"], 2.0);
+
     let _ = fs::remove_dir_all(&tmp);
 }
