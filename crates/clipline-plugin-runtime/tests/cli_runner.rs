@@ -339,5 +339,141 @@ fn failure_modes_exit_nonzero_with_actionable_stderr_diagnostics() {
         "expected loop limit diagnostic on stderr, got: {loop_err}"
     );
 
+    // 4. Oversized worker reply (> 1 MiB combined state + outputs) is rejected identically to worker host.
+    let big_reply_dir = tmp.join("big_reply_fail");
+    fs::create_dir_all(&big_reply_dir).unwrap();
+    write_volunteer_plugin(
+        &big_reply_dir,
+        r#"
+function createPlugin() {
+  return {
+    init() { return {}; },
+    step() {
+      const bigText = "x".repeat(20000);
+      const outputs = [];
+      for (let i = 0; i < 60; i++) {
+        outputs.push({
+          op: "upsert_marker",
+          id: "m-" + i,
+          kind: "k",
+          label_override: bigText,
+          importance: 1,
+          involves_local_player: false
+        });
+      }
+      return { state: { pad: "y".repeat(200000) }, outputs };
+    }
+  };
+}
+"#,
+    );
+    let big_res = run_cli(&[big_reply_dir.to_str().unwrap(), &fix_s]);
+    assert!(
+        !big_res.status.success(),
+        "oversized > 1 MiB worker reply must be rejected by clipline-plugin-test"
+    );
+    let big_err = String::from_utf8_lossy(&big_res.stderr);
+    assert!(
+        big_err.contains("1048576") || big_err.contains("reply"),
+        "expected reply frame size diagnostic, got: {big_err}"
+    );
+
+    // 5. --respawn-every >= fixture event count fails explicitly instead of silently passing.
+    let noop_dir = tmp.join("noop");
+    fs::create_dir_all(&noop_dir).unwrap();
+    write_volunteer_plugin(
+        &noop_dir,
+        "function createPlugin(){return{step(s){return{state:s,outputs:[]}}};}",
+    );
+    let no_respawn = run_cli(&[noop_dir.to_str().unwrap(), &fix_s, "--respawn-every", "1"]);
+    assert!(
+        !no_respawn.status.success(),
+        "--respawn-every 1 on a 1-event fixture must fail because no respawn occurs"
+    );
+    assert!(String::from_utf8_lossy(&no_respawn.stderr).contains("requires more than 1"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn utf8_bom_and_mixed_timestamps_replay_monotonically() {
+    let tmp = temp_dir("bom-and-mixed-ts");
+    let plugin_dir = tmp.join("plugin");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    write_volunteer_plugin(
+        &plugin_dir,
+        r#"
+function createPlugin() {
+  return {
+    init() { return { n: 0 }; },
+    step(prev, _ev, meta) {
+      const n = prev.n + 1;
+      return {
+        state: { n },
+        outputs: [
+          { op: "define_kind", id: "tick", category: "info", label: "Tick", glyph: "star" },
+          { op: "upsert_marker", id: "t-" + n, kind: "tick", importance: 1, involves_local_player: false }
+        ]
+      };
+    }
+  };
+}
+"#,
+    );
+
+    // UTF-8 BOM (as produced by Windows PowerShell 5.1 Set-Content -Encoding utf8) +
+    // mixed timed/untimed rows: untimed row after timed rows must advance, not rewind!
+    let fixture = tmp.join("bom-mixed.jsonl");
+    let content = "\u{feff}{\"ts_ms\":1700000001000}\n\
+                   {\"ts_ms\":1700000006000}\n\
+                   {\"untimed\":true}\n\
+                   {\"ts_ms\":1700000009000}\n";
+    fs::write(&fixture, content).unwrap();
+
+    let res = run_cli(&[
+        plugin_dir.to_str().unwrap(),
+        fixture.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        res.status.success(),
+        "BOM + mixed timestamps should replay cleanly: {}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&res.stdout).unwrap();
+    let markers = parsed["markers"].as_array().unwrap();
+    assert_eq!(markers.len(), 4);
+    assert_eq!(markers[0]["t_s"], 0.0);
+    assert_eq!(markers[1]["t_s"], 5.0);
+    assert_eq!(
+        markers[2]["t_s"], 5.5,
+        "untimed row after 5.0s must advance by step_ms (5.5s), not rewind"
+    );
+    assert_eq!(markers[3]["t_s"], 8.0);
+
+    // Leading untimed row followed by timed rows must also stay monotonic (never rewind to 0.0s).
+    let leading_untimed = tmp.join("leading-untimed.jsonl");
+    fs::write(
+        &leading_untimed,
+        "{\"untimed\":true}\n{\"ts_ms\":1700000001000}\n{\"ts_ms\":1700000004000}\n{\"untimed\":true}\n",
+    )
+    .unwrap();
+    let res2 = run_cli(&[
+        plugin_dir.to_str().unwrap(),
+        leading_untimed.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        res2.status.success(),
+        "leading untimed rows failed: {}",
+        String::from_utf8_lossy(&res2.stderr)
+    );
+    let parsed2: serde_json::Value = serde_json::from_slice(&res2.stdout).unwrap();
+    let m2 = parsed2["markers"].as_array().unwrap();
+    assert_eq!(m2[0]["t_s"], 1.0);
+    assert_eq!(m2[1]["t_s"], 1.5);
+    assert_eq!(m2[2]["t_s"], 4.5);
+    assert_eq!(m2[3]["t_s"], 5.0);
+
     let _ = fs::remove_dir_all(&tmp);
 }

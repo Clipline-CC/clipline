@@ -318,6 +318,20 @@ pub fn encode_step_frame(msg: &HostMessage) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Serialize a worker reply (`Hello`/`Ready`/`Result`/`Error`) and enforce
+/// the `MAX_STEP_FRAME_BYTES` (1 MiB) wire reply ceiling so both the live
+/// worker process and `clipline-plugin-test` enforce the exact same boundary.
+pub fn encode_worker_frame(msg: &WorkerMessage) -> Result<Vec<u8>, String> {
+    let bytes = serde_json::to_vec(msg).map_err(|e| format!("serialize worker message: {e}"))?;
+    if bytes.len() > MAX_STEP_FRAME_BYTES {
+        return Err(format!(
+            "encoded worker reply size {} exceeds {MAX_STEP_FRAME_BYTES}-byte limit",
+            bytes.len()
+        ));
+    }
+    Ok(bytes)
+}
+
 pub fn validate_hello(msg: &WorkerMessage) -> Result<&str, String> {
     let WorkerMessage::Hello {
         protocol_version,

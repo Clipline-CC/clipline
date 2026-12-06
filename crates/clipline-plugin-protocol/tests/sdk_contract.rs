@@ -66,14 +66,17 @@ fn dts_matches_protocol_constants_and_wire_contracts() {
         );
     }
 
-    // 2. Synchronous createPlugin(ctx) -> { init?(settings), step(prevState, payload, meta) }.
+    // 2. Synchronous createPlugin(ctx) -> { init?(settings), step(prevState, payload, meta) }
+    //    with required `init(settings): TState` whenever `{}` is not assignable to `TState`.
     for needle in [
         "export interface PluginContext",
         "pluginId: string;",
         "pluginVersion: string;",
         "settings: Record<string, unknown>;",
-        "export interface PluginInstance<TState = Record<string, unknown>, TEvent = unknown>",
+        "export type PluginInstance<TState = Record<string, unknown>, TEvent = unknown>",
+        "Record<string, never> extends TState",
         "init?(settings: Record<string, unknown>): TState | void;",
+        "init(settings: Record<string, unknown>): TState;",
         "step(prevState: TState, payload: TEvent, meta: StepMeta): StepResult<TState>;",
         "export type CreatePluginFn<",
         "(ctx: PluginContext) => PluginInstance<TState, TEvent>",
@@ -273,6 +276,19 @@ fn dts_matches_protocol_constants_and_wire_contracts() {
             "VolunteerSettingsControlKind must NOT advertise privileged control {forbidden}: {ctrl_decl}"
         );
     }
+
+    // 8. Help-link controls require `href: string` via discriminated union.
+    let help_start = dts
+        .find("export interface HelpLinkSettingsControlDescriptor")
+        .expect("HelpLinkSettingsControlDescriptor must exist");
+    let help_end = dts[help_start..].find('}').unwrap();
+    let help_body = &dts[help_start..help_start + help_end];
+    assert!(help_body.contains("type: \"help_link\";"));
+    assert!(
+        help_body.contains("href: string;"),
+        "HelpLinkSettingsControlDescriptor must require non-optional `href: string;`, got:\n{help_body}"
+    );
+    assert!(dts.contains("type: Exclude<VolunteerSettingsControlKind, \"help_link\">;"));
 }
 
 #[test]

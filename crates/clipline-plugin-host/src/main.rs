@@ -8,8 +8,8 @@ use std::io::{self, BufReader};
 use std::process::ExitCode;
 
 use clipline_plugin_protocol::{
-    read_bounded_line, validate_plugin_id, write_bounded_line, HostMessage, WorkerMessage,
-    MAX_INIT_FRAME_BYTES, MAX_STEP_FRAME_BYTES, PROTOCOL_VERSION,
+    encode_worker_frame, read_bounded_line, validate_plugin_id, write_bounded_line, HostMessage,
+    WorkerMessage, MAX_INIT_FRAME_BYTES, MAX_STEP_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use clipline_plugin_runtime::{PluginRuntime, RuntimeConfig, StepInput};
 
@@ -27,7 +27,7 @@ fn main() -> ExitCode {
 }
 
 fn send_message(stdout: &mut impl io::Write, msg: &WorkerMessage) -> Result<(), String> {
-    let bytes = serde_json::to_vec(msg).map_err(|e| format!("serialize worker message: {e}"))?;
+    let bytes = encode_worker_frame(msg)?;
     write_bounded_line(stdout, &bytes, MAX_STEP_FRAME_BYTES)
         .map_err(|e| format!("write worker message: {e}"))
 }

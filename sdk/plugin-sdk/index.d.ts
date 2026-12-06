@@ -69,13 +69,24 @@ export interface StepResult<TState = Record<string, unknown>> {
 /**
  * Synchronous plugin instance returned by `createPlugin(ctx)`.
  * Neither `init` nor `step` may return a `Promise` or enqueue microtasks.
+ *
+ * When `TState` has required fields (`{}` is not assignable to `TState`),
+ * `init(settings)` is required and must return `TState` because the host
+ * falls back to `{}` when `init` is omitted or returns `undefined`.
  */
-export interface PluginInstance<TState = Record<string, unknown>, TEvent = unknown> {
-  /** Optional synchronous initializer returning the initial JSON-serializable state. */
-  init?(settings: Record<string, unknown>): TState | void;
-  /** Synchronous state transition producing the next state and sidecar output ops. */
-  step(prevState: TState, payload: TEvent, meta: StepMeta): StepResult<TState>;
-}
+export type PluginInstance<TState = Record<string, unknown>, TEvent = unknown> =
+  (Record<string, never> extends TState
+    ? {
+        /** Optional synchronous initializer returning the initial JSON-serializable state. */
+        init?(settings: Record<string, unknown>): TState | void;
+      }
+    : {
+        /** Required synchronous initializer returning initial `TState`. */
+        init(settings: Record<string, unknown>): TState;
+      }) & {
+    /** Synchronous state transition producing the next state and sidecar output ops. */
+    step(prevState: TState, payload: TEvent, meta: StepMeta): StepResult<TState>;
+  };
 
 export type CreatePluginFn<
   TState = Record<string, unknown>,
@@ -285,15 +296,23 @@ export interface SettingsCheckboxSection {
   items?: SettingsCheckboxItem[];
 }
 
-export interface SettingsControlDescriptor {
-  type: VolunteerSettingsControlKind;
+export interface HelpLinkSettingsControlDescriptor {
+  type: "help_link";
+  id?: string;
+  label?: string;
+  description?: string;
+  /** Required public `https://` destination URL (validated by the host). */
+  href: string;
+  aria_label?: string;
+}
+
+export interface ConfigSettingsControlDescriptor {
+  type: Exclude<VolunteerSettingsControlKind, "help_link">;
   id?: string;
   label?: string;
   description?: string;
   /** Volunteer plugins may bind only to `config.<key>` (plaintext JSON config). */
   binding?: string;
-  /** Required public `https://` URL when `type === "help_link"`. */
-  href?: string;
   placeholder?: string;
   input_mode?: string;
   autocomplete?: string;
@@ -305,6 +324,10 @@ export interface SettingsControlDescriptor {
   items?: unknown[];
   controls?: SettingsControlDescriptor[];
 }
+
+export type SettingsControlDescriptor =
+  | HelpLinkSettingsControlDescriptor
+  | ConfigSettingsControlDescriptor;
 
 export interface SettingsTabDescriptor {
   /** Tab ID (volunteer plugins may not use host-reserved `"cs2_gsi"`). */

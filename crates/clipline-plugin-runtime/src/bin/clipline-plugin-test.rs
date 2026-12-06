@@ -20,9 +20,10 @@ use clipline_events::{
     PLUGIN_DATA_SCHEMA_VERSION_V1,
 };
 use clipline_plugin_protocol::{
-    encode_init_frame, normalize_relative_asset_path, ConsoleEntry, ConsoleLevel, HostMessage,
-    HostPresentationCapabilities, PluginTrust, StepOutputOp, WorkerPluginManifest,
-    MAX_BUNDLE_BYTES, MAX_EVENT_BYTES, PROTOCOL_VERSION,
+    encode_init_frame, encode_step_frame, encode_worker_frame, normalize_relative_asset_path,
+    ConsoleEntry, ConsoleLevel, HostMessage, HostPresentationCapabilities, PluginTrust,
+    StepOutputOp, WorkerMessage, WorkerPluginManifest, MAX_BUNDLE_BYTES, MAX_EVENT_BYTES,
+    PROTOCOL_VERSION,
 };
 use clipline_plugin_runtime::{PluginRuntime, RuntimeConfig, StepInput};
 use serde_json::value::RawValue;
@@ -166,8 +167,13 @@ struct TimedEvent {
 fn load_fixture_events(path: &Path, step_ms: u64) -> Result<Vec<TimedEvent>, String> {
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("read capture fixture {}: {e}", path.display()))?;
+    // Strip optional UTF-8 BOM (e.g. files written by Windows PowerShell 5.1 Set-Content -Encoding utf8).
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     let mut events = Vec::new();
-    let mut first_ts_ms: Option<i64> = None;
+    let step_s = step_ms as f64 / 1000.0;
+    let mut last_now_unix_ms: Option<i64> = None;
+    let mut last_obs_recording_s: Option<f64> = None;
+    let mut ts_anchor: Option<(i64, f64)> = None;
 
     for (line_idx, line) in raw.lines().enumerate() {
         let trimmed = line.trim();
@@ -184,10 +190,12 @@ fn load_fixture_events(path: &Path, step_ms: u64) -> Result<Vec<TimedEvent>, Str
         let val: serde_json::Value = serde_json::from_str(trimmed)
             .map_err(|e| format!("fixture line {line_no} is not valid JSON: {e}"))?;
 
-        let event_idx = events.len();
-        let synthetic_now = DEFAULT_T0_UNIX_MS
-            .saturating_add((event_idx as i64).saturating_mul(step_ms as i64));
-        let synthetic_obs_s = (event_idx as f64) * (step_ms as f64 / 1000.0) + 1.0;
+        let default_now = last_now_unix_ms
+            .map(|prev| prev.saturating_add(step_ms as i64))
+            .unwrap_or(DEFAULT_T0_UNIX_MS);
+        let default_obs = last_obs_recording_s
+            .map(|prev| prev + step_s)
+            .unwrap_or(1.0);
 
         let ts_ms = val.get("ts_ms").and_then(|v| {
             v.as_i64().or_else(|| {
@@ -196,24 +204,38 @@ fn load_fixture_events(path: &Path, step_ms: u64) -> Result<Vec<TimedEvent>, Str
                     .map(|f| f.round() as i64)
             })
         });
-        if let Some(ts) = ts_ms {
-            first_ts_ms.get_or_insert(ts);
-        }
-
         let explicit_now = val.get("now_unix_ms").and_then(|v| v.as_i64());
         let explicit_obs = val
             .get("obs_recording_s")
             .and_then(|v| v.as_f64())
             .filter(|f| f.is_finite() && *f >= 0.0);
 
-        let now_unix_ms = explicit_now.or(ts_ms).unwrap_or(synthetic_now);
+        let now_unix_ms = explicit_now.or(ts_ms).unwrap_or(default_now);
         let obs_recording_s = if let Some(obs) = explicit_obs {
             obs
-        } else if let (Some(ts), Some(base)) = (ts_ms, first_ts_ms) {
-            ((ts.saturating_sub(base)) as f64 / 1000.0).max(0.0)
+        } else if let Some(ts) = ts_ms {
+            let (base_ts, base_obs) = match ts_anchor {
+                Some(anchor) => anchor,
+                None => {
+                    // First row starting with `ts_ms` anchors at 0.0s; if leading
+                    // untimed rows already advanced the clock, anchor at `default_obs`
+                    // so recording time never rewinds.
+                    let anchor_obs = if last_obs_recording_s.is_some() {
+                        default_obs
+                    } else {
+                        0.0
+                    };
+                    ts_anchor = Some((ts, anchor_obs));
+                    (ts, anchor_obs)
+                }
+            };
+            (base_obs + (ts.saturating_sub(base_ts) as f64 / 1000.0)).max(0.0)
         } else {
-            synthetic_obs_s
+            default_obs
         };
+
+        last_now_unix_ms = Some(now_unix_ms);
+        last_obs_recording_s = Some(obs_recording_s);
 
         events.push(TimedEvent {
             line_no,
@@ -321,6 +343,25 @@ fn replay(
         }
 
         let step_seq = (idx as u64) + 1;
+        // Enforce the exact 1 MiB host -> worker Step frame cap.
+        let step_frame = HostMessage::Step {
+            req_id: step_seq,
+            session_generation: u64::MAX,
+            now_unix_ms: event.now_unix_ms,
+            obs_recording_s: event.obs_recording_s,
+            telemetry_dropped: false,
+            state_json: RawValue::from_string(state.clone())
+                .map_err(|e| format!("invalid carried state before step #{step_seq}: {e}"))?,
+            event_json: RawValue::from_string(event.raw_json.clone())
+                .map_err(|e| format!("invalid event JSON on line {}: {e}", event.line_no))?,
+        };
+        encode_step_frame(&step_frame).map_err(|err| {
+            format!(
+                "step #{step_seq} (fixture line {}) request exceeds protocol limits: {err}",
+                event.line_no
+            )
+        })?;
+
         let step_res = rt
             .step(StepInput {
                 now_unix_ms: event.now_unix_ms,
@@ -336,6 +377,21 @@ fn replay(
                     step_seq, event.line_no
                 )
             })?;
+
+        // Enforce the exact 1 MiB worker -> host Result frame cap matching clipline-plugin-host.
+        let reply_frame = WorkerMessage::Result {
+            req_id: step_seq,
+            session_generation: u64::MAX,
+            state_json: step_res.state_json.clone(),
+            outputs: step_res.outputs.clone(),
+            console: step_res.console.clone(),
+        };
+        encode_worker_frame(&reply_frame).map_err(|err| {
+            format!(
+                "step #{step_seq} (fixture line {}) reply exceeds protocol limits: {err}",
+                event.line_no
+            )
+        })?;
 
         for entry in step_res.console {
             console_log.push((format!("step {step_seq}"), entry));
@@ -528,6 +584,12 @@ fn run(args: CliArgs) -> Result<(), String> {
     )?;
 
     if let Some(period) = args.respawn_every {
+        if events.len() <= period {
+            return Err(format!(
+                "--respawn-every {period} requires more than {period} events to test a respawn; fixture has {}",
+                events.len()
+            ));
+        }
         let respawned = replay(
             &manifest,
             &bundle_js,
@@ -553,6 +615,7 @@ fn run(args: CliArgs) -> Result<(), String> {
     if let Some(golden_path) = args.golden.as_ref() {
         let expected_raw = fs::read_to_string(golden_path)
             .map_err(|e| format!("read golden file {}: {e}", golden_path.display()))?;
+        let expected_raw = expected_raw.strip_prefix('\u{feff}').unwrap_or(&expected_raw);
         let expected = expected_raw.replace("\r\n", "\n");
         let expected_trimmed = expected.trim_end_matches('\n');
         let actual_trimmed = baseline.plugin_data_json.trim_end_matches('\n');

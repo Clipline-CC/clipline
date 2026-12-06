@@ -21,9 +21,9 @@ pub use manifest::{
     CS2_GSI_EVENT_SOURCE, GAME_PROFILE_SCHEMA_VERSION,
 };
 pub use messages::{
-    encode_init_frame, encode_step_frame, validate_hello, validate_ready, validate_step_result,
-    ConsoleEntry, ConsoleLevel, HostMessage, StepOutputOp, WorkerMessage, MAX_BUNDLE_BYTES,
-    MAX_CONSOLE_ENTRIES_PER_STEP, MAX_CONSOLE_MESSAGE_BYTES, MAX_EVENT_BYTES,
+    encode_init_frame, encode_step_frame, encode_worker_frame, validate_hello, validate_ready,
+    validate_step_result, ConsoleEntry, ConsoleLevel, HostMessage, StepOutputOp, WorkerMessage,
+    MAX_BUNDLE_BYTES, MAX_CONSOLE_ENTRIES_PER_STEP, MAX_CONSOLE_MESSAGE_BYTES, MAX_EVENT_BYTES,
     MAX_OUTPUTS_PER_STEP, MAX_STATE_BYTES, PROTOCOL_VERSION,
 };
 pub use presentation::{
