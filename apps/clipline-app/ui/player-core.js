@@ -704,6 +704,7 @@ const PlayerCore = (() => {
         sink: "img",
         allowLocalAsset: false,
         allowDataUrl: false,
+        allowedHosts: ["assets.ppy.sh"],
         proxyUrl,
       });
     }
@@ -1336,7 +1337,12 @@ const PlayerCore = (() => {
             : metadataAssetKey(value);
           const formatted = { type, label, value, assetKey };
           if (typeof field.asset_template === "string" && field.asset_template.includes("{assetKey}")) {
-            formatted.asset = field.asset_template.replaceAll("{assetKey}", assetKey);
+            const proxyUrl = options && typeof options.proxyUrl === "function" ? options.proxyUrl : undefined;
+            const resolvedTemplate = resolveImageRef(
+              field.asset_template.replaceAll("{assetKey}", assetKey),
+              { sink: "img", proxyUrl },
+            );
+            if (resolvedTemplate) formatted.asset = resolvedTemplate;
           } else if (field.asset_provider === "riot_data_dragon_champion_square") {
             const asset = dataDragonAsset("champion", assetKey, options, /^[A-Za-z0-9]+$/);
             if (asset) formatted.asset = asset;
@@ -1379,7 +1385,9 @@ const PlayerCore = (() => {
     if (!iconConfig || typeof iconConfig !== "object") return null;
     const type = String(iconConfig.type || "").trim();
     if (type === "asset") {
-      const url = String(iconConfig.src || iconConfig.url || "").trim();
+      const rawUrl = String(iconConfig.src || iconConfig.url || "").trim();
+      const proxyUrl = options && typeof options.proxyUrl === "function" ? options.proxyUrl : undefined;
+      const url = resolveImageRef(rawUrl, { sink: "img", proxyUrl });
       if (!url) return null;
       const label = String(iconConfig.label || "").trim();
       return { type, url, label };
@@ -1503,7 +1511,7 @@ const PlayerCore = (() => {
 
     const legacy = adaptLegacyGalleryCard(clip, kind, fallback, clipDisplayTitle, presentation, options);
     const pluginPreview = !legacy.hasLegacySummary && clip && clip.plugin_summary
-      ? pluginSummaryCardPreview(clip)
+      ? pluginSummaryCardPreview(clip, options)
       : null;
 
     if (pluginPreview) {
@@ -1633,25 +1641,100 @@ const PlayerCore = (() => {
     return host.toLowerCase();
   };
 
+  const IMAGE_PROXY_ORIGIN = "http://clipline-img.localhost";
+  const IMAGE_PROXY_PREFIX = `${IMAGE_PROXY_ORIGIN}/img?`;
+  const NATIVE_IMAGE_SCOPES = new Set(["league_of_legends", "osu"]);
+
+  const normalizeImageScope = (scope) => {
+    if (typeof scope !== "string") return "";
+    const trimmed = scope.trim().toLowerCase();
+    if (!trimmed) return "";
+    const mapped = trimmed === "league" ? "league_of_legends" : trimmed;
+    return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(mapped) ? mapped : "";
+  };
+
+  const isHostImageProxyUrl = (raw) => {
+    if (typeof raw !== "string") return false;
+    const trimmed = raw.trim();
+    return trimmed.startsWith(IMAGE_PROXY_PREFIX)
+      && trimmed.length <= 4096
+      && !/[\u0000-\u0020\u007f\\"'<>]/.test(trimmed);
+  };
+
+  const imageProxyUrl = (url, mode, scope) => {
+    if (mode !== "cache" && mode !== "fetch") return "";
+    const normalizedScope = normalizeImageScope(scope);
+    if (!normalizedScope) return "";
+    const safeUrl = safeExternalHttpsUrl(url);
+    if (!safeUrl) return "";
+    return `${IMAGE_PROXY_PREFIX}scope=${encodeURIComponent(normalizedScope)}&mode=${mode}&url=${encodeURIComponent(safeUrl)}`;
+  };
+
+  const isInstalledImageProducer = (scope, installedPlugins = []) => {
+    const normalizedScope = normalizeImageScope(scope);
+    if (!normalizedScope) return false;
+    if (NATIVE_IMAGE_SCOPES.has(normalizedScope)) return true;
+    if (!Array.isArray(installedPlugins)) return false;
+    return installedPlugins.some((entry) => {
+      if (typeof entry === "string") return normalizeImageScope(entry) === normalizedScope;
+      return Boolean(entry && typeof entry === "object" && normalizeImageScope(entry.id) === normalizedScope);
+    });
+  };
+
+  const clipImageScope = (clip) => {
+    if (!clip || typeof clip !== "object") return "";
+    const v1Id = clip.plugin_data_v1 && typeof clip.plugin_data_v1.producer_id === "string"
+      ? clip.plugin_data_v1.producer_id
+      : "";
+    if (v1Id) return normalizeImageScope(v1Id);
+    const summaryId = clip.plugin_summary && typeof clip.plugin_summary.producer_id === "string"
+      ? clip.plugin_summary.producer_id
+      : "";
+    if (summaryId) return normalizeImageScope(summaryId);
+    const gameId = clip.game && typeof clip.game.id === "string" ? clip.game.id : "";
+    if (gameId) return normalizeImageScope(gameId);
+    if (clip.markers && typeof clip.markers === "object") {
+      if (Array.isArray(clip.markers.plays) && clip.markers.plays.length) return "osu";
+      if (clip.markers.player_summary) return "league_of_legends";
+    }
+    return "";
+  };
+
+  const clipImageProxyMode = (clip, surface, installedPlugins = []) => {
+    const scope = clipImageScope(clip);
+    if (!scope) return "cache";
+    if (surface === "gallery") return "cache";
+    return isInstalledImageProducer(scope, installedPlugins) ? "fetch" : "cache";
+  };
+
+  const clipImageProxy = (clip, surface, installedPlugins = []) => {
+    const scope = clipImageScope(clip);
+    if (!scope) return () => "";
+    const mode = clipImageProxyMode(clip, surface, installedPlugins);
+    return (url) => imageProxyUrl(url, mode, scope);
+  };
+
   /**
    * Sink-typed validator and M4 proxy seam for host-sanitized image references
    * and scoped first-party CDN builders.
    *
    * Rust (`plugin_assets.rs` / `library/scan.rs`) remains the authoritative trust
    * boundary for plugin `asset:` resolution and per-producer remote-origin checks;
-   * this function enforces JS sink safety (never placing cross-origin `https://`
-   * into CSS masks, rejecting raw `asset:` / `svg` / unsafe schemes / traversal).
+   * this function enforces JS sink safety (never placing raw cross-origin `https://`
+   * into CSS masks without a host proxy, rejecting raw `asset:` / `svg` / spoofed
+   * proxy URLs / unsafe schemes / traversal).
    */
   const resolveImageRef = (raw, options = {}) => {
     if (typeof raw !== "string") return "";
     const trimmed = raw.trim();
     if (!trimmed || trimmed.length > 2 * 1024 * 1024) return "";
     const sink = options && options.sink === "mask" ? "mask" : "img";
+    const hasProxy = Boolean(options && typeof options.proxyUrl === "function");
     const allowLocalAsset = !options || options.allowLocalAsset !== false;
     const allowDataUrl = !options || options.allowDataUrl !== false;
     const allowRemote = options && Object.prototype.hasOwnProperty.call(options, "allowRemote")
-      ? Boolean(options.allowRemote) && sink !== "mask"
-      : sink !== "mask";
+      ? Boolean(options.allowRemote) && (sink !== "mask" || hasProxy)
+      : (sink !== "mask" || hasProxy);
 
     if (
       allowLocalAsset
@@ -1679,9 +1762,9 @@ const PlayerCore = (() => {
       );
       if (!allowed) return "";
     }
-    if (options && typeof options.proxyUrl === "function") {
+    if (hasProxy) {
       const proxied = options.proxyUrl(safeUrl);
-      return typeof proxied === "string" ? proxied : "";
+      return isHostImageProxyUrl(proxied) ? proxied.trim() : "";
     }
     return safeUrl;
   };
@@ -1691,11 +1774,12 @@ const PlayerCore = (() => {
     allowLocalAsset: false,
   });
 
-  const pluginSummaryCardPreview = (clip) => {
+  const pluginSummaryCardPreview = (clip, options = {}) => {
     const ps = clip && clip.plugin_summary && typeof clip.plugin_summary === "object"
       ? clip.plugin_summary
       : null;
     if (!ps) return null;
+    const proxyUrl = options && typeof options.proxyUrl === "function" ? options.proxyUrl : undefined;
     const card = ps.card && typeof ps.card === "object" ? ps.card : null;
     const title = card && typeof card.title === "string" ? card.title.trim() : "";
     const subtitle = card && typeof card.subtitle === "string" ? card.subtitle.trim() : "";
@@ -1724,7 +1808,7 @@ const PlayerCore = (() => {
       summaryParts.push(counts.join(" · "));
     }
     if (ps.partial) summaryParts.push("Partial data");
-    const iconUrl = card ? safePluginImageUrl(card.icon_ref) : "";
+    const iconUrl = card ? safePluginImageUrl(card.icon_ref, { sink: "img", proxyUrl }) : "";
     const searchText = card && typeof card.search_text === "string" ? card.search_text.trim() : "";
     return {
       title,
@@ -1740,10 +1824,11 @@ const PlayerCore = (() => {
     };
   };
 
-  const pluginReviewMarkers = (pluginDataV1) => {
+  const pluginReviewMarkers = (pluginDataV1, options = {}) => {
     if (!pluginDataV1 || typeof pluginDataV1 !== "object" || !Array.isArray(pluginDataV1.markers)) {
       return [];
     }
+    const proxyUrl = options && typeof options.proxyUrl === "function" ? options.proxyUrl : undefined;
     const kinds = pluginDataV1.kinds && typeof pluginDataV1.kinds === "object" ? pluginDataV1.kinds : {};
     const out = [];
     for (const m of pluginDataV1.markers) {
@@ -1754,7 +1839,7 @@ const PlayerCore = (() => {
         ? kindDef.category
         : "info";
       const catDef = ownObjectValue(DEFAULT_MARKER_CATEGORIES, category) || DEFAULT_MARKER_CATEGORIES.info;
-      const icon = safePluginImageUrl(kindDef.icon_ref);
+      const icon = safePluginImageUrl(kindDef.icon_ref, { sink: proxyUrl ? "mask" : "img", proxyUrl });
       const glyph = (typeof kindDef.glyph === "string" && kindDef.glyph.trim()) || catDef.glyph || "•";
       const label = (typeof m.label_override === "string" && m.label_override.trim())
         || (typeof kindDef.label === "string" && kindDef.label.trim())
@@ -1787,10 +1872,11 @@ const PlayerCore = (() => {
     return match ? match[1] : "";
   };
 
-  const pluginReviewIntervals = (pluginDataV1, duration = 0) => {
+  const pluginReviewIntervals = (pluginDataV1, duration = 0, options = {}) => {
     if (!pluginDataV1 || typeof pluginDataV1 !== "object" || !Array.isArray(pluginDataV1.intervals)) {
       return [];
     }
+    const proxyUrl = options && typeof options.proxyUrl === "function" ? options.proxyUrl : undefined;
     const dur = Number(duration);
     const hasDur = Number.isFinite(dur) && dur > 0;
     const out = [];
@@ -1821,7 +1907,7 @@ const PlayerCore = (() => {
         title,
         subtitle,
         details: detailsParts.join(" · "),
-        imageUrl: safePluginImageUrl(iv.image_ref),
+        imageUrl: safePluginImageUrl(iv.image_ref, { sink: "img", proxyUrl }),
         url: safeExternalHttpsUrl(iv.url),
         badges,
         stats,
@@ -1836,8 +1922,9 @@ const PlayerCore = (() => {
     return out;
   };
 
-  const pluginMetadataFields = (pluginDataV1) => {
+  const pluginMetadataFields = (pluginDataV1, options = {}) => {
     if (!pluginDataV1 || typeof pluginDataV1 !== "object") return [];
+    const proxyUrl = options && typeof options.proxyUrl === "function" ? options.proxyUrl : undefined;
     const fields = [];
     if (pluginDataV1.partial) {
       fields.push({
@@ -1854,7 +1941,7 @@ const PlayerCore = (() => {
           type: "portrait",
           value: String(g.title || ""),
           secondary: typeof g.subtitle === "string" ? g.subtitle : "",
-          asset: safePluginImageUrl(g.image_ref),
+          asset: safePluginImageUrl(g.image_ref, { sink: "img", proxyUrl }),
         });
         for (const s of Array.isArray(g.stats) ? g.stats : []) {
           if (s && typeof s.label === "string" && typeof s.value === "string") {
@@ -1864,7 +1951,7 @@ const PlayerCore = (() => {
       } else if (g.kind === "icon_strip") {
         const items = (Array.isArray(g.items) ? g.items : []).map((it) => ({
           value: String((it && it.label) || ""),
-          asset: safePluginImageUrl(it && it.icon_ref),
+          asset: safePluginImageUrl(it && it.icon_ref, { sink: "img", proxyUrl }),
           assetKey: String((it && it.value) || ""),
         }));
         if (items.length) {
@@ -2431,7 +2518,7 @@ const PlayerCore = (() => {
     let markers = Array.isArray(opts.markers) ? opts.markers : null;
     if (!markers) {
       if (clip.plugin_data_v1 || clip.plugin_summary) {
-        markers = hasPluginMarkers ? pluginReviewMarkers(clip.plugin_data_v1) : [];
+        markers = hasPluginMarkers ? pluginReviewMarkers(clip.plugin_data_v1, opts) : [];
       } else {
         markers = reviewMatchEventMarkers(
           clip.markers && Array.isArray(clip.markers.markers) ? clip.markers.markers : [],
@@ -2503,7 +2590,7 @@ const PlayerCore = (() => {
       };
     }
 
-    const pluginIntervals = pluginReviewIntervals(clip.plugin_data_v1, duration);
+    const pluginIntervals = pluginReviewIntervals(clip.plugin_data_v1, duration, opts);
     const pluginIntervalsAllowed = manifestPlayRail ? manifestPlayRail.enabled !== false : true;
     if (pluginIntervalsAllowed && pluginIntervals.length) {
       const title = (manifestPlayRail && typeof manifestPlayRail.title === "string" && manifestPlayRail.title.trim())
@@ -3889,6 +3976,12 @@ const PlayerCore = (() => {
     createPluginStatusState,
     applyPluginStatusSnapshot,
     safeExternalHttpsUrl,
+    imageProxyUrl,
+    isHostImageProxyUrl,
+    isInstalledImageProducer,
+    clipImageScope,
+    clipImageProxyMode,
+    clipImageProxy,
     resolveImageRef,
     safePluginImageUrl,
     pluginSummaryCardPreview,

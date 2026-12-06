@@ -377,12 +377,22 @@ function gameReviewEnabledForClip(clip = currentClip) {
   return gameReviewSettingsForClip(clip).enabled;
 }
 
+function galleryProxyUrlForClip(clip = currentClip) {
+  return PlayerCore.clipImageProxy(clip, "gallery", gamePlugins);
+}
+
+function reviewProxyUrlForClip(clip = currentClip) {
+  return PlayerCore.clipImageProxy(clip, "review", gamePlugins);
+}
+
 function clipMarkers(clip = currentClip) {
   // User-placed bookmarks join the timeline past the game-review filter, so
   // they survive a clip with no game and any per-game marker settings.
   if (clip && (clip.plugin_data_v1 || clip.plugin_summary)) {
     const pluginMarkers = gameReviewEnabledForClip(clip)
-      ? PlayerCore.pluginReviewMarkers(clip.plugin_data_v1)
+      ? PlayerCore.pluginReviewMarkers(clip.plugin_data_v1, {
+          proxyUrl: reviewProxyUrlForClip(clip),
+        })
       : [];
     return PlayerCore.withBookmarks(pluginMarkers, rawClipBookmarks(clip));
   }
@@ -429,7 +439,9 @@ function clipPlays(clip = currentClip) {
 function clipMatchEventMarkers(clip = currentClip) {
   if (clip && (clip.plugin_data_v1 || clip.plugin_summary)) {
     return gameReviewEnabledForClip(clip)
-      ? PlayerCore.pluginReviewMarkers(clip.plugin_data_v1)
+      ? PlayerCore.pluginReviewMarkers(clip.plugin_data_v1, {
+          proxyUrl: reviewProxyUrlForClip(clip),
+        })
       : [];
   }
   return PlayerCore.reviewMatchEventMarkers(

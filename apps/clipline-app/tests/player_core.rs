@@ -3716,7 +3716,7 @@ fn gallery_card_preview_accepts_plugin_asset_icons() {
               title: 'clip',
               icon: {
                 type: 'asset',
-                src: 'data:image/png;base64,plugin-logo',
+                src: 'data:image/png;base64,cGx1Z2luLWxvZ28=',
                 label: 'Arena logo'
               }
             }
@@ -3731,7 +3731,7 @@ fn gallery_card_preview_accepts_plugin_asset_icons() {
             &mut ctx,
             "PlayerCore.galleryCardPreview({ name: 'Named clip', markers: {} }, 'trim', 'Custom title', ASSET_PRESENTATION)"
         ),
-        r#"{"title":"Named clip","titleSource":"clip","summary":"","icon":{"type":"asset","url":"data:image/png;base64,plugin-logo","label":"Arena logo"}}"#
+        r#"{"title":"Named clip","titleSource":"clip","summary":"","icon":{"type":"asset","url":"data:image/png;base64,cGx1Z2luLWxvZ28=","label":"Arena logo"}}"#
     );
 }
 
@@ -6489,8 +6489,9 @@ fn resolve_image_ref_enforces_sinks_routes_native_cdns_and_supports_proxy_hook()
             const pluginHttpsMask = PlayerCore.safePluginImageUrl("https://cdn.example/icon.png", { sink: "mask" });
             const pluginHttpsImg = PlayerCore.safePluginImageUrl("https://cdn.example/icon.png", { sink: "img" });
 
-            // M4 proxy hook routes both Data Dragon AND osu! beatmap covers cleanly.
-            const proxy = (url) => `http://clipline-img.localhost/?u=${encodeURIComponent(url)}`;
+            // M4 proxy hook routes both Data Dragon AND osu! beatmap covers cleanly via /img?scope=&mode=&url=.
+            const lolProxy = (url) => PlayerCore.imageProxyUrl(url, "fetch", "league_of_legends");
+            const osuProxy = (url) => PlayerCore.imageProxyUrl(url, "fetch", "osu");
             const ddProxied = PlayerCore.playerSummaryFields(
                 { champion_name: "Ahri", kills: 5, deaths: 1, assists: 7 },
                 [{
@@ -6500,15 +6501,19 @@ fn resolve_image_ref_enforces_sinks_routes_native_cdns_and_supports_proxy_hook()
                     asset_provider: "riot_data_dragon_champion_square",
                     asset_key_format: "data_dragon_champion"
                 }],
-                { data_dragon: { version: "16.13.1" }, proxyUrl: proxy }
+                { data_dragon: { version: "16.13.1" }, proxyUrl: lolProxy }
             )[0].asset;
             const osuGeneratedCover = PlayerCore.playRailItem(
                 { beatmapset_id: 12345, title: "Track", t_start_s: 1, t_end_s: 10 },
-                { proxyUrl: proxy }
+                { proxyUrl: osuProxy }
             ).coverUrl;
             const osuExplicitCover = PlayerCore.playRailItem(
                 { cover_url: "https://assets.ppy.sh/beatmaps/99/covers/cover.jpg", title: "Track", t_start_s: 1, t_end_s: 10 },
-                { proxyUrl: proxy }
+                { proxyUrl: osuProxy }
+            ).coverUrl;
+            const osuBadHostCover = PlayerCore.playRailItem(
+                { cover_url: "https://evil.example/beatmaps/99/covers/cover.jpg", title: "Track", t_start_s: 1, t_end_s: 10 },
+                { proxyUrl: osuProxy }
             ).coverUrl;
             const osuBadCover = PlayerCore.playRailItem(
                 { cover_url: "javascript:alert(1)", title: "Track", t_start_s: 1, t_end_s: 10 }
@@ -6537,16 +6542,17 @@ fn resolve_image_ref_enforces_sinks_routes_native_cdns_and_supports_proxy_hook()
                 pluginLocalSpoof,
                 pluginHttpsMask,
                 pluginHttpsImg,
-                ddProxiedStarts: ddProxied.startsWith("http://clipline-img.localhost/?u=https%3A%2F%2Fddragon.leagueoflegends.com%2F"),
-                osuGeneratedStarts: osuGeneratedCover.startsWith("http://clipline-img.localhost/?u=https%3A%2F%2Fassets.ppy.sh%2Fbeatmaps%2F12345%2Fcovers%2Flist.jpg"),
-                osuExplicitStarts: osuExplicitCover.startsWith("http://clipline-img.localhost/?u=https%3A%2F%2Fassets.ppy.sh%2Fbeatmaps%2F99%2Fcovers%2Fcover.jpg"),
+                ddProxiedStarts: ddProxied.startsWith("http://clipline-img.localhost/img?scope=league_of_legends&mode=fetch&url=https%3A%2F%2Fddragon.leagueoflegends.com%2F"),
+                osuGeneratedStarts: osuGeneratedCover.startsWith("http://clipline-img.localhost/img?scope=osu&mode=fetch&url=https%3A%2F%2Fassets.ppy.sh%2Fbeatmaps%2F12345%2Fcovers%2Flist.jpg"),
+                osuExplicitStarts: osuExplicitCover.startsWith("http://clipline-img.localhost/img?scope=osu&mode=fetch&url=https%3A%2F%2Fassets.ppy.sh%2Fbeatmaps%2F99%2Fcovers%2Fcover.jpg"),
+                osuBadHostCover,
                 osuBadCover
             };
         })()"#,
     );
     assert_eq!(
         res,
-        r#"{"localOk":"assets/markers/kill.png","localMask":"assets/markers/kill.png","localTraversal":"","localBackslash":"","localQuery":"","localSvg":"","dataPngOk":true,"dataWebpOk":true,"dataSvg":"","dataJpeg":"","dataEmpty":"","badSchemeJs":"","badSchemeHttp":"","badSchemeFile":"","badRawAsset":"","httpsMask":"","httpsImg":"https://cdn.example/icon.png","httpsAllowedHost":"https://assets.ppy.sh/beatmaps/42/covers/list.jpg","httpsDisallowedHost":"","pluginLocalSpoof":"","pluginHttpsMask":"","pluginHttpsImg":"https://cdn.example/icon.png","ddProxiedStarts":true,"osuGeneratedStarts":true,"osuExplicitStarts":true,"osuBadCover":""}"#
+        r#"{"localOk":"assets/markers/kill.png","localMask":"assets/markers/kill.png","localTraversal":"","localBackslash":"","localQuery":"","localSvg":"","dataPngOk":true,"dataWebpOk":true,"dataSvg":"","dataJpeg":"","dataEmpty":"","badSchemeJs":"","badSchemeHttp":"","badSchemeFile":"","badRawAsset":"","httpsMask":"","httpsImg":"https://cdn.example/icon.png","httpsAllowedHost":"https://assets.ppy.sh/beatmaps/42/covers/list.jpg","httpsDisallowedHost":"","pluginLocalSpoof":"","pluginHttpsMask":"","pluginHttpsImg":"https://cdn.example/icon.png","ddProxiedStarts":true,"osuGeneratedStarts":true,"osuExplicitStarts":true,"osuBadHostCover":"","osuBadCover":""}"#
     );
 }
 
@@ -7209,4 +7215,186 @@ fn producer_id_isolates_uninstalled_producer_from_installed_same_game_and_preser
         mixed_res,
         r#"{"accessorMatchKinds":["bomb_planted"],"accessorTimelineKinds":["bomb_planted","Bookmark"],"railWithAccessorKinds":["bomb_planted"],"railPureKinds":["bomb_planted"],"intervalRailAccessorMode":"intervals","intervalRailPureMode":"intervals"}"#
     );
+}
+
+#[test]
+fn m4_image_proxy_url_mask_sink_propagation_and_catalog_mode_rules() {
+    let mut ctx = player_core_context();
+    let res = eval_json(
+        &mut ctx,
+        r#"(() => {
+            const validFetch = PlayerCore.imageProxyUrl("https://cdn.example.com/a/b.png", "fetch", "acme_fps");
+            const validCache = PlayerCore.imageProxyUrl("https://cdn.example.com/a/b.png", "cache", "acme_fps");
+            const badMode = PlayerCore.imageProxyUrl("https://cdn.example.com/a/b.png", "auto", "acme_fps");
+            const badScope = PlayerCore.imageProxyUrl("https://cdn.example.com/a/b.png", "fetch", "../evil");
+            const badHttp = PlayerCore.imageProxyUrl("http://cdn.example.com/a/b.png", "fetch", "acme_fps");
+            const badProxyScheme = PlayerCore.imageProxyUrl("clipline-img://localhost/img?scope=a&mode=fetch&url=x", "fetch", "acme_fps");
+            const badProxyHost = PlayerCore.imageProxyUrl("http://clipline-img.localhost/img?scope=a&mode=fetch&url=x", "fetch", "acme_fps");
+            const badJs = PlayerCore.imageProxyUrl("javascript:alert(1)", "fetch", "acme_fps");
+
+            const fetchProxy = (u) => PlayerCore.imageProxyUrl(u, "fetch", "acme_fps");
+            const cacheProxy = (u) => PlayerCore.imageProxyUrl(u, "cache", "acme_fps");
+            const evilProxy = () => "javascript:alert(1)";
+            const passthroughProxy = (u) => u;
+
+            // Mask sink: allows remote https ONLY via host proxyUrl, still rejects raw https, raw proxy URLs, and non-proxy returns.
+            const maskWithProxy = PlayerCore.resolveImageRef("https://cdn.example.com/pin.png", { sink: "mask", proxyUrl: fetchProxy });
+            const maskWithoutProxy = PlayerCore.resolveImageRef("https://cdn.example.com/pin.png", { sink: "mask" });
+            const maskRawProxyInput = PlayerCore.resolveImageRef(validFetch, { sink: "mask", proxyUrl: fetchProxy });
+            const maskEvilProxy = PlayerCore.resolveImageRef("https://cdn.example.com/pin.png", { sink: "mask", proxyUrl: evilProxy });
+            const maskPassthroughProxy = PlayerCore.resolveImageRef("https://cdn.example.com/pin.png", { sink: "mask", proxyUrl: passthroughProxy });
+
+            // Propagation through galleryCardIcon type="asset" (closing raw URL bypass) + pluginSummaryCardPreview + resolveGalleryCard.
+            const assetGalleryCard = PlayerCore.resolveGalleryCard(
+                { name: "clip.mp4", game: { id: "acme_fps" } },
+                "replay",
+                "Replay",
+                { gallery: { card: { icon: { type: "asset", src: "https://cdn.example.com/badge.png", label: "Badge" } } } },
+                { proxyUrl: cacheProxy }
+            );
+            const assetGalleryCardJs = PlayerCore.resolveGalleryCard(
+                { name: "clip.mp4", game: { id: "acme_fps" } },
+                "replay",
+                "Replay",
+                { gallery: { card: { icon: { type: "asset", src: "javascript:alert(1)", label: "Bad" } } } },
+                { proxyUrl: cacheProxy }
+            );
+            const pluginClip = {
+                name: "cs_clip.mp4",
+                duration_s: 120,
+                plugin_summary: {
+                    producer_id: "acme_fps",
+                    game_name: "Acme FPS",
+                    card: { title: "16-12", icon_ref: "https://cdn.example.com/card.png", search_text: "dust2 clutch" }
+                },
+                plugin_data_v1: {
+                    producer_id: "acme_fps",
+                    kinds: {
+                        ace: { category: "spree", label: "Ace", glyph: "★", icon_ref: "https://cdn.example.com/ace.png" },
+                        spoof: { category: "info", label: "Spoof", glyph: "!", icon_ref: validFetch }
+                    },
+                    markers: [
+                        { id: "m1", t_s: 10, kind: "ace" },
+                        { id: "m2", t_s: 20, kind: "spoof" }
+                    ],
+                    intervals: [
+                        { id: "r1", t_start_s: 5, t_end_s: 45, title: "Round 1", image_ref: "https://cdn.example.com/map.png" }
+                    ],
+                    metadata_groups: [
+                        { kind: "portrait", title: "Striker", image_ref: "https://cdn.example.com/agent.png" },
+                        { kind: "icon_strip", title: "Loadout", items: [{ label: "Rifle", value: "ak", icon_ref: "https://cdn.example.com/rifle.png" }] }
+                    ]
+                }
+            };
+            const pluginGalleryCard = PlayerCore.resolveGalleryCard(pluginClip, "replay", "Replay", null, { proxyUrl: cacheProxy });
+            const pluginMarkersProxied = PlayerCore.pluginReviewMarkers(pluginClip.plugin_data_v1, { proxyUrl: fetchProxy });
+            const pluginIntervalsProxied = PlayerCore.pluginReviewIntervals(pluginClip.plugin_data_v1, 120, { proxyUrl: fetchProxy });
+            const pluginMetaFieldsProxied = PlayerCore.pluginMetadataFields(pluginClip.plugin_data_v1, { proxyUrl: fetchProxy });
+            const resolvedMetaGroups = PlayerCore.resolveMetadataGroups(pluginClip, null, { proxyUrl: fetchProxy });
+            const intervalOnlyClip = {
+                ...pluginClip,
+                plugin_data_v1: {
+                    producer_id: "acme_fps",
+                    intervals: pluginClip.plugin_data_v1.intervals
+                }
+            };
+            const resolvedIntervalRail = PlayerCore.resolveReviewRail(intervalOnlyClip, { proxyUrl: fetchProxy });
+
+            // Catalog membership mode rules (never relies on plugin_presentation === null!).
+            const catalog = [
+                { id: "acme_fps", presentation: null },
+                { id: "cs2", presentation: { gallery: {} } }
+            ];
+            const galleryModeInstalled = PlayerCore.clipImageProxyMode(pluginClip, "gallery", catalog);
+            const reviewModeInstalledNullPres = PlayerCore.clipImageProxyMode(pluginClip, "review", catalog);
+            const uninstalledClip = { plugin_data_v1: { producer_id: "retired_mod" } };
+            const reviewModeUninstalled = PlayerCore.clipImageProxyMode(uninstalledClip, "review", catalog);
+            const galleryModeLeague = PlayerCore.clipImageProxyMode({ game: { id: "league_of_legends" } }, "gallery", []);
+            const reviewModeLeague = PlayerCore.clipImageProxyMode({ game: { id: "league_of_legends" } }, "review", []);
+            const reviewModeOsu = PlayerCore.clipImageProxyMode({ game: { id: "osu" } }, "review", []);
+
+            return {
+                validFetch,
+                validCache,
+                badMode,
+                badScope,
+                badHttp,
+                badProxyScheme,
+                badProxyHost,
+                badJs,
+                maskWithProxy,
+                maskWithoutProxy,
+                maskRawProxyInput,
+                maskEvilProxy,
+                maskPassthroughProxy,
+                assetGalleryUrl: assetGalleryCard.icon && assetGalleryCard.icon.url,
+                assetGalleryCardJsIcon: assetGalleryCardJs.icon || null,
+                pluginCardUrl: pluginGalleryCard.icon && pluginGalleryCard.icon.url,
+                pluginMarkerAceIcon: pluginMarkersProxied[0].icon,
+                pluginMarkerSpoofIcon: pluginMarkersProxied[1].icon,
+                pluginIntervalImg: pluginIntervalsProxied[0].imageUrl,
+                pluginMetaPortrait: pluginMetaFieldsProxied[0].asset,
+                pluginMetaStripItem: pluginMetaFieldsProxied[1].items[0].asset,
+                resolvedMetaPortrait: resolvedMetaGroups[0].asset,
+                resolvedMetaStripItem: resolvedMetaGroups[1].items[0].asset,
+                resolvedIntervalCover: resolvedIntervalRail.items[0].coverUrl,
+                galleryModeInstalled,
+                reviewModeInstalledNullPres,
+                reviewModeUninstalled,
+                galleryModeLeague,
+                reviewModeLeague,
+                reviewModeOsu
+            };
+        })()"#,
+    );
+    let v: serde_json::Value = serde_json::from_str(&res).expect("parse json");
+    assert_eq!(
+        v["validFetch"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Fa%2Fb.png"
+    );
+    assert_eq!(
+        v["validCache"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=cache&url=https%3A%2F%2Fcdn.example.com%2Fa%2Fb.png"
+    );
+    for key in ["badMode", "badScope", "badHttp", "badProxyScheme", "badProxyHost", "badJs", "maskWithoutProxy", "maskRawProxyInput", "maskEvilProxy", "maskPassthroughProxy", "pluginMarkerSpoofIcon"] {
+        assert_eq!(v[key], "", "expected empty string for {key}");
+    }
+    assert_eq!(v["assetGalleryCardJsIcon"], serde_json::Value::Null);
+    assert_eq!(
+        v["maskWithProxy"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Fpin.png"
+    );
+    assert_eq!(
+        v["assetGalleryUrl"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=cache&url=https%3A%2F%2Fcdn.example.com%2Fbadge.png"
+    );
+    assert_eq!(
+        v["pluginCardUrl"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=cache&url=https%3A%2F%2Fcdn.example.com%2Fcard.png"
+    );
+    assert_eq!(
+        v["pluginMarkerAceIcon"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Face.png"
+    );
+    assert_eq!(
+        v["pluginIntervalImg"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Fmap.png"
+    );
+    assert_eq!(
+        v["pluginMetaPortrait"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Fagent.png"
+    );
+    assert_eq!(
+        v["pluginMetaStripItem"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Frifle.png"
+    );
+    assert_eq!(v["resolvedMetaPortrait"], v["pluginMetaPortrait"]);
+    assert_eq!(v["resolvedMetaStripItem"], v["pluginMetaStripItem"]);
+    assert_eq!(v["resolvedIntervalCover"], v["pluginIntervalImg"]);
+    assert_eq!(v["galleryModeInstalled"], "cache");
+    assert_eq!(v["reviewModeInstalledNullPres"], "fetch");
+    assert_eq!(v["reviewModeUninstalled"], "cache");
+    assert_eq!(v["galleryModeLeague"], "cache");
+    assert_eq!(v["reviewModeLeague"], "fetch");
+    assert_eq!(v["reviewModeOsu"], "fetch");
 }

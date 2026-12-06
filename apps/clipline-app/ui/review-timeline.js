@@ -472,7 +472,11 @@ function normalizedReviewPlays() {
     data.plays = nativePlays.length
       ? nativePlays
       : (gameReviewEnabledForClip(currentClip)
-        ? PlayerCore.pluginReviewIntervals(pluginData, duration)
+        ? PlayerCore.pluginReviewIntervals(pluginData, duration, {
+            proxyUrl: typeof reviewProxyUrlForClip === "function"
+              ? reviewProxyUrlForClip(currentClip)
+              : undefined,
+          })
         : []);
     data.playDuration = duration;
     data.pluginData = pluginData;
@@ -642,23 +646,32 @@ function renderMarkers() {
         glyph.innerHTML = PlayerCore.ownObjectValue(HOST_GLYPH_ICONS, fallbackName) || HOST_GLYPH_ICONS.dot;
       }
     };
+    const reviewProxyUrl = typeof reviewProxyUrlForClip === "function"
+      ? reviewProxyUrlForClip(currentClip)
+      : undefined;
     const maskImg = m.pluginMarker
-      ? (PlayerCore.resolveImageRef(m.icon, { sink: "mask", allowLocalAsset: false })
+      ? ((PlayerCore.isHostImageProxyUrl(m.icon)
+        ? m.icon
+        : PlayerCore.resolveImageRef(m.icon, {
+            sink: "mask",
+            allowLocalAsset: false,
+            proxyUrl: reviewProxyUrl,
+          }))
         || PlayerCore.safeMarkerImage(PlayerCore.ownObjectValue(HOST_GLYPH_IMAGES, m.glyph)))
       : markerImageForKind(m.kind, presentation);
-    const remoteImg = !maskImg && m.pluginMarker
-      ? PlayerCore.resolveImageRef(m.icon, { sink: "img", allowLocalAsset: false })
-      : "";
     if (maskImg) {
       glyph.classList.add("img");
       glyph.style.setProperty("--marker-img", `url("${maskImg}")`);
-    } else if (remoteImg) {
-      const iconEl = document.createElement("img");
-      iconEl.className = "marker-remote-icon";
-      iconEl.src = remoteImg;
-      iconEl.alt = "";
-      iconEl.onerror = applyGlyphFallback;
-      glyph.appendChild(iconEl);
+      if (PlayerCore.isHostImageProxyUrl(maskImg) && typeof Image === "function") {
+        const probe = new Image();
+        probe.crossOrigin = "anonymous";
+        probe.onerror = () => {
+          if (glyph.style.getPropertyValue("--marker-img") === `url("${maskImg}")`) {
+            applyGlyphFallback();
+          }
+        };
+        probe.src = maskImg;
+      }
     } else {
       applyGlyphFallback();
     }

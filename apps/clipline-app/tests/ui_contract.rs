@@ -1162,19 +1162,26 @@ fn tauri_config_enforces_a_real_csp() {
         .get("img-src")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    assert!(img_src.contains("asset:"), "local posters need asset:");
-    assert!(img_src.contains("data:"), "embedded game icons need data:");
-    assert!(
-        img_src.contains("clipline-img:") && img_src.contains("http://clipline-img.localhost"),
-        "host image proxy needs clipline-img: and http://clipline-img.localhost"
+    let img_tokens: Vec<&str> = img_src.split_whitespace().collect();
+    assert_eq!(
+        img_tokens,
+        vec![
+            "'self'",
+            "asset:",
+            "http://asset.localhost",
+            "clipline-img:",
+            "http://clipline-img.localhost",
+            "data:",
+        ],
+        "img-src must allow only host-owned origins and data: with zero third-party hosts and no blob:"
     );
-    assert!(
-        img_src.contains("https://assets.ppy.sh"),
-        "osu! beatmap covers need assets.ppy.sh"
-    );
-    assert!(
-        img_src.contains("https://ddragon.leagueoflegends.com"),
-        "League champion icons need ddragon"
+    let style_src = csp
+        .get("style-src")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    assert_eq!(
+        style_src, "'self' 'unsafe-inline'",
+        "style-src must not be widened"
     );
 
     // Pin `useHttpsScheme` unset so WebView2's packaged origin remains `http://tauri.localhost`
@@ -1196,9 +1203,9 @@ fn tauri_config_enforces_a_real_csp() {
         .get("connect-src")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    assert!(
-        connect_src.contains("ipc:") && connect_src.contains("http://ipc.localhost"),
-        "Tauri IPC must stay allowed under CSP"
+    assert_eq!(
+        connect_src, "'self' ipc: http://ipc.localhost",
+        "connect-src must stay limited to self and Tauri IPC"
     );
 }
 
@@ -8346,18 +8353,15 @@ fn plugin_status_replay_awaits_listener_before_frontend_ready_and_review_loads_d
 }
 
 #[test]
-fn timeline_remote_plugin_icons_use_img_with_glyph_fallback_instead_of_css_mask() {
+fn timeline_remote_plugin_icons_use_proxied_css_mask_with_image_probe_fallback() {
     let timeline = read_ui_js("review-timeline.js");
     assert!(
-        timeline.contains(r#"PlayerCore.resolveImageRef(m.icon, { sink: "mask", allowLocalAsset: false })"#)
-            && timeline.contains(r#"PlayerCore.resolveImageRef(m.icon, { sink: "img", allowLocalAsset: false })"#)
-            && timeline.contains("marker-remote-icon")
-            && timeline.contains("onerror"),
-        "remote https plugin marker icons must render via <img> with glyph fallback, never a cross-origin CSS mask"
-    );
-    assert!(
-        styles_css().contains(".marker .glyph img.marker-remote-icon"),
-        "styles.css must size remote marker icon <img> elements cleanly inside .marker .glyph"
+        timeline.contains("PlayerCore.isHostImageProxyUrl(")
+            && timeline.contains("new Image()")
+            && timeline.contains(r#"probe.crossOrigin = "anonymous""#)
+            && timeline.contains("applyGlyphFallback()")
+            && !timeline.contains("marker-remote-icon"),
+        "proxied remote plugin marker icons must render via CSS mask-image backed by an off-DOM anonymous Image() probe with glyph fallback"
     );
 }
 
@@ -9577,4 +9581,504 @@ fn m4_dev_mode_ui_badge_approval_logs_and_catalog_invalidation() {
         ])
     );
     assert_eq!(parsed["renderedLogText"], "<img src=x onerror=alert(1)>");
+}
+
+#[test]
+fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_review() {
+    use boa_engine::{Context, Source};
+
+    let mut ctx = Context::default();
+    ctx.eval(Source::from_bytes(
+        br#"
+        globalThis.window = {
+            __TAURI__: {
+                core: {
+                    invoke: () => Promise.resolve(),
+                    convertFileSrc: (p) => p
+                },
+                event: {
+                    listen: () => Promise.resolve(() => {})
+                },
+                window: {
+                    getCurrentWindow: () => ({})
+                }
+            },
+            addEventListener: () => {}
+        };
+        globalThis.document = {
+            getElementById: () => ({ addEventListener: () => {}, classList: { add() {}, remove() {}, toggle() {} }, style: {} }),
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            addEventListener: () => {}
+        };
+        globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+        "#,
+    ))
+    .expect("seed minimal browser globals for app-core.js");
+    for script in [
+        "presentation-core.js",
+        "player-core.js",
+        "cloud-core.js",
+        "gallery-window-core.js",
+        "gallery-search-core.js",
+        "window-lifecycle-core.js",
+        "support-core.js",
+        "window-picker-core.js",
+        "app-core.js",
+        "library.js",
+        "library-cards.js",
+        "library-rails.js",
+        "review-timeline.js",
+    ] {
+        let js = read_ui_js(script);
+        ctx.eval(Source::from_bytes(js.as_bytes()))
+            .unwrap_or_else(|e| panic!("eval {script}: {e}"));
+    }
+
+    let main_src = main_js();
+    assert!(
+        main_src.contains(r#"listen("image-cache-updated""#)
+            && main_src.contains("function handleImageCacheUpdated("),
+        "main.js must listen for image-cache-updated and dispatch handleImageCacheUpdated"
+    );
+    let cache_handler_start = main_src
+        .find("var imageCacheRefreshTimer = 0;")
+        .expect("imageCacheRefreshTimer in main.js");
+    let cache_handler_end = main_src[cache_handler_start..]
+        .find(r#"listen("image-cache-updated""#)
+        .map(|offset| cache_handler_start + offset)
+        .expect("listen(image-cache-updated) in main.js");
+    ctx.eval(Source::from_bytes(
+        &main_src.as_bytes()[cache_handler_start..cache_handler_end],
+    ))
+    .expect("eval handleImageCacheUpdated from main.js");
+
+    let out = ctx
+        .eval(Source::from_bytes(
+            r##"JSON.stringify((() => {
+                class ClassList {
+                    constructor() { this.set = new Set(); }
+                    add(...xs) { for (const x of xs) for (const p of String(x).split(/\s+/)) if (p) this.set.add(p); }
+                    remove(...xs) { for (const x of xs) this.set.delete(x); }
+                    toggle(x, force) {
+                        const on = force === undefined ? !this.set.has(x) : Boolean(force);
+                        if (on) this.set.add(x); else this.set.delete(x);
+                        return on;
+                    }
+                    contains(x) { return this.set.has(x); }
+                }
+                class StyleMap {
+                    constructor() { this.map = new Map(); }
+                    setProperty(k, v) { this.map.set(k, String(v)); }
+                    getPropertyValue(k) { return this.map.get(k) || ""; }
+                    removeProperty(k) { this.map.delete(k); }
+                }
+                class El {
+                    constructor(tag, id = "") {
+                        this.tagName = tag.toUpperCase();
+                        this.id = id;
+                        this.children = [];
+                        this.classList = new ClassList();
+                        this.style = new StyleMap();
+                        this.dataset = {};
+                        this.attrs = {};
+                        this.listeners = {};
+                        this.hidden = false;
+                        this.disabled = false;
+                        this.open = false;
+                        this._textContent = "";
+                        this._innerHTML = "";
+                        this.src = "";
+                        this.alt = "";
+                        this.title = "";
+                        this.type = "";
+                        this.isConnected = true;
+                        this.parentElement = null;
+                    }
+                    set className(v) { this.classList = new ClassList(); this.classList.add(v); }
+                    get className() { return [...this.classList.set].join(" "); }
+                    set textContent(v) { this._textContent = String(v); this._innerHTML = ""; this.children = []; }
+                    get textContent() { return this._textContent; }
+                    set innerHTML(v) { this._innerHTML = String(v); this._textContent = ""; this.children = []; }
+                    get innerHTML() { return this._innerHTML; }
+                    setAttribute(k, v) { this.attrs[k] = String(v); }
+                    getAttribute(k) { return this.attrs[k] ?? null; }
+                    appendChild(c) {
+                        if (c && c._isFragment) {
+                            for (const ch of c.children) this.appendChild(ch);
+                            return c;
+                        }
+                        if (c) { c.parentElement = this; this.children.push(c); }
+                        return c;
+                    }
+                    append(...xs) { for (const x of xs) this.appendChild(x); }
+                    replaceChildren(...xs) { this.children = []; this._textContent = ""; this._innerHTML = ""; for (const x of xs) this.appendChild(x); }
+                    remove() {
+                        if (!this.parentElement) return;
+                        this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+                    }
+                    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+                    closest(sel) {
+                        if (sel === ".review-body") return els["review-body"];
+                        return null;
+                    }
+                    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+                    querySelectorAll(sel) {
+                        const out = [];
+                        const walk = (n) => {
+                            for (const c of n.children || []) {
+                                if (sel === "img" && c.tagName === "IMG") out.push(c);
+                                else if (sel.startsWith(".") && c.classList && c.classList.contains(sel.slice(1))) out.push(c);
+                                walk(c);
+                            }
+                        };
+                        walk(this);
+                        return out;
+                    }
+                    scrollIntoView() {}
+                }
+                const els = {};
+                for (const id of [
+                    "review-body", "review-side-rail", "review-side-rail-toggle",
+                    "review-side-rail-title", "review-side-rail-summary", "review-side-rail-list",
+                    "game-metadata-panel", "game-metadata-fields",
+                    "marker-layer", "timeline-marker-panel", "timeline-marker-list",
+                    "timeline-marker-summary", "timeline-markers-visibility", "timeline-markers-bookmarks",
+                    "marker-count", "prev-marker", "next-marker", "timeline", "play-block-layer", "error"
+                ]) {
+                    els[id] = new El("div", id);
+                }
+                globalThis.$ = (id) => els[id] || (els[id] = new El("div", id));
+                globalThis.document = {
+                    createElement: (tag) => new El(tag),
+                    createDocumentFragment: () => ({ _isFragment: true, children: [], appendChild(c) { this.children.push(c); return c; } }),
+                    querySelectorAll: () => [],
+                };
+                const probes = [];
+                globalThis.Image = class FakeImage {
+                    constructor() {
+                        this.crossOrigin = "";
+                        this.onerror = null;
+                        this._src = "";
+                        probes.push(this);
+                    }
+                    set src(v) { this._src = v; }
+                    get src() { return this._src; }
+                };
+                globalThis.video = { currentTime: 0, duration: 120, play: () => Promise.resolve() };
+                globalThis.dragging = false;
+                globalThis.activeGroupName = "";
+                globalThis.activeGroup = () => null;
+                globalThis.timelineView = () => ({ start: 0, span: 120 });
+                globalThis.percentForView = (t, start, span) => ((t - start) / span) * 100;
+                globalThis.clipDuration = () => 120;
+                globalThis.timelinePlayBlocks = new Map();
+                globalThis.activeTimelinePlayIndex = -1;
+                globalThis.renderedMarkerPanel = null;
+                globalThis.timelineMarkerFilter = { defaultVisible: true, categories: new Map() };
+                globalThis.gamePluginSettings = {};
+                globalThis.customGames = [];
+                globalThis.observePoster = () => {};
+                globalThis.clipCloudRecord = () => null;
+                globalThis.clipCloudVisibility = () => null;
+                globalThis.selectMode = false;
+                globalThis.gallerySource = "local";
+                globalThis.GENERIC_GAME_ICON = "<svg></svg>";
+                globalThis.CLIP_KIND_LABELS = { replay: "Replay", session: "Session", trim: "Trim", compilation: "Compilation" };
+                globalThis.CLIP_KIND_ICONS = { replay: "<svg></svg>", session: "<svg></svg>", trim: "<svg></svg>", compilation: "<svg></svg>" };
+                globalThis.fmtDur = (s) => `${Math.floor(s)}s`;
+                globalThis.fmtTenths = (s) => `${Number(s).toFixed(1)}s`;
+                globalThis.fmtMegabytes = (mb) => `${mb || 1} MB`;
+                globalThis.fmtAgo = () => "1m ago";
+                globalThis.formatClipTitle = () => "Clip";
+                globalThis.clipKind = () => "replay";
+                globalThis.markerDigest = () => "";
+                globalThis.markerSummary = (ms) => `${ms.length} markers`;
+                globalThis.playSummary = (ps) => `${ps.length} plays`;
+                globalThis.playActiveIndex = () => -1;
+                globalThis.gameEventActiveIndex = () => -1;
+                globalThis.clampTime = (t, d) => Math.max(0, Math.min(d, t));
+                globalThis.MARKER_LEAD_S = 1;
+                globalThis.seekTo = () => {};
+                globalThis.syncPlayState = () => {};
+                globalThis.invoke = () => Promise.resolve();
+
+                // 1. Installed plugin with presentation: null MUST still use mode=fetch in Review and mode=cache in Gallery.
+                const manifestDataIcon = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+                globalThis.gamePlugins = [
+                    { id: "acme_fps", name: "Acme FPS", icon: manifestDataIcon, presentation: null },
+                    {
+                        id: "league_of_legends",
+                        name: "League of Legends",
+                        icon: manifestDataIcon,
+                        presentation: {
+                            data_dragon: { version: "16.13.1" },
+                            gallery: {
+                                card: {
+                                    icon: {
+                                        type: "portrait",
+                                        source: "player_summary.champion_name",
+                                        asset_provider: "riot_data_dragon_champion_square",
+                                        asset_key_format: "data_dragon_champion"
+                                    }
+                                }
+                            },
+                            metadata_panel: {
+                                enabled: true,
+                                fields: [
+                                    {
+                                        type: "portrait",
+                                        label: "Champion",
+                                        source: "player_summary.champion_name",
+                                        asset_provider: "riot_data_dragon_champion_square",
+                                        asset_key_format: "data_dragon_champion"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        id: "osu",
+                        name: "osu!",
+                        icon: manifestDataIcon,
+                        presentation: { play_rail: { enabled: true, title: "Set plays" } }
+                    }
+                ];
+
+                const installedPluginClip = {
+                    path: "C:\\clips\\acme.mp4",
+                    name: "acme.mp4",
+                    duration_s: 120,
+                    size_mb: 12,
+                    modified_unix: 1700000000,
+                    game: { id: "acme_fps", name: "Acme FPS" },
+                    plugin_summary: {
+                        producer_id: "acme_fps",
+                        game_name: "Acme FPS",
+                        card: { title: "16-12", icon_ref: "https://cdn.example.com/card.png", search_text: "mirage ace" }
+                    },
+                    plugin_data_v1: {
+                        producer_id: "acme_fps",
+                        kinds: {
+                            ace: { category: "spree", label: "Ace", glyph: "★", icon_ref: "https://cdn.example.com/ace.png" }
+                        },
+                        markers: [{ id: "m1", t_s: 30, kind: "ace" }],
+                        metadata_groups: [
+                            { kind: "portrait", title: "Striker", image_ref: "https://cdn.example.com/portrait.png" },
+                            { kind: "icon_strip", title: "Gear", items: [{ label: "Rifle", value: "ak", icon_ref: "https://cdn.example.com/rifle.png" }] }
+                        ]
+                    }
+                };
+                const leagueClip = {
+                    path: "C:\\clips\\lol.mp4",
+                    name: "lol.mp4",
+                    duration_s: 120,
+                    size_mb: 10,
+                    modified_unix: 1700000000,
+                    game: { id: "league_of_legends", name: "League of Legends" },
+                    markers: { player_summary: { champion_name: "Ahri", kills: 5, deaths: 1, assists: 7 } }
+                };
+                const osuClip = {
+                    path: "C:\\clips\\osu.mp4",
+                    name: "osu.mp4",
+                    duration_s: 120,
+                    size_mb: 10,
+                    modified_unix: 1700000000,
+                    game: { id: "osu", name: "osu!" },
+                    markers: {
+                        plays: [{ beatmapset_id: 555, artist: "Camellia", title: "Track", t_start_s: 10, t_end_s: 50, passed: true }]
+                    }
+                };
+
+                // Gallery cards MUST use mode=cache; manifest icon stays data:.
+                const pluginCardEl = clipCard(installedPluginClip);
+                const pluginCardImg = pluginCardEl.querySelectorAll("img")[0].src;
+                const leagueCardEl = clipCard(leagueClip);
+                const leagueCardImg = leagueCardEl.querySelectorAll("img")[0].src;
+                const manifestOnlyClip = {
+                    path: "C:\\clips\\manifest.mp4",
+                    name: "manifest.mp4",
+                    duration_s: 30,
+                    size_mb: 5,
+                    modified_unix: 1700000000,
+                    game: { id: "acme_fps", name: "Acme FPS" }
+                };
+                const manifestCardImg = clipCard(manifestOnlyClip).querySelectorAll("img")[0].src;
+
+                // Review timeline marker mask + off-DOM anonymous Image() probe fallback on error.
+                globalThis.currentClip = installedPluginClip;
+                renderMarkers();
+                const markerGlyph = els["marker-layer"].querySelectorAll(".glyph")[0];
+                const maskBeforeError = markerGlyph.style.getPropertyValue("--marker-img");
+                const probeCrossOrigin = probes[0] && probes[0].crossOrigin;
+                const probeSrc = probes[0] && probes[0].src;
+                probes[0].onerror();
+                const maskAfterError = markerGlyph.style.getPropertyValue("--marker-img");
+                const glyphHasImgAfterError = markerGlyph.classList.contains("img");
+                const glyphTextAfterError = markerGlyph.textContent;
+
+                // Review metadata panel (installed plugin portrait + icon_strip -> mode=fetch).
+                renderGameMetadataPanel(installedPluginClip);
+                const pluginMetaImgs = els["game-metadata-fields"].querySelectorAll("img").map((i) => i.src);
+
+                // Review osu! play rail -> mode=fetch via scope=osu.
+                globalThis.currentClip = osuClip;
+                renderReviewSideRail(osuClip);
+                const osuRailImg = els["review-side-rail-list"].querySelectorAll("img")[0].src;
+
+                // Offline interval-only plugin review & search (zero markers, no network).
+                const intervalOnlyClip = {
+                    path: "C:\\clips\\intervals.mp4",
+                    name: "intervals.mp4",
+                    duration_s: 120,
+                    size_mb: 8,
+                    modified_unix: 1700000000,
+                    plugin_summary: {
+                        producer_id: "acme_fps",
+                        game_name: "Acme FPS",
+                        interval_count: 1,
+                        card: { title: "Match 1", search_text: "overtime mirage" }
+                    },
+                    plugin_data_v1: {
+                        producer_id: "acme_fps",
+                        intervals: [{ id: "r1", t_start_s: 10, t_end_s: 60, title: "Round 1", image_ref: "https://cdn.example.com/round.png" }]
+                    }
+                };
+                const intervalCardPreview = clipGalleryCardPreview(intervalOnlyClip, "replay", "Replay");
+                globalThis.currentClip = intervalOnlyClip;
+                renderReviewSideRail(intervalOnlyClip);
+                const intervalRailMode = els["review-side-rail"].dataset.railMode;
+                const intervalRailImg = els["review-side-rail-list"].querySelectorAll("img")[0].src;
+
+                // Fresh Review open after plugin uninstall: retained cached URL uses mode=cache; uncached null degrades to glyph.
+                const uninstalledClip = {
+                    path: "C:\\clips\\retired.mp4",
+                    name: "retired.mp4",
+                    duration_s: 120,
+                    size_mb: 8,
+                    modified_unix: 1700000000,
+                    plugin_data_v1: {
+                        producer_id: "retired_mod",
+                        kinds: {
+                            cached_k: { category: "kill", label: "Cached", glyph: "★", icon_ref: "https://cdn.retired.example/cached.png" },
+                            uncached_k: { category: "death", label: "Uncached", glyph: "✕", icon_ref: null }
+                        },
+                        markers: [
+                            { id: "m1", t_s: 15, kind: "cached_k" },
+                            { id: "m2", t_s: 45, kind: "uncached_k" }
+                        ],
+                        metadata_groups: [
+                            { kind: "portrait", title: "Hero", image_ref: "https://cdn.retired.example/hero.png" }
+                        ]
+                    }
+                };
+                globalThis.currentClip = uninstalledClip;
+                renderMarkers();
+                const retiredGlyphs = els["marker-layer"].querySelectorAll(".glyph");
+                const retiredCachedMask = retiredGlyphs[0].style.getPropertyValue("--marker-img");
+                const retiredUncachedMask = retiredGlyphs[1].style.getPropertyValue("--marker-img");
+                const retiredUncachedText = retiredGlyphs[1].textContent;
+                renderGameMetadataPanel(uninstalledClip);
+                const retiredMetaImg = els["game-metadata-fields"].querySelectorAll("img")[0].src;
+
+                // image-cache-updated refreshes gallery cards when local gallery is visible, and skips while Review is open.
+                let renderClipsCalls = 0;
+                const scheduledTimers = [];
+                globalThis.renderClips = () => { renderClipsCalls += 1; };
+                globalThis.setTimeout = (fn) => { scheduledTimers.push(fn); return scheduledTimers.length; };
+                els["gallery-view"] = new El("div", "gallery-view");
+                els["gallery-view"].hidden = false;
+                globalThis.gallerySource = "local";
+                handleImageCacheUpdated();
+                handleImageCacheUpdated(); // debounced while timer is pending
+                const debouncedTimerCount = scheduledTimers.length;
+                scheduledTimers.shift()();
+                const refreshWhenGalleryVisible = renderClipsCalls;
+                els["gallery-view"].hidden = true; // Review open
+                handleImageCacheUpdated();
+                scheduledTimers.shift()();
+                const refreshWhenReviewOpen = renderClipsCalls;
+
+                return {
+                    pluginCardImg,
+                    leagueCardImg,
+                    manifestCardImgIsData: manifestCardImg === manifestDataIcon,
+                    maskBeforeError,
+                    probeCrossOrigin,
+                    probeSrc,
+                    maskAfterError,
+                    glyphHasImgAfterError,
+                    glyphTextAfterError,
+                    pluginMetaImgs,
+                    osuRailImg,
+                    intervalSearchText: intervalCardPreview.searchText,
+                    intervalRailMode,
+                    intervalRailImg,
+                    retiredCachedMask,
+                    retiredUncachedMask,
+                    retiredUncachedText,
+                    retiredMetaImg,
+                    debouncedTimerCount,
+                    refreshWhenGalleryVisible,
+                    refreshWhenReviewOpen
+                };
+            })())"##.as_bytes(),
+        ))
+        .unwrap_or_else(|e| panic!("eval M4 Slice 5 DOM test: {e}"))
+        .as_string()
+        .expect("json string")
+        .to_std_string_escaped();
+
+    let v: serde_json::Value = serde_json::from_str(&out).expect("parse json");
+    assert_eq!(
+        v["pluginCardImg"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=cache&url=https%3A%2F%2Fcdn.example.com%2Fcard.png"
+    );
+    assert_eq!(
+        v["leagueCardImg"],
+        "http://clipline-img.localhost/img?scope=league_of_legends&mode=cache&url=https%3A%2F%2Fddragon.leagueoflegends.com%2Fcdn%2F16.13.1%2Fimg%2Fchampion%2FAhri.png"
+    );
+    assert_eq!(v["manifestCardImgIsData"], true);
+    assert_eq!(
+        v["maskBeforeError"],
+        r#"url("http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Face.png")"#
+    );
+    assert_eq!(v["probeCrossOrigin"], "anonymous");
+    assert_eq!(
+        v["probeSrc"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Face.png"
+    );
+    assert_eq!(v["maskAfterError"], "");
+    assert_eq!(v["glyphHasImgAfterError"], false);
+    assert_eq!(v["glyphTextAfterError"], "★");
+    assert_eq!(
+        v["pluginMetaImgs"],
+        serde_json::json!([
+            "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Fportrait.png",
+            "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Frifle.png"
+        ])
+    );
+    assert_eq!(
+        v["osuRailImg"],
+        "http://clipline-img.localhost/img?scope=osu&mode=fetch&url=https%3A%2F%2Fassets.ppy.sh%2Fbeatmaps%2F555%2Fcovers%2Flist.jpg"
+    );
+    assert_eq!(v["intervalSearchText"], "overtime mirage");
+    assert_eq!(v["intervalRailMode"], "intervals");
+    assert_eq!(
+        v["intervalRailImg"],
+        "http://clipline-img.localhost/img?scope=acme_fps&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Fround.png"
+    );
+    assert_eq!(
+        v["retiredCachedMask"],
+        r#"url("http://clipline-img.localhost/img?scope=retired_mod&mode=cache&url=https%3A%2F%2Fcdn.retired.example%2Fcached.png")"#
+    );
+    assert_eq!(v["retiredUncachedMask"], "");
+    assert_eq!(v["retiredUncachedText"], "✕");
+    assert_eq!(
+        v["retiredMetaImg"],
+        "http://clipline-img.localhost/img?scope=retired_mod&mode=cache&url=https%3A%2F%2Fcdn.retired.example%2Fhero.png"
+    );
+    assert_eq!(v["debouncedTimerCount"], 1);
+    assert_eq!(v["refreshWhenGalleryVisible"], 1);
+    assert_eq!(v["refreshWhenReviewOpen"], 1);
 }

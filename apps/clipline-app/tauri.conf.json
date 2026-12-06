@@ -27,7 +27,7 @@
         "default-src": "'self'",
         "script-src": "'self'",
         "style-src": "'self' 'unsafe-inline'",
-        "img-src": "'self' asset: http://asset.localhost clipline-img: http://clipline-img.localhost data: https://assets.ppy.sh https://ddragon.leagueoflegends.com",
+        "img-src": "'self' asset: http://asset.localhost clipline-img: http://clipline-img.localhost data:",
         "media-src": "'self' asset: http://asset.localhost",
         "connect-src": "'self' ipc: http://ipc.localhost",
         "object-src": "'none'",
