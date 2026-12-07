@@ -1,5 +1,5 @@
-// Settings -> Games: opt-in Developer Mode local plugin management & bounded worker log viewer.
-// Kept separate from `settings-game-plugins.js` so generic plugin rendering stays strictly declarative.
+// Settings -> Games: opt-in Developer Mode local plugin management, GitHub plugin install/update/remove,
+// & bounded worker log viewer. Kept separate from `settings-game-plugins.js` so generic plugin rendering stays strictly declarative.
 
 var devPluginState = {
   enabled: false,
@@ -8,9 +8,19 @@ var devPluginState = {
   active: null,
   pending_approval: null,
   error: null,
+  installed_github_plugins: [],
+  pending_github_approvals: [],
 };
 
 var devPluginLogs = [];
+// One GitHub request runs at a time (the backend is single-flight too).
+var devGithubRequest = null; // { kind: "install" } | { kind: "check", producerId }
+var devGithubError = null;
+// producer_id -> commit sha a Check update just confirmed as the latest.
+var devGithubUpToDate = Object.create(null);
+
+const DEV_PLUGIN_EXTRA_EXE_WARNING =
+  "Note: sessions matched on additional executables declared alongside cs2.exe will still be attributed to Counter-Strike 2 in Library and Cloud.";
 
 function applyDevPluginState(next) {
   if (!next || typeof next !== "object") return;
@@ -21,6 +31,8 @@ function applyDevPluginState(next) {
     active: next.active || null,
     pending_approval: next.pending_approval || null,
     error: typeof next.error === "string" && next.error ? next.error : null,
+    installed_github_plugins: Array.isArray(next.installed_github_plugins) ? next.installed_github_plugins : [],
+    pending_github_approvals: Array.isArray(next.pending_github_approvals) ? next.pending_github_approvals : [],
   };
   renderDevPluginPanel();
 }
@@ -37,7 +49,24 @@ function devPluginStatusSummary(state = devPluginState) {
   if (state.status === "error") {
     return "Local plugin could not be loaded. Built-in trackers remain active.";
   }
-  return "Select a local plugin folder containing clipline-plugin.json and transform.js.";
+  return "Select a local plugin folder containing clipline-plugin.json and transform.js, or install a plugin from GitHub.";
+}
+
+function devPermissionChangeItems(diff, prefix = "") {
+  const items = [];
+  if (Array.isArray(diff.added_executables) && diff.added_executables.length) {
+    items.push(`${prefix}Executables: ${diff.added_executables.join(", ")}`);
+  }
+  if (Array.isArray(diff.added_remote_image_origins) && diff.added_remote_image_origins.length) {
+    items.push(`${prefix}Remote image origins: ${diff.added_remote_image_origins.join(", ")}`);
+  }
+  if (Array.isArray(diff.telemetry_source_changed) && diff.telemetry_source_changed.length === 2) {
+    items.push(`${prefix}Telemetry source changed: ${diff.telemetry_source_changed[0]} -> ${diff.telemetry_source_changed[1]}`);
+  }
+  if (Array.isArray(diff.recording_mode_changed) && diff.recording_mode_changed.length === 2) {
+    items.push(`${prefix}Recording mode changed: ${diff.recording_mode_changed[0]} -> ${diff.recording_mode_changed[1]}`);
+  }
+  return items;
 }
 
 function renderDevPluginApprovalPanel(state = devPluginState) {
@@ -71,18 +100,7 @@ function renderDevPluginApprovalPanel(state = devPluginState) {
     } else if (diff.identity_or_folder_changed) {
       items.push(`Plugin identity or folder changed (${snap.producer_id || "unknown"})`);
     }
-    if (Array.isArray(diff.added_executables) && diff.added_executables.length) {
-      items.push(`Executables: ${diff.added_executables.join(", ")}`);
-    }
-    if (Array.isArray(diff.added_remote_image_origins) && diff.added_remote_image_origins.length) {
-      items.push(`Remote image origins: ${diff.added_remote_image_origins.join(", ")}`);
-    }
-    if (Array.isArray(diff.telemetry_source_changed) && diff.telemetry_source_changed.length === 2) {
-      items.push(`Telemetry source changed: ${diff.telemetry_source_changed[0]} -> ${diff.telemetry_source_changed[1]}`);
-    }
-    if (Array.isArray(diff.recording_mode_changed) && diff.recording_mode_changed.length === 2) {
-      items.push(`Recording mode changed: ${diff.recording_mode_changed[0]} -> ${diff.recording_mode_changed[1]}`);
-    }
+    items.push(...devPermissionChangeItems(diff));
     for (const text of items) {
       const li = document.createElement("li");
       li.textContent = text;
@@ -93,9 +111,7 @@ function renderDevPluginApprovalPanel(state = devPluginState) {
   if (warnEl) {
     const showExtraWarn = Boolean(diff.extra_exe_attribution_warning);
     warnEl.hidden = !showExtraWarn;
-    warnEl.textContent = showExtraWarn
-      ? "Note: sessions matched on additional executables declared alongside cs2.exe will still be attributed to Counter-Strike 2 in Library and Cloud."
-      : "";
+    warnEl.textContent = showExtraWarn ? DEV_PLUGIN_EXTRA_EXE_WARNING : "";
   }
 
   if (approveBtn) {
@@ -156,7 +172,213 @@ function renderDevPluginPanel() {
     activeBadge.hidden = !(devPluginState.enabled && devPluginState.active && devPluginState.active.unreviewed_local);
   }
   renderDevPluginApprovalPanel(devPluginState);
+  renderDevPluginGithub(devPluginState);
   renderDevPluginLogs(devPluginLogs);
+}
+
+function devPluginEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+function devPluginButton(label, className, onClick, disabled = false) {
+  const button = devPluginEl("button", className, label);
+  button.type = "button";
+  button.disabled = disabled;
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function shortSha(sha) {
+  return typeof sha === "string" ? sha.slice(0, 7) : "";
+}
+
+function listOrNone(values) {
+  return Array.isArray(values) && values.length ? values.join(", ") : "none";
+}
+
+function githubApprovalKind(approval) {
+  if (approval.is_update) return { title: "Update", action: "Apply update" };
+  if (approval.is_reapproval) return { title: "Re-approve", action: "Approve" };
+  return { title: "Install", action: "Approve & install" };
+}
+
+function githubApprovalSource(approval) {
+  const kind = approval.is_release_tag
+    ? `Release ${approval.installed_ref}`
+    : `Unreleased commit on branch ${approval.installed_ref} (not a tagged release)`;
+  const sha = shortSha(approval.commit_sha);
+  const commit = approval.is_update && approval.from_sha
+    ? `Commit ${shortSha(approval.from_sha)} → ${sha}`
+    : `Commit ${sha}`;
+  return `${kind} · ${commit}`;
+}
+
+function githubApprovalItems(approval) {
+  const snap = approval.snapshot || {};
+  const diff = approval.diff || {};
+  const items = [
+    `Plugin ID: ${approval.producer_id} (game: ${snap.game_name || snap.game_key || "unknown"})`,
+    `Version: ${approval.version}`,
+    `Executables: ${listOrNone(snap.executable_names)}`,
+    `Telemetry source: ${snap.telemetry_source || "none"}`,
+    `Remote image origins: ${listOrNone(snap.remote_image_origins)}`,
+    `Recording mode: ${snap.recording_mode || "replays_only"}`,
+  ];
+  if (approval.is_update) {
+    items.push(...devPermissionChangeItems(diff, "New since your last approval — "));
+  }
+  return items;
+}
+
+function renderGithubApprovalCard(approval) {
+  const kind = githubApprovalKind(approval);
+  const card = devPluginEl("div", "dev-plugin-approval dev-plugin-github-card");
+  card.dataset.candidateId = String(approval.candidate_id);
+  const list = devPluginEl("ul", "dev-plugin-approval-list");
+  for (const text of githubApprovalItems(approval)) list.appendChild(devPluginEl("li", "", text));
+  const warning = devPluginEl("p", "dev-plugin-approval-warning", DEV_PLUGIN_EXTRA_EXE_WARNING);
+  warning.hidden = !(approval.diff && approval.diff.extra_exe_attribution_warning);
+  const actions = devPluginEl("div", "dev-plugin-approval-actions");
+  actions.append(
+    devPluginButton(kind.action, "primary", () => {
+      runDevPluginCommand(
+        "approve_github_plugin",
+        { candidateId: approval.candidate_id },
+        approval.producer_id,
+      );
+    }),
+    devPluginButton("Cancel", "", () => {
+      runDevPluginCommand("dismiss_github_plugin_approval", { candidateId: approval.candidate_id });
+    }),
+  );
+  card.append(
+    devPluginEl("strong", "", `${kind.title} ${approval.full_name}`),
+    devPluginEl("span", "dev-plugin-github-meta", githubApprovalSource(approval)),
+    list,
+    warning,
+    actions,
+  );
+  return card;
+}
+
+function githubInstalledNotice(row) {
+  switch (row.status) {
+    case "shadowed":
+      return `Shadowed by your local plugin ${row.shadowed_by || ""}; it will not run until that plugin is removed.`;
+    case "tampered_or_error":
+      return `Not loaded: ${row.error || "the installed files failed verification"}. Remove it and install it again.`;
+    case "conflict":
+      return `Not active: ${row.error || "it conflicts with another plugin"}.`;
+    case "pending_approval":
+      return row.pending_candidate_id
+        ? "Waiting for your approval above."
+        : "Approval dismissed. Turn Developer Mode off and on, or restart Clipline, to review it again.";
+    default:
+      return row.pending_candidate_id ? "An update is ready to review above." : "";
+  }
+}
+
+async function checkGithubPluginUpdate(row) {
+  if (devGithubRequest) return;
+  await runGithubRequest({ kind: "check", producerId: row.producer_id }, async () => {
+    const result = await invoke("check_update_github_plugin", { producerId: row.producer_id });
+    if (result.up_to_date) devGithubUpToDate[row.producer_id] = result.to_sha;
+    else delete devGithubUpToDate[row.producer_id];
+    applyDevPluginState(result.state);
+  });
+}
+
+function renderGithubInstalledRow(row) {
+  const el = devPluginEl("div", "dev-plugin-github-row");
+  el.dataset.producerId = row.producer_id;
+  const head = devPluginEl("div", "dev-plugin-github-row-head");
+  head.append(
+    devPluginEl("strong", "", row.game_name),
+    devPluginEl("code", "dev-plugin-github-id", row.producer_id),
+    devPluginEl("span", "dev-plugin-github-meta", `v${row.version}`),
+    devPluginEl("span", "unreviewed-local-badge", "Unreviewed"),
+  );
+  const notice = devPluginEl("p", "dev-plugin-github-notice", githubInstalledNotice(row));
+  notice.dataset.status = row.status;
+  notice.hidden = !notice.textContent;
+  const upToDate = devPluginEl("p", "dev-plugin-github-meta", `Up to date (${shortSha(row.commit_sha)})`);
+  upToDate.hidden = devGithubUpToDate[row.producer_id] !== row.commit_sha;
+  const checking = devGithubRequest && devGithubRequest.producerId === row.producer_id;
+  const actions = devPluginEl("div", "dev-plugin-approval-actions");
+  actions.append(
+    devPluginButton(checking ? "Checking..." : "Check update", "", () => checkGithubPluginUpdate(row), Boolean(devGithubRequest)),
+    devPluginButton("Remove", "danger-text", () => {
+      runDevPluginCommand("remove_github_plugin", { producerId: row.producer_id }, row.producer_id);
+    }),
+  );
+  el.append(
+    head,
+    devPluginEl("div", "dev-plugin-github-meta", `${row.full_name} @ ${row.installed_ref} (${shortSha(row.commit_sha)})`),
+    notice,
+    upToDate,
+    actions,
+  );
+  return el;
+}
+
+function renderDevPluginGithub(state = devPluginState) {
+  const approvals = state.enabled ? state.pending_github_approvals : [];
+  const installed = state.enabled ? state.installed_github_plugins : [];
+  const approvalsEl = $("dev-plugin-github-approvals");
+  if (approvalsEl) {
+    approvalsEl.replaceChildren(...approvals.map(renderGithubApprovalCard));
+    approvalsEl.hidden = !approvals.length;
+  }
+  const installedEl = $("dev-plugin-github-installed");
+  const installedList = $("dev-plugin-github-installed-list");
+  if (installedList) installedList.replaceChildren(...installed.map(renderGithubInstalledRow));
+  if (installedEl) installedEl.hidden = !installed.length;
+
+  const feedbackEl = $("dev-plugin-github-feedback");
+  if (feedbackEl) {
+    const loading = devGithubRequest
+      ? (devGithubRequest.kind === "install"
+        ? "Downloading and checking the plugin..."
+        : "Checking GitHub for updates...")
+      : "";
+    feedbackEl.dataset.state = loading ? "loading" : "error";
+    feedbackEl.textContent = loading || devGithubError || "";
+    feedbackEl.hidden = !feedbackEl.textContent;
+  }
+  const installBtn = $("dev-plugin-github-install");
+  if (installBtn) installBtn.disabled = Boolean(devGithubRequest);
+}
+
+async function runGithubRequest(request, run) {
+  devGithubRequest = request;
+  devGithubError = null;
+  renderDevPluginGithub();
+  try {
+    await run();
+  } catch (err) {
+    devGithubError = devPluginErrorText(err);
+  } finally {
+    devGithubRequest = null;
+    renderDevPluginGithub();
+  }
+}
+
+async function installGithubPlugin() {
+  if (devGithubRequest) return;
+  const urlInput = $("dev-plugin-github-url");
+  const url = urlInput ? urlInput.value.trim() : "";
+  if (!url) {
+    devGithubError = "Enter a GitHub repository URL such as https://github.com/owner/repo";
+    renderDevPluginGithub();
+    return;
+  }
+  await runGithubRequest({ kind: "install" }, async () => {
+    applyDevPluginState(await invoke("stage_github_plugin", { url }));
+    if (urlInput) urlInput.value = "";
+  });
 }
 
 async function refreshDevPluginState() {
@@ -181,7 +403,36 @@ async function refreshDevPluginLogs() {
   }
 }
 
-async function runDevPluginCommand(cmd, args) {
+function devPluginErrorText(err) {
+  return typeof err === "string" ? err : (err && err.message) || String(err);
+}
+
+// A GitHub install or removal changes the backend-owned `games.plugins.<id>` entry (installs land
+// default-disabled, removal deletes it). Adopt just that entry into every settings snapshot so the
+// Supported Games list never shows (or saves back) a stale enabled state.
+async function adoptBackendGamePluginSetting(pluginId) {
+  let saved = null;
+  try {
+    saved = await invoke("get_settings");
+  } catch (_) {
+    return;
+  }
+  const entry = saved && saved.games && saved.games.plugins ? saved.games.plugins[pluginId] : undefined;
+  const patch = (snapshot) => {
+    if (!snapshot) return snapshot;
+    const plugins = { ...((snapshot.games && snapshot.games.plugins) || {}) };
+    if (entry) plugins[pluginId] = entry;
+    else delete plugins[pluginId];
+    return { ...snapshot, games: { ...snapshot.games, plugins } };
+  };
+  currentSettings = patch(currentSettings);
+  settingsDraft = patch(settingsDraft);
+  settingsIndicatorBaseline = patch(settingsIndicatorBaseline);
+  if (entry) gamePluginSettings[pluginId] = normalizeGamePluginSettings(entry);
+  else delete gamePluginSettings[pluginId];
+}
+
+async function runDevPluginCommand(cmd, args, changedPluginId = null) {
   const errorEl = $("dev-plugin-error");
   try {
     const next = await invoke(cmd, args);
@@ -190,6 +441,7 @@ async function runDevPluginCommand(cmd, args) {
     }
     if (typeof invoke === "function") {
       try {
+        if (changedPluginId) await adoptBackendGamePluginSetting(changedPluginId);
         const plugins = await invoke("list_game_plugins");
         if (Array.isArray(plugins) && typeof syncGamePluginCatalog === "function") {
           syncGamePluginCatalog(plugins);
@@ -197,7 +449,7 @@ async function runDevPluginCommand(cmd, args) {
       } catch (_) {}
     }
   } catch (err) {
-    const msg = typeof err === "string" ? err : (err && err.message) || String(err);
+    const msg = devPluginErrorText(err);
     if (errorEl) {
       errorEl.textContent = msg;
       errorEl.hidden = false;
@@ -230,6 +482,20 @@ function bindDevPluginControls() {
           errorEl.hidden = false;
         }
       }
+    });
+  }
+
+  const githubInstallBtn = $("dev-plugin-github-install");
+  if (githubInstallBtn && !githubInstallBtn.dataset.bound) {
+    githubInstallBtn.dataset.bound = "1";
+    githubInstallBtn.addEventListener("click", installGithubPlugin);
+  }
+
+  const githubUrlInput = $("dev-plugin-github-url");
+  if (githubUrlInput && !githubUrlInput.dataset.bound) {
+    githubUrlInput.dataset.bound = "1";
+    githubUrlInput.addEventListener("keydown", (event) => {
+      if (event && event.key === "Enter") installGithubPlugin();
     });
   }
 

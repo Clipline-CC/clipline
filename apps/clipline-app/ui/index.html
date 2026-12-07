@@ -609,7 +609,7 @@
               <div class="dev-plugins-head">
                 <div class="setting-info">
                   <div class="dev-plugins-title-row">
-                    <strong>Developer Mode (local plugins)</strong>
+                    <strong>Developer Mode (local &amp; GitHub plugins)</strong>
                     <span id="dev-plugin-active-badge" class="unreviewed-local-badge" hidden>Unreviewed local plugin</span>
                   </div>
                   <span id="dev-plugin-status">Developer Mode is off. Only built-in and bundled trackers run.</span>
@@ -628,7 +628,15 @@
                     <button id="dev-plugin-remove" type="button" class="danger-text" disabled>Remove</button>
                   </div>
                 </div>
+                <div class="dev-plugin-controls">
+                  <div class="dev-plugin-folder-row">
+                    <input id="dev-plugin-github-url" type="text" inputmode="url" spellcheck="false" placeholder="https://github.com/owner/repo" aria-label="GitHub plugin repository URL" />
+                    <button id="dev-plugin-github-install" type="button">Install from GitHub</button>
+                  </div>
+                  <div id="dev-plugin-github-feedback" class="dev-plugin-github-feedback" role="status" hidden></div>
+                </div>
                 <div id="dev-plugin-error" class="dev-plugin-error" hidden></div>
+                <div id="dev-plugin-github-approvals" class="dev-plugin-github-list" hidden></div>
                 <div id="dev-plugin-approval-panel" class="dev-plugin-approval" hidden>
                   <strong id="dev-plugin-approval-title">Approve local plugin permissions</strong>
                   <ul id="dev-plugin-approval-list" class="dev-plugin-approval-list"></ul>
@@ -637,6 +645,10 @@
                     <button id="dev-plugin-approve" type="button" class="primary">Approve &amp; activate</button>
                     <button id="dev-plugin-dismiss" type="button">Dismiss</button>
                   </div>
+                </div>
+                <div id="dev-plugin-github-installed" class="dev-plugin-github-installed" hidden>
+                  <strong>Installed from GitHub</strong>
+                  <div id="dev-plugin-github-installed-list" class="dev-plugin-github-list"></div>
                 </div>
                 <div class="dev-plugin-logs">
                   <div class="dev-plugin-logs-head">

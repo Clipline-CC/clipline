@@ -1035,6 +1035,8 @@ function renderGamePlugins() {
     empty.textContent = "no supported games available";
     root.appendChild(empty);
     syncSettingsChangeIndicators();
+    // Removing the last plugin is what orphans its Steam cfg, so the banner must refresh here too.
+    refreshOrphanedCs2CfgBanner();
     return;
   }
 

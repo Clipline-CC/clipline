@@ -9280,6 +9280,148 @@ fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_cli
     );
 }
 
+/// DOM + settings stubs shared by the Developer Mode Boa tests. It only declares
+/// globals, so it runs both inside an IIFE and at script top level.
+const DEV_MODE_UI_STUB_JS: &str = r##"
+            const elementsById = Object.create(null);
+            function makeEl(tag, id) {
+                const el = {
+                    tagName: String(tag || "div").toUpperCase(),
+                    id: id || "",
+                    className: "",
+                    textContent: "",
+                    value: "",
+                    type: "",
+                    checked: false,
+                    disabled: false,
+                    hidden: false,
+                    open: false,
+                    tabIndex: 0,
+                    dataset: Object.create(null),
+                    attrs: Object.create(null),
+                    children: [],
+                    listeners: Object.create(null),
+                    classList: {
+                        add() {},
+                        remove() {},
+                        toggle() {},
+                    },
+                    setAttribute(k, v) { this.attrs[k] = String(v); },
+                    appendChild(child) { this.children.push(child); return child; },
+                    append(...nodes) { for (const n of nodes) this.children.push(n); },
+                    replaceChildren(...nodes) { this.children = [...nodes]; },
+                    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+                    dispatch(type, event) { for (const fn of (this.listeners[type] || [])) fn({ target: this, ...(event || {}) }); },
+                    querySelector() { return null; },
+                    querySelectorAll() { return []; },
+                    showModal() { this.open = true; },
+                    close() { this.open = false; },
+                };
+                if (id) elementsById[id] = el;
+                return el;
+            }
+            const ids = [
+                "supported-games",
+                "game-plugin-settings-dialog",
+                "game-plugin-settings-title",
+                "game-plugin-settings-subtitle",
+                "game-plugin-settings-unreviewed-badge",
+                "game-plugin-settings-tabs",
+                "game-plugin-settings-body",
+                "dev-plugins-panel",
+                "dev-plugin-enabled",
+                "dev-plugin-body",
+                "dev-plugin-folder",
+                "dev-plugin-browse",
+                "dev-plugin-reload",
+                "dev-plugin-remove",
+                "dev-plugin-status",
+                "dev-plugin-error",
+                "dev-plugin-active-badge",
+                "dev-plugin-approval-panel",
+                "dev-plugin-approval-title",
+                "dev-plugin-approval-list",
+                "dev-plugin-approval-warning",
+                "dev-plugin-approve",
+                "dev-plugin-dismiss",
+                "dev-plugin-logs-list",
+                "dev-plugin-logs-refresh",
+                "dev-plugin-logs-clear",
+                "dev-plugin-github-url",
+                "dev-plugin-github-install",
+                "dev-plugin-github-feedback",
+                "dev-plugin-github-approvals",
+                "dev-plugin-github-installed",
+                "dev-plugin-github-installed-list",
+                "cs2-orphaned-cfg-banner",
+                "cs2-orphaned-cfg-text",
+                "cs2-orphaned-cfg-remove",
+                "error",
+            ];
+            for (const id of ids) makeEl("div", id);
+
+            globalThis.$ = (id) => elementsById[id] || null;
+            globalThis.document = {
+                createElement: (tag) => makeEl(tag, ""),
+                querySelector: () => null,
+                querySelectorAll: () => [],
+            };
+            globalThis.console = { log() {}, warn() {}, error() {} };
+            globalThis.invoked = [];
+            // Per-command overrides; a handler may return a promise or throw.
+            globalThis.invokeHandlers = Object.create(null);
+            globalThis.invoke = async (cmd, args) => {
+                invoked.push([cmd, args || null]);
+                if (invokeHandlers[cmd]) return invokeHandlers[cmd](args);
+                if (cmd === "list_game_plugins") return globalThis.gamePlugins;
+                if (cmd === "get_dev_plugin_logs") return { entries: [] };
+                return null;
+            };
+
+            globalThis.settingsOpen = true;
+            globalThis.gamePlugins = [];
+            globalThis.gamePluginSettings = Object.create(null);
+            globalThis.currentSettings = { games: { plugins: {} } };
+            globalThis.settingsDraft = { games: { plugins: {} } };
+            globalThis.settingsIndicatorBaseline = { games: { plugins: {} } };
+            globalThis.clipsCache = [{ path: "clip1.mp4", _pluginDetailLoaded: true }];
+            globalThis.currentClip = globalThis.clipsCache[0];
+            globalThis.cachedReviewTimelineData = { stale: true };
+            globalThis.gamePluginSettingsDialogPluginId = null;
+            globalThis.gamePluginSettingsDialogTab = "general";
+            globalThis.gamePluginSettingsDialogPlugin = () =>
+                globalThis.gamePlugins.find((p) => p.id === globalThis.gamePluginSettingsDialogPluginId) || null;
+            globalThis.defaultGamePluginSettings = (p) => ({
+                enabled: Boolean(p && p.default_enabled),
+                recording_mode: (p && p.default_recording_mode) || "replays_only",
+                review: { enabled: true },
+                config: {},
+            });
+            globalThis.normalizeGamePluginSettings = (s, p) => ({
+                ...globalThis.defaultGamePluginSettings(p),
+                ...(s || {}),
+            });
+            globalThis.gamePluginSetting = (p) =>
+                globalThis.gamePluginSettings[p.id] || globalThis.defaultGamePluginSettings(p);
+            globalThis.gamePluginSummary = (p) => (p && p.summary) || "";
+            globalThis.gameIconEl = () => makeEl("span", "");
+            globalThis.updateGameDetectionStatus = () => {};
+            globalThis.syncSettingsChangeIndicators = () => {};
+            globalThis.syncGamePluginSettingsDraft = () => {};
+            globalThis.refreshReviewForSettingsChange = () => {};
+            globalThis.renderClips = () => {};
+            globalThis.renderReviewSideRail = () => {};
+            globalThis.renderGameMetadataPanel = () => {};
+            globalThis.renderMarkers = () => {};
+            globalThis.stableSettingsSnapshot = (v) => v;
+            globalThis.normalizeGamePluginReviewSettings = (r) => ({
+                enabled: !r || r.enabled !== false,
+            });
+            globalThis.cs2GsiNotice = "";
+            globalThis.cs2GsiStatus = null;
+            globalThis.osuApiSettings = () => ({});
+"##;
+
 #[test]
 fn m4_dev_mode_ui_badge_approval_logs_and_catalog_invalidation() {
     use boa_engine::{Context, Source};
@@ -9343,130 +9485,7 @@ fn m4_dev_mode_ui_badge_approval_logs_and_catalog_invalidation() {
 
     let harness = format!(
         r#"(function () {{
-            const elementsById = Object.create(null);
-            function makeEl(tag, id) {{
-                const el = {{
-                    tagName: String(tag || "div").toUpperCase(),
-                    id: id || "",
-                    className: "",
-                    textContent: "",
-                    value: "",
-                    type: "",
-                    checked: false,
-                    disabled: false,
-                    hidden: false,
-                    open: false,
-                    tabIndex: 0,
-                    dataset: Object.create(null),
-                    attrs: Object.create(null),
-                    children: [],
-                    listeners: Object.create(null),
-                    classList: {{
-                        add() {{}},
-                        remove() {{}},
-                        toggle() {{}},
-                    }},
-                    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
-                    appendChild(child) {{ this.children.push(child); return child; }},
-                    append(...nodes) {{ for (const n of nodes) this.children.push(n); }},
-                    replaceChildren(...nodes) {{ this.children = [...nodes]; }},
-                    addEventListener(type, fn) {{ (this.listeners[type] ||= []).push(fn); }},
-                    dispatch(type) {{ for (const fn of (this.listeners[type] || [])) fn({{ target: this }}); }},
-                    querySelector() {{ return null; }},
-                    querySelectorAll() {{ return []; }},
-                    showModal() {{ this.open = true; }},
-                    close() {{ this.open = false; }},
-                }};
-                if (id) elementsById[id] = el;
-                return el;
-            }}
-            const ids = [
-                "supported-games",
-                "game-plugin-settings-dialog",
-                "game-plugin-settings-title",
-                "game-plugin-settings-subtitle",
-                "game-plugin-settings-unreviewed-badge",
-                "game-plugin-settings-tabs",
-                "game-plugin-settings-body",
-                "dev-plugins-panel",
-                "dev-plugin-enabled",
-                "dev-plugin-body",
-                "dev-plugin-folder",
-                "dev-plugin-browse",
-                "dev-plugin-reload",
-                "dev-plugin-remove",
-                "dev-plugin-status",
-                "dev-plugin-error",
-                "dev-plugin-active-badge",
-                "dev-plugin-approval-panel",
-                "dev-plugin-approval-title",
-                "dev-plugin-approval-list",
-                "dev-plugin-approval-warning",
-                "dev-plugin-approve",
-                "dev-plugin-dismiss",
-                "dev-plugin-logs-list",
-                "dev-plugin-logs-refresh",
-                "dev-plugin-logs-clear",
-            ];
-            for (const id of ids) makeEl("div", id);
-
-            globalThis.$ = (id) => elementsById[id] || null;
-            globalThis.document = {{
-                createElement: (tag) => makeEl(tag, ""),
-                querySelector: () => null,
-                querySelectorAll: () => [],
-            }};
-            globalThis.console = {{ log() {{}}, warn() {{}}, error() {{}} }};
-            const invoked = [];
-            globalThis.invoke = async (cmd, args) => {{
-                invoked.push([cmd, args || null]);
-                if (cmd === "list_game_plugins") return globalThis.gamePlugins;
-                if (cmd === "get_dev_plugin_logs") return {{ entries: [] }};
-                return null;
-            }};
-
-            globalThis.settingsOpen = true;
-            globalThis.gamePlugins = [];
-            globalThis.gamePluginSettings = Object.create(null);
-            globalThis.currentSettings = {{ games: {{ plugins: {{}} }} }};
-            globalThis.settingsDraft = {{ games: {{ plugins: {{}} }} }};
-            globalThis.settingsIndicatorBaseline = {{ games: {{ plugins: {{}} }} }};
-            globalThis.clipsCache = [{{ path: "clip1.mp4", _pluginDetailLoaded: true }}];
-            globalThis.currentClip = globalThis.clipsCache[0];
-            globalThis.cachedReviewTimelineData = {{ stale: true }};
-            globalThis.gamePluginSettingsDialogPluginId = null;
-            globalThis.gamePluginSettingsDialogTab = "general";
-            globalThis.gamePluginSettingsDialogPlugin = () =>
-                globalThis.gamePlugins.find((p) => p.id === globalThis.gamePluginSettingsDialogPluginId) || null;
-            globalThis.defaultGamePluginSettings = (p) => ({{
-                enabled: Boolean(p && p.default_enabled),
-                recording_mode: (p && p.default_recording_mode) || "replays_only",
-                review: {{ enabled: true }},
-                config: {{}},
-            }});
-            globalThis.normalizeGamePluginSettings = (s, p) => ({{
-                ...globalThis.defaultGamePluginSettings(p),
-                ...(s || {{}}),
-            }});
-            globalThis.gamePluginSetting = (p) =>
-                globalThis.gamePluginSettings[p.id] || globalThis.defaultGamePluginSettings(p);
-            globalThis.gamePluginSummary = (p) => (p && p.summary) || "";
-            globalThis.gameIconEl = () => makeEl("span", "");
-            globalThis.updateGameDetectionStatus = () => {{}};
-            globalThis.syncSettingsChangeIndicators = () => {{}};
-            globalThis.syncGamePluginSettingsDraft = () => {{}};
-            globalThis.refreshReviewForSettingsChange = () => {{}};
-            globalThis.renderClips = () => {{}};
-            globalThis.renderReviewSideRail = () => {{}};
-            globalThis.renderGameMetadataPanel = () => {{}};
-            globalThis.renderMarkers = () => {{}};
-            globalThis.stableSettingsSnapshot = (v) => v;
-            globalThis.normalizeGamePluginReviewSettings = (r) => ({{
-                enabled: !r || r.enabled !== false,
-            }});
-            globalThis.cs2GsiNotice = "";
-            globalThis.cs2GsiStatus = null;
-            globalThis.osuApiSettings = () => ({{}});
+            {DEV_MODE_UI_STUB_JS}
 
             {plugins_js}
             {dev_js}
@@ -9616,6 +9635,504 @@ fn m4_dev_mode_ui_badge_approval_logs_and_catalog_invalidation() {
         ])
     );
     assert_eq!(parsed["renderedLogText"], "<img src=x onerror=alert(1)>");
+}
+
+/// Fixtures and DOM snapshot helpers for the Developer Mode GitHub UI tests.
+const GITHUB_UI_HELPERS_JS: &str = r##"
+globalThis.SHA_A = "abcdef0123456789abcdef0123456789abcdef01";
+globalThis.SHA_B = "1234567890abcdef1234567890abcdef12345678";
+const REPO = "Clipline-CC/clipline-plugin-cs2";
+const baseSnapshot = {
+  source: { kind: "github_repo", repo_id: 11, full_name: REPO },
+  producer_id: "clipline_cs2", game_key: "cs2", game_name: "Counter-Strike 2",
+  telemetry_source: "cs2_gsi", executable_names: ["cs2.exe"],
+  remote_image_origins: ["https://cdn.example.com"], recording_mode: "replays_only",
+};
+const baseDiff = {
+  is_initial_grant: true, requires_approval: true, shrunk: false, identity_or_folder_changed: false,
+  added_executables: ["cs2.exe"], added_remote_image_origins: ["https://cdn.example.com"],
+  telemetry_source_changed: null, recording_mode_changed: null, extra_exe_attribution_warning: false,
+};
+function approval(over = {}) {
+  return {
+    candidate_id: 7, producer_id: "clipline_cs2", full_name: REPO, source_url: "https://github.com/" + REPO,
+    installed_ref: "v1.0.0", is_release_tag: true, commit_sha: SHA_A, from_sha: null, version: "1.0.0",
+    is_update: false, is_reapproval: false, snapshot: baseSnapshot, diff: baseDiff, ...over,
+  };
+}
+function installedRow(over = {}) {
+  return {
+    producer_id: "clipline_cs2", game_name: "Counter-Strike 2", repo_id: 11, full_name: REPO,
+    source_url: "https://github.com/" + REPO, installed_ref: "v1.0.0", is_release_tag: true,
+    commit_sha: SHA_A, version: "1.0.0", status: "active", shadowed_by: null, error: null,
+    pending_candidate_id: null, unreviewed_local: true, ...over,
+  };
+}
+function devState(over = {}) {
+  return {
+    enabled: true, folder: null, status: "unconfigured", active: null, pending_approval: null, error: null,
+    installed_github_plugins: [], pending_github_approvals: [], ...over,
+  };
+}
+globalThis.deferredCalls = {};
+function deferred(name) {
+  return new Promise((resolve, reject) => { deferredCalls[name] = { resolve, reject }; });
+}
+function click(el) { el.dispatch("click"); }
+function approvalButton(card, i) { return $("dev-plugin-github-approvals").children[card].children[4].children[i]; }
+function installedButton(row, i) { return $("dev-plugin-github-installed-list").children[row].children[4].children[i]; }
+function callsTo(cmd) { return invoked.filter((c) => c[0] === cmd).map((c) => c[1]); }
+function snap() {
+  const feedback = $("dev-plugin-github-feedback");
+  return JSON.stringify({
+    feedback: { hidden: feedback.hidden, text: feedback.textContent, state: feedback.dataset.state },
+    installDisabled: $("dev-plugin-github-install").disabled,
+    url: $("dev-plugin-github-url").value,
+    approvalsHidden: $("dev-plugin-github-approvals").hidden,
+    approvals: $("dev-plugin-github-approvals").children.map((card) => ({
+      candidateId: card.dataset.candidateId,
+      title: card.children[0].textContent,
+      source: card.children[1].textContent,
+      items: card.children[2].children.map((li) => li.textContent),
+      warningHidden: card.children[3].hidden,
+      buttons: card.children[4].children.map((b) => b.textContent),
+    })),
+    installedHidden: $("dev-plugin-github-installed").hidden,
+    installed: $("dev-plugin-github-installed-list").children.map((row) => ({
+      head: row.children[0].children.map((c) => c.textContent),
+      meta: row.children[1].textContent,
+      notice: row.children[2].hidden ? "" : row.children[2].textContent,
+      noticeStatus: row.children[2].dataset.status,
+      upToDate: row.children[3].hidden ? "" : row.children[3].textContent,
+      buttons: row.children[4].children.map((b) => b.textContent + (b.disabled ? " (disabled)" : "")),
+    })),
+  });
+}
+"##;
+
+fn github_ui_context() -> boa_engine::Context {
+    use boa_engine::{Context, Source};
+
+    let mut ctx = Context::default();
+    let setup = [
+        DEV_MODE_UI_STUB_JS,
+        &read_ui_js("settings-game-plugins.js"),
+        &read_ui_js("settings-dev-plugins.js"),
+        GITHUB_UI_HELPERS_JS,
+    ]
+    .join("\n");
+    ctx.eval(Source::from_bytes(setup.as_bytes()))
+        .unwrap_or_else(|e| panic!("load the Developer Mode UI: {e}"));
+    ctx
+}
+
+/// Run `js`, let every promise it started settle, and return `expr` as JSON.
+fn ui_step(ctx: &mut boa_engine::Context, js: &str, expr: &str) -> serde_json::Value {
+    use boa_engine::Source;
+
+    ctx.eval(Source::from_bytes(js.as_bytes()))
+        .unwrap_or_else(|e| panic!("ui step failed: {e}\n{js}"));
+    ctx.run_jobs().expect("run promise jobs");
+    let out = ctx
+        .eval(Source::from_bytes(format!("JSON.stringify({expr})").as_bytes()))
+        .unwrap_or_else(|e| panic!("ui snapshot failed: {e}\n{expr}"))
+        .as_string()
+        .expect("json string")
+        .to_std_string_escaped();
+    serde_json::from_str(&out).expect("parse snapshot")
+}
+
+fn ui_snapshot(ctx: &mut boa_engine::Context, js: &str) -> serde_json::Value {
+    let value = ui_step(ctx, js, "snap()");
+    serde_json::from_str(value.as_str().expect("snap() returns JSON text")).expect("parse snap")
+}
+
+#[test]
+fn m4_dev_mode_github_ui_markup_and_hidden_rules() {
+    let html = index_html();
+    for id in [
+        "dev-plugin-github-url",
+        "dev-plugin-github-install",
+        "dev-plugin-github-feedback",
+        "dev-plugin-github-approvals",
+        "dev-plugin-github-installed",
+        "dev-plugin-github-installed-list",
+    ] {
+        assert!(html.contains(&format!("id=\"{id}\"")), "ui/index.html missing id={id:?}");
+    }
+    assert!(
+        !html.contains("override-bundled-cs2") && !read_ui_js("settings-dev-plugins.js").contains("override_bundled_cs2"),
+        "the obsolete bundled CS2 override control must stay removed"
+    );
+    let css = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/styles.css"))
+        .expect("read ui/styles.css");
+    for rule in [
+        ".dev-plugin-github-feedback[hidden]",
+        ".dev-plugin-github-list[hidden]",
+        ".dev-plugin-github-installed[hidden]",
+        ".dev-plugin-github-meta[hidden]",
+        ".dev-plugin-github-notice[hidden]",
+    ] {
+        assert!(css.contains(rule), "ui/styles.css must explicitly hide {rule}");
+    }
+}
+
+#[test]
+fn m4_dev_mode_install_from_github_shows_loading_typed_errors_and_the_staged_approval() {
+    let mut ctx = github_ui_context();
+    let first = ui_snapshot(&mut ctx, "bindDevPluginControls(); applyDevPluginState(devState());");
+    assert_eq!(first["approvalsHidden"], true);
+    assert_eq!(first["installedHidden"], true);
+    assert_eq!(first["feedback"]["hidden"], true);
+
+    // An empty URL is rejected before the backend is called.
+    let empty = ui_snapshot(&mut ctx, r#"click($("dev-plugin-github-install"));"#);
+    assert_eq!(empty["feedback"]["state"], "error");
+    assert!(empty["feedback"]["text"].as_str().unwrap().contains("Enter a GitHub repository URL"));
+
+    // The request shows loading state, locks Install, and is single-flight.
+    let loading = ui_snapshot(
+        &mut ctx,
+        r#"$("dev-plugin-github-url").value = "  https://github.com/Clipline-CC/clipline-plugin-cs2  ";
+           invokeHandlers.stage_github_plugin = () => deferred("stage");
+           click($("dev-plugin-github-install"));
+           click($("dev-plugin-github-install"));"#,
+    );
+    assert_eq!(loading["feedback"]["state"], "loading");
+    assert_eq!(loading["feedback"]["text"], "Downloading and checking the plugin...");
+    assert_eq!(loading["installDisabled"], true);
+    assert_eq!(
+        ui_step(&mut ctx, "", r#"callsTo("stage_github_plugin")"#),
+        serde_json::json!([{ "url": "https://github.com/Clipline-CC/clipline-plugin-cs2" }])
+    );
+
+    // The staged candidate becomes a reviewable approval card.
+    let staged = ui_snapshot(
+        &mut ctx,
+        r#"deferredCalls.stage.resolve(devState({ pending_github_approvals: [
+               approval({ diff: { ...baseDiff, extra_exe_attribution_warning: true } }),
+           ] }));"#,
+    );
+    assert_eq!(staged["feedback"]["hidden"], true);
+    assert_eq!(staged["installDisabled"], false);
+    assert_eq!(staged["url"], "", "a successful stage clears the URL field");
+    assert_eq!(staged["installedHidden"], true, "an unapproved candidate is not installed");
+    assert_eq!(staged["approvalsHidden"], false);
+    let card = &staged["approvals"][0];
+    assert_eq!(card["candidateId"], "7");
+    assert_eq!(card["title"], "Install Clipline-CC/clipline-plugin-cs2");
+    assert_eq!(card["source"], "Release v1.0.0 · Commit abcdef0");
+    assert_eq!(card["warningHidden"], false);
+    assert_eq!(card["buttons"], serde_json::json!(["Approve & install", "Cancel"]));
+    assert_eq!(
+        card["items"],
+        serde_json::json!([
+            "Plugin ID: clipline_cs2 (game: Counter-Strike 2)",
+            "Version: 1.0.0",
+            "Executables: cs2.exe",
+            "Telemetry source: cs2_gsi",
+            "Remote image origins: https://cdn.example.com",
+            "Recording mode: replays_only",
+        ])
+    );
+
+    // A typed backend error is shown inline and leaves the input and card alone.
+    let failed = ui_snapshot(
+        &mut ctx,
+        r#"$("dev-plugin-github-url").value = "acme/missing";
+           invokeHandlers.stage_github_plugin = () => {
+             throw "acme/missing was not found on GitHub, or the repository is private";
+           };
+           click($("dev-plugin-github-install"));"#,
+    );
+    assert_eq!(failed["feedback"]["state"], "error");
+    assert_eq!(
+        failed["feedback"]["text"],
+        "acme/missing was not found on GitHub, or the repository is private"
+    );
+    assert_eq!(failed["installDisabled"], false);
+    assert_eq!(failed["url"], "acme/missing");
+    assert_eq!(failed["approvals"].as_array().unwrap().len(), 1);
+
+    // An unpublished branch commit is labelled as such.
+    let branch = ui_snapshot(
+        &mut ctx,
+        r#"applyDevPluginState(devState({ pending_github_approvals: [
+               approval({ is_release_tag: false, installed_ref: "main" }),
+           ] }));"#,
+    );
+    assert_eq!(
+        branch["approvals"][0]["source"],
+        "Unreleased commit on branch main (not a tagged release) · Commit abcdef0"
+    );
+
+    // Turning Developer Mode off hides every GitHub surface.
+    let off = ui_snapshot(
+        &mut ctx,
+        r#"applyDevPluginState(devState({ enabled: false, pending_github_approvals: [approval()],
+               installed_github_plugins: [installedRow()] }));"#,
+    );
+    assert_eq!(off["approvalsHidden"], true);
+    assert_eq!(off["installedHidden"], true);
+}
+
+#[test]
+fn m4_dev_mode_approve_and_remove_keep_supported_games_and_orphaned_cfg_banner_in_sync() {
+    let mut ctx = github_ui_context();
+    // The plugin ships `default_enabled: true`, but the backend stores a fresh
+    // install as disabled; the UI must adopt the backend's entry, not its default.
+    ui_step(
+        &mut ctx,
+        r#"globalThis.csPlugin = {
+             id: "clipline_cs2", name: "Counter-Strike 2", summary: "", default_enabled: true,
+             default_recording_mode: "replays_only", replays_only: true, unreviewed_local: true,
+             presentation: { settings_tabs: [{ id: "cs2_gsi", label: "Setup", controls: [] }] },
+           };
+           invokeHandlers.cs2_gsi_status = () => ({ cfg_path: "C:\\Steam\\cfg\\gamestate_integration_clipline.cfg" });
+           bindDevPluginControls();
+           applyDevPluginState(devState({ pending_github_approvals: [approval()] }));
+           invokeHandlers.approve_github_plugin = () =>
+             devState({ installed_github_plugins: [installedRow()] });
+           invokeHandlers.get_settings = () => ({ games: { plugins: {
+             clipline_cs2: { enabled: false, recording_mode: "replays_only", review: { enabled: true } },
+           } } });
+           invokeHandlers.list_game_plugins = () => [csPlugin];
+           click(approvalButton(0, 0));"#,
+        "null",
+    );
+    assert_eq!(
+        ui_step(&mut ctx, "", r#"callsTo("approve_github_plugin")"#),
+        serde_json::json!([{ "candidateId": 7 }])
+    );
+    let after_approve = ui_step(
+        &mut ctx,
+        "",
+        r#"({
+             approvals: $("dev-plugin-github-approvals").children.length,
+             installed: $("dev-plugin-github-installed-list").children.length,
+             catalog: gamePlugins.map((p) => p.id),
+             enabledInSettings: currentSettings.games.plugins.clipline_cs2.enabled,
+             enabledInDraft: settingsDraft.games.plugins.clipline_cs2.enabled,
+             enabledInBaseline: settingsIndicatorBaseline.games.plugins.clipline_cs2.enabled,
+             enabledInRow: gamePluginSetting(csPlugin).enabled,
+             bannerHidden: $("cs2-orphaned-cfg-banner").hidden,
+           })"#,
+    );
+    assert_eq!(
+        after_approve,
+        serde_json::json!({
+            "approvals": 0, "installed": 1, "catalog": ["clipline_cs2"],
+            "enabledInSettings": false, "enabledInDraft": false, "enabledInBaseline": false,
+            "enabledInRow": false, "bannerHidden": true,
+        })
+    );
+
+    // Remove deletes the backend entry, empties the catalog, and surfaces the
+    // now-orphaned Steam cfg.
+    ui_step(
+        &mut ctx,
+        r#"invokeHandlers.remove_github_plugin = () => devState();
+           invokeHandlers.get_settings = () => ({ games: { plugins: {} } });
+           invokeHandlers.list_game_plugins = () => [];
+           click(installedButton(0, 1));"#,
+        "null",
+    );
+    assert_eq!(
+        ui_step(&mut ctx, "", r#"callsTo("remove_github_plugin")"#),
+        serde_json::json!([{ "producerId": "clipline_cs2" }])
+    );
+    let after_remove = ui_step(
+        &mut ctx,
+        "",
+        r#"({
+             installedHidden: $("dev-plugin-github-installed").hidden,
+             catalog: gamePlugins.length,
+             inSettings: Object.hasOwn(currentSettings.games.plugins, "clipline_cs2"),
+             inDraft: Object.hasOwn(settingsDraft.games.plugins, "clipline_cs2"),
+             inPluginMap: Object.hasOwn(gamePluginSettings, "clipline_cs2"),
+             bannerHidden: $("cs2-orphaned-cfg-banner").hidden,
+             bannerText: $("cs2-orphaned-cfg-text").textContent,
+           })"#,
+    );
+    assert_eq!(after_remove["installedHidden"], true);
+    assert_eq!(after_remove["catalog"], 0);
+    assert_eq!(after_remove["inSettings"], false);
+    assert_eq!(after_remove["inDraft"], false);
+    assert_eq!(after_remove["inPluginMap"], false);
+    assert_eq!(after_remove["bannerHidden"], false);
+    assert!(after_remove["bannerText"].as_str().unwrap().contains("gamestate_integration_clipline.cfg"));
+
+    // A failed removal reports through the shared Developer Mode error line.
+    let error = ui_step(
+        &mut ctx,
+        r#"applyDevPluginState(devState({ installed_github_plugins: [installedRow()] }));
+           invokeHandlers.remove_github_plugin = () => { throw "disk is read-only"; };
+           click(installedButton(0, 1));"#,
+        r#"[$("dev-plugin-error").textContent, $("dev-plugin-error").hidden]"#,
+    );
+    assert_eq!(error, serde_json::json!(["disk is read-only", false]));
+}
+
+#[test]
+fn m4_dev_mode_check_update_confirms_up_to_date_or_stages_a_reviewable_update() {
+    let mut ctx = github_ui_context();
+    ui_step(
+        &mut ctx,
+        r#"bindDevPluginControls();
+           invokeHandlers.get_settings = () => ({ games: { plugins: {} } });
+           applyDevPluginState(devState({ installed_github_plugins: [installedRow()] }));
+           invokeHandlers.check_update_github_plugin = () => deferred("check");
+           click(installedButton(0, 0));"#,
+        "null",
+    );
+    let checking = ui_snapshot(&mut ctx, "");
+    assert_eq!(checking["feedback"]["text"], "Checking GitHub for updates...");
+    assert_eq!(checking["installDisabled"], true);
+    assert_eq!(
+        checking["installed"][0]["buttons"],
+        serde_json::json!(["Checking... (disabled)", "Remove"])
+    );
+
+    let up_to_date = ui_snapshot(
+        &mut ctx,
+        r#"deferredCalls.check.resolve({ up_to_date: true, from_sha: SHA_A, to_sha: SHA_A,
+               state: devState({ installed_github_plugins: [installedRow()] }) });"#,
+    );
+    assert_eq!(up_to_date["feedback"]["hidden"], true);
+    assert_eq!(up_to_date["installed"][0]["upToDate"], "Up to date (abcdef0)");
+    assert_eq!(up_to_date["installed"][0]["buttons"], serde_json::json!(["Check update", "Remove"]));
+    assert_eq!(
+        ui_step(&mut ctx, "", r#"callsTo("check_update_github_plugin")"#),
+        serde_json::json!([{ "producerId": "clipline_cs2" }])
+    );
+
+    // A newer commit never auto-applies: it shows from -> to and waits for a click.
+    let staged = ui_snapshot(
+        &mut ctx,
+        r#"invokeHandlers.check_update_github_plugin = () => ({
+             up_to_date: false, from_sha: SHA_A, to_sha: SHA_B,
+             state: devState({
+               installed_github_plugins: [installedRow({ pending_candidate_id: 9 })],
+               pending_github_approvals: [approval({
+                 candidate_id: 9, is_update: true, from_sha: SHA_A, commit_sha: SHA_B,
+                 version: "1.1.0", installed_ref: "v1.1.0",
+                 snapshot: { ...baseSnapshot, executable_names: ["cs2.exe", "cs2_launcher.exe"] },
+                 diff: { ...baseDiff, is_initial_grant: false, added_executables: ["cs2_launcher.exe"],
+                         added_remote_image_origins: [] },
+               })],
+             }),
+           });
+           click(installedButton(0, 0));"#,
+    );
+    let card = &staged["approvals"][0];
+    assert_eq!(card["title"], "Update Clipline-CC/clipline-plugin-cs2");
+    assert_eq!(card["source"], "Release v1.1.0 · Commit abcdef0 → 1234567");
+    assert_eq!(card["buttons"], serde_json::json!(["Apply update", "Cancel"]));
+    assert!(card["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item == "New since your last approval — Executables: cs2_launcher.exe"));
+    assert_eq!(staged["installed"][0]["upToDate"], "", "the up-to-date note is gone");
+    assert_eq!(staged["installed"][0]["notice"], "An update is ready to review above.");
+
+    ui_step(
+        &mut ctx,
+        r#"invokeHandlers.approve_github_plugin = () => devState({ installed_github_plugins: [installedRow({
+             commit_sha: SHA_B, installed_ref: "v1.1.0", version: "1.1.0" })] });
+           click(approvalButton(0, 0));"#,
+        "null",
+    );
+    assert_eq!(
+        ui_step(&mut ctx, "", r#"callsTo("approve_github_plugin")"#),
+        serde_json::json!([{ "candidateId": 9 }])
+    );
+    let applied = ui_snapshot(&mut ctx, "");
+    assert_eq!(applied["installed"][0]["meta"], "Clipline-CC/clipline-plugin-cs2 @ v1.1.0 (1234567)");
+    assert_eq!(applied["approvalsHidden"], true);
+}
+
+#[test]
+fn m4_dev_mode_lists_n_pending_approvals_after_backup_recovery_and_dismisses_by_candidate() {
+    let mut ctx = github_ui_context();
+    let recovered = ui_snapshot(
+        &mut ctx,
+        r#"bindDevPluginControls();
+           invokeHandlers.get_settings = () => ({ games: { plugins: {} } });
+           const names = ["alpha", "beta", "gamma"];
+           applyDevPluginState(devState({
+             installed_github_plugins: names.map((n, i) => installedRow({
+               producer_id: n + "_plugin", game_name: n.toUpperCase(), full_name: "acme/" + n,
+               pending_candidate_id: 21 + i, status: "pending_approval" })),
+             pending_github_approvals: names.map((n, i) => approval({
+               candidate_id: 21 + i, producer_id: n + "_plugin", full_name: "acme/" + n,
+               is_reapproval: true })),
+           }));"#,
+    );
+    let titles: Vec<_> = recovered["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|card| card["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Re-approve acme/alpha", "Re-approve acme/beta", "Re-approve acme/gamma"]);
+    for (i, card) in recovered["approvals"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(card["candidateId"], (21 + i).to_string());
+        assert_eq!(card["buttons"], serde_json::json!(["Approve", "Cancel"]));
+        assert_eq!(recovered["installed"][i]["notice"], "Waiting for your approval above.");
+    }
+
+    // Each button sends its own card's candidateId.
+    ui_step(
+        &mut ctx,
+        r#"invokeHandlers.approve_github_plugin = () => devState();
+           invokeHandlers.dismiss_github_plugin_approval = () => devState();
+           invokeHandlers.list_game_plugins = () => [];
+           click(approvalButton(1, 0));
+           click(approvalButton(2, 1));"#,
+        "null",
+    );
+    assert_eq!(
+        ui_step(&mut ctx, "", r#"callsTo("approve_github_plugin")"#),
+        serde_json::json!([{ "candidateId": 22 }])
+    );
+    assert_eq!(
+        ui_step(&mut ctx, "", r#"callsTo("dismiss_github_plugin_approval")"#),
+        serde_json::json!([{ "candidateId": 23 }])
+    );
+}
+
+#[test]
+fn m4_dev_mode_installed_rows_carry_the_unreviewed_badge_and_status_notices() {
+    let mut ctx = github_ui_context();
+    let rows = ui_snapshot(
+        &mut ctx,
+        r#"applyDevPluginState(devState({ installed_github_plugins: [
+             installedRow({ producer_id: "a_plugin", status: "shadowed", shadowed_by: "local_cs2" }),
+             installedRow({ producer_id: "b_plugin", status: "tampered_or_error", error: "hash mismatch" }),
+             installedRow({ producer_id: "c_plugin", status: "conflict", error: "duplicate executable cs2.exe" }),
+             installedRow({ producer_id: "d_plugin" }),
+           ] }));"#,
+    );
+    let installed = rows["installed"].as_array().unwrap();
+    assert_eq!(installed.len(), 4);
+    for row in installed {
+        assert_eq!(row["head"][3], "Unreviewed", "the badge is permanent");
+        assert_eq!(row["buttons"], serde_json::json!(["Check update", "Remove"]));
+    }
+    assert_eq!(
+        installed[0]["notice"],
+        "Shadowed by your local plugin local_cs2; it will not run until that plugin is removed."
+    );
+    assert_eq!(
+        installed[1]["notice"],
+        "Not loaded: hash mismatch. Remove it and install it again."
+    );
+    assert_eq!(installed[2]["notice"], "Not active: duplicate executable cs2.exe.");
+    assert_eq!(installed[3]["notice"], "");
+    assert_eq!(installed[1]["noticeStatus"], "tampered_or_error");
+    assert_eq!(installed[0]["head"][1], "a_plugin");
+    assert_eq!(installed[0]["meta"], "Clipline-CC/clipline-plugin-cs2 @ v1.0.0 (abcdef0)");
 }
 
 #[test]
