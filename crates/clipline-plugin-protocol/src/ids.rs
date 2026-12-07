@@ -31,8 +31,9 @@ fn is_windows_reserved_device_name(id: &str) -> bool {
         return true;
     }
     ["com", "lpt"].iter().any(|prefix| {
-        id.strip_prefix(prefix)
-            .is_some_and(|digit| matches!(digit, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
+        id.strip_prefix(prefix).is_some_and(|digit| {
+            matches!(digit, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+        })
     })
 }
 
