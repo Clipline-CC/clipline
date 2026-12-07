@@ -395,6 +395,28 @@ fn backup_path(path: &Path) -> PathBuf {
     path.with_file_name(file_name)
 }
 
+/// Best-effort read of `(producer_id, version_dir)` pairs referenced by the
+/// last-known-good `settings.json.bak`, so live update cleanup and startup
+/// version sweeps never delete a version directory the backup still needs for
+/// offline re-approval.
+pub(crate) fn backup_installed_github_versions_from(settings_path: &Path) -> Vec<(String, String)> {
+    let backup = backup_path(settings_path);
+    let Ok((settings, _)) = load_classified(&backup) else {
+        return Vec::new();
+    };
+    settings
+        .games
+        .dev_plugin
+        .installed
+        .into_iter()
+        .map(|record| (record.producer_id, record.version_dir))
+        .collect()
+}
+
+pub(crate) fn backup_installed_github_versions() -> Vec<(String, String)> {
+    backup_installed_github_versions_from(&settings_path())
+}
+
 /// Backup recovery invalidates every Developer Mode approval: the local folder
 /// plugin AND each installed GitHub plugin, so an older backup can never
 /// resurrect permissions the user has since revoked. The `installed` records

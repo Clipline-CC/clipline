@@ -10038,7 +10038,13 @@ fn m4_dev_mode_check_update_confirms_up_to_date_or_stages_a_reviewable_update() 
 
     ui_step(
         &mut ctx,
-        r#"invokeHandlers.approve_github_plugin = () => devState({ installed_github_plugins: [installedRow({
+        r#"// Unsaved edit in Supported Games: user disabled clipline_cs2 in the form without saving yet,
+           // while saved backend settings still have enabled: true.
+           invokeHandlers.get_settings = () => ({ games: { plugins: { clipline_cs2: { enabled: true } } } });
+           currentSettings = { games: { plugins: { clipline_cs2: { enabled: true } } } };
+           settingsDraft = { games: { plugins: { clipline_cs2: { enabled: false } } } };
+           gamePluginSettings.clipline_cs2 = { enabled: false };
+           invokeHandlers.approve_github_plugin = () => devState({ installed_github_plugins: [installedRow({
              commit_sha: SHA_B, installed_ref: "v1.1.0", version: "1.1.0" })] });
            click(approvalButton(0, 0));"#,
         "null",
@@ -10046,6 +10052,15 @@ fn m4_dev_mode_check_update_confirms_up_to_date_or_stages_a_reviewable_update() 
     assert_eq!(
         ui_step(&mut ctx, "", r#"callsTo("approve_github_plugin")"#),
         serde_json::json!([{ "candidateId": 9 }])
+    );
+    assert_eq!(
+        ui_step(
+            &mut ctx,
+            "",
+            r#"({ draft: settingsDraft.games.plugins.clipline_cs2.enabled, live: gamePluginSettings.clipline_cs2.enabled })"#
+        ),
+        serde_json::json!({ "draft": false, "live": false }),
+        "applying a GitHub update must preserve unsaved Supported Games draft edits"
     );
     let applied = ui_snapshot(&mut ctx, "");
     assert_eq!(applied["installed"][0]["meta"], "Clipline-CC/clipline-plugin-cs2 @ v1.1.0 (1234567)");

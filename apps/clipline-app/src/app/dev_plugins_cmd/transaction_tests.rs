@@ -528,3 +528,104 @@ fn remove_deletes_plugin_settings_and_the_producer_dir_only_after_the_commit() {
         None
     );
 }
+
+#[test]
+fn github_cleanup_preserves_local_folder_and_unrelated_files_under_plugins_dir() {
+    let root = TestDir::new("clipline-dev-cmd", "cleanup-local-protect");
+    let mut host = FakeHost::dev_mode();
+    host.install(
+        root.path(),
+        test_staged_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]),
+    );
+    let version_dir = version_dir_of(root.path(), "clipline_cs2", 0, &host);
+
+    // Developer places a local checkout and unrelated files under `plugins/clipline_cs2/`.
+    let local_worktree = root.path().join("clipline_cs2").join("worktree");
+    fs::create_dir_all(&local_worktree).unwrap();
+    fs::write(local_worktree.join("transform.js"), b"// local work").unwrap();
+    host.settings.games.dev_plugin.folder = Some(local_worktree.to_string_lossy().into_owned());
+
+    run_dev_plugin_handover(&mut host, root.path(), |settings, manager, root| {
+        remove_github_install(settings, manager, root, "clipline_cs2")
+    })
+    .unwrap();
+
+    assert!(!version_dir.exists(), "managed <sha12> dir is removed");
+    assert!(
+        local_worktree.join("transform.js").is_file(),
+        "local checkout under plugins/<producer_id>/ must survive GitHub removal"
+    );
+}
+
+#[test]
+fn github_install_and_remove_preserve_shadowing_local_plugin_settings() {
+    let manifest = local_manifest("clipline_cs2", &["cs2.exe"]);
+    let local_dir = local_plugin_dir("shadow-local-settings", &manifest);
+    let root = TestDir::new("clipline-dev-cmd", "shadow-local-root");
+
+    let mut host = FakeHost::dev_mode();
+    select_local_folder(&mut host, root.path(), local_dir.path());
+    let local_cand = pending_local_candidate(&host);
+    approve_local(&mut host, root.path(), local_cand).unwrap();
+
+    // User enables and configures the active local plugin.
+    let mut local_cfg = std::collections::BTreeMap::new();
+    local_cfg.insert("custom_flag".into(), serde_json::json!(true));
+    host.settings.games.plugins.insert(
+        "clipline_cs2".into(),
+        GamePluginSettings {
+            enabled: true,
+            recording_mode: crate::settings::GameRecordingMode::ReplaysOnly,
+            config: local_cfg.clone(),
+            ..GamePluginSettings::default()
+        },
+    );
+
+    // Fresh GitHub install with the same producer_id must NOT disable the active local plugin.
+    host.install(
+        root.path(),
+        test_staged_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]),
+    );
+    assert!(
+        host.settings.games.plugins["clipline_cs2"].enabled,
+        "shadowed GitHub install must not disable the active local folder plugin"
+    );
+    assert_eq!(host.settings.games.plugins["clipline_cs2"].config, local_cfg);
+
+    // Removing the shadowed GitHub copy must also preserve the active local plugin's settings.
+    run_dev_plugin_handover(&mut host, root.path(), |settings, manager, root| {
+        remove_github_install(settings, manager, root, "clipline_cs2")
+    })
+    .unwrap();
+    assert!(
+        host.settings.games.plugins["clipline_cs2"].enabled,
+        "removing a shadowed GitHub copy must keep the active local plugin enabled"
+    );
+    assert_eq!(host.settings.games.plugins["clipline_cs2"].config, local_cfg);
+}
+
+#[test]
+fn update_retains_superseded_version_while_backup_references_it() {
+    let root = TestDir::new("clipline-dev-cmd", "backup-keep");
+    let mut host = FakeHost::dev_mode();
+    host.install(
+        root.path(),
+        test_staged_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]),
+    );
+    let old_ver = host.settings.games.dev_plugin.installed[0]
+        .version_dir
+        .clone();
+    let old_dir = root.path().join("clipline_cs2").join(&old_ver);
+
+    // Simulate `settings.json.bak` retaining a reference to v1 right after save rotation.
+    host.backup_versions
+        .push(("clipline_cs2".into(), old_ver.clone()));
+    let v2 = test_staged_package("clipline_cs2", 11, "1.1.0", &["cs2.exe"]);
+    let candidate_id = host.stage(v2);
+    host.approve(root.path(), candidate_id).unwrap();
+
+    assert!(
+        old_dir.is_dir(),
+        "a superseded version still referenced by settings.json.bak must be retained for offline backup recovery"
+    );
+}

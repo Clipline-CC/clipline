@@ -27,6 +27,22 @@ use crate::settings::{AppSettings, DeveloperPluginSettings, GamePluginSettings};
 use super::dto::{project_dev_plugin_state, DevPluginStateDto};
 use crate::app::RuntimeState;
 
+/// Managed filesystem target to clean up best-effort after commit or rollback.
+/// All removals reuse the startup sweep's `<sha12>` and local-folder overlap
+/// protections so live cleanup can never delete a user's local plugin checkout.
+#[derive(Debug)]
+pub(crate) enum CleanupTarget {
+    /// One `<sha12>` version directory (`plugins/<producer_id>/<sha12>`).
+    VersionDir {
+        producer_id: String,
+        version_dir: String,
+        path: PathBuf,
+    },
+    /// All `<sha12>` versions inside `plugins/<producer_id>` (plus the producer
+    /// directory itself only if it becomes empty).
+    ProducerDir(PathBuf),
+}
+
 /// What a mutation changed beyond `games.dev_plugin`.
 #[derive(Debug, Default)]
 pub(crate) struct MutationEffects {
@@ -36,9 +52,9 @@ pub(crate) struct MutationEffects {
     /// into the persisted settings.
     pub(crate) touched_plugin: Option<String>,
     /// Removed best-effort once `settings.json` and the restart committed.
-    pub(crate) cleanup_after_commit: Option<PathBuf>,
+    pub(crate) cleanup_after_commit: Option<CleanupTarget>,
     /// Removed best-effort if the handover fails after the mutation wrote it.
-    pub(crate) cleanup_on_failure: Option<PathBuf>,
+    pub(crate) cleanup_on_failure: Option<CleanupTarget>,
 }
 
 impl MutationEffects {
@@ -74,6 +90,12 @@ pub(crate) trait DevPluginHandoverHost {
         settings: &AppSettings,
         dto: &DevPluginStateDto,
     );
+    /// True when the last-known-good `settings.json.bak` still references this
+    /// `(producer_id, version_dir)` pair, so post-update cleanup should retain
+    /// it until a later save rotates the backup past it.
+    fn backup_references_version(&self, _producer_id: &str, _version_dir: &str) -> bool {
+        false
+    }
 }
 
 pub(crate) fn run_dev_plugin_handover<H: DevPluginHandoverHost>(
@@ -90,12 +112,33 @@ pub(crate) fn run_dev_plugin_handover<H: DevPluginHandoverHost>(
     let mut effects = mutate(&mut staged, &mut manager, plugins_root)?;
 
     let outcome = hand_over(host, plugins_root, staged, manager, &mut effects);
+    let current_settings = host.settings();
+    let protected_local = current_settings
+        .games
+        .dev_plugin
+        .folder
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Path::new);
     let cleanup = match &outcome {
         Ok(_) => &effects.cleanup_after_commit,
         Err(_) => &effects.cleanup_on_failure,
     };
-    if let Some(dir) = cleanup {
-        let _ = std::fs::remove_dir_all(dir);
+    match cleanup {
+        Some(CleanupTarget::VersionDir {
+            producer_id,
+            version_dir,
+            path,
+        }) => {
+            if outcome.is_err() || !host.backup_references_version(producer_id, version_dir) {
+                crate::github_plugins::remove_managed_version_dir(path, protected_local);
+            }
+        }
+        Some(CleanupTarget::ProducerDir(dir)) => {
+            crate::github_plugins::remove_managed_producer_versions(dir, protected_local);
+        }
+        None => {}
     }
     outcome
 }
@@ -183,8 +226,7 @@ fn rehydrate_github_plugins_if_needed(
             dev_settings,
             saved_plugins,
             plugins_root,
-            false,
-            false,
+            crate::dev_plugins::GithubHydrationOptions::default(),
             &mut warnings,
         );
         for warning in warnings {
@@ -257,6 +299,7 @@ pub(crate) fn approve_github_candidate(
         .find(|record| record.producer_id == producer_id)
         .map(|record| record.version_dir.clone());
 
+    let local_owns_id = manager.local_owns_producer(&producer_id);
     let (record, superseded) = manager.commit_github_candidate(
         candidate_id,
         plugins_root,
@@ -266,23 +309,36 @@ pub(crate) fn approve_github_candidate(
 
     // The running version's directory is never ours to delete on failure.
     let new_version_dir = (prior_version_dir.as_deref() != Some(record.version_dir.as_str()))
-        .then(|| plugins_root.join(&producer_id).join(&record.version_dir));
+        .then(|| CleanupTarget::VersionDir {
+            producer_id: producer_id.clone(),
+            version_dir: record.version_dir.clone(),
+            path: plugins_root.join(&producer_id).join(&record.version_dir),
+        });
+    let cleanup_after_commit = superseded.and_then(|path| {
+        prior_version_dir.as_ref().map(|old_ver| CleanupTarget::VersionDir {
+            producer_id: producer_id.clone(),
+            version_dir: old_ver.clone(),
+            path,
+        })
+    });
     Ok(MutationEffects {
-        touched_plugin: prior_version_dir.is_none().then_some(producer_id),
-        cleanup_after_commit: superseded,
+        touched_plugin: (prior_version_dir.is_none() && !local_owns_id).then_some(producer_id),
+        cleanup_after_commit,
         cleanup_on_failure: new_version_dir,
         ..MutationEffects::default()
     })
 }
 
-/// Remove an installed GitHub plugin, its `games.plugins.<id>` entry, and (after
-/// the commit) its whole `plugins/<producer_id>` directory.
+/// Remove an installed GitHub plugin, its `games.plugins.<id>` entry (unless
+/// an active local folder plugin owns that id), and (after the commit) its
+/// managed `<sha12>` version directories under `plugins/<producer_id>`.
 pub(crate) fn remove_github_install(
     settings: &mut AppSettings,
     manager: &mut DevPluginManager,
     plugins_root: &Path,
     producer_id: &str,
 ) -> Result<MutationEffects, String> {
+    let local_owns_id = manager.local_owns_producer(producer_id);
     let games = &mut settings.games;
     let producer_dir = manager.remove_github_plugin(
         producer_id,
@@ -291,8 +347,8 @@ pub(crate) fn remove_github_install(
         &mut games.plugins,
     )?;
     Ok(MutationEffects {
-        touched_plugin: Some(producer_id.to_string()),
-        cleanup_after_commit: Some(producer_dir),
+        touched_plugin: (!local_owns_id).then(|| producer_id.to_string()),
+        cleanup_after_commit: Some(CleanupTarget::ProducerDir(producer_dir)),
         ..MutationEffects::default()
     })
 }
@@ -395,5 +451,11 @@ impl<R: tauri::Runtime> DevPluginHandoverHost for LiveHandover<'_, R> {
             crate::game_plugins::catalog(),
         );
         let _ = self.app.emit(super::DEV_PLUGIN_STATE_CHANGED_EVENT, dto);
+    }
+
+    fn backup_references_version(&self, producer_id: &str, version_dir: &str) -> bool {
+        crate::settings::backup_installed_github_versions()
+            .iter()
+            .any(|(id, ver)| id == producer_id && ver == version_dir)
     }
 }

@@ -248,10 +248,16 @@ function renderGithubApprovalCard(approval) {
   const actions = devPluginEl("div", "dev-plugin-approval-actions");
   actions.append(
     devPluginButton(kind.action, "primary", () => {
+      // Only a fresh install mutates games.plugins.<id> on the backend (forcing
+      // it default-disabled); updates and re-approvals preserve any unsaved UI
+      // edits in Supported Games.
+      const changedPluginId = !approval.is_update && !approval.is_reapproval
+        ? approval.producer_id
+        : null;
       runDevPluginCommand(
         "approve_github_plugin",
         { candidateId: approval.candidate_id },
-        approval.producer_id,
+        changedPluginId,
       );
     }),
     devPluginButton("Cancel", "", () => {

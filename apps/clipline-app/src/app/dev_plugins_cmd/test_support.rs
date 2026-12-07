@@ -29,6 +29,8 @@ pub(super) struct FakeHost {
     pub(super) saved: Vec<AppSettings>,
     pub(super) committed_registry: Option<GameRegistry>,
     pub(super) published: Option<DevPluginStateDto>,
+    /// Simulated `(producer_id, version_dir)` pairs referenced by `settings.json.bak`.
+    pub(super) backup_versions: Vec<(String, String)>,
 }
 
 impl FakeHost {
@@ -133,5 +135,11 @@ impl DevPluginHandoverHost for FakeHost {
         self.calls.push("publish");
         self.manager = manager;
         self.published = Some(dto.clone());
+    }
+
+    fn backup_references_version(&self, producer_id: &str, version_dir: &str) -> bool {
+        self.backup_versions
+            .iter()
+            .any(|(id, ver)| id == producer_id && ver == version_dir)
     }
 }
