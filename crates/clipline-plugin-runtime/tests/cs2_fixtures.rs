@@ -1,5 +1,5 @@
-//! Neutral CI fixture suite for the bundled CS2 JS plugin
-//! (`apps/clipline-app/plugin-seeds/cs2/transform.js`).
+//! Neutral CI fixture suite for the frozen CS2 v1.0.0 plugin fixture
+//! (`crates/clipline-plugin-runtime/tests/fixtures/cs2_v1_plugin/transform.js`).
 
 use std::path::{Path, PathBuf};
 
@@ -11,14 +11,14 @@ use clipline_plugin_runtime::{PluginRuntime, RuntimeConfig, StepInput};
 
 fn cs2_bundle_source() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/clipline-app/plugin-seeds/cs2/transform.js");
+        .join("tests/fixtures/cs2_v1_plugin/transform.js");
     std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("read CS2 transform.js at {path:?}: {e}"))
 }
 
 fn cs2_manifest_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/clipline-app/plugin-seeds/cs2/clipline-plugin.json")
+        .join("tests/fixtures/cs2_v1_plugin/clipline-plugin.json")
 }
 
 fn fixture_lines(name: &str) -> Vec<String> {
@@ -37,7 +37,7 @@ fn cs2_meta() -> PluginProducerMeta {
     PluginProducerMeta {
         game_key: "cs2".into(),
         game_name: "Counter-Strike 2".into(),
-        producer_id: "cs2".into(),
+        producer_id: "clipline_cs2".into(),
         producer_version: "1.0.0".into(),
     }
 }
@@ -55,7 +55,7 @@ fn replay_fixture(
 ) -> ReplayOutcome {
     let bundle = cs2_bundle_source();
     let mut rt = PluginRuntime::load(
-        "cs2",
+        "clipline_cs2",
         "1.0.0",
         &bundle,
         "{}",
@@ -119,10 +119,10 @@ fn replay_fixture(
 }
 
 #[test]
-fn bundled_cs2_manifest_declares_replays_only_and_png_asset() {
+fn frozen_cs2_manifest_declares_replays_only_and_png_asset() {
     let raw = std::fs::read_to_string(cs2_manifest_path()).expect("read manifest");
     let manifest: serde_json::Value = serde_json::from_str(&raw).expect("parse manifest");
-    assert_eq!(manifest["id"], "cs2");
+    assert_eq!(manifest["id"], "clipline_cs2");
     assert_eq!(manifest["game_key"], "cs2");
     assert_eq!(manifest["recording_mode"], "replays_only");
     assert_eq!(manifest["remote_image_origins"], serde_json::json!([]));

@@ -496,7 +496,30 @@ impl PluginSessionController {
         status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
         log_callback: Option<WorkerLogCallback>,
     ) -> Option<Self> {
-        let package = game_plugins::worker_plugin(plugin_id)?;
+        Self::start_for_package(
+            game_plugins::worker_plugin(plugin_id)?,
+            matched_exe_name,
+            detection_generation,
+            recording_t0,
+            settings_json,
+            gsi_host,
+            status_callback,
+            log_callback,
+        )
+    }
+
+    /// Start the supervisor for an already-resolved worker package.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_for_package(
+        package: WorkerPluginPackage,
+        matched_exe_name: Option<&str>,
+        detection_generation: u64,
+        recording_t0: Instant,
+        settings_json: String,
+        gsi_host: Option<Cs2GsiHost>,
+        status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
+        log_callback: Option<WorkerLogCallback>,
+    ) -> Option<Self> {
         let worker_location = locate_worker_for_current_exe();
         // Only attach CS2 GSI telemetry when the matched executable is actually
         // `cs2.exe` AND the active plugin manifest still claims `cs2.exe`.

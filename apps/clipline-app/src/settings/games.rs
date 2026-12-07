@@ -348,18 +348,13 @@ pub struct DeveloperPluginSettings {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
-    #[serde(default)]
-    pub override_bundled_cs2: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_permissions: Option<crate::dev_plugins::PluginPermissionSnapshot>,
 }
 
 impl DeveloperPluginSettings {
     pub fn is_default(&self) -> bool {
-        !self.enabled
-            && self.folder.is_none()
-            && !self.override_bundled_cs2
-            && self.approved_permissions.is_none()
+        !self.enabled && self.folder.is_none() && self.approved_permissions.is_none()
     }
 }
 

@@ -4,7 +4,6 @@
 var devPluginState = {
   enabled: false,
   folder: null,
-  override_bundled_cs2: false,
   status: "disabled",
   active: null,
   pending_approval: null,
@@ -18,7 +17,6 @@ function applyDevPluginState(next) {
   devPluginState = {
     enabled: Boolean(next.enabled),
     folder: typeof next.folder === "string" && next.folder.trim() ? next.folder : null,
-    override_bundled_cs2: Boolean(next.override_bundled_cs2),
     status: typeof next.status === "string" ? next.status : "disabled",
     active: next.active || null,
     pending_approval: next.pending_approval || null,
@@ -70,9 +68,6 @@ function renderDevPluginApprovalPanel(state = devPluginState) {
       items.push(`Folder: ${snap.canonical_folder_path || ""}`);
       items.push(`Telemetry source: ${snap.telemetry_source || "none"}`);
       items.push(`Recording mode: ${snap.recording_mode || "replays_only"}`);
-      if (snap.override_bundled_cs2) {
-        items.push("Overrides bundled CS2 tracker for cs2.exe");
-      }
     } else if (diff.identity_or_folder_changed) {
       items.push(`Plugin identity or folder changed (${snap.producer_id || "unknown"})`);
     }
@@ -87,9 +82,6 @@ function renderDevPluginApprovalPanel(state = devPluginState) {
     }
     if (Array.isArray(diff.recording_mode_changed) && diff.recording_mode_changed.length === 2) {
       items.push(`Recording mode changed: ${diff.recording_mode_changed[0]} -> ${diff.recording_mode_changed[1]}`);
-    }
-    if (Array.isArray(diff.override_changed) && diff.override_changed.length === 2) {
-      items.push(`Override bundled CS2 changed: ${diff.override_changed[0] ? "on" : "off"} -> ${diff.override_changed[1] ? "on" : "off"}`);
     }
     for (const text of items) {
       const li = document.createElement("li");
@@ -144,7 +136,6 @@ function renderDevPluginPanel() {
   const enabledInput = $("dev-plugin-enabled");
   const body = $("dev-plugin-body");
   const folderInput = $("dev-plugin-folder");
-  const overrideInput = $("dev-plugin-override-cs2");
   const reloadBtn = $("dev-plugin-reload");
   const removeBtn = $("dev-plugin-remove");
   const statusEl = $("dev-plugin-status");
@@ -154,7 +145,6 @@ function renderDevPluginPanel() {
   if (enabledInput) enabledInput.checked = devPluginState.enabled;
   if (body) body.hidden = !devPluginState.enabled;
   if (folderInput) folderInput.value = devPluginState.folder || "";
-  if (overrideInput) overrideInput.checked = devPluginState.override_bundled_cs2;
   if (reloadBtn) reloadBtn.disabled = !devPluginState.enabled || !devPluginState.folder;
   if (removeBtn) removeBtn.disabled = !devPluginState.folder && !devPluginState.active;
   if (statusEl) statusEl.textContent = devPluginStatusSummary(devPluginState);
@@ -240,16 +230,6 @@ function bindDevPluginControls() {
           errorEl.hidden = false;
         }
       }
-    });
-  }
-
-  const overrideInput = $("dev-plugin-override-cs2");
-  if (overrideInput && !overrideInput.dataset.bound) {
-    overrideInput.dataset.bound = "1";
-    overrideInput.addEventListener("change", () => {
-      runDevPluginCommand("set_dev_override_bundled_cs2", {
-        overrideBundledCs2: overrideInput.checked,
-      });
     });
   }
 

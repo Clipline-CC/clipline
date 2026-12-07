@@ -2610,7 +2610,7 @@ fn game_plugin_config_save_validation_rejects_caps_and_init_frame_overflow() {
 
     // 5. Complete encoded Init-frame fit check: quote-heavy bundle fits with empty
     // config `{}` but exceeds 2 MiB once a valid-sized config is added.
-    let mut package = crate::game_plugins::bundled_cs2_worker_plugin();
+    let mut package = crate::game_plugins::test_cs2_worker_plugin();
     // Quote-heavy bundle (~1 MiB raw quotes -> ~2 MiB JSON-escaped), sized so
     // empty settings_json fits under MAX_INIT_FRAME_BYTES while adding 4 KiB
     // of valid config tips the complete encoded Init frame over 2 MiB.
@@ -2785,13 +2785,11 @@ fn dev_plugin_settings_load_leniently_preserve_on_save_and_invalidate_approval_o
         executable_names: vec!["cs2.exe".into()],
         remote_image_origins: vec![],
         recording_mode: GameRecordingMode::ReplaysOnly,
-        override_bundled_cs2: true,
     };
     let mut backend = AppSettings::default();
     backend.games.dev_plugin = DeveloperPluginSettings {
         enabled: true,
         folder: Some(r"C:\plugins\my_cs2".into()),
-        override_bundled_cs2: true,
         approved_permissions: Some(approved_snapshot),
     };
     let mut ui_save = AppSettings {

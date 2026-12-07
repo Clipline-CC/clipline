@@ -11,8 +11,8 @@
 //!   initial permissions require explicit user approval bound to an immutable
 //!   staged `candidate_id`.
 //! - Reloads with unchanged or shrunk normalized permissions auto-activate and
-//!   persist the shrunk baseline; permission growth or identity/folder/override
-//!   changes pause in `PendingApproval` without activating new code.
+//!   persist the shrunk baseline; permission growth or identity/folder changes
+//!   pause in `PendingApproval` without activating new code.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -44,18 +44,15 @@ pub struct PluginPermissionSnapshot {
     pub executable_names: Vec<String>,
     pub remote_image_origins: Vec<String>,
     pub recording_mode: GameRecordingMode,
-    pub override_bundled_cs2: bool,
 }
 
 impl PluginPermissionSnapshot {
     /// Build a canonical, sorted, deduplicated snapshot from a validated
-    /// manifest, canonical root folder, effective host-clamped recording mode,
-    /// and override flag.
+    /// manifest, canonical root folder, and effective host-clamped recording mode.
     pub fn from_manifest(
         canonical_root: &Path,
         manifest: &WorkerPluginManifest,
         effective_recording_mode: GameRecordingMode,
-        override_bundled_cs2: bool,
     ) -> Result<Self, String> {
         let mut exes: BTreeSet<String> = BTreeSet::new();
         for exe in &manifest.executable_names {
@@ -80,7 +77,6 @@ impl PluginPermissionSnapshot {
             executable_names: exes.into_iter().collect(),
             remote_image_origins: origins.into_iter().collect(),
             recording_mode: effective_recording_mode,
-            override_bundled_cs2,
         })
     }
 
@@ -105,7 +101,6 @@ impl PluginPermissionSnapshot {
             executable_names: exes.into_iter().collect(),
             remote_image_origins: origins.into_iter().collect(),
             recording_mode: self.recording_mode,
-            override_bundled_cs2: self.override_bundled_cs2,
         }
     }
 
@@ -138,7 +133,6 @@ pub struct PermissionDiff {
     pub added_remote_image_origins: Vec<String>,
     pub telemetry_source_changed: Option<(String, String)>,
     pub recording_mode_changed: Option<(GameRecordingMode, GameRecordingMode)>,
-    pub override_changed: Option<(bool, bool)>,
     pub extra_exe_attribution_warning: bool,
 }
 
@@ -160,7 +154,6 @@ impl PermissionDiff {
                 added_remote_image_origins: cand.remote_image_origins,
                 telemetry_source_changed: None,
                 recording_mode_changed: None,
-                override_changed: None,
                 extra_exe_attribution_warning,
             };
         };
@@ -181,12 +174,6 @@ impl PermissionDiff {
         } else {
             None
         };
-        let override_changed = if prev.override_bundled_cs2 != cand.override_bundled_cs2 {
-            Some((prev.override_bundled_cs2, cand.override_bundled_cs2))
-        } else {
-            None
-        };
-
         let prev_exes: BTreeSet<&str> = prev.executable_names.iter().map(String::as_str).collect();
         let cand_exes: BTreeSet<&str> = cand.executable_names.iter().map(String::as_str).collect();
         let added_executables: Vec<String> = cand_exes
@@ -206,7 +193,6 @@ impl PermissionDiff {
         let requires_approval = identity_or_folder_changed
             || telemetry_source_changed.is_some()
             || recording_mode_changed.is_some()
-            || override_changed.is_some()
             || !added_executables.is_empty()
             || !added_remote_image_origins.is_empty();
 
@@ -222,7 +208,6 @@ impl PermissionDiff {
             added_remote_image_origins,
             telemetry_source_changed,
             recording_mode_changed,
-            override_changed,
             extra_exe_attribution_warning,
         }
     }
@@ -258,14 +243,12 @@ pub fn effective_local_recording_mode(manifest: &WorkerPluginManifest) -> GameRe
 /// Validates:
 /// - Canonical folder root & ancestor/segment non-reparse checks
 /// - `clipline-plugin.json` (`<= 256 KiB`, `PluginTrust::LocalUnreviewed`, empty native caps)
-/// - `override_bundled_cs2` required when claiming `cs2.exe`
 /// - Entry JS (`<= 1 MiB`, valid UTF-8, handle-anchored)
 /// - Every declared `assets/*` (strictly under `assets/`, static PNG/WebP, `1..=1024^2`,
 ///   `<= 512 KiB` each, `<= 64` assets, `<= 8 MiB` aggregate, snapshotted into memory)
 /// - Encoded `Init` frame (`<= 2 MiB`) including this producer's actual saved `config` JSON
 pub fn load_local_plugin_folder(
     root: &Path,
-    override_bundled_cs2: bool,
     saved_plugin_config: Option<&BTreeMap<String, serde_json::Value>>,
 ) -> Result<LoadedLocalPlugin, String> {
     let canonical_folder = canonicalize_verified_root(root)
@@ -282,16 +265,6 @@ pub fn load_local_plugin_folder(
     let manifest =
         WorkerPluginManifest::from_json(&manifest_json, PluginTrust::LocalUnreviewed, &local_caps)?;
 
-    let claims_cs2 = manifest
-        .executable_names
-        .iter()
-        .any(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"));
-    if claims_cs2 && !override_bundled_cs2 {
-        return Err(
-            "local plugin claims cs2.exe; enable \"Override bundled CS2 tracker\" first".into(),
-        );
-    }
-
     let bundle_js = read_verified_text_under_root(&canonical_folder, &manifest.entry, MAX_BUNDLE_BYTES)
         .map_err(|err| format!("failed to read plugin entry {:?}: {err}", manifest.entry))?;
 
@@ -306,7 +279,6 @@ pub fn load_local_plugin_folder(
         &canonical_folder,
         &manifest,
         effective_mode,
-        override_bundled_cs2,
     )?;
 
     let package = WorkerPluginPackage {
@@ -373,7 +345,7 @@ pub enum DevPluginEvalOutcome {
         snapshot: PluginPermissionSnapshot,
         persisted_baseline_update: Option<PluginPermissionSnapshot>,
     },
-    /// Folder could not be loaded or validated; bundled CS2 remains active.
+    /// Folder could not be loaded or validated; the native-only registry stays active.
     LoadError(String),
 }
 
@@ -447,11 +419,7 @@ impl DevPluginManager {
             .and_then(|id| saved_plugins.get(&id))
             .map(|entry| &entry.config);
 
-        let loaded = match load_local_plugin_folder(
-            Path::new(folder_raw),
-            dev_settings.override_bundled_cs2,
-            saved_config,
-        ) {
+        let loaded = match load_local_plugin_folder(Path::new(folder_raw), saved_config) {
             Ok(loaded) => loaded,
             Err(message) => {
                 self.lifecycle = DevPluginLifecycle::LoadError {
@@ -579,8 +547,8 @@ impl DevPluginManager {
         }
     }
 
-    /// Dismiss a pending unapproved reload and fall back cleanly to bundled
-    /// CS2 (guaranteeing no stale or unapproved local code runs).
+    /// Dismiss a pending unapproved reload and fall back cleanly to the
+    /// native-only registry (guaranteeing no stale or unapproved local code runs).
     #[allow(dead_code)] // invoked by Slice 2 dismiss_dev_plugin_approval command
     pub fn dismiss_pending(&mut self) {
         if matches!(self.lifecycle, DevPluginLifecycle::PendingApproval { .. }) {
@@ -592,20 +560,11 @@ impl DevPluginManager {
     /// the default built-in registry when no local plugin is active). Fallible
     /// so startup hydration never panics.
     pub fn build_registry(&self) -> Result<GameRegistry, String> {
-        match &self.lifecycle {
-            DevPluginLifecycle::Active { active, .. } => GameRegistry::build_with_dev_override(
-                crate::game_plugins::default_native_profiles(),
-                vec![crate::game_plugins::bundled_cs2_worker_plugin()],
-                Some(active.package.clone()),
-                active.snapshot.override_bundled_cs2,
-            ),
-            _ => GameRegistry::build_with_dev_override(
-                crate::game_plugins::default_native_profiles(),
-                vec![crate::game_plugins::bundled_cs2_worker_plugin()],
-                None,
-                false,
-            ),
-        }
+        let workers = match &self.lifecycle {
+            DevPluginLifecycle::Active { active, .. } => vec![active.package.clone()],
+            _ => Vec::new(),
+        };
+        GameRegistry::build_with_workers(crate::game_plugins::default_native_profiles(), workers)
     }
 }
 
@@ -613,8 +572,9 @@ impl DevPluginManager {
 ///
 /// Re-loads the configured folder, re-runs the permission gate against
 /// persisted `approved_permissions`, updates `GameRegistry` only when the
-/// folder stays within its approved boundary, and degrades cleanly to bundled
-/// CS2 with a warning on any load error, permission growth, or backup recovery.
+/// folder stays within its approved boundary, and degrades cleanly to the
+/// native-only registry with a warning on any load error, permission growth, or
+/// backup recovery.
 pub(crate) fn hydrate_startup_registry(
     settings: &mut crate::settings::AppSettings,
     recovered_from_backup: bool,
@@ -823,7 +783,7 @@ mod tests {
 
     #[test]
     fn load_rejects_reserved_id_native_privileges_and_init_frame_overflow_with_saved_config() {
-        // 1. Reserved id "cs2" rejected even with override_bundled_cs2 = true.
+        // 1. Reserved id "cs2" rejected for any local plugin.
         let reserved_dir = write_sample_plugin_folder("reserved", &base_manifest("cs2"), "");
         assert!(load_local_plugin_folder(&reserved_dir, None).is_err());
 

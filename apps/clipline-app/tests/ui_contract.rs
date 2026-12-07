@@ -42,6 +42,39 @@ fn read_ui_js(name: &str) -> String {
     fs::read_to_string(path).unwrap_or_else(|err| panic!("read ui/{name}: {err}"))
 }
 
+/// Frozen v1.0.0 CS2 plugin fixture. The real plugin is installed from GitHub, so
+/// `clipline-app` ships no CS2 plugin manifest of its own.
+fn frozen_cs2_fixture_manifest() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../crates/clipline-plugin-runtime/tests/fixtures/cs2_v1_plugin/clipline-plugin.json",
+    );
+    fs::read_to_string(&path).unwrap_or_else(|err| panic!("read frozen cs2 fixture {path:?}: {err}"))
+}
+
+/// The CS2 `Setup` tab is host-owned (`src/game_plugins.rs`), so UI tests render
+/// exactly what the host injects for an approved external `cs2_gsi` plugin.
+fn host_cs2_setup_tab_json() -> String {
+    let game_plugins_rs =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/game_plugins.rs"))
+            .expect("read src/game_plugins.rs");
+    game_plugins_rs
+        .split("const HOST_CS2_GSI_SETUP_TAB_JSON: &str = r#\"")
+        .nth(1)
+        .and_then(|rest| rest.split("\"#;").next())
+        .expect("HOST_CS2_GSI_SETUP_TAB_JSON")
+        .to_string()
+}
+
+/// Presentation JS that merges an external plugin's manifest presentation with the
+/// host-injected CS2 enable prompt, row notice, and `Setup` tab.
+const HOST_CS2_INJECTION_JS: &str = r#"
+const cs2Presentation = Object.assign({}, cs2Manifest.presentation, {
+    on_enable_workflow: "cs2_gsi_prompt_on_enable",
+    row_notice_provider: "cs2_gsi_status",
+    settings_tabs: (cs2Manifest.presentation.settings_tabs || []).concat([cs2SetupTab]),
+});
+"#;
+
 #[test]
 fn review_releases_hidden_gallery_and_restores_the_first_scroll_position() {
     let review = read_ui_js("review-player.js");
@@ -8205,19 +8238,23 @@ fn game_plugin_ids_matching_the_plugin_grammar_are_kept_verbatim_in_the_ui() {
 #[test]
 fn cs2_settings_tab_confirms_before_writing_and_offers_rebind_browse_and_restart_notice() {
     let plugins_js = read_ui_js("settings-game-plugins.js");
-    let cs2_manifest = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin-seeds/cs2/clipline-plugin.json"),
+    let game_plugins_rs = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/game_plugins.rs"),
     )
-    .expect("read cs2 manifest");
+    .expect("read src/game_plugins.rs");
     let html = index_html();
     assert!(
-        cs2_manifest.contains(r#""id": "cs2_gsi""#)
-            && cs2_manifest.contains(r#""label": "Setup""#)
-            && cs2_manifest.contains(r#""on_enable_workflow": "cs2_gsi_prompt_on_enable""#)
+        game_plugins_rs.contains("const HOST_CS2_GSI_SETUP_TAB_JSON")
+            && game_plugins_rs.contains(r#""id": "cs2_gsi""#)
+            && game_plugins_rs.contains(r#""label": "Setup""#)
+            && game_plugins_rs.contains(r#""workflow_action": "cs2_gsi_install""#)
+            && game_plugins_rs.contains(r#""workflow_action": "cs2_gsi_browse_folder""#)
+            && game_plugins_rs.contains("cs2_gsi_prompt_on_enable")
+            && game_plugins_rs.contains("cs2_gsi_status")
             && !plugins_js.contains(r#"plugin.id === "cs2""#)
             && !plugins_js.contains(r#"plugin.id === "osu""#)
             && !plugins_js.contains(r#"plugin.id === "league_of_legends""#),
-        "CS2 setup tab and enable workflow must be manifest-driven with zero hardcoded plugin.id switches in settings-game-plugins.js"
+        "the CS2 Setup tab must be host-owned with zero hardcoded plugin.id switches in settings-game-plugins.js"
     );
     assert!(
         html.contains(r#"<dialog id="cs2-gsi-confirm-dialog""#)
@@ -8421,10 +8458,9 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
     let player_core = read_ui_js("player-core.js");
     let settings_js = read_ui_js("settings.js");
     let plugins_js = read_ui_js("settings-game-plugins.js");
-    let cs2_manifest = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin-seeds/cs2/clipline-plugin.json"),
-    )
-    .expect("read cs2 manifest");
+    let cs2_manifest = frozen_cs2_fixture_manifest();
+    let host_cs2_tab = host_cs2_setup_tab_json();
+    let injection_js = HOST_CS2_INJECTION_JS;
     let game_plugins_rs = fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/game_plugins.rs"),
     )
@@ -8597,6 +8633,8 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
         const leagueManifest = {league_json};
         const osuManifest = {osu_json};
         const cs2Manifest = {cs2_manifest};
+        const cs2SetupTab = {host_cs2_tab};
+        {injection_js}
         const leaguePlugin = {{
             id: leagueManifest.id, name: leagueManifest.name, replays_only: false,
             default_enabled: true, default_recording_mode: "full_session", event_markers: true,
@@ -8610,7 +8648,7 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
         const cs2Plugin = {{
             id: cs2Manifest.id, name: cs2Manifest.game_name, replays_only: true,
             default_enabled: false, default_recording_mode: "replays_only", event_markers: true,
-            presentation: cs2Manifest.presentation
+            presentation: cs2Presentation
         }};
         const thirdPartyPlugin = {{
             id: "arena_tracker", name: "Arena Tracker", replays_only: true,
@@ -8819,11 +8857,11 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
             cs2StatusFixture.port_in_use = false;
             cs2StatusFixture.detected_cfg_dirs = [];
             renderGamePlugins();
-            const cs2EnableBox = document.querySelector('[data-game-plugin-enabled="cs2"]');
+            const cs2EnableBox = document.querySelector('[data-game-plugin-enabled="' + cs2Manifest.id + '"]');
             cs2EnableBox.checked = true;
             cs2EnableBox.dispatch("change");
             for (let i = 0; i < 6; i++) await Promise.resolve();
-            const enableOpenedCs2Setup = gamePluginSettingsDialogPluginId === "cs2"
+            const enableOpenedCs2Setup = gamePluginSettingsDialogPluginId === cs2Manifest.id
                 && gamePluginSettingsDialogTab === "cs2_gsi";
 
             step = "third-party";
@@ -8940,10 +8978,9 @@ fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_cli
     use boa_engine::{Context, Source};
 
     let mut ctx = Context::default();
-    let cs2_manifest = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin-seeds/cs2/clipline-plugin.json"),
-    )
-    .expect("read cs2 manifest");
+    let cs2_manifest = frozen_cs2_fixture_manifest();
+    let host_cs2_tab = host_cs2_setup_tab_json();
+    let injection_js = HOST_CS2_INJECTION_JS;
     let game_plugins_rs = fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/game_plugins.rs"),
     )
@@ -9003,15 +9040,18 @@ fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_cli
             const leagueManifest = {league_json};
             const osuManifest = {osu_json};
             const cs2Manifest = {cs2_manifest};
+            const cs2SetupTab = {host_cs2_tab};
+            {injection_js}
+            const cs2ProducerId = cs2Manifest.id;
             gamePlugins = [
                 {{ id: leagueManifest.id, name: leagueManifest.name, presentation: leagueManifest.presentation }},
                 {{ id: osuManifest.id, name: osuManifest.name, presentation: osuManifest.presentation }},
-                {{ id: cs2Manifest.id, name: cs2Manifest.game_name, presentation: cs2Manifest.presentation }},
+                {{ id: cs2ProducerId, name: cs2Manifest.game_name, presentation: cs2Presentation }},
             ];
             gamePluginSettings = {{
                 league_of_legends: {{ enabled: true, review: {{ enabled: true, match_events: {{ enabled: true }}, timeline_markers: {{ enabled: false }} }} }},
                 osu: {{ enabled: true, review: {{ enabled: true }} }},
-                cs2: {{ enabled: true, review: {{ enabled: false }} }},
+                [cs2ProducerId]: {{ enabled: true, review: {{ enabled: false }} }},
             }};
 
             // 1. League clip
@@ -9061,7 +9101,7 @@ fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_cli
                 path: "C:/cs2_trim.mp4", name: "cs2_trim.mp4", kind: "trim", duration_s: 45,
                 game: {{ id: "cs2", name: "Counter-Strike 2" }},
                 plugin_summary: {{
-                    producer_id: "cs2", game_key: "cs2", game_name: "Counter-Strike 2",
+                    producer_id: cs2ProducerId, game_key: "cs2", game_name: "Counter-Strike 2",
                     marker_count: 2, interval_count: 0, has_detail: true, partial: false,
                     card: {{ title: "Mirage", subtitle: "CT · 14-12", search_text: "de_mirage CT" }},
                     facets: [
@@ -9071,7 +9111,7 @@ fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_cli
                     ticks: [{{ t_s: 2, category: "info" }}, {{ t_s: 18, category: "kill" }}]
                 }},
                 plugin_data_v1: {{
-                    producer_id: "cs2",
+                    producer_id: cs2ProducerId,
                     kinds: {{
                         round_start: {{ category: "info", label: "Round Start", glyph: "round_start" }},
                         player_kill: {{ category: "kill", label: "Kill", glyph: "crosshair" }}
@@ -9086,7 +9126,7 @@ fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_cli
                 }}
             }};
 
-            // 4. Uninstalled producer for CS2 (while bundled cs2 has review.enabled === false!) + Unknown game + Mixed clip
+            // 4. Uninstalled producer for CS2 (while the external cs2 plugin has review.enabled === false!) + Unknown game + Mixed clip
             const uninstalledCs2Clip = {{
                 path: "C:/uninstalled_cs2.mp4", name: "uninstalled_cs2.mp4", kind: "replay", duration_s: 40,
                 game: {{ id: "cs2", name: "Counter-Strike 2" }},
@@ -9153,7 +9193,7 @@ fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_cli
                 plays: clipPlays(osuEmptyClip),
             }});
 
-            // Uninstalled CS2 assertions (WHILE bundled cs2 has review.enabled === false!)
+            // Uninstalled CS2 assertions (WHILE the external cs2 plugin has review.enabled === false!)
             const uninstalledReviewOn = gameReviewEnabledForClip(uninstalledCs2Clip);
             const uninstalledPresentation = pluginPresentationForClip(uninstalledCs2Clip);
             const uninstalledCard = clipGalleryCardPreview(uninstalledCs2Clip, "replay", "Fallback");
@@ -9175,9 +9215,9 @@ fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_cli
             const mixedTimelineKinds = clipMarkers(mixedClip).map((m) => m.kind);
 
             // Enable CS2 review and verify CS2 card, ticks, facets, sublabel, metadata, and Group Review override
-            gamePluginSettings.cs2.review.enabled = true;
+            gamePluginSettings[cs2ProducerId].review.enabled = true;
             const cs2TicksBeforeDetail = clipPreviewTicks(cs2ExportedTrim, []);
-            const cs2FacetMatch = GallerySearchCore.clipMatchesFacet(cs2ExportedTrim, {{ id: "cs2::map", producerId: "cs2", key: "map", value: "de_mirage" }});
+            const cs2FacetMatch = GallerySearchCore.clipMatchesFacet(cs2ExportedTrim, {{ id: "cs2::map", producerId: cs2ProducerId, key: "map", value: "de_mirage" }});
             const cs2Markers = clipMatchEventMarkers(cs2ExportedTrim);
             const cs2RoundSublabel = PlayerCore.pluginMarkerSublabel(cs2Markers[0]);
             const cs2Meta = PlayerCore.resolveMetadataGroups(cs2ExportedTrim, pluginPresentationForClip(cs2ExportedTrim), {{
@@ -9253,7 +9293,6 @@ fn m4_dev_mode_ui_badge_approval_logs_and_catalog_invalidation() {
         "dev-plugin-body",
         "dev-plugin-folder",
         "dev-plugin-browse",
-        "dev-plugin-override-cs2",
         "dev-plugin-reload",
         "dev-plugin-remove",
         "dev-plugin-approval-panel",
@@ -9354,7 +9393,6 @@ fn m4_dev_mode_ui_badge_approval_logs_and_catalog_invalidation() {
                 "dev-plugin-body",
                 "dev-plugin-folder",
                 "dev-plugin-browse",
-                "dev-plugin-override-cs2",
                 "dev-plugin-reload",
                 "dev-plugin-remove",
                 "dev-plugin-status",
@@ -9485,7 +9523,6 @@ fn m4_dev_mode_ui_badge_approval_logs_and_catalog_invalidation() {
             applyDevPluginState({{
                 enabled: true,
                 folder: "C:\\plugins\\my_cs2",
-                override_bundled_cs2: true,
                 status: "pending_approval",
                 active: null,
                 pending_approval: {{
@@ -9499,7 +9536,6 @@ fn m4_dev_mode_ui_badge_approval_logs_and_catalog_invalidation() {
                         executable_names: ["cs2.exe", "cs2_launcher.exe"],
                         remote_image_origins: ["https://cdn.example.com"],
                         recording_mode: "replays_only",
-                        override_bundled_cs2: true,
                     }},
                     diff: {{
                         is_initial_grant: false,
@@ -9510,7 +9546,6 @@ fn m4_dev_mode_ui_badge_approval_logs_and_catalog_invalidation() {
                         added_remote_image_origins: ["https://cdn.example.com"],
                         telemetry_source_changed: null,
                         recording_mode_changed: null,
-                        override_changed: null,
                         extra_exe_attribution_warning: true,
                     }},
                 }},

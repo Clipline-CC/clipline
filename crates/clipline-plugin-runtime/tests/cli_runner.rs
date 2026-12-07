@@ -60,27 +60,15 @@ fn write_volunteer_plugin(dir: &Path, transform_js: &str) {
 }
 
 #[test]
-fn bundled_cs2_requires_bundled_flag_and_passes_summary_json_respawn_and_golden() {
-    let cs2_dir = repo_root().join("apps/clipline-app/plugin-seeds/cs2");
+fn external_cs2_fixture_passes_summary_json_respawn_and_golden() {
+    let cs2_dir = repo_root().join("crates/clipline-plugin-runtime/tests/fixtures/cs2_v1_plugin");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/cs2/casual-round.jsonl");
     let cs2_dir_s = cs2_dir.to_string_lossy().into_owned();
     let fixture_s = fixture.to_string_lossy().into_owned();
 
-    // Without --bundled, bundled CS2's reserved id / native workflows must fail validation.
-    let rejected = run_cli(&[&cs2_dir_s, &fixture_s]);
-    assert!(
-        !rejected.status.success(),
-        "bundled CS2 manifest should fail LocalUnreviewed validation without --bundled"
-    );
-    let rej_err = String::from_utf8_lossy(&rejected.stderr);
-    assert!(
-        rej_err.contains("reserved") || rej_err.contains("manifest"),
-        "expected actionable manifest error, got stderr: {rej_err}"
-    );
-
-    // Default human summary with --bundled.
-    let summary = run_cli(&[&cs2_dir_s, &fixture_s, "--bundled"]);
+    // The frozen external fixture needs no `--bundled` trust escalation.
+    let summary = run_cli(&[&cs2_dir_s, &fixture_s]);
     assert!(
         summary.status.success(),
         "human summary failed: {}",
@@ -93,7 +81,7 @@ fn bundled_cs2_requires_bundled_flag_and_passes_summary_json_respawn_and_golden(
     assert!(summary_out.contains("sidecar budget:"), "stdout:\n{summary_out}");
 
     // --json + --respawn-every 3 emits deterministic PluginDataV1 JSON byte-identical across respawns.
-    let json_uninterrupted = run_cli(&[&cs2_dir_s, &fixture_s, "--bundled", "--json"]);
+    let json_uninterrupted = run_cli(&[&cs2_dir_s, &fixture_s, "--json"]);
     assert!(
         json_uninterrupted.status.success(),
         "json run failed: {}",
@@ -102,7 +90,6 @@ fn bundled_cs2_requires_bundled_flag_and_passes_summary_json_respawn_and_golden(
     let json_respawn = run_cli(&[
         &cs2_dir_s,
         &fixture_s,
-        "--bundled",
         "--json",
         "--respawn-every",
         "3",
@@ -115,7 +102,7 @@ fn bundled_cs2_requires_bundled_flag_and_passes_summary_json_respawn_and_golden(
     assert_eq!(json_uninterrupted.stdout, json_respawn.stdout);
     let parsed: serde_json::Value =
         serde_json::from_slice(&json_uninterrupted.stdout).expect("valid PluginDataV1 JSON");
-    assert_eq!(parsed["producer_id"], "cs2");
+    assert_eq!(parsed["producer_id"], "clipline_cs2");
     assert_eq!(parsed["game_key"], "cs2");
     assert!(parsed["markers"].as_array().unwrap().len() >= 3);
 
@@ -125,7 +112,7 @@ fn bundled_cs2_requires_bundled_flag_and_passes_summary_json_respawn_and_golden(
     fs::write(&golden_path, &json_uninterrupted.stdout).unwrap();
     let golden_s = golden_path.to_string_lossy().into_owned();
 
-    let golden_ok = run_cli(&[&cs2_dir_s, &fixture_s, "--bundled", "--golden", &golden_s]);
+    let golden_ok = run_cli(&[&cs2_dir_s, &fixture_s, "--golden", &golden_s]);
     assert!(
         golden_ok.status.success(),
         "golden match should succeed: {}",
@@ -133,7 +120,7 @@ fn bundled_cs2_requires_bundled_flag_and_passes_summary_json_respawn_and_golden(
     );
 
     fs::write(&golden_path, "{\"producer_id\": \"wrong\"}\n").unwrap();
-    let golden_bad = run_cli(&[&cs2_dir_s, &fixture_s, "--bundled", "--golden", &golden_s]);
+    let golden_bad = run_cli(&[&cs2_dir_s, &fixture_s, "--golden", &golden_s]);
     assert!(
         !golden_bad.status.success(),
         "golden mismatch must exit non-zero"
@@ -142,6 +129,72 @@ fn bundled_cs2_requires_bundled_flag_and_passes_summary_json_respawn_and_golden(
     assert!(
         diff_err.contains("golden") || diff_err.contains("mismatch") || diff_err.contains('-'),
         "golden mismatch must print diff on stderr, got: {diff_err}"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn bundled_flag_is_required_for_reserved_ids_and_native_workflows() {
+    let tmp = temp_dir("bundled-gate");
+    let plugin_dir = tmp.join("plugin");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    let manifest = serde_json::json!({
+        "schema_version": 1,
+        "id": "cs2",
+        "version": "1.0.0",
+        "game_key": "cs2",
+        "game_name": "Counter-Strike 2",
+        "summary": "Bundled-mode reserved-id fixture",
+        "default_enabled": false,
+        "recording_mode": "replays_only",
+        "executable_names": ["cs2.exe"],
+        "telemetry_source": "cs2_gsi",
+        "entry": "transform.js",
+        "remote_image_origins": [],
+        "assets": {},
+        "presentation": { "on_enable_workflow": "cs2_gsi_prompt_on_enable" }
+    });
+    fs::write(
+        plugin_dir.join("clipline-plugin.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("transform.js"),
+        r#"
+function createPlugin() {
+  return {
+    init() { return {}; },
+    step(prev, _payload, _meta) { return { state: prev, outputs: [] }; }
+  };
+}
+"#,
+    )
+    .unwrap();
+
+    let plugin_s = plugin_dir.to_string_lossy().into_owned();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/cs2/casual-round.jsonl");
+    let fixture_s = fixture.to_string_lossy().into_owned();
+
+    // Without --bundled, a reserved built-in id plus native workflows must fail validation.
+    let rejected = run_cli(&[&plugin_s, &fixture_s]);
+    assert!(
+        !rejected.status.success(),
+        "reserved-id manifest should fail LocalUnreviewed validation without --bundled"
+    );
+    let rej_err = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        rej_err.contains("reserved") || rej_err.contains("manifest"),
+        "expected actionable manifest error, got stderr: {rej_err}"
+    );
+
+    // With --bundled, the runner applies bundled first-party trust.
+    let accepted = run_cli(&[&plugin_s, &fixture_s, "--bundled"]);
+    assert!(
+        accepted.status.success(),
+        "bundled-mode run failed: {}",
+        String::from_utf8_lossy(&accepted.stderr)
     );
     let _ = fs::remove_dir_all(&tmp);
 }

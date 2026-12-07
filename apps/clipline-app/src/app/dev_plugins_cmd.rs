@@ -57,7 +57,6 @@ pub(crate) struct ActiveDevPluginDto {
 pub(crate) struct DevPluginStateDto {
     pub(crate) enabled: bool,
     pub(crate) folder: Option<String>,
-    pub(crate) override_bundled_cs2: bool,
     pub(crate) status: String,
     pub(crate) active: Option<ActiveDevPluginDto>,
     pub(crate) pending_approval: Option<PendingDevPluginApprovalDto>,
@@ -111,7 +110,6 @@ pub(crate) fn project_dev_plugin_state(
     DevPluginStateDto {
         enabled: dev_settings.enabled,
         folder: dev_settings.folder.clone(),
-        override_bundled_cs2: dev_settings.override_bundled_cs2,
         status,
         active,
         pending_approval,
@@ -394,18 +392,6 @@ pub(crate) fn dismiss_dev_plugin_approval(
 }
 
 #[tauri::command]
-pub(crate) fn set_dev_override_bundled_cs2(
-    app: AppHandle,
-    state: State<RuntimeState>,
-    override_bundled_cs2: bool,
-) -> Result<DevPluginStateDto, String> {
-    run_dev_plugin_transaction(&app, &state, |dev, _mgr, _settings| {
-        dev.override_bundled_cs2 = override_bundled_cs2;
-        Ok(true)
-    })
-}
-
-#[tauri::command]
 pub(crate) fn remove_dev_plugin(
     app: AppHandle,
     state: State<RuntimeState>,
@@ -508,7 +494,6 @@ mod tests {
             &mut mgr,
             |dev, _, _| {
                 dev.enabled = true;
-                dev.override_bundled_cs2 = true;
                 dev.folder = Some(dir.to_string_lossy().into_owned());
                 Ok(true)
             },
@@ -584,7 +569,8 @@ mod tests {
         assert_eq!(active_cs2_owner, "cmd_test_cs2");
         assert!(dto2.active.as_ref().unwrap().unreviewed_local);
 
-        // 5. Permission growth on Reload pauses in PendingApproval, then Dismiss restores bundled CS2.
+        // 5. Permission growth on Reload pauses in PendingApproval, then Dismiss
+        //    falls back to the native-only registry.
         manifest["remote_image_origins"] = serde_json::json!(["https://cdn.example.com"]);
         fs::write(
             dir.join("clipline-plugin.json"),
@@ -597,7 +583,7 @@ mod tests {
             |_, _, _| Ok(true),
             |_| Ok(()),
             |reg| {
-                assert_eq!(reg.owner_for_executable("cs2.exe"), Some("cs2"));
+                assert_eq!(reg.owner_for_executable("cs2.exe"), None);
             },
         )
         .unwrap();
@@ -613,14 +599,14 @@ mod tests {
             },
             |_| Ok(()),
             |reg| {
-                assert_eq!(reg.owner_for_executable("cs2.exe"), Some("cs2"));
+                assert_eq!(reg.owner_for_executable("cs2.exe"), None);
             },
         )
         .unwrap();
         settings.games.dev_plugin = dev4;
         assert_eq!(dto4.status, "unconfigured");
 
-        // 6. Remove clears folder and approved_permissions and keeps bundled CS2 active.
+        // 6. Remove clears folder and approved_permissions and leaves no cs2.exe owner.
         let (dev5, dto5, _) = apply_dev_plugin_mutation_core(
             &settings,
             &mut mgr,
@@ -631,7 +617,7 @@ mod tests {
             },
             |_| Ok(()),
             |reg| {
-                assert_eq!(reg.owner_for_executable("cs2.exe"), Some("cs2"));
+                assert_eq!(reg.owner_for_executable("cs2.exe"), None);
             },
         )
         .unwrap();
@@ -684,7 +670,6 @@ mod tests {
         let mut settings = AppSettings::default();
         settings.games.auto_detect = true;
         settings.games.dev_plugin.enabled = true;
-        settings.games.dev_plugin.override_bundled_cs2 = true;
         settings.games.dev_plugin.folder = Some(dir.to_string_lossy().into_owned());
         settings.games.plugins.insert(
             "revoke_test_cs2".into(),
@@ -807,7 +792,6 @@ mod tests {
 
         let mut settings = AppSettings::default();
         settings.games.dev_plugin.enabled = true;
-        settings.games.dev_plugin.override_bundled_cs2 = true;
         settings.games.dev_plugin.folder = Some(dir.to_string_lossy().into_owned());
 
         let mut mgr = DevPluginManager::new();

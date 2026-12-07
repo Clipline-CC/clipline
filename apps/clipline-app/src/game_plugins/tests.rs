@@ -813,8 +813,7 @@ fn dynamic_registry_routes_cs2_gsi_to_whichever_producer_owns_cs2_exe() {
 
 #[test]
 fn typed_presentation_projection_preserves_league_osu_golden_keys_and_projects_worker_cs2() {
-    let mut worker = test_cs2_worker_plugin();
-    worker.manifest.presentation = None;
+    let worker = test_cs2_worker_plugin();
     let reg = GameRegistry::build_with_workers(default_native_profiles(), vec![worker])
         .expect("catalog registry with an external worker");
     let serialized_catalog = serde_json::to_value(reg.catalog()).expect("catalog serializes");
@@ -867,7 +866,13 @@ fn typed_presentation_projection_preserves_league_osu_golden_keys_and_projects_w
         .expect("cs2 catalog entry");
     assert_eq!(cs2["presentation"]["event_rail"]["enabled"], true);
     assert_eq!(cs2["presentation"]["event_rail"]["title"], "Match events");
-    assert_eq!(cs2["presentation"]["settings_tabs"][0]["id"], "cs2_gsi");
+    let cs2_tabs: Vec<&str> = cs2["presentation"]["settings_tabs"]
+        .as_array()
+        .expect("cs2 settings_tabs")
+        .iter()
+        .map(|tab| tab["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(cs2_tabs, vec!["general", "cs2_gsi"]);
 }
 
 #[test]
@@ -1080,8 +1085,7 @@ fn bundled_and_native_manifests_declare_declarative_settings_tabs() {
 
 #[test]
 fn league_and_cs2_manifests_declare_search_facets_in_serialized_catalog() {
-    let mut worker = test_cs2_worker_plugin();
-    worker.manifest.presentation = None;
+    let worker = test_cs2_worker_plugin();
     let reg = GameRegistry::build_with_workers(default_native_profiles(), vec![worker])
         .expect("registry with external cs2 worker");
     let serialized = serde_json::to_value(reg.catalog()).expect("catalog serializes");

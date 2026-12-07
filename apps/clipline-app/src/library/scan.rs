@@ -1032,11 +1032,13 @@ mod tests {
                 assert_eq!(summary.interval_count, 1);
                 assert!(summary.has_detail);
                 assert_eq!(summary.facets.len(), 1);
+                // No producer asset policy ships in this binary, so `asset:` refs
+                // fall back to the glyph instead of resolving to bytes.
                 assert!(summary
                     .card
                     .as_ref()
                     .and_then(|c| c.icon_ref.as_deref())
-                    .is_some_and(|u| u.starts_with("data:image/png;base64,")));
+                    .is_none());
             }
 
             let detail = load_clip_markers_detail(&first_clip).expect("detail loaded");
@@ -1099,7 +1101,7 @@ mod tests {
         }
 
         #[test]
-        fn get_clip_markers_blocks_native_cdns_and_unsafe_urls_on_cs2_sidecars() {
+        fn get_clip_markers_blocks_native_cdns_unsafe_urls_and_uninstalled_assets_on_cs2_sidecars() {
             let dir = TestDir::new("clipline-library", "cs2-asset-sanitization");
             let media = dir.path().join("media");
             std::fs::create_dir_all(&media).unwrap();
@@ -1148,10 +1150,10 @@ mod tests {
             let detail = load_clip_markers_detail(&clip).expect("detail");
             let v1 = detail.plugin_data_v1.expect("v1");
             assert_eq!(v1.kinds["kill"].icon_ref, None, "League CDN blocked for CS2");
-            assert!(v1.kinds["bomb"]
-                .icon_ref
-                .as_deref()
-                .is_some_and(|u| u.starts_with("data:image/png;base64,")));
+            assert_eq!(
+                v1.kinds["bomb"].icon_ref, None,
+                "uninstalled producers resolve no asset: refs (glyph fallback)"
+            );
             assert_eq!(v1.intervals[0].image_ref, None, "osu! CDN blocked for CS2");
             assert_eq!(v1.intervals[0].url, None, "javascript: URL blocked");
         }
