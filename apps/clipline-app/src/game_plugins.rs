@@ -677,6 +677,7 @@ fn worker_trust_rank(trust: PluginTrust) -> u8 {
 /// The returned map is keyed by producer id and holds the first conflict seen
 /// for that id, so a same-id shadow entry describes the instance that lost.
 fn filter_worker_plugins(
+    native_profiles: &[GamePlugin],
     workers: Vec<WorkerPluginPackage>,
 ) -> (Vec<WorkerPluginPackage>, BTreeMap<String, WorkerPluginConflict>) {
     let mut ordered: Vec<(usize, WorkerPluginPackage)> = workers.into_iter().enumerate().collect();
@@ -686,6 +687,15 @@ fn filter_worker_plugins(
     let mut conflicts: BTreeMap<String, WorkerPluginConflict> = BTreeMap::new();
     let mut id_owners: BTreeMap<String, String> = BTreeMap::new();
     let mut exe_owners: BTreeMap<String, String> = BTreeMap::new();
+
+    for native in native_profiles {
+        id_owners.insert(native.id().to_ascii_lowercase(), native.id().to_string());
+        for exe in native.manifest.window_match.all_exe_names() {
+            exe_owners
+                .entry(exe.trim().to_ascii_lowercase())
+                .or_insert_with(|| native.id().to_string());
+        }
+    }
 
     for (_, pkg) in ordered {
         let producer_id = pkg.manifest.id.clone();
@@ -818,7 +828,7 @@ impl GameRegistry {
         native_profiles: Vec<GamePlugin>,
         workers: Vec<WorkerPluginPackage>,
     ) -> Result<Self, String> {
-        let (accepted, conflicts) = filter_worker_plugins(workers);
+        let (accepted, conflicts) = filter_worker_plugins(&native_profiles, workers);
         let mut registry = Self::build(native_profiles, accepted)?;
         registry.worker_conflicts = conflicts;
         Ok(registry)

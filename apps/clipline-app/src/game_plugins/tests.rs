@@ -664,14 +664,20 @@ fn build_with_workers_keeps_valid_plugins_and_reports_per_plugin_conflicts() {
     reserved.manifest.id = CS2_ID.into();
     reserved.manifest.presentation = None;
 
-    // Duplicate executable claim: rejected, first claimant keeps it.
+    // Duplicate executable claim against another worker: rejected, first claimant keeps it.
     let mut duplicate_exe = test_cs2_worker_plugin();
     duplicate_exe.manifest.id = "cs2_fork".into();
     duplicate_exe.manifest.presentation = None;
 
+    // Native executable collision (osu!.exe): rejected into worker_conflicts without failing build_with_workers.
+    let mut native_exe_clash = test_cs2_worker_plugin();
+    native_exe_clash.manifest.id = "osu_impostor".into();
+    native_exe_clash.manifest.executable_names = vec!["osu!.exe".into()];
+    native_exe_clash.manifest.presentation = None;
+
     let reg = GameRegistry::build_with_workers(
         default_native_profiles(),
-        vec![primary, obs_bridge, reserved, duplicate_exe],
+        vec![primary, obs_bridge, reserved, duplicate_exe, native_exe_clash],
     )
     .expect("per-plugin filtering must never take down the registry");
 
@@ -680,9 +686,11 @@ fn build_with_workers_keeps_valid_plugins_and_reports_per_plugin_conflicts() {
         reg.owner_for_executable("cs2_obs_bridge.exe"),
         Some("cs2_obs_bridge")
     );
+    assert_eq!(reg.owner_for_executable("osu!.exe"), Some(OSU_ID));
     assert!(reg.worker_plugin("clipline_cs2").is_some());
     assert!(reg.worker_plugin("cs2_obs_bridge").is_some());
     assert!(reg.worker_plugin("cs2_fork").is_none());
+    assert!(reg.worker_plugin("osu_impostor").is_none());
 
     match reg.worker_conflicts().get(CS2_ID) {
         Some(WorkerPluginConflict::Invalid { message }) => {
@@ -699,7 +707,16 @@ fn build_with_workers_keeps_valid_plugins_and_reports_per_plugin_conflicts() {
         }
         other => panic!("expected duplicate executable conflict, got {other:?}"),
     }
-    assert_eq!(reg.worker_conflicts().len(), 2);
+    match reg.worker_conflicts().get("osu_impostor") {
+        Some(WorkerPluginConflict::DuplicateExecutable {
+            executable, owner, ..
+        }) => {
+            assert_eq!(executable, "osu!.exe");
+            assert_eq!(owner, OSU_ID);
+        }
+        other => panic!("expected native executable conflict, got {other:?}"),
+    }
+    assert_eq!(reg.worker_conflicts().len(), 3);
     assert_eq!(reg.profiles().len(), 4, "league, osu, and two workers");
 }
 
