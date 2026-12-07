@@ -131,7 +131,7 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
     let t0 = Instant::now();
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
-            package: game_plugins::bundled_cs2_worker_plugin(),
+            package: game_plugins::test_cs2_worker_plugin(),
             detection_generation: 42,
             recording_t0: t0,
             worker_location: WorkerLocation::Found(worker_exe),
@@ -251,7 +251,7 @@ fn stale_and_menu_generation_gsi_payloads_are_ignored() {
     let t0 = Instant::now();
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
-            package: game_plugins::bundled_cs2_worker_plugin(),
+            package: game_plugins::test_cs2_worker_plugin(),
             detection_generation: 10,
             recording_t0: t0,
             worker_location: WorkerLocation::Found(find_built_worker_exe()),
@@ -305,7 +305,7 @@ fn flood_caps_per_tick_drain_at_8_drops_excess_and_resets_cs2_diffing_without_ph
 
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
-            package: game_plugins::bundled_cs2_worker_plugin(),
+            package: game_plugins::test_cs2_worker_plugin(),
             detection_generation: 1,
             recording_t0: t0,
             worker_location: WorkerLocation::Found(worker_exe.clone()),
@@ -402,7 +402,7 @@ fn plugin_session_survives_startup_resize_with_open_interval_and_reanchors_clean
     let spawns_count = Arc::clone(&spawns);
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
-            package: game_plugins::bundled_cs2_worker_plugin(),
+            package: game_plugins::test_cs2_worker_plugin(),
             detection_generation: 1,
             recording_t0: t0,
             worker_location: WorkerLocation::Found(find_built_worker_exe()),
@@ -521,7 +521,7 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
 
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
-            package: game_plugins::bundled_cs2_worker_plugin(),
+            package: game_plugins::test_cs2_worker_plugin(),
             detection_generation: 1,
             recording_t0: t0,
             worker_location: WorkerLocation::Found(PathBuf::from("mock-worker.exe")),
@@ -685,7 +685,7 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
 
 #[test]
 fn timeout_and_tripped_circuit_breaker_set_partial_true_without_stalling_capture() {
-    let mut pkg = game_plugins::bundled_cs2_worker_plugin();
+    let mut pkg = game_plugins::test_cs2_worker_plugin();
     pkg.bundle_js = r#"
 function createPlugin() {
   return {
@@ -782,7 +782,7 @@ fn missing_worker_surfaces_unavailable_diagnostic_while_saves_continue() {
     let t0 = Instant::now();
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
-            package: game_plugins::bundled_cs2_worker_plugin(),
+            package: game_plugins::test_cs2_worker_plugin(),
             detection_generation: 1,
             recording_t0: t0,
             worker_location: WorkerLocation::Missing {
@@ -1142,7 +1142,7 @@ fn pending_save_retains_original_window_when_startup_resize_happens_before_step_
 
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
-            package: game_plugins::bundled_cs2_worker_plugin(),
+            package: game_plugins::test_cs2_worker_plugin(),
             detection_generation: 1,
             recording_t0: t0,
             worker_location: WorkerLocation::Found(PathBuf::from("mock-worker.exe")),
@@ -1383,7 +1383,7 @@ fn gsi_host_stop_does_not_block_on_unauthenticated_partial_connection() {
 
 #[test]
 fn plugin_driver_delivers_settings_json_in_init_and_retains_on_respawn() {
-    let mut pkg = game_plugins::bundled_cs2_worker_plugin();
+    let mut pkg = game_plugins::test_cs2_worker_plugin();
     // Tiny real-worker plugin that echoes `ctx.settings` into a marker label on
     // normal ticks, and triggers a timeout crash on `event.crash === true` so
     // the supervisor respawns a fresh worker and re-sends Init with settings_json.
@@ -1603,9 +1603,11 @@ fn cs2_gsi_host_drops_pre_swap_queued_posts_and_only_attaches_for_cs2_exe() {
     host.detach_all_consumers();
 
     // Verify a multi-exe plugin matched on a non-cs2 executable does NOT attach to GSI.
+    let mut cs2_pkg = game_plugins::test_cs2_worker_plugin();
+    cs2_pkg.manifest.executable_names = vec!["cs2.exe".into(), "other_launcher.exe".into()];
     let t0 = Instant::now();
-    let non_cs2_ctrl = PluginSessionController::start_for_active_game(
-        game_plugins::CS2_ID,
+    let non_cs2_ctrl = PluginSessionController::start_for_package(
+        cs2_pkg,
         Some("other_launcher.exe"),
         99,
         t0,
@@ -1614,7 +1616,7 @@ fn cs2_gsi_host_drops_pre_swap_queued_posts_and_only_attaches_for_cs2_exe() {
         None,
         None,
     )
-    .expect("cs2 worker exists in default registry");
+    .expect("cs2 worker controller");
     // Send a live POST now; because non_cs2_ctrl matched other_launcher.exe, it must
     // NOT be attached as a GSI consumer and must record zero markers/intervals.
     assert!(
@@ -1728,15 +1730,13 @@ function createPlugin(ctx) {
     std::fs::write(plugin_dir.join("transform.js"), bundle_js).unwrap();
 
     // 2. Load via production folder loader, approve, and build isolated registry.
-    let loaded = crate::dev_plugins::load_local_plugin_folder(&plugin_dir, true, None)
+    let loaded = crate::dev_plugins::load_local_plugin_folder(&plugin_dir, None)
         .expect("load local volunteer plugin folder");
-    let reg = game_plugins::GameRegistry::build_with_dev_override(
+    let reg = game_plugins::GameRegistry::build_with_workers(
         game_plugins::default_native_profiles(),
-        vec![game_plugins::bundled_cs2_worker_plugin()],
-        Some(loaded.package.clone()),
-        true,
+        vec![loaded.package.clone()],
     )
-    .expect("build override registry");
+    .expect("build external worker registry");
 
     // 3. Detect cs2.exe (second in executable_names) through production detector!
     let mut game_settings = crate::settings::GameSettings::default();

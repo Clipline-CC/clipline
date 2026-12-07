@@ -1060,7 +1060,7 @@ mod tests {
     fn settings_restart_delivers_submitted_plugin_config_not_stale_inner_config() {
         let mut old_settings = AppSettings::default();
         old_settings.games.plugins.insert(
-            "cs2".into(),
+            crate::game_identity::OSU_ID.into(),
             crate::settings::GamePluginSettings {
                 enabled: true,
                 recording_mode: GameRecordingMode::ReplaysOnly,
@@ -1071,7 +1071,7 @@ mod tests {
                 )]),
             },
         );
-        let active_cs2 = detected_built_in_game("cs2", "Counter-Strike 2", 42);
+        let active_game = detected_built_in_game(crate::game_identity::OSU_ID, "osu!", 42);
         let mut inner = RuntimeInner {
             tx: None,
             recorder: None,
@@ -1084,7 +1084,7 @@ mod tests {
             manual_full_session_desired: false,
             settings: old_settings.clone(),
             lol_url: None,
-            active_game: Some(active_cs2),
+            active_game: Some(active_game),
             osu_title_events: Vec::new(),
             last_save_request: None,
             decodable_codecs: vec![service::Codec::H264],
@@ -1103,7 +1103,7 @@ mod tests {
         next_settings
             .games
             .plugins
-            .get_mut("cs2")
+            .get_mut(crate::game_identity::OSU_ID)
             .unwrap()
             .config
             .insert("version".into(), serde_json::json!("config_b"));

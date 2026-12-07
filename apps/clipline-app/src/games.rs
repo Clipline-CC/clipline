@@ -108,6 +108,20 @@ pub(crate) fn detect_active_game_from_windows_with_steam(
     windows: Vec<CapturableWindow>,
     steam: &mut SteamDetectorState,
 ) -> Option<DetectedGame> {
+    detect_active_game_from_windows_with_steam_in_registry(
+        settings,
+        windows,
+        steam,
+        &game_plugins::registry(),
+    )
+}
+
+pub(crate) fn detect_active_game_from_windows_with_steam_in_registry(
+    settings: &GameSettings,
+    windows: Vec<CapturableWindow>,
+    steam: &mut SteamDetectorState,
+    registry: &game_plugins::GameRegistry,
+) -> Option<DetectedGame> {
     // The Steam preference only lasts while the fallback owns the capture;
     // a built-in or custom game taking over (or detection turning off)
     // clears it so it cannot resurrect an old Steam window later.
@@ -115,7 +129,7 @@ pub(crate) fn detect_active_game_from_windows_with_steam(
         steam.current_app_id = None;
         return None;
     }
-    if let Some(game) = detect_built_in_game_from_windows(settings, &windows) {
+    if let Some(game) = detect_built_in_game_from_windows_in_registry(settings, &windows, registry) {
         steam.current_app_id = None;
         return Some(game);
     }
@@ -483,13 +497,6 @@ pub fn built_in_game_still_configured_for_exe_in_registry(
                         .all_exe_names()
                         .any(|candidate| candidate.eq_ignore_ascii_case(exe_trimmed))
             })
-}
-
-fn detect_built_in_game_from_windows(
-    settings: &GameSettings,
-    windows: &[CapturableWindow],
-) -> Option<DetectedGame> {
-    detect_built_in_game_from_windows_in_registry(settings, windows, &game_plugins::registry())
 }
 
 pub(crate) fn detect_built_in_game_from_windows_in_registry(
@@ -1800,7 +1807,16 @@ mod tests {
     }
 
     #[test]
-    fn bundled_cs2_plugin_beats_custom_and_steam_and_clamps_replays_only() {
+    fn external_cs2_worker_beats_custom_and_steam_and_clamps_replays_only() {
+        let mut cs2_pkg = crate::game_plugins::test_cs2_worker_plugin();
+        cs2_pkg.manifest.presentation = None;
+        let registry = crate::game_plugins::GameRegistry::build_with_workers(
+            crate::game_plugins::default_native_profiles(),
+            vec![cs2_pkg],
+        )
+        .expect("external cs2 worker registry");
+        let producer_id = "clipline_cs2";
+
         let catalog = crate::game_discovery::SteamLaunchCatalog {
             apps: vec![crate::game_discovery::SteamLaunchApp::new(
                 730,
@@ -1829,7 +1845,7 @@ mod tests {
             ..GameSettings::default()
         };
         settings.plugins.insert(
-            crate::game_plugins::CS2_ID.into(),
+            producer_id.into(),
             crate::settings::GamePluginSettings {
                 enabled: true,
                 recording_mode: GameRecordingMode::FullSession,
@@ -1845,25 +1861,24 @@ mod tests {
             Some(r"C:\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe"),
         );
 
-        let detected = super::detect_active_game_from_windows_with_steam(
+        let detected = super::detect_active_game_from_windows_with_steam_in_registry(
             &settings,
             vec![cs2_win.clone()],
             &mut steam,
+            &registry,
         )
         .expect("cs2 detected");
-        assert_eq!(detected.identity.plugin_id(), Some(crate::game_plugins::CS2_ID));
+        assert_eq!(detected.identity.plugin_id(), Some(producer_id));
+        assert_eq!(detected.identity.session_game_id(), "cs2");
         assert_eq!(detected.recording_mode, GameRecordingMode::ReplaysOnly);
 
         // If the CS2 plugin is disabled, custom game wins over Steam.
-        settings
-            .plugins
-            .get_mut(crate::game_plugins::CS2_ID)
-            .unwrap()
-            .enabled = false;
-        let detected = super::detect_active_game_from_windows_with_steam(
+        settings.plugins.get_mut(producer_id).unwrap().enabled = false;
+        let detected = super::detect_active_game_from_windows_with_steam_in_registry(
             &settings,
             vec![cs2_win.clone()],
             &mut steam,
+            &registry,
         )
         .expect("custom cs2 fallback");
         assert_eq!(detected.identity.id(), "custom-cs2");
@@ -1871,10 +1886,11 @@ mod tests {
         // If both CS2 plugin and custom rule are disabled, Steam does not revive
         // the disabled CS2 plugin, while an unrelated Steam game is still detected.
         settings.custom_games[0].enabled = false;
-        assert!(super::detect_active_game_from_windows_with_steam(
+        assert!(super::detect_active_game_from_windows_with_steam_in_registry(
             &settings,
             vec![cs2_win],
             &mut steam,
+            &registry,
         )
         .is_none());
 
@@ -1885,10 +1901,11 @@ mod tests {
             "Friendslop.exe",
             Some(r"C:\Steam\steamapps\common\Friendslop\Friendslop.exe"),
         );
-        let detected = super::detect_active_game_from_windows_with_steam(
+        let detected = super::detect_active_game_from_windows_with_steam_in_registry(
             &settings,
             vec![other_win],
             &mut other_steam,
+            &registry,
         )
         .expect("unrelated steam game fallback");
         assert_eq!(detected.identity.id(), "steam-427520");
@@ -1896,7 +1913,7 @@ mod tests {
 
     #[test]
     fn local_plugin_detection_matches_second_exe_without_panic_and_isolates_settings() {
-        let mut local_pkg = crate::game_plugins::bundled_cs2_worker_plugin();
+        let mut local_pkg = crate::game_plugins::test_cs2_worker_plugin();
         local_pkg.trust = clipline_plugin_protocol::PluginTrust::LocalUnreviewed;
         local_pkg.manifest.id = "volunteer_cs2_tracker".into();
         local_pkg.manifest.game_key = crate::game_identity::CS2_ID.into();
@@ -1906,13 +1923,11 @@ mod tests {
         local_pkg.manifest.executable_names = vec!["other_launcher.exe".into(), "cs2.exe".into()];
         local_pkg.manifest.presentation = None;
 
-        let reg = crate::game_plugins::GameRegistry::build_with_dev_override(
+        let reg = crate::game_plugins::GameRegistry::build_with_workers(
             crate::game_plugins::default_native_profiles(),
-            vec![crate::game_plugins::bundled_cs2_worker_plugin()],
-            Some(local_pkg),
-            true,
+            vec![local_pkg],
         )
-        .expect("override registry");
+        .expect("external cs2 worker registry");
 
         let cs2_win = window(
             42,

@@ -140,7 +140,7 @@ fn real_child_handshake_step_and_clean_shutdown() {
 fn real_worker_cs2_casual_round_replay_with_forced_kills_and_respawns_is_byte_identical() {
     let root = workspace_root();
     let bundle_js =
-        std::fs::read_to_string(root.join("apps/clipline-app/plugin-seeds/cs2/transform.js"))
+        std::fs::read_to_string(root.join("crates/clipline-plugin-runtime/tests/fixtures/cs2_v1_plugin/transform.js"))
             .expect("read cs2 transform.js");
     let fixture = std::fs::read_to_string(
         root.join("crates/clipline-plugin-runtime/tests/fixtures/cs2/casual-round.jsonl"),

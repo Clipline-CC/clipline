@@ -296,6 +296,16 @@ Once M2 proves the worker and CS2 end-to-end, M3 generalizes all six host-render
 
 ---
 
+### 6a. Addendum — Developer-Mode GitHub Plugin Install
+
+Developer Mode also installs plugins directly from a public GitHub repository URL (`https://github.com/<owner>/<repo>`). This is a **Developer Mode-only** path: it stays behind the same explicit opt-in toggle as local-folder loading, every install or update performs full **explicit permission approval** (connectors, executables, telemetry sources, remote image origins), permission growth on update re-prompts, and installed plugins keep the permanent **"Unreviewed"** badge. It does not replace the curated signed registry, which still governs any non-Developer-Mode distribution.
+
+- **Identity:** the external CS2 plugin is `clipline_cs2` with `game_key: "cs2"`, keeping the `cs2_gsi` telemetry source, the host-owned `Setup` tab, and the `games.cs2_gsi` settings key distinct. `validate_plugin_id` additionally rejects Windows reserved device names (`con`, `prn`, `aux`, `nul`, `com1`..`com9`, `lpt1`..`lpt9`) so plugin ids are always safe directory and icon-cache file names.
+- **Source-bound identity:** an installed record keeps GitHub's immutable numeric `repo_id`, `full_name`, pinned 40-hex `commit_sha`, version, version directory, `content_sha256`, and the approved `PluginPermissionSnapshot`. Fresh installs are default-disabled, and removal deletes `games.plugins.<producer_id>` so a later plugin reusing that id cannot inherit stale `enabled: true` or config.
+- **Isolation rests on Boa having no I/O, not on AppContainer.** Untrusted plugin JS still runs only inside `clipline-plugin-host.exe` behind the hardened Boa `Context`: a rejecting `ModuleLoader`, no ambient filesystem or network bindings, host-supplied state, and Job Object + watchdog containment. All GitHub/registry HTTP, zip extraction, and file writes happen host-side in Rust — never in plugin JS. **AppContainer** remains deferred to the signed registry (section 7); it is *not* what makes GitHub-installed Developer Mode plugins safe, so no AppContainer claims are made for this path.
+
+---
+
 ### 7. Demand-Gated Expansion (M5 — Only After Real Consumers Exist)
 
 The following capabilities are **explicitly deferred** until real demand justifies their maintenance and security cost:

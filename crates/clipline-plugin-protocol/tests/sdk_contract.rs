@@ -9,10 +9,10 @@ use clipline_events::{
     PLUGIN_DATA_SCHEMA_VERSION_V1,
 };
 use clipline_plugin_protocol::{
-    HostPresentationCapabilities, PluginTrust, StepOutputOp, WorkerPluginManifest, CS2_ID,
-    MAX_BUNDLE_BYTES, MAX_CONSOLE_ENTRIES_PER_STEP, MAX_CONSOLE_MESSAGE_BYTES, MAX_EVENT_BYTES,
-    MAX_INIT_FRAME_BYTES, MAX_OUTPUTS_PER_STEP, MAX_STATE_BYTES, MAX_STEP_FRAME_BYTES,
-    PROTOCOL_VERSION,
+    reserved_built_in_id, HostPresentationCapabilities, PluginTrust, StepOutputOp,
+    WorkerPluginManifest, CS2_ID, HOST_RESERVED_CS2_GSI_TAB_ID, MAX_BUNDLE_BYTES,
+    MAX_CONSOLE_ENTRIES_PER_STEP, MAX_CONSOLE_MESSAGE_BYTES, MAX_EVENT_BYTES, MAX_INIT_FRAME_BYTES,
+    MAX_OUTPUTS_PER_STEP, MAX_STATE_BYTES, MAX_STEP_FRAME_BYTES, PROTOCOL_VERSION,
 };
 
 fn repo_root() -> PathBuf {
@@ -292,26 +292,36 @@ fn dts_matches_protocol_constants_and_wire_contracts() {
 }
 
 #[test]
-fn parity_fixtures_validate_bundled_cs2_and_volunteer_quickstart_manifests() {
-    // Bundled CS2 manifest passes BundledFirstParty and fails LocalUnreviewed.
+fn parity_fixtures_validate_external_cs2_fixture_and_volunteer_quickstart_manifests() {
+    // The frozen external CS2 fixture validates as an unreviewed local plugin and
+    // leaves the host-owned CS2 Setup tab to the host instead of declaring it.
     let cs2_manifest_raw = std::fs::read_to_string(
-        repo_root().join("apps/clipline-app/plugin-seeds/cs2/clipline-plugin.json"),
+        repo_root().join("crates/clipline-plugin-runtime/tests/fixtures/cs2_v1_plugin/clipline-plugin.json"),
     )
-    .expect("read bundled cs2 manifest");
-    WorkerPluginManifest::from_json(
+    .expect("read frozen cs2 fixture manifest");
+    let cs2_manifest = WorkerPluginManifest::from_json(
         &cs2_manifest_raw,
-        PluginTrust::BundledFirstParty,
-        &HostPresentationCapabilities::for_first_party(CS2_ID),
+        PluginTrust::LocalUnreviewed,
+        &HostPresentationCapabilities::none_for_local(),
     )
-    .expect("bundled cs2 manifest must validate under BundledFirstParty");
+    .expect("frozen external cs2 fixture must validate under LocalUnreviewed");
+    assert_eq!(cs2_manifest.id, "clipline_cs2");
+    assert_eq!(cs2_manifest.game_key, CS2_ID);
+    assert!(!reserved_built_in_id(&cs2_manifest.id).is_some());
+    let presentation = cs2_manifest
+        .presentation
+        .as_ref()
+        .expect("external cs2 fixture keeps its own presentation");
     assert!(
-        WorkerPluginManifest::from_json(
-            &cs2_manifest_raw,
-            PluginTrust::LocalUnreviewed,
-            &HostPresentationCapabilities::none_for_local(),
-        )
-        .is_err(),
-        "bundled cs2 manifest must be rejected under LocalUnreviewed (reserved id + native workflows)"
+        presentation.on_enable_workflow.is_none() && presentation.row_notice_provider.is_none(),
+        "host injects the CS2 enable prompt and status provider"
+    );
+    assert!(
+        presentation
+            .settings_tabs
+            .iter()
+            .all(|tab| tab.id != HOST_RESERVED_CS2_GSI_TAB_ID),
+        "host owns the reserved cs2_gsi Setup tab"
     );
 
     // Volunteer quickstart manifest documented in README.md must validate under LocalUnreviewed.

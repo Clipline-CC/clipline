@@ -461,17 +461,56 @@ pub fn ensure_plugin_icon_cached(profile_id: &str, exe_path: &str) {
     }
 }
 
+/// Host-owned CS2 `Setup` tab.
+///
+/// Clipline owns the GSI listener, bearer token, and `.cfg` writer, so this
+/// declarative UI lives in host code. An approved external `cs2_gsi` plugin gets
+/// it injected; no plugin manifest can supply or override it.
+const HOST_CS2_GSI_SETUP_TAB_JSON: &str = r#"{
+  "id": "cs2_gsi",
+  "label": "Setup",
+  "status_provider": "cs2_gsi_status",
+  "controls": [
+    {
+      "type": "info_list",
+      "id": "cs2_gsi_status_info",
+      "label": "Game State Integration",
+      "description": "Counter-Strike 2 reports kills, rounds, and bomb events to Clipline through Valve's Game State Integration. Clipline writes one config file into your CS2 folder; nothing is injected into the game."
+    },
+    {
+      "type": "workflow_action",
+      "id": "cs2_gsi_rebind",
+      "label": "Use a different port",
+      "workflow_action": "cs2_gsi_rebind",
+      "visible_when": "port_in_use"
+    },
+    {
+      "type": "workflow_action",
+      "id": "cs2_gsi_install",
+      "label": "Install",
+      "label_when": { "cfg_current": "Reinstall" },
+      "workflow_action": "cs2_gsi_install",
+      "visible_when": "has_detected_cfg_dirs"
+    },
+    {
+      "type": "workflow_action",
+      "id": "cs2_gsi_browse",
+      "label": "Choose CS2 folder...",
+      "workflow_action": "cs2_gsi_browse_folder"
+    },
+    {
+      "type": "workflow_action",
+      "id": "cs2_gsi_remove",
+      "label": "Remove config",
+      "workflow_action": "cs2_gsi_remove",
+      "visible_when": "has_cfg_path"
+    }
+  ]
+}"#;
+
 fn host_cs2_gsi_setup_tab() -> presentation::SettingsTabDescriptor {
-    let bundled = bundled_cs2_worker_plugin();
-    bundled
-        .manifest
-        .presentation
-        .and_then(|p| {
-            p.settings_tabs
-                .into_iter()
-                .find(|tab| tab.id == clipline_plugin_protocol::HOST_RESERVED_CS2_GSI_TAB_ID)
-        })
-        .expect("bundled CS2 manifest declares host cs2_gsi setup tab")
+    serde_json::from_str(HOST_CS2_GSI_SETUP_TAB_JSON)
+        .expect("host-owned CS2 Setup tab descriptor is valid")
 }
 
 fn inject_host_cs2_setup_presentation(presentation: Option<PresentationManifest>) -> PresentationManifest {
@@ -529,7 +568,11 @@ fn worker_manifest_to_profile_manifest(
         pres.validate(&manifest.id, trust, caps)?;
     }
 
-    let presentation = if is_local && claims_cs2_exe {
+    // Only first-party bundled workers keep their own presentation untouched;
+    // external plugins that actually claim `cs2.exe` (and therefore receive
+    // live CS2 GSI events) get the host Setup tab, enable prompt, and status.
+    let is_first_party_worker = trust == PluginTrust::BundledFirstParty;
+    let presentation = if !is_first_party_worker && claims_cs2_exe {
         Some(inject_host_cs2_setup_presentation(
             manifest.presentation.clone(),
         ))
@@ -585,6 +628,127 @@ impl WorkerPluginPackage {
     }
 }
 
+/// Why a worker plugin was dropped by per-plugin pre-filtering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerPluginConflict {
+    /// The manifest or its presentation failed validation for its assigned trust.
+    Invalid { message: String },
+    /// A higher-precedence plugin already owns this producer id.
+    Shadowed { by: String },
+    /// Another plugin already owns one of this plugin's executables.
+    DuplicateExecutable { executable: String, owner: String },
+}
+
+impl std::fmt::Display for WorkerPluginConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid { message } => f.write_str(message),
+            Self::Shadowed { by } => {
+                write!(f, "plugin is shadowed by higher-precedence plugin {by:?}")
+            }
+            Self::DuplicateExecutable { executable, owner } => write!(
+                f,
+                "duplicate executable registration {executable:?} between {owner:?} and this plugin"
+            ),
+        }
+    }
+}
+
+impl WorkerPluginConflict {
+    /// True when a well-behaved, higher-precedence plugin intentionally replaced
+    /// this one instead of failing it.
+    pub fn is_shadowed(&self) -> bool {
+        matches!(self, Self::Shadowed { .. })
+    }
+}
+
+/// Precedence rank: an active Developer Mode local-folder plugin shadows any
+/// installed copy sharing its producer id or executables.
+fn worker_trust_rank(trust: PluginTrust) -> u8 {
+    match trust {
+        PluginTrust::LocalUnreviewed => 0,
+        PluginTrust::FirstPartyNative | PluginTrust::BundledFirstParty => 1,
+    }
+}
+
+/// Resolve per-plugin conflicts BEFORE building the registry so one invalid or
+/// duplicate worker never takes down the other installed plugins.
+///
+/// Callers pass at most one package per source; ties keep the caller's order.
+/// The returned map is keyed by producer id and holds the first conflict seen
+/// for that id, so a same-id shadow entry describes the instance that lost.
+fn filter_worker_plugins(
+    native_profiles: &[GamePlugin],
+    workers: Vec<WorkerPluginPackage>,
+) -> (Vec<WorkerPluginPackage>, BTreeMap<String, WorkerPluginConflict>) {
+    let mut ordered: Vec<(usize, WorkerPluginPackage)> = workers.into_iter().enumerate().collect();
+    ordered.sort_by_key(|(index, pkg)| (worker_trust_rank(pkg.trust), *index));
+
+    let mut accepted: Vec<WorkerPluginPackage> = Vec::with_capacity(ordered.len());
+    let mut conflicts: BTreeMap<String, WorkerPluginConflict> = BTreeMap::new();
+    let mut id_owners: BTreeMap<String, String> = BTreeMap::new();
+    let mut exe_owners: BTreeMap<String, String> = BTreeMap::new();
+
+    for native in native_profiles {
+        id_owners.insert(native.id().to_ascii_lowercase(), native.id().to_string());
+        for exe in native.manifest.window_match.all_exe_names() {
+            exe_owners
+                .entry(exe.trim().to_ascii_lowercase())
+                .or_insert_with(|| native.id().to_string());
+        }
+    }
+
+    for (_, pkg) in ordered {
+        let producer_id = pkg.manifest.id.clone();
+        let reason = match worker_package_profile(&pkg) {
+            Err(message) => Some(WorkerPluginConflict::Invalid { message }),
+            Ok(_) => match id_owners.get(&producer_id.to_ascii_lowercase()) {
+                Some(owner) => Some(WorkerPluginConflict::Shadowed { by: owner.clone() }),
+                None => pkg.manifest.executable_names.iter().find_map(|exe| {
+                    let executable = exe.trim().to_ascii_lowercase();
+                    exe_owners
+                        .get(&executable)
+                        .map(|owner| WorkerPluginConflict::DuplicateExecutable {
+                            executable,
+                            owner: owner.clone(),
+                        })
+                }),
+            },
+        };
+
+        match reason {
+            Some(reason) => {
+                conflicts.entry(producer_id).or_insert(reason);
+            }
+            None => {
+                id_owners.insert(producer_id.to_ascii_lowercase(), producer_id.clone());
+                for exe in &pkg.manifest.executable_names {
+                    exe_owners
+                        .entry(exe.trim().to_ascii_lowercase())
+                        .or_insert_with(|| producer_id.clone());
+                }
+                accepted.push(pkg);
+            }
+        }
+    }
+
+    (accepted, conflicts)
+}
+
+/// Validate one worker package under its assigned trust and project it into a
+/// game profile, resolving its icon through the host asset policy.
+fn worker_package_profile(pkg: &WorkerPluginPackage) -> Result<GameProfileManifest, String> {
+    let caps = pkg.capabilities();
+    pkg.manifest.validate(pkg.trust, &caps)?;
+    let icon_data_url = pkg
+        .manifest
+        .assets
+        .get("icon")
+        .and_then(|rel| pkg.asset_policy.resolve_asset(rel).ok())
+        .map(|validated| validated.data_url);
+    worker_manifest_to_profile_manifest(&pkg.manifest, pkg.trust, &caps, icon_data_url)
+}
+
 /// Reloadable registry replacing static `PROFILES` and `CATALOG` caches.
 #[derive(Debug, Clone)]
 pub struct GameRegistry {
@@ -592,6 +756,7 @@ pub struct GameRegistry {
     catalog_base: Vec<GamePluginInfo>,
     worker_plugins: BTreeMap<String, WorkerPluginPackage>,
     exe_owners: BTreeMap<String, String>,
+    worker_conflicts: BTreeMap<String, WorkerPluginConflict>,
 }
 
 impl GameRegistry {
@@ -624,8 +789,7 @@ impl GameRegistry {
         }
 
         for pkg in worker_packages {
-            let caps = pkg.capabilities();
-            pkg.manifest.validate(pkg.trust, &caps)?;
+            let profile = worker_package_profile(&pkg)?;
             let id_key = pkg.manifest.id.to_ascii_lowercase();
             if !seen_ids.insert(id_key) {
                 return Err(format!("duplicate game plugin id {:?}", pkg.manifest.id));
@@ -641,15 +805,7 @@ impl GameRegistry {
                     ));
                 }
             }
-            let icon_data_url = pkg
-                .manifest
-                .assets
-                .get("icon")
-                .and_then(|rel| pkg.asset_policy.resolve_asset(rel).ok())
-                .map(|validated| validated.data_url);
-            let manifest =
-                worker_manifest_to_profile_manifest(&pkg.manifest, pkg.trust, &caps, icon_data_url)?;
-            profiles.push(GamePlugin { manifest });
+            profiles.push(GamePlugin { manifest: profile });
             worker_plugins.insert(pkg.manifest.id.clone(), pkg);
         }
 
@@ -659,39 +815,34 @@ impl GameRegistry {
             catalog_base,
             worker_plugins,
             exe_owners,
+            worker_conflicts: BTreeMap::new(),
         })
     }
 
-    pub fn build_with_dev_override(
+    /// Build a registry from native profiles plus every installed worker plugin.
+    ///
+    /// Per-plugin conflicts (invalid manifest, duplicate producer id, duplicate
+    /// executable) are resolved before registration and reported through
+    /// [`Self::worker_conflicts`], so one broken plugin never takes down the
+    /// others. Developer Mode local-folder plugins win over installed copies.
+    pub fn build_with_workers(
         native_profiles: Vec<GamePlugin>,
-        bundled_workers: Vec<WorkerPluginPackage>,
-        dev_plugin: Option<WorkerPluginPackage>,
-        override_bundled_cs2: bool,
+        workers: Vec<WorkerPluginPackage>,
     ) -> Result<Self, String> {
-        let mut workers = bundled_workers;
-        if let Some(pkg) = dev_plugin {
-            if pkg.trust != PluginTrust::LocalUnreviewed {
-                return Err(format!(
-                    "dev plugin {:?} must carry LocalUnreviewed trust",
-                    pkg.manifest.id
-                ));
-            }
-            let claims_cs2 = pkg
-                .manifest
-                .executable_names
-                .iter()
-                .any(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"));
-            if claims_cs2 && override_bundled_cs2 {
-                workers.retain(|existing| existing.manifest.id != crate::game_identity::CS2_ID);
-            }
-            workers.push(pkg);
-        }
-        Self::build(native_profiles, workers)
+        let (accepted, conflicts) = filter_worker_plugins(&native_profiles, workers);
+        let mut registry = Self::build(native_profiles, accepted)?;
+        registry.worker_conflicts = conflicts;
+        Ok(registry)
     }
 
     pub fn default_registry() -> Self {
-        Self::build(default_native_profiles(), vec![bundled_cs2_worker_plugin()])
+        Self::build(default_native_profiles(), Vec::new())
             .expect("default built-in game registry is valid")
+    }
+
+    /// Worker plugins dropped during the last build, keyed by producer id.
+    pub fn worker_conflicts(&self) -> &BTreeMap<String, WorkerPluginConflict> {
+        &self.worker_conflicts
     }
 
     pub fn profiles(&self) -> &[GamePlugin] {
@@ -754,6 +905,15 @@ pub fn registry() -> Arc<GameRegistry> {
 }
 
 pub fn replace_registry(new_registry: GameRegistry) {
+    for (plugin_id, conflict) in new_registry.worker_conflicts() {
+        if !conflict.is_shadowed() {
+            tracing::warn!(
+                event = "worker_plugin_rejected",
+                plugin_id = %plugin_id,
+                reason = %conflict
+            );
+        }
+    }
     let mut guard = registry_lock()
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -785,11 +945,6 @@ pub fn worker_plugin(id: &str) -> Option<WorkerPluginPackage> {
 
 pub(crate) fn asset_policy(id: &str) -> Option<PluginAssetPolicy> {
     registry().asset_policy(id).cloned()
-}
-
-#[cfg(test)]
-pub fn owner_for_executable(exe_name: &str) -> Option<String> {
-    registry().owner_for_executable(exe_name).map(str::to_string)
 }
 
 pub fn plugin_id_for_game_id(game_id: GameId) -> &'static str {
@@ -829,27 +984,36 @@ pub fn spawn_event_source(
     Some(spawn(context))
 }
 
-pub fn bundled_cs2_worker_plugin() -> WorkerPluginPackage {
-    const CS2_MANIFEST_JSON: &str = include_str!("../plugin-seeds/cs2/clipline-plugin.json");
-    const CS2_TRANSFORM_JS: &str = include_str!("../plugin-seeds/cs2/transform.js");
-    const CS2_ICON_PNG: &[u8] = include_bytes!("../plugin-seeds/cs2/assets/icon.png");
+/// Frozen v1.0.0 CS2 worker plugin used only by tests.
+///
+/// The real plugin is installed from GitHub, so `clipline-app` ships zero CS2
+/// plugin code. The fixture lives in `clipline-plugin-runtime`'s test fixtures so
+/// this crate, the runtime suite, and the worker-host suites all exercise one
+/// real transform.
+#[cfg(test)]
+pub(crate) fn test_cs2_worker_plugin() -> WorkerPluginPackage {
+    const MANIFEST_JSON: &str = include_str!(
+        "../../../crates/clipline-plugin-runtime/tests/fixtures/cs2_v1_plugin/clipline-plugin.json"
+    );
+    const TRANSFORM_JS: &str = include_str!(
+        "../../../crates/clipline-plugin-runtime/tests/fixtures/cs2_v1_plugin/transform.js"
+    );
+    const ICON_PNG: &[u8] = include_bytes!(
+        "../../../crates/clipline-plugin-runtime/tests/fixtures/cs2_v1_plugin/assets/icon.png"
+    );
 
-    let cs2_caps = HostPresentationCapabilities::for_first_party(crate::game_identity::CS2_ID);
-    let manifest = WorkerPluginManifest::from_json(
-        CS2_MANIFEST_JSON,
-        PluginTrust::BundledFirstParty,
-        &cs2_caps,
-    )
-    .expect("bundled CS2 plugin manifest is valid");
+    let caps = HostPresentationCapabilities::none_for_local();
+    let manifest =
+        WorkerPluginManifest::from_json(MANIFEST_JSON, PluginTrust::LocalUnreviewed, &caps)
+            .expect("frozen CS2 v1.0.0 test fixture manifest is valid");
     let mut assets = BTreeMap::new();
-    assets.insert("assets/icon.png".to_string(), CS2_ICON_PNG);
-    let asset_policy =
-        PluginAssetPolicy::bundled(assets, manifest.remote_image_origins.clone())
-            .expect("bundled CS2 plugin asset policy is valid");
+    assets.insert("assets/icon.png".to_string(), ICON_PNG);
+    let asset_policy = PluginAssetPolicy::bundled(assets, manifest.remote_image_origins.clone())
+        .expect("frozen CS2 v1.0.0 test fixture asset policy is valid");
     WorkerPluginPackage {
         manifest,
-        bundle_js: CS2_TRANSFORM_JS.to_string(),
-        trust: PluginTrust::BundledFirstParty,
+        bundle_js: TRANSFORM_JS.to_string(),
+        trust: PluginTrust::LocalUnreviewed,
         asset_policy,
     }
 }

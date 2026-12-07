@@ -95,6 +95,9 @@ impl std::fmt::Display for AssetError {
 #[derive(Debug, Clone)]
 pub(crate) enum PluginAssetSource {
     /// Embedded read-only bytes keyed by normalized relative path (`assets/icon.png`).
+    /// Bundled first-party worker plugins no longer ship, so this source exists only
+    /// for the frozen test fixtures.
+    #[cfg(test)]
     Bundled(BTreeMap<String, &'static [u8]>),
     /// Immutable in-memory snapshot of validated local-folder assets captured at
     /// load/approval time (zero disk reads on clip scan, immune to post-load disk edits).
@@ -109,6 +112,7 @@ pub(crate) struct PluginAssetPolicy {
 }
 
 impl PluginAssetPolicy {
+    #[cfg(test)]
     pub(crate) fn bundled(
         assets: BTreeMap<String, &'static [u8]>,
         remote_image_origins: impl IntoIterator<Item = String>,
@@ -185,6 +189,7 @@ impl PluginAssetPolicy {
         }
 
         match &self.source {
+            #[cfg(test)]
             PluginAssetSource::Bundled(map) => {
                 let bytes = map.get(&norm).copied().ok_or(AssetError::NotAllowlisted)?;
                 validate_raster_bytes(bytes)
@@ -1008,12 +1013,15 @@ mod tests {
         let mut bundled = BTreeMap::new();
         bundled.insert(
             "assets/icon.png".to_string(),
-            include_bytes!("../plugin-seeds/cs2/assets/icon.png").as_slice(),
+            include_bytes!(
+                "../../../crates/clipline-plugin-runtime/tests/fixtures/cs2_v1_plugin/assets/icon.png"
+            )
+            .as_slice(),
         );
         // CS2 has empty remote_image_origins.
         let cs2_policy = PluginAssetPolicy::bundled(bundled, []).unwrap();
 
-        // Bundled CS2 PNG icon passes tightened static PNG validator.
+        // Frozen CS2 fixture PNG icon passes the tightened static PNG validator.
         let resolved_icon =
             resolve_plugin_image_ref(Some(&cs2_policy), "asset:assets/icon.png");
         assert!(resolved_icon

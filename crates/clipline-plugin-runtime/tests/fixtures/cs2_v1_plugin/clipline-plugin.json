@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "id": "clipline_cs2",
+  "version": "1.0.0",
+  "game_key": "cs2",
+  "game_name": "Counter-Strike 2",
+  "summary": "Automatic kills, headshots, multikills, bomb events, and round timelines via Valve Game State Integration.",
+  "default_enabled": false,
+  "recording_mode": "replays_only",
+  "executable_names": ["cs2.exe"],
+  "telemetry_source": "cs2_gsi",
+  "entry": "transform.js",
+  "remote_image_origins": [],
+  "assets": {
+    "icon": "assets/icon.png"
+  },
+  "presentation": {
+    "event_rail": {
+      "enabled": true,
+      "title": "Match events"
+    },
+    "search_facets": [
+      {
+        "key": "map",
+        "prefixes": ["map"],
+        "chip_label": "Map",
+        "hint": "Mirage, Inferno, Dust II, …"
+      }
+    ],
+    "settings_tabs": [
+      {
+        "id": "general",
+        "label": "General",
+        "controls": [
+          {
+            "type": "info_list",
+            "id": "cs2_source_info",
+            "label": "Counter-Strike 2",
+            "description": "Kills, rounds, and bomb events arrive through Valve Game State Integration. Clipline writes one config file into your CS2 folder; nothing is injected into the game."
+          }
+        ]
+      }
+    ]
+  }
+}

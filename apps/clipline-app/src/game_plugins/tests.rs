@@ -452,47 +452,360 @@ fn replays_only_profiles_must_default_to_replays_only() {
 }
 
 #[test]
-fn native_profiles_allow_full_session_while_bundled_cs2_is_replays_only() {
+fn default_registry_registers_native_profiles_and_zero_bundled_worker_plugins() {
+    let reg = GameRegistry::default_registry();
+
+    let ids: Vec<&str> = reg.profiles().iter().map(GamePlugin::id).collect();
+    assert_eq!(ids, vec![LEAGUE_OF_LEGENDS_ID, OSU_ID]);
+
+    assert!(reg.worker_plugin(CS2_ID).is_none(), "bundled CS2 is gone");
+    assert!(
+        reg.worker_plugin("clipline_cs2").is_none(),
+        "external CS2 only registers once installed"
+    );
+    assert_eq!(reg.owner_for_executable("cs2.exe"), None);
+    assert!(!reg.has_event_source(Some(CS2_ID)));
+    assert!(reg.worker_conflicts().is_empty());
+}
+
+#[test]
+fn native_profiles_allow_full_session_and_never_claim_replays_only() {
     for plugin in all() {
-        let expected_replays_only = plugin.id() == CS2_ID;
-        assert_eq!(plugin.manifest.replays_only, expected_replays_only, "{}", plugin.id());
-        assert_eq!(plugin.info().replays_only, expected_replays_only, "{}", plugin.id());
+        assert!(
+            !plugin.manifest.replays_only,
+            "{} is a native profile",
+            plugin.id()
+        );
+        assert!(!plugin.info().replays_only, "{}", plugin.id());
+        assert_eq!(
+            plugin.manifest.default_recording_mode,
+            GameRecordingMode::FullSession
+        );
     }
 }
 
 #[test]
-fn bundled_cs2_plugin_is_registered_with_gsi_source_and_validated_icon() {
-    let profile = all()
-        .into_iter()
-        .find(|plugin| plugin.id() == CS2_ID)
-        .expect("bundled cs2 profile registered");
-    let info = profile.info();
+fn host_owned_cs2_setup_tab_matches_the_shipped_gsi_wizard() {
+    let tab = super::host_cs2_gsi_setup_tab();
 
-    assert_eq!(info.name, "Counter-Strike 2");
-    assert!(
-        !info.default_enabled,
-        "CS2 defaults to disabled so enabling it triggers explicit GSI setup"
+    assert_eq!(tab.id, clipline_plugin_protocol::HOST_RESERVED_CS2_GSI_TAB_ID);
+    assert_eq!(tab.label, "Setup");
+    assert_eq!(tab.status_provider.as_deref(), Some("cs2_gsi_status"));
+
+    let kinds: Vec<presentation::SettingsControlKind> =
+        tab.controls.iter().map(|control| control.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            presentation::SettingsControlKind::InfoList,
+            presentation::SettingsControlKind::WorkflowAction,
+            presentation::SettingsControlKind::WorkflowAction,
+            presentation::SettingsControlKind::WorkflowAction,
+            presentation::SettingsControlKind::WorkflowAction,
+        ]
     );
-    assert_eq!(info.default_recording_mode, GameRecordingMode::ReplaysOnly);
-    assert!(info.replays_only);
-    assert!(info.event_markers);
-    assert!(has_event_source(Some(CS2_ID)));
-    assert!(info
+
+    let info = &tab.controls[0];
+    assert_eq!(info.id.as_deref(), Some("cs2_gsi_status_info"));
+    assert_eq!(info.label.as_deref(), Some("Game State Integration"));
+
+    let workflows: Vec<(&str, Option<&str>)> = tab.controls[1..]
+        .iter()
+        .map(|control| {
+            (
+                control.workflow_action.as_deref().unwrap_or_default(),
+                control.visible_when.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        workflows,
+        vec![
+            ("cs2_gsi_rebind", Some("port_in_use")),
+            ("cs2_gsi_install", Some("has_detected_cfg_dirs")),
+            ("cs2_gsi_browse_folder", None),
+            ("cs2_gsi_remove", Some("has_cfg_path")),
+        ]
+    );
+    assert_eq!(
+        tab.controls[2].label_when.get("cfg_current").map(String::as_str),
+        Some("Reinstall")
+    );
+}
+
+#[test]
+fn external_cs2_gsi_worker_gets_host_setup_prompt_status_and_replays_only_clamp() {
+    let mut pkg = test_cs2_worker_plugin();
+    pkg.manifest.default_enabled = true; // must be forced false by host
+    pkg.manifest.recording_mode = clipline_plugin_protocol::ManifestRecordingMode::FullSession;
+    pkg.manifest.executable_names = vec!["cs2_launcher.exe".into(), "cs2.exe".into()];
+    pkg.manifest.presentation = Some(
+        serde_json::from_value(serde_json::json!({
+            "settings_tabs": [{
+                "id": "options",
+                "label": "Options",
+                "controls": [{
+                    "type": "toggle",
+                    "binding": "config.track_aces",
+                    "label": "Track aces"
+                }]
+            }]
+        }))
+        .unwrap(),
+    );
+
+    let reg = GameRegistry::build_with_workers(default_native_profiles(), vec![pkg])
+        .expect("external cs2 worker registry must build without any override flag");
+
+    assert_eq!(reg.owner_for_executable("cs2.exe"), Some("clipline_cs2"));
+    assert_eq!(
+        reg.owner_for_executable("cs2_launcher.exe"),
+        Some("clipline_cs2")
+    );
+    assert!(reg.worker_plugin(CS2_ID).is_none());
+    assert!(reg.worker_conflicts().is_empty());
+
+    let catalog = reg.catalog();
+    let entry = catalog
+        .iter()
+        .find(|entry| entry.id == "clipline_cs2")
+        .expect("external cs2 catalog entry");
+    assert!(entry.unreviewed_local);
+    assert!(!entry.default_enabled, "local plugin must default disabled");
+    assert!(entry.replays_only, "CS2 external plugin must be replays_only");
+    assert_eq!(entry.default_recording_mode, GameRecordingMode::ReplaysOnly);
+    assert!(entry.event_markers);
+    assert!(entry
         .icon
         .as_deref()
         .is_some_and(|icon| icon.starts_with("data:image/png;base64,")));
-    assert_eq!(owner_for_executable("cs2.exe").as_deref(), Some(CS2_ID));
-    assert_eq!(owner_for_executable("CS2.EXE").as_deref(), Some(CS2_ID));
 
-    let pkg = worker_plugin(CS2_ID).expect("bundled cs2 worker package");
-    assert_eq!(pkg.manifest.telemetry_source, CS2_GSI_EVENT_SOURCE);
-    assert!(pkg.manifest.remote_image_origins.is_empty());
-    assert!(pkg.bundle_js.contains("function createPlugin"));
+    let pres = entry.presentation.as_ref().expect("injected presentation");
+    assert_eq!(pres["on_enable_workflow"], "cs2_gsi_prompt_on_enable");
+    assert_eq!(pres["row_notice_provider"], "cs2_gsi_status");
+    let tab_ids: Vec<&str> = pres["settings_tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tab| tab["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(tab_ids, vec!["cs2_gsi", "options"]);
+
+    // WindowMatchRule must match cs2.exe even when it is SECOND in executable_names,
+    // and prefer cs2.exe over a secondary launcher window even if the launcher title is longer.
+    let local_profile = reg
+        .profiles()
+        .iter()
+        .find(|profile| profile.id() == "clipline_cs2")
+        .expect("external profile");
+    let launcher_win = window(
+        88,
+        "Counter-Strike 2 Community Launcher — News & Matchmaking",
+        "cs2_launcher.exe",
+        None,
+    );
+    let cs2_win = window(99, "Counter-Strike 2", "cs2.exe", None);
+    let both_windows = [launcher_win.clone(), cs2_win];
+    let matched = local_profile
+        .match_window(&both_windows)
+        .expect("cs2.exe must match even when second in executable_names");
+    assert_eq!(
+        matched.exe_name, "cs2.exe",
+        "cs2.exe must take priority over a longer-titled secondary executable"
+    );
+    // When cs2.exe is not open, the other approved executable still matches.
+    let launcher_only = [launcher_win];
+    let fallback_matched = local_profile
+        .match_window(&launcher_only)
+        .expect("secondary approved executable matches when cs2.exe is absent");
+    assert_eq!(fallback_matched.exe_name, "cs2_launcher.exe");
+
+    // A cs2_gsi worker that does NOT claim cs2.exe cannot receive live GSI from the
+    // recorder, so the host must not inject the CS2 Setup tab or enable prompt for it.
+    let mut non_cs2_exe = test_cs2_worker_plugin();
+    non_cs2_exe.manifest.id = "cs2_replay_helper".into();
+    non_cs2_exe.manifest.executable_names = vec!["cs2_helper.exe".into()];
+    non_cs2_exe.manifest.presentation = None;
+    let non_cs2_reg = GameRegistry::build_with_workers(default_native_profiles(), vec![non_cs2_exe])
+        .expect("non-cs2.exe worker builds");
+    let helper_entry = non_cs2_reg
+        .catalog()
+        .into_iter()
+        .find(|entry| entry.id == "cs2_replay_helper")
+        .expect("helper catalog entry");
+    assert!(
+        helper_entry.presentation.is_none(),
+        "cs2_gsi plugin omitting cs2.exe must not receive host CS2 Setup presentation"
+    );
+}
+
+#[test]
+fn external_cs2_gsi_worker_without_host_capabilities_cannot_declare_native_setup_ui() {
+    // A local plugin must never self-declare the host-reserved Setup tab; the host
+    // injects it only after validating the un-injected presentation.
+    let mut pkg = test_cs2_worker_plugin();
+    pkg.manifest.presentation = Some(
+        serde_json::from_value(serde_json::json!({
+            "settings_tabs": [{
+                "id": "cs2_gsi",
+                "label": "Setup",
+                "controls": []
+            }]
+        }))
+        .unwrap(),
+    );
+
+    let reg = GameRegistry::build_with_workers(default_native_profiles(), vec![pkg])
+        .expect("host keeps other plugins alive");
+
+    assert!(matches!(
+        reg.worker_conflicts().get("clipline_cs2"),
+        Some(WorkerPluginConflict::Invalid { .. })
+    ));
+    assert!(reg.worker_plugin("clipline_cs2").is_none());
+    assert_eq!(reg.owner_for_executable("cs2.exe"), None);
+}
+
+#[test]
+fn build_with_workers_keeps_valid_plugins_and_reports_per_plugin_conflicts() {
+    let mut primary = test_cs2_worker_plugin();
+    primary.manifest.presentation = None;
+
+    // A second valid worker on a distinct executable keeps running.
+    let mut obs_bridge = test_cs2_worker_plugin();
+    obs_bridge.manifest.id = "cs2_obs_bridge".into();
+    obs_bridge.manifest.executable_names = vec!["cs2_obs_bridge.exe".into()];
+    obs_bridge.manifest.presentation = None;
+
+    // Reserved producer id: rejected without taking the registry down.
+    let mut reserved = test_cs2_worker_plugin();
+    reserved.manifest.id = CS2_ID.into();
+    reserved.manifest.presentation = None;
+
+    // Duplicate executable claim against another worker: rejected, first claimant keeps it.
+    let mut duplicate_exe = test_cs2_worker_plugin();
+    duplicate_exe.manifest.id = "cs2_fork".into();
+    duplicate_exe.manifest.presentation = None;
+
+    // Native executable collision (osu!.exe): rejected into worker_conflicts without failing build_with_workers.
+    let mut native_exe_clash = test_cs2_worker_plugin();
+    native_exe_clash.manifest.id = "osu_impostor".into();
+    native_exe_clash.manifest.executable_names = vec!["osu!.exe".into()];
+    native_exe_clash.manifest.presentation = None;
+
+    let reg = GameRegistry::build_with_workers(
+        default_native_profiles(),
+        vec![primary, obs_bridge, reserved, duplicate_exe, native_exe_clash],
+    )
+    .expect("per-plugin filtering must never take down the registry");
+
+    assert_eq!(reg.owner_for_executable("cs2.exe"), Some("clipline_cs2"));
+    assert_eq!(
+        reg.owner_for_executable("cs2_obs_bridge.exe"),
+        Some("cs2_obs_bridge")
+    );
+    assert_eq!(reg.owner_for_executable("osu!.exe"), Some(OSU_ID));
+    assert!(reg.worker_plugin("clipline_cs2").is_some());
+    assert!(reg.worker_plugin("cs2_obs_bridge").is_some());
+    assert!(reg.worker_plugin("cs2_fork").is_none());
+    assert!(reg.worker_plugin("osu_impostor").is_none());
+
+    match reg.worker_conflicts().get(CS2_ID) {
+        Some(WorkerPluginConflict::Invalid { message }) => {
+            assert!(message.contains("reserved"), "{message}")
+        }
+        other => panic!("expected reserved-id conflict, got {other:?}"),
+    }
+    match reg.worker_conflicts().get("cs2_fork") {
+        Some(WorkerPluginConflict::DuplicateExecutable {
+            executable, owner, ..
+        }) => {
+            assert_eq!(executable, "cs2.exe");
+            assert_eq!(owner, "clipline_cs2");
+        }
+        other => panic!("expected duplicate executable conflict, got {other:?}"),
+    }
+    match reg.worker_conflicts().get("osu_impostor") {
+        Some(WorkerPluginConflict::DuplicateExecutable {
+            executable, owner, ..
+        }) => {
+            assert_eq!(executable, "osu!.exe");
+            assert_eq!(owner, OSU_ID);
+        }
+        other => panic!("expected native executable conflict, got {other:?}"),
+    }
+    assert_eq!(reg.worker_conflicts().len(), 3);
+    assert_eq!(reg.profiles().len(), 4, "league, osu, and two workers");
+}
+
+#[test]
+fn local_folder_worker_shadows_installed_worker_on_producer_id_and_executables() {
+    // Installed (non-local) copy of the same producer id.
+    let mut installed = test_cs2_worker_plugin();
+    installed.trust = PluginTrust::BundledFirstParty;
+    installed.manifest.presentation = None;
+
+    // Local-folder copy wins even when it is passed LAST.
+    let mut local = test_cs2_worker_plugin();
+    local.manifest.presentation = None;
+
+    let reg = GameRegistry::build_with_workers(
+        default_native_profiles(),
+        vec![installed, local],
+    )
+    .expect("local shadowing must not fail the registry");
+
+    let active = reg
+        .worker_plugin("clipline_cs2")
+        .expect("one clipline_cs2 stays active");
+    assert_eq!(
+        active.trust,
+        PluginTrust::LocalUnreviewed,
+        "the Developer Mode local folder must win"
+    );
+    assert_eq!(reg.owner_for_executable("cs2.exe"), Some("clipline_cs2"));
+    match reg.worker_conflicts().get("clipline_cs2") {
+        Some(WorkerPluginConflict::Shadowed { by }) => {
+            assert_eq!(by, "clipline_cs2", "{by}");
+        }
+        other => panic!("expected shadowed conflict, got {other:?}"),
+    }
+}
+
+#[test]
+fn installed_worker_shadows_local_worker_when_they_only_share_an_executable() {
+    let mut installed = test_cs2_worker_plugin();
+    installed.trust = PluginTrust::BundledFirstParty;
+    installed.manifest.id = "installed_cs2_tracker".into();
+    installed.manifest.presentation = None;
+
+    // Local plugin with a distinct producer id but the same cs2.exe claim.
+    let mut local = test_cs2_worker_plugin();
+    local.manifest.presentation = None;
+
+    let reg = GameRegistry::build_with_workers(
+        default_native_profiles(),
+        vec![local, installed],
+    )
+    .expect("local precedence over a shared executable");
+
+    assert_eq!(reg.owner_for_executable("cs2.exe"), Some("clipline_cs2"));
+    assert!(reg.worker_plugin("clipline_cs2").is_some());
+    assert!(reg.worker_plugin("installed_cs2_tracker").is_none());
+    match reg.worker_conflicts().get("installed_cs2_tracker") {
+        Some(WorkerPluginConflict::DuplicateExecutable {
+            executable, owner, ..
+        }) => {
+            assert_eq!(executable, "cs2.exe");
+            assert_eq!(owner, "clipline_cs2");
+        }
+        other => panic!("expected duplicate executable conflict, got {other:?}"),
+    }
 }
 
 #[test]
 fn duplicate_executable_registration_is_rejected() {
-    let mut duplicate = bundled_cs2_worker_plugin();
+    let mut duplicate = test_cs2_worker_plugin();
     duplicate.manifest.id = "community_cs2_fork".into();
     duplicate.manifest.game_key = "cs2".into();
     duplicate.manifest.presentation = None;
@@ -506,7 +819,7 @@ fn duplicate_executable_registration_is_rejected() {
                 manifest: osu_profile_manifest(),
             },
         ],
-        vec![bundled_cs2_worker_plugin(), duplicate],
+        vec![test_cs2_worker_plugin(), duplicate],
     )
     .expect_err("two plugins claiming cs2.exe must be rejected");
 
@@ -516,7 +829,7 @@ fn duplicate_executable_registration_is_rejected() {
 
 #[test]
 fn dynamic_registry_routes_cs2_gsi_to_whichever_producer_owns_cs2_exe() {
-    let mut alt = bundled_cs2_worker_plugin();
+    let mut alt = test_cs2_worker_plugin();
     alt.manifest.id = "custom_cs2_tracker".into();
     alt.manifest.presentation = None;
     let reg = GameRegistry::build(
@@ -535,7 +848,10 @@ fn dynamic_registry_routes_cs2_gsi_to_whichever_producer_owns_cs2_exe() {
 
 #[test]
 fn typed_presentation_projection_preserves_league_osu_golden_keys_and_projects_worker_cs2() {
-    let serialized_catalog = serde_json::to_value(catalog()).expect("catalog serializes");
+    let worker = test_cs2_worker_plugin();
+    let reg = GameRegistry::build_with_workers(default_native_profiles(), vec![worker])
+        .expect("catalog registry with an external worker");
+    let serialized_catalog = serde_json::to_value(reg.catalog()).expect("catalog serializes");
     let entries = serialized_catalog.as_array().expect("catalog array");
 
     // 1. League golden parity: data_dragon, marker_categories, marker_kinds (FirstBrick=structure),
@@ -577,14 +893,21 @@ fn typed_presentation_projection_preserves_league_osu_golden_keys_and_projects_w
     assert_eq!(op["gallery"]["card"]["title"], "osu_session_summary");
     assert!(op["gallery"]["card"].get("subtitle").is_none());
 
-    // 3. Bundled CS2 worker plugin projects typed presentation through list_game_plugins
-    //    even with an empty clip library.
+    // 3. External CS2 worker plugin projects typed presentation through list_game_plugins
+    //    even with an empty clip library, and gets the host-injected Setup tab.
     let cs2 = entries
         .iter()
-        .find(|e| e["id"] == CS2_ID)
+        .find(|e| e["id"] == "clipline_cs2")
         .expect("cs2 catalog entry");
     assert_eq!(cs2["presentation"]["event_rail"]["enabled"], true);
     assert_eq!(cs2["presentation"]["event_rail"]["title"], "Match events");
+    let cs2_tabs: Vec<&str> = cs2["presentation"]["settings_tabs"]
+        .as_array()
+        .expect("cs2 settings_tabs")
+        .iter()
+        .map(|tab| tab["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(cs2_tabs, vec!["general", "cs2_gsi"]);
 }
 
 #[test]
@@ -764,7 +1087,8 @@ fn presentation_manifest_rejects_markup_bad_links_plaintext_secrets_and_cross_pl
 
 #[test]
 fn bundled_and_native_manifests_declare_declarative_settings_tabs() {
-    let serialized_catalog = serde_json::to_value(catalog()).expect("catalog serializes");
+    let native = GameRegistry::default_registry();
+    let serialized_catalog = serde_json::to_value(native.catalog()).expect("catalog serializes");
     let entries = serialized_catalog.as_array().expect("catalog array");
 
     let league = entries.iter().find(|e| e["id"] == LEAGUE_OF_LEGENDS_ID).unwrap();
@@ -789,31 +1113,17 @@ fn bundled_and_native_manifests_declare_declarative_settings_tabs() {
         "osu_api_status"
     );
 
-    let cs2 = entries.iter().find(|e| e["id"] == CS2_ID).unwrap();
-    let cs2_tabs: Vec<&str> = cs2["presentation"]["settings_tabs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(cs2_tabs, vec!["general", "cs2_gsi"]);
-    assert_eq!(
-        cs2["presentation"]["on_enable_workflow"],
-        "cs2_gsi_prompt_on_enable"
-    );
-    assert_eq!(
-        cs2["presentation"]["row_notice_provider"],
-        "cs2_gsi_status"
-    );
-    assert_eq!(
-        cs2["presentation"]["settings_tabs"][1]["status_provider"],
-        "cs2_gsi_status"
-    );
+    // No profile ships a CS2 Setup tab any more: the host injects it for any
+    // approved external `cs2_gsi` worker plugin instead.
+    assert!(entries.iter().all(|e| e["id"] != CS2_ID));
 }
 
 #[test]
 fn league_and_cs2_manifests_declare_search_facets_in_serialized_catalog() {
-    let serialized = serde_json::to_value(catalog()).expect("catalog serializes");
+    let worker = test_cs2_worker_plugin();
+    let reg = GameRegistry::build_with_workers(default_native_profiles(), vec![worker])
+        .expect("registry with external cs2 worker");
+    let serialized = serde_json::to_value(reg.catalog()).expect("catalog serializes");
     let entries = serialized.as_array().expect("catalog array");
 
     let league = entries
@@ -851,7 +1161,7 @@ fn league_and_cs2_manifests_declare_search_facets_in_serialized_catalog() {
 
     let cs2 = entries
         .iter()
-        .find(|e| e["id"] == CS2_ID)
+        .find(|e| e["id"] == "clipline_cs2")
         .expect("cs2 entry");
     let cs2_facets = cs2["presentation"]["search_facets"]
         .as_array()
@@ -861,137 +1171,4 @@ fn league_and_cs2_manifests_declare_search_facets_in_serialized_catalog() {
         .filter_map(|f| f["key"].as_str())
         .collect();
     assert_eq!(cs2_keys, vec!["map"]);
-}
-
-#[test]
-fn dev_override_replaces_bundled_cs2_injects_setup_clamps_replays_only_and_matches_all_exes() {
-    let mut local_pkg = bundled_cs2_worker_plugin();
-    local_pkg.trust = PluginTrust::LocalUnreviewed;
-    local_pkg.manifest.id = "volunteer_cs2_tracker".into();
-    local_pkg.manifest.game_key = CS2_ID.into();
-    local_pkg.manifest.default_enabled = true; // must be forced false by host
-    local_pkg.manifest.recording_mode =
-        clipline_plugin_protocol::ManifestRecordingMode::FullSession; // must be clamped to ReplaysOnly
-    local_pkg.manifest.executable_names = vec!["cs2_launcher.exe".into(), "cs2.exe".into()];
-    local_pkg.manifest.presentation = Some(
-        serde_json::from_value(serde_json::json!({
-            "settings_tabs": [{
-                "id": "options",
-                "label": "Options",
-                "controls": [{
-                    "type": "toggle",
-                    "binding": "config.track_aces",
-                    "label": "Track aces"
-                }]
-            }]
-        }))
-        .unwrap(),
-    );
-
-    // Without override_bundled_cs2, claiming cs2.exe is rejected as duplicate.
-    let no_override_err = GameRegistry::build_with_dev_override(
-        default_native_profiles(),
-        vec![bundled_cs2_worker_plugin()],
-        Some(local_pkg.clone()),
-        false,
-    )
-    .expect_err("without override, claiming cs2.exe must fail");
-    assert!(
-        no_override_err.contains("duplicate executable registration"),
-        "{no_override_err}"
-    );
-
-    // With override_bundled_cs2 == true, bundled CS2 is replaced cleanly.
-    let reg = GameRegistry::build_with_dev_override(
-        default_native_profiles(),
-        vec![bundled_cs2_worker_plugin()],
-        Some(local_pkg),
-        true,
-    )
-    .expect("override registry must build");
-
-    assert_eq!(
-        reg.owner_for_executable("cs2.exe"),
-        Some("volunteer_cs2_tracker")
-    );
-    assert_eq!(
-        reg.owner_for_executable("cs2_launcher.exe"),
-        Some("volunteer_cs2_tracker")
-    );
-    assert!(reg.worker_plugin(CS2_ID).is_none());
-
-    let catalog = reg.catalog();
-    for entry in &catalog {
-        if entry.id == "volunteer_cs2_tracker" {
-            assert!(entry.unreviewed_local);
-            assert!(!entry.default_enabled, "local plugin must default disabled");
-            assert!(entry.replays_only, "CS2 local override must be replays_only");
-            assert_eq!(entry.default_recording_mode, GameRecordingMode::ReplaysOnly);
-            let pres = entry.presentation.as_ref().expect("injected presentation");
-            assert_eq!(pres["on_enable_workflow"], "cs2_gsi_prompt_on_enable");
-            assert_eq!(pres["row_notice_provider"], "cs2_gsi_status");
-            let tab_ids: Vec<&str> = pres["settings_tabs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|t| t["id"].as_str().unwrap())
-                .collect();
-            assert_eq!(tab_ids, vec!["cs2_gsi", "options"]);
-        } else {
-            assert!(
-                !entry.unreviewed_local,
-                "built-in {} must never be marked unreviewed_local",
-                entry.id
-            );
-        }
-    }
-
-    // WindowMatchRule must match cs2.exe even when it is SECOND in executable_names,
-    // and prefer cs2.exe over a secondary launcher window even if the launcher title is longer.
-    let local_profile = reg
-        .profiles()
-        .iter()
-        .find(|p| p.id() == "volunteer_cs2_tracker")
-        .expect("local profile");
-    let launcher_win = clipline_capture::windows::CapturableWindow {
-        handle: 88,
-        title: "Counter-Strike 2 Community Launcher — News & Matchmaking".into(),
-        exe_name: "cs2_launcher.exe".into(),
-        exe_path: None,
-        process_id: 1111,
-        pickable: true,
-    };
-    let cs2_win = clipline_capture::windows::CapturableWindow {
-        handle: 99,
-        title: "Counter-Strike 2".into(),
-        exe_name: "cs2.exe".into(),
-        exe_path: None,
-        process_id: 1234,
-        pickable: true,
-    };
-    let both_windows = [launcher_win.clone(), cs2_win];
-    let matched = local_profile
-        .match_window(&both_windows)
-        .expect("cs2.exe must match even when second in executable_names");
-    assert_eq!(
-        matched.exe_name, "cs2.exe",
-        "cs2.exe must take priority over a longer-titled secondary executable"
-    );
-    // When cs2.exe is not open, the other approved executable still matches.
-    let launcher_only = [launcher_win];
-    let fallback_matched = local_profile
-        .match_window(&launcher_only)
-        .expect("secondary approved executable matches when cs2.exe is absent");
-    assert_eq!(fallback_matched.exe_name, "cs2_launcher.exe");
-
-    // Removing/disabling restores bundled CS2 cleanly.
-    let restored = GameRegistry::build_with_dev_override(
-        default_native_profiles(),
-        vec![bundled_cs2_worker_plugin()],
-        None,
-        false,
-    )
-    .expect("restored registry");
-    assert_eq!(restored.owner_for_executable("cs2.exe"), Some(CS2_ID));
-    assert!(restored.worker_plugin("volunteer_cs2_tracker").is_none());
 }

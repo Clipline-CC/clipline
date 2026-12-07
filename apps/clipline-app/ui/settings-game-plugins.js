@@ -1111,4 +1111,58 @@ function renderGamePlugins() {
     root.appendChild(row);
   }
   syncSettingsChangeIndicators();
+  refreshOrphanedCs2CfgBanner();
+}
+
+function hasRegisteredCs2GsiSetupTab() {
+  return gamePlugins.some(
+    (plugin) =>
+      plugin
+      && plugin.presentation
+      && Array.isArray(plugin.presentation.settings_tabs)
+      && plugin.presentation.settings_tabs.some((tab) => tab && tab.id === "cs2_gsi"),
+  );
+}
+
+function refreshOrphanedCs2CfgBanner() {
+  const banner = $("cs2-orphaned-cfg-banner");
+  const textEl = $("cs2-orphaned-cfg-text");
+  const removeBtn = $("cs2-orphaned-cfg-remove");
+  if (!banner || !textEl || !removeBtn) return;
+  if (!settingsOpen || hasRegisteredCs2GsiSetupTab()) {
+    banner.hidden = true;
+    return;
+  }
+  if (!removeBtn.dataset.bound) {
+    removeBtn.dataset.bound = "1";
+    removeBtn.addEventListener("click", async () => {
+      removeBtn.disabled = true;
+      try {
+        $("error").textContent = "";
+        await invoke("cs2_gsi_remove_cfg");
+      } catch (e) {
+        $("error").textContent = String(e);
+      } finally {
+        removeBtn.disabled = false;
+        refreshOrphanedCs2CfgBanner();
+      }
+    });
+  }
+  Promise.resolve(invoke("cs2_gsi_status"))
+    .then((status) => {
+      if (!settingsOpen || hasRegisteredCs2GsiSetupTab()) {
+        banner.hidden = true;
+        return;
+      }
+      const cfgPath = status && typeof status.cfg_path === "string" ? status.cfg_path.trim() : "";
+      if (!cfgPath) {
+        banner.hidden = true;
+        return;
+      }
+      textEl.textContent = `A Clipline CS2 Game State Integration config is still installed at ${cfgPath}.`;
+      banner.hidden = false;
+    })
+    .catch(() => {
+      banner.hidden = true;
+    });
 }

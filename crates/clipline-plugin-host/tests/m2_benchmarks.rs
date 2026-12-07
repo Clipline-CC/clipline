@@ -88,7 +88,7 @@ fn run_60fps_pacer(frames: usize) -> (usize, f64) {
 fn bench_sustained_cs2_gsi_rss_latency_and_save_flush() {
     let root = workspace_root();
     let bundle_js = std::fs::read_to_string(
-        root.join("apps/clipline-app/plugin-seeds/cs2/transform.js"),
+        root.join("crates/clipline-plugin-runtime/tests/fixtures/cs2_v1_plugin/transform.js"),
     )
     .expect("read cs2 transform.js");
     let fixture = std::fs::read_to_string(

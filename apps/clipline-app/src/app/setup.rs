@@ -248,7 +248,6 @@ pub fn run() {
             dev_plugins_cmd::reload_dev_plugin,
             dev_plugins_cmd::approve_dev_plugin_permissions,
             dev_plugins_cmd::dismiss_dev_plugin_approval,
-            dev_plugins_cmd::set_dev_override_bundled_cs2,
             dev_plugins_cmd::remove_dev_plugin,
             dev_plugins_cmd::get_dev_plugin_logs,
             dev_plugins_cmd::clear_dev_plugin_logs,
