@@ -179,7 +179,8 @@ where
     let settings = state.settings();
     require_dev_mode(&settings)?;
     let existing = installed_record(&settings, producer_id)?;
-    let up_to_date = staged.commit_sha == existing.commit_sha
+    let up_to_date = existing.approved_permissions.is_some()
+        && staged.commit_sha == existing.commit_sha
         && staged.repo_id == existing.repo_id
         && staged.producer_id() == producer_id;
     let from_sha = existing.commit_sha.clone();

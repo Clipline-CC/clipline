@@ -241,6 +241,9 @@ pub(crate) fn approve_github_candidate(
     plugins_root: &Path,
     candidate_id: u64,
 ) -> Result<MutationEffects, String> {
+    if !settings.games.dev_plugin.enabled {
+        return Err("Turn on Developer Mode to install plugins from GitHub.".into());
+    }
     let producer_id = manager
         .pending_github_candidates()
         .get(&candidate_id)

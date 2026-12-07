@@ -34,6 +34,10 @@ function applyDevPluginState(next) {
     installed_github_plugins: Array.isArray(next.installed_github_plugins) ? next.installed_github_plugins : [],
     pending_github_approvals: Array.isArray(next.pending_github_approvals) ? next.pending_github_approvals : [],
   };
+  if (!devPluginState.enabled) {
+    devGithubError = null;
+    devGithubUpToDate = Object.create(null);
+  }
   renderDevPluginPanel();
 }
 
@@ -275,7 +279,7 @@ function githubInstalledNotice(row) {
     case "pending_approval":
       return row.pending_candidate_id
         ? "Waiting for your approval above."
-        : "Approval dismissed. Turn Developer Mode off and on, or restart Clipline, to review it again.";
+        : "Approval dismissed. Click Check update, or toggle Developer Mode off and on, to review it again.";
     default:
       return row.pending_candidate_id ? "An update is ready to review above." : "";
   }
