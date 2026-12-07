@@ -23,6 +23,12 @@
 //!   writer only ever joins validated manifest paths under
 //!   `plugins/<producer_id>/<sha12>/` and verifies every byte it wrote.
 
+// Storage, hashing, sweeping, and hydration are wired into `DevPluginManager`
+// today. The remaining fetch/resolve half (URL parsing, GitHub client, allowlist
+// zip extraction) is only reachable from Slice 3's async `stage_github_plugin`
+// and `check_update_github_plugin` commands, so it is still dead on this branch.
+#![allow(dead_code)]
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{Cursor, Read, Seek};
@@ -466,7 +472,7 @@ async fn resolve_and_stage_with_bases(
     })
 }
 
-fn normalize_full_name(raw: &str) -> Option<String> {
+pub(crate) fn normalize_full_name(raw: &str) -> Option<String> {
     let (owner, repo) = raw.split_once('/')?;
     if valid_owner(owner) && valid_repo(repo) {
         Some(format!("{owner}/{repo}"))
@@ -1200,7 +1206,8 @@ pub(crate) fn compute_loaded_package_content_sha256(
         if asset_files.contains_key(&normalized) {
             continue;
         }
-        let asset_bytes = read_verified_bytes_under_root(&canonical, &normalized, MAX_PLUGIN_ASSET_BYTES)
+        let asset_bytes =
+            read_verified_bytes_under_root(&canonical, &normalized, MAX_PLUGIN_ASSET_BYTES)
             .map_err(|error| {
                 GithubPluginError::InvalidPlugin(format!(
                     "failed to read declared asset {normalized:?}: {error}"
@@ -1299,6 +1306,14 @@ fn write_staged_file_tree(
             staged.content_sha256
         )));
     }
+    // Full loader acceptance on disk: the bytes just written must load through
+    // the exact path a Developer Mode local folder uses, so an install can never
+    // commit a version directory that later fails to hydrate.
+    crate::dev_plugins::load_local_plugin_folder(&version_dir, None).map_err(|error| {
+        GithubPluginError::InvalidPlugin(format!(
+            "the stored plugin folder is not accepted by the local plugin loader: {error}"
+        ))
+    })?;
     Ok(())
 }
 
@@ -1451,6 +1466,70 @@ fn remove_dir_best_effort(path: &Path) {
             path = %path.display(),
             error = %error
         );
+    }
+}
+
+/// Test-only fixture builder: run the real in-memory extraction over a
+/// synthesized zipball so tests in other modules get a byte-exact staged
+/// package (content hash included) without duplicating the extractor.
+#[cfg(test)]
+pub(crate) fn test_staged_package(
+    producer_id: &str,
+    repo_id: u64,
+    version: &str,
+    executable_names: &[&str],
+) -> StagedGithubPluginPackage {
+    use std::io::Write as _;
+
+    let manifest = serde_json::json!({
+        "schema_version": 1,
+        "id": producer_id,
+        "version": version,
+        "game_key": "cs2",
+        "game_name": "Counter-Strike 2",
+        "summary": "Volunteer CS2 tracker",
+        "default_enabled": false,
+        "recording_mode": "full_session",
+        "executable_names": executable_names,
+        "telemetry_source": "cs2_gsi",
+        "entry": "transform.js",
+        "remote_image_origins": [],
+        "assets": {},
+    });
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .system(zip::System::Unix)
+        .external_attributes(0o100644 << 16);
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    writer
+        .start_file("plugin-main/clipline-plugin.json", options)
+        .unwrap();
+    writer
+        .write_all(&serde_json::to_vec(&manifest).unwrap())
+        .unwrap();
+    writer.start_file("plugin-main/transform.js", options).unwrap();
+    writer
+        .write_all(
+            b"function createPlugin() { return { step(s) { return { state: s, outputs: [] }; } }; }",
+        )
+        .unwrap();
+    let archive = writer.finish().unwrap().into_inner();
+
+    let content = extract_plugin_from_zip_bytes(&archive).expect("extract the fixture plugin");
+    StagedGithubPluginPackage {
+        repo_id,
+        full_name: "Clipline-CC/clipline-plugin-cs2".into(),
+        source_url: "https://github.com/Clipline-CC/clipline-plugin-cs2".into(),
+        installed_ref: "v1.0.0".into(),
+        is_release_tag: true,
+        // Distinct content gives distinct commits, like a real GitHub update.
+        commit_sha: content.content_sha256[..40].to_string(),
+        content_sha256: content.content_sha256,
+        manifest_bytes: content.manifest_bytes,
+        entry_rel_path: content.entry_rel_path,
+        entry_bytes: content.entry_bytes,
+        asset_files: content.asset_files,
+        manifest: content.manifest,
     }
 }
 

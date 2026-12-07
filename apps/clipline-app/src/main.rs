@@ -60,7 +60,6 @@ mod game_plugins;
 #[cfg(windows)]
 mod games;
 #[cfg(windows)]
-#[allow(dead_code)] // wired into DevPluginManager in Slice 2b
 mod github_plugins;
 #[cfg(windows)]
 mod window_previews;

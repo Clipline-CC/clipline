@@ -195,15 +195,31 @@ pub fn validate_worker_init_frame_fit(
     package: &crate::game_plugins::WorkerPluginPackage,
     config: &BTreeMap<String, serde_json::Value>,
 ) -> Result<(), String> {
+    validate_init_frame_fit(
+        &package.manifest.id,
+        &package.manifest.version,
+        &package.bundle_js,
+        config,
+    )
+}
+
+/// Same `Init` frame ceiling check for a bundle that is not a registered
+/// package yet (a staged Developer Mode GitHub candidate).
+pub(crate) fn validate_init_frame_fit(
+    plugin_id: &str,
+    plugin_version: &str,
+    bundle_js: &str,
+    config: &BTreeMap<String, serde_json::Value>,
+) -> Result<(), String> {
     let settings_json =
         serde_json::value::RawValue::from_string(serialize_plugin_config_json(config))
             .map_err(|e| format!("encode plugin settings JSON: {e}"))?;
     let init = clipline_plugin_protocol::HostMessage::Init {
         protocol_version: clipline_plugin_protocol::PROTOCOL_VERSION,
         session_generation: u64::MAX,
-        plugin_id: package.manifest.id.clone(),
-        plugin_version: package.manifest.version.clone(),
-        bundle_js: package.bundle_js.clone(),
+        plugin_id: plugin_id.to_string(),
+        plugin_version: plugin_version.to_string(),
+        bundle_js: bundle_js.to_string(),
         settings_json,
         // Worst-case decimal width (`i64::MIN` has 20 chars including `-`) so
         // runtime timestamps/seeds can never encode wider than this check.
@@ -342,6 +358,9 @@ pub struct GameSettings {
     pub dev_plugin: DeveloperPluginSettings,
 }
 
+/// Hard cap on installed Developer Mode GitHub plugins.
+pub const MAX_INSTALLED_GITHUB_PLUGINS: usize = 16;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeveloperPluginSettings {
     #[serde(default)]
@@ -350,12 +369,99 @@ pub struct DeveloperPluginSettings {
     pub folder: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_permissions: Option<crate::dev_plugins::PluginPermissionSnapshot>,
+    /// Installed GitHub plugins, parsed one record at a time so a single corrupt
+    /// entry never resets `enabled`, `folder`, or its healthy siblings.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_installed_github_plugins_lenient"
+    )]
+    pub installed: Vec<InstalledGithubPluginRecord>,
 }
 
 impl DeveloperPluginSettings {
     pub fn is_default(&self) -> bool {
-        !self.enabled && self.folder.is_none() && self.approved_permissions.is_none()
+        !self.enabled
+            && self.folder.is_none()
+            && self.approved_permissions.is_none()
+            && self.installed.is_empty()
     }
+}
+
+/// One installed Developer Mode GitHub plugin.
+///
+/// Identity is bound to GitHub's immutable numeric `repo_id` (plus the
+/// canonical `owner/repo` for display), never to a staging or `<sha12>` version
+/// path. `content_sha256` pins the exact reviewed bytes so startup hydration can
+/// detect on-disk tampering.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstalledGithubPluginRecord {
+    pub producer_id: String,
+    pub repo_id: u64,
+    pub full_name: String,
+    pub source_url: String,
+    pub installed_ref: String,
+    pub is_release_tag: bool,
+    pub commit_sha: String,
+    pub version: String,
+    /// Content-addressed `<sha12>` directory under `plugins/<producer_id>/`.
+    pub version_dir: String,
+    pub content_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_permissions: Option<crate::dev_plugins::PluginPermissionSnapshot>,
+}
+
+/// Deserialize each installed record independently so one malformed entry is
+/// dropped (with a warning) instead of resetting the whole `dev_plugin` block,
+/// and enforce [`MAX_INSTALLED_GITHUB_PLUGINS`].
+fn deserialize_installed_github_plugins_lenient<'de, D>(
+    deserializer: D,
+) -> Result<Vec<InstalledGithubPluginRecord>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let Some(entries) = raw.as_array() else {
+        tracing::warn!(
+            event = "installed_github_plugins_reset_on_load",
+            error = "installed GitHub plugins must be a JSON array"
+        );
+        return Ok(Vec::new());
+    };
+
+    let mut installed: Vec<InstalledGithubPluginRecord> =
+        Vec::with_capacity(entries.len().min(MAX_INSTALLED_GITHUB_PLUGINS));
+    for entry in entries {
+        if installed.len() >= MAX_INSTALLED_GITHUB_PLUGINS {
+            tracing::warn!(
+                event = "installed_github_plugins_truncated_on_load",
+                max = MAX_INSTALLED_GITHUB_PLUGINS
+            );
+            break;
+        }
+        let record = match serde_json::from_value::<InstalledGithubPluginRecord>(entry.clone()) {
+            Ok(record) => record,
+            Err(error) => {
+                tracing::warn!(
+                    event = "installed_github_plugin_dropped_on_load",
+                    error = %error
+                );
+                continue;
+            }
+        };
+        if installed
+            .iter()
+            .any(|kept| kept.producer_id == record.producer_id)
+        {
+            tracing::warn!(
+                event = "installed_github_plugin_duplicate_dropped_on_load",
+                plugin_id = %record.producer_id
+            );
+            continue;
+        }
+        installed.push(record);
+    }
+    Ok(installed)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
