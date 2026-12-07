@@ -9976,13 +9976,14 @@ fn m4_dev_mode_approve_and_remove_keep_supported_games_and_orphaned_cfg_banner_i
     assert_eq!(error, serde_json::json!(["disk is read-only", false]));
 
     // Removing a local folder from pending_approval (where active is null) still
-    // adopts the backend-disabled setting when updated_plugin_settings_id is returned.
+    // adopts the backend-disabled `enabled` flag when updated_plugin_settings_id
+    // is returned, while preserving any unsaved review edits in the draft.
     ui_step(
         &mut ctx,
-        r#"currentSettings = { games: { plugins: { clipline_cs2: { enabled: true } } } };
-           settingsDraft = { games: { plugins: { clipline_cs2: { enabled: true } } } };
-           settingsIndicatorBaseline = { games: { plugins: { clipline_cs2: { enabled: true } } } };
-           gamePluginSettings.clipline_cs2 = { enabled: true };
+        r#"currentSettings = { games: { plugins: { clipline_cs2: { enabled: true, review: { enabled: true } } } } };
+           settingsDraft = { games: { plugins: { clipline_cs2: { enabled: true, review: { enabled: false } } } } };
+           settingsIndicatorBaseline = { games: { plugins: { clipline_cs2: { enabled: true, review: { enabled: true } } } } };
+           gamePluginSettings.clipline_cs2 = { enabled: true, review: { enabled: false } };
            applyDevPluginState(devState({
              folder: "C:\\dev\\cs2",
              status: "pending_approval",
@@ -9993,7 +9994,7 @@ fn m4_dev_mode_approve_and_remove_keep_supported_games_and_orphaned_cfg_banner_i
              installed_github_plugins: [installedRow()],
              updated_plugin_settings_id: "clipline_cs2",
            });
-           invokeHandlers.get_settings = () => ({ games: { plugins: { clipline_cs2: { enabled: false } } } });
+           invokeHandlers.get_settings = () => ({ games: { plugins: { clipline_cs2: { enabled: false, review: { enabled: true } } } } });
            invokeHandlers.list_game_plugins = () => [csPlugin];
            click($("dev-plugin-remove"));"#,
         "null",
@@ -10007,10 +10008,15 @@ fn m4_dev_mode_approve_and_remove_keep_supported_games_and_orphaned_cfg_banner_i
                  draft: settingsDraft.games.plugins.clipline_cs2.enabled,
                  baseline: settingsIndicatorBaseline.games.plugins.clipline_cs2.enabled,
                  live: gamePluginSettings.clipline_cs2.enabled,
+                 draftReview: settingsDraft.games.plugins.clipline_cs2.review.enabled,
+                 liveReview: gamePluginSettings.clipline_cs2.review.enabled,
                })"#
         ),
-        serde_json::json!({ "saved": false, "draft": false, "baseline": false, "live": false }),
-        "removing a pending local folder must adopt backend-disabled GitHub settings so a later Save cannot re-enable recording"
+        serde_json::json!({
+            "saved": false, "draft": false, "baseline": false, "live": false,
+            "draftReview": false, "liveReview": false,
+        }),
+        "removing a pending local folder must clear enabled while keeping unsaved review edits intact"
     );
 }
 

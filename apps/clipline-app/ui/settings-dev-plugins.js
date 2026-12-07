@@ -407,10 +407,12 @@ function devPluginErrorText(err) {
   return typeof err === "string" ? err : (err && err.message) || String(err);
 }
 
-// A GitHub install or removal changes the backend-owned `games.plugins.<id>` entry (installs land
-// default-disabled, removal deletes it). Adopt just that entry into every settings snapshot so the
-// Supported Games list never shows (or saves back) a stale enabled state.
-async function adoptBackendGamePluginSetting(pluginId) {
+// A GitHub install, removal, or local-folder removal can change the backend-owned
+// `games.plugins.<id>` entry. Adopt that entry into every settings snapshot so the
+// Supported Games list never shows (or saves back) a stale enabled state. When
+// `enabledOnly` is true (local-folder removal clearing `enabled` on a matching
+// GitHub plugin), patch only `enabled` so unsaved review/config edits survive.
+async function adoptBackendGamePluginSetting(pluginId, enabledOnly = false) {
   let saved = null;
   try {
     saved = await invoke("get_settings");
@@ -421,15 +423,25 @@ async function adoptBackendGamePluginSetting(pluginId) {
   const patch = (snapshot) => {
     if (!snapshot) return snapshot;
     const plugins = { ...((snapshot.games && snapshot.games.plugins) || {}) };
-    if (entry) plugins[pluginId] = entry;
-    else delete plugins[pluginId];
+    if (entry) {
+      plugins[pluginId] = enabledOnly && plugins[pluginId]
+        ? { ...plugins[pluginId], enabled: Boolean(entry.enabled) }
+        : entry;
+    } else if (!enabledOnly) {
+      delete plugins[pluginId];
+    }
     return { ...snapshot, games: { ...snapshot.games, plugins } };
   };
   currentSettings = patch(currentSettings);
   settingsDraft = patch(settingsDraft);
   settingsIndicatorBaseline = patch(settingsIndicatorBaseline);
-  if (entry) gamePluginSettings[pluginId] = normalizeGamePluginSettings(entry);
-  else delete gamePluginSettings[pluginId];
+  if (entry) {
+    gamePluginSettings[pluginId] = enabledOnly && gamePluginSettings[pluginId]
+      ? { ...gamePluginSettings[pluginId], enabled: Boolean(entry.enabled) }
+      : normalizeGamePluginSettings(entry);
+  } else if (!enabledOnly) {
+    delete gamePluginSettings[pluginId];
+  }
 }
 
 async function runDevPluginCommand(cmd, args) {
@@ -444,7 +456,9 @@ async function runDevPluginCommand(cmd, args) {
         const changedPluginId = next && typeof next.updated_plugin_settings_id === "string" && next.updated_plugin_settings_id
           ? next.updated_plugin_settings_id
           : null;
-        if (changedPluginId) await adoptBackendGamePluginSetting(changedPluginId);
+        if (changedPluginId) {
+          await adoptBackendGamePluginSetting(changedPluginId, cmd === "remove_dev_plugin");
+        }
         const plugins = await invoke("list_game_plugins");
         if (Array.isArray(plugins) && typeof syncGamePluginCatalog === "function") {
           syncGamePluginCatalog(plugins);
