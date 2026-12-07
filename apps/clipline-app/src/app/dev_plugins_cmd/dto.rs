@@ -88,6 +88,12 @@ pub(crate) struct DevPluginStateDto {
     pub(crate) error: Option<String>,
     pub(crate) installed_github_plugins: Vec<InstalledGithubPluginDto>,
     pub(crate) pending_github_approvals: Vec<PendingGithubApprovalDto>,
+    /// Set by transactional commands that mutated `games.plugins.<id>` (e.g.,
+    /// fresh GitHub install forcing `enabled: false`, GitHub removal deleting
+    /// the entry, or local folder removal disabling a shadowed GitHub copy) so
+    /// the UI adopts only the exact changed entry without guessing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) updated_plugin_settings_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -159,6 +165,7 @@ pub(crate) fn project_dev_plugin_state(
             .values()
             .map(project_pending_approval)
             .collect(),
+        updated_plugin_settings_id: None,
     }
 }
 

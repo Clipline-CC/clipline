@@ -660,10 +660,15 @@ fn removing_local_folder_does_not_let_shadowed_github_install_inherit_enabled_fl
 
     // Removing the local folder un-shadows the GitHub copy and forces enabled = false
     // so the GitHub copy never inherits the local folder's recording opt-in.
-    run_dev_plugin_handover(&mut host, root.path(), |settings, manager, _| {
+    let dto = run_dev_plugin_handover(&mut host, root.path(), |settings, manager, _| {
         Ok(remove_local_folder(settings, manager))
     })
     .unwrap();
+    assert_eq!(
+        dto.updated_plugin_settings_id.as_deref(),
+        Some("clipline_cs2"),
+        "DTO reports the exact plugin id whose settings entry changed so the UI adopts it"
+    );
 
     assert_eq!(
         host.committed_registry

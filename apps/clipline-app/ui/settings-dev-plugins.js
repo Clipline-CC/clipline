@@ -248,17 +248,7 @@ function renderGithubApprovalCard(approval) {
   const actions = devPluginEl("div", "dev-plugin-approval-actions");
   actions.append(
     devPluginButton(kind.action, "primary", () => {
-      // Only a fresh install mutates games.plugins.<id> on the backend (forcing
-      // it default-disabled); updates and re-approvals preserve any unsaved UI
-      // edits in Supported Games.
-      const changedPluginId = !approval.is_update && !approval.is_reapproval
-        ? approval.producer_id
-        : null;
-      runDevPluginCommand(
-        "approve_github_plugin",
-        { candidateId: approval.candidate_id },
-        changedPluginId,
-      );
+      runDevPluginCommand("approve_github_plugin", { candidateId: approval.candidate_id });
     }),
     devPluginButton("Cancel", "", () => {
       runDevPluginCommand("dismiss_github_plugin_approval", { candidateId: approval.candidate_id });
@@ -321,7 +311,7 @@ function renderGithubInstalledRow(row) {
   actions.append(
     devPluginButton(checking ? "Checking..." : "Check update", "", () => checkGithubPluginUpdate(row), Boolean(devGithubRequest)),
     devPluginButton("Remove", "danger-text", () => {
-      runDevPluginCommand("remove_github_plugin", { producerId: row.producer_id }, row.producer_id);
+      runDevPluginCommand("remove_github_plugin", { producerId: row.producer_id });
     }),
   );
   el.append(
@@ -442,7 +432,7 @@ async function adoptBackendGamePluginSetting(pluginId) {
   else delete gamePluginSettings[pluginId];
 }
 
-async function runDevPluginCommand(cmd, args, changedPluginId = null) {
+async function runDevPluginCommand(cmd, args) {
   const errorEl = $("dev-plugin-error");
   try {
     const next = await invoke(cmd, args);
@@ -451,6 +441,9 @@ async function runDevPluginCommand(cmd, args, changedPluginId = null) {
     }
     if (typeof invoke === "function") {
       try {
+        const changedPluginId = next && typeof next.updated_plugin_settings_id === "string" && next.updated_plugin_settings_id
+          ? next.updated_plugin_settings_id
+          : null;
         if (changedPluginId) await adoptBackendGamePluginSetting(changedPluginId);
         const plugins = await invoke("list_game_plugins");
         if (Array.isArray(plugins) && typeof syncGamePluginCatalog === "function") {
@@ -521,8 +514,7 @@ function bindDevPluginControls() {
   if (removeBtn && !removeBtn.dataset.bound) {
     removeBtn.dataset.bound = "1";
     removeBtn.addEventListener("click", () => {
-      const localId = devPluginState.active ? devPluginState.active.producer_id : null;
-      runDevPluginCommand("remove_dev_plugin", undefined, localId);
+      runDevPluginCommand("remove_dev_plugin");
     });
   }
 

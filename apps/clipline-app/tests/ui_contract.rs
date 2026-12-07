@@ -9892,7 +9892,10 @@ fn m4_dev_mode_approve_and_remove_keep_supported_games_and_orphaned_cfg_banner_i
            bindDevPluginControls();
            applyDevPluginState(devState({ pending_github_approvals: [approval()] }));
            invokeHandlers.approve_github_plugin = () =>
-             devState({ installed_github_plugins: [installedRow()] });
+             devState({
+               installed_github_plugins: [installedRow()],
+               updated_plugin_settings_id: "clipline_cs2",
+             });
            invokeHandlers.get_settings = () => ({ games: { plugins: {
              clipline_cs2: { enabled: false, recording_mode: "replays_only", review: { enabled: true } },
            } } });
@@ -9931,7 +9934,7 @@ fn m4_dev_mode_approve_and_remove_keep_supported_games_and_orphaned_cfg_banner_i
     // now-orphaned Steam cfg.
     ui_step(
         &mut ctx,
-        r#"invokeHandlers.remove_github_plugin = () => devState();
+        r#"invokeHandlers.remove_github_plugin = () => devState({ updated_plugin_settings_id: "clipline_cs2" });
            invokeHandlers.get_settings = () => ({ games: { plugins: {} } });
            invokeHandlers.list_game_plugins = () => [];
            click(installedButton(0, 1));"#,
@@ -9971,6 +9974,44 @@ fn m4_dev_mode_approve_and_remove_keep_supported_games_and_orphaned_cfg_banner_i
         r#"[$("dev-plugin-error").textContent, $("dev-plugin-error").hidden]"#,
     );
     assert_eq!(error, serde_json::json!(["disk is read-only", false]));
+
+    // Removing a local folder from pending_approval (where active is null) still
+    // adopts the backend-disabled setting when updated_plugin_settings_id is returned.
+    ui_step(
+        &mut ctx,
+        r#"currentSettings = { games: { plugins: { clipline_cs2: { enabled: true } } } };
+           settingsDraft = { games: { plugins: { clipline_cs2: { enabled: true } } } };
+           settingsIndicatorBaseline = { games: { plugins: { clipline_cs2: { enabled: true } } } };
+           gamePluginSettings.clipline_cs2 = { enabled: true };
+           applyDevPluginState(devState({
+             folder: "C:\\dev\\cs2",
+             status: "pending_approval",
+             active: null,
+             installed_github_plugins: [installedRow()],
+           }));
+           invokeHandlers.remove_dev_plugin = () => devState({
+             installed_github_plugins: [installedRow()],
+             updated_plugin_settings_id: "clipline_cs2",
+           });
+           invokeHandlers.get_settings = () => ({ games: { plugins: { clipline_cs2: { enabled: false } } } });
+           invokeHandlers.list_game_plugins = () => [csPlugin];
+           click($("dev-plugin-remove"));"#,
+        "null",
+    );
+    assert_eq!(
+        ui_step(
+            &mut ctx,
+            "",
+            r#"({
+                 saved: currentSettings.games.plugins.clipline_cs2.enabled,
+                 draft: settingsDraft.games.plugins.clipline_cs2.enabled,
+                 baseline: settingsIndicatorBaseline.games.plugins.clipline_cs2.enabled,
+                 live: gamePluginSettings.clipline_cs2.enabled,
+               })"#
+        ),
+        serde_json::json!({ "saved": false, "draft": false, "baseline": false, "live": false }),
+        "removing a pending local folder must adopt backend-disabled GitHub settings so a later Save cannot re-enable recording"
+    );
 }
 
 #[test]

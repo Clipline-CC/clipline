@@ -185,7 +185,8 @@ fn hand_over<H: DevPluginHandoverHost>(
         return Err(err);
     }
 
-    let dto = project_dev_plugin_state(&to_persist.games.dev_plugin, &manager);
+    let mut dto = project_dev_plugin_state(&to_persist.games.dev_plugin, &manager);
+    dto.updated_plugin_settings_id = effects.touched_plugin.clone();
     host.publish(manager, &to_persist, &dto);
     Ok(dto)
 }
