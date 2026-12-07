@@ -449,6 +449,14 @@ where
                 continue;
             }
         };
+        if let Err(reason) = validate_installed_github_record(&record) {
+            tracing::warn!(
+                event = "installed_github_plugin_invalid_dropped_on_load",
+                plugin_id = %record.producer_id,
+                error = %reason
+            );
+            continue;
+        }
         if installed
             .iter()
             .any(|kept| kept.producer_id == record.producer_id)
@@ -462,6 +470,43 @@ where
         installed.push(record);
     }
     Ok(installed)
+}
+
+fn is_lowercase_hex(value: &str, expected_len: usize) -> bool {
+    value.len() == expected_len
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn validate_installed_github_record(record: &InstalledGithubPluginRecord) -> Result<(), String> {
+    clipline_plugin_protocol::validate_plugin_id(&record.producer_id)
+        .map_err(|err| format!("invalid producer_id: {err}"))?;
+    if record.repo_id == 0 {
+        return Err("repo_id must be non-zero".into());
+    }
+    if crate::github_plugins::normalize_full_name(&record.full_name).is_none() {
+        return Err(format!("invalid GitHub full_name {:?}", record.full_name));
+    }
+    if !is_lowercase_hex(&record.version_dir, 12) {
+        return Err(format!(
+            "version_dir {:?} must be a 12-character lowercase hex digest",
+            record.version_dir
+        ));
+    }
+    if !is_lowercase_hex(&record.commit_sha, 40) {
+        return Err(format!(
+            "commit_sha {:?} must be a 40-character lowercase hex SHA",
+            record.commit_sha
+        ));
+    }
+    if !is_lowercase_hex(&record.content_sha256, 64) {
+        return Err(format!(
+            "content_sha256 {:?} must be a 64-character lowercase hex SHA-256",
+            record.content_sha256
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

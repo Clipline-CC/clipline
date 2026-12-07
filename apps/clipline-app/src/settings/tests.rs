@@ -3030,3 +3030,55 @@ fn plugins_dir_lives_beside_the_settings_file() {
     let config_base = crate::settings::persistence::config_base();
     assert_eq!(crate::settings::plugins_dir(), config_base.join("plugins"));
 }
+
+#[test]
+fn installed_github_plugins_drop_path_traversal_and_malformed_hashes_per_record() {
+    let dir = TestDir::new("clipline-settings", "installed-github-sanitized");
+    let path = dir.path().join("settings.json");
+
+    let mut bad_producer = installed_github_record_json("clipline_cs2", 21);
+    bad_producer["producer_id"] = Value::String("..".into());
+
+    let mut bad_version_dir = installed_github_record_json("bad_ver", 22);
+    bad_version_dir["version_dir"] = Value::String("../escape".into());
+
+    let mut bad_commit = installed_github_record_json("bad_sha", 23);
+    bad_commit["commit_sha"] = Value::String("not-a-sha".into());
+
+    let mut bad_content = installed_github_record_json("bad_hash", 24);
+    bad_content["content_sha256"] = Value::String("deadbeef".into());
+
+    let mut bad_full_name = installed_github_record_json("bad_repo", 25);
+    bad_full_name["full_name"] = Value::String("https://evil.example/a/b".into());
+
+    let doc = serde_json::json!({
+        "hotkey": "F8",
+        "games": {
+            "dev_plugin": {
+                "enabled": true,
+                "installed": [
+                    installed_github_record_json("clipline_cs2", 11),
+                    bad_producer,
+                    bad_version_dir,
+                    bad_commit,
+                    bad_content,
+                    bad_full_name,
+                    installed_github_record_json("second_tracker", 12),
+                ],
+            },
+        },
+    });
+    std::fs::write(&path, doc.to_string()).unwrap();
+
+    let loaded = AppSettings::load_for_startup_from(&path);
+    assert!(loaded.warnings.is_empty());
+    let ids: Vec<&str> = loaded
+        .settings
+        .games
+        .dev_plugin
+        .installed
+        .iter()
+        .map(|r| r.producer_id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["clipline_cs2", "second_tracker"]);
+}
