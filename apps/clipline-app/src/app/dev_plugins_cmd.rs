@@ -117,6 +117,32 @@ pub(crate) fn project_dev_plugin_state(
     }
 }
 
+fn rehydrate_github_plugins_if_needed(
+    manager: &mut DevPluginManager,
+    dev_settings: &DeveloperPluginSettings,
+    saved_plugins: &std::collections::BTreeMap<String, crate::settings::GamePluginSettings>,
+    plugins_root: &std::path::Path,
+) {
+    if dev_settings.enabled
+        && !dev_settings.installed.is_empty()
+        && manager.github_plugins().is_empty()
+        && manager.pending_github_candidates().is_empty()
+    {
+        let mut warnings = Vec::new();
+        manager.hydrate_github_plugins_with_options(
+            dev_settings,
+            saved_plugins,
+            plugins_root,
+            false,
+            false,
+            &mut warnings,
+        );
+        for warning in warnings {
+            tracing::warn!(event = "github_plugin_rehydrate_warning", warning = %warning);
+        }
+    }
+}
+
 /// Pure, testable core for evaluating/mutating `DeveloperPluginSettings` +
 /// `DevPluginManager` with persist-before-commit and rollback on save failure.
 #[cfg(test)]
@@ -131,8 +157,32 @@ where
     S: FnOnce(&AppSettings) -> Result<(), String>,
     C: FnOnce(GameRegistry),
 {
+    apply_dev_plugin_mutation_core_with_root(
+        current_settings,
+        manager,
+        &crate::settings::plugins_dir(),
+        mutate,
+        persist,
+        commit_registry,
+    )
+}
+
+#[cfg(test)]
+fn apply_dev_plugin_mutation_core_with_root<S, C>(
+    current_settings: &AppSettings,
+    manager: &mut DevPluginManager,
+    plugins_root: &std::path::Path,
+    mutate: impl FnOnce(&mut DeveloperPluginSettings, &mut DevPluginManager, &AppSettings) -> Result<bool, String>,
+    persist: S,
+    commit_registry: C,
+) -> Result<(DeveloperPluginSettings, DevPluginStateDto, bool), String>
+where
+    S: FnOnce(&AppSettings) -> Result<(), String>,
+    C: FnOnce(GameRegistry),
+{
     let mut next_settings = current_settings.clone();
     let prev_dev = next_settings.games.dev_plugin.clone();
+    let prev_manager = manager.clone();
     let prev_lifecycle = manager.lifecycle().clone();
     let prev_active_id = manager
         .active_package()
@@ -159,12 +209,18 @@ where
             }
             | DevPluginEvalOutcome::LoadError(_) => {}
         }
+        rehydrate_github_plugins_if_needed(
+            manager,
+            &next_settings.games.dev_plugin,
+            &next_settings.games.plugins,
+            plugins_root,
+        );
     }
 
     let next_registry = match manager.build_registry() {
         Ok(reg) => reg,
         Err(err) => {
-            manager.restore_lifecycle(prev_lifecycle);
+            *manager = prev_manager;
             return Err(err);
         }
     };
@@ -172,7 +228,7 @@ where
     let settings_changed = next_settings.games.dev_plugin != prev_dev;
     if settings_changed {
         if let Err(err) = persist(&next_settings) {
-            manager.restore_lifecycle(prev_lifecycle);
+            *manager = prev_manager;
             return Err(err);
         }
     }
@@ -227,6 +283,12 @@ fn run_dev_plugin_transaction<R: Runtime>(
             ) {
                 preview_settings.games.dev_plugin.approved_permissions = Some(shrunk);
             }
+            rehydrate_github_plugins_if_needed(
+                &mut preview_mgr,
+                &preview_settings.games.dev_plugin,
+                &preview_settings.games.plugins,
+                &crate::settings::plugins_dir(),
+            );
         }
         let registry = preview_mgr.build_registry()?;
         (preview_settings.games.dev_plugin, preview_mgr, registry)
@@ -905,5 +967,84 @@ mod tests {
         assert!(mgr.active_package().is_none(), "manager must stay rolled back");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn re_enabling_dev_mode_through_transaction_rehydrates_installed_github_plugins() {
+        let dir = clipline_test_utils::TestDir::new("clipline-dev-cmd", "rehydrate-github");
+        let plugins_root = dir.path().join("plugins");
+        let staged =
+            crate::github_plugins::test_staged_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]);
+        crate::github_plugins::write_versioned_plugin_dir_and_verify(&plugins_root, &staged)
+            .unwrap();
+
+        let snapshot =
+            crate::dev_plugins::PluginPermissionSnapshot::from_github_package(&staged).unwrap();
+        let record = crate::settings::InstalledGithubPluginRecord {
+            producer_id: "clipline_cs2".into(),
+            repo_id: 11,
+            full_name: staged.full_name.clone(),
+            source_url: staged.source_url.clone(),
+            installed_ref: staged.installed_ref.clone(),
+            is_release_tag: staged.is_release_tag,
+            commit_sha: staged.commit_sha.clone(),
+            version: staged.manifest.version.clone(),
+            version_dir: staged.version_dir(),
+            content_sha256: staged.content_sha256.clone(),
+            approved_permissions: Some(snapshot),
+        };
+
+        let mut settings = AppSettings::default();
+        settings.games.dev_plugin.enabled = true;
+        settings.games.dev_plugin.installed = vec![record];
+
+        let mut mgr = DevPluginManager::new();
+        let mut warnings = Vec::new();
+        mgr.hydrate_github_plugins(
+            &settings.games.dev_plugin,
+            &settings.games.plugins,
+            &plugins_root,
+            false,
+            &mut warnings,
+        );
+        assert_eq!(
+            mgr.build_registry().unwrap().owner_for_executable("cs2.exe"),
+            Some("clipline_cs2")
+        );
+
+        // Turn Developer Mode OFF: unloads GitHub plugin, preserves installed record.
+        let mut owner_after_off = Some(String::new());
+        let (dev_off, _, _) = apply_dev_plugin_mutation_core_with_root(
+            &settings,
+            &mut mgr,
+            &plugins_root,
+            |dev, _, _| {
+                dev.enabled = false;
+                Ok(true)
+            },
+            |_| Ok(()),
+            |reg| owner_after_off = reg.owner_for_executable("cs2.exe").map(str::to_string),
+        )
+        .unwrap();
+        settings.games.dev_plugin = dev_off;
+        assert_eq!(owner_after_off, None);
+        assert_eq!(settings.games.dev_plugin.installed.len(), 1);
+
+        // Turn Developer Mode back ON: re-hydrates installed GitHub plugin immediately.
+        let mut owner_after_on = None;
+        let (dev_on, _, _) = apply_dev_plugin_mutation_core_with_root(
+            &settings,
+            &mut mgr,
+            &plugins_root,
+            |dev, _, _| {
+                dev.enabled = true;
+                Ok(true)
+            },
+            |_| Ok(()),
+            |reg| owner_after_on = reg.owner_for_executable("cs2.exe").map(str::to_string),
+        )
+        .unwrap();
+        settings.games.dev_plugin = dev_on;
+        assert_eq!(owner_after_on.as_deref(), Some("clipline_cs2"));
     }
 }

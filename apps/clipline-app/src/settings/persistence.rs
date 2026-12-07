@@ -13,7 +13,7 @@ use crate::service::VideoEncoder;
 use crate::updates::normalize_channel;
 use crate::updates::UpdateChannel;
 
-use super::games::GameSettings;
+use super::games::{DeveloperPluginSettings, GameSettings};
 use super::hotkey::normalize_hotkey;
 use super::types::{
     AdvancedRecordingSettings, AudioSettings, CaptureMode, CaptureRegionSettings, ReplayStorageMode,
@@ -85,7 +85,7 @@ impl AppSettings {
                     // Backup recovery preserves preferences for inspection but
                     // invalidates local plugin approval so an older backup can
                     // never resurrect a disabled or removed local plugin.
-                    settings.games.dev_plugin.approved_permissions = None;
+                    clear_dev_plugin_approvals(&mut settings.games.dev_plugin);
                     SettingsStartupLoad {
                         settings,
                         warnings: vec![format!(
@@ -112,7 +112,7 @@ impl AppSettings {
             },
             Err(primary_error) => match load_classified(&backup) {
                 Ok((mut settings, _)) => {
-                    settings.games.dev_plugin.approved_permissions = None;
+                    clear_dev_plugin_approvals(&mut settings.games.dev_plugin);
                     let quarantine = quarantine_if_invalid(path, &primary_error);
                     let mut warning = format!(
                         "Settings were recovered from {} after {} could not be loaded: {}.",
@@ -395,6 +395,17 @@ fn backup_path(path: &Path) -> PathBuf {
     path.with_file_name(file_name)
 }
 
+/// Backup recovery invalidates every Developer Mode approval: the local folder
+/// plugin AND each installed GitHub plugin, so an older backup can never
+/// resurrect permissions the user has since revoked. The `installed` records
+/// themselves stay, so re-approving never re-downloads anything.
+fn clear_dev_plugin_approvals(dev_plugin: &mut DeveloperPluginSettings) {
+    dev_plugin.approved_permissions = None;
+    for record in &mut dev_plugin.installed {
+        record.approved_permissions = None;
+    }
+}
+
 fn quarantine_if_invalid(
     path: &Path,
     error: &SettingsLoadError,
@@ -493,6 +504,12 @@ pub fn settings_path() -> PathBuf {
 
 pub fn icon_cache_dir() -> PathBuf {
     config_base().join("icons")
+}
+
+/// Root of content-addressed Developer Mode GitHub plugin version directories
+/// (`plugins/<producer_id>/<sha12>/`).
+pub(crate) fn plugins_dir() -> PathBuf {
+    config_base().join("plugins")
 }
 
 pub fn audio_preview_cache_dir() -> PathBuf {

@@ -2777,7 +2777,9 @@ fn dev_plugin_settings_load_leniently_preserve_on_save_and_invalidate_approval_o
 
     // 2. Backend-owned preservation across ordinary Settings saves.
     let approved_snapshot = crate::dev_plugins::PluginPermissionSnapshot {
-        canonical_folder_path: r"c:\plugins\my_cs2".into(),
+        source: crate::dev_plugins::PluginSourceIdentity::LocalFolder {
+            canonical_folder_path: r"c:\plugins\my_cs2".into(),
+        },
         producer_id: "my_cs2_tracker".into(),
         game_key: "cs2".into(),
         game_name: "Counter-Strike 2".into(),
@@ -2791,6 +2793,7 @@ fn dev_plugin_settings_load_leniently_preserve_on_save_and_invalidate_approval_o
         enabled: true,
         folder: Some(r"C:\plugins\my_cs2".into()),
         approved_permissions: Some(approved_snapshot),
+        installed: Vec::new(),
     };
     let mut ui_save = AppSettings {
         hotkey: "F9".into(),
@@ -2826,4 +2829,256 @@ fn dev_plugin_settings_load_leniently_preserve_on_save_and_invalidate_approval_o
             .is_none(),
         "backup recovery MUST invalidate approved_permissions so revoked local plugins never auto-activate"
     );
+}
+
+fn installed_github_record(
+    producer_id: &str,
+    repo_id: u64,
+    approved: bool,
+) -> InstalledGithubPluginRecord {
+    InstalledGithubPluginRecord {
+        producer_id: producer_id.into(),
+        repo_id,
+        full_name: "clipline-cc/clipline-plugin-cs2".into(),
+        source_url: "https://github.com/clipline-cc/clipline-plugin-cs2".into(),
+        installed_ref: "v1.0.0".into(),
+        is_release_tag: true,
+        commit_sha: "0123456789abcdef0123456789abcdef01234567".into(),
+        version: "1.0.0".into(),
+        version_dir: "0123456789ab".into(),
+        content_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            .into(),
+        approved_permissions: approved.then(|| crate::dev_plugins::PluginPermissionSnapshot {
+            source: crate::dev_plugins::PluginSourceIdentity::GithubRepo {
+                repo_id,
+                full_name: "clipline-cc/clipline-plugin-cs2".into(),
+            },
+            producer_id: producer_id.into(),
+            game_key: "cs2".into(),
+            game_name: "Counter-Strike 2".into(),
+            telemetry_source: "cs2_gsi".into(),
+            executable_names: vec!["cs2.exe".into()],
+            remote_image_origins: vec![],
+            recording_mode: GameRecordingMode::ReplaysOnly,
+        }),
+    }
+}
+
+fn installed_github_record_json(producer_id: &str, repo_id: u64) -> Value {
+    serde_json::json!({
+        "producer_id": producer_id,
+        "repo_id": repo_id,
+        "full_name": "clipline-cc/clipline-plugin-cs2",
+        "source_url": "https://github.com/clipline-cc/clipline-plugin-cs2",
+        "installed_ref": "v1.0.0",
+        "is_release_tag": true,
+        "commit_sha": "0123456789abcdef0123456789abcdef01234567",
+        "version": "1.0.0",
+        "version_dir": "0123456789ab",
+        "content_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "approved_permissions": serde_json::json!({
+            "source": {
+                "kind": "github_repo",
+                "repo_id": repo_id,
+                "full_name": "clipline-cc/clipline-plugin-cs2",
+            },
+            "producer_id": producer_id,
+            "game_key": "cs2",
+            "game_name": "Counter-Strike 2",
+            "telemetry_source": "cs2_gsi",
+            "executable_names": ["cs2.exe"],
+            "remote_image_origins": [],
+            "recording_mode": "replays_only",
+        }),
+    })
+}
+
+#[test]
+fn installed_github_plugins_parse_leniently_per_record_and_cap_at_sixteen() {
+    let dir = TestDir::new("clipline-settings", "installed-github-lenient");
+    let path = dir.path().join("settings.json");
+
+    // 1. One corrupt record drops only itself: `dev_plugin.enabled`, `folder`,
+    //    and every sibling installed record survive.
+    let with_corrupt = serde_json::json!({
+        "hotkey": "F8",
+        "games": {
+            "dev_plugin": {
+                "enabled": true,
+                "folder": r"C:\plugins\local",
+                "installed": [
+                    installed_github_record_json("clipline_cs2", 11),
+                    { "producer_id": "corrupt_one", "repo_id": "not-a-number" },
+                    installed_github_record_json("second_tracker", 12),
+                ],
+            },
+        },
+    });
+    std::fs::write(&path, with_corrupt.to_string()).unwrap();
+    let loaded = AppSettings::load_for_startup_from(&path);
+    assert!(
+        loaded.warnings.is_empty(),
+        "a corrupt installed record must not quarantine settings.json: {:?}",
+        loaded.warnings
+    );
+    let dev = &loaded.settings.games.dev_plugin;
+    assert!(dev.enabled, "a corrupt sibling record must not reset enabled");
+    assert_eq!(
+        dev.folder.as_deref(),
+        Some(r"C:\plugins\local"),
+        "a corrupt sibling record must not reset folder"
+    );
+    let ids: Vec<&str> = dev.installed.iter().map(|r| r.producer_id.as_str()).collect();
+    assert_eq!(ids, vec!["clipline_cs2", "second_tracker"]);
+    assert_eq!(dev.installed[0].repo_id, 11);
+    assert!(dev.installed[0].approved_permissions.is_some());
+    assert_eq!(dev.installed[0].version_dir, "0123456789ab");
+
+    // 2. A structurally wrong `installed` value degrades to an empty list
+    //    without resetting the rest of `dev_plugin`.
+    let wrong_shape = serde_json::json!({
+        "hotkey": "F8",
+        "games": { "dev_plugin": { "enabled": true, "installed": "nope" } },
+    });
+    std::fs::write(&path, wrong_shape.to_string()).unwrap();
+    let loaded = AppSettings::load_for_startup_from(&path);
+    assert!(loaded.warnings.is_empty());
+    assert!(loaded.settings.games.dev_plugin.enabled);
+    assert!(loaded.settings.games.dev_plugin.installed.is_empty());
+
+    // 3. The persisted list is capped at MAX_INSTALLED_GITHUB_PLUGINS.
+    let over_cap: Vec<Value> =
+        (0..(crate::settings::games::MAX_INSTALLED_GITHUB_PLUGINS + 4) as u64)
+            .map(|index| installed_github_record_json(&format!("plugin_{index}"), index + 1))
+            .collect();
+    let capped = serde_json::json!({
+        "hotkey": "F8",
+        "games": { "dev_plugin": { "enabled": true, "installed": over_cap } },
+    });
+    std::fs::write(&path, capped.to_string()).unwrap();
+    let loaded = AppSettings::load_for_startup_from(&path);
+    assert_eq!(
+        loaded.settings.games.dev_plugin.installed.len(),
+        crate::settings::games::MAX_INSTALLED_GITHUB_PLUGINS
+    );
+
+    // 4. Round trip: a populated list serializes under `installed`, and an
+    //    empty list is omitted entirely.
+    let mut backend = AppSettings::default();
+    backend.games.dev_plugin = DeveloperPluginSettings {
+        enabled: true,
+        folder: None,
+        approved_permissions: None,
+        installed: vec![installed_github_record("clipline_cs2", 11, true)],
+    };
+    let value = serde_json::to_value(&backend.games.dev_plugin).unwrap();
+    assert_eq!(value["installed"][0]["repo_id"], 11);
+    assert_eq!(
+        value["installed"][0]["approved_permissions"]["source"]["kind"],
+        "github_repo"
+    );
+    let empty = serde_json::to_value(DeveloperPluginSettings::default()).unwrap();
+    assert!(
+        empty.get("installed").is_none(),
+        "an empty installed list must not be serialized: {empty}"
+    );
+    assert!(DeveloperPluginSettings::default().is_default());
+    assert!(!backend.games.dev_plugin.is_default());
+}
+
+#[test]
+fn backup_recovery_clears_every_installed_github_plugin_approval() {
+    let dir = TestDir::new("clipline-settings", "installed-github-recovery");
+    let path = dir.path().join("settings.json");
+
+    let mut backend = AppSettings::default();
+    backend.games.dev_plugin = DeveloperPluginSettings {
+        enabled: true,
+        folder: None,
+        approved_permissions: None,
+        installed: vec![
+            installed_github_record("clipline_cs2", 11, true),
+            installed_github_record("second_tracker", 12, true),
+        ],
+    };
+    backend.save_to(&path).unwrap();
+
+    // A later save rotates the approved file into `settings.json.bak`.
+    let mut cleared = backend.clone();
+    for record in &mut cleared.games.dev_plugin.installed {
+        record.approved_permissions = None;
+    }
+    cleared.save_to(&path).unwrap();
+    std::fs::write(&path, "{not valid json").unwrap();
+
+    let recovered = AppSettings::load_for_startup_from(&path);
+    assert!(recovered.recovered_from_backup);
+    let dev = &recovered.settings.games.dev_plugin;
+    assert_eq!(
+        dev.installed.len(),
+        2,
+        "installed records survive backup recovery so re-approval needs no re-download"
+    );
+    assert!(
+        dev.installed.iter().all(|r| r.approved_permissions.is_none()),
+        "backup recovery MUST invalidate every installed GitHub plugin approval"
+    );
+}
+
+#[test]
+fn plugins_dir_lives_beside_the_settings_file() {
+    let config_base = crate::settings::persistence::config_base();
+    assert_eq!(crate::settings::plugins_dir(), config_base.join("plugins"));
+}
+
+#[test]
+fn installed_github_plugins_drop_path_traversal_and_malformed_hashes_per_record() {
+    let dir = TestDir::new("clipline-settings", "installed-github-sanitized");
+    let path = dir.path().join("settings.json");
+
+    let mut bad_producer = installed_github_record_json("clipline_cs2", 21);
+    bad_producer["producer_id"] = Value::String("..".into());
+
+    let mut bad_version_dir = installed_github_record_json("bad_ver", 22);
+    bad_version_dir["version_dir"] = Value::String("../escape".into());
+
+    let mut bad_commit = installed_github_record_json("bad_sha", 23);
+    bad_commit["commit_sha"] = Value::String("not-a-sha".into());
+
+    let mut bad_content = installed_github_record_json("bad_hash", 24);
+    bad_content["content_sha256"] = Value::String("deadbeef".into());
+
+    let mut bad_full_name = installed_github_record_json("bad_repo", 25);
+    bad_full_name["full_name"] = Value::String("https://evil.example/a/b".into());
+
+    let doc = serde_json::json!({
+        "hotkey": "F8",
+        "games": {
+            "dev_plugin": {
+                "enabled": true,
+                "installed": [
+                    installed_github_record_json("clipline_cs2", 11),
+                    bad_producer,
+                    bad_version_dir,
+                    bad_commit,
+                    bad_content,
+                    bad_full_name,
+                    installed_github_record_json("second_tracker", 12),
+                ],
+            },
+        },
+    });
+    std::fs::write(&path, doc.to_string()).unwrap();
+
+    let loaded = AppSettings::load_for_startup_from(&path);
+    assert!(loaded.warnings.is_empty());
+    let ids: Vec<&str> = loaded
+        .settings
+        .games
+        .dev_plugin
+        .installed
+        .iter()
+        .map(|r| r.producer_id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["clipline_cs2", "second_tracker"]);
 }

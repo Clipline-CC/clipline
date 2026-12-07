@@ -601,6 +601,34 @@ mod tests {
     }
 
     #[test]
+    fn uninstall_removes_versioned_github_plugin_directories() {
+        let root = TestDir::new("clipline-uninstall", "github-plugins");
+        let layout = layout(root.path());
+        write_settings(&layout, "{}");
+        // `%APPDATA%\Clipline\plugins\<producer_id>\<sha12>\clipline-plugin.json`
+        // is the installed GitHub plugin layout owned entirely by Clipline.
+        let version_dir = layout
+            .config_dir
+            .join("plugins")
+            .join("clipline_cs2")
+            .join("0123456789ab");
+        let manifest = version_dir.join("clipline-plugin.json");
+        fs::create_dir_all(&version_dir).unwrap();
+        fs::write(&manifest, br#"{"id":"clipline_cs2","version":"1.0.0"}"#).unwrap();
+        fs::write(version_dir.join("transform.js"), b"function createPlugin() {}").unwrap();
+
+        let plan = build_cleanup_plan(&layout, false);
+        execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+
+        assert!(
+            !manifest.exists(),
+            "uninstall must remove installed GitHub plugin versions"
+        );
+        assert!(!layout.config_dir.join("plugins").exists());
+        assert!(!layout.config_dir.exists());
+    }
+
+    #[test]
     fn cleanup_removes_the_cs2_gsi_cfg_only_while_it_is_unchanged() {
         use sha2::{Digest, Sha256};
         let root = TestDir::new("clipline-uninstall", "cs2-gsi-cfg");

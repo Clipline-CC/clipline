@@ -14,8 +14,10 @@
 //!   persist the shrunk baseline; permission growth or identity/folder changes
 //!   pause in `PendingApproval` without activating new code.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use clipline_plugin_protocol::{
     normalize_https_origin, HostPresentationCapabilities, PluginTrust, WorkerPluginManifest,
@@ -24,19 +26,37 @@ use clipline_plugin_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::game_plugins::{GameRegistry, WorkerPluginPackage};
+use crate::github_plugins::StagedGithubPluginPackage;
 use crate::plugin_assets::{
     canonicalize_verified_root, read_verified_text_under_root, PluginAssetPolicy,
     MAX_PLUGIN_MANIFEST_BYTES,
 };
 use crate::settings::games::validate_worker_init_frame_fit;
-use crate::settings::{DeveloperPluginSettings, GamePluginSettings, GameRecordingMode};
+use crate::settings::{
+    DeveloperPluginSettings, GamePluginSettings, GameRecordingMode, InstalledGithubPluginRecord,
+    MAX_INSTALLED_GITHUB_PLUGINS,
+};
+
+/// Stable, source-bound identity of a Developer Mode plugin.
+///
+/// Identity is what permission diffs compare, so it must never contain a
+/// staging path or a `<sha12>` version directory: a local folder is keyed by its
+/// canonical path, and a GitHub plugin by GitHub's immutable numeric `repo_id`
+/// plus its canonical `owner/repo`. Installing, updating, or restarting a
+/// GitHub plugin therefore never triggers a spurious path-change re-prompt.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PluginSourceIdentity {
+    LocalFolder { canonical_folder_path: String },
+    GithubRepo { repo_id: u64, full_name: String },
+}
 
 /// Normalized permission snapshot persisted in `settings.json` once the user
 /// approves a local plugin candidate. Case and `:443` port formatting are
 /// canonicalized so cosmetic edits do not trigger spurious re-approval prompts.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginPermissionSnapshot {
-    pub canonical_folder_path: String,
+    pub source: PluginSourceIdentity,
     pub producer_id: String,
     pub game_key: String,
     pub game_name: String,
@@ -46,6 +66,85 @@ pub struct PluginPermissionSnapshot {
     pub recording_mode: GameRecordingMode,
 }
 
+/// Serialized shape of a permission snapshot. `canonical_folder_path` stays as a
+/// display alias for `ui/settings-dev-plugins.js` and for settings files written
+/// before GitHub installs existed.
+#[derive(Serialize)]
+struct PluginPermissionSnapshotWire<'a> {
+    source: &'a PluginSourceIdentity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    canonical_folder_path: Option<&'a str>,
+    producer_id: &'a str,
+    game_key: &'a str,
+    game_name: &'a str,
+    telemetry_source: &'a str,
+    executable_names: &'a [String],
+    remote_image_origins: &'a [String],
+    recording_mode: GameRecordingMode,
+}
+
+#[derive(Deserialize)]
+struct PluginPermissionSnapshotWireOwned {
+    #[serde(default)]
+    source: Option<PluginSourceIdentity>,
+    #[serde(default)]
+    canonical_folder_path: Option<String>,
+    producer_id: String,
+    game_key: String,
+    game_name: String,
+    telemetry_source: String,
+    executable_names: Vec<String>,
+    remote_image_origins: Vec<String>,
+    recording_mode: GameRecordingMode,
+}
+
+impl Serialize for PluginPermissionSnapshot {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        PluginPermissionSnapshotWire {
+            source: &self.source,
+            canonical_folder_path: self.canonical_folder_path(),
+            producer_id: &self.producer_id,
+            game_key: &self.game_key,
+            game_name: &self.game_name,
+            telemetry_source: &self.telemetry_source,
+            executable_names: &self.executable_names,
+            remote_image_origins: &self.remote_image_origins,
+            recording_mode: self.recording_mode,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for PluginPermissionSnapshot {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = PluginPermissionSnapshotWireOwned::deserialize(deserializer)?;
+        // Settings files written before GitHub installs only carry a canonical
+        // folder path; an entry with neither key still fails closed because the
+        // empty identity can never match a real folder.
+        let source = wire
+            .source
+            .or_else(|| {
+                wire.canonical_folder_path
+                    .map(|canonical_folder_path| PluginSourceIdentity::LocalFolder {
+                        canonical_folder_path,
+                    })
+            })
+            .unwrap_or(PluginSourceIdentity::LocalFolder {
+                canonical_folder_path: String::new(),
+            });
+        Ok(Self {
+            source,
+            producer_id: wire.producer_id,
+            game_key: wire.game_key,
+            game_name: wire.game_name,
+            telemetry_source: wire.telemetry_source,
+            executable_names: wire.executable_names,
+            remote_image_origins: wire.remote_image_origins,
+            recording_mode: wire.recording_mode,
+        })
+    }
+}
+
 impl PluginPermissionSnapshot {
     /// Build a canonical, sorted, deduplicated snapshot from a validated
     /// manifest, canonical root folder, and effective host-clamped recording mode.
@@ -53,6 +152,44 @@ impl PluginPermissionSnapshot {
         canonical_root: &Path,
         manifest: &WorkerPluginManifest,
         effective_recording_mode: GameRecordingMode,
+    ) -> Result<Self, String> {
+        Self::from_manifest_with_source(
+            manifest,
+            effective_recording_mode,
+            PluginSourceIdentity::LocalFolder {
+                canonical_folder_path: normalize_folder_key(canonical_root),
+            },
+        )
+    }
+
+    /// Build the snapshot for an in-memory staged GitHub candidate, keyed on the
+    /// GitHub repository identity and clamped exactly like a local folder load.
+    #[allow(dead_code)] // surfaced by Slice 3 stage_github_plugin command
+    pub fn from_github_package(staged: &StagedGithubPluginPackage) -> Result<Self, String> {
+        Self::from_github_manifest(&staged.manifest, staged.repo_id, &staged.full_name)
+    }
+
+    /// Rebuild a snapshot for an on-disk installed GitHub version so hydration
+    /// never keys identity on `plugins/<producer_id>/<sha12>`.
+    pub(crate) fn from_github_manifest(
+        manifest: &WorkerPluginManifest,
+        repo_id: u64,
+        full_name: &str,
+    ) -> Result<Self, String> {
+        let full_name = normalize_github_full_name(full_name).ok_or_else(|| {
+            format!("invalid GitHub repository name {full_name:?} in permission snapshot")
+        })?;
+        Self::from_manifest_with_source(
+            manifest,
+            effective_local_recording_mode(manifest),
+            PluginSourceIdentity::GithubRepo { repo_id, full_name },
+        )
+    }
+
+    fn from_manifest_with_source(
+        manifest: &WorkerPluginManifest,
+        effective_recording_mode: GameRecordingMode,
+        source: PluginSourceIdentity,
     ) -> Result<Self, String> {
         let mut exes: BTreeSet<String> = BTreeSet::new();
         for exe in &manifest.executable_names {
@@ -69,7 +206,7 @@ impl PluginPermissionSnapshot {
             origins.insert(norm);
         }
         Ok(Self {
-            canonical_folder_path: normalize_folder_key(canonical_root),
+            source,
             producer_id: manifest.id.clone(),
             game_key: manifest.game_key.clone(),
             game_name: manifest.game_name.trim().to_string(),
@@ -78,6 +215,17 @@ impl PluginPermissionSnapshot {
             remote_image_origins: origins.into_iter().collect(),
             recording_mode: effective_recording_mode,
         })
+    }
+
+    /// Canonical local folder for `LocalFolder` plugins; `None` for GitHub ones,
+    /// which have no stable user-visible folder.
+    pub fn canonical_folder_path(&self) -> Option<&str> {
+        match &self.source {
+            PluginSourceIdentity::LocalFolder {
+                canonical_folder_path,
+            } => Some(canonical_folder_path),
+            PluginSourceIdentity::GithubRepo { .. } => None,
+        }
     }
 
     pub fn normalized(&self) -> Self {
@@ -92,8 +240,22 @@ impl PluginPermissionSnapshot {
             .iter()
             .filter_map(|o| normalize_https_origin(o))
             .collect();
+        let source = match &self.source {
+            PluginSourceIdentity::LocalFolder {
+                canonical_folder_path,
+            } => PluginSourceIdentity::LocalFolder {
+                canonical_folder_path: normalize_folder_key(Path::new(canonical_folder_path)),
+            },
+            PluginSourceIdentity::GithubRepo { repo_id, full_name } => {
+                PluginSourceIdentity::GithubRepo {
+                    repo_id: *repo_id,
+                    full_name: normalize_github_full_name(full_name)
+                        .unwrap_or_else(|| full_name.trim().to_ascii_lowercase()),
+                }
+            }
+        };
         Self {
-            canonical_folder_path: normalize_folder_key(Path::new(&self.canonical_folder_path)),
+            source,
             producer_id: self.producer_id.clone(),
             game_key: self.game_key.clone(),
             game_name: self.game_name.trim().to_string(),
@@ -159,8 +321,11 @@ impl PermissionDiff {
         };
 
         let prev = prev_raw.normalized();
-        let identity_or_folder_changed = prev.canonical_folder_path != cand.canonical_folder_path
-            || prev.producer_id != cand.producer_id
+        // Identity is source-bound: a local folder compares its canonical path,
+        // a GitHub plugin compares `GithubRepo { repo_id, full_name }` and never
+        // its staging or `<sha12>` version directory.
+        let identity_or_folder_changed = prev.producer_id != cand.producer_id
+            || prev.source != cand.source
             || prev.game_key != cand.game_key
             || prev.game_name != cand.game_name;
 
@@ -251,6 +416,18 @@ pub fn load_local_plugin_folder(
     root: &Path,
     saved_plugin_config: Option<&BTreeMap<String, serde_json::Value>>,
 ) -> Result<LoadedLocalPlugin, String> {
+    let (loaded, _) = load_local_plugin_folder_with_content_sha256(root, saved_plugin_config)?;
+    Ok(loaded)
+}
+
+/// Single-read variant of [`load_local_plugin_folder`] that also computes the
+/// domain-separated `content_sha256` directly over the exact bytes snapshotted
+/// into `LoadedLocalPlugin` (zero TOCTOU between integrity verification and
+/// runtime activation).
+pub(crate) fn load_local_plugin_folder_with_content_sha256(
+    root: &Path,
+    saved_plugin_config: Option<&BTreeMap<String, serde_json::Value>>,
+) -> Result<(LoadedLocalPlugin, String), String> {
     let canonical_folder = canonicalize_verified_root(root)
         .map_err(|err| format!("local plugin folder is invalid or uses a symlink/junction: {err}"))?;
 
@@ -265,14 +442,23 @@ pub fn load_local_plugin_folder(
     let manifest =
         WorkerPluginManifest::from_json(&manifest_json, PluginTrust::LocalUnreviewed, &local_caps)?;
 
-    let bundle_js = read_verified_text_under_root(&canonical_folder, &manifest.entry, MAX_BUNDLE_BYTES)
+    let entry_rel_path = crate::plugin_assets::normalize_relative_asset_path(&manifest.entry)
+        .ok_or_else(|| format!("invalid plugin entry path {:?}", manifest.entry))?;
+    let bundle_js = read_verified_text_under_root(&canonical_folder, &entry_rel_path, MAX_BUNDLE_BYTES)
         .map_err(|err| format!("failed to read plugin entry {:?}: {err}", manifest.entry))?;
 
-    let asset_policy = PluginAssetPolicy::snapshot_from_directory(
+    let (asset_policy, asset_bytes) = PluginAssetPolicy::snapshot_from_directory_with_bytes(
         &canonical_folder,
         manifest.assets.values().cloned(),
         manifest.remote_image_origins.clone(),
     )?;
+
+    let content_sha256 = crate::github_plugins::content_sha256_hex(
+        manifest_json.as_bytes(),
+        &entry_rel_path,
+        bundle_js.as_bytes(),
+        &asset_bytes,
+    );
 
     let effective_mode = effective_local_recording_mode(&manifest);
     let snapshot = PluginPermissionSnapshot::from_manifest(
@@ -298,11 +484,14 @@ pub fn load_local_plugin_folder(
         format!("plugin bundle + saved config exceeds worker Init frame limit: {err}")
     })?;
 
-    Ok(LoadedLocalPlugin {
-        package,
-        canonical_folder,
-        snapshot,
-    })
+    Ok((
+        LoadedLocalPlugin {
+            package,
+            canonical_folder,
+            snapshot,
+        },
+        content_sha256,
+    ))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -349,13 +538,124 @@ pub enum DevPluginEvalOutcome {
     LoadError(String),
 }
 
-/// Durable in-memory state machine for Developer Mode local plugin loading,
-/// immutable candidate staging, approval, dismissal, and registry projection.
+/// Per-plugin runtime state for one installed GitHub plugin.
+///
+/// One broken, tampered, or conflicting plugin never takes down the others:
+/// every failure mode has its own variant and only removes that plugin from the
+/// registry.
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // projected to Settings -> Games by Slice 3
+// One of these exists per installed plugin (at most `MAX_INSTALLED_GITHUB_PLUGINS`),
+// so the remaining inline payload costs nothing that boxing would win back.
+#[allow(clippy::large_enum_variant)]
+pub enum GithubPluginRuntimeState {
+    /// Verified on disk and registered. `shadowed_by` names the
+    /// higher-precedence local folder plugin that owns its producer id or one of
+    /// its executables.
+    Active {
+        record: InstalledGithubPluginRecord,
+        package: Box<WorkerPluginPackage>,
+        shadowed_by: Option<String>,
+    },
+    /// Verified on disk but waiting for explicit user approval (first grant,
+    /// permission growth, or a cleared approval after backup recovery).
+    PendingApproval {
+        candidate_id: u64,
+        record: InstalledGithubPluginRecord,
+        snapshot: PluginPermissionSnapshot,
+        diff: PermissionDiff,
+    },
+    /// The on-disk bytes no longer match the persisted `content_sha256`, or the
+    /// version directory could not be loaded at all.
+    TamperedOrError {
+        record: InstalledGithubPluginRecord,
+        message: String,
+    },
+    /// Valid plugin that lost a duplicate producer-id/executable claim.
+    /// Retains its verified `package` so removing the conflicting plugin
+    /// automatically promotes it back to `Active` on the next `build_registry`.
+    Conflict {
+        record: InstalledGithubPluginRecord,
+        package: Box<WorkerPluginPackage>,
+        message: String,
+    },
+}
+
+impl GithubPluginRuntimeState {
+    #[allow(dead_code)] // surfaced by Slice 3 GitHub plugin list
+    pub fn record(&self) -> &InstalledGithubPluginRecord {
+        match self {
+            Self::Active { record, .. }
+            | Self::PendingApproval { record, .. }
+            | Self::TamperedOrError { record, .. }
+            | Self::Conflict { record, .. } => record,
+        }
+    }
+
+    #[allow(dead_code)] // surfaced by Slice 3 check_update/remove commands
+    pub fn active_package(&self) -> Option<&WorkerPluginPackage> {
+        match self {
+            Self::Active { package, .. } => Some(package.as_ref()),
+            _ => None,
+        }
+    }
+
+    #[allow(dead_code)] // surfaced by Slice 3 GitHub plugin list
+    pub fn shadowed_by(&self) -> Option<&str> {
+        match self {
+            Self::Active { shadowed_by, .. } => shadowed_by.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+/// A staged GitHub install or update (or a backup-recovered on-disk version)
+/// awaiting explicit approval.
+///
+/// A freshly staged candidate keeps its validated bytes here in memory, so
+/// approving it commits exactly what the user reviewed with no disk staging step
+/// to race.
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // driven by Slice 3 approve/dismiss GitHub commands
+pub struct PendingGithubCandidate {
+    pub candidate_id: u64,
+    pub producer_id: String,
+    /// `None` when the approval was cleared after settings backup recovery and
+    /// the version directory is already on disk.
+    pub staged: Option<StagedGithubPluginPackage>,
+    pub record: InstalledGithubPluginRecord,
+    pub snapshot: PluginPermissionSnapshot,
+    pub diff: PermissionDiff,
+    /// Commit SHA this candidate replaces; `None` for a fresh install.
+    pub from_sha: Option<String>,
+}
+
+/// RAII single-flight guard for async GitHub fetches.
+///
+/// Dropping it releases the slot on every path, including early returns and
+/// panics, so one failed request can never wedge Developer Mode installs.
+#[derive(Debug)]
+pub struct GithubFetchGuard {
+    in_flight: Arc<AtomicBool>,
+}
+
+impl Drop for GithubFetchGuard {
+    fn drop(&mut self) {
+        self.in_flight.store(false, Ordering::Release);
+    }
+}
+
+/// Durable in-memory state machine for Developer Mode plugins: the local folder
+/// plugin plus every installed GitHub plugin, with per-plugin lifecycle state, N
+/// simultaneous pending approvals, and registry projection.
 #[derive(Debug, Clone, Default)]
 pub struct DevPluginManager {
     next_candidate_id: u64,
     next_generation: u64,
-    lifecycle: DevPluginLifecycle,
+    local_lifecycle: DevPluginLifecycle,
+    github_plugins: BTreeMap<String, GithubPluginRuntimeState>,
+    pending_github_candidates: BTreeMap<u64, PendingGithubCandidate>,
+    github_fetch_in_flight: Arc<AtomicBool>,
 }
 
 impl DevPluginManager {
@@ -364,17 +664,12 @@ impl DevPluginManager {
     }
 
     pub fn lifecycle(&self) -> &DevPluginLifecycle {
-        &self.lifecycle
-    }
-
-    #[cfg(test)]
-    pub(crate) fn restore_lifecycle(&mut self, lifecycle: DevPluginLifecycle) {
-        self.lifecycle = lifecycle;
+        &self.local_lifecycle
     }
 
     #[allow(dead_code)] // surfaced by Slice 2 dev_plugins_cmd
     pub fn active_package(&self) -> Option<&WorkerPluginPackage> {
-        match &self.lifecycle {
+        match &self.local_lifecycle {
             DevPluginLifecycle::Active { active, .. } => Some(&active.package),
             _ => None,
         }
@@ -382,10 +677,45 @@ impl DevPluginManager {
 
     #[allow(dead_code)] // surfaced by Slice 2 dev_plugins_cmd
     pub fn active_generation(&self) -> Option<u64> {
-        match &self.lifecycle {
+        match &self.local_lifecycle {
             DevPluginLifecycle::Active { generation, .. } => Some(*generation),
             _ => None,
         }
+    }
+
+    /// Every installed GitHub plugin's runtime state, keyed by producer id.
+    #[allow(dead_code)] // projected to Settings -> Games by Slice 3
+    pub fn github_plugins(&self) -> &BTreeMap<String, GithubPluginRuntimeState> {
+        &self.github_plugins
+    }
+
+    /// Pending GitHub approvals, keyed by `candidate_id` so N plugins can wait
+    /// for approval at once (e.g. after `settings.json` backup recovery).
+    #[allow(dead_code)] // projected to Settings -> Games by Slice 3
+    pub fn pending_github_candidates(&self) -> &BTreeMap<u64, PendingGithubCandidate> {
+        &self.pending_github_candidates
+    }
+
+    /// Try to take the single-flight GitHub fetch slot.
+    ///
+    /// Returns `Err` when a request is already running so a second install or
+    /// check-update can never interleave with the first.
+    #[allow(dead_code)] // acquired by Slice 3 async stage_github_plugin/check_update_github_plugin
+    pub fn try_begin_github_fetch(&self) -> Result<GithubFetchGuard, String> {
+        self.github_fetch_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| "a GitHub plugin request is already in progress".to_string())?;
+        Ok(GithubFetchGuard {
+            in_flight: Arc::clone(&self.github_fetch_in_flight),
+        })
+    }
+
+    /// Unload every installed GitHub plugin from the runtime while leaving
+    /// `dev_plugin.installed` untouched, so re-enabling Developer Mode
+    /// re-hydrates them without re-downloading anything.
+    pub fn clear_github_runtime_state(&mut self) {
+        self.github_plugins.clear();
+        self.pending_github_candidates.clear();
     }
 
     /// Evaluate the folder configured in `dev_settings` against its persisted
@@ -393,14 +723,16 @@ impl DevPluginManager {
     ///
     /// Used for initial folder load, explicit Reload, override toggles, and
     /// fallible startup hydration (including post-backup recovery where
-    /// `approved_permissions` has been cleared).
+    /// `approved_permissions` has been cleared). Disabling Developer Mode also
+    /// unloads every installed GitHub plugin from the runtime.
     pub fn evaluate_folder(
         &mut self,
         dev_settings: &DeveloperPluginSettings,
         saved_plugins: &BTreeMap<String, GamePluginSettings>,
     ) -> DevPluginEvalOutcome {
         if !dev_settings.enabled {
-            self.lifecycle = DevPluginLifecycle::Disabled;
+            self.local_lifecycle = DevPluginLifecycle::Disabled;
+            self.clear_github_runtime_state();
             return DevPluginEvalOutcome::Disabled;
         }
         let Some(folder_raw) = dev_settings
@@ -409,7 +741,7 @@ impl DevPluginManager {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         else {
-            self.lifecycle = DevPluginLifecycle::Unconfigured;
+            self.local_lifecycle = DevPluginLifecycle::Unconfigured;
             return DevPluginEvalOutcome::Unconfigured;
         };
 
@@ -422,7 +754,7 @@ impl DevPluginManager {
         let loaded = match load_local_plugin_folder(Path::new(folder_raw), saved_config) {
             Ok(loaded) => loaded,
             Err(message) => {
-                self.lifecycle = DevPluginLifecycle::LoadError {
+                self.local_lifecycle = DevPluginLifecycle::LoadError {
                     message: message.clone(),
                 };
                 return DevPluginEvalOutcome::LoadError(message);
@@ -439,7 +771,7 @@ impl DevPluginManager {
             let candidate_id = self.next_candidate_id;
             let snapshot = loaded.snapshot.clone();
             let diff_out = diff.clone();
-            self.lifecycle = DevPluginLifecycle::PendingApproval {
+            self.local_lifecycle = DevPluginLifecycle::PendingApproval {
                 candidate_id,
                 candidate: loaded,
                 diff,
@@ -456,7 +788,7 @@ impl DevPluginManager {
         self.next_generation = self.next_generation.saturating_add(1);
         let generation = self.next_generation;
         let snapshot = loaded.snapshot.clone();
-        self.lifecycle = DevPluginLifecycle::Active {
+        self.local_lifecycle = DevPluginLifecycle::Active {
             generation,
             active: loaded,
         };
@@ -483,7 +815,7 @@ impl DevPluginManager {
             candidate_id: current_id,
             candidate,
             ..
-        } = &self.lifecycle
+        } = &self.local_lifecycle
         else {
             return Err("no pending local plugin approval to approve".into());
         };
@@ -514,7 +846,8 @@ impl DevPluginManager {
         &mut self,
         candidate_id: u64,
     ) -> Result<(u64, PluginPermissionSnapshot), String> {
-        let current = std::mem::replace(&mut self.lifecycle, DevPluginLifecycle::Unconfigured);
+        let current =
+            std::mem::replace(&mut self.local_lifecycle, DevPluginLifecycle::Unconfigured);
         match current {
             DevPluginLifecycle::PendingApproval {
                 candidate_id: current_id,
@@ -522,7 +855,7 @@ impl DevPluginManager {
                 diff,
             } => {
                 if current_id != candidate_id {
-                    self.lifecycle = DevPluginLifecycle::PendingApproval {
+                    self.local_lifecycle = DevPluginLifecycle::PendingApproval {
                         candidate_id: current_id,
                         candidate,
                         diff,
@@ -534,14 +867,14 @@ impl DevPluginManager {
                 self.next_generation = self.next_generation.saturating_add(1);
                 let generation = self.next_generation;
                 let snapshot = candidate.snapshot.clone();
-                self.lifecycle = DevPluginLifecycle::Active {
+                self.local_lifecycle = DevPluginLifecycle::Active {
                     generation,
                     active: candidate,
                 };
                 Ok((generation, snapshot))
             }
             other => {
-                self.lifecycle = other;
+                self.local_lifecycle = other;
                 Err("no pending local plugin approval to commit".into())
             }
         }
@@ -551,23 +884,582 @@ impl DevPluginManager {
     /// native-only registry (guaranteeing no stale or unapproved local code runs).
     #[allow(dead_code)] // invoked by Slice 2 dismiss_dev_plugin_approval command
     pub fn dismiss_pending(&mut self) {
-        if matches!(self.lifecycle, DevPluginLifecycle::PendingApproval { .. }) {
-            self.lifecycle = DevPluginLifecycle::Unconfigured;
+        if matches!(self.local_lifecycle, DevPluginLifecycle::PendingApproval { .. }) {
+            self.local_lifecycle = DevPluginLifecycle::Unconfigured;
         }
     }
 
-    /// Build a `GameRegistry` reflecting the currently active local plugin (or
-    /// the default built-in registry when no local plugin is active). Fallible
-    /// so startup hydration never panics.
-    pub fn build_registry(&self) -> Result<GameRegistry, String> {
-        let workers = match &self.lifecycle {
-            DevPluginLifecycle::Active { active, .. } => vec![active.package.clone()],
-            _ => Vec::new(),
+    fn next_candidate_id(&mut self) -> u64 {
+        self.next_candidate_id = self.next_candidate_id.saturating_add(1);
+        self.next_candidate_id
+    }
+
+    fn record_for_staged(staged: &StagedGithubPluginPackage) -> InstalledGithubPluginRecord {
+        InstalledGithubPluginRecord {
+            producer_id: staged.producer_id().to_string(),
+            repo_id: staged.repo_id,
+            full_name: staged.full_name.clone(),
+            source_url: staged.source_url.clone(),
+            installed_ref: staged.installed_ref.clone(),
+            is_release_tag: staged.is_release_tag,
+            commit_sha: staged.commit_sha.clone(),
+            version: staged.manifest.version.clone(),
+            version_dir: staged.version_dir(),
+            content_sha256: staged.content_sha256.clone(),
+            approved_permissions: None,
+        }
+    }
+
+    /// Take ownership of a candidate, replacing any older pending approval for
+    /// the same producer id so one plugin never stacks approvals.
+    ///
+    /// `track_in_installed` is `true` only when `producer_id` is already in
+    /// `dev_plugin.installed` (updates and backup-recovered re-approvals). A
+    /// fresh install lives exclusively in `pending_github_candidates` until
+    /// approved so un-installed candidates never appear in the installed list.
+    fn stage_github_candidate(
+        &mut self,
+        staged: Option<StagedGithubPluginPackage>,
+        record: InstalledGithubPluginRecord,
+        snapshot: PluginPermissionSnapshot,
+        diff: PermissionDiff,
+        from_sha: Option<String>,
+        track_in_installed: bool,
+    ) -> u64 {
+        let candidate_id = self.next_candidate_id();
+        let producer_id = record.producer_id.clone();
+        self.pending_github_candidates
+            .retain(|_, pending| pending.producer_id != producer_id);
+        // Staging an update for a plugin that is already loaded keeps the
+        // reviewed, running version active: only approval replaces it, so
+        // checking for updates never drops a live replay buffer.
+        let currently_active = matches!(
+            self.github_plugins.get(&producer_id),
+            Some(GithubPluginRuntimeState::Active { .. })
+        );
+        if track_in_installed && !currently_active {
+            self.github_plugins.insert(
+                producer_id.clone(),
+                GithubPluginRuntimeState::PendingApproval {
+                    candidate_id,
+                    record: record.clone(),
+                    snapshot: snapshot.clone(),
+                    diff: diff.clone(),
+                },
+            );
+        }
+        self.pending_github_candidates.insert(
+            candidate_id,
+            PendingGithubCandidate {
+                candidate_id,
+                producer_id,
+                staged,
+                record,
+                snapshot,
+                diff,
+                from_sha,
+            },
+        );
+        candidate_id
+    }
+
+    /// Dismiss a single pending GitHub approval without touching any running
+    /// version or other pending candidates.
+    #[allow(dead_code)] // invoked by Slice 3 dismiss_github_plugin_approval command
+    pub fn dismiss_github_candidate(&mut self, candidate_id: u64) -> bool {
+        self.pending_github_candidates.remove(&candidate_id).is_some()
+    }
+
+    /// Stage a fresh GitHub install for explicit approval.
+    ///
+    /// Rejects a `producer_id` already owned by a DIFFERENT GitHub repository
+    /// (so repo B can never inherit repo A's approved permissions) and rejects
+    /// exceeding [`MAX_INSTALLED_GITHUB_PLUGINS`]. Never activates anything.
+    #[allow(dead_code)] // invoked by Slice 3 async stage_github_plugin command
+    pub fn stage_github_install(
+        &mut self,
+        staged: StagedGithubPluginPackage,
+        existing_installed: &[InstalledGithubPluginRecord],
+        saved_plugins: &BTreeMap<String, GamePluginSettings>,
+    ) -> Result<u64, String> {
+        let producer_id = staged.producer_id().to_string();
+        let existing = existing_installed
+            .iter()
+            .find(|record| record.producer_id == producer_id);
+        if let Some(existing) = existing {
+            if existing.repo_id != staged.repo_id {
+                return Err(format!(
+                    "plugin {producer_id:?} is already installed from {} (GitHub repository id {}); refusing to replace it with GitHub repository id {}",
+                    existing.full_name, existing.repo_id, staged.repo_id
+                ));
+            }
+        } else if existing_installed.len() >= MAX_INSTALLED_GITHUB_PLUGINS {
+            return Err(format!(
+                "Developer Mode supports at most {MAX_INSTALLED_GITHUB_PLUGINS} installed GitHub plugins; remove one before installing another"
+            ));
+        }
+
+        validate_staged_init_frame(&staged, saved_plugins)?;
+        let snapshot = PluginPermissionSnapshot::from_github_package(&staged)?;
+        let diff = PermissionDiff::between(
+            existing.and_then(|record| record.approved_permissions.as_ref()),
+            &snapshot,
+        );
+        let record = Self::record_for_staged(&staged);
+        let from_sha = existing.map(|record| record.commit_sha.clone());
+        Ok(self.stage_github_candidate(
+            Some(staged),
+            record,
+            snapshot,
+            diff,
+            from_sha,
+            existing.is_some(),
+        ))
+    }
+
+    /// Stage a GitHub update for explicit approval.
+    ///
+    /// Rejects a manifest `producer_id` change and a GitHub `repo_id` change
+    /// (renamed or re-registered repositories), and never auto-activates: the
+    /// caller shows `from_sha -> to_sha` plus any permission diff and waits for
+    /// an explicit user click.
+    #[allow(dead_code)] // invoked by Slice 3 check_update_github_plugin/approve commands
+    pub fn stage_github_update(
+        &mut self,
+        expected_producer_id: &str,
+        staged: StagedGithubPluginPackage,
+        existing_installed: &[InstalledGithubPluginRecord],
+        saved_plugins: &BTreeMap<String, GamePluginSettings>,
+    ) -> Result<u64, String> {
+        if staged.producer_id() != expected_producer_id {
+            return Err(format!(
+                "this update changes the plugin id from {expected_producer_id:?} to {:?}; refusing to apply it",
+                staged.producer_id()
+            ));
+        }
+        let existing = existing_installed
+            .iter()
+            .find(|record| record.producer_id == expected_producer_id)
+            .ok_or_else(|| {
+                format!("plugin {expected_producer_id:?} is not an installed GitHub plugin")
+            })?;
+        if staged.repo_id != existing.repo_id {
+            return Err(format!(
+                "plugin {expected_producer_id:?} was installed from GitHub repository id {}; refusing to update it from repository id {}",
+                existing.repo_id, staged.repo_id
+            ));
+        }
+
+        validate_staged_init_frame(&staged, saved_plugins)?;
+        let snapshot = PluginPermissionSnapshot::from_github_package(&staged)?;
+        let diff = PermissionDiff::between(existing.approved_permissions.as_ref(), &snapshot);
+        let record = Self::record_for_staged(&staged);
+        let from_sha = Some(existing.commit_sha.clone());
+        Ok(self.stage_github_candidate(Some(staged), record, snapshot, diff, from_sha, true))
+    }
+
+    /// Approve an exact pending candidate: write the content-addressed version
+    /// directory, verify it byte for byte through the local plugin loader,
+    /// record the approval, and return
+    /// `(new_record, superseded_version_dir_to_clean)`.
+    ///
+    /// The superseded `<sha12>` directory is returned rather than deleted so the
+    /// caller deletes it best-effort ONLY after `settings.json` commits: the
+    /// settings write stays the single commit point. Fresh installs force
+    /// `games.plugins.<producer_id>.enabled = false`; updates keep the user's
+    /// enable state and config.
+    #[allow(dead_code)] // invoked by Slice 3 approve_github_plugin command
+    pub fn commit_github_candidate(
+        &mut self,
+        candidate_id: u64,
+        plugins_root: &Path,
+        dev_settings: &mut DeveloperPluginSettings,
+        plugin_settings_map: &mut BTreeMap<String, GamePluginSettings>,
+    ) -> Result<(InstalledGithubPluginRecord, Option<PathBuf>), String> {
+        let candidate = self
+            .pending_github_candidates
+            .get(&candidate_id)
+            .cloned()
+            .ok_or_else(|| format!("approval candidate {candidate_id} is no longer pending"))?;
+        let producer_id = candidate.producer_id.clone();
+        let existing = dev_settings
+            .installed
+            .iter()
+            .find(|record| record.producer_id == producer_id);
+        let is_fresh_install = existing.is_none();
+        if is_fresh_install && dev_settings.installed.len() >= MAX_INSTALLED_GITHUB_PLUGINS {
+            return Err(format!(
+                "Developer Mode supports at most {MAX_INSTALLED_GITHUB_PLUGINS} installed GitHub plugins; remove one before installing another"
+            ));
+        }
+        let superseded_dir = existing
+            .map(|record| plugins_root.join(&record.producer_id).join(&record.version_dir));
+
+        let empty_config = BTreeMap::new();
+        let saved_config = plugin_settings_map
+            .get(&producer_id)
+            .map(|entry| &entry.config)
+            .unwrap_or(&empty_config);
+
+        let (version_dir, wrote_new_dir, loaded) = match &candidate.staged {
+            Some(staged) => {
+                let written = crate::github_plugins::write_versioned_plugin_dir_and_verify(
+                    plugins_root,
+                    staged,
+                )
+                .map_err(|error| {
+                    format!("failed to store the GitHub plugin version directory: {error}")
+                })?;
+                let wrote_new = superseded_dir.as_ref() != Some(&written);
+                let cleanup_if_new = |path: &Path| {
+                    if wrote_new {
+                        let _ = std::fs::remove_dir_all(path);
+                    }
+                };
+                // Single-pass load + content hash over the exact snapshotted
+                // bytes so a concurrent disk edit cannot slip between hash
+                // verification and runtime package creation.
+                let (loaded, inserted) =
+                    match load_local_plugin_folder_with_content_sha256(&written, Some(saved_config))
+                    {
+                        Ok(result) => result,
+                        Err(error) => {
+                            cleanup_if_new(&written);
+                            return Err(error);
+                        }
+                    };
+                if inserted != staged.content_sha256 {
+                    cleanup_if_new(&written);
+                    return Err(format!(
+                        "the stored plugin folder hashes to {inserted} instead of {}",
+                        staged.content_sha256
+                    ));
+                }
+                (written, wrote_new, loaded)
+            }
+            None => {
+                // Backup-recovered approval: the version directory already
+                // exists, so verify and load it in a single pass.
+                let version_dir =
+                    plugins_root.join(&producer_id).join(&candidate.record.version_dir);
+                let (loaded, on_disk) =
+                    load_local_plugin_folder_with_content_sha256(&version_dir, Some(saved_config))?;
+                if on_disk != candidate.record.content_sha256 {
+                    return Err(format!(
+                        "the installed plugin folder hashes to {on_disk} instead of {}",
+                        candidate.record.content_sha256
+                    ));
+                }
+                (version_dir, false, loaded)
+            }
         };
-        let registry =
-            GameRegistry::build_with_workers(crate::game_plugins::default_native_profiles(), workers)?;
-        if let DevPluginLifecycle::Active { active, .. } = &self.lifecycle {
-            let id = &active.package.manifest.id;
+
+        let mut record = candidate.record.clone();
+        record.version_dir = match version_dir.file_name().and_then(|name| name.to_str()) {
+            Some(name) => name.to_string(),
+            None => {
+                if wrote_new_dir {
+                    let _ = std::fs::remove_dir_all(&version_dir);
+                }
+                return Err(format!(
+                    "plugin version directory {} has no usable name",
+                    version_dir.display()
+                ));
+            }
+        };
+        // Re-derive the approval from the loaded bytes so a stored snapshot can
+        // never describe a different package than the one on disk.
+        let snapshot = match bind_github_record_identity(&record, &loaded.package.manifest) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                if wrote_new_dir {
+                    let _ = std::fs::remove_dir_all(&version_dir);
+                }
+                return Err(error);
+            }
+        };
+        let diff = PermissionDiff::between(Some(&candidate.snapshot), &snapshot);
+        if diff.requires_approval {
+            if wrote_new_dir {
+                let _ = std::fs::remove_dir_all(&version_dir);
+            }
+            return Err(format!(
+                "the stored plugin folder does not match the approved permissions: {:?}",
+                diff
+            ));
+        }
+        record.approved_permissions = Some(snapshot);
+
+        // Fresh installs are always default-disabled so an install alone can
+        // never start recording.
+        if is_fresh_install {
+            plugin_settings_map
+                .entry(producer_id.clone())
+                .or_insert_with(|| GamePluginSettings {
+                    enabled: false,
+                    recording_mode: record.approved_permissions.as_ref().map_or(
+                        GameRecordingMode::FullSession,
+                        |snapshot| snapshot.recording_mode,
+                    ),
+                    ..GamePluginSettings::default()
+                })
+                .enabled = false;
+        }
+
+        match dev_settings
+            .installed
+            .iter_mut()
+            .find(|existing| existing.producer_id == producer_id)
+        {
+            Some(existing) => *existing = record.clone(),
+            None => dev_settings.installed.push(record.clone()),
+        }
+
+        self.pending_github_candidates.remove(&candidate_id);
+        self.github_plugins.insert(
+            producer_id,
+            GithubPluginRuntimeState::Active {
+                record: record.clone(),
+                package: Box::new(loaded.package),
+                shadowed_by: None,
+            },
+        );
+
+        let superseded = superseded_dir.filter(|dir| dir != &version_dir);
+        Ok((record, superseded))
+    }
+
+    /// Remove an installed GitHub plugin, its `games.plugins.<producer_id>`
+    /// settings (so a future plugin reusing that id cannot inherit
+    /// `enabled: true` or stale config), and any pending state.
+    ///
+    /// Returns `<plugins_root>/<producer_id>` so the caller deletes the version
+    /// directories best-effort after `settings.json` commits.
+    #[allow(dead_code)] // invoked by Slice 3 remove_github_plugin command
+    pub fn remove_github_plugin(
+        &mut self,
+        producer_id: &str,
+        dev_settings: &mut DeveloperPluginSettings,
+        plugin_settings_map: &mut BTreeMap<String, GamePluginSettings>,
+    ) -> Result<PathBuf, String> {
+        clipline_plugin_protocol::validate_plugin_id(producer_id)
+            .map_err(|err| format!("invalid plugin id {producer_id:?}: {err}"))?;
+        let index = dev_settings
+            .installed
+            .iter()
+            .position(|record| record.producer_id == producer_id)
+            .ok_or_else(|| format!("plugin {producer_id:?} is not an installed GitHub plugin"))?;
+        dev_settings.installed.remove(index);
+        plugin_settings_map.remove(producer_id);
+        self.github_plugins.remove(producer_id);
+        self.pending_github_candidates
+            .retain(|_, pending| pending.producer_id != producer_id);
+        Ok(crate::settings::plugins_dir().join(producer_id))
+    }
+
+    /// Sweep unreferenced version directories (unless recovering from a backup
+    /// settings file that might omit newer installs), then hydrate every
+    /// installed GitHub plugin from `plugins_root`.
+    ///
+    /// Each record is verified and loaded in a single pass: a hash mismatch or
+    /// load failure marks only that plugin `TamperedOrError`, a cleared approval
+    /// or permission growth stages a pending approval, and matched or shrunk
+    /// permissions activate. Nothing here fails startup for healthy siblings.
+    pub fn hydrate_github_plugins(
+        &mut self,
+        dev_settings: &DeveloperPluginSettings,
+        saved_plugins: &BTreeMap<String, GamePluginSettings>,
+        plugins_root: &Path,
+        recovered_from_backup: bool,
+        startup_warnings: &mut Vec<String>,
+    ) {
+        self.hydrate_github_plugins_with_options(
+            dev_settings,
+            saved_plugins,
+            plugins_root,
+            !recovered_from_backup,
+            recovered_from_backup,
+            startup_warnings,
+        );
+    }
+
+    pub fn hydrate_github_plugins_with_options(
+        &mut self,
+        dev_settings: &DeveloperPluginSettings,
+        saved_plugins: &BTreeMap<String, GamePluginSettings>,
+        plugins_root: &Path,
+        sweep_unreferenced: bool,
+        recovered_from_backup: bool,
+        startup_warnings: &mut Vec<String>,
+    ) {
+        if !dev_settings.enabled {
+            self.clear_github_runtime_state();
+            return;
+        }
+
+        if sweep_unreferenced {
+            let active_versions: HashMap<String, String> = dev_settings
+                .installed
+                .iter()
+                .map(|record| (record.producer_id.clone(), record.version_dir.clone()))
+                .collect();
+            let protected_local = dev_settings
+                .folder
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(Path::new);
+            crate::github_plugins::sweep_unreferenced_plugin_versions(
+                plugins_root,
+                &active_versions,
+                protected_local,
+            );
+        }
+
+        for record in dev_settings.installed.iter().take(MAX_INSTALLED_GITHUB_PLUGINS) {
+            let version_dir = plugins_root.join(&record.producer_id).join(&record.version_dir);
+            let saved_config = saved_plugins
+                .get(&record.producer_id)
+                .map(|entry| &entry.config);
+            let loaded = load_local_plugin_folder_with_content_sha256(&version_dir, saved_config)
+                .and_then(|(loaded, content_sha256)| {
+                    if content_sha256 != record.content_sha256 {
+                        return Err(format!(
+                            "the installed plugin folder hashes to {content_sha256} instead of {}",
+                            record.content_sha256
+                        ));
+                    }
+                    Ok(loaded)
+                });
+
+            let loaded = match loaded {
+                Ok(loaded) => loaded,
+                Err(message) => {
+                    tracing::warn!(
+                        event = "github_plugin_tampered_on_startup",
+                        plugin_id = %record.producer_id,
+                        error = %message
+                    );
+                    startup_warnings.push(format!(
+                        "Installed GitHub plugin {:?} failed integrity verification and was not loaded: {message}",
+                        record.producer_id
+                    ));
+                    self.github_plugins.insert(
+                        record.producer_id.clone(),
+                        GithubPluginRuntimeState::TamperedOrError {
+                            record: record.clone(),
+                            message,
+                        },
+                    );
+                    continue;
+                }
+            };
+
+            let snapshot = match bind_github_record_identity(record, &loaded.package.manifest) {
+                Ok(snapshot) => snapshot,
+                Err(message) => {
+                    startup_warnings.push(format!(
+                        "Installed GitHub plugin {:?} could not be described: {message}",
+                        record.producer_id
+                    ));
+                    self.github_plugins.insert(
+                        record.producer_id.clone(),
+                        GithubPluginRuntimeState::TamperedOrError {
+                            record: record.clone(),
+                            message,
+                        },
+                    );
+                    continue;
+                }
+            };
+
+            let diff = PermissionDiff::between(record.approved_permissions.as_ref(), &snapshot);
+            if record.approved_permissions.is_none() || diff.requires_approval {
+                let candidate_id =
+                    self.stage_github_candidate(None, record.clone(), snapshot, diff, None, true);
+                tracing::info!(
+                    event = "github_plugin_pending_approval_on_startup",
+                    plugin_id = %record.producer_id,
+                    candidate_id,
+                    recovered_from_backup
+                );
+                startup_warnings.push(if record.approved_permissions.is_none()
+                    && recovered_from_backup
+                {
+                    format!(
+                        "Installed GitHub plugin {:?} approval was cleared after settings backup recovery; re-approve it in Settings -> Games.",
+                        record.producer_id
+                    )
+                } else {
+                    format!(
+                        "Installed GitHub plugin {:?} permissions changed since its last approval; review and approve it in Settings -> Games.",
+                        record.producer_id
+                    )
+                });
+                continue;
+            }
+
+            self.github_plugins.insert(
+                record.producer_id.clone(),
+                GithubPluginRuntimeState::Active {
+                    record: record.clone(),
+                    package: Box::new(loaded.package),
+                    shadowed_by: None,
+                },
+            );
+        }
+    }
+
+    /// Build a `GameRegistry` for the local folder plugin plus every active
+    /// installed GitHub plugin, in precedence order: the local folder plugin goes
+    /// first so it shadows an installed GitHub plugin that repeats its
+    /// `producer_id` or executables.
+    ///
+    /// Per-plugin conflicts are mapped back onto the GitHub runtime state
+    /// (`Shadowed` vs `Conflict`), except for the active local folder plugin,
+    /// which still fails closed: it must never be silently dropped.
+    pub fn build_registry(&mut self) -> Result<GameRegistry, String> {
+        let local_active = match &self.local_lifecycle {
+            DevPluginLifecycle::Active { active, .. } => Some(active.package.clone()),
+            _ => None,
+        };
+        let mut active_github: Vec<(
+            String,
+            InstalledGithubPluginRecord,
+            Box<WorkerPluginPackage>,
+        )> = Vec::new();
+        for (producer_id, state) in &self.github_plugins {
+            match state {
+                GithubPluginRuntimeState::Active {
+                    record, package, ..
+                }
+                | GithubPluginRuntimeState::Conflict {
+                    record, package, ..
+                } => {
+                    active_github.push((producer_id.clone(), record.clone(), package.clone()));
+                }
+                GithubPluginRuntimeState::PendingApproval { .. }
+                | GithubPluginRuntimeState::TamperedOrError { .. } => {}
+            }
+        }
+
+        let mut workers = Vec::with_capacity(1 + active_github.len());
+        if let Some(package) = &local_active {
+            workers.push(package.clone());
+        }
+        workers.extend(
+            active_github
+                .iter()
+                .map(|(_, _, package)| package.as_ref().clone()),
+        );
+
+        let registry = GameRegistry::build_with_workers(
+            crate::game_plugins::default_native_profiles(),
+            workers,
+        )?;
+
+        if let Some(local_package) = &local_active {
+            let id = &local_package.manifest.id;
             if registry.worker_plugin(id).is_none() {
                 let reason = registry
                     .worker_conflicts()
@@ -577,15 +1469,96 @@ impl DevPluginManager {
                 return Err(reason);
             }
         }
+
+        for (producer_id, record, package) in active_github {
+            match registry.worker_conflicts().get(&producer_id) {
+                Some(conflict) if conflict.is_shadowed() => {
+                    let by = match conflict {
+                        crate::game_plugins::WorkerPluginConflict::Shadowed { by } => by.clone(),
+                        _ => unreachable!("is_shadowed only matches Shadowed"),
+                    };
+                    self.github_plugins.insert(
+                        producer_id,
+                        GithubPluginRuntimeState::Active {
+                            record,
+                            package,
+                            shadowed_by: Some(by),
+                        },
+                    );
+                }
+                Some(conflict) => {
+                    self.github_plugins.insert(
+                        producer_id,
+                        GithubPluginRuntimeState::Conflict {
+                            record,
+                            package,
+                            message: conflict.to_string(),
+                        },
+                    );
+                }
+                None => {
+                    self.github_plugins.insert(
+                        producer_id,
+                        GithubPluginRuntimeState::Active {
+                            record,
+                            package,
+                            shadowed_by: None,
+                        },
+                    );
+                }
+            }
+        }
+
         Ok(registry)
     }
 }
 
-/// Fallible startup hydration for Developer Mode local plugins.
+/// Bind an on-disk manifest to its installed record, so a version directory
+/// whose manifest id no longer matches the record can never be described (and
+/// therefore never activated) under the wrong plugin identity.
+fn bind_github_record_identity(
+    record: &InstalledGithubPluginRecord,
+    manifest: &WorkerPluginManifest,
+) -> Result<PluginPermissionSnapshot, String> {
+    if manifest.id != record.producer_id {
+        return Err(format!(
+            "installed plugin id {:?} does not match its settings record {:?}",
+            manifest.id, record.producer_id
+        ));
+    }
+    PluginPermissionSnapshot::from_github_manifest(manifest, record.repo_id, &record.full_name)
+}
+
+/// Encode-validate a staged candidate's `Init` frame against the persisted
+/// `games.plugins.<id>.config` map, exactly like activation will.
+fn validate_staged_init_frame(
+    staged: &StagedGithubPluginPackage,
+    saved_plugins: &BTreeMap<String, GamePluginSettings>,
+) -> Result<(), String> {
+    let bundle_js = std::str::from_utf8(&staged.entry_bytes)
+        .map_err(|_| "the staged plugin entry is not valid UTF-8".to_string())?;
+    let empty_config = BTreeMap::new();
+    let config = saved_plugins
+        .get(staged.producer_id())
+        .map(|entry| &entry.config)
+        .unwrap_or(&empty_config);
+    crate::settings::games::validate_init_frame_fit(
+        &staged.manifest.id,
+        &staged.manifest.version,
+        bundle_js,
+        config,
+    )
+    .map_err(|error| {
+        format!("plugin bundle + saved config exceeds worker Init frame limit: {error}")
+    })
+}
+
+/// Fallible startup hydration for Developer Mode plugins.
 ///
-/// Re-loads the configured folder, re-runs the permission gate against
-/// persisted `approved_permissions`, updates `GameRegistry` only when the
-/// folder stays within its approved boundary, and degrades cleanly to the
+/// Sweeps unreferenced GitHub version directories, hydrates every installed
+/// GitHub plugin, re-loads the configured local folder, re-runs both permission
+/// gates against persisted approvals, updates `GameRegistry` only for plugins
+/// that stay within their approved boundary, and degrades cleanly to the
 /// native-only registry with a warning on any load error, permission growth, or
 /// backup recovery.
 pub(crate) fn hydrate_startup_registry(
@@ -596,6 +1569,7 @@ pub(crate) fn hydrate_startup_registry(
     hydrate_startup_registry_with(
         settings,
         recovered_from_backup,
+        &crate::settings::plugins_dir(),
         startup_warnings,
         |s| s.save(),
         crate::game_plugins::replace_registry,
@@ -605,6 +1579,7 @@ pub(crate) fn hydrate_startup_registry(
 fn hydrate_startup_registry_with<F, R>(
     settings: &mut crate::settings::AppSettings,
     recovered_from_backup: bool,
+    plugins_root: &Path,
     startup_warnings: &mut Vec<String>,
     persist_settings: F,
     commit_registry: R,
@@ -614,46 +1589,16 @@ where
     R: FnOnce(GameRegistry),
 {
     let mut manager = DevPluginManager::new();
-    match manager.evaluate_folder(&settings.games.dev_plugin, &settings.games.plugins) {
-        DevPluginEvalOutcome::Disabled | DevPluginEvalOutcome::Unconfigured => {}
-        DevPluginEvalOutcome::Activated {
-            persisted_baseline_update,
-            ..
-        } => match manager.build_registry() {
-            Ok(registry) => {
-                if let Some(shrunk) = persisted_baseline_update {
-                    let previous = settings.games.dev_plugin.approved_permissions.clone();
-                    settings.games.dev_plugin.approved_permissions = Some(shrunk);
-                    if let Err(err) = persist_settings(settings) {
-                        // Fail closed: never activate a narrowed plugin while leaving
-                        // the broader approval persisted on disk.
-                        settings.games.dev_plugin.approved_permissions = previous;
-                        manager.lifecycle = DevPluginLifecycle::LoadError {
-                            message: format!(
-                                "failed to persist narrowed plugin permission baseline: {err}"
-                            ),
-                        };
-                        tracing::warn!(
-                            event = "dev_plugin_baseline_persist_failed",
-                            error = %err
-                        );
-                        startup_warnings.push(format!(
-                            "Local Developer Mode plugin narrowed permissions could not be saved; using built-in games instead: {err}"
-                        ));
-                        return manager;
-                    }
-                }
-                commit_registry(registry);
-            }
-            Err(err) => {
-                manager.lifecycle = DevPluginLifecycle::LoadError {
-                    message: err.clone(),
-                };
-                startup_warnings.push(format!(
-                    "Local Developer Mode plugin could not be activated on startup; using built-in games instead: {err}"
-                ));
-            }
-        },
+    let local_outcome =
+        manager.evaluate_folder(&settings.games.dev_plugin, &settings.games.plugins);
+    manager.hydrate_github_plugins(
+        &settings.games.dev_plugin,
+        &settings.games.plugins,
+        plugins_root,
+        recovered_from_backup,
+        startup_warnings,
+    );
+    match &local_outcome {
         DevPluginEvalOutcome::PendingApproval { .. } => {
             if recovered_from_backup {
                 startup_warnings.push(
@@ -672,8 +1617,112 @@ where
                 "Local Developer Mode plugin failed to load on startup; using built-in games instead: {message}"
             ));
         }
+        DevPluginEvalOutcome::Disabled
+        | DevPluginEvalOutcome::Unconfigured
+        | DevPluginEvalOutcome::Activated { .. } => {}
     }
+
+    let persisted_baseline_update = match &local_outcome {
+        DevPluginEvalOutcome::Activated {
+            persisted_baseline_update,
+            ..
+        } => persisted_baseline_update.clone(),
+        _ => None,
+    };
+    let previous_local_approval = settings.games.dev_plugin.approved_permissions.clone();
+    if let Some(shrunk) = persisted_baseline_update {
+        settings.games.dev_plugin.approved_permissions = Some(shrunk);
+    }
+
+    let registry = match manager.build_registry() {
+        Ok(registry) => Some(registry),
+        Err(err) => {
+            // Fail closed for the local folder plugin only; restore any
+            // narrowed local baseline so we never persist a baseline for a
+            // plugin that failed to register, while still loading healthy
+            // GitHub plugins.
+            settings.games.dev_plugin.approved_permissions = previous_local_approval.clone();
+            manager.local_lifecycle = DevPluginLifecycle::LoadError {
+                message: err.clone(),
+            };
+            startup_warnings.push(format!(
+                "Local Developer Mode plugin could not be activated on startup; using built-in games instead: {err}"
+            ));
+            manager.build_registry().ok()
+        }
+    };
+
+    if let Some(mut registry) = registry {
+        if settings.games.dev_plugin.approved_permissions != previous_local_approval {
+            if let Err(err) = persist_settings(settings) {
+                // Fail closed for the local plugin: never activate a narrowed
+                // plugin while leaving the broader approval persisted on disk.
+                // Rebuild without the local plugin so healthy GitHub plugins
+                // still register.
+                settings.games.dev_plugin.approved_permissions = previous_local_approval;
+                manager.local_lifecycle = DevPluginLifecycle::LoadError {
+                    message: format!(
+                        "failed to persist narrowed plugin permission baseline: {err}"
+                    ),
+                };
+                tracing::warn!(
+                    event = "dev_plugin_baseline_persist_failed",
+                    error = %err
+                );
+                startup_warnings.push(format!(
+                    "Local Developer Mode plugin narrowed permissions could not be saved; using built-in games instead: {err}"
+                ));
+                let has_github_workers = manager.github_plugins.values().any(|state| {
+                    matches!(
+                        state,
+                        GithubPluginRuntimeState::Active { .. }
+                            | GithubPluginRuntimeState::Conflict { .. }
+                    )
+                });
+                if has_github_workers {
+                    if let Ok(github_only) = manager.build_registry() {
+                        registry = github_only;
+                    } else {
+                        push_github_hydration_warnings(&manager, startup_warnings);
+                        return manager;
+                    }
+                } else {
+                    push_github_hydration_warnings(&manager, startup_warnings);
+                    return manager;
+                }
+            }
+        }
+        commit_registry(registry);
+    }
+
+    push_github_hydration_warnings(&manager, startup_warnings);
     manager
+}
+
+/// Surface shadowed and conflicting installed GitHub plugins once each, so a
+/// user can see why a plugin is not driving detection.
+fn push_github_hydration_warnings(manager: &DevPluginManager, startup_warnings: &mut Vec<String>) {
+    for state in manager.github_plugins().values() {
+        match state {
+            GithubPluginRuntimeState::Active {
+                record,
+                shadowed_by: Some(by),
+                ..
+            } => startup_warnings.push(format!(
+                "Installed GitHub plugin {:?} is shadowed by {by:?} and is not driving detection.",
+                record.producer_id
+            )),
+            GithubPluginRuntimeState::Conflict {
+                record, message, ..
+            } => startup_warnings.push(format!(
+                "Installed GitHub plugin {:?} was not loaded: {message}",
+                record.producer_id
+            )),
+            GithubPluginRuntimeState::Active { .. }
+            | GithubPluginRuntimeState::PendingApproval { .. }
+            | GithubPluginRuntimeState::TamperedOrError { .. } => {}
+        }
+    }
 }
 
 fn peek_manifest_id(root: &Path) -> Option<String> {
@@ -686,6 +1735,13 @@ fn peek_manifest_id(root: &Path) -> Option<String> {
     .ok()?;
     let val: serde_json::Value = serde_json::from_str(&json).ok()?;
     val.get("id").and_then(|v| v.as_str()).map(str::to_string)
+}
+
+/// Canonical GitHub repository identity (`owner/repo`, case-folded) for
+/// permission comparisons: GitHub can re-case an owner or repository name
+/// without changing its immutable `repo_id`.
+fn normalize_github_full_name(raw: &str) -> Option<String> {
+    crate::github_plugins::normalize_full_name(raw).map(|name| name.to_ascii_lowercase())
 }
 
 fn normalize_folder_key(path: &Path) -> String {
@@ -728,6 +1784,15 @@ mod tests {
             "clipline-dev-plugin-{label}-{}",
             uuid::Uuid::new_v4().simple()
         ));
+        write_sample_plugin_under(&dir, manifest, bundle_js)
+    }
+
+    /// Write a valid plugin folder at `dir` (caller owns the temp lifetime).
+    fn write_sample_plugin_under(
+        dir: &Path,
+        manifest: &serde_json::Value,
+        bundle_js: &str,
+    ) -> PathBuf {
         fs::create_dir_all(dir.join("assets")).unwrap();
         fs::write(
             dir.join("clipline-plugin.json"),
@@ -736,7 +1801,7 @@ mod tests {
         .unwrap();
         fs::write(dir.join("transform.js"), bundle_js).unwrap();
         fs::write(dir.join("assets/icon.png"), minimal_png(32, 32)).unwrap();
-        dir
+        dir.to_path_buf()
     }
 
     fn base_manifest(id: &str) -> serde_json::Value {
@@ -848,6 +1913,7 @@ mod tests {
             enabled: true,
             folder: Some(dir.to_string_lossy().into_owned()),
             approved_permissions: None,
+            installed: Vec::new(),
         };
         let saved_plugins = BTreeMap::new();
         let mut mgr = DevPluginManager::new();
@@ -967,6 +2033,7 @@ mod tests {
             enabled: true,
             folder: Some(dir.to_string_lossy().into_owned()),
             approved_permissions: None,
+            installed: Vec::new(),
         };
         let saved_plugins = BTreeMap::new();
         let mut mgr = DevPluginManager::new();
@@ -1092,13 +2159,19 @@ mod tests {
             enabled: true,
             folder: Some(dir.to_string_lossy().into_owned()),
             approved_permissions: Some(broader_approval.clone()),
+            installed: Vec::new(),
         };
         let mut warnings = Vec::new();
         let mut committed = false;
+        let plugins_root = std::env::temp_dir().join(format!(
+            "clipline-dev-plugins-root-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
 
         let manager = hydrate_startup_registry_with(
             &mut app_settings,
             false,
+            &plugins_root,
             &mut warnings,
             |_| Err("simulated disk full".into()),
             |_| committed = true,
@@ -1135,21 +2208,33 @@ mod tests {
             enabled: true,
             folder: Some(dir.to_string_lossy().into_owned()),
             approved_permissions: Some(loaded.snapshot),
+            installed: Vec::new(),
         };
         let mut warnings = Vec::new();
-        let mut committed = false;
+        let mut committed: Option<GameRegistry> = None;
+        let plugins_root = std::env::temp_dir().join(format!(
+            "clipline-dev-plugins-root-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
 
         let manager = hydrate_startup_registry_with(
             &mut app_settings,
             false,
+            &plugins_root,
             &mut warnings,
             |_| Ok(()),
-            |_| committed = true,
+            |registry| committed = Some(registry),
         );
 
+        let committed = committed.expect("startup hydration commits a plugin-free registry");
         assert!(
-            !committed,
-            "a local plugin colliding with osu!.exe must NOT commit into GameRegistry"
+            committed.worker_plugin("osu_clash_tracker").is_none(),
+            "a local plugin colliding with osu!.exe must NOT be committed into GameRegistry"
+        );
+        assert_eq!(
+            committed.owner_for_executable("osu!.exe"),
+            Some("osu"),
+            "the native osu! profile keeps ownership"
         );
         assert!(manager.active_package().is_none());
         assert!(
@@ -1160,5 +2245,886 @@ mod tests {
         assert!(warnings.iter().any(|w| w.contains("osu!.exe")));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn staged_github_package(
+        producer_id: &str,
+        repo_id: u64,
+        version: &str,
+        executables: &[&str],
+    ) -> StagedGithubPluginPackage {
+        crate::github_plugins::test_staged_package(producer_id, repo_id, version, executables)
+    }
+
+    fn record_from_staged(
+        staged: &StagedGithubPluginPackage,
+        approved: bool,
+    ) -> InstalledGithubPluginRecord {
+        InstalledGithubPluginRecord {
+            producer_id: staged.producer_id().to_string(),
+            repo_id: staged.repo_id,
+            full_name: staged.full_name.clone(),
+            source_url: staged.source_url.clone(),
+            installed_ref: staged.installed_ref.clone(),
+            is_release_tag: staged.is_release_tag,
+            commit_sha: staged.commit_sha.clone(),
+            version: staged.manifest.version.clone(),
+            version_dir: staged.version_dir(),
+            content_sha256: staged.content_sha256.clone(),
+            approved_permissions: approved.then(|| {
+                PluginPermissionSnapshot::from_github_package(staged)
+                    .expect("staged GitHub snapshot")
+            }),
+        }
+    }
+
+    fn write_version(plugins_root: &Path, staged: &StagedGithubPluginPackage) {
+        crate::github_plugins::write_versioned_plugin_dir_and_verify(plugins_root, staged)
+            .expect("write versioned plugin directory");
+    }
+
+    fn github_dev_settings(installed: Vec<InstalledGithubPluginRecord>) -> DeveloperPluginSettings {
+        DeveloperPluginSettings {
+            enabled: true,
+            folder: None,
+            approved_permissions: None,
+            installed,
+        }
+    }
+
+    #[test]
+    fn github_permission_snapshots_are_source_bound_and_never_key_on_version_paths() {
+        let staged = staged_github_package("clipline_cs2", 7, "1.0.0", &["cs2.exe"]);
+        let first = PluginPermissionSnapshot::from_github_package(&staged).unwrap();
+        assert_eq!(
+            first.source,
+            PluginSourceIdentity::GithubRepo {
+                repo_id: 7,
+                full_name: "clipline-cc/clipline-plugin-cs2".into(),
+            }
+        );
+        assert_eq!(
+            first.canonical_folder_path(),
+            None,
+            "a GitHub plugin has no canonical folder"
+        );
+        assert_eq!(
+            first.recording_mode,
+            GameRecordingMode::ReplaysOnly,
+            "cs2_gsi plugins clamp to replays_only exactly like a local folder load"
+        );
+
+        // A second copy of the same repository content never re-prompts, even
+        // though it may live in a different version directory on disk.
+        let same_repo = PluginPermissionSnapshot::from_github_package(&staged).unwrap();
+        let diff = PermissionDiff::between(Some(&first), &same_repo);
+        assert!(!diff.requires_approval);
+        assert!(!diff.identity_or_folder_changed);
+
+        // A different repository id is an identity change...
+        let other_repo = staged_github_package("clipline_cs2", 8, "1.0.0", &["cs2.exe"]);
+        let diff = PermissionDiff::between(
+            Some(&first),
+            &PluginPermissionSnapshot::from_github_package(&other_repo).unwrap(),
+        );
+        assert!(diff.identity_or_folder_changed);
+
+        // ...and so is a re-registered repository name.
+        let mut renamed = staged_github_package("clipline_cs2", 7, "1.0.0", &["cs2.exe"]);
+        renamed.full_name = "Other-Owner/clipline-plugin-cs2".into();
+        let diff = PermissionDiff::between(
+            Some(&first),
+            &PluginPermissionSnapshot::from_github_package(&renamed).unwrap(),
+        );
+        assert!(diff.identity_or_folder_changed);
+
+        // Local folder plugins keep keying identity on their canonical path.
+        let manifest = base_manifest("my_cs2_tracker");
+        let bundle = "function createPlugin() { return { step(s) { return { state: s, outputs: [] }; } }; }";
+        let root_a = clipline_test_utils::TestDir::new("clipline-dev-plugins", "identity-a");
+        let root_b = clipline_test_utils::TestDir::new("clipline-dev-plugins", "identity-b");
+        let dir_a = write_sample_plugin_under(root_a.path(), &manifest, bundle);
+        let dir_b = write_sample_plugin_under(root_b.path(), &manifest, bundle);
+        let loaded_a = load_local_plugin_folder(&dir_a, None).unwrap();
+        let loaded_b = load_local_plugin_folder(&dir_b, None).unwrap();
+        assert!(loaded_a.snapshot.canonical_folder_path().is_some());
+        assert!(
+            PermissionDiff::between(Some(&loaded_a.snapshot), &loaded_b.snapshot)
+                .identity_or_folder_changed,
+            "moving a local plugin folder still requires re-approval"
+        );
+        assert!(
+            !PermissionDiff::between(Some(&loaded_a.snapshot), &loaded_a.snapshot)
+                .identity_or_folder_changed
+        );
+    }
+
+    #[test]
+    fn permission_snapshot_serialization_keeps_the_ui_folder_alias_and_reads_legacy_files() {
+        let staged = staged_github_package("clipline_cs2", 7, "1.0.0", &["cs2.exe"]);
+        let github = PluginPermissionSnapshot::from_github_package(&staged).unwrap();
+        let json = serde_json::to_value(&github).unwrap();
+        assert_eq!(json["source"]["kind"], "github_repo");
+        assert_eq!(json["source"]["repo_id"], 7);
+        assert_eq!(json["source"]["full_name"], "clipline-cc/clipline-plugin-cs2");
+        assert!(
+            json.get("canonical_folder_path").is_none(),
+            "GitHub snapshots carry no folder alias: {json}"
+        );
+        assert_eq!(
+            serde_json::from_value::<PluginPermissionSnapshot>(json).unwrap(),
+            github
+        );
+
+        // Local folder snapshots keep the `canonical_folder_path` alias that
+        // `ui/settings-dev-plugins.js` renders.
+        let local_dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "serde-local");
+        let folder = write_sample_plugin_under(
+            local_dir.path(),
+            &base_manifest("my_cs2_tracker"),
+            "function createPlugin() { return { step(s) { return { state: s, outputs: [] }; } }; }",
+        );
+        let local = load_local_plugin_folder(&folder, None).unwrap().snapshot;
+        let json = serde_json::to_value(&local).unwrap();
+        assert_eq!(json["source"]["kind"], "local_folder");
+        assert_eq!(
+            json["canonical_folder_path"].as_str().unwrap(),
+            json["source"]["canonical_folder_path"].as_str().unwrap()
+        );
+        assert_eq!(
+            serde_json::from_value::<PluginPermissionSnapshot>(json).unwrap(),
+            local
+        );
+
+        // Settings files written before GitHub installs only carry the folder.
+        let legacy = serde_json::json!({
+            "canonical_folder_path": r"c:\plugins\my_cs2",
+            "producer_id": "my_cs2_tracker",
+            "game_key": "cs2",
+            "game_name": "Counter-Strike 2",
+            "telemetry_source": "cs2_gsi",
+            "executable_names": ["cs2.exe"],
+            "remote_image_origins": [],
+            "recording_mode": "replays_only",
+        });
+        let parsed: PluginPermissionSnapshot = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            parsed.source,
+            PluginSourceIdentity::LocalFolder {
+                canonical_folder_path: r"c:\plugins\my_cs2".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn stage_github_install_rejects_repo_id_hijack_and_the_install_cap() {
+        let mut manager = DevPluginManager::new();
+        let plugin_settings = BTreeMap::new();
+        let owned = staged_github_package("clipline_cs2", 1, "1.0.0", &["cs2.exe"]);
+        let installed = vec![record_from_staged(&owned, true)];
+
+        // Repo B can never inherit repo A's approved permissions for its id.
+        let hijack = staged_github_package("clipline_cs2", 2, "1.0.0", &["cs2.exe"]);
+        let error = manager
+            .stage_github_install(hijack, &installed, &plugin_settings)
+            .expect_err("repo-id hijack must be rejected");
+        assert!(error.contains("already installed"), "{error}");
+        assert!(manager.pending_github_candidates().is_empty());
+        assert!(manager.github_plugins().is_empty());
+
+        // One more fresh install past the cap is rejected.
+        let full: Vec<InstalledGithubPluginRecord> = (0..MAX_INSTALLED_GITHUB_PLUGINS)
+            .map(|index| {
+                let staged = staged_github_package(
+                    &format!("cap_plugin_{index}"),
+                    index as u64 + 10,
+                    "1.0.0",
+                    &["cs2.exe"],
+                );
+                record_from_staged(&staged, true)
+            })
+            .collect();
+        let extra = staged_github_package("cap_extra", 999, "1.0.0", &["cs2.exe"]);
+        let error = manager
+            .stage_github_install(extra, &full, &plugin_settings)
+            .expect_err("install cap must be enforced");
+        assert!(error.contains("at most 16"), "{error}");
+
+        // Re-installing the same repository is an update in disguise and stays
+        // available at the cap.
+        let same_repo = staged_github_package("clipline_cs2", 1, "1.1.0", &["cs2.exe"]);
+        let candidate_id = manager
+            .stage_github_install(same_repo, &installed, &plugin_settings)
+            .expect("same repo_id may be reinstalled");
+        assert!(manager
+            .pending_github_candidates()
+            .contains_key(&candidate_id));
+        assert_eq!(
+            manager.pending_github_candidates()[&candidate_id]
+                .from_sha
+                .as_deref(),
+            Some(installed[0].commit_sha.as_str())
+        );
+    }
+
+    #[test]
+    fn stage_github_update_rejects_producer_and_repo_changes_and_never_auto_activates() {
+        let mut manager = DevPluginManager::new();
+        let plugin_settings = BTreeMap::new();
+        let installed_package = staged_github_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]);
+        let installed = vec![record_from_staged(&installed_package, true)];
+
+        let renamed = staged_github_package("renamed_cs2", 11, "1.1.0", &["cs2.exe"]);
+        let error = manager
+            .stage_github_update("clipline_cs2", renamed, &installed, &plugin_settings)
+            .expect_err("a producer id change must be rejected");
+        assert!(error.contains("changes the plugin id"), "{error}");
+
+        let other_repo = staged_github_package("clipline_cs2", 99, "1.1.0", &["cs2.exe"]);
+        let error = manager
+            .stage_github_update("clipline_cs2", other_repo, &installed, &plugin_settings)
+            .expect_err("a repo id change must be rejected");
+        assert!(error.contains("repository id"), "{error}");
+
+        let missing = staged_github_package("missing_plugin", 11, "1.1.0", &["cs2.exe"]);
+        let error = manager
+            .stage_github_update("missing_plugin", missing, &installed, &plugin_settings)
+            .expect_err("an unknown plugin cannot be updated");
+        assert!(error.contains("not an installed GitHub plugin"), "{error}");
+
+        // A legitimate update stages from_sha -> to_sha and waits for a click.
+        let updated = staged_github_package("clipline_cs2", 11, "1.1.0", &["cs2.exe"]);
+        let candidate_id = manager
+            .stage_github_update("clipline_cs2", updated.clone(), &installed, &plugin_settings)
+            .unwrap();
+        let candidate = manager.pending_github_candidates()[&candidate_id].clone();
+        assert_eq!(
+            candidate.from_sha.as_deref(),
+            Some(installed[0].commit_sha.as_str())
+        );
+        assert_eq!(candidate.record.commit_sha, updated.commit_sha);
+        assert!(
+            !candidate.diff.requires_approval,
+            "identical permissions still require the explicit Apply click"
+        );
+        assert!(manager
+            .build_registry()
+            .unwrap()
+            .worker_plugin("clipline_cs2")
+            .is_none());
+    }
+
+    #[test]
+    fn approve_and_commit_writes_verifies_and_forces_fresh_installs_default_disabled() {
+        let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "github-commit");
+        let plugins_root = dir.path().join("plugins");
+        let staged = staged_github_package("clipline_cs2", 424242, "1.0.0", &["cs2.exe"]);
+
+        let mut manager = DevPluginManager::new();
+        let mut dev_settings = github_dev_settings(Vec::new());
+        let mut plugin_settings: BTreeMap<String, GamePluginSettings> = BTreeMap::new();
+
+        let candidate_id = manager
+            .stage_github_install(staged.clone(), &dev_settings.installed, &plugin_settings)
+            .unwrap();
+        assert!(
+            dev_settings.installed.is_empty(),
+            "staging an install must never touch settings.json"
+        );
+        assert!(manager
+            .build_registry()
+            .unwrap()
+            .worker_plugin("clipline_cs2")
+            .is_none());
+
+        let (record, superseded) = manager
+            .commit_github_candidate(
+                candidate_id,
+                &plugins_root,
+                &mut dev_settings,
+                &mut plugin_settings,
+            )
+            .unwrap();
+        assert!(superseded.is_none());
+        assert_eq!(record.version_dir, staged.version_dir());
+        assert_eq!(dev_settings.installed.len(), 1);
+        let stored = record.approved_permissions.as_ref().unwrap();
+        assert_eq!(
+            stored.source,
+            PluginSourceIdentity::GithubRepo {
+                repo_id: 424242,
+                full_name: "clipline-cc/clipline-plugin-cs2".into(),
+            }
+        );
+        assert_eq!(stored.recording_mode, GameRecordingMode::ReplaysOnly);
+        assert!(
+            !plugin_settings["clipline_cs2"].enabled,
+            "fresh GitHub installs are always default-disabled"
+        );
+        assert!(plugins_root
+            .join("clipline_cs2")
+            .join(staged.version_dir())
+            .join("clipline-plugin.json")
+            .exists());
+        assert!(manager.pending_github_candidates().is_empty());
+        assert_eq!(
+            manager
+                .build_registry()
+                .unwrap()
+                .owner_for_executable("cs2.exe"),
+            Some("clipline_cs2")
+        );
+
+        // An update keeps the user's enable state and returns the superseded
+        // directory for deletion after settings.json commits.
+        plugin_settings.get_mut("clipline_cs2").unwrap().enabled = true;
+        let old_version_dir = staged.version_dir();
+        let updated = staged_github_package(
+            "clipline_cs2",
+            424242,
+            "1.1.0",
+            &["cs2.exe", "cs2_launcher.exe"],
+        );
+        let update_candidate = manager
+            .stage_github_update(
+                "clipline_cs2",
+                updated.clone(),
+                &dev_settings.installed,
+                &plugin_settings,
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                manager.github_plugins()["clipline_cs2"],
+                GithubPluginRuntimeState::Active { .. }
+            ),
+            "checking for updates must keep the running version active"
+        );
+        assert_eq!(
+            manager
+                .build_registry()
+                .unwrap()
+                .owner_for_executable("cs2.exe"),
+            Some("clipline_cs2")
+        );
+
+        let (updated_record, superseded) = manager
+            .commit_github_candidate(
+                update_candidate,
+                &plugins_root,
+                &mut dev_settings,
+                &mut plugin_settings,
+            )
+            .unwrap();
+        assert_eq!(updated_record.version_dir, updated.version_dir());
+        assert_eq!(
+            superseded,
+            Some(plugins_root.join("clipline_cs2").join(old_version_dir)),
+            "the superseded version dir is returned, never deleted before settings commit"
+        );
+        assert!(
+            plugin_settings["clipline_cs2"].enabled,
+            "updates keep the user's enable state"
+        );
+        assert_eq!(dev_settings.installed.len(), 1);
+        assert_eq!(
+            dev_settings.installed[0]
+                .approved_permissions
+                .as_ref()
+                .unwrap(),
+            updated_record.approved_permissions.as_ref().unwrap()
+        );
+    }
+
+    #[test]
+    fn remove_github_plugin_clears_state_and_plugin_settings() {
+        let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "github-remove");
+        let plugins_root = dir.path().join("plugins");
+        let staged = staged_github_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]);
+        write_version(&plugins_root, &staged);
+
+        let mut manager = DevPluginManager::new();
+        let mut dev_settings = github_dev_settings(vec![record_from_staged(&staged, true)]);
+        let mut plugin_settings = BTreeMap::from([(
+            "clipline_cs2".to_string(),
+            GamePluginSettings {
+                enabled: true,
+                ..GamePluginSettings::default()
+            },
+        )]);
+        let mut warnings = Vec::new();
+        manager.hydrate_github_plugins(
+            &dev_settings,
+            &plugin_settings,
+            &plugins_root,
+            false,
+            &mut warnings,
+        );
+        assert!(matches!(
+            manager.github_plugins()["clipline_cs2"],
+            GithubPluginRuntimeState::Active { .. }
+        ));
+
+        let removed = manager
+            .remove_github_plugin("clipline_cs2", &mut dev_settings, &mut plugin_settings)
+            .unwrap();
+        assert!(
+            removed.ends_with(Path::new("plugins").join("clipline_cs2")),
+            "removal returns the producer directory for best-effort cleanup: {}",
+            removed.display()
+        );
+        assert!(dev_settings.installed.is_empty());
+        assert!(
+            !plugin_settings.contains_key("clipline_cs2"),
+            "games.plugins.<id> must be deleted so a reused id cannot inherit enabled:true"
+        );
+        assert!(manager.github_plugins().is_empty());
+        assert_eq!(
+            manager
+                .build_registry()
+                .unwrap()
+                .owner_for_executable("cs2.exe"),
+            None
+        );
+        assert!(manager
+            .remove_github_plugin("clipline_cs2", &mut dev_settings, &mut plugin_settings)
+            .is_err());
+    }
+
+    #[test]
+    fn backup_recovery_hydration_keeps_n_simultaneous_pending_approvals() {
+        let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "github-recovery");
+        let plugins_root = dir.path().join("plugins");
+        let first = staged_github_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]);
+        let second = staged_github_package("other_tracker", 12, "1.0.0", &["other.exe"]);
+        write_version(&plugins_root, &first);
+        write_version(&plugins_root, &second);
+
+        let mut dev_settings = github_dev_settings(vec![
+            record_from_staged(&first, false),
+            record_from_staged(&second, false),
+        ]);
+        let mut manager = DevPluginManager::new();
+        let mut warnings = Vec::new();
+        manager.hydrate_github_plugins(
+            &dev_settings,
+            &BTreeMap::new(),
+            &plugins_root,
+            true,
+            &mut warnings,
+        );
+
+        assert_eq!(manager.pending_github_candidates().len(), 2);
+        for id in ["clipline_cs2", "other_tracker"] {
+            assert!(
+                matches!(
+                    manager.github_plugins()[id],
+                    GithubPluginRuntimeState::PendingApproval { .. }
+                ),
+                "{id} must wait for re-approval"
+            );
+        }
+        assert!(warnings.iter().any(|w| w.contains("backup recovery")));
+        // Nothing unapproved is ever registered, and one pending approval never
+        // hides the other.
+        let registry = manager.build_registry().unwrap();
+        assert!(registry.worker_plugin("clipline_cs2").is_none());
+        assert!(registry.worker_plugin("other_tracker").is_none());
+
+        let mut plugin_settings = BTreeMap::new();
+        let candidate_ids: Vec<u64> = manager
+            .pending_github_candidates()
+            .keys()
+            .copied()
+            .collect();
+        for candidate_id in candidate_ids {
+            manager
+                .commit_github_candidate(
+                    candidate_id,
+                    &plugins_root,
+                    &mut dev_settings,
+                    &mut plugin_settings,
+                )
+                .unwrap();
+        }
+        assert!(manager.pending_github_candidates().is_empty());
+        assert_eq!(dev_settings.installed.len(), 2);
+        assert!(dev_settings
+            .installed
+            .iter()
+            .all(|record| record.approved_permissions.is_some()));
+        assert!(
+            plugin_settings.is_empty(),
+            "re-approving an installed plugin must not fabricate games.plugins entries"
+        );
+        let registry = manager.build_registry().unwrap();
+        assert_eq!(
+            registry.owner_for_executable("cs2.exe"),
+            Some("clipline_cs2")
+        );
+        assert_eq!(
+            registry.owner_for_executable("other.exe"),
+            Some("other_tracker")
+        );
+    }
+
+    #[test]
+    fn startup_hydration_marks_tampered_plugins_without_crashing_healthy_ones_and_sweeps_versions()
+    {
+        let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "github-tamper");
+        let plugins_root = dir.path().join("plugins");
+        let healthy = staged_github_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]);
+        let tampered = staged_github_package("other_tracker", 12, "1.0.0", &["other.exe"]);
+        write_version(&plugins_root, &healthy);
+        write_version(&plugins_root, &tampered);
+
+        // A version directory no installed record references must be swept.
+        let stale = plugins_root.join("clipline_cs2").join("ffffffffffff");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("clipline-plugin.json"), b"{}").unwrap();
+
+        let tampered_dir = plugins_root.join("other_tracker").join(tampered.version_dir());
+        fs::write(
+            tampered_dir.join("transform.js"),
+            b"function createPlugin() { return {}; }",
+        )
+        .unwrap();
+
+        let dev_settings = github_dev_settings(vec![
+            record_from_staged(&healthy, true),
+            record_from_staged(&tampered, true),
+        ]);
+        let mut manager = DevPluginManager::new();
+        let mut warnings = Vec::new();
+        manager.hydrate_github_plugins(
+            &dev_settings,
+            &BTreeMap::new(),
+            &plugins_root,
+            false,
+            &mut warnings,
+        );
+
+        assert!(!stale.exists(), "unreferenced versions are swept on startup");
+        assert!(matches!(
+            manager.github_plugins()["other_tracker"],
+            GithubPluginRuntimeState::TamperedOrError { .. }
+        ));
+        assert!(matches!(
+            manager.github_plugins()["clipline_cs2"],
+            GithubPluginRuntimeState::Active { .. }
+        ));
+        let registry = manager.build_registry().unwrap();
+        assert_eq!(
+            registry.owner_for_executable("cs2.exe"),
+            Some("clipline_cs2")
+        );
+        assert!(registry.worker_plugin("other_tracker").is_none());
+        assert!(warnings.iter().any(|w| w.contains("other_tracker")));
+    }
+
+    #[test]
+    fn local_folder_plugin_shadows_installed_github_plugin_by_executable_and_producer_id() {
+        let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "github-precedence");
+        let plugins_root = dir.path().join("plugins");
+        let github = staged_github_package("github_cs2", 11, "1.0.0", &["cs2.exe"]);
+        let same_id = staged_github_package("local_cs2", 12, "1.0.0", &["helper.exe"]);
+        write_version(&plugins_root, &github);
+        write_version(&plugins_root, &same_id);
+
+        let local_root = clipline_test_utils::TestDir::new("clipline-dev-plugins", "shadow-local");
+        let local_dir = write_sample_plugin_under(
+            local_root.path(),
+            &base_manifest("local_cs2"),
+            "function createPlugin() { return { step(s) { return { state: s, outputs: [] }; } }; }",
+        );
+        let loaded = load_local_plugin_folder(&local_dir, None).unwrap();
+        let mut app_settings = crate::settings::AppSettings::default();
+        app_settings.games.dev_plugin = DeveloperPluginSettings {
+            enabled: true,
+            folder: Some(local_dir.to_string_lossy().into_owned()),
+            approved_permissions: Some(loaded.snapshot),
+            installed: vec![
+                record_from_staged(&github, true),
+                record_from_staged(&same_id, true),
+            ],
+        };
+        let mut warnings = Vec::new();
+        let mut committed: Option<GameRegistry> = None;
+        let manager = hydrate_startup_registry_with(
+            &mut app_settings,
+            false,
+            &plugins_root,
+            &mut warnings,
+            |_| Ok(()),
+            |registry| committed = Some(registry),
+        );
+
+        let registry = committed.expect("startup hydration commits a registry");
+        assert_eq!(
+            registry.owner_for_executable("cs2.exe"),
+            Some("local_cs2"),
+            "the local folder plugin keeps ownership of its executables"
+        );
+        assert!(matches!(
+            manager.github_plugins()["github_cs2"],
+            GithubPluginRuntimeState::Conflict { .. }
+        ));
+        assert_eq!(
+            manager.github_plugins()["local_cs2"].shadowed_by(),
+            Some("local_cs2"),
+            "a GitHub plugin repeating the local producer id is shadowed, not failed"
+        );
+        assert!(warnings.iter().any(|w| w.contains("github_cs2")));
+    }
+
+    #[test]
+    fn disabling_developer_mode_unloads_github_plugins_and_keeps_installed_records() {
+        let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "github-disable");
+        let plugins_root = dir.path().join("plugins");
+        let staged = staged_github_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]);
+        write_version(&plugins_root, &staged);
+
+        let dev_settings = github_dev_settings(vec![record_from_staged(&staged, true)]);
+        let mut manager = DevPluginManager::new();
+        let mut warnings = Vec::new();
+        manager.hydrate_github_plugins(
+            &dev_settings,
+            &BTreeMap::new(),
+            &plugins_root,
+            false,
+            &mut warnings,
+        );
+        assert_eq!(
+            manager
+                .build_registry()
+                .unwrap()
+                .owner_for_executable("cs2.exe"),
+            Some("clipline_cs2")
+        );
+
+        let mut disabled = dev_settings.clone();
+        disabled.enabled = false;
+        assert_eq!(
+            manager.evaluate_folder(&disabled, &BTreeMap::new()),
+            DevPluginEvalOutcome::Disabled
+        );
+        assert!(manager.github_plugins().is_empty());
+        assert_eq!(
+            disabled.installed.len(),
+            1,
+            "disabling Developer Mode keeps installed records for re-enabling"
+        );
+        let registry = manager.build_registry().unwrap();
+        assert!(registry.worker_plugin("clipline_cs2").is_none());
+        assert_eq!(registry.owner_for_executable("cs2.exe"), None);
+
+        // Re-enabling re-hydrates from disk without re-downloading anything.
+        manager.hydrate_github_plugins(
+            &dev_settings,
+            &BTreeMap::new(),
+            &plugins_root,
+            false,
+            &mut warnings,
+        );
+        assert!(matches!(
+            manager.github_plugins()["clipline_cs2"],
+            GithubPluginRuntimeState::Active { .. }
+        ));
+        assert_eq!(
+            manager
+                .build_registry()
+                .unwrap()
+                .owner_for_executable("cs2.exe"),
+            Some("clipline_cs2")
+        );
+    }
+
+    #[test]
+    fn github_fetch_single_flight_guard_blocks_concurrent_fetches_and_releases_on_drop() {
+        let manager = DevPluginManager::new();
+        let guard = manager.try_begin_github_fetch().expect("first fetch wins");
+        assert!(manager.try_begin_github_fetch().is_err());
+        // The manager is cloned for preview transactions; clones share the slot.
+        let preview = manager.clone();
+        assert!(preview.try_begin_github_fetch().is_err());
+        drop(guard);
+        assert!(manager.try_begin_github_fetch().is_ok());
+        assert!(preview.try_begin_github_fetch().is_ok());
+    }
+
+    #[test]
+    fn fresh_github_install_stays_out_of_installed_list_and_dismisses_cleanly() {
+        let mut manager = DevPluginManager::new();
+        let staged = staged_github_package("clipline_cs2", 42, "1.0.0", &["cs2.exe"]);
+        let candidate_id = manager
+            .stage_github_install(staged, &[], &BTreeMap::new())
+            .unwrap();
+
+        assert!(
+            manager.github_plugins().is_empty(),
+            "an unapproved fresh install must not appear in the installed runtime map"
+        );
+        assert_eq!(manager.pending_github_candidates().len(), 1);
+        assert!(manager.dismiss_github_candidate(candidate_id));
+        assert!(manager.pending_github_candidates().is_empty());
+        assert!(!manager.dismiss_github_candidate(candidate_id));
+    }
+
+    #[test]
+    fn removing_shadowing_local_folder_or_conflicting_plugin_restores_github_plugin() {
+        let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "github-unshadow");
+        let plugins_root = dir.path().join("plugins");
+        let github_exe_clash = staged_github_package("github_cs2", 11, "1.0.0", &["cs2.exe"]);
+        let github_same_id = staged_github_package("local_cs2", 12, "1.0.0", &["helper.exe"]);
+        write_version(&plugins_root, &github_exe_clash);
+        write_version(&plugins_root, &github_same_id);
+
+        let local_root = clipline_test_utils::TestDir::new("clipline-dev-plugins", "unshadow-local");
+        let local_dir = write_sample_plugin_under(
+            local_root.path(),
+            &base_manifest("local_cs2"),
+            "function createPlugin() { return { step(s) { return { state: s, outputs: [] }; } }; }",
+        );
+        let loaded = load_local_plugin_folder(&local_dir, None).unwrap();
+        let mut dev_settings = DeveloperPluginSettings {
+            enabled: true,
+            folder: Some(local_dir.to_string_lossy().into_owned()),
+            approved_permissions: Some(loaded.snapshot),
+            installed: vec![
+                record_from_staged(&github_exe_clash, true),
+                record_from_staged(&github_same_id, true),
+            ],
+        };
+
+        let mut manager = DevPluginManager::new();
+        assert!(matches!(
+            manager.evaluate_folder(&dev_settings, &BTreeMap::new()),
+            DevPluginEvalOutcome::Activated { .. }
+        ));
+        let mut warnings = Vec::new();
+        manager.hydrate_github_plugins(
+            &dev_settings,
+            &BTreeMap::new(),
+            &plugins_root,
+            false,
+            &mut warnings,
+        );
+        let registry = manager.build_registry().unwrap();
+        assert_eq!(registry.owner_for_executable("cs2.exe"), Some("local_cs2"));
+        assert!(matches!(
+            manager.github_plugins()["github_cs2"],
+            GithubPluginRuntimeState::Conflict { .. }
+        ));
+        assert_eq!(
+            manager.github_plugins()["local_cs2"].shadowed_by(),
+            Some("local_cs2")
+        );
+
+        // Clearing the local folder must promote both installed GitHub plugins
+        // back to unshadowed Active on the very next build_registry().
+        dev_settings.folder = None;
+        assert_eq!(
+            manager.evaluate_folder(&dev_settings, &BTreeMap::new()),
+            DevPluginEvalOutcome::Unconfigured
+        );
+        let registry = manager.build_registry().unwrap();
+        assert_eq!(registry.owner_for_executable("cs2.exe"), Some("github_cs2"));
+        assert_eq!(
+            registry.owner_for_executable("helper.exe"),
+            Some("local_cs2")
+        );
+        assert!(matches!(
+            manager.github_plugins()["github_cs2"],
+            GithubPluginRuntimeState::Active {
+                shadowed_by: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            manager.github_plugins()["local_cs2"],
+            GithubPluginRuntimeState::Active {
+                shadowed_by: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn remove_github_plugin_rejects_path_traversal_id() {
+        let mut manager = DevPluginManager::new();
+        let mut dev_settings = DeveloperPluginSettings::default();
+        let mut plugin_settings = BTreeMap::new();
+        assert!(manager
+            .remove_github_plugin("..", &mut dev_settings, &mut plugin_settings)
+            .is_err());
+        assert!(manager
+            .remove_github_plugin("con", &mut dev_settings, &mut plugin_settings)
+            .is_err());
+    }
+
+    #[test]
+    fn backup_recovery_skips_destructive_version_sweep() {
+        let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "recovery-no-sweep");
+        let plugins_root = dir.path().join("plugins");
+        let in_backup = staged_github_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]);
+        let newer_install = staged_github_package("newer_tracker", 12, "1.0.0", &["newer.exe"]);
+        write_version(&plugins_root, &in_backup);
+        write_version(&plugins_root, &newer_install);
+        let newer_dir = plugins_root
+            .join("newer_tracker")
+            .join(newer_install.version_dir());
+
+        let dev_settings = github_dev_settings(vec![record_from_staged(&in_backup, false)]);
+        let mut manager = DevPluginManager::new();
+        let mut warnings = Vec::new();
+        manager.hydrate_github_plugins(
+            &dev_settings,
+            &BTreeMap::new(),
+            &plugins_root,
+            true,
+            &mut warnings,
+        );
+
+        assert!(
+            newer_dir.join("clipline-plugin.json").exists(),
+            "backup recovery must not delete newer plugin versions missing from settings.json.bak"
+        );
+    }
+
+    #[test]
+    fn duplicate_executable_within_single_github_plugin_does_not_block_healthy_sibling() {
+        let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "dup-exe-sibling");
+        let plugins_root = dir.path().join("plugins");
+        let bad = staged_github_package("dup_exe_plugin", 11, "1.0.0", &["cs2.exe", "CS2.exe"]);
+        let healthy = staged_github_package("healthy_tracker", 12, "1.0.0", &["other.exe"]);
+        write_version(&plugins_root, &bad);
+        write_version(&plugins_root, &healthy);
+
+        let mut app_settings = crate::settings::AppSettings::default();
+        app_settings.games.dev_plugin = github_dev_settings(vec![
+            record_from_staged(&bad, true),
+            record_from_staged(&healthy, true),
+        ]);
+        let mut warnings = Vec::new();
+        let mut committed: Option<GameRegistry> = None;
+        let manager = hydrate_startup_registry_with(
+            &mut app_settings,
+            false,
+            &plugins_root,
+            &mut warnings,
+            |_| Ok(()),
+            |registry| committed = Some(registry),
+        );
+
+        let registry = committed.expect("healthy sibling still commits a registry");
+        assert_eq!(
+            registry.owner_for_executable("other.exe"),
+            Some("healthy_tracker")
+        );
+        assert!(registry.worker_plugin("dup_exe_plugin").is_none());
+        assert!(matches!(
+            manager.github_plugins()["dup_exe_plugin"],
+            GithubPluginRuntimeState::Conflict { .. }
+        ));
     }
 }

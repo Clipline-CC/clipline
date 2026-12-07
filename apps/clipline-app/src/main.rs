@@ -60,6 +60,8 @@ mod game_plugins;
 #[cfg(windows)]
 mod games;
 #[cfg(windows)]
+mod github_plugins;
+#[cfg(windows)]
 mod window_previews;
 #[cfg(windows)]
 mod gc;

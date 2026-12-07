@@ -33,7 +33,8 @@ pub(crate) mod validation;
 pub use cloud::{normalize_cloud_visibility, CloudSettings, CloudUploadRecord};
 pub use games::{
     Cs2GsiSettings, DeveloperPluginSettings, GamePluginReviewSettings, GamePluginSettings,
-    GameRecordingMode, GameSettings, IgnoredSteamGame,
+    GameRecordingMode, GameSettings, IgnoredSteamGame, InstalledGithubPluginRecord,
+    MAX_INSTALLED_GITHUB_PLUGINS,
 };
 pub use hotkey::{is_global_shortcut_hotkey, normalize_hotkey, parse_hotkey};
 pub use league::LeagueModeSettings;
@@ -42,6 +43,7 @@ pub use persistence::{
     audio_preview_cache_dir, icon_cache_dir, normalize_media_dir, normalize_replay_cache_dir,
     quota_bytes_from_gb, replay_cache_quota_bytes_from_gb, settings_path, share_export_cache_dir,
 };
+pub(crate) use persistence::plugins_dir;
 pub use types::{
     AdvancedRecordingSettings, AudioSettings, CaptureMode, CaptureRegionSettings,
     CustomGameSettings, ReplayStorageSettings, VideoQuality,
