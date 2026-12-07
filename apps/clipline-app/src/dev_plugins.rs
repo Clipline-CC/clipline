@@ -416,6 +416,18 @@ pub fn load_local_plugin_folder(
     root: &Path,
     saved_plugin_config: Option<&BTreeMap<String, serde_json::Value>>,
 ) -> Result<LoadedLocalPlugin, String> {
+    let (loaded, _) = load_local_plugin_folder_with_content_sha256(root, saved_plugin_config)?;
+    Ok(loaded)
+}
+
+/// Single-read variant of [`load_local_plugin_folder`] that also computes the
+/// domain-separated `content_sha256` directly over the exact bytes snapshotted
+/// into `LoadedLocalPlugin` (zero TOCTOU between integrity verification and
+/// runtime activation).
+pub(crate) fn load_local_plugin_folder_with_content_sha256(
+    root: &Path,
+    saved_plugin_config: Option<&BTreeMap<String, serde_json::Value>>,
+) -> Result<(LoadedLocalPlugin, String), String> {
     let canonical_folder = canonicalize_verified_root(root)
         .map_err(|err| format!("local plugin folder is invalid or uses a symlink/junction: {err}"))?;
 
@@ -430,14 +442,23 @@ pub fn load_local_plugin_folder(
     let manifest =
         WorkerPluginManifest::from_json(&manifest_json, PluginTrust::LocalUnreviewed, &local_caps)?;
 
-    let bundle_js = read_verified_text_under_root(&canonical_folder, &manifest.entry, MAX_BUNDLE_BYTES)
+    let entry_rel_path = crate::plugin_assets::normalize_relative_asset_path(&manifest.entry)
+        .ok_or_else(|| format!("invalid plugin entry path {:?}", manifest.entry))?;
+    let bundle_js = read_verified_text_under_root(&canonical_folder, &entry_rel_path, MAX_BUNDLE_BYTES)
         .map_err(|err| format!("failed to read plugin entry {:?}: {err}", manifest.entry))?;
 
-    let asset_policy = PluginAssetPolicy::snapshot_from_directory(
+    let (asset_policy, asset_bytes) = PluginAssetPolicy::snapshot_from_directory_with_bytes(
         &canonical_folder,
         manifest.assets.values().cloned(),
         manifest.remote_image_origins.clone(),
     )?;
+
+    let content_sha256 = crate::github_plugins::content_sha256_hex(
+        manifest_json.as_bytes(),
+        &entry_rel_path,
+        bundle_js.as_bytes(),
+        &asset_bytes,
+    );
 
     let effective_mode = effective_local_recording_mode(&manifest);
     let snapshot = PluginPermissionSnapshot::from_manifest(
@@ -463,11 +484,14 @@ pub fn load_local_plugin_folder(
         format!("plugin bundle + saved config exceeds worker Init frame limit: {err}")
     })?;
 
-    Ok(LoadedLocalPlugin {
-        package,
-        canonical_folder,
-        snapshot,
-    })
+    Ok((
+        LoadedLocalPlugin {
+            package,
+            canonical_folder,
+            snapshot,
+        },
+        content_sha256,
+    ))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -641,11 +665,6 @@ impl DevPluginManager {
 
     pub fn lifecycle(&self) -> &DevPluginLifecycle {
         &self.local_lifecycle
-    }
-
-    #[cfg(test)]
-    pub(crate) fn restore_lifecycle(&mut self, lifecycle: DevPluginLifecycle) {
-        self.local_lifecycle = lifecycle;
     }
 
     #[allow(dead_code)] // surfaced by Slice 2 dev_plugins_cmd
@@ -1097,14 +1116,16 @@ impl DevPluginManager {
                         let _ = std::fs::remove_dir_all(path);
                     }
                 };
-                let inserted =
-                    match crate::github_plugins::compute_loaded_package_content_sha256(&written) {
-                        Ok(hash) => hash,
+                // Single-pass load + content hash over the exact snapshotted
+                // bytes so a concurrent disk edit cannot slip between hash
+                // verification and runtime package creation.
+                let (loaded, inserted) =
+                    match load_local_plugin_folder_with_content_sha256(&written, Some(saved_config))
+                    {
+                        Ok(result) => result,
                         Err(error) => {
                             cleanup_if_new(&written);
-                            return Err(format!(
-                                "failed to verify the stored plugin folder: {error}"
-                            ));
+                            return Err(error);
                         }
                     };
                 if inserted != staged.content_sha256 {
@@ -1114,32 +1135,21 @@ impl DevPluginManager {
                         staged.content_sha256
                     ));
                 }
-                let loaded = match load_local_plugin_folder(&written, Some(saved_config)) {
-                    Ok(loaded) => loaded,
-                    Err(error) => {
-                        cleanup_if_new(&written);
-                        return Err(error);
-                    }
-                };
                 (written, wrote_new, loaded)
             }
             None => {
                 // Backup-recovered approval: the version directory already
-                // exists, so re-verify it instead of writing anything.
+                // exists, so verify and load it in a single pass.
                 let version_dir =
                     plugins_root.join(&producer_id).join(&candidate.record.version_dir);
-                let on_disk =
-                    crate::github_plugins::compute_loaded_package_content_sha256(&version_dir)
-                        .map_err(|error| {
-                            format!("failed to verify the installed plugin folder: {error}")
-                        })?;
+                let (loaded, on_disk) =
+                    load_local_plugin_folder_with_content_sha256(&version_dir, Some(saved_config))?;
                 if on_disk != candidate.record.content_sha256 {
                     return Err(format!(
                         "the installed plugin folder hashes to {on_disk} instead of {}",
                         candidate.record.content_sha256
                     ));
                 }
-                let loaded = load_local_plugin_folder(&version_dir, Some(saved_config))?;
                 (version_dir, false, loaded)
             }
         };
@@ -1247,13 +1257,14 @@ impl DevPluginManager {
         Ok(crate::settings::plugins_dir().join(producer_id))
     }
 
-    /// Sweep unreferenced version directories, then hydrate every installed
-    /// GitHub plugin from `plugins_root`.
+    /// Sweep unreferenced version directories (unless recovering from a backup
+    /// settings file that might omit newer installs), then hydrate every
+    /// installed GitHub plugin from `plugins_root`.
     ///
-    /// Each record is verified independently: a hash mismatch or load failure
-    /// marks only that plugin `TamperedOrError`, a cleared approval or permission
-    /// growth stages a pending approval, and matched or shrunk permissions
-    /// activate. Nothing here fails startup for healthy siblings.
+    /// Each record is verified and loaded in a single pass: a hash mismatch or
+    /// load failure marks only that plugin `TamperedOrError`, a cleared approval
+    /// or permission growth stages a pending approval, and matched or shrunk
+    /// permissions activate. Nothing here fails startup for healthy siblings.
     pub fn hydrate_github_plugins(
         &mut self,
         dev_settings: &DeveloperPluginSettings,
@@ -1262,45 +1273,68 @@ impl DevPluginManager {
         recovered_from_backup: bool,
         startup_warnings: &mut Vec<String>,
     ) {
+        self.hydrate_github_plugins_with_options(
+            dev_settings,
+            saved_plugins,
+            plugins_root,
+            !recovered_from_backup,
+            recovered_from_backup,
+            startup_warnings,
+        );
+    }
+
+    pub fn hydrate_github_plugins_with_options(
+        &mut self,
+        dev_settings: &DeveloperPluginSettings,
+        saved_plugins: &BTreeMap<String, GamePluginSettings>,
+        plugins_root: &Path,
+        sweep_unreferenced: bool,
+        recovered_from_backup: bool,
+        startup_warnings: &mut Vec<String>,
+    ) {
         if !dev_settings.enabled {
             self.clear_github_runtime_state();
             return;
         }
 
-        let active_versions: HashMap<String, String> = dev_settings
-            .installed
-            .iter()
-            .map(|record| (record.producer_id.clone(), record.version_dir.clone()))
-            .collect();
-        crate::github_plugins::sweep_unreferenced_plugin_versions(plugins_root, &active_versions);
+        if sweep_unreferenced {
+            let active_versions: HashMap<String, String> = dev_settings
+                .installed
+                .iter()
+                .map(|record| (record.producer_id.clone(), record.version_dir.clone()))
+                .collect();
+            let protected_local = dev_settings
+                .folder
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(Path::new);
+            crate::github_plugins::sweep_unreferenced_plugin_versions(
+                plugins_root,
+                &active_versions,
+                protected_local,
+            );
+        }
 
         for record in dev_settings.installed.iter().take(MAX_INSTALLED_GITHUB_PLUGINS) {
             let version_dir = plugins_root.join(&record.producer_id).join(&record.version_dir);
             let saved_config = saved_plugins
                 .get(&record.producer_id)
                 .map(|entry| &entry.config);
-            let loaded = crate::github_plugins::compute_loaded_package_content_sha256(&version_dir)
-                .and_then(|content_sha256| {
+            let loaded = load_local_plugin_folder_with_content_sha256(&version_dir, saved_config)
+                .and_then(|(loaded, content_sha256)| {
                     if content_sha256 != record.content_sha256 {
-                        return Err(crate::github_plugins::GithubPluginError::InvalidPlugin(
-                            format!(
-                                "the installed plugin folder hashes to {content_sha256} instead of {}",
-                                record.content_sha256
-                            ),
+                        return Err(format!(
+                            "the installed plugin folder hashes to {content_sha256} instead of {}",
+                            record.content_sha256
                         ));
                     }
-                    Ok(())
-                })
-                .and_then(|()| {
-                    load_local_plugin_folder(&version_dir, saved_config).map_err(|error| {
-                        crate::github_plugins::GithubPluginError::InvalidPlugin(error)
-                    })
+                    Ok(loaded)
                 });
 
             let loaded = match loaded {
                 Ok(loaded) => loaded,
-                Err(error) => {
-                    let message = error.to_string();
+                Err(message) => {
                     tracing::warn!(
                         event = "github_plugin_tampered_on_startup",
                         plugin_id = %record.producer_id,
@@ -3026,5 +3060,71 @@ mod tests {
         assert!(manager
             .remove_github_plugin("con", &mut dev_settings, &mut plugin_settings)
             .is_err());
+    }
+
+    #[test]
+    fn backup_recovery_skips_destructive_version_sweep() {
+        let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "recovery-no-sweep");
+        let plugins_root = dir.path().join("plugins");
+        let in_backup = staged_github_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]);
+        let newer_install = staged_github_package("newer_tracker", 12, "1.0.0", &["newer.exe"]);
+        write_version(&plugins_root, &in_backup);
+        write_version(&plugins_root, &newer_install);
+        let newer_dir = plugins_root
+            .join("newer_tracker")
+            .join(newer_install.version_dir());
+
+        let dev_settings = github_dev_settings(vec![record_from_staged(&in_backup, false)]);
+        let mut manager = DevPluginManager::new();
+        let mut warnings = Vec::new();
+        manager.hydrate_github_plugins(
+            &dev_settings,
+            &BTreeMap::new(),
+            &plugins_root,
+            true,
+            &mut warnings,
+        );
+
+        assert!(
+            newer_dir.join("clipline-plugin.json").exists(),
+            "backup recovery must not delete newer plugin versions missing from settings.json.bak"
+        );
+    }
+
+    #[test]
+    fn duplicate_executable_within_single_github_plugin_does_not_block_healthy_sibling() {
+        let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "dup-exe-sibling");
+        let plugins_root = dir.path().join("plugins");
+        let bad = staged_github_package("dup_exe_plugin", 11, "1.0.0", &["cs2.exe", "CS2.exe"]);
+        let healthy = staged_github_package("healthy_tracker", 12, "1.0.0", &["other.exe"]);
+        write_version(&plugins_root, &bad);
+        write_version(&plugins_root, &healthy);
+
+        let mut app_settings = crate::settings::AppSettings::default();
+        app_settings.games.dev_plugin = github_dev_settings(vec![
+            record_from_staged(&bad, true),
+            record_from_staged(&healthy, true),
+        ]);
+        let mut warnings = Vec::new();
+        let mut committed: Option<GameRegistry> = None;
+        let manager = hydrate_startup_registry_with(
+            &mut app_settings,
+            false,
+            &plugins_root,
+            &mut warnings,
+            |_| Ok(()),
+            |registry| committed = Some(registry),
+        );
+
+        let registry = committed.expect("healthy sibling still commits a registry");
+        assert_eq!(
+            registry.owner_for_executable("other.exe"),
+            Some("healthy_tracker")
+        );
+        assert!(registry.worker_plugin("dup_exe_plugin").is_none());
+        assert!(matches!(
+            manager.github_plugins()["dup_exe_plugin"],
+            GithubPluginRuntimeState::Conflict { .. }
+        ));
     }
 }

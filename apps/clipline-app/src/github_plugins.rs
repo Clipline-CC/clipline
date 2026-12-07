@@ -1097,7 +1097,7 @@ fn read_zip_entry<R: Read + Seek>(
 
 /// Deterministic lowercase-hex SHA-256 over the canonical manifest, entry, and
 /// sorted declared asset bytes.
-fn content_sha256_hex(
+pub(crate) fn content_sha256_hex(
     manifest_bytes: &[u8],
     entry_rel_path: &str,
     entry_bytes: &[u8],
@@ -1400,11 +1400,21 @@ fn ensure_plain_directory(path: &Path) -> Result<PathBuf, GithubPluginError> {
 }
 
 /// Best-effort startup sweep of `<sha12>` version directories that no installed
-/// record references. Never follows symlinks or Windows reparse points and
-/// never propagates an error into startup.
+/// record references.
+///
+/// Safety invariants:
+/// - Never follows symlinks or Windows reparse points.
+/// - Only deletes `<sha12>` (12-char lowercase hex) version directories created
+///   by the GitHub installer, and only removes an empty producer directory
+///   non-recursively — never wipes unrecognized directories such as a local
+///   developer checkout placed under `plugins/`.
+/// - Explicitly protects `protected_local_folder` and any ancestor/descendant
+///   of it.
+/// - Never propagates an error into startup.
 pub(crate) fn sweep_unreferenced_plugin_versions(
     plugins_root: &Path,
     active_versions: &HashMap<String, String>,
+    protected_local_folder: Option<&Path>,
 ) {
     let Ok(root_metadata) = fs::symlink_metadata(plugins_root) else {
         return;
@@ -1412,6 +1422,7 @@ pub(crate) fn sweep_unreferenced_plugin_versions(
     if is_link_or_reparse_point(&root_metadata) || !root_metadata.is_dir() {
         return;
     }
+    let protected_canon = protected_local_folder.and_then(|p| fs::canonicalize(p).ok());
     let Ok(producers) = fs::read_dir(plugins_root) else {
         return;
     };
@@ -1424,18 +1435,22 @@ pub(crate) fn sweep_unreferenced_plugin_versions(
         if is_link_or_reparse_point(&metadata) || !metadata.is_dir() {
             continue;
         }
+        if path_overlaps_protected(&producer_path, protected_local_folder, protected_canon.as_deref())
+        {
+            continue;
+        }
         let Some(producer_id) = producer.file_name().to_str().map(str::to_string) else {
             continue;
         };
-
-        let Some(active_version) = active_versions.get(&producer_id) else {
-            remove_dir_best_effort(&producer_path);
+        if clipline_plugin_protocol::validate_plugin_id(&producer_id).is_err() {
             continue;
-        };
+        }
 
+        let active_version = active_versions.get(&producer_id).map(String::as_str);
         let Ok(versions) = fs::read_dir(&producer_path) else {
             continue;
         };
+        let mut swept_any_version = false;
         for version in versions.flatten() {
             let version_path = version.path();
             let Ok(metadata) = fs::symlink_metadata(&version_path) else {
@@ -1444,19 +1459,65 @@ pub(crate) fn sweep_unreferenced_plugin_versions(
             if is_link_or_reparse_point(&metadata) || !metadata.is_dir() {
                 continue;
             }
-            if version.file_name().to_str() == Some(active_version.as_str()) {
+            let Some(version_name) = version.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            // Only sweep directories with the GitHub installer's `<sha12>`
+            // naming shape; never delete arbitrary folders a user placed here.
+            if !is_sha12_dir_name(&version_name) {
+                continue;
+            }
+            if active_version == Some(version_name.as_str()) {
+                continue;
+            }
+            if path_overlaps_protected(
+                &version_path,
+                protected_local_folder,
+                protected_canon.as_deref(),
+            ) {
                 continue;
             }
             remove_dir_best_effort(&version_path);
+            swept_any_version = true;
         }
 
-        let is_empty = fs::read_dir(&producer_path)
-            .map(|mut entries| entries.next().is_none())
-            .unwrap_or(false);
-        if is_empty {
-            let _ = fs::remove_dir(&producer_path);
+        if swept_any_version && active_version.is_none() {
+            let is_empty = fs::read_dir(&producer_path)
+                .map(|mut entries| entries.next().is_none())
+                .unwrap_or(false);
+            if is_empty {
+                let _ = fs::remove_dir(&producer_path);
+            }
         }
     }
+}
+
+fn is_sha12_dir_name(name: &str) -> bool {
+    name.len() == 12
+        && name
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn path_overlaps_protected(
+    candidate: &Path,
+    raw_protected: Option<&Path>,
+    canon_protected: Option<&Path>,
+) -> bool {
+    let overlaps = |a: &Path, b: &Path| a == b || a.starts_with(b) || b.starts_with(a);
+    if let Some(raw) = raw_protected {
+        if overlaps(candidate, raw) {
+            return true;
+        }
+    }
+    if let Some(canon_p) = canon_protected {
+        if let Ok(canon_c) = fs::canonicalize(candidate) {
+            if overlaps(&canon_c, canon_p) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn remove_dir_best_effort(path: &Path) {
@@ -2709,15 +2770,32 @@ mod tests {
 
         let active_versions =
             HashMap::from([("clipline_cs2".to_string(), "aaaaaaaaaaaa".to_string())]);
-        sweep_unreferenced_plugin_versions(&root, &active_versions);
+        let local_checkout = root.join("my_local_checkout");
+        fs::create_dir_all(&local_checkout).unwrap();
+        fs::write(local_checkout.join("clipline-plugin.json"), b"{}").unwrap();
+        fs::write(local_checkout.join("notes.txt"), b"local source").unwrap();
+
+        let protected_sha_checkout = root.join("protected_dev").join("eeeeeeeeeeee");
+        fs::create_dir_all(&protected_sha_checkout).unwrap();
+        fs::write(protected_sha_checkout.join("clipline-plugin.json"), b"{}").unwrap();
+
+        sweep_unreferenced_plugin_versions(&root, &active_versions, Some(&protected_sha_checkout));
 
         assert!(active.exists(), "the referenced version must survive");
         assert!(!stale.exists(), "unreferenced versions must be removed");
         assert!(!orphan.exists(), "uninstalled producers must be removed");
         assert!(!root.join("abandoned").exists());
+        assert!(
+            local_checkout.join("notes.txt").exists(),
+            "unrecognized local plugin checkouts under plugins/ must never be deleted"
+        );
+        assert!(
+            protected_sha_checkout.join("clipline-plugin.json").exists(),
+            "the configured local plugin folder must be excluded from sweep"
+        );
 
         // A missing root is a no-op.
-        sweep_unreferenced_plugin_versions(&root.join("does-not-exist"), &active_versions);
+        sweep_unreferenced_plugin_versions(&root.join("does-not-exist"), &active_versions, None);
     }
 
     #[test]
@@ -2731,7 +2809,7 @@ mod tests {
 
         let link = root.join("linked").join("dddddddddddd");
         if create_dir_link(&link, &outside) {
-            sweep_unreferenced_plugin_versions(&root, &HashMap::new());
+            sweep_unreferenced_plugin_versions(&root, &HashMap::new(), None);
             assert!(
                 outside.join("keep.txt").exists(),
                 "a junction inside the plugins root must never be traversed"

@@ -704,15 +704,25 @@ fn filter_worker_plugins(
             Err(message) => Some(WorkerPluginConflict::Invalid { message }),
             Ok(_) => match id_owners.get(&producer_id.to_ascii_lowercase()) {
                 Some(owner) => Some(WorkerPluginConflict::Shadowed { by: owner.clone() }),
-                None => pkg.manifest.executable_names.iter().find_map(|exe| {
-                    let executable = exe.trim().to_ascii_lowercase();
-                    exe_owners
-                        .get(&executable)
-                        .map(|owner| WorkerPluginConflict::DuplicateExecutable {
-                            executable,
-                            owner: owner.clone(),
-                        })
-                }),
+                None => {
+                    let mut seen_in_pkg = std::collections::BTreeSet::new();
+                    pkg.manifest.executable_names.iter().find_map(|exe| {
+                        let executable = exe.trim().to_ascii_lowercase();
+                        if !seen_in_pkg.insert(executable.clone()) {
+                            return Some(WorkerPluginConflict::Invalid {
+                                message: format!(
+                                    "manifest lists duplicate executable {executable:?}"
+                                ),
+                            });
+                        }
+                        exe_owners
+                            .get(&executable)
+                            .map(|owner| WorkerPluginConflict::DuplicateExecutable {
+                                executable,
+                                owner: owner.clone(),
+                            })
+                    })
+                }
             },
         };
 

@@ -137,14 +137,32 @@ impl PluginAssetPolicy {
     /// into immutable in-memory bytes. Any invalid path, link/reparse point,
     /// format error, dimension violation, or count/byte limit violation rejects
     /// the entire candidate.
+    #[cfg(test)]
     pub(crate) fn snapshot_from_directory(
         canonical_root: &Path,
         declared_assets: impl IntoIterator<Item = String>,
         remote_image_origins: impl IntoIterator<Item = String>,
     ) -> Result<Self, String> {
+        let (policy, _) = Self::snapshot_from_directory_with_bytes(
+            canonical_root,
+            declared_assets,
+            remote_image_origins,
+        )?;
+        Ok(policy)
+    }
+
+    /// Same as [`Self::snapshot_from_directory`], also returning the exact raw
+    /// bytes read from disk for each normalized asset path so callers verifying
+    /// `content_sha256` hash the exact bytes that were loaded (zero TOCTOU).
+    pub(crate) fn snapshot_from_directory_with_bytes(
+        canonical_root: &Path,
+        declared_assets: impl IntoIterator<Item = String>,
+        remote_image_origins: impl IntoIterator<Item = String>,
+    ) -> Result<(Self, BTreeMap<String, Vec<u8>>), String> {
         let origins = normalize_origins(remote_image_origins)?;
         let mut allowed_assets = BTreeSet::new();
         let mut snapshot = BTreeMap::new();
+        let mut raw_bytes = BTreeMap::new();
         let mut aggregate_bytes: usize = 0;
 
         for raw_path in declared_assets {
@@ -170,14 +188,18 @@ impl PluginAssetPolicy {
             }
             let validated = validate_raster_bytes(&bytes)
                 .map_err(|err| format!("invalid declared asset {norm:?}: {err}"))?;
-            snapshot.insert(norm, validated);
+            snapshot.insert(norm.clone(), validated);
+            raw_bytes.insert(norm, bytes);
         }
 
-        Ok(Self {
-            allowed_assets,
-            remote_image_origins: origins,
-            source: PluginAssetSource::Snapshot(Arc::new(snapshot)),
-        })
+        Ok((
+            Self {
+                allowed_assets,
+                remote_image_origins: origins,
+                source: PluginAssetSource::Snapshot(Arc::new(snapshot)),
+            },
+            raw_bytes,
+        ))
     }
 
     /// Resolve a `asset:<rel>` path against this producer's manifest allowlist
