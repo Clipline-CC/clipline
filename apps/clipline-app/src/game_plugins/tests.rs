@@ -619,6 +619,24 @@ fn external_cs2_gsi_worker_gets_host_setup_prompt_status_and_replays_only_clamp(
         .match_window(&launcher_only)
         .expect("secondary approved executable matches when cs2.exe is absent");
     assert_eq!(fallback_matched.exe_name, "cs2_launcher.exe");
+
+    // A cs2_gsi worker that does NOT claim cs2.exe cannot receive live GSI from the
+    // recorder, so the host must not inject the CS2 Setup tab or enable prompt for it.
+    let mut non_cs2_exe = test_cs2_worker_plugin();
+    non_cs2_exe.manifest.id = "cs2_replay_helper".into();
+    non_cs2_exe.manifest.executable_names = vec!["cs2_helper.exe".into()];
+    non_cs2_exe.manifest.presentation = None;
+    let non_cs2_reg = GameRegistry::build_with_workers(default_native_profiles(), vec![non_cs2_exe])
+        .expect("non-cs2.exe worker builds");
+    let helper_entry = non_cs2_reg
+        .catalog()
+        .into_iter()
+        .find(|entry| entry.id == "cs2_replay_helper")
+        .expect("helper catalog entry");
+    assert!(
+        helper_entry.presentation.is_none(),
+        "cs2_gsi plugin omitting cs2.exe must not receive host CS2 Setup presentation"
+    );
 }
 
 #[test]

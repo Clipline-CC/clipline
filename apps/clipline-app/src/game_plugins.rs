@@ -569,9 +569,10 @@ fn worker_manifest_to_profile_manifest(
     }
 
     // Only first-party bundled workers keep their own presentation untouched;
-    // every external CS2 plugin gets the host Setup tab, enable prompt, and status.
+    // external plugins that actually claim `cs2.exe` (and therefore receive
+    // live CS2 GSI events) get the host Setup tab, enable prompt, and status.
     let is_first_party_worker = trust == PluginTrust::BundledFirstParty;
-    let presentation = if !is_first_party_worker && touches_cs2 {
+    let presentation = if !is_first_party_worker && claims_cs2_exe {
         Some(inject_host_cs2_setup_presentation(
             manifest.presentation.clone(),
         ))

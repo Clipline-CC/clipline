@@ -564,7 +564,20 @@ impl DevPluginManager {
             DevPluginLifecycle::Active { active, .. } => vec![active.package.clone()],
             _ => Vec::new(),
         };
-        GameRegistry::build_with_workers(crate::game_plugins::default_native_profiles(), workers)
+        let registry =
+            GameRegistry::build_with_workers(crate::game_plugins::default_native_profiles(), workers)?;
+        if let DevPluginLifecycle::Active { active, .. } = &self.lifecycle {
+            let id = &active.package.manifest.id;
+            if registry.worker_plugin(id).is_none() {
+                let reason = registry
+                    .worker_conflicts()
+                    .get(id)
+                    .map(|conflict| conflict.to_string())
+                    .unwrap_or_else(|| format!("plugin {id:?} could not be registered"));
+                return Err(reason);
+            }
+        }
+        Ok(registry)
     }
 }
 
@@ -1102,6 +1115,49 @@ mod tests {
             "in-memory settings must roll back on failed persistence"
         );
         assert!(warnings.iter().any(|w| w.contains("could not be saved")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_hydration_fails_closed_when_local_plugin_claims_native_executable() {
+        let mut manifest = base_manifest("osu_clash_tracker");
+        manifest["executable_names"] = serde_json::json!(["cs2.exe", "osu!.exe"]);
+        let dir = write_sample_plugin_folder(
+            "native-clash-startup",
+            &manifest,
+            "function createPlugin() { return { step(s) { return { state: s, outputs: [] }; } }; }",
+        );
+
+        let loaded = load_local_plugin_folder(&dir, None).unwrap();
+        let mut app_settings = crate::settings::AppSettings::default();
+        app_settings.games.dev_plugin = DeveloperPluginSettings {
+            enabled: true,
+            folder: Some(dir.to_string_lossy().into_owned()),
+            approved_permissions: Some(loaded.snapshot),
+        };
+        let mut warnings = Vec::new();
+        let mut committed = false;
+
+        let manager = hydrate_startup_registry_with(
+            &mut app_settings,
+            false,
+            &mut warnings,
+            |_| Ok(()),
+            |_| committed = true,
+        );
+
+        assert!(
+            !committed,
+            "a local plugin colliding with osu!.exe must NOT commit into GameRegistry"
+        );
+        assert!(manager.active_package().is_none());
+        assert!(
+            matches!(manager.lifecycle(), DevPluginLifecycle::LoadError { message } if message.contains("osu!.exe")),
+            "expected LoadError naming osu!.exe, got {:?}",
+            manager.lifecycle()
+        );
+        assert!(warnings.iter().any(|w| w.contains("osu!.exe")));
 
         let _ = fs::remove_dir_all(&dir);
     }
