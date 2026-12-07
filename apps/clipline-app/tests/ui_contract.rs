@@ -10157,3 +10157,21 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
     assert_eq!(v["refreshWhenGalleryVisible"], 1);
     assert_eq!(v["refreshWhenReviewOpen"], 1);
 }
+
+#[test]
+fn orphaned_cs2_cfg_banner_surfaces_removal_when_no_cs2_plugin_is_registered() {
+    let html = index_html();
+    assert!(
+        html.contains(r#"id="cs2-orphaned-cfg-banner""#)
+            && html.contains(r#"id="cs2-orphaned-cfg-text""#)
+            && html.contains(r#"id="cs2-orphaned-cfg-remove""#),
+        "index.html must include the host-owned orphaned CS2 config removal banner"
+    );
+    let js = read_ui_js("settings-game-plugins.js");
+    assert!(
+        js.contains("function hasRegisteredCs2GsiSetupTab(")
+            && js.contains("function refreshOrphanedCs2CfgBanner(")
+            && js.contains(r#"invoke("cs2_gsi_remove_cfg")"#),
+        "settings-game-plugins.js must keep cs2_gsi_remove_cfg reachable when no CS2 tracker is registered"
+    );
+}
