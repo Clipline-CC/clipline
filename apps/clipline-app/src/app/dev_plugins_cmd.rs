@@ -293,8 +293,8 @@ pub(crate) fn remove_dev_plugin(
     app: AppHandle,
     state: State<RuntimeState>,
 ) -> Result<DevPluginStateDto, String> {
-    run_dev_plugin_transaction(&app, &state, |settings, _manager, _root| {
-        Ok(remove_local_folder(settings))
+    run_dev_plugin_transaction(&app, &state, |settings, manager, _root| {
+        Ok(remove_local_folder(settings, manager))
     })
 }
 

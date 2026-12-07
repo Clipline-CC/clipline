@@ -169,8 +169,8 @@ fn local_folder_lifecycle_covers_approve_rollback_growth_remove_and_narrow_dto()
     );
 
     // 6. Remove clears the folder and approval and leaves no cs2.exe owner.
-    run_dev_plugin_handover(&mut host, root.path(), |settings, _, _| {
-        Ok(remove_local_folder(settings))
+    run_dev_plugin_handover(&mut host, root.path(), |settings, manager, _| {
+        Ok(remove_local_folder(settings, manager))
     })
     .unwrap();
     assert!(host.settings.games.dev_plugin.folder.is_none());
@@ -627,5 +627,53 @@ fn update_retains_superseded_version_while_backup_references_it() {
     assert!(
         old_dir.is_dir(),
         "a superseded version still referenced by settings.json.bak must be retained for offline backup recovery"
+    );
+}
+
+#[test]
+fn removing_local_folder_does_not_let_shadowed_github_install_inherit_enabled_flag() {
+    let manifest = local_manifest("clipline_cs2", &["cs2.exe"]);
+    let local_dir = local_plugin_dir("local-optin-isolation", &manifest);
+    let root = TestDir::new("clipline-dev-cmd", "local-optin-root");
+
+    let mut host = FakeHost::dev_mode();
+    select_local_folder(&mut host, root.path(), local_dir.path());
+    let local_cand = pending_local_candidate(&host);
+    approve_local(&mut host, root.path(), local_cand).unwrap();
+
+    // User enables the local plugin.
+    host.settings.games.plugins.insert(
+        "clipline_cs2".into(),
+        GamePluginSettings {
+            enabled: true,
+            recording_mode: crate::settings::GameRecordingMode::ReplaysOnly,
+            ..GamePluginSettings::default()
+        },
+    );
+
+    // User approves a fresh GitHub install with the same producer_id (shadowed by local).
+    host.install(
+        root.path(),
+        test_staged_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]),
+    );
+    assert!(host.settings.games.plugins["clipline_cs2"].enabled);
+
+    // Removing the local folder un-shadows the GitHub copy and forces enabled = false
+    // so the GitHub copy never inherits the local folder's recording opt-in.
+    run_dev_plugin_handover(&mut host, root.path(), |settings, manager, _| {
+        Ok(remove_local_folder(settings, manager))
+    })
+    .unwrap();
+
+    assert_eq!(
+        host.committed_registry
+            .as_ref()
+            .unwrap()
+            .owner_for_executable("cs2.exe"),
+        Some("clipline_cs2")
+    );
+    assert!(
+        !host.settings.games.plugins["clipline_cs2"].enabled,
+        "un-shadowed GitHub plugin must require explicit enable rather than inheriting local folder opt-in"
     );
 }

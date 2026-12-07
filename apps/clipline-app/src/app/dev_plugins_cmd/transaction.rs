@@ -268,11 +268,44 @@ pub(crate) fn approve_local_candidate(
     Ok(MutationEffects::default())
 }
 
-/// Forget the local plugin folder and its approval.
-pub(crate) fn remove_local_folder(settings: &mut AppSettings) -> MutationEffects {
+/// Forget the local plugin folder and its approval. If an installed GitHub
+/// plugin shares the local plugin's `producer_id`, force `enabled = false` on
+/// that entry so un-shadowing the GitHub copy never silently inherits the
+/// local folder's recording opt-in.
+pub(crate) fn remove_local_folder(
+    settings: &mut AppSettings,
+    manager: &DevPluginManager,
+) -> MutationEffects {
+    let local_id = match manager.lifecycle() {
+        crate::dev_plugins::DevPluginLifecycle::Active { active, .. } => {
+            Some(active.package.manifest.id.clone())
+        }
+        _ => settings
+            .games
+            .dev_plugin
+            .approved_permissions
+            .as_ref()
+            .map(|snapshot| snapshot.producer_id.clone()),
+    };
     settings.games.dev_plugin.folder = None;
     settings.games.dev_plugin.approved_permissions = None;
-    MutationEffects::reevaluate()
+
+    let mut effects = MutationEffects::reevaluate();
+    if let Some(id) = local_id {
+        let shadows_github = settings
+            .games
+            .dev_plugin
+            .installed
+            .iter()
+            .any(|record| record.producer_id == id);
+        if shadows_github {
+            if let Some(entry) = settings.games.plugins.get_mut(&id) {
+                entry.enabled = false;
+                effects.touched_plugin = Some(id);
+            }
+        }
+    }
+    effects
 }
 
 /// Approve an exact pending GitHub candidate. A fresh install lands

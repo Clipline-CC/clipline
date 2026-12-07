@@ -521,7 +521,8 @@ function bindDevPluginControls() {
   if (removeBtn && !removeBtn.dataset.bound) {
     removeBtn.dataset.bound = "1";
     removeBtn.addEventListener("click", () => {
-      runDevPluginCommand("remove_dev_plugin");
+      const localId = devPluginState.active ? devPluginState.active.producer_id : null;
+      runDevPluginCommand("remove_dev_plugin", undefined, localId);
     });
   }
 
