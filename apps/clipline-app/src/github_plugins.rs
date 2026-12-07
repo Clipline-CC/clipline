@@ -23,12 +23,6 @@
 //!   writer only ever joins validated manifest paths under
 //!   `plugins/<producer_id>/<sha12>/` and verifies every byte it wrote.
 
-// Storage, hashing, sweeping, and hydration are wired into `DevPluginManager`
-// today. The remaining fetch/resolve half (URL parsing, GitHub client, allowlist
-// zip extraction) is only reachable from Slice 3's async `stage_github_plugin`
-// and `check_update_github_plugin` commands, so it is still dead on this branch.
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{Cursor, Read, Seek};
@@ -185,6 +179,7 @@ impl GithubRepoSpec {
     }
 
     /// Canonical public web URL for this repository.
+    #[cfg(test)]
     pub(crate) fn source_url(&self) -> String {
         format!("{GITHUB_WEB_BASE}/{}", self.full_name())
     }
@@ -369,16 +364,15 @@ struct GithubCommitJson {
     sha: String,
 }
 
-/// Resume a GitHub plugin install: parse the URL, resolve the pinned commit,
-/// download the zipball by SHA, and return the allowlist-extracted candidate.
+/// Resolve the pinned commit of an already-parsed repository, download the
+/// zipball by SHA, and return the allowlist-extracted candidate.
 ///
 /// The endpoint bases are hardcoded here; nothing in `settings.json`, commands,
 /// or the environment can point this client somewhere else.
 pub(crate) async fn resolve_and_stage_github_plugin(
-    source: &str,
+    spec: &GithubRepoSpec,
 ) -> Result<StagedGithubPluginPackage, GithubPluginError> {
-    let spec = parse_github_repo_url(source)?;
-    resolve_and_stage_with_bases(&spec, GITHUB_API_BASE, GITHUB_CODELOAD_BASE).await
+    resolve_and_stage_with_bases(spec, GITHUB_API_BASE, GITHUB_CODELOAD_BASE).await
 }
 
 async fn resolve_and_stage_with_bases(
@@ -1413,7 +1407,7 @@ fn ensure_plain_directory(path: &Path) -> Result<PathBuf, GithubPluginError> {
 /// - Never propagates an error into startup.
 pub(crate) fn sweep_unreferenced_plugin_versions(
     plugins_root: &Path,
-    active_versions: &HashMap<String, String>,
+    kept_versions: &HashMap<String, BTreeSet<String>>,
     protected_local_folder: Option<&Path>,
 ) {
     let Ok(root_metadata) = fs::symlink_metadata(plugins_root) else {
@@ -1446,7 +1440,7 @@ pub(crate) fn sweep_unreferenced_plugin_versions(
             continue;
         }
 
-        let active_version = active_versions.get(&producer_id).map(String::as_str);
+        let kept_for_producer = kept_versions.get(&producer_id);
         let Ok(versions) = fs::read_dir(&producer_path) else {
             continue;
         };
@@ -1467,7 +1461,7 @@ pub(crate) fn sweep_unreferenced_plugin_versions(
             if !is_sha12_dir_name(&version_name) {
                 continue;
             }
-            if active_version == Some(version_name.as_str()) {
+            if kept_for_producer.is_some_and(|kept| kept.contains(&version_name)) {
                 continue;
             }
             if path_overlaps_protected(
@@ -1481,13 +1475,86 @@ pub(crate) fn sweep_unreferenced_plugin_versions(
             swept_any_version = true;
         }
 
-        if swept_any_version && active_version.is_none() {
+        if swept_any_version && kept_for_producer.is_none_or(BTreeSet::is_empty) {
             let is_empty = fs::read_dir(&producer_path)
                 .map(|mut entries| entries.next().is_none())
                 .unwrap_or(false);
             if is_empty {
                 let _ = fs::remove_dir(&producer_path);
             }
+        }
+    }
+}
+
+/// Best-effort removal of a single app-managed `<sha12>` version directory
+/// (used for failed-handover rollback and post-update cleanup). Respects the
+/// same reparse-point and local-folder overlap protections as the startup sweep.
+pub(crate) fn remove_managed_version_dir(
+    version_dir: &Path,
+    protected_local_folder: Option<&Path>,
+) {
+    let Ok(metadata) = fs::symlink_metadata(version_dir) else {
+        return;
+    };
+    if is_link_or_reparse_point(&metadata) || !metadata.is_dir() {
+        return;
+    }
+    let Some(name) = version_dir.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    if !is_sha12_dir_name(name) {
+        return;
+    }
+    let protected_canon = protected_local_folder.and_then(|p| fs::canonicalize(p).ok());
+    if path_overlaps_protected(version_dir, protected_local_folder, protected_canon.as_deref()) {
+        return;
+    }
+    remove_dir_best_effort(version_dir);
+}
+
+/// Best-effort removal of a removed GitHub plugin's app-managed `<sha12>`
+/// version directories under `plugins/<producer_id>/`, removing the producer
+/// directory itself only when it becomes empty. Never deletes unrelated files
+/// or a configured local plugin folder placed inside `plugins/<producer_id>/`.
+pub(crate) fn remove_managed_producer_versions(
+    producer_dir: &Path,
+    protected_local_folder: Option<&Path>,
+) {
+    let Ok(metadata) = fs::symlink_metadata(producer_dir) else {
+        return;
+    };
+    if is_link_or_reparse_point(&metadata) || !metadata.is_dir() {
+        return;
+    }
+    let protected_canon = protected_local_folder.and_then(|p| fs::canonicalize(p).ok());
+    let Ok(entries) = fs::read_dir(producer_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let child = entry.path();
+        let Ok(child_meta) = fs::symlink_metadata(&child) else {
+            continue;
+        };
+        if is_link_or_reparse_point(&child_meta) || !child_meta.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !is_sha12_dir_name(&name) {
+            continue;
+        }
+        if path_overlaps_protected(&child, protected_local_folder, protected_canon.as_deref()) {
+            continue;
+        }
+        remove_dir_best_effort(&child);
+    }
+    if !path_overlaps_protected(producer_dir, protected_local_folder, protected_canon.as_deref()) {
+        let is_empty = fs::read_dir(producer_dir)
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(false);
+        if is_empty {
+            let _ = fs::remove_dir(producer_dir);
         }
     }
 }
@@ -2607,8 +2674,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn production_entry_point_uses_only_the_fixed_github_origins() {
+    #[test]
+    fn production_entry_point_uses_only_the_fixed_github_origins() {
         assert_eq!(GITHUB_API_BASE, "https://api.github.com");
         assert_eq!(GITHUB_CODELOAD_BASE, "https://codeload.github.com");
 
@@ -2635,11 +2702,6 @@ mod tests {
                 "{denied:?} must be rejected"
             );
         }
-
-        let error = resolve_and_stage_github_plugin("http://github.com/acme/cs2")
-            .await
-            .unwrap_err();
-        assert!(matches!(error, GithubPluginError::InvalidUrl(_)));
     }
 
     #[test]
@@ -2768,8 +2830,10 @@ mod tests {
             fs::write(path.join("clipline-plugin.json"), b"{}").unwrap();
         }
 
-        let active_versions =
-            HashMap::from([("clipline_cs2".to_string(), "aaaaaaaaaaaa".to_string())]);
+        let kept_versions = HashMap::from([(
+            "clipline_cs2".to_string(),
+            BTreeSet::from(["aaaaaaaaaaaa".to_string()]),
+        )]);
         let local_checkout = root.join("my_local_checkout");
         fs::create_dir_all(&local_checkout).unwrap();
         fs::write(local_checkout.join("clipline-plugin.json"), b"{}").unwrap();
@@ -2779,7 +2843,7 @@ mod tests {
         fs::create_dir_all(&protected_sha_checkout).unwrap();
         fs::write(protected_sha_checkout.join("clipline-plugin.json"), b"{}").unwrap();
 
-        sweep_unreferenced_plugin_versions(&root, &active_versions, Some(&protected_sha_checkout));
+        sweep_unreferenced_plugin_versions(&root, &kept_versions, Some(&protected_sha_checkout));
 
         assert!(active.exists(), "the referenced version must survive");
         assert!(!stale.exists(), "unreferenced versions must be removed");
@@ -2795,7 +2859,7 @@ mod tests {
         );
 
         // A missing root is a no-op.
-        sweep_unreferenced_plugin_versions(&root.join("does-not-exist"), &active_versions, None);
+        sweep_unreferenced_plugin_versions(&root.join("does-not-exist"), &kept_versions, None);
     }
 
     #[test]
