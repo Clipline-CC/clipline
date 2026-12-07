@@ -803,14 +803,10 @@ mod tests {
             "function createPlugin() { return { step(s) { return { state: s, outputs: [] }; } }; }",
         );
 
-        // Without override_bundled_cs2, claiming cs2.exe is rejected.
-        let err = load_local_plugin_folder(&dir, false, None)
-            .expect_err("cs2.exe claim must require override_bundled_cs2");
-        assert!(err.contains("Override bundled CS2"), "{err}");
-
-        // With override_bundled_cs2, load succeeds, clamps recording_mode to replays_only,
-        // and canonicalizes origin + executable casing.
-        let loaded = load_local_plugin_folder(&dir, true, None).unwrap();
+        // Claiming cs2.exe needs no host override flag: any approved external
+        // `cs2_gsi` plugin owns cs2.exe, clamps to replays_only, and
+        // canonicalizes origin + executable casing.
+        let loaded = load_local_plugin_folder(&dir, None).unwrap();
         assert_eq!(loaded.package.trust, PluginTrust::LocalUnreviewed);
         assert_eq!(loaded.snapshot.producer_id, "my_cs2_tracker");
         assert_eq!(loaded.snapshot.game_key, "cs2");
@@ -829,14 +825,14 @@ mod tests {
     fn load_rejects_reserved_id_native_privileges_and_init_frame_overflow_with_saved_config() {
         // 1. Reserved id "cs2" rejected even with override_bundled_cs2 = true.
         let reserved_dir = write_sample_plugin_folder("reserved", &base_manifest("cs2"), "");
-        assert!(load_local_plugin_folder(&reserved_dir, true, None).is_err());
+        assert!(load_local_plugin_folder(&reserved_dir, None).is_err());
 
         // 2. Native workflow / cs2_gsi tab rejected.
         let mut native_manifest = base_manifest("my_cs2_bad");
         native_manifest["presentation"]["on_enable_workflow"] =
             serde_json::json!("cs2_gsi_prompt_on_enable");
         let native_dir = write_sample_plugin_folder("native", &native_manifest, "");
-        assert!(load_local_plugin_folder(&native_dir, true, None).is_err());
+        assert!(load_local_plugin_folder(&native_dir, None).is_err());
 
         // 3. Init frame overflow caused by bundle + saved config JSON escaping.
         // A ~950 KiB bundle full of `"` characters expands to ~1.9 MiB in JSON;
@@ -845,7 +841,7 @@ mod tests {
         let init_dir =
             write_sample_plugin_folder("init-overflow", &base_manifest("my_cs2_big"), &quote_bundle);
         assert!(
-            load_local_plugin_folder(&init_dir, true, None).is_ok(),
+            load_local_plugin_folder(&init_dir, None).is_ok(),
             "bundle alone fits under 2 MiB encoded Init frame"
         );
         let mut big_config = BTreeMap::new();
@@ -853,7 +849,7 @@ mod tests {
             "blob".to_string(),
             serde_json::Value::String("\"".repeat(100 * 1024)),
         );
-        let err = load_local_plugin_folder(&init_dir, true, Some(&big_config))
+        let err = load_local_plugin_folder(&init_dir, Some(&big_config))
             .expect_err("bundle + saved config exceeding 2 MiB Init frame must fail");
         assert!(err.contains("Init frame"), "{err}");
 
@@ -878,7 +874,6 @@ mod tests {
         let mut dev_settings = DeveloperPluginSettings {
             enabled: true,
             folder: Some(dir.to_string_lossy().into_owned()),
-            override_bundled_cs2: true,
             approved_permissions: None,
         };
         let saved_plugins = BTreeMap::new();
@@ -972,19 +967,58 @@ mod tests {
         }
         assert!(mgr.active_package().is_none());
 
-        // 7. Dismiss restores bundled CS2 cleanly via build_registry().
+        // 7. Dismiss falls back to the native-only baseline registry.
         mgr.dismiss_pending();
         let reg = mgr.build_registry().unwrap();
-        assert_eq!(reg.owner_for_executable("cs2.exe"), Some("cs2"));
+        assert_eq!(reg.owner_for_executable("cs2.exe"), None);
+        assert!(reg.worker_plugin("my_cs2_tracker").is_none());
 
-        // 8. Missing folder degrades cleanly to LoadError + bundled CS2 (fallible startup).
+        // 8. Missing folder degrades cleanly to LoadError + native-only fallback.
         let _ = fs::remove_dir_all(&dir);
         assert!(matches!(
             mgr.evaluate_folder(&dev_settings, &saved_plugins),
             DevPluginEvalOutcome::LoadError(_)
         ));
         let fallback_reg = mgr.build_registry().unwrap();
-        assert_eq!(fallback_reg.owner_for_executable("cs2.exe"), Some("cs2"));
+        assert_eq!(fallback_reg.owner_for_executable("cs2.exe"), None);
+    }
+
+    #[test]
+    fn active_local_plugin_registers_over_the_native_only_baseline() {
+        let dir = write_sample_plugin_folder(
+            "active-registry",
+            &base_manifest("my_cs2_tracker"),
+            "function createPlugin() { return { step(s) { return { state: s, outputs: [] }; } }; }",
+        );
+        let dev_settings = DeveloperPluginSettings {
+            enabled: true,
+            folder: Some(dir.to_string_lossy().into_owned()),
+            approved_permissions: None,
+        };
+        let saved_plugins = BTreeMap::new();
+        let mut mgr = DevPluginManager::new();
+        let DevPluginEvalOutcome::PendingApproval { candidate_id, .. } =
+            mgr.evaluate_folder(&dev_settings, &saved_plugins)
+        else {
+            panic!("first load must require explicit approval");
+        };
+        mgr.commit_approved_candidate(candidate_id).unwrap();
+
+        let reg = mgr.build_registry().unwrap();
+        assert_eq!(reg.owner_for_executable("cs2.exe"), Some("my_cs2_tracker"));
+        assert!(reg.worker_plugin("my_cs2_tracker").is_some());
+        assert!(reg.worker_conflicts().is_empty());
+        let ids: Vec<&str> = reg.profiles().iter().map(|p| p.id()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                crate::game_plugins::LEAGUE_OF_LEGENDS_ID,
+                crate::game_plugins::OSU_ID,
+                "my_cs2_tracker"
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -992,7 +1026,7 @@ mod tests {
         let mut manifest = base_manifest("my_multi_exe_cs2");
         manifest["executable_names"] = serde_json::json!(["cs2_launcher.exe", "cs2.exe"]);
         let dir = write_sample_plugin_folder("multi-exe", &manifest, "");
-        let loaded = load_local_plugin_folder(&dir, true, None).unwrap();
+        let loaded = load_local_plugin_folder(&dir, None).unwrap();
         let diff = PermissionDiff::between(None, &loaded.snapshot);
         assert!(diff.extra_exe_attribution_warning);
         let _ = fs::remove_dir_all(&dir);
@@ -1049,7 +1083,7 @@ mod tests {
         assert_eq!(bundle.len(), MAX_BUNDLE_BYTES);
 
         let dir = write_sample_plugin_folder("tight-init", &manifest_val, &bundle);
-        let err = load_local_plugin_folder(&dir, true, None)
+        let err = load_local_plugin_folder(&dir, None)
             .expect_err("bundle that only fits with 1-digit placeholders must be rejected");
         assert!(err.contains("Init frame"), "{err}");
 
@@ -1069,7 +1103,7 @@ mod tests {
             "function createPlugin() { return { step(s) { return { state: s, outputs: [] }; } }; }",
         );
 
-        let initial_loaded = load_local_plugin_folder(&dir, true, None).unwrap();
+        let initial_loaded = load_local_plugin_folder(&dir, None).unwrap();
         let broader_approval = initial_loaded.snapshot.clone();
 
         // Narrow origins on disk so startup hydration must persist the shrunk baseline.
@@ -1084,7 +1118,6 @@ mod tests {
         app_settings.games.dev_plugin = DeveloperPluginSettings {
             enabled: true,
             folder: Some(dir.to_string_lossy().into_owned()),
-            override_bundled_cs2: true,
             approved_permissions: Some(broader_approval.clone()),
         };
         let mut warnings = Vec::new();
