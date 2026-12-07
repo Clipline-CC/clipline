@@ -23,12 +23,6 @@
 //!   writer only ever joins validated manifest paths under
 //!   `plugins/<producer_id>/<sha12>/` and verifies every byte it wrote.
 
-// Storage, hashing, sweeping, and hydration are wired into `DevPluginManager`
-// today. The remaining fetch/resolve half (URL parsing, GitHub client, allowlist
-// zip extraction) is only reachable from Slice 3's async `stage_github_plugin`
-// and `check_update_github_plugin` commands, so it is still dead on this branch.
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{Cursor, Read, Seek};
@@ -185,6 +179,7 @@ impl GithubRepoSpec {
     }
 
     /// Canonical public web URL for this repository.
+    #[cfg(test)]
     pub(crate) fn source_url(&self) -> String {
         format!("{GITHUB_WEB_BASE}/{}", self.full_name())
     }
@@ -369,16 +364,15 @@ struct GithubCommitJson {
     sha: String,
 }
 
-/// Resume a GitHub plugin install: parse the URL, resolve the pinned commit,
-/// download the zipball by SHA, and return the allowlist-extracted candidate.
+/// Resolve the pinned commit of an already-parsed repository, download the
+/// zipball by SHA, and return the allowlist-extracted candidate.
 ///
 /// The endpoint bases are hardcoded here; nothing in `settings.json`, commands,
 /// or the environment can point this client somewhere else.
 pub(crate) async fn resolve_and_stage_github_plugin(
-    source: &str,
+    spec: &GithubRepoSpec,
 ) -> Result<StagedGithubPluginPackage, GithubPluginError> {
-    let spec = parse_github_repo_url(source)?;
-    resolve_and_stage_with_bases(&spec, GITHUB_API_BASE, GITHUB_CODELOAD_BASE).await
+    resolve_and_stage_with_bases(spec, GITHUB_API_BASE, GITHUB_CODELOAD_BASE).await
 }
 
 async fn resolve_and_stage_with_bases(
@@ -2607,8 +2601,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn production_entry_point_uses_only_the_fixed_github_origins() {
+    #[test]
+    fn production_entry_point_uses_only_the_fixed_github_origins() {
         assert_eq!(GITHUB_API_BASE, "https://api.github.com");
         assert_eq!(GITHUB_CODELOAD_BASE, "https://codeload.github.com");
 
@@ -2635,11 +2629,6 @@ mod tests {
                 "{denied:?} must be rejected"
             );
         }
-
-        let error = resolve_and_stage_github_plugin("http://github.com/acme/cs2")
-            .await
-            .unwrap_err();
-        assert!(matches!(error, GithubPluginError::InvalidUrl(_)));
     }
 
     #[test]

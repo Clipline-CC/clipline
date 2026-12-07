@@ -164,7 +164,6 @@ impl PluginPermissionSnapshot {
 
     /// Build the snapshot for an in-memory staged GitHub candidate, keyed on the
     /// GitHub repository identity and clamped exactly like a local folder load.
-    #[allow(dead_code)] // surfaced by Slice 3 stage_github_plugin command
     pub fn from_github_package(staged: &StagedGithubPluginPackage) -> Result<Self, String> {
         Self::from_github_manifest(&staged.manifest, staged.repo_id, &staged.full_name)
     }
@@ -264,11 +263,6 @@ impl PluginPermissionSnapshot {
             remote_image_origins: origins.into_iter().collect(),
             recording_mode: self.recording_mode,
         }
-    }
-
-    #[allow(dead_code)] // used by Slice 2 dev_plugins_cmd UI projection
-    pub fn claims_cs2_exe(&self) -> bool {
-        self.executable_names.iter().any(|exe| exe == "cs2.exe")
     }
 
     /// True when a `cs2_gsi` plugin declares additional executables beyond
@@ -382,8 +376,6 @@ impl PermissionDiff {
 #[derive(Debug, Clone)]
 pub struct LoadedLocalPlugin {
     pub package: WorkerPluginPackage,
-    #[allow(dead_code)] // surfaced in Slice 2 dev_plugins_cmd state DTO
-    pub canonical_folder: PathBuf,
     pub snapshot: PluginPermissionSnapshot,
 }
 
@@ -487,7 +479,6 @@ pub(crate) fn load_local_plugin_folder_with_content_sha256(
     Ok((
         LoadedLocalPlugin {
             package,
-            canonical_folder,
             snapshot,
         },
         content_sha256,
@@ -495,7 +486,6 @@ pub(crate) fn load_local_plugin_folder_with_content_sha256(
 }
 
 #[derive(Debug, Clone, Default)]
-#[allow(dead_code)] // full lifecycle variants projected to UI in Slice 2 dev_plugins_cmd
 pub enum DevPluginLifecycle {
     #[default]
     Disabled,
@@ -544,7 +534,6 @@ pub enum DevPluginEvalOutcome {
 /// every failure mode has its own variant and only removes that plugin from the
 /// registry.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // projected to Settings -> Games by Slice 3
 // One of these exists per installed plugin (at most `MAX_INSTALLED_GITHUB_PLUGINS`),
 // so the remaining inline payload costs nothing that boxing would win back.
 #[allow(clippy::large_enum_variant)]
@@ -559,18 +548,10 @@ pub enum GithubPluginRuntimeState {
     },
     /// Verified on disk but waiting for explicit user approval (first grant,
     /// permission growth, or a cleared approval after backup recovery).
-    PendingApproval {
-        candidate_id: u64,
-        record: InstalledGithubPluginRecord,
-        snapshot: PluginPermissionSnapshot,
-        diff: PermissionDiff,
-    },
+    PendingApproval { snapshot: PluginPermissionSnapshot },
     /// The on-disk bytes no longer match the persisted `content_sha256`, or the
     /// version directory could not be loaded at all.
-    TamperedOrError {
-        record: InstalledGithubPluginRecord,
-        message: String,
-    },
+    TamperedOrError { message: String },
     /// Valid plugin that lost a duplicate producer-id/executable claim.
     /// Retains its verified `package` so removing the conflicting plugin
     /// automatically promotes it back to `Active` on the next `build_registry`.
@@ -582,25 +563,6 @@ pub enum GithubPluginRuntimeState {
 }
 
 impl GithubPluginRuntimeState {
-    #[allow(dead_code)] // surfaced by Slice 3 GitHub plugin list
-    pub fn record(&self) -> &InstalledGithubPluginRecord {
-        match self {
-            Self::Active { record, .. }
-            | Self::PendingApproval { record, .. }
-            | Self::TamperedOrError { record, .. }
-            | Self::Conflict { record, .. } => record,
-        }
-    }
-
-    #[allow(dead_code)] // surfaced by Slice 3 check_update/remove commands
-    pub fn active_package(&self) -> Option<&WorkerPluginPackage> {
-        match self {
-            Self::Active { package, .. } => Some(package.as_ref()),
-            _ => None,
-        }
-    }
-
-    #[allow(dead_code)] // surfaced by Slice 3 GitHub plugin list
     pub fn shadowed_by(&self) -> Option<&str> {
         match self {
             Self::Active { shadowed_by, .. } => shadowed_by.as_deref(),
@@ -616,7 +578,6 @@ impl GithubPluginRuntimeState {
 /// approving it commits exactly what the user reviewed with no disk staging step
 /// to race.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // driven by Slice 3 approve/dismiss GitHub commands
 pub struct PendingGithubCandidate {
     pub candidate_id: u64,
     pub producer_id: String,
@@ -667,7 +628,7 @@ impl DevPluginManager {
         &self.local_lifecycle
     }
 
-    #[allow(dead_code)] // surfaced by Slice 2 dev_plugins_cmd
+    #[cfg(test)]
     pub fn active_package(&self) -> Option<&WorkerPluginPackage> {
         match &self.local_lifecycle {
             DevPluginLifecycle::Active { active, .. } => Some(&active.package),
@@ -675,7 +636,7 @@ impl DevPluginManager {
         }
     }
 
-    #[allow(dead_code)] // surfaced by Slice 2 dev_plugins_cmd
+    #[cfg(test)]
     pub fn active_generation(&self) -> Option<u64> {
         match &self.local_lifecycle {
             DevPluginLifecycle::Active { generation, .. } => Some(*generation),
@@ -684,14 +645,12 @@ impl DevPluginManager {
     }
 
     /// Every installed GitHub plugin's runtime state, keyed by producer id.
-    #[allow(dead_code)] // projected to Settings -> Games by Slice 3
     pub fn github_plugins(&self) -> &BTreeMap<String, GithubPluginRuntimeState> {
         &self.github_plugins
     }
 
     /// Pending GitHub approvals, keyed by `candidate_id` so N plugins can wait
     /// for approval at once (e.g. after `settings.json` backup recovery).
-    #[allow(dead_code)] // projected to Settings -> Games by Slice 3
     pub fn pending_github_candidates(&self) -> &BTreeMap<u64, PendingGithubCandidate> {
         &self.pending_github_candidates
     }
@@ -700,7 +659,6 @@ impl DevPluginManager {
     ///
     /// Returns `Err` when a request is already running so a second install or
     /// check-update can never interleave with the first.
-    #[allow(dead_code)] // acquired by Slice 3 async stage_github_plugin/check_update_github_plugin
     pub fn try_begin_github_fetch(&self) -> Result<GithubFetchGuard, String> {
         self.github_fetch_in_flight
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -805,7 +763,6 @@ impl DevPluginManager {
     ///
     /// Rejects stale or mismatched `candidate_id` values (e.g., if another
     /// reload completed while the approval panel was open).
-    #[allow(dead_code)] // invoked by Slice 2 approve_dev_plugin_permissions command
     pub fn prepare_approval(
         &self,
         candidate_id: u64,
@@ -841,7 +798,6 @@ impl DevPluginManager {
 
     /// Commit a previously prepared approval into `Active` AFTER the caller
     /// has durably persisted `approved_permissions` to `settings.json`.
-    #[allow(dead_code)] // invoked by Slice 2 approve_dev_plugin_permissions command
     pub fn commit_approved_candidate(
         &mut self,
         candidate_id: u64,
@@ -882,7 +838,6 @@ impl DevPluginManager {
 
     /// Dismiss a pending unapproved reload and fall back cleanly to the
     /// native-only registry (guaranteeing no stale or unapproved local code runs).
-    #[allow(dead_code)] // invoked by Slice 2 dismiss_dev_plugin_approval command
     pub fn dismiss_pending(&mut self) {
         if matches!(self.local_lifecycle, DevPluginLifecycle::PendingApproval { .. }) {
             self.local_lifecycle = DevPluginLifecycle::Unconfigured;
@@ -941,10 +896,7 @@ impl DevPluginManager {
             self.github_plugins.insert(
                 producer_id.clone(),
                 GithubPluginRuntimeState::PendingApproval {
-                    candidate_id,
-                    record: record.clone(),
                     snapshot: snapshot.clone(),
-                    diff: diff.clone(),
                 },
             );
         }
@@ -965,7 +917,6 @@ impl DevPluginManager {
 
     /// Dismiss a single pending GitHub approval without touching any running
     /// version or other pending candidates.
-    #[allow(dead_code)] // invoked by Slice 3 dismiss_github_plugin_approval command
     pub fn dismiss_github_candidate(&mut self, candidate_id: u64) -> bool {
         self.pending_github_candidates.remove(&candidate_id).is_some()
     }
@@ -975,7 +926,6 @@ impl DevPluginManager {
     /// Rejects a `producer_id` already owned by a DIFFERENT GitHub repository
     /// (so repo B can never inherit repo A's approved permissions) and rejects
     /// exceeding [`MAX_INSTALLED_GITHUB_PLUGINS`]. Never activates anything.
-    #[allow(dead_code)] // invoked by Slice 3 async stage_github_plugin command
     pub fn stage_github_install(
         &mut self,
         staged: StagedGithubPluginPackage,
@@ -1023,7 +973,6 @@ impl DevPluginManager {
     /// (renamed or re-registered repositories), and never auto-activates: the
     /// caller shows `from_sha -> to_sha` plus any permission diff and waits for
     /// an explicit user click.
-    #[allow(dead_code)] // invoked by Slice 3 check_update_github_plugin/approve commands
     pub fn stage_github_update(
         &mut self,
         expected_producer_id: &str,
@@ -1068,7 +1017,6 @@ impl DevPluginManager {
     /// settings write stays the single commit point. Fresh installs force
     /// `games.plugins.<producer_id>.enabled = false`; updates keep the user's
     /// enable state and config.
-    #[allow(dead_code)] // invoked by Slice 3 approve_github_plugin command
     pub fn commit_github_candidate(
         &mut self,
         candidate_id: u64,
@@ -1235,10 +1183,10 @@ impl DevPluginManager {
     ///
     /// Returns `<plugins_root>/<producer_id>` so the caller deletes the version
     /// directories best-effort after `settings.json` commits.
-    #[allow(dead_code)] // invoked by Slice 3 remove_github_plugin command
     pub fn remove_github_plugin(
         &mut self,
         producer_id: &str,
+        plugins_root: &Path,
         dev_settings: &mut DeveloperPluginSettings,
         plugin_settings_map: &mut BTreeMap<String, GamePluginSettings>,
     ) -> Result<PathBuf, String> {
@@ -1254,7 +1202,7 @@ impl DevPluginManager {
         self.github_plugins.remove(producer_id);
         self.pending_github_candidates
             .retain(|_, pending| pending.producer_id != producer_id);
-        Ok(crate::settings::plugins_dir().join(producer_id))
+        Ok(plugins_root.join(producer_id))
     }
 
     /// Sweep unreferenced version directories (unless recovering from a backup
@@ -1346,10 +1294,7 @@ impl DevPluginManager {
                     ));
                     self.github_plugins.insert(
                         record.producer_id.clone(),
-                        GithubPluginRuntimeState::TamperedOrError {
-                            record: record.clone(),
-                            message,
-                        },
+                        GithubPluginRuntimeState::TamperedOrError { message },
                     );
                     continue;
                 }
@@ -1364,10 +1309,7 @@ impl DevPluginManager {
                     ));
                     self.github_plugins.insert(
                         record.producer_id.clone(),
-                        GithubPluginRuntimeState::TamperedOrError {
-                            record: record.clone(),
-                            message,
-                        },
+                        GithubPluginRuntimeState::TamperedOrError { message },
                     );
                     continue;
                 }
@@ -2666,7 +2608,12 @@ mod tests {
         ));
 
         let removed = manager
-            .remove_github_plugin("clipline_cs2", &mut dev_settings, &mut plugin_settings)
+            .remove_github_plugin(
+                "clipline_cs2",
+                &plugins_root,
+                &mut dev_settings,
+                &mut plugin_settings,
+            )
             .unwrap();
         assert!(
             removed.ends_with(Path::new("plugins").join("clipline_cs2")),
@@ -2687,7 +2634,12 @@ mod tests {
             None
         );
         assert!(manager
-            .remove_github_plugin("clipline_cs2", &mut dev_settings, &mut plugin_settings)
+            .remove_github_plugin(
+                "clipline_cs2",
+                &plugins_root,
+                &mut dev_settings,
+                &mut plugin_settings,
+            )
             .is_err());
     }
 
@@ -3054,12 +3006,16 @@ mod tests {
         let mut manager = DevPluginManager::new();
         let mut dev_settings = DeveloperPluginSettings::default();
         let mut plugin_settings = BTreeMap::new();
-        assert!(manager
-            .remove_github_plugin("..", &mut dev_settings, &mut plugin_settings)
-            .is_err());
-        assert!(manager
-            .remove_github_plugin("con", &mut dev_settings, &mut plugin_settings)
-            .is_err());
+        for id in ["..", "con"] {
+            assert!(manager
+                .remove_github_plugin(
+                    id,
+                    Path::new("plugins"),
+                    &mut dev_settings,
+                    &mut plugin_settings
+                )
+                .is_err());
+        }
     }
 
     #[test]
