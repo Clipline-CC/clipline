@@ -4,7 +4,18 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
-## Checkpoint (2026-12-07): External CS2 Plugin Extraction & Developer Mode GitHub Installer (`feat/external-cs2-slice3`)
+## Checkpoint (2026-12-07): Nightly `1.0.16` Published (`nightly-v1.0.16`)
+
+- **Published Nightly `1.0.16`:**
+  - **Release commit:** `1f6ac9fed5fd80ce56df826f721825c73fb19104` on `develop` (PR #358)
+  - **Immutable tag:** `nightly-v1.0.16`
+  - **Rolling release URL:** https://github.com/Clipline-CC/clipline/releases/tag/nightly (`publishedAt: 2026-12-08T03:45:14Z`, `isDraft: false`, `isPrerelease: true`, `targetCommitish: 1f6ac9fed5fd80ce56df826f721825c73fb19104`)
+  - **Workflows:** Blacksmith dry-run **Windows Nightly Benchmark** ([run 47939440887](https://github.com/Clipline-CC/clipline/actions/runs/47939440887)) passed end-to-end; **Nightly Release** ([run 47944468388](https://github.com/Clipline-CC/clipline/actions/runs/47944468388)) passed `checks`, `build`, `sign` (after `release-signing` approval), and `publish` including `Verify public release bytes`.
+  - **Verified rolling assets (exact 7 assets):** `Clipline_1.0.16_x64-setup.exe` (`12,779,197` B / `12.19 MiB`) + `.sig`, `Clipline_1.0.16_x64-standalone-setup.exe` (`384,274,201` B / `366.47 MiB`) + `.sig`, `latest.json` (`1.0.16`, signed), `latest-standalone.json` (`1.0.16`, signed), and `release-notes-1.0.16.md`.
+  - **Runtime & security updates:** Bumped Microsoft WebView2 Fixed Version runtime from `158.0.4370.45` to `158.0.4370.61` x64 (Dec 3 Chromium security update; reviewed `2026-12-07`, next review due `2027-01-06`; standalone smoke-tested locally for H.264/Opus playback, codec probes, `clipline-plugin-host.exe` packaging, and `clipline-img` rendering). Updated `serde_json` `1.0.150` → `1.0.157` in `Cargo.lock` for `RUSTSEC-2026-0649` and `RUSTSEC-2026-0650`.
+  - **Release ordering & next Stable note:** The earlier M1-first Stable gate was explicitly waived for Nightly `1.0.16` (PR #355 removed bundled CS2, Developer Mode defaults to off, and Tauri's updater does not downgrade). Before cutting the next Stable release, reconcile `main` (`17b2c14d`, 1 commit ahead of `develop`) before fast-forwarding `main`.
+
+## Checkpoint (2026-12-07): External CS2 Plugin Extraction & Developer Mode GitHub Installer (PRs #355–#357, merged to `develop`)
 
 - **Approved plan:** `docs/superpowers/plans/2026-12-07-external-cs2-github-plugin-install.md` (Fable 5.2-reviewed; Step 0 published, Slices 1–2 merged to `develop` via PRs #355 and #356; Slice 3 finishes transactional GitHub Tauri commands, Developer Mode GitHub UI, and live end-to-end testing).
 - **Step 0 — Standalone CS2 Plugin Repo (`https://github.com/Clipline-CC/clipline-plugin-cs2`, Release `v1.0.1`):**
