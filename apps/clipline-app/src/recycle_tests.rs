@@ -63,8 +63,8 @@ fn undo_restores_missing_sidecars_when_the_clip_is_already_back() {
     };
     let files = recycle_files(&bin, vec![sidecar.clone(), clip.clone()]).unwrap();
     fs::rename(dir.join("clip.mp4"), &clip).unwrap();
-    restore_files(&bin, &files).unwrap();
-    restore_files(&bin, &files).unwrap();
+    assert!(restore_clip(&bin, &files).failures.is_empty());
+    assert!(restore_clip(&bin, &files).failures.is_empty());
     assert_eq!(fs::read(clip).unwrap(), b"video");
     assert_eq!(fs::read(sidecar).unwrap(), b"markers");
 }
@@ -79,11 +79,32 @@ fn restore_collision_leaves_both_versions_and_sidecars_intact() {
     };
     let files = recycle_files(&bin, vec![sidecar.clone(), clip.clone()]).unwrap();
     fs::write(&clip, b"replacement").unwrap();
-    assert!(restore_files(&bin, &files).is_err());
+    assert!(!restore_clip(&bin, &files).media_restored);
     assert_eq!(fs::read(clip).unwrap(), b"replacement");
     assert_eq!(fs::read(dir.join("clip.mp4")).unwrap(), b"video");
     assert!(dir.join("clip.markers.json").is_file());
     assert!(!sidecar.exists());
+}
+
+#[test]
+fn undo_restores_media_and_markers_even_when_an_optional_sidecar_collides() {
+    let (_test, dir, clip, sidecar) = fixture();
+    let poster = clip.with_extension("poster.jpg");
+    fs::write(&poster, b"old poster").unwrap();
+    let bin = TestBin {
+        dir: &dir,
+        refuse_recycle: None,
+        refuse_restore: None,
+    };
+    let files = recycle_files(&bin, vec![sidecar.clone(), poster.clone(), clip.clone()]).unwrap();
+    fs::write(&poster, b"new poster").unwrap();
+    let restored = restore_clip(&bin, &files);
+    assert!(restored.media_restored);
+    assert_eq!(restored.failures.len(), 1);
+    assert!(restored.failures[0].contains("clip.poster.jpg"));
+    assert_eq!(fs::read(&clip).unwrap(), b"video");
+    assert_eq!(fs::read(&sidecar).unwrap(), b"markers");
+    assert_eq!(fs::read(&poster).unwrap(), b"new poster");
 }
 
 #[test]

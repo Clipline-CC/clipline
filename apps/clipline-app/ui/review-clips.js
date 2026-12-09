@@ -187,13 +187,16 @@ function showRecycleUndo(token) {
     window.clearTimeout(recycleUndoTimer);
     hide();
     try {
-      const failures = await invoke("undo_delete", { token });
+      const { restored_clips, failures } = await invoke("undo_delete", { token });
+      await refresh();
       if (failures.length) {
-        setError(failures.join("\n"), { message: "Some files are still in the Recycle Bin." });
+        const message = restored_clips
+          ? `Restored ${plural(restored_clips, "clip")}. Some files couldn’t be restored.`
+          : "Clipline couldn’t restore the clips. Check the details for each file.";
+        setError(failures.join("\n"), { message });
       } else {
         setNotice("Restored from Recycle Bin", { transient: true });
       }
-      await refresh();
     } catch (error) {
       setError(error, { message: "Clipline couldn’t undo this delete. Check the Recycle Bin." });
     }

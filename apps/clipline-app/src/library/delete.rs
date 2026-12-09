@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::recycle::{recycle_files, restore_files, RecycleBin, RecycledFiles};
+use crate::recycle::{recycle_files, restore_clip, RecycleBin, RecycledFiles};
 use crate::windows::recycle_bin::{RecycleEntry, ShellRecycleBin};
 
 const UNDO_LIFETIME: Duration = Duration::from_secs(12);
@@ -8,7 +8,7 @@ const UNDO_LIFETIME: Duration = Duration::from_secs(12);
 struct PendingDeletion {
     token: String,
     expires: Instant,
-    clips: Vec<RecycledFiles<RecycleEntry>>,
+    clips: Vec<RecycledBundle<RecycleEntry>>,
 }
 
 static PENDING_DELETION: Mutex<Option<PendingDeletion>> = Mutex::new(None);
@@ -76,7 +76,18 @@ pub struct DeletedClipsReport {
     pub undo_token: Option<String>,
 }
 
-type DeletedBundles<T> = Vec<RecycledFiles<T>>;
+struct RecycledBundle<T> {
+    files: RecycledFiles<T>,
+    clip_start: usize,
+}
+
+impl<T> RecycledBundle<T> {
+    fn clip_files(&self) -> &[(PathBuf, T)] {
+        &self.files[self.clip_start..]
+    }
+}
+
+type DeletedBundles<T> = Vec<RecycledBundle<T>>;
 
 /// Collect a whole clip before touching any file. Move the MP4 last so a
 /// sidecar failure can be rolled back while the clip is still in the Library.
@@ -140,10 +151,12 @@ fn recycle_clips_unlocked<B: RecycleBin>(
             .collect();
         let result = (|| {
             let mut paths = Vec::new();
-            for clip in derived.iter().chain([&target]) {
+            for clip in &derived {
                 append_recycle_paths(clip, &mut paths)?;
             }
-            recycle_files(bin, paths)
+            let clip_start = paths.len();
+            append_recycle_paths(&target, &mut paths)?;
+            recycle_files(bin, paths).map(|files| RecycledBundle { files, clip_start })
         })();
         match result {
             Ok(files) => {
@@ -204,9 +217,16 @@ pub async fn delete_clips(
     .map_err(|error| format!("delete clips task: {error}"))?
 }
 
-/// Undo uses only paths and exact Shell item IDs captured by the delete command.
+#[derive(Default, serde::Serialize)]
+pub struct UndoDeleteReport {
+    restored_clips: usize,
+    failures: Vec<String>,
+}
+
+/// Undo restores source clips. Generated group compilations can be regenerated
+/// from the current group and may no longer describe its membership.
 #[tauri::command]
-pub async fn undo_delete(token: String) -> Result<Vec<String>, String> {
+pub async fn undo_delete(token: String) -> Result<UndoDeleteReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = crate::gc::lock_clip_mutations();
         let mut state = PENDING_DELETION
@@ -226,12 +246,13 @@ pub async fn undo_delete(token: String) -> Result<Vec<String>, String> {
         let bin = ShellRecycleBin::new()?;
         let pending = state.take().expect("validated undo token");
         drop(state);
-        let failures = pending
-            .clips
-            .iter()
-            .filter_map(|clip| restore_files(&bin, clip).err())
-            .collect();
-        Ok(failures)
+        let mut report = UndoDeleteReport::default();
+        for clip in pending.clips {
+            let restored = restore_clip(&bin, clip.clip_files());
+            report.restored_clips += usize::from(restored.media_restored);
+            report.failures.extend(restored.failures);
+        }
+        Ok(report)
     })
     .await
     .map_err(|error| format!("restore clips task: {error}"))?
@@ -454,8 +475,8 @@ mod tests {
         assert!(!compilation.exists());
         assert!(report.failed.is_empty());
         assert_eq!(files.len(), 1);
-        restore_files(&bin, &files[0]).unwrap();
+        assert!(restore_clip(&bin, files[0].clip_files()).failures.is_empty());
         assert!(member.exists());
-        assert!(compilation.exists());
+        assert!(!compilation.exists(), "derived compilation must be regenerated");
     }
 }

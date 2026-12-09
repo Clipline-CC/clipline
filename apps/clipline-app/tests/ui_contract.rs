@@ -7466,7 +7466,9 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
         "gallery rendering must not own review-player rail rendering"
     );
     assert!(library.contains("active_upload_source_error(clip)"));
-    assert!(library.contains("append_recycle_paths(clip, &mut paths)?;\n            }\n            recycle_files(bin, paths)"));
+    assert!(library.contains("append_recycle_paths(clip, &mut paths)?;")
+        && library.contains("append_recycle_paths(&target, &mut paths)?;")
+        && library.contains("recycle_files(bin, paths)"));
     assert!(
         js.contains("document.addEventListener(\"dragover\", preventExternalFileDrop)")
             && js.contains("document.addEventListener(\"drop\", preventExternalFileDrop)")
