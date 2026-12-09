@@ -10,6 +10,8 @@ fn redacts_realistic_log_credentials_without_removing_event_ids() {
         (r#"LogHttp: Authorization: Token token="railsSecret", nonce="nonceSecret" x-next: ok"#, &["railsSecret", "nonceSecret"]),
         (r#"LogHttp: Authorization: Digest username="u", response="digestSecret""#, &["digestSecret"]),
         ("LogHttp: Authorization: rawSecret next=1", &["rawSecret"]),
+        (r#"LogHttp: token: Bearer "quotedBearerSecret""#, &["quotedBearerSecret"]),
+        (r#"LogHttp: {"headers": "Authorization: Bearer bearerSecret", "token": "adjacentJsonSecret"}"#, &["bearerSecret", "adjacentJsonSecret"]),
         ("LogNet: https://example.test/?access_token=querySecret&password=passSecret&entitlement=xyz", &["querySecret", "passSecret", "xyz"]),
         ("COMBAT_LOG_EVENT subject=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhIn0.signature", &["AAAAAAAAAAAA", "eyJhbGci"]),
     ] {
@@ -22,6 +24,8 @@ fn redacts_realistic_log_credentials_without_removing_event_ids() {
             assert!(redacted.contains("b6e1c581-27c2-45ab-a789-10dad69e7eb6"));
         }
     }
+    let preserved = redact("LogMatch: Authorization: Bearer headerSecret, match_id=42");
+    assert_eq!(preserved, "LogMatch: Authorization: Bearer [REDACTED], match_id=42");
 }
 
 #[test]

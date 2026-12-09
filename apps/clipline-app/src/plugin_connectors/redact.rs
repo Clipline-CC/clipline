@@ -1,14 +1,16 @@
 const REPLACEMENT: &str = "[REDACTED]";
-const AUTH_SCHEMES: &[&str] = &[
-    "bearer",
-    "basic",
-    "token",
-    "digest",
-    "oauth",
-    "bot",
-    "apikey",
-    "negotiate",
-    "ntlm",
+/// Known HTTP `Authorization` schemes and whether they accept comma-separated
+/// `key=value` auth parameters (e.g. RFC 7616 Digest / Rails Token / OAuth).
+const AUTH_SCHEMES: &[(&str, bool)] = &[
+    ("bearer", false),
+    ("basic", false),
+    ("token", true),
+    ("digest", true),
+    ("oauth", true),
+    ("bot", false),
+    ("apikey", false),
+    ("negotiate", false),
+    ("ntlm", false),
 ];
 const SECRET_KEYS: &[&str] = &[
     "token",
@@ -53,9 +55,8 @@ fn secret_at(bytes: &[u8], cursor: usize) -> Option<(usize, usize)> {
         return None;
     }
     if let Some(value) = bearer_value(rest) {
-        let end = value_end(&rest[value..]);
-        if end > 0 {
-            return Some((cursor + value, cursor + value + end));
+        if let Some((start, end)) = simple_value_span(&rest[value..]) {
+            return Some((cursor + value + start, cursor + value + end));
         }
     }
     if rest.starts_with(b"eyJ") {
@@ -93,10 +94,14 @@ fn secret_at(bytes: &[u8], cursor: usize) -> Option<(usize, usize)> {
             ));
         }
         if *label == "authorization" {
-            if let Some(value) = auth_scheme_value(&rest[end..]) {
-                end += value;
-            }
-            let len = auth_value_end(&rest[end..]);
+            let allows_params = match auth_scheme_value(&rest[end..]) {
+                Some((value, allows_params)) => {
+                    end += value;
+                    allows_params
+                }
+                None => false,
+            };
+            let len = auth_value_end(&rest[end..], allows_params);
             if len > 0 {
                 return Some((cursor + end, cursor + end + len));
             }
@@ -105,9 +110,8 @@ fn secret_at(bytes: &[u8], cursor: usize) -> Option<(usize, usize)> {
         if let Some(value) = bearer_value(&rest[end..]) {
             end += value;
         }
-        let len = value_end(&rest[end..]);
-        if len > 0 {
-            return Some((cursor + end, cursor + end + len));
+        if let Some((start, finish)) = simple_value_span(&rest[end..]) {
+            return Some((cursor + end + start, cursor + end + finish));
         }
     }
     None
@@ -142,16 +146,25 @@ fn space_len(bytes: &[u8]) -> usize {
         .count()
 }
 
-fn auth_scheme_value(bytes: &[u8]) -> Option<usize> {
-    for scheme in AUTH_SCHEMES {
+fn simple_value_span(bytes: &[u8]) -> Option<(usize, usize)> {
+    if let Some(&quote @ (b'"' | b'\'')) = bytes.first() {
+        let inner = quoted_value_end(&bytes[1..], quote);
+        return Some((1, 1 + inner));
+    }
+    let len = value_end(bytes);
+    (len > 0).then_some((0, len))
+}
+
+fn auth_scheme_value(bytes: &[u8]) -> Option<(usize, bool)> {
+    for &(scheme, allows_params) in AUTH_SCHEMES {
         let len = scheme.len();
         if bytes
             .get(..len)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme.as_bytes()))
         {
             let spaces = space_len(&bytes[len..]);
-            if spaces > 0 && auth_value_end(&bytes[len + spaces..]) > 0 {
-                return Some(len + spaces);
+            if spaces > 0 && auth_value_end(&bytes[len + spaces..], allows_params) > 0 {
+                return Some((len + spaces, allows_params));
             }
         }
     }
@@ -164,7 +177,9 @@ fn auth_atom_end(bytes: &[u8]) -> usize {
         return (1 + inner + usize::from(bytes.get(1 + inner) == Some(&quote))).min(bytes.len());
     }
     let mut len = value_end(bytes);
-    if len > 0 {
+    // Only consume an attached quoted string for `param="value"`, never a
+    // closing quote immediately following a bare credential inside JSON.
+    if len > 0 && bytes[len - 1] == b'=' {
         if let Some(&quote @ (b'"' | b'\'')) = bytes.get(len) {
             let inner = quoted_value_end(&bytes[len + 1..], quote);
             len = (len + 1 + inner + usize::from(bytes.get(len + 1 + inner) == Some(&quote)))
@@ -174,10 +189,10 @@ fn auth_atom_end(bytes: &[u8]) -> usize {
     len
 }
 
-fn auth_value_end(bytes: &[u8]) -> usize {
+fn auth_value_end(bytes: &[u8], allows_params: bool) -> usize {
     let mut pos = auth_atom_end(bytes);
-    if pos == 0 {
-        return 0;
+    if pos == 0 || !allows_params || !bytes[..pos].contains(&b'=') {
+        return pos;
     }
     while bytes.get(pos) == Some(&b',') {
         let after_comma = pos + 1 + space_len(&bytes[pos + 1..]);
