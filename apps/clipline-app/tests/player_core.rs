@@ -1770,6 +1770,7 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
     ctx.eval(Source::from_bytes(&main[start..end])).unwrap();
     ctx.eval(Source::from_bytes(r#"
       var keyIntent = PlayerCore.keyIntent;
+      var keyDefersToFocusedControl = PlayerCore.keyDefersToFocusedControl;
       var reviewMoreMenuOpen = () => false, markerClusterMenuOpen = () => false;
       var simpleTrimMode = false;
       var setSimpleTrimMode = (on) => { simpleTrimMode = on; };
@@ -1810,6 +1811,26 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
         ctx.eval(Source::from_bytes("key('Escape'); key('Escape');")).unwrap();
         assert_eq!(eval(&mut ctx, "currentClip === null"), "true", "a second Escape closes review");
     }
+    // Space/Enter on a focused button must activate it natively, not toggle playback;
+    // coarse seek keys still work from a focused button.
+    ctx.eval(Source::from_bytes(r#"
+      currentClip = {duration_s: 60};
+      var buttonKey = code => {
+        const event = {code, target: {tagName: 'BUTTON', getAttribute: () => null}, preventDefault() { this.prevented = true; }};
+        document.listeners.keydown.listener(event);
+        return event;
+      };
+      var toggles = 0;
+      togglePlay = () => { toggles += 1; };
+      lastSeek = 0;
+    "#)).unwrap();
+    assert_eq!(eval(&mut ctx, "buttonKey('Space').prevented === undefined && toggles === 0"), "true", "Space on a button stays native");
+    assert_eq!(eval(&mut ctx, "buttonKey('Enter').prevented === undefined && toggles === 0"), "true", "Enter on a button stays native");
+    ctx.eval(Source::from_bytes("buttonKey('ArrowRight');")).unwrap();
+    assert_eq!(eval(&mut ctx, "lastSeek"), "5", "seek keys still work with a button focused");
+    ctx.eval(Source::from_bytes("document.listeners.keydown.listener({code: 'Space', target: {tagName: 'DIV', getAttribute: () => null}, preventDefault() {}});")).unwrap();
+    assert_eq!(eval(&mut ctx, "toggles"), "1", "Space elsewhere still toggles playback");
+    ctx.eval(Source::from_bytes("currentClip = null;")).unwrap();
     // Escape steps back one level: Trim mode ends first (the range is kept by
     // setSimpleTrimMode), and only the next Escape closes the clip.
     ctx.eval(Source::from_bytes(
@@ -7690,4 +7711,31 @@ fn export_success_text_is_plain_language_with_the_new_length() {
     assert_eq!(text("185"), "Clip created · 3:05");
     assert_eq!(text("NaN"), "Clip created");
     assert_eq!(text("12.4, 'Road to ace'"), "Added to “Road to ace” · 12.4 s");
+}
+
+#[test]
+fn space_and_enter_defer_to_the_focused_control() {
+    let mut ctx = player_core_context();
+    for (code, target, expected) in [
+        ("Space", "{tagName:'BUTTON'}", true),
+        ("Enter", "{tagName:'BUTTON'}", true),
+        ("Space", "{tagName:'A'}", true),
+        ("Space", "{tagName:'SUMMARY'}", true),
+        ("Space", "{tagName:'SELECT'}", true),
+        ("Space", "{tagName:'INPUT'}", true),
+        ("Space", "{tagName:'DIV', role:'menuitem'}", true),
+        ("Enter", "{tagName:'DIV', role:'tab'}", true),
+        ("Space", "{tagName:'DIV', isContentEditable:true}", true),
+        ("Space", "{tagName:'DIV'}", false),
+        ("Space", "{tagName:'VIDEO'}", false),
+        ("Space", "null", false),
+        ("ArrowRight", "{tagName:'BUTTON'}", false),
+        ("KeyK", "{tagName:'BUTTON'}", false),
+    ] {
+        assert_eq!(
+            eval(&mut ctx, &format!("PlayerCore.keyDefersToFocusedControl('{code}', {target})")),
+            expected.to_string(),
+            "{code} on {target}"
+        );
+    }
 }

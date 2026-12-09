@@ -77,6 +77,7 @@ var {
   formatClipTitle,
   clipKind,
   keyIntent,
+  keyDefersToFocusedControl,
   hotkeyFromKeyEvent,
   hotkeyFromMouseEvent,
   displayMapLayout,

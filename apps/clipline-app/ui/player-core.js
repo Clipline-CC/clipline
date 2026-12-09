@@ -2872,6 +2872,22 @@ const PlayerCore = (() => {
     return "replay";
   };
 
+  // Space and Enter activate whatever has focus (button, link, menu item, select,
+  // text field); the global playback shortcuts must not swallow them. Seek and
+  // letter keys are unaffected so they keep working after clicking a control.
+  const FOCUS_ACTIVATION_TAGS = new Set(["BUTTON", "A", "SUMMARY", "INPUT", "SELECT", "TEXTAREA", "OPTION"]);
+  const FOCUS_ACTIVATION_ROLES = new Set([
+    "button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "checkbox", "radio", "switch", "option",
+  ]);
+  const keyDefersToFocusedControl = (code, target) => {
+    if (code !== "Space" && code !== "Enter") return false;
+    if (!target) return false;
+    if (target.isContentEditable) return true;
+    if (FOCUS_ACTIVATION_TAGS.has(String(target.tagName || "").toUpperCase())) return true;
+    const role = typeof target.getAttribute === "function" ? target.getAttribute("role") : target.role;
+    return FOCUS_ACTIVATION_ROLES.has(String(role || "").toLowerCase());
+  };
+
   const keyIntent = (code, shiftKey) => {
     switch (code) {
       case "Space":
@@ -4143,6 +4159,7 @@ const PlayerCore = (() => {
     formatClipTitle,
     clipKind,
     keyIntent,
+    keyDefersToFocusedControl,
     hotkeyFromKeyEvent,
     hotkeyFromMouseEvent,
     displayBounds,

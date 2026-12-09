@@ -1195,6 +1195,8 @@ document.addEventListener("keydown", (ev) => {
   }
   const tag = ev.target && ev.target.tagName;
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  // Space/Enter on any other focused control (button, link, menu item) activates it natively.
+  if (keyDefersToFocusedControl(ev.code, ev.target)) return;
   // "?" opens the shortcuts guide from anywhere in the player (clip or not).
   if (ev.code === "Slash" && ev.shiftKey) {
     ev.preventDefault();
