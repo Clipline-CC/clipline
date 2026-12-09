@@ -114,3 +114,34 @@ fn missing_timestamps_land_in_an_earlier_bucket_last_and_empty_input_is_empty() 
     );
     assert_eq!(eval(&mut ctx, "summary([])"), "");
 }
+
+#[test]
+fn relative_buckets_keep_a_strict_order_when_the_incoming_sort_is_oldest_first() {
+    let mut ctx = context();
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "summary([clip('lw', at(2026,11,2)), clip('tw', at(2026,11,7)), clip('y', at(2026,11,8)), clip('t', at(2026,11,9,8))])"
+        ),
+        "Today:t | Yesterday:y | This week:tw | Last week:lw"
+    );
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "summary([clip('lw', at(2026,11,2)), clip('tw', at(2026,11,7)), clip('y', at(2026,11,8)), clip('t', at(2026,11,9,8)), clip('m', at(2026,10,5)), clip('x', NaN)])"
+        ),
+        "Today:t | Yesterday:y | This week:tw | Last week:lw | November 2026:m | Earlier:x"
+    );
+}
+
+#[test]
+fn null_zero_and_blank_timestamps_are_earlier_not_1970() {
+    let mut ctx = context();
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "GalleryDateCore.buckets([{ name: 'n', modified_unix: null }, { name: 'z', modified_unix: 0 }, { name: 'e', modified_unix: '' }, { name: 'u' }], now).map((b) => b.label + ':' + b.clips.length).join('|')"
+        ),
+        "Earlier:4"
+    );
+}
