@@ -1,9 +1,14 @@
 use super::*;
 
-use crate::recycle::{recycle_files, restore_clip, RecycleBin, RecycledFiles};
-use crate::windows::recycle_bin::{RecycleEntry, ShellRecycleBin};
+use crate::recycle::{
+    recycle_files, restore_clip, RecycleBin, RecycleError, RecycleUnavailable, RecycledFiles,
+};
+use crate::windows::recycle_bin::{
+    file_identity, move_file_without_replacing, FileIdentity, RecycleEntry, ShellRecycleBin,
+};
 
 const UNDO_LIFETIME: Duration = Duration::from_secs(12);
+const PERMANENT_CONFIRMATION_LIFETIME: Duration = Duration::from_secs(300);
 
 struct PendingDeletion {
     token: String,
@@ -14,6 +19,15 @@ struct PendingDeletion {
 }
 
 static PENDING_DELETION: Mutex<Option<PendingDeletion>> = Mutex::new(None);
+
+struct PendingPermanentDeletion {
+    token: String,
+    expires: Instant,
+    root: PathBuf,
+    files: Vec<(String, PathBuf, FileIdentity)>,
+}
+
+static PENDING_PERMANENT_DELETION: Mutex<Option<PendingPermanentDeletion>> = Mutex::new(None);
 
 /// Call under the clip mutation lock. Quota can still reclaim MP4 bytes while
 /// Undo keeps the original parent and its session metadata alive.
@@ -134,6 +148,13 @@ pub struct DeletedClipsReport {
     pub deleted: Vec<String>,
     pub failed: Vec<(String, String)>,
     pub undo_token: Option<String>,
+    requires_permanent_delete: Option<PermanentDeleteOffer>,
+}
+
+#[derive(serde::Serialize)]
+struct PermanentDeleteOffer {
+    token: String,
+    clips: Vec<(String, RecycleUnavailable)>,
 }
 
 struct RecycledBundle<T> {
@@ -147,7 +168,10 @@ impl<T> RecycledBundle<T> {
     }
 }
 
-type DeletedBundles<T> = Vec<RecycledBundle<T>>;
+struct RecycledBatch<T> {
+    clips: Vec<RecycledBundle<T>>,
+    refused: Vec<(String, PathBuf, RecycleUnavailable)>,
+}
 
 /// Collect a whole clip before touching any file. Move the MP4 last so a
 /// sidecar failure can be rolled back while the clip is still in the Library.
@@ -170,12 +194,39 @@ fn append_recycle_paths(clip: &Path, paths: &mut Vec<PathBuf>) -> Result<(), Str
     Ok(())
 }
 
+fn recycle_one_clip<B: RecycleBin>(
+    bin: &B,
+    path: String,
+    target: PathBuf,
+    report: &mut DeletedClipsReport,
+    refused: &mut Vec<(String, PathBuf, RecycleUnavailable)>,
+) -> Option<RecycledFiles<B::Entry>> {
+    let mut paths = Vec::new();
+    let result = append_recycle_paths(&target, &mut paths)
+        .map_err(RecycleError::Failed)
+        .and_then(|()| recycle_files(bin, paths));
+    match result {
+        Ok(files) => {
+            report.deleted.push(path);
+            Some(files)
+        }
+        Err(RecycleError::Unavailable(reason)) => {
+            refused.push((path, target, reason));
+            None
+        }
+        Err(error) => {
+            report.failed.push((path, error.to_string()));
+            None
+        }
+    }
+}
+
 fn recycle_clips_unlocked<B: RecycleBin>(
     media_root: &Path,
     validated: Vec<(String, PathBuf)>,
     bin: &B,
     report: &mut DeletedClipsReport,
-) -> Result<DeletedBundles<B::Entry>, String> {
+) -> Result<RecycledBatch<B::Entry>, String> {
     groups::recover_group_order_transaction_unlocked(media_root)?;
     let candidates: Vec<_> = validated
         .into_iter()
@@ -196,45 +247,73 @@ fn recycle_clips_unlocked<B: RecycleBin>(
         groups::group_compilation_paths_by_name(media_root, &affected_groups)?
     };
     let mut bundles = Vec::new();
+    let mut refused = Vec::new();
     let mut processed = HashSet::new();
     for (path, target, group) in candidates {
-        if processed.contains(&target) {
+        if !processed.insert(target.clone()) {
             continue;
         }
-        let derived: Vec<_> = group
-            .as_ref()
-            .and_then(|group| compilations.get(group))
-            .into_iter()
-            .flatten()
-            .filter(|clip| **clip != target && !processed.contains(*clip))
-            .cloned()
-            .collect();
-        let result = (|| {
-            let mut paths = Vec::new();
-            for clip in &derived {
-                append_recycle_paths(clip, &mut paths)?;
-            }
-            let clip_start = paths.len();
-            append_recycle_paths(&target, &mut paths)?;
-            recycle_files(bin, paths).map(|files| RecycledBundle { files, clip_start })
-        })();
-        match result {
-            Ok(files) => {
-                if let Some(group) = group {
-                    compilations.remove(&group);
+        let Some(source_files) = recycle_one_clip(bin, path, target, report, &mut refused) else {
+            continue;
+        };
+        // A stale generated file can need its own permanent confirmation.
+        // The source clip remains independently recyclable and undoable.
+        let mut files = Vec::new();
+        let derived = group
+            .and_then(|group| compilations.remove(&group))
+            .unwrap_or_default();
+        for compilation in derived {
+            if processed.insert(compilation.clone()) {
+                let path = compilation.display().to_string();
+                if let Some(recycled) =
+                    recycle_one_clip(bin, path, compilation, report, &mut refused)
+                {
+                    files.extend(recycled);
                 }
-                report.deleted.push(path);
-                report
-                    .deleted
-                    .extend(derived.iter().map(|clip| clip.display().to_string()));
-                processed.extend(derived);
-                processed.insert(target);
-                bundles.push(files);
             }
-            Err(error) => report.failed.push((path, error)),
+        }
+        let clip_start = files.len();
+        files.extend(source_files);
+        bundles.push(RecycledBundle { files, clip_start });
+    }
+    Ok(RecycledBatch {
+        clips: bundles,
+        refused,
+    })
+}
+
+fn offer_permanent_deletion_unlocked(
+    root: &Path,
+    refused: Vec<(String, PathBuf, RecycleUnavailable)>,
+    report: &mut DeletedClipsReport,
+) {
+    let mut files = Vec::new();
+    let mut reasons = Vec::new();
+    for (path, target, reason) in refused {
+        match file_identity(&target) {
+            Ok(identity) => {
+                reasons.push((path.clone(), reason));
+                files.push((path, target, identity));
+            }
+            Err(error) => report.failed.push((path, error.to_string())),
         }
     }
-    Ok(bundles)
+    if files.is_empty() {
+        return;
+    }
+    let token = uuid::Uuid::new_v4().to_string();
+    *PENDING_PERMANENT_DELETION
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(PendingPermanentDeletion {
+        token: token.clone(),
+        expires: Instant::now() + PERMANENT_CONFIRMATION_LIFETIME,
+        root: root.to_owned(),
+        files,
+    });
+    report.requires_permanent_delete = Some(PermanentDeleteOffer {
+        token,
+        clips: reasons,
+    });
 }
 
 #[tauri::command]
@@ -259,7 +338,9 @@ pub async fn delete_clips(
             return Ok(report);
         }
         let bin = ShellRecycleBin::new()?;
-        let clips = recycle_clips_unlocked(&canonical, validated, &bin, &mut report)?;
+        let RecycledBatch { clips, refused } =
+            recycle_clips_unlocked(&canonical, validated, &bin, &mut report)?;
+        offer_permanent_deletion_unlocked(&canonical, refused, &mut report);
         if !clips.is_empty() {
             let folders = clips
                 .iter()
@@ -298,6 +379,118 @@ pub async fn delete_clips(
         });
     }
     Ok(report)
+}
+
+/// The UI invokes this only after the user confirms the exact list that could
+/// not be recycled. Recheck the original media folder and file identities.
+#[tauri::command]
+pub async fn delete_clips_permanently(
+    token: String,
+    settings: tauri::State<'_, StorageSettings>,
+) -> Result<DeletedClipsReport, String> {
+    let media_dir = settings.media_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = crate::gc::lock_clip_mutations();
+        let root = clips_dir(&media_dir)?;
+        let canonical = canonical_media_root(&root)?;
+        let mut state = PENDING_PERMANENT_DELETION
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !state.as_ref().is_some_and(|pending| {
+            pending.token == token && pending.expires > Instant::now() && pending.root == canonical
+        }) {
+            return Err("This delete confirmation expired. Select the clips again.".into());
+        }
+        let pending = state.take().expect("validated delete confirmation");
+        drop(state);
+        delete_confirmed_files_unlocked(&root, pending)
+    })
+    .await
+    .map_err(|error| format!("permanent delete task: {error}"))?
+}
+
+fn delete_confirmed_files_unlocked(
+    root: &Path,
+    pending: PendingPermanentDeletion,
+) -> Result<DeletedClipsReport, String> {
+    let mut report = DeletedClipsReport::default();
+    groups::recover_group_order_transaction_unlocked(&pending.root)?;
+    for (path, original_target, identity) in pending.files {
+        let result = (|| {
+            let target = validate_clip_path_from_canonical_root(root, &pending.root, &path)?;
+            if target != original_target || file_identity(&target).ok() != Some(identity) {
+                return Err("The clip changed since confirmation. Select it again.".into());
+            }
+            if let Some(error) = crate::cloud_upload::active_upload_source_error(&target) {
+                return Err(error);
+            }
+            if let Some(group) = read_clip_metadata(&target).and_then(|metadata| metadata.group) {
+                groups::remove_group_compilations_unlocked(&pending.root, &group.name)?;
+            }
+            remove_confirmed_clip_unlocked(&target, &pending.root)
+        })();
+        match result {
+            Ok(cleanup_failure) => {
+                report.deleted.push(path.clone());
+                if let Some(error) = cleanup_failure {
+                    report.failed.push((path, error));
+                }
+            }
+            Err(error) => report.failed.push((path, error)),
+        }
+    }
+    Ok(report)
+}
+
+fn remove_confirmed_clip_unlocked(target: &Path, root: &Path) -> Result<Option<String>, String> {
+    let mut paths = Vec::new();
+    append_recycle_paths(target, &mut paths)?;
+    let parent = target.parent().expect("validated clip parent");
+    let staging = parent.join(format!(".clipline-delete-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&staging).map_err(|error| error.to_string())?;
+    let mut moved = Vec::with_capacity(paths.len());
+    let removed = (|| {
+        // Claim all sidecars before crossing the irreversible deletion point.
+        for path in paths {
+            let staged = staging.join(path.file_name().expect("clip filename"));
+            move_file_without_replacing(&path, &staged).map_err(|error| {
+                format!("Could not prepare {} for deletion. {error}", path.display())
+            })?;
+            moved.push((path, staged));
+        }
+        let (_, staged_clip) = moved.last().expect("clip was staged after its sidecars");
+        remove_clip_files_unlocked(staged_clip, root)
+    })();
+    if let Err(error) = removed {
+        let failures: Vec<_> = moved
+            .into_iter()
+            .rev()
+            .filter_map(|(original, staged)| {
+                move_file_without_replacing(&staged, &original)
+                    .err()
+                    .map(|failure| format!("{} ({failure})", staged.display()))
+            })
+            .collect();
+        let _ = std::fs::remove_dir(&staging);
+        return if failures.is_empty() {
+            Err(error)
+        } else {
+            Err(format!(
+                "{error} Some files could not be put back. Recover them from {}.",
+                failures.join(", ")
+            ))
+        };
+    }
+    let leftover = std::fs::remove_dir(&staging).err().map(|error| {
+        format!(
+            "The clip was deleted. Some files remain in {}. {error}",
+            staging.display()
+        )
+    });
+    if let Err(error) = cleanup_session_after_clip_unlocked(parent, root) {
+        tracing::warn!(event = "library_session_cleanup_failed", session_dir = ?parent, error = %error);
+    }
+    Ok(leftover)
 }
 
 #[derive(Default, serde::Serialize)]
@@ -340,257 +533,5 @@ pub async fn undo_delete(token: String) -> Result<UndoDeleteReport, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use clipline_test_utils::TestDir;
-
-    #[test]
-    fn quota_gc_can_delete_the_last_clip_without_removing_the_pending_undo_folder() {
-        let dir = TestDir::new("clipline-library", "pending-undo-quota");
-        let remaining = dir.write("2026-12-09 13-10/remaining.mp4", 32);
-        clipline_storage::ensure_clip_owned(&remaining).unwrap();
-        let metadata = dir.write("2026-12-09 13-10/clipline-session.json", 7);
-        let session = remaining.parent().unwrap().canonicalize().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        {
-            let _guard = crate::gc::lock_clip_mutations();
-            *PENDING_DELETION.lock().unwrap() = Some(PendingDeletion {
-                token: "pending-undo-quota".into(),
-                expires: Instant::now() + UNDO_LIFETIME,
-                clips: Vec::new(),
-                root: root.clone(),
-                folders: HashSet::from([session.clone()]),
-            });
-        }
-        let gc = crate::gc::enforce_quota_with_clip_policy(dir.path(), Some(0), None);
-        let preserved_metadata = metadata.is_file();
-        {
-            let _guard = crate::gc::lock_clip_mutations();
-            PENDING_DELETION.lock().unwrap().as_mut().unwrap().expires = Instant::now();
-            expire_undo_unlocked("stale-token");
-            assert_eq!(metadata.is_file(), preserved_metadata);
-            expire_undo_unlocked("pending-undo-quota");
-        }
-        assert_eq!(gc.unwrap().deleted_clips, 1);
-        assert!(!remaining.exists());
-        assert!(preserved_metadata, "Undo still needs the original session metadata");
-        assert!(!session.exists(), "the folder is swept when Undo expires");
-    }
-
-    struct DirectoryBin(PathBuf);
-
-    impl RecycleBin for DirectoryBin {
-        type Entry = PathBuf;
-
-        fn recycle(&self, path: &Path) -> Result<PathBuf, String> {
-            let entry = self.0.join(path.file_name().unwrap());
-            std::fs::rename(path, &entry).map_err(|error| error.to_string())?;
-            Ok(entry)
-        }
-
-        fn needs_restore(&self, path: &Path, _: &PathBuf) -> Result<bool, String> {
-            Ok(!path.exists())
-        }
-
-        fn restore(&self, path: &Path, entry: &PathBuf) -> Result<(), String> {
-            std::fs::rename(entry, path).map_err(|error| error.to_string())
-        }
-    }
-    #[test]
-    fn set_clip_favorite_impl_sets_and_clears_the_flag() {
-        let dir = TestDir::new("clipline-library", "set-favorite");
-        let clip = dir.path().join("clip.mp4");
-        touch_mp4(&clip);
-        clipline_storage::ensure_clip_owned(&clip).unwrap();
-        let ownership = std::fs::read(clip_metadata_path(&clip)).unwrap();
-
-        let result = set_clip_favorite_impl(&clip, true).unwrap();
-        assert!(result.favorite);
-        assert_eq!(result.path, clip.display().to_string());
-        assert!(is_favorite_clip(&clip));
-        assert_eq!(std::fs::read(clip_metadata_path(&clip)).unwrap(), ownership);
-
-        let result = set_clip_favorite_impl(&clip, false).unwrap();
-        assert!(!result.favorite);
-        assert!(!is_favorite_clip(&clip));
-    }
-    #[test]
-    fn favorite_only_metadata_never_adopts_an_imported_mp4() {
-        let dir = TestDir::new("clipline-library", "favorite-imported");
-        let clip = dir.path().join("vacation.mp4");
-        touch_mp4(&clip);
-
-        set_clip_favorite_impl(&clip, true).unwrap();
-        assert!(is_favorite_clip(&clip));
-        assert!(
-            !clip_metadata_path(&clip).exists(),
-            "favorite state must not reuse the ownership metadata sidecar"
-        );
-        assert_eq!(
-            clipline_storage::storage_status(dir.path(), Some(0))
-                .unwrap()
-                .clip_count,
-            0
-        );
-
-        set_clip_favorite_impl(&clip, false).unwrap();
-        assert_eq!(
-            clipline_storage::storage_status(dir.path(), Some(0))
-                .unwrap()
-                .clip_count,
-            0
-        );
-        assert!(clip.exists());
-
-        rename_clip_title(
-            clip.clone(),
-            clip.display().to_string(),
-            "Imported clip".into(),
-            dir.path(),
-        )
-        .unwrap();
-        assert_eq!(
-            clipline_storage::storage_status(dir.path(), Some(0))
-                .unwrap()
-                .clip_count,
-            1,
-            "editing the title keeps the existing explicit adoption behavior"
-        );
-    }
-    #[test]
-    fn recycling_clips_reports_validation_failures_and_includes_sidecars() {
-        let dir = TestDir::new("clipline-library", "delete-clips-impl");
-        let root = dir.path().join("media");
-        std::fs::create_dir_all(&root).unwrap();
-
-        // Two real clips, each with all four sidecars.
-        let a = root.join("a.mp4");
-        let b = root.join("b.mp4");
-        touch_mp4(&a);
-        touch_mp4(&b);
-        std::fs::write(a.with_extension("markers.json"), b"{}").unwrap();
-        std::fs::write(b.with_extension("markers.json"), b"{}").unwrap();
-        std::fs::write(clip_metadata_path(&a), b"{}").unwrap();
-        std::fs::write(clip_metadata_path(&b), b"{}").unwrap();
-        std::fs::write(a.with_extension("osu-enrichment.json"), b"{}").unwrap();
-        std::fs::write(b.with_extension("osu-enrichment.json"), b"{}").unwrap();
-        std::fs::write(crate::poster::poster_path(&a), b"poster").unwrap();
-        std::fs::write(crate::poster::poster_path(&b), b"poster").unwrap();
-
-        // A third clip that should be left untouched (not in the deleted set).
-        let c = root.join("c.mp4");
-        touch_mp4(&c);
-        std::fs::write(c.with_extension("markers.json"), b"{}").unwrap();
-        std::fs::write(clip_metadata_path(&c), b"{}").unwrap();
-        std::fs::write(c.with_extension("osu-enrichment.json"), b"{}").unwrap();
-
-        let validated = vec![
-            (a.to_str().unwrap().to_string(), a.clone()),
-            (b.to_str().unwrap().to_string(), b.clone()),
-        ];
-        // One path already failed validation upstream — passed through as failed.
-        let failed_in = vec![("bogus".to_string(), "refused".to_string())];
-
-        let bin = DirectoryBin(dir.path().join("bin"));
-        std::fs::create_dir(&bin.0).unwrap();
-        let mut report = DeletedClipsReport {
-            failed: failed_in,
-            ..Default::default()
-        };
-        recycle_clips_unlocked(&root, validated, &bin, &mut report).unwrap();
-
-        assert_eq!(report.deleted.len(), 2);
-        assert_eq!(report.failed.len(), 1);
-        assert_eq!(report.failed[0].0, "bogus");
-        assert!(!a.exists(), "a.mp4 should be removed");
-        assert!(!b.exists(), "b.mp4 should be removed");
-        assert!(
-            !a.with_extension("markers.json").exists(),
-            "a.mp4 markers sidecar should be removed"
-        );
-        assert!(
-            !crate::poster::poster_path(&b).exists(),
-            "b.mp4 poster should be removed"
-        );
-        assert!(
-            !clip_metadata_path(&a).exists(),
-            "a.mp4 clip metadata should be removed"
-        );
-        assert!(
-            !clip_metadata_path(&b).exists(),
-            "b.mp4 clip metadata should be removed"
-        );
-        assert!(
-            !a.with_extension("osu-enrichment.json").exists(),
-            "a.mp4 pending osu! sidecar should be removed"
-        );
-        assert!(
-            !b.with_extension("osu-enrichment.json").exists(),
-            "b.mp4 pending osu! sidecar should be removed"
-        );
-        assert!(c.exists(), "c.mp4 must be left untouched");
-        assert!(
-            c.with_extension("markers.json").exists(),
-            "c.mp4 markers sidecar must be left untouched"
-        );
-        assert!(
-            clip_metadata_path(&c).exists(),
-            "c.mp4 clip metadata must be left untouched"
-        );
-        assert!(
-            c.with_extension("osu-enrichment.json").exists(),
-            "c.mp4 pending osu! sidecar must be left untouched"
-        );
-    }
-
-    #[test]
-    fn deleting_a_group_member_invalidates_its_compilation() {
-        let dir = TestDir::new("clipline-library", "delete-group-member");
-        let root = dir.path().join("media");
-        std::fs::create_dir_all(&root).unwrap();
-        let member = root.join("member.mp4");
-        let compilation = root.join("highlights-compilation.mp4");
-        touch_mp4(&member);
-        touch_mp4(&compilation);
-        write_clip_metadata(
-            &member,
-            &ClipMetadata {
-                group: Some(ClipGroup {
-                    name: "Highlights".into(),
-                    order: 0,
-                }),
-                ..ClipMetadata::default()
-            },
-        )
-        .unwrap();
-        write_clip_metadata(
-            &compilation,
-            &ClipMetadata {
-                kind: Some("compilation".into()),
-                source_group: Some("Highlights".into()),
-                source_group_fingerprint: Some("current".into()),
-                ..ClipMetadata::default()
-            },
-        )
-        .unwrap();
-
-        let bin = DirectoryBin(dir.path().join("bin"));
-        std::fs::create_dir(&bin.0).unwrap();
-        let mut report = DeletedClipsReport::default();
-        let files = recycle_clips_unlocked(
-            &root,
-            vec![(member.display().to_string(), member.clone())],
-            &bin,
-            &mut report,
-        )
-        .unwrap();
-
-        assert!(!member.exists());
-        assert!(!compilation.exists());
-        assert!(report.failed.is_empty());
-        assert_eq!(files.len(), 1);
-        assert!(restore_clip(&bin, files[0].clip_files()).failures.is_empty());
-        assert!(member.exists());
-        assert!(!compilation.exists(), "derived compilation must be regenerated");
-    }
-}
+#[path = "delete_tests.rs"]
+mod tests;

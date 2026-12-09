@@ -7075,6 +7075,61 @@ fn settings_general_tab_replays_first_run_setup() {
 }
 
 #[test]
+fn recycle_refusal_offers_a_separate_permanent_delete_confirmation() {
+    let review = read_ui_js("review-clips.js");
+    let complete = js_function_body(&review, "completeDeletion");
+    let app = app_rs();
+    assert!(complete.contains("report.requires_permanent_delete"));
+    assert!(complete.contains("Delete permanently"));
+    assert!(review.contains("await confirmDeleteDialog(\"Delete permanently?\""));
+    assert!(app.contains("crate::library::delete_clips_permanently"));
+}
+
+#[test]
+fn permanent_delete_only_invokes_the_backend_after_the_second_confirmation() {
+    use boa_engine::{Context, Source};
+
+    let mut context = Context::default();
+    context.eval(Source::from_bytes(r#"
+        var $ = () => ({ textContent: "Delete this clip?" });
+        var clipsCache = [{ path: "oversize.mp4", title: "Practice take" }];
+        var PlayerCore = { sameClipPath: (left, right) => left === right };
+        var events = [], action, answer;
+        var clearError = () => {};
+        var setError = (_, options) => { events.push(options.message); action = options.action; };
+        var setNotice = () => {};
+        var plural = (count, label) => `${count} ${label}`;
+        var invoke = (command, args) => {
+            events.push([command, args.token]);
+            return Promise.resolve({ deleted: ["oversize.mp4"], failed: [] });
+        };
+    "#)).unwrap();
+    context.eval(Source::from_bytes(&read_ui_js("review-clips.js"))).unwrap();
+    context.eval(Source::from_bytes(r#"
+        applyDeletion = async (paths) => { events.push(paths); clipsCache = []; };
+        showRecycleUndo = (token) => events.push(token);
+        confirmDeleteDialog = (title, options) => {
+            events.push([title, options.permanentReason, options.clip?.title]);
+            return new Promise(resolve => { answer = resolve; });
+        };
+        var declined = { token: "confirmed-list", clips: [["oversize.mp4", "too_large"]] };
+        completeDeletion({ deleted: ["recycled.mp4"], undo_token: "undo", requires_permanent_delete: declined });
+    "#)).unwrap();
+    context.run_jobs().unwrap();
+    context.eval(Source::from_bytes("action.run(); answer(false);\n")).unwrap();
+    context.run_jobs().unwrap();
+    let before = context.eval(Source::from_bytes("JSON.stringify(events)")).unwrap();
+    assert_eq!(before.as_string().unwrap().to_std_string_escaped(),
+        r#"[["recycled.mp4"],"undo","Windows couldn’t recycle 1 clip.",["Delete permanently?","A file is too large for the Recycle Bin.","Practice take"]]"#);
+
+    context.eval(Source::from_bytes("action.run(); answer(true);\n")).unwrap();
+    context.run_jobs().unwrap();
+    let after = context.eval(Source::from_bytes("JSON.stringify(events.slice(-2))")).unwrap();
+    assert_eq!(after.as_string().unwrap().to_std_string_escaped(),
+        r#"[["delete_clips_permanently","confirmed-list"],["oversize.mp4"]]"#);
+}
+
+#[test]
 fn gallery_supports_multi_select_bulk_actions() {
     let html = index_html();
     let js = main_js();
@@ -7466,8 +7521,8 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
         "gallery rendering must not own review-player rail rendering"
     );
     assert!(library.contains("active_upload_source_error(clip)"));
-    assert!(library.contains("append_recycle_paths(clip, &mut paths)?;")
-        && library.contains("append_recycle_paths(&target, &mut paths)?;")
+    assert!(library.contains("append_recycle_paths(&target, &mut paths)")
+        && library.contains("recycle_one_clip(bin, path, compilation, report, &mut refused)")
         && library.contains("recycle_files(bin, paths)"));
     assert!(
         js.contains("document.addEventListener(\"dragover\", preventExternalFileDrop)")

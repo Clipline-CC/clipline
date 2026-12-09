@@ -116,14 +116,21 @@ function confirmBulkDelete(clips) {
   });
 }
 
-function confirmDeleteDialog(title, { detail = "", clip = null, favoriteCount = 0 } = {}) {
+function confirmDeleteDialog(title, { detail = "", clip = null, favoriteCount = 0, permanentReason = "" } = {}) {
   const dlg = $("confirm-dialog");
   if (dlg.open) return Promise.resolve(false);
   return new Promise((resolve) => {
     const titleEl = $("confirm-title");
     const thumbnail = $("confirm-thumb");
     const favorite = $("confirm-favorite");
+    const accept = $("confirm-accept");
+    const hint = $("confirm-recycle-hint");
+    const originalHint = hint.textContent;
     titleEl.textContent = title;
+    if (permanentReason) {
+      accept.textContent = "Delete permanently";
+      hint.textContent = `${permanentReason} This permanently deletes the clip files and markers.`;
+    }
     if (clip) {
       detail = resolveClipCardTitle(clip).title;
       const poster = document.createElement("div");
@@ -144,9 +151,11 @@ function confirmDeleteDialog(title, { detail = "", clip = null, favoriteCount = 
       dlg.removeEventListener("close", onClose);
       dlg.removeEventListener("click", onBackdrop);
       $("confirm-cancel").onclick = null;
-      $("confirm-accept").onclick = null;
+      accept.onclick = null;
       if (dlg.open) dlg.close();
       titleEl.textContent = DEFAULT_DELETE_CONFIRM_TITLE;
+      accept.textContent = "Delete";
+      hint.textContent = originalHint;
       thumbnail.replaceChildren();
       resolve(ok);
     };
@@ -159,7 +168,7 @@ function confirmDeleteDialog(title, { detail = "", clip = null, favoriteCount = 
     dlg.addEventListener("close", onClose);
     dlg.addEventListener("click", onBackdrop);
     $("confirm-cancel").onclick = () => finish(false);
-    $("confirm-accept").onclick = () => finish(true);
+    accept.onclick = () => finish(true);
     dlg.showModal();
   });
 }
@@ -188,12 +197,14 @@ function showRecycleUndo(token) {
     hide();
     try {
       const { restored_clips, failures } = await invoke("undo_delete", { token });
-      await refresh();
+      const refreshError = await refresh().then(() => null, (error) => error);
       if (failures.length) {
         const message = restored_clips
           ? `Restored ${plural(restored_clips, "clip")}. Some files couldn’t be restored.`
           : "Clipline couldn’t restore the clips. Check the details for each file.";
         setError(failures.join("\n"), { message });
+      } else if (refreshError) {
+        setError(refreshError, { message: "Your clips were restored. Clipline couldn’t refresh the Library." });
       } else {
         setNotice("Restored from Recycle Bin", { transient: true });
       }
@@ -203,12 +214,57 @@ function showRecycleUndo(token) {
   };
 }
 
-async function completeDeletion(report) {
+async function completeDeletion(report, { permanent = false } = {}) {
   clearError();
-  await applyDeletion(report.deleted);
+  const offer = report.requires_permanent_delete;
+  const affected = offer?.clips.map(([path]) =>
+    clipsCache.find((clip) => PlayerCore.sameClipPath(clip.path, path)));
+  let refreshError;
+  try {
+    await applyDeletion(report.deleted);
+  } catch (error) {
+    refreshError = error;
+  }
   if (report.undo_token) showRecycleUndo(report.undo_token);
   const failures = formatDeletionFailures(report.failed);
-  if (failures) setError(failures, { message: "Some files couldn’t be moved to the Recycle Bin." });
+  const details = [failures, refreshError].filter(Boolean).join("\n");
+  if (offer) {
+    setError(details, {
+      message: `Windows couldn’t recycle ${plural(offer.clips.length, "clip")}.`,
+      action: { label: "Delete permanently", run: () => confirmPermanentDeletion(offer, affected) },
+    });
+  } else if (failures) {
+    setError(failures, { message: permanent
+      ? "Some files couldn’t be deleted permanently."
+      : "Some files couldn’t be moved to the Recycle Bin." });
+  } else if (refreshError) {
+    setError(refreshError, { message: "The files were removed. Clipline couldn’t refresh the Library." });
+  } else if (permanent && report.deleted.length) {
+    setNotice(`Permanently deleted ${plural(report.deleted.length, "clip")}`, { transient: true });
+  }
+}
+
+async function confirmPermanentDeletion({ token, clips }, affected) {
+  const reasons = {
+    too_large: "A file is too large for the Recycle Bin.",
+    drive_unavailable: "The Recycle Bin is disabled or unavailable on this drive.",
+    path_too_long: "A file path is too long for the Recycle Bin.",
+    unsupported_filesystem: "This drive doesn’t support safe recycling in Clipline.",
+    declined: "Windows declined recycling. The Recycle Bin may be disabled or a file may be too large.",
+  };
+  const permanentReason = [...new Set(clips.map(([, reason]) => reasons[reason] || reasons.declined))].join(" ");
+  if (!(await confirmDeleteDialog("Delete permanently?", {
+    detail: plural(clips.length, "clip"),
+    clip: affected.length === 1 ? affected[0] : null,
+    favoriteCount: affected.filter((clip) => clip?.favorite).length,
+    permanentReason,
+  }))) return;
+  try {
+    const report = await invoke("delete_clips_permanently", { token });
+    await completeDeletion(report, { permanent: true });
+  } catch (error) {
+    setError(error, { message: "Clipline couldn’t complete the permanent delete." });
+  }
 }
 
 async function applyDeletion(removedPaths) {

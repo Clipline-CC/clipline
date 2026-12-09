@@ -314,6 +314,7 @@ pub fn run() {
             crate::library::delete_clip,
             crate::library::delete_clips,
             crate::library::undo_delete,
+            crate::library::delete_clips_permanently,
             crate::library::rename_clip,
             crate::library::rename_clip_file,
             crate::library::set_clip_favorite,

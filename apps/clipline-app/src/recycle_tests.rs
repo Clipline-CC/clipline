@@ -11,10 +11,10 @@ struct TestBin<'a> {
 impl RecycleBin for TestBin<'_> {
     type Entry = (PathBuf, same_file::Handle);
 
-    fn recycle(&self, path: &Path) -> Result<Self::Entry, String> {
+    fn recycle(&self, path: &Path) -> Result<Self::Entry, RecycleError> {
         let name = path.file_name().unwrap();
         if self.refuse_recycle.is_some_and(|refused| refused == name) {
-            return Err("locked file".into());
+            return Err(RecycleError::Unavailable(RecycleUnavailable::TooLarge));
         }
         let entry = self.dir.join(name);
         let identity = same_file::Handle::from_path(path).map_err(|error| error.to_string())?;
@@ -51,6 +51,22 @@ fn fixture() -> (TestDir, PathBuf, PathBuf, PathBuf) {
     fs::write(&clip, b"video").unwrap();
     fs::write(&sidecar, b"markers").unwrap();
     (test, bin, clip, sidecar)
+}
+
+#[test]
+fn unavailable_recycle_reasons_have_stable_ui_codes() {
+    use RecycleUnavailable::*;
+    assert_eq!(
+        serde_json::to_string(&[
+            TooLarge,
+            DriveUnavailable,
+            PathTooLong,
+            UnsupportedFilesystem,
+            Declined
+        ])
+        .unwrap(),
+        r#"["too_large","drive_unavailable","path_too_long","unsupported_filesystem","declined"]"#
+    );
 }
 
 #[test]
@@ -115,7 +131,10 @@ fn failed_recycle_restores_the_sidecars_it_already_moved() {
         refuse_recycle: Some("clip.mp4"),
         refuse_restore: None,
     };
-    assert!(recycle_files(&bin, vec![sidecar.clone(), clip.clone()]).is_err());
+    assert!(matches!(
+        recycle_files(&bin, vec![sidecar.clone(), clip.clone()]),
+        Err(RecycleError::Unavailable(RecycleUnavailable::TooLarge))
+    ));
     assert!(clip.is_file());
     assert!(sidecar.is_file());
 }
@@ -129,6 +148,9 @@ fn failed_rollback_preserves_the_recycled_file_and_reports_where_to_recover_it()
         refuse_restore: Some("clip.markers.json"),
     };
     let error = recycle_files(&bin, vec![sidecar, clip.clone()]).unwrap_err();
+    let RecycleError::Failed(error) = error else {
+        panic!("partial rollback must not offer permanent deletion");
+    };
     assert!(error.contains("Recycle Bin") && error.contains("restore failed"));
     assert!(clip.is_file());
     assert_eq!(fs::read(dir.join("clip.markers.json")).unwrap(), b"markers");
