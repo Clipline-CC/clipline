@@ -7092,8 +7092,8 @@ fn gallery_supports_multi_select_bulk_actions() {
     assert!(
         html.find("id=\"gallery-sort\"")
             .expect("gallery sort exists")
-            < filter_chips,
-        "Select multiple should live in the filter toolbar, not the main gallery header"
+            > filter_chips,
+        "Arrange by and Sort share the filter toolbar so the header only holds search at 960px"
     );
 
     for required in [
@@ -11095,4 +11095,22 @@ fn gallery_cards_are_keyboard_reachable_with_one_roving_tab_stop() {
     assert!(delete.contains("bulkDeleteSelected()"));
     assert!(gallery.contains("grid.addEventListener(\"keydown\", onGalleryGridKeydown)"));
     assert!(js_function_body(&gallery, "renderClips").contains("finishGalleryRender(root)"));
+}
+
+#[test]
+fn gallery_toolbar_wraps_and_names_arrange_by() {
+    let html = index_html();
+    assert!(html.contains("<span>Arrange by</span>"));
+    assert!(!html.contains("Group: "), "\"Group\" is reserved for user compilations");
+    assert!(html.contains("<span>Sort</span>"));
+    let css = styles_css();
+    for selector in [".gallery-head", ".gallery-filter-row", ".gallery-filter-actions"] {
+        assert_eq!(
+            css_decl_value(css_rule_body(&css, selector), "flex-wrap"),
+            Some("wrap"),
+            "{selector} must wrap instead of clipping at the 960px minimum width"
+        );
+    }
+    let search = css_rule_body(&css, ".gallery-search");
+    assert!(search.contains("flex: 1 1 200px") && search.contains("min-width: 0"));
 }

@@ -3360,8 +3360,9 @@ button.primary.settings-save-glow::after {
 .gallery-head {
   grid-row: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 10px 12px;
   padding: 16px 22px 12px;
 }
 .gallery-heading {
@@ -3426,7 +3427,9 @@ button.primary.settings-save-glow::after {
 .source-tab.active { color: var(--text); background: var(--hover); }
 .gallery-spacer { flex: 1 1 auto; }
 
-.gallery-search { position: relative; width: min(320px, 36vw); flex: 0 1 320px; }
+/* Search takes whatever the heading and source tabs leave, so the header never
+   needs a fixed width; below ~200px it wraps to its own row instead of clipping. */
+.gallery-search { position: relative; flex: 1 1 200px; min-width: 0; max-width: 360px; }
 .gallery-search-field {
   display: flex;
   align-items: center;
@@ -3530,7 +3533,12 @@ button.primary.settings-save-glow::after {
 .gallery-search-option.is-active { background: var(--hover); }
 .gallery-search-option strong { font-size: 13px; font-weight: 650; }
 .gallery-search-option span { color: var(--muted); font-size: 12px; }
-.gallery-select { width: auto; height: 32px; }
+.gallery-select { width: auto; height: 28px; }
+.gallery-select-field {
+  display: inline-flex; align-items: center; gap: 6px;
+  color: var(--muted); font-size: 12px; white-space: nowrap;
+}
+.gallery-select-field > span { flex: none; }
 
 .gallery-filter {
   grid-row: 2;
@@ -3543,8 +3551,9 @@ button.primary.settings-save-glow::after {
 .gallery-select[hidden] { display: none; }
 .gallery-filter-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 10px 12px;
   min-width: 0;
 }
 .gallery-filter-chips {
@@ -3557,10 +3566,12 @@ button.primary.settings-save-glow::after {
 }
 .gallery-filter-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
+  gap: 8px 12px;
   margin-left: auto;
-  flex: none;
+  min-width: 0;
 }
 .g-chip {
   height: 28px; min-width: 0; padding: 0 12px;

@@ -492,7 +492,8 @@ var GallerySearchCore = (() => {
     const names = [];
     for (const filter of activeFilters) {
       const label = String(filter.chipLabel || "").trim().toLowerCase();
-      if (label && !names.includes(label)) names.push(label);
+      // Single-word facet names read naturally in a sentence ("map, team"); skip the rest.
+      if (label && !/\s/.test(label) && !names.includes(label)) names.push(label);
       if (names.length === 2) break;
     }
     return `Search clips, games${names.length ? `, ${names.join(", ")}` : ""}\u2026`;

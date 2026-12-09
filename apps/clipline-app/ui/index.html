@@ -94,19 +94,6 @@
             </div>
             <div id="gallery-search-menu" class="gallery-search-menu" hidden role="listbox"></div>
           </div>
-          <select id="gallery-group" class="gallery-select" title="Group clips by">
-            <option value="smart">Group: Recent</option>
-            <option value="day">Group: Day</option>
-            <option value="game">Group: Game</option>
-            <option value="session">Group: Session</option>
-            <option value="none">No grouping</option>
-          </select>
-          <select id="gallery-sort" class="gallery-select" title="Sort clips">
-            <option value="new">Newest</option>
-            <option value="old">Oldest</option>
-            <option value="big">Largest</option>
-            <option value="marks">Most markers</option>
-          </select>
         </header>
         <div id="gallery-filter" class="gallery-filter">
           <div class="gallery-filter-row">
@@ -121,6 +108,23 @@
               <button class="g-chip" data-filter="marked" type="button" aria-pressed="false">Has markers</button>
             </div>
             <div class="gallery-filter-actions">
+              <label class="gallery-select-field"><span>Arrange by</span>
+                <select id="gallery-group" class="gallery-select" title="Arrange clips by">
+                  <option value="smart">Recent</option>
+                  <option value="day">Day</option>
+                  <option value="game">Game</option>
+                  <option value="session">Session</option>
+                  <option value="none">Nothing</option>
+                </select>
+              </label>
+              <label class="gallery-select-field"><span>Sort</span>
+                <select id="gallery-sort" class="gallery-select" title="Sort clips">
+                  <option value="new">Newest</option>
+                  <option value="old">Oldest</option>
+                  <option value="big">Largest</option>
+                  <option value="marks">Most markers</option>
+                </select>
+              </label>
               <button id="gallery-select-toggle" class="gallery-select-toggle" type="button" hidden>Select multiple</button>
             </div>
           </div>
