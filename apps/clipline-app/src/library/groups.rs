@@ -1109,7 +1109,7 @@ mod tests {
 
         // Already grouped, generated, unmanaged and empty requests are rejected
         // without touching anything.
-        assert!(add_to_group_file(dir.path(), "Other", &[fresh_a.clone()])
+        assert!(add_to_group_file(dir.path(), "Other", std::slice::from_ref(&fresh_a))
             .unwrap_err()
             .contains("already in a group"));
         assert!(add_to_group_file(dir.path(), "Highlights", &[]).is_err());
