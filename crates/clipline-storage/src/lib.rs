@@ -24,7 +24,10 @@ pub use ownership::{
     write_session_metadata,
 };
 pub(crate) use ownership::SESSION_META_FILE;
-pub use quota::{ClipGcPolicy, GcReport, enforce_quota, enforce_quota_with_policy};
+pub use quota::{
+    ClipGcPolicy, GcReport, enforce_quota, enforce_quota_with_policy,
+    enforce_quota_with_policy_and_cleanup,
+};
 pub use recovery::{
     RecordingFinalization, RecordingRecoveryReport, delete_all_managed_media,
     recover_recording_files,

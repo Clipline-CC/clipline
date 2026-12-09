@@ -43,7 +43,7 @@ pub(crate) fn remove_clip_files_unlocked(target: &Path, media_root: &Path) -> Re
         let _ = std::fs::remove_file(sidecar);
     }
     if let Some(parent) = target.parent() {
-        if let Err(error) = remove_emptied_session_dir_after_clip(parent, media_root) {
+        if let Err(error) = cleanup_session_after_clip_unlocked(parent, media_root) {
             tracing::warn!(
                 event = "library_session_cleanup_failed",
                 session_dir = ?parent,

@@ -9,9 +9,53 @@ struct PendingDeletion {
     token: String,
     expires: Instant,
     clips: Vec<RecycledBundle<RecycleEntry>>,
+    root: PathBuf,
+    folders: HashSet<PathBuf>,
 }
 
 static PENDING_DELETION: Mutex<Option<PendingDeletion>> = Mutex::new(None);
+
+/// Call under the clip mutation lock. Quota can still reclaim MP4 bytes while
+/// Undo keeps the original parent and its session metadata alive.
+pub(crate) fn cleanup_session_after_clip_unlocked(
+    session: &Path,
+    media_root: &Path,
+) -> io::Result<bool> {
+    let state = PENDING_DELETION
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if state.as_ref().is_some_and(|pending| {
+        session
+            .canonicalize()
+            .is_ok_and(|folder| pending.folders.contains(&folder))
+    }) {
+        return Ok(false);
+    }
+    drop(state);
+    remove_emptied_session_dir_after_clip(session, media_root)
+}
+
+fn sweep_finished_deletion_unlocked(pending: PendingDeletion) {
+    for folder in pending.folders {
+        if let Err(error) = cleanup_session_after_clip_unlocked(&folder, &pending.root) {
+            tracing::warn!(event = "library_session_cleanup_failed", session_dir = ?folder, error = %error);
+        }
+    }
+}
+
+fn expire_undo_unlocked(token: &str) {
+    let mut state = PENDING_DELETION
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if state
+        .as_ref()
+        .is_some_and(|pending| pending.token == token && pending.expires <= Instant::now())
+    {
+        let expired = state.take().expect("validated pending deletion");
+        drop(state);
+        sweep_finished_deletion_unlocked(expired);
+    }
+}
 
 #[tauri::command]
 pub async fn delete_clip(
@@ -183,7 +227,7 @@ pub async fn delete_clips(
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<DeletedClipsReport, String> {
     let media_dir = settings.media_dir();
-    tauri::async_runtime::spawn_blocking(move || {
+    let report = tauri::async_runtime::spawn_blocking(move || {
         let _guard = crate::gc::lock_clip_mutations();
         let media_root = clips_dir(&media_dir)?;
         let canonical = canonical_media_root(&media_root)?;
@@ -201,20 +245,43 @@ pub async fn delete_clips(
         let bin = ShellRecycleBin::new()?;
         let clips = recycle_clips_unlocked(&canonical, validated, &bin, &mut report)?;
         if !clips.is_empty() {
+            let folders = clips
+                .iter()
+                .flat_map(|bundle| &bundle.files)
+                .filter_map(|(path, _)| path.parent())
+                .map(Path::to_owned)
+                .collect();
             let token = uuid::Uuid::new_v4().to_string();
             report.undo_token = Some(token.clone());
-            *PENDING_DELETION
+            let replaced = PENDING_DELETION
                 .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Some(PendingDeletion {
-                token,
-                expires: Instant::now() + UNDO_LIFETIME,
-                clips,
-            });
+                .unwrap_or_else(|error| error.into_inner())
+                .replace(PendingDeletion {
+                    token,
+                    expires: Instant::now() + UNDO_LIFETIME,
+                    clips,
+                    root: canonical,
+                    folders,
+                });
+            if let Some(replaced) = replaced {
+                sweep_finished_deletion_unlocked(replaced);
+            }
         }
-        Ok(report)
+        Ok::<_, String>(report)
     })
     .await
-    .map_err(|error| format!("delete clips task: {error}"))?
+    .map_err(|error| format!("delete clips task: {error}"))??;
+    if let Some(token) = report.undo_token.clone() {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(UNDO_LIFETIME).await;
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _guard = crate::gc::lock_clip_mutations();
+                expire_undo_unlocked(&token);
+            })
+            .await;
+        });
+    }
+    Ok(report)
 }
 
 #[derive(Default, serde::Serialize)]
@@ -229,28 +296,26 @@ pub struct UndoDeleteReport {
 pub async fn undo_delete(token: String) -> Result<UndoDeleteReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = crate::gc::lock_clip_mutations();
+        expire_undo_unlocked(&token);
         let mut state = PENDING_DELETION
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if state
-            .as_ref()
-            .is_some_and(|pending| Instant::now() > pending.expires)
-        {
-            *state = None;
-        }
-        if state.as_ref().is_none_or(|pending| pending.token != token) {
+        let Some(pending) = state.as_ref().filter(|pending| pending.token == token) else {
             return Err(
                 "Undo has expired. Restore your files from the Windows Recycle Bin.".into(),
             );
-        }
+        };
         let bin = ShellRecycleBin::new()?;
-        let pending = state.take().expect("validated undo token");
-        drop(state);
         let mut report = UndoDeleteReport::default();
-        for clip in pending.clips {
+        for clip in &pending.clips {
             let restored = restore_clip(&bin, clip.clip_files());
             report.restored_clips += usize::from(restored.media_restored);
             report.failures.extend(restored.failures);
+        }
+        if report.failures.is_empty() {
+            let completed = state.take().expect("validated pending deletion");
+            drop(state);
+            sweep_finished_deletion_unlocked(completed);
         }
         Ok(report)
     })
@@ -262,6 +327,39 @@ pub async fn undo_delete(token: String) -> Result<UndoDeleteReport, String> {
 mod tests {
     use super::*;
     use clipline_test_utils::TestDir;
+
+    #[test]
+    fn quota_gc_can_delete_the_last_clip_without_removing_the_pending_undo_folder() {
+        let dir = TestDir::new("clipline-library", "pending-undo-quota");
+        let remaining = dir.write("2026-12-09 13-10/remaining.mp4", 32);
+        clipline_storage::ensure_clip_owned(&remaining).unwrap();
+        let metadata = dir.write("2026-12-09 13-10/clipline-session.json", 7);
+        let session = remaining.parent().unwrap().canonicalize().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        {
+            let _guard = crate::gc::lock_clip_mutations();
+            *PENDING_DELETION.lock().unwrap() = Some(PendingDeletion {
+                token: "pending-undo-quota".into(),
+                expires: Instant::now() + UNDO_LIFETIME,
+                clips: Vec::new(),
+                root: root.clone(),
+                folders: HashSet::from([session.clone()]),
+            });
+        }
+        let gc = crate::gc::enforce_quota_with_clip_policy(dir.path(), Some(0), None);
+        let preserved_metadata = metadata.is_file();
+        {
+            let _guard = crate::gc::lock_clip_mutations();
+            PENDING_DELETION.lock().unwrap().as_mut().unwrap().expires = Instant::now();
+            expire_undo_unlocked("stale-token");
+            assert_eq!(metadata.is_file(), preserved_metadata);
+            expire_undo_unlocked("pending-undo-quota");
+        }
+        assert_eq!(gc.unwrap().deleted_clips, 1);
+        assert!(!remaining.exists());
+        assert!(preserved_metadata, "Undo still needs the original session metadata");
+        assert!(!session.exists(), "the folder is swept when Undo expires");
+    }
 
     struct DirectoryBin(PathBuf);
 

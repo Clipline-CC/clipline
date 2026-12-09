@@ -54,7 +54,9 @@ pub fn enforce_quota_with_policy(
     )
 }
 
-fn enforce_quota_with_policy_and_cleanup(
+/// Like [`enforce_quota_with_policy`], with caller-controlled cleanup of the
+/// parent of each removed clip. Skipping parent cleanup still frees clip bytes.
+pub fn enforce_quota_with_policy_and_cleanup(
     dir: &Path,
     quota_bytes: Option<u64>,
     protect: Option<&Path>,

@@ -54,7 +54,13 @@ fn enforce_quota_with_clip_policy_using(
     policy: impl Fn(&Path) -> clipline_storage::ClipGcPolicy,
 ) -> io::Result<clipline_storage::GcReport> {
     let _guard = lock_clip_mutations();
-    let report = clipline_storage::enforce_quota_with_policy(dir, quota_bytes, protect, policy)?;
+    let report = clipline_storage::enforce_quota_with_policy_and_cleanup(
+        dir,
+        quota_bytes,
+        protect,
+        policy,
+        library::cleanup_session_after_clip_unlocked,
+    )?;
     for error in &report.cleanup_errors {
         tracing::warn!(event = "storage_session_cleanup_failed", error);
     }
