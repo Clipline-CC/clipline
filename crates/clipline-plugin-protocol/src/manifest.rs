@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 
+use semver::Version;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{reserved_built_in_id, validate_plugin_id, CS2_ID};
+use crate::ids::{reserved_built_in_id, validate_plugin_id, CS2_ID, VALORANT_ID};
 use crate::presentation::{HostPresentationCapabilities, PluginTrust, PresentationManifest};
 use crate::urls::{
     normalize_assets_subtree_path, normalize_https_origin, normalize_relative_asset_path,
@@ -14,8 +15,28 @@ use crate::urls::{
 pub const GAME_PROFILE_SCHEMA_VERSION: u32 = 1;
 pub const CS2_GSI_EVENT_SOURCE: &str = "cs2_gsi";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CanonicalTelemetry {
+    Cs2Gsi,
+}
+
+impl CanonicalTelemetry {
+    pub fn from_source(source: &str) -> Result<Self, String> {
+        match source {
+            CS2_GSI_EVENT_SOURCE => Ok(Self::Cs2Gsi),
+            _ => Err(format!("unsupported plugin telemetry source {source:?}")),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cs2Gsi => CS2_GSI_EVENT_SOURCE,
+        }
+    }
+}
+
 pub fn is_plugin_hosted_event_source(source: &str) -> bool {
-    source == CS2_GSI_EVENT_SOURCE
+    CanonicalTelemetry::from_source(source).is_ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -33,6 +54,8 @@ pub struct WorkerPluginManifest {
     pub schema_version: u32,
     pub id: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_clipline_version: Option<String>,
     pub game_key: String,
     pub game_name: String,
     pub summary: String,
@@ -51,6 +74,45 @@ pub struct WorkerPluginManifest {
 }
 
 impl WorkerPluginManifest {
+    pub fn telemetry(&self) -> Result<CanonicalTelemetry, String> {
+        CanonicalTelemetry::from_source(&self.telemetry_source)
+    }
+
+    pub fn claims_cs2_executable(&self) -> bool {
+        self.executable_names
+            .iter()
+            .any(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"))
+    }
+
+    fn minimum_host_version(&self) -> Result<Option<Version>, String> {
+        self.min_clipline_version
+            .as_deref()
+            .map(|raw| {
+                Version::parse(raw)
+                    .ok()
+                    .filter(|v| v.pre.is_empty() && v.build.is_empty())
+                    .ok_or_else(|| {
+                        format!("invalid min_clipline_version {raw:?}, expected MAJOR.MINOR.PATCH")
+                    })
+            })
+            .transpose()
+    }
+
+    pub fn check_min_clipline_version(&self, host_version: &str) -> Result<(), String> {
+        let Some(minimum) = self.minimum_host_version()? else {
+            return Ok(());
+        };
+        let host = Version::parse(host_version)
+            .map_err(|err| format!("invalid Clipline host version {host_version:?}: {err}"))?;
+        if host.cmp_precedence(&minimum).is_lt() {
+            return Err(format!(
+                "plugin {:?} requires Clipline {minimum} or later (running {host}). Update Clipline or install a compatible plugin version.",
+                self.id
+            ));
+        }
+        Ok(())
+    }
+
     pub fn from_json(
         json: &str,
         trust: PluginTrust,
@@ -85,6 +147,7 @@ impl WorkerPluginManifest {
         if self.version.trim().is_empty() {
             return Err("worker plugin version is required".into());
         }
+        self.minimum_host_version()?;
         if self.game_name.trim().is_empty() {
             return Err("worker plugin game_name is required".into());
         }
@@ -98,20 +161,39 @@ impl WorkerPluginManifest {
                 "worker plugin executable_names must contain at least one non-empty exe".into(),
             );
         }
-        if !is_plugin_hosted_event_source(&self.telemetry_source) {
-            return Err(format!(
-                "unsupported plugin telemetry source {:?}",
-                self.telemetry_source
-            ));
-        }
-        if trust == PluginTrust::LocalUnreviewed
-            && self.telemetry_source == CS2_GSI_EVENT_SOURCE
-            && self.game_key != CS2_ID
-        {
-            return Err(format!(
-                "local plugin {:?} using telemetry_source {:?} must declare game_key {:?}",
-                self.id, CS2_GSI_EVENT_SOURCE, CS2_ID
-            ));
+        let telemetry = self.telemetry()?;
+        if trust == PluginTrust::LocalUnreviewed {
+            match reserved_built_in_id(&self.game_key) {
+                None => {}
+                Some(CS2_ID)
+                    if telemetry == CanonicalTelemetry::Cs2Gsi && self.claims_cs2_executable() => {}
+                Some(VALORANT_ID)
+                    if matches!(self.executable_names.as_slice(),
+                        [exe] if exe.eq_ignore_ascii_case("VALORANT-Win64-Shipping.exe")) => {}
+                Some(CS2_ID) => {
+                    return Err(
+                        "reserved game_key \"cs2\" requires cs2_gsi telemetry and cs2.exe in executable_names".into(),
+                    );
+                }
+                Some(VALORANT_ID) => {
+                    return Err(
+                        "reserved game_key \"valorant\" requires exactly VALORANT-Win64-Shipping.exe in executable_names".into(),
+                    );
+                }
+                Some(key) => {
+                    return Err(format!(
+                        "local plugin game_key {key:?} is reserved for a built-in game"
+                    ));
+                }
+            }
+            if telemetry == CanonicalTelemetry::Cs2Gsi && self.game_key != CS2_ID {
+                return Err(format!(
+                    "local plugin {:?} using telemetry_source {:?} must declare game_key {:?}",
+                    self.id,
+                    telemetry.as_str(),
+                    CS2_ID
+                ));
+            }
         }
         if normalize_relative_asset_path(&self.entry).is_none() {
             return Err(format!("invalid worker plugin entry path {:?}", self.entry));
@@ -150,6 +232,7 @@ mod tests {
             schema_version: 1,
             id: id.into(),
             version: "0.1.0".into(),
+            min_clipline_version: None,
             game_key: game_key.into(),
             game_name: "Counter-Strike 2".into(),
             summary: "Volunteer CS2 tracker".into(),
@@ -184,6 +267,93 @@ mod tests {
             .validate(PluginTrust::LocalUnreviewed, &caps)
             .expect_err("cs2_gsi local plugin must require game_key == cs2");
         assert!(err.contains("game_key"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn legacy_cs2_source_has_a_canonical_telemetry_value() {
+        let manifest = sample_local_manifest("my_cs2_tracker", CS2_ID);
+        let telemetry = manifest.telemetry().unwrap();
+        assert_eq!(telemetry, CanonicalTelemetry::Cs2Gsi);
+        assert_eq!(telemetry.as_str(), "cs2_gsi");
+    }
+
+    #[test]
+    fn local_manifest_rejects_spoofed_reserved_game_keys() {
+        let caps = HostPresentationCapabilities::none_for_local();
+        for (game_key, exes) in [
+            (OSU_ID, vec!["osu!.exe"]),
+            (LEAGUE_OF_LEGENDS_ID, vec!["League of Legends.exe"]),
+            (CS2_ID, vec!["fake_cs2.exe"]),
+            (VALORANT_ID, vec!["fake_valorant.exe"]),
+            (
+                VALORANT_ID,
+                vec!["VALORANT-Win64-Shipping.exe", "extra.exe"],
+            ),
+        ] {
+            let mut manifest = sample_local_manifest("local_tracker", game_key);
+            manifest.executable_names = exes.into_iter().map(String::from).collect();
+            let error = manifest
+                .validate(PluginTrust::LocalUnreviewed, &caps)
+                .unwrap_err();
+            assert!(
+                error.contains("reserved") && error.contains(game_key),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_cs2_game_key_requires_canonical_telemetry_and_the_game_executable() {
+        let caps = HostPresentationCapabilities::none_for_local();
+        let mut manifest = sample_local_manifest("my_cs2_tracker", CS2_ID);
+        manifest.executable_names = vec!["launcher.exe".into(), "CS2.EXE".into()];
+        assert!(manifest
+            .validate(PluginTrust::LocalUnreviewed, &caps)
+            .is_ok());
+        manifest.telemetry_source = "other_source".into();
+        assert!(manifest
+            .validate(PluginTrust::LocalUnreviewed, &caps)
+            .is_err());
+    }
+
+    #[test]
+    fn min_clipline_version_requires_strict_major_minor_patch() {
+        let caps = HostPresentationCapabilities::none_for_local();
+        let mut manifest = sample_local_manifest("my_cs2_tracker", CS2_ID);
+        for invalid in [
+            "",
+            "1.2",
+            "1.2.3.4",
+            "v1.2.3",
+            "01.2.3",
+            "1.2.3-beta",
+            "1.2.3+build",
+            " 1.2.3",
+        ] {
+            manifest.min_clipline_version = Some(invalid.into());
+            let error = manifest
+                .validate(PluginTrust::LocalUnreviewed, &caps)
+                .unwrap_err();
+            assert!(error.contains("min_clipline_version"), "{error}");
+        }
+    }
+
+    #[test]
+    fn min_clipline_version_accepts_equal_or_newer_hosts_and_explains_rejection() {
+        let mut manifest = sample_local_manifest("my_cs2_tracker", CS2_ID);
+        manifest.min_clipline_version = Some("1.2.10".into());
+        for host in ["1.2.10", "1.10.0", "2.0.0", "1.2.10+build"] {
+            assert!(manifest.check_min_clipline_version(host).is_ok(), "{host}");
+        }
+        for host in ["1.2.9", "1.2.10-beta"] {
+            let error = manifest.check_min_clipline_version(host).unwrap_err();
+            assert!(
+                error.contains("1.2.10")
+                    && error.contains(host)
+                    && error.contains("Update Clipline"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

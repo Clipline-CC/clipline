@@ -224,7 +224,7 @@ async fn dismiss_drops_only_that_candidate_and_is_idempotent() {
     let first = stage_github_install_with(&state, URL, fetch_ok(staged("1.0.0")))
         .await
         .unwrap();
-    let other = test_staged_package("other_plugin", 12, "1.0.0", &["other.exe"]);
+    let other = test_staged_package("other_plugin", 12, "1.0.0", &["cs2.exe"]);
     let second = stage_github_install_with(&state, "acme/other", fetch_ok(other))
         .await
         .unwrap();

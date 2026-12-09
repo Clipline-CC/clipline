@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use clipline_capture::windows::CapturableWindow;
 use clipline_events::GameId;
+use clipline_plugin_protocol::CanonicalTelemetry;
 use serde::{Deserialize, Serialize};
 
 use crate::markers::MarkerSource;
@@ -22,8 +23,7 @@ use crate::settings::{
 };
 
 pub use clipline_plugin_protocol::manifest::{
-    is_plugin_hosted_event_source, WorkerPluginManifest, CS2_GSI_EVENT_SOURCE,
-    GAME_PROFILE_SCHEMA_VERSION,
+    is_plugin_hosted_event_source, WorkerPluginManifest, GAME_PROFILE_SCHEMA_VERSION,
 };
 pub use clipline_plugin_protocol::presentation::{
     HostPresentationCapabilities, PluginTrust, PresentationManifest,
@@ -541,11 +541,9 @@ fn worker_manifest_to_profile_manifest(
     icon_data_url: Option<String>,
 ) -> Result<GameProfileManifest, String> {
     let is_local = trust == PluginTrust::LocalUnreviewed;
-    let claims_cs2_exe = manifest
-        .executable_names
-        .iter()
-        .any(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"));
-    let touches_cs2 = claims_cs2_exe || manifest.telemetry_source == CS2_GSI_EVENT_SOURCE;
+    let telemetry = manifest.telemetry()?;
+    let claims_cs2_exe = manifest.claims_cs2_executable();
+    let touches_cs2 = claims_cs2_exe || telemetry == CanonicalTelemetry::Cs2Gsi;
 
     // Host-enforced defaults for local plugins:
     // - Always default to disabled (ignoring manifest `default_enabled: true`).
@@ -572,7 +570,10 @@ fn worker_manifest_to_profile_manifest(
     // external plugins that actually claim `cs2.exe` (and therefore receive
     // live CS2 GSI events) get the host Setup tab, enable prompt, and status.
     let is_first_party_worker = trust == PluginTrust::BundledFirstParty;
-    let presentation = if !is_first_party_worker && claims_cs2_exe {
+    let presentation = if !is_first_party_worker
+        && telemetry == CanonicalTelemetry::Cs2Gsi
+        && claims_cs2_exe
+    {
         Some(inject_host_cs2_setup_presentation(
             manifest.presentation.clone(),
         ))
@@ -599,7 +600,7 @@ fn worker_manifest_to_profile_manifest(
             reject_title_contains: Vec::new(),
             require_title_contains: Vec::new(),
         },
-        event_source: Some(manifest.telemetry_source.clone()),
+        event_source: Some(telemetry.as_str().into()),
         presentation: manifest.presentation.clone(),
     };
     // Validate structural profile invariants against the un-injected presentation.
@@ -750,6 +751,7 @@ fn filter_worker_plugins(
 fn worker_package_profile(pkg: &WorkerPluginPackage) -> Result<GameProfileManifest, String> {
     let caps = pkg.capabilities();
     pkg.manifest.validate(pkg.trust, &caps)?;
+    pkg.manifest.check_min_clipline_version(env!("CARGO_PKG_VERSION"))?;
     let icon_data_url = pkg
         .manifest
         .assets

@@ -807,6 +807,9 @@ pub(crate) fn extract_plugin_from_zip_bytes(
         &HostPresentationCapabilities::none_for_local(),
     )
     .map_err(GithubPluginError::InvalidPlugin)?;
+    manifest
+        .check_min_clipline_version(env!("CARGO_PKG_VERSION"))
+        .map_err(GithubPluginError::InvalidPlugin)?;
 
     let entry_rel_path = normalize_relative_asset_path(&manifest.entry).ok_or_else(|| {
         GithubPluginError::InvalidPlugin(format!(
@@ -1815,6 +1818,19 @@ mod tests {
             ZipEntry::file("repo-main/bb.js".into(), ENTRY_JS.as_bytes().to_vec()),
         ]);
         replace_equal_length(&archive, b"repo-main/bb.js", b"repo-main/aa.js")
+    }
+
+    #[test]
+    fn staging_rejects_a_plugin_requiring_a_newer_clipline() {
+        let mut manifest = sample_manifest("clipline_cs2");
+        manifest["min_clipline_version"] = json!("999.0.0");
+        let archive = build_zip(vec![ZipEntry::file(
+            "repo-main/clipline-plugin.json".into(),
+            manifest.to_string().into_bytes(),
+        )]);
+        let error = extract_plugin_from_zip_bytes(&archive).unwrap_err();
+        assert!(matches!(error, GithubPluginError::InvalidPlugin(ref message)
+            if message.contains("999.0.0") && message.contains("Update Clipline")), "{error}");
     }
 
     /// Entries shaped like a GitHub zipball: no directory entries, one wrapper

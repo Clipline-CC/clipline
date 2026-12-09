@@ -36,6 +36,8 @@ pub struct HostPresentationCapabilities {
 }
 
 pub const HOST_RESERVED_CS2_GSI_TAB_ID: &str = "cs2_gsi";
+pub const HOST_RESERVED_PLUGIN_CONNECTION_TAB_ID: &str = "plugin_connection";
+pub const HOST_RESERVED_PLUGIN_LOG_SOURCE_TAB_ID: &str = "plugin_log_source";
 
 impl HostPresentationCapabilities {
     /// Capabilities for any `LocalUnreviewed` plugin: zero native privileges,
@@ -47,7 +49,11 @@ impl HostPresentationCapabilities {
             binding_prefixes: &[],
             allow_review_bindings: false,
             allow_secret_controls: false,
-            reserved_tab_ids: &[HOST_RESERVED_CS2_GSI_TAB_ID],
+            reserved_tab_ids: &[
+                HOST_RESERVED_CS2_GSI_TAB_ID,
+                HOST_RESERVED_PLUGIN_CONNECTION_TAB_ID,
+                HOST_RESERVED_PLUGIN_LOG_SOURCE_TAB_ID,
+            ],
         }
     }
 
@@ -696,6 +702,19 @@ fn validate_settings_control(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_presentation_cannot_claim_host_connection_or_log_source_tabs() {
+        for id in ["plugin_connection", "plugin_log_source"] {
+            let presentation: PresentationManifest = serde_json::from_value(serde_json::json!({
+                "settings_tabs": [{ "id": id, "label": "Spoofed host tab", "controls": [] }]
+            })).unwrap();
+            let error = presentation.validate(
+                "my_cs2", PluginTrust::LocalUnreviewed, &HostPresentationCapabilities::none_for_local(),
+            ).unwrap_err();
+            assert!(error.contains("reserved") && error.contains(id), "{error}");
+        }
+    }
 
     #[test]
     fn local_unreviewed_trust_denies_all_native_privileges_even_with_cs2_id_or_caps() {

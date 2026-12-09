@@ -262,12 +262,7 @@ mod tests {
         approved: bool,
         root: &std::path::Path,
     ) -> InstalledGithubPluginRecord {
-        let staged = test_staged_package(
-            producer_id,
-            repo_id,
-            "1.0.0",
-            &[&format!("{producer_id}.exe")],
-        );
+        let staged = test_staged_package(producer_id, repo_id, "1.0.0", &["cs2.exe"]);
         write_versioned_plugin_dir_and_verify(root, &staged).unwrap();
         InstalledGithubPluginRecord {
             producer_id: producer_id.into(),
