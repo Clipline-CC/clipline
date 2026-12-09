@@ -3,6 +3,8 @@
 // evaluates this file with presentation-core.js in Boa, so both stay DOM-free.
 const PlayerCore = (() => {
   const MIN_TRIM_GAP_S = 0.1;
+  // Float slack when comparing trim spans against MIN_TRIM_GAP_S (1.2 - 1.1 < 0.1).
+  const TRIM_RANGE_EPSILON_S = 1e-6;
   const MARKER_EPSILON_S = 0.05;
   const OVERLAY_HIDE_MS = 2000;
   // The most you can zoom the edit timeline in: the visible window never shrinks
@@ -658,13 +660,19 @@ const PlayerCore = (() => {
     remembered = null,
   } = {}) => {
     const dur = Number(duration);
-    if (!(dur > 0)) return { start: 0, end: 0, source: "playhead" };
+    if (!Number.isFinite(dur) || !(dur > 0)) return { start: 0, end: 0, source: "playhead" };
     if (remembered) {
       const start = Number(remembered.start);
       const end = Number(remembered.end);
-      if (Number.isFinite(start) && Number.isFinite(end)
-          && start >= 0 && start < dur - MIN_TRIM_GAP_S && end - start >= MIN_TRIM_GAP_S) {
-        return { ...resolveTrim(start, end, dur), source: "remembered" };
+      if (Number.isFinite(start) && Number.isFinite(end) && start >= 0) {
+        // Judge the range as it will be shown (clamped to the clip), with a
+        // rounding tolerance so a legal minimum-length range such as
+        // 29.9..30 or 1.1..1.2 is not discarded by float error.
+        const kept = resolveTrim(start, end, dur);
+        if (start < dur - MIN_TRIM_GAP_S + TRIM_RANGE_EPSILON_S && kept.end - kept.start >= MIN_TRIM_GAP_S - TRIM_RANGE_EPSILON_S
+            && end - start >= MIN_TRIM_GAP_S - TRIM_RANGE_EPSILON_S) {
+          return { ...kept, source: "remembered" };
+        }
       }
     }
     const here = Number.isFinite(Number(playhead)) ? clampTime(Number(playhead), dur) : 0;

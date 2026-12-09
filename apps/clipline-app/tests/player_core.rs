@@ -7583,6 +7583,38 @@ fn trim_entry_range_keeps_a_range_the_user_already_made() {
 }
 
 #[test]
+fn trim_entry_range_keeps_minimum_length_ranges_at_the_clip_end_and_through_float_rounding() {
+    let mut ctx = player_core_context();
+    fn range(ctx: &mut Context, args: &str) -> String {
+        eval_json(ctx, &format!("PlayerCore.trimEntryRange({args})"))
+    }
+    // The smallest legal range flush with the end of the clip (29.9 is not < 29.9).
+    assert_eq!(
+        range(&mut ctx, "{duration: 30, playhead: 5, markers: [], remembered: {start: 29.9, end: 30}}"),
+        r#"{"start":29.9,"end":30,"source":"remembered"}"#
+    );
+    // 1.2 - 1.1 is 0.0999999999999999 in floats; it is still a 0.1 s range.
+    assert_eq!(
+        range(&mut ctx, "{duration: 30, playhead: 5, markers: [], remembered: {start: 1.1, end: 1.2}}"),
+        r#"{"start":1.1,"end":1.2,"source":"remembered"}"#
+    );
+    // Genuinely too short, or starting at/after the end, is still ignored.
+    assert_eq!(
+        range(&mut ctx, "{duration: 30, playhead: 5, markers: [], remembered: {start: 1, end: 1.05}}"),
+        r#"{"start":0,"end":20,"source":"playhead"}"#
+    );
+    assert_eq!(
+        range(&mut ctx, "{duration: 30, playhead: 5, markers: [], remembered: {start: 30, end: 31}}"),
+        r#"{"start":0,"end":20,"source":"playhead"}"#
+    );
+    // Non-finite durations are not a clip.
+    assert_eq!(
+        range(&mut ctx, "{duration: Infinity, playhead: 5, markers: []}"),
+        r#"{"start":0,"end":0,"source":"playhead"}"#
+    );
+}
+
+#[test]
 fn marker_clusters_group_markers_that_would_overlap_on_the_timeline() {
     let mut ctx = player_core_context();
     fn clusters(ctx: &mut Context, markers: &str, view: &str) -> String {
