@@ -11453,3 +11453,20 @@ fn settings_shell_is_fixed_height_with_six_merged_tabs() {
     assert!(css_decl_value(warning, "text-shadow").is_none());
     assert!(css.contains(".settings-discard-warning::before"));
 }
+
+#[test]
+fn compact_review_layout_keeps_the_picture_large_at_the_minimum_window() {
+    let css = styles_css();
+    let narrow = &css[css.find("@media (max-width: 980px) {\n  .review-body {").expect("980px review block")..];
+    let narrow = &narrow[..narrow.find("\n.stage-frame {").expect("end of 980px block")];
+    // The events strip is sized to its cards (capped), with the title beside them.
+    assert!(narrow.contains("grid-template-rows: minmax(0, 1fr) minmax(0, auto)"));
+    assert!(!narrow.contains("minmax(112px, 22vh)"), "the strip must not reserve a fixed 22vh");
+    assert!(narrow.contains("grid-template-columns: auto minmax(0, 1fr)"), "title and cards share one row");
+    assert!(narrow.contains("max-height: max(112px, 22vh)"));
+    // The transport tightens up at a small picture so it stays a single row.
+    let compact = &css[css.find("@container stage (max-width: 520px)").expect("compact transport query")..];
+    let compact = &compact[..compact.find("\n}\n").unwrap()];
+    assert!(compact.contains(".transport button { width: 30px; height: 30px; padding: 6px; }"));
+    assert!(compact.contains("#rate-select { width: 64px;"));
+}
