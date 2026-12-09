@@ -461,7 +461,7 @@
 .first-run-mic-test > span,
 .first-run-detected-actions > span {
   color: var(--muted);
-  font: 11px/1.35 var(--font-mono);
+  font: 12px/1.35 var(--font-mono);
 }
 
 .first-run-check {
@@ -2155,7 +2155,7 @@ body.window-unfocused .rail-game.active::before {
   height: 6px;
   border-radius: 999px;
   background: var(--accent);
-  box-shadow: 0 0 10px rgba(var(--accent-rgb), 0.95);
+  box-shadow: 0 0 0 2px var(--panel);
 }
 
 .settings-body {
@@ -2213,7 +2213,7 @@ button.primary.settings-save-glow::after {
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
-  box-shadow: 0 0 0 1px rgba(var(--ok-rgb), 0.8), 0 0 24px rgba(var(--accent-rgb), 0.95);
+  box-shadow: 0 0 0 1px rgba(var(--ok-rgb), 0.8), 0 0 0 4px rgba(var(--accent-rgb), 0.4);
   animation: settings-save-glow 900ms ease-in-out infinite alternate;
 }
 
@@ -2323,7 +2323,7 @@ button.primary.settings-save-glow::after {
   border-color: rgba(var(--ok-rgb), 0.38);
   border-radius: 8px;
   background: rgba(var(--accent-rgb), 0.08);
-  box-shadow: 0 0 0 1px rgba(var(--ok-rgb), 0.24), 0 0 18px rgba(var(--accent-rgb), 0.2);
+  box-shadow: 0 0 0 1px rgba(var(--ok-rgb), 0.24);
 }
 
 .setting-info { display: grid; gap: 3px; min-width: 0; }
@@ -4409,7 +4409,6 @@ button.primary.settings-save-glow::after {
   height: 3px;
   border-radius: 999px;
   background: var(--accent);
-  box-shadow: 0 0 10px rgba(var(--accent-rgb), .7);
 }
 .game-event-rail .group-clip-row.drag-before::before { top: -7px; }
 .game-event-rail .group-clip-row.drag-after::after { bottom: -7px; }
@@ -5407,7 +5406,7 @@ button.primary.settings-save-glow::after {
 }
 
 /* Brief accent glow when a scrub/trim drag locks onto a snap target. */
-.snapped { box-shadow: 0 0 0 2px var(--accent), 0 0 8px var(--accent); }
+.snapped { box-shadow: 0 0 0 2px var(--accent); }
 
 /* ---- stage overlay transport ---- */
 .stage-overlay {
