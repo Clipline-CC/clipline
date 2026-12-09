@@ -128,8 +128,8 @@ impl Rect {
         };
         let x = (snap(roi.x * width) as usize).min(width as usize - 1);
         let y = (snap(roi.y * height) as usize).min(height as usize - 1);
-        let right = snap((roi.x + roi.w) * width).ceil() as usize;
-        let bottom = snap((roi.y + roi.h) * height).ceil() as usize;
+        let right = (snap((roi.x + roi.w) * width).ceil() as usize).min(width as usize);
+        let bottom = (snap((roi.y + roi.h) * height).ceil() as usize).min(height as usize);
         Self {
             x,
             y,
