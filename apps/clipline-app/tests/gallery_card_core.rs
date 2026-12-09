@@ -234,3 +234,29 @@ fn a_date_titled_card_does_not_repeat_the_clock_time_on_line_two() {
         "15:00 · 1.8 GB"
     );
 }
+
+#[test]
+fn line_two_keeps_a_facet_that_only_appears_inside_another_word_of_the_title() {
+    let mut ctx = context();
+    for (title, facet) in [
+        ("Dust II", "T"),
+        ("Train", "T"),
+        ("Clutch", "T"),
+        ("Victory", "CT"),
+        ("3K · Mirage", "CT"),
+    ] {
+        assert_eq!(
+            eval(
+                &mut ctx,
+                &format!("GalleryCardCore.metaLine({{ time: '', title: '{title}', parts: ['0:30', '{facet}'] }})")
+            ),
+            format!("0:30 · {facet}"),
+            "{title} must not hide the {facet} facet"
+        );
+    }
+    // A real repeat is still dropped, whole-word and case-insensitively.
+    assert_eq!(
+        eval(&mut ctx, "GalleryCardCore.metaLine({ time: '', title: 'Dust II · T', parts: ['0:30', 't', 'Dust II'] })"),
+        "0:30"
+    );
+}

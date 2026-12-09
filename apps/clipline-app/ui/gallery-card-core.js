@@ -116,6 +116,22 @@ var GalleryCardCore = (() => {
     return { title: fallback || preview || stem, source: "date" };
   };
 
+  const WORD_CHAR = /[\p{L}\p{N}]/u;
+
+  // True when `needle` appears in `haystack` as whole words, so a one-letter
+  // facet like "T" is not "found" inside "Dust II" or "Train".
+  const containsWhole = (haystack, needle) => {
+    let from = 0;
+    for (;;) {
+      const at = haystack.indexOf(needle, from);
+      if (at < 0) return false;
+      const before = at === 0 ? "" : haystack[at - 1];
+      const after = haystack[at + needle.length] || "";
+      if (!WORD_CHAR.test(before) && !WORD_CHAR.test(after)) return true;
+      from = at + 1;
+    }
+  };
+
   // Line 2 always opens with the time so truncation eats the tail, not the date.
   const metaLine = ({ time = "", title = "", parts = [] } = {}) => {
     const haystack = text(title).toLowerCase();
@@ -125,7 +141,7 @@ var GalleryCardCore = (() => {
       const part = text(raw);
       if (!part) continue;
       const key = part.toLowerCase();
-      if (seen.has(key) || (haystack && haystack.includes(key) && part !== text(time))) continue;
+      if (seen.has(key) || (haystack && containsWhole(haystack, key) && part !== text(time))) continue;
       seen.add(key);
       out.push(part);
     }
