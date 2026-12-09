@@ -443,7 +443,7 @@ impl PluginMarkerLog {
                     }
                 }
                 PluginLogOp::UpsertMarker(upsert) => {
-                    let (existing, t_s) = match upsert.t_recording_s {
+                    let (owning_idx, existing_pos, t_s) = match upsert.t_recording_s {
                         Some(worker_t_s) => {
                             let Ok(t_s) = validate_recording_time(
                                 Some(worker_t_s),
@@ -457,10 +457,12 @@ impl PluginMarkerLog {
                                 continue;
                             }
                             // Match-local IDs (e.g. CS2 `round_start-1`) repeat
-                            // across matches: scope timestamped upserts to the
-                            // match whose span owns `t_s` (or the open active
-                            // match when `t_s` falls outside closed spans) so a
-                            // new match never overwrites an earlier match's marker.
+                            // across matches: scope timestamped upserts (both
+                            // lookup and insertion) to the match whose span owns
+                            // `t_s` (or the open active match when `t_s` falls
+                            // outside closed spans) so a new match never
+                            // overwrites an earlier match's marker and a late
+                            // backdated marker in a closed match stays deduped.
                             let owning_idx = self
                                 .matches
                                 .iter()
@@ -474,20 +476,27 @@ impl PluginMarkerLog {
                                         .is_some_and(|record| record.ended_at_s.is_none())
                                         .then(|| self.matches.len() - 1)
                                 });
-                            let existing = owning_idx.and_then(|idx| {
+                            let existing_pos = owning_idx.and_then(|idx| {
                                 self.matches[idx]
                                     .markers
-                                    .iter_mut()
-                                    .find(|m| m.id == upsert.id)
+                                    .iter()
+                                    .position(|m| m.id == upsert.id)
+                                    .map(|marker_idx| (idx, marker_idx))
                             });
-                            (existing, t_s)
+                            (owning_idx, existing_pos, t_s)
                         }
                         None => {
-                            let existing = self.matches.iter_mut().rev().find_map(|record| {
-                                record.markers.iter_mut().find(|m| m.id == upsert.id)
-                            });
-                            let t_s = match existing.as_deref() {
-                                Some(marker) => marker.t_s,
+                            let existing_pos = self.matches.iter().enumerate().rev().find_map(
+                                |(idx, record)| {
+                                    record
+                                        .markers
+                                        .iter()
+                                        .position(|m| m.id == upsert.id)
+                                        .map(|marker_idx| (idx, marker_idx))
+                                },
+                            );
+                            let t_s = match existing_pos {
+                                Some((idx, marker_idx)) => self.matches[idx].markers[marker_idx].t_s,
                                 None => {
                                     let Ok(t_s) = validate_recording_time(
                                         None,
@@ -503,10 +512,11 @@ impl PluginMarkerLog {
                             if self.retained_from_s.is_some_and(|floor| t_s < floor) {
                                 continue;
                             }
-                            (existing, t_s)
+                            (None, existing_pos, t_s)
                         }
                     };
-                    if let Some(existing) = existing {
+                    if let Some((idx, marker_idx)) = existing_pos {
+                        let existing = &mut self.matches[idx].markers[marker_idx];
                         existing.t_s = t_s;
                         existing.kind = upsert.kind.clone();
                         apply_opt_update(&mut existing.label_override, &upsert.label_override);
@@ -524,7 +534,11 @@ impl PluginMarkerLog {
                             existing.estimated = estimated;
                         }
                     } else {
-                        self.ensure_active_match(t_s).markers.push(PluginMarker {
+                        let target_match = match owning_idx {
+                            Some(idx) => &mut self.matches[idx],
+                            None => self.ensure_active_match(t_s),
+                        };
+                        target_match.markers.push(PluginMarker {
                             id: upsert.id.clone(),
                             t_s,
                             kind: upsert.kind.clone(),
@@ -1258,6 +1272,29 @@ mod tests {
         let snapshot = log.snapshot_plugin_data(10.0, 100.0, false).unwrap();
         let times: Vec<f64> = snapshot.markers.iter().map(|m| m.t_s).collect();
         assert_eq!(times, vec![5.0, 85.0]);
+    }
+
+    #[test]
+    fn repeated_backdated_upsert_for_closed_match_dedupes_in_owning_match() {
+        let mut log = PluginMarkerLog::new(cs2_meta());
+        log.apply_ops(&[PluginLogOp::StartMatch], 0.0, 0.0, 0.0);
+        log.apply_ops(&[PluginLogOp::EndMatch], 60.0, 60.0, 0.0);
+        log.apply_ops(&[PluginLogOp::StartMatch], 70.0, 70.0, 0.0);
+
+        let mut initial = sample_marker_upsert("kill-42", Some(59.0), 5, true);
+        initial.label_override = FieldUpdate::Set("Initial".into());
+        log.apply_ops(&[PluginLogOp::UpsertMarker(initial)], 71.0, 71.0, 0.0);
+
+        let mut refined = sample_marker_upsert("kill-42", Some(59.0), 8, true);
+        refined.label_override = FieldUpdate::Set("Refined".into());
+        log.apply_ops(&[PluginLogOp::UpsertMarker(refined)], 72.0, 72.0, 0.0);
+
+        let snapshot = log.snapshot_plugin_data(50.0, 75.0, false).unwrap();
+        assert_eq!(snapshot.markers.len(), 1);
+        assert_eq!(snapshot.markers[0].id, "kill-42");
+        assert_eq!(snapshot.markers[0].t_s, 9.0);
+        assert_eq!(snapshot.markers[0].label_override.as_deref(), Some("Refined"));
+        assert_eq!(snapshot.markers[0].importance, 8);
     }
 
     #[test]
