@@ -95,26 +95,47 @@ async function exportPlayClip() {
 const DEFAULT_DELETE_CONFIRM_TITLE = $("confirm-title").textContent;
 
 // In-app modal — the native browser prompt renders "tauri.localhost says".
-function confirmDelete(name) {
-  return confirmDeleteDialog("Delete this clip?", name);
+function confirmBulkDelete(clips) {
+  const count = clips.length;
+  return confirmDeleteDialog(`Delete ${plural(count, "clip")}?`, {
+    clip: count === 1 ? clips[0] : null,
+    favoriteCount: clips.filter((clip) => clip.favorite).length,
+  });
 }
 
-function confirmBulkDelete(count) {
-  return confirmDeleteDialog(`Delete ${count} clips?`, "This cannot be undone.");
-}
-
-function confirmDeleteDialog(title, detail) {
+function confirmDeleteDialog(title, { detail = "", clip = null, favoriteCount = 0 } = {}) {
   const dlg = $("confirm-dialog");
   if (dlg.open) return Promise.resolve(false);
   return new Promise((resolve) => {
     const titleEl = $("confirm-title");
+    const thumbnail = $("confirm-thumb");
+    const favorite = $("confirm-favorite");
     titleEl.textContent = title;
+    if (clip) {
+      const fallback = clipCardFallbackTitle(clip);
+      detail = clipGalleryCardPreview(clip, clipKind(clip), fallback).title || fallback;
+      const poster = document.createElement("div");
+      poster.className = "card-thumb";
+      poster.style.cssText = thumbGradient(clip);
+      thumbnail.append(poster);
+      void loadCardPoster(clip.path, poster);
+    }
     $("confirm-detail").textContent = detail;
+    favorite.textContent = favoriteCount > 1
+      ? `This includes ${favoriteCount} favorite clips.`
+      : favoriteCount === 1 ? "This includes a favorite clip." : "";
+    favorite.hidden = favoriteCount === 0;
+    let finished = false;
     const finish = (ok) => {
+      if (finished) return;
+      finished = true;
       dlg.removeEventListener("close", onClose);
       dlg.removeEventListener("click", onBackdrop);
+      $("confirm-cancel").onclick = null;
+      $("confirm-accept").onclick = null;
       if (dlg.open) dlg.close();
       titleEl.textContent = DEFAULT_DELETE_CONFIRM_TITLE;
+      thumbnail.replaceChildren();
       resolve(ok);
     };
     const onClose = () => {
@@ -135,9 +156,44 @@ function formatDeletionFailures(failed) {
   return (failed || []).map(([p, m]) => `${p.split(/[\\/]/).pop()}: ${m}`).join("; ");
 }
 
-function deletionNotice(count) {
-  if (count <= 0) return "";
-  return count === 1 ? "deleted 1 clip" : `deleted ${count} clips`;
+let recycleUndoTimer = 0;
+
+function showRecycleUndo(token) {
+  const toast = $("recycle-toast");
+  const message = $("recycle-message");
+  const button = $("recycle-undo");
+  window.clearTimeout(recycleUndoTimer);
+  const hide = () => {
+    toast.hidden = true;
+    message.textContent = "";
+    button.onclick = null;
+  };
+  toast.hidden = false;
+  message.textContent = "Moved to Recycle Bin";
+  recycleUndoTimer = window.setTimeout(hide, 8000);
+  button.onclick = async () => {
+    window.clearTimeout(recycleUndoTimer);
+    hide();
+    try {
+      const failures = await invoke("undo_delete", { token });
+      if (failures.length) {
+        setError(failures.join("\n"), { message: "Some files are still in the Recycle Bin." });
+      } else {
+        setNotice("Restored from Recycle Bin", { transient: true });
+      }
+      await refresh();
+    } catch (error) {
+      setError(error, { message: "Clipline couldn’t undo this delete. Check the Recycle Bin." });
+    }
+  };
+}
+
+async function completeDeletion(report) {
+  clearError();
+  if (report.undo_token) showRecycleUndo(report.undo_token);
+  const failures = formatDeletionFailures(report.failed);
+  if (failures) setError(failures, { message: "Some files couldn’t be moved to the Recycle Bin." });
+  await applyDeletion(report.deleted);
 }
 
 async function applyDeletion(removedPaths) {
@@ -301,15 +357,15 @@ async function installPendingUpdate() {
 async function deleteClip(path = currentClip && currentClip.path) {
   if (currentClip && currentClip.path === path && isCloudOnlyReviewClip(currentClip)) return;
   if (!path) return;
-  const name = path.split(/[\\/]/).pop();
-  if (!(await confirmDelete(name))) return;
+  const clip = clipsCache.find((candidate) => PlayerCore.sameClipPath(candidate.path, path));
+  if (!clip) return;
+  if (!(await confirmDeleteDialog("Delete this clip?", {
+    clip, favoriteCount: Number(Boolean(clip.favorite)),
+  }))) return;
   try {
-    await invoke("delete_clip", { path });
-    await applyDeletion([path]);
-    setNotice("clip deleted", { transient: true });
-    clearError();
+    await completeDeletion(await invoke("delete_clip", { path }));
   } catch (e) {
-    setError(e);
+    setError(e, { message: "Clipline couldn’t move this clip to the Recycle Bin." });
   }
 }
 

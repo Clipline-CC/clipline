@@ -552,19 +552,20 @@ async function deleteOpenGroup() {
   const group = activeGroup();
   if (!group) return;
   const count = group.members.length;
+  const generated = clipsCache.filter((clip) =>
+    groupNameKey(clip.source_group) === groupNameKey(group.name));
+  const clips = [...group.members, ...generated];
   if (!(await confirmDeleteDialog(
     `Delete group “${group.name}”?`,
-    `This deletes all ${count} clip${count === 1 ? "" : "s"} in the group.`,
+    {
+      detail: `This removes all ${plural(count, "clip")} in the group.`,
+      favoriteCount: clips.filter((clip) => clip.favorite).length,
+    },
   ))) return;
   try {
-    const generated = clipsCache.filter((clip) =>
-      groupNameKey(clip.source_group) === groupNameKey(group.name));
-    const paths = [...group.members, ...generated].map((clip) => clip.path);
+    const paths = clips.map((clip) => clip.path);
     const report = await invoke("delete_clips", { paths });
-    await applyDeletion(report.deleted);
-    const notice = deletionNotice(report.deleted.length);
-    if (notice) setNotice(notice, { transient: true });
-    setError(formatDeletionFailures(report.failed));
+    await completeDeletion(report);
   } catch (error) {
     setError(String(error));
   }

@@ -346,6 +346,11 @@ function observePoster(path, thumb) {
   posterObserver.observe(thumb);
 }
 
+function clipCardFallbackTitle(clip) {
+  const when = new Date(clip.modified_unix * 1000);
+  return formatClipTitle(when.getMonth(), when.getDate(), when.getHours(), when.getMinutes());
+}
+
 function clipCard(c) {
   const el = document.createElement("article");
   const selected = selectedClipPaths.has(GalleryWindowCore.clipPathKey(c.path));
@@ -359,14 +364,12 @@ function clipCard(c) {
     && ["queued", "uploading", "processing", "retrying"].includes(cloudRecord.upload_status);
 
   const kind = clipKind(c);
-  const when = new Date(c.modified_unix * 1000);
   const markers = clipMarkers(c);
   const presentation = pluginPresentationForClip(c);
   const duration = Number.isFinite(c.duration_s)
     ? c.duration_s
     : (c.markers ? c.markers.duration_s : NaN);
-  const fallbackTitle = formatClipTitle(
-    when.getMonth(), when.getDate(), when.getHours(), when.getMinutes());
+  const fallbackTitle = clipCardFallbackTitle(c);
   const cardPreview = clipGalleryCardPreview(c, kind, fallbackTitle);
   const cardTitleUsesSummary = cardPreview.titleSource === "summary";
   const cardTitle = cardPreview.title || fallbackTitle;

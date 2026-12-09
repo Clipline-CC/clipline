@@ -1086,12 +1086,7 @@ mod stale_worker_tests {
 
             let current_clip = match mutation {
                 "deleted" => {
-                    let report = crate::library::delete_clips_impl(
-                        dir.path().into(),
-                        vec![(clip.display().to_string(), clip.clone())],
-                        Vec::new(),
-                    );
-                    assert!(report.failed.is_empty());
+                    crate::library::remove_clip_files(&clip, dir.path()).unwrap();
                     assert!(!session.exists(), "last-clip deletion removes its session");
                     None
                 }

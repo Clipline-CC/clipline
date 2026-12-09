@@ -1030,6 +1030,10 @@
     </main>
     <div id="app-status" class="app-status">
       <div id="notice" role="status"></div>
+      <div id="recycle-toast" class="recycle-toast" hidden>
+        <span id="recycle-message" role="status"></span>
+        <button id="recycle-undo" type="button">Undo</button>
+      </div>
       <div id="error-toast" class="error-toast" hidden>
         <div class="error-toast-row">
           <span id="error" role="alert"></span>
@@ -1285,15 +1289,20 @@
     </div>
   </dialog>
 
-  <dialog id="confirm-dialog">
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title"
+    aria-describedby="confirm-detail confirm-recycle-hint confirm-favorite">
     <div class="confirm-body">
       <strong id="confirm-title">Delete this clip?</strong>
-      <span id="confirm-detail"></span>
-      <span class="hint">The file and its markers are removed from disk.</span>
+      <div class="confirm-clip">
+        <div id="confirm-thumb" aria-hidden="true"></div>
+        <span id="confirm-detail"></span>
+      </div>
+      <span id="confirm-recycle-hint" class="hint">Clip files and markers go to the Recycle Bin.</span>
+      <span id="confirm-favorite" class="hint warn" hidden></span>
     </div>
     <div class="confirm-actions">
-      <button id="confirm-accept" class="danger">Delete</button>
-      <button id="confirm-cancel">Cancel</button>
+      <button id="confirm-cancel" type="button" autofocus>Cancel</button>
+      <button id="confirm-accept" type="button" class="danger">Delete</button>
     </div>
   </dialog>
 

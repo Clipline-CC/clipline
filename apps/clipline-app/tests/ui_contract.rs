@@ -23,6 +23,22 @@ fn shell_notices_have_live_regions_and_keyboard_controls() {
     }
 }
 
+#[test]
+fn recycle_confirmation_names_its_content_and_defaults_to_cancel() {
+    let html = index_html();
+    for required in [
+        "aria-labelledby=\"confirm-title\"",
+        "aria-describedby=\"confirm-detail confirm-recycle-hint confirm-favorite\"",
+        "id=\"confirm-cancel\" type=\"button\" autofocus",
+        "id=\"confirm-thumb\"",
+        "id=\"confirm-favorite\"",
+        "id=\"recycle-message\" role=\"status\"",
+        "id=\"recycle-undo\"",
+    ] {
+        assert!(html.contains(required), "missing {required}");
+    }
+}
+
 const APP_UI_JS: &[&str] = &[
     "presentation-core.js",
     "cloud-core.js",
@@ -6556,7 +6572,8 @@ fn app_notice_toasts_auto_clear() {
 
     for required in [
         "setNotice(\"clip renamed\", { transient: true })",
-        "setNotice(\"clip deleted\", { transient: true })",
+        "setNotice(\"Restored from Recycle Bin\", { transient: true })",
+        "window.setTimeout(hide, 8000)",
         "setNotice(`saved ${fmtDur(s.seconds)} ${savedKind}`, { transient: true });",
     ] {
         assert!(
@@ -7080,7 +7097,7 @@ fn gallery_supports_multi_select_bulk_actions() {
         "function syncSelectionControls",
         "function syncBulkBar",
         "function applyDeletion",
-        "function deletionNotice",
+        "function showRecycleUndo",
         "function confirmBulkDelete",
         "function bulkDeleteSelected",
         "const DEFAULT_DELETE_CONFIRM_TITLE",
@@ -7103,14 +7120,14 @@ fn gallery_supports_multi_select_bulk_actions() {
 
     assert!(
         library.contains("pub async fn delete_clips")
-            && library.contains("fn delete_clips_impl")
+            && library.contains("fn recycle_clips_unlocked")
             && library.contains("fn remove_clip_files")
             && library.contains("DeletedClipsReport"),
         "library.rs must expose a shared deletion helper, batch delete command, testable core, and report struct"
     );
     assert!(
-        app.contains("crate::library::delete_clips"),
-        "native command registry must register delete_clips"
+        app.contains("crate::library::delete_clips") && app.contains("crate::library::undo_delete"),
+        "native command registry must register delete and undo"
     );
 
     for required in [
@@ -7151,7 +7168,7 @@ fn gallery_supports_multi_select_bulk_actions() {
         .and_then(|rest| rest.split("async function openFolder").next())
         .expect("deleteClip function body exists");
     assert!(
-        delete_clip_fn.contains("await applyDeletion([path]);"),
+        delete_clip_fn.contains("await completeDeletion(await invoke(\"delete_clip\", { path }));"),
         "single delete should use the shared post-delete reconciliation helper"
     );
 
@@ -7161,17 +7178,14 @@ fn gallery_supports_multi_select_bulk_actions() {
         .and_then(|rest| rest.split("/* ---- backend events ---- */").next())
         .expect("bulkDeleteSelected function body exists");
     assert!(
-        bulk_delete_fn.contains("await applyDeletion(report.deleted);"),
+        bulk_delete_fn.contains("await completeDeletion(report);"),
         "bulk delete should refresh storage and close the current review through the shared helper"
     );
-    assert!(
-        bulk_delete_fn.contains("deletionNotice(report.deleted.length)"),
-        "bulk delete should suppress zero-delete notices and pluralize nonzero deletes"
-    );
-    assert!(
-        bulk_delete_fn.contains("formatDeletionFailures(report.failed)"),
-        "bulk delete must surface partial failures even when the current clip was removed"
-    );
+    let review = read_ui_js("review-clips.js");
+    let complete = js_function_body(&review, "completeDeletion");
+    for required in ["if (report.undo_token) showRecycleUndo", "formatDeletionFailures(report.failed)", "await applyDeletion(report.deleted);"] {
+        assert!(complete.contains(required), "delete reconciliation needs {required}");
+    }
     assert!(
         bulk_delete_fn.contains("if (report.deleted.length > 0) exitSelectMode();"),
         "bulk delete should leave select mode after at least one clip is removed"
@@ -7383,7 +7397,7 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
         "pub struct ClipGroup",
         "group: Option<ClipGroup>",
         "source_group_fingerprint: Option<String>",
-        "delete_clip_with_group_compilations_unlocked",
+        "recycle_clips_unlocked",
     ] {
         assert!(library.contains(required), "group backend must include `{required}`");
     }
@@ -7406,16 +7420,8 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
         !js_function_body(&js, "renderClips").contains("renderGroupClipRail"),
         "gallery rendering must not own review-player rail rendering"
     );
-    let grouped_delete = library
-        .split("fn delete_clip_with_group_compilations_unlocked")
-        .nth(1)
-        .and_then(|rest| rest.split("fn delete_clip_file").next())
-        .expect("group-aware clip deletion helper");
-    assert!(
-        grouped_delete.find("active_upload_source_error(target)").expect("member upload guard")
-            < grouped_delete.find("remove_group_compilations_unlocked").expect("compilation cleanup"),
-        "a blocked member upload must fail before its group compilation is invalidated"
-    );
+    assert!(library.contains("active_upload_source_error(clip)"));
+    assert!(library.contains("append_recycle_paths(clip, &mut paths)?;\n            }\n            recycle_files(bin, paths)"));
     assert!(
         js.contains("document.addEventListener(\"dragover\", preventExternalFileDrop)")
             && js.contains("document.addEventListener(\"drop\", preventExternalFileDrop)")

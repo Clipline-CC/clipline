@@ -913,15 +913,12 @@ function clipContextRecord() {
   return clipContextTarget ? clipCloudRecord(clipContextTarget) : null;
 }
 async function bulkDeleteSelected() {
-  const paths = [...selectedClipPaths.values()];
-  if (!paths.length) return;
-  if (!(await confirmBulkDelete(paths.length))) return;
+  const clips = clipsCache.filter((clip) => selectedClipPaths.has(GalleryWindowCore.clipPathKey(clip.path)));
+  if (!clips.length || !(await confirmBulkDelete(clips))) return;
+  const paths = clips.map((clip) => clip.path);
   try {
     const report = await invoke("delete_clips", { paths });
-    await applyDeletion(report.deleted);
-    const notice = deletionNotice(report.deleted.length);
-    if (notice) setNotice(notice, { transient: true });
-    setError(formatDeletionFailures(report.failed));
+    await completeDeletion(report);
     if (report.deleted.length > 0) exitSelectMode();
     else clearSelection();
   } catch (e) {

@@ -1529,6 +1529,7 @@ body.window-unfocused .rail-game.active::before {
   padding: 6px 0 8px;
 }
 .app-status #notice,
+.recycle-toast,
 .error-toast {
   margin: 0;
   padding: 7px 14px;
@@ -1540,7 +1541,16 @@ body.window-unfocused .rail-game.active::before {
 }
 .app-status #notice { text-align: center; }
 .app-status #notice:empty,
+.recycle-toast[hidden],
 .error-toast[hidden] { display: none; }
+.recycle-toast {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--text);
+  font-size: 12px;
+}
 .error-toast-row { display: flex; align-items: center; gap: 10px; }
 .error-toast-row #error { flex: 1; min-height: 0; color: var(--text); }
 #error-dismiss { padding: 4px; }
@@ -4118,13 +4128,20 @@ button.primary.settings-save-glow::after {
   user-select: none;
 }
 .confirm-body strong { font-size: 15px; }
-#confirm-detail {
-  color: var(--muted);
-  font-size: 12.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.confirm-clip { display: flex; align-items: center; gap: 10px; }
+#confirm-thumb:empty,
+.confirm-clip:has(#confirm-detail:empty) { display: none; }
+#confirm-thumb .card-thumb {
+  width: 96px;
+  aspect-ratio: 16 / 9;
+  border-radius: 4px;
 }
+#confirm-detail {
+  color: var(--text);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+#confirm-accept.danger:hover { color: var(--text); }
 
 .confirm-actions {
   display: flex;
