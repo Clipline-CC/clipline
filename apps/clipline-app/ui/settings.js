@@ -207,7 +207,7 @@ function syncSettingsFooterForTab(dirty = settingsHaveUnsavedChanges()) {
 
 function showSettingsDiscardWarning() {
   settingsDiscardWarningArmed = true;
-  $("settings-discard-warning").textContent = "Careful--your changes aren't saved.";
+  $("settings-discard-warning").textContent = "Careful — your changes aren't saved.";
   $("settings-discard-warning").hidden = false;
   $("settings-save").classList.add("settings-save-glow");
   const shell = $("settings-popup-shell");
@@ -349,19 +349,21 @@ function fillSettings(s) {
   resetSettingsBaselineFromForm();
 }
 
-function openSettingsTab(tabId) {
+function openSettingsTab(tabId, { scrollTo = null } = {}) {
   toggleSettings(true);
   const tab = $(tabId);
   tab.click();
   tab.focus();
+  if (scrollTo) $(scrollTo)?.scrollIntoView({ block: "start" });
 }
 
 function openStorageSettings() {
   openSettingsTab("settings-tab-storage");
 }
 
+// Cloud lives under the Storage & cloud tab; land on its group, not the top of the tab.
 function openCloudSettings() {
-  openSettingsTab("settings-tab-cloud");
+  openSettingsTab("settings-tab-storage", { scrollTo: "settings-group-cloud" });
 }
 
 function renderSettingsGameLists() {

@@ -2064,8 +2064,7 @@ fn review_player_owns_all_controls() {
         "id=\"set-replay-disk-quota\"",
         "id=\"replay-disk-estimate\"",
         "id=\"set-replay-disk-ack\"",
-        "data-tab=\"cloud\"",
-        "data-section=\"cloud\"",
+        "id=\"settings-group-cloud\"",
         "id=\"cloud-connect-fields\"",
         "id=\"cloud-host-url\"",
         "id=\"cloud-username\"",
@@ -2995,7 +2994,7 @@ fn settings_opens_as_popup_and_guards_unsaved_discard() {
         "id=\"settings-title\"",
         "id=\"settings-popup-shell\"",
         "id=\"settings-discard-warning\"",
-        "Careful--your changes aren't saved.",
+        "Careful — your changes aren't saved.",
     ] {
         assert!(
             html.contains(required),
@@ -3041,7 +3040,7 @@ fn settings_opens_as_popup_and_guards_unsaved_discard() {
         "if (!settingsDiscardWarningArmed || !allowDiscard)",
         "$(\"settings-close\").textContent = dirty ? \"Discard Changes\" : \"Close\"",
         "$(\"settings-save\").classList.toggle(\"settings-save-glow\"",
-        "$(\"settings-discard-warning\").textContent = \"Careful--your changes aren't saved.\"",
+        "$(\"settings-discard-warning\").textContent = \"Careful — your changes aren't saved.\"",
         "$(\"rail-settings\").addEventListener(\"click\", () => {",
         "$(\"settings-close\").addEventListener(\"click\", requestSettingsClose)",
         "$(\"settings-page\").addEventListener(\"pointerdown\", (ev) => {",
@@ -7026,13 +7025,12 @@ fn replayed_first_run_setup_is_cancelable_and_preserves_hidden_settings() {
 }
 
 #[test]
-fn settings_misc_tab_replays_first_run_setup() {
+fn settings_general_tab_replays_first_run_setup() {
     let html = index_html();
     let wizard = read_ui_js("first-run.js");
 
     for required in [
-        "id=\"settings-tab-misc\"",
-        "id=\"settings-panel-misc\"",
+        "id=\"settings-panel-general\"",
         "id=\"play-first-run-wizard\"",
         ">Play first-time wizard</button>",
     ] {
@@ -7801,9 +7799,6 @@ fn settings_tabs_and_support_phases_are_accessible() {
         ("recording", "false"),
         ("games", "false"),
         ("storage", "false"),
-        ("cloud", "false"),
-        ("hotkeys", "false"),
-        ("misc", "false"),
         ("support", "false"),
     ] {
         assert!(
@@ -11410,4 +11405,51 @@ fn export_result_row_offers_next_steps_and_upload_only_when_connected() {
         styles_css().contains(".deck-result-actions[hidden] { display: none; }"),
         "the result row must respect the hidden attribute"
     );
+}
+
+#[test]
+fn settings_shell_is_fixed_height_with_six_merged_tabs() {
+    let html = index_html();
+    let css = styles_css();
+    let settings_js = read_ui_js("settings.js");
+
+    // F28: six tabs; Hotkeys, Misc and Cloud now live inside other panels.
+    let nav_start = html.find("id=\"settings-tabs\"").expect("settings tabs");
+    let nav = &html[nav_start..nav_start + html[nav_start..].find("</nav>").unwrap()];
+    assert_eq!(nav.matches("role=\"tab\"").count(), 6, "settings must keep six tabs");
+    for gone in ["settings-tab-hotkeys", "settings-tab-misc", "settings-tab-cloud"] {
+        assert!(!html.contains(gone), "{gone} was merged into another tab");
+    }
+    let panel = |name: &str| {
+        let start = html
+            .find(&format!("id=\"settings-panel-{name}\""))
+            .expect("settings panel");
+        let end = html[start..]
+            .find("<div class=\"settings-section")
+            .map_or(html.len(), |offset| start + offset);
+        &html[start..end]
+    };
+    assert!(panel("capture").contains("id=\"set-hotkey\""), "Hotkeys live in Capture");
+    assert!(panel("capture").contains("id=\"set-bookmark-hotkey\""));
+    assert!(panel("general").contains("id=\"play-first-run-wizard\""), "wizard replay lives in General");
+    assert!(panel("storage").contains("id=\"cloud-connect\""), "Cloud lives in Storage & cloud");
+    assert!(panel("storage").contains("id=\"settings-group-cloud\""));
+    assert!(
+        settings_js.contains("openSettingsTab(\"settings-tab-storage\", { scrollTo: \"settings-group-cloud\" })"),
+        "openCloudSettings must land on the Cloud group"
+    );
+
+    // F17: the shell has a fixed height (not max-height) so the tab bar never jumps.
+    let shell = css_rule_body(&css, ".settings-popup-shell {");
+    assert!(css_decl_value(shell, "height").is_some_and(|value| value.starts_with("min(720px")));
+    assert!(css_decl_value(shell, "max-height").is_none());
+    assert!(
+        read_ui_js("main.js").contains("document.querySelector(\"#settings-page .settings-body\").scrollTop = 0"),
+        "switching tabs must reset the body scroll"
+    );
+
+    // F40: the discard warning carries urgency with weight and an icon, not a glow.
+    let warning = css_rule_body(&css, ".settings-discard-warning {");
+    assert!(css_decl_value(warning, "text-shadow").is_none());
+    assert!(css.contains(".settings-discard-warning::before"));
 }

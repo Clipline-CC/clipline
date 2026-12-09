@@ -1083,6 +1083,7 @@ function activateSettingsTab(tab, { focus = false } = {}) {
   document.querySelectorAll(".settings-section").forEach((section) => {
     section.hidden = section.dataset.section !== tab.dataset.tab;
   });
+  document.querySelector("#settings-page .settings-body").scrollTop = 0;
   renderVisibleSettingsSection();
   if (focus) tab.focus();
 }

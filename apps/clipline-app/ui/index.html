@@ -358,10 +358,7 @@
           <button id="settings-tab-capture" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-capture" data-tab="capture" tabindex="-1">Capture</button>
           <button id="settings-tab-recording" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-recording" data-tab="recording" tabindex="-1">Recording</button>
           <button id="settings-tab-games" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-games" data-tab="games" tabindex="-1">Games</button>
-          <button id="settings-tab-storage" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-storage" data-tab="storage" tabindex="-1">Storage</button>
-          <button id="settings-tab-cloud" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-cloud" data-tab="cloud" tabindex="-1">Cloud</button>
-          <button id="settings-tab-hotkeys" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-hotkeys" data-tab="hotkeys" tabindex="-1">Hotkeys</button>
-          <button id="settings-tab-misc" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-misc" data-tab="misc" tabindex="-1">Misc</button>
+          <button id="settings-tab-storage" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-storage" data-tab="storage" tabindex="-1">Storage &amp; cloud</button>
           <button id="settings-tab-support" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-support" data-tab="support" tabindex="-1">Support</button>
         </nav>
 
@@ -435,6 +432,13 @@
                 <input id="set-reopen-window-after-update" type="checkbox" />
                 <span>Show the window after an update installs</span>
               </label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <strong>First-time setup</strong>
+                <span>Run through Clipline's initial setup again.</span>
+              </div>
+              <button id="play-first-run-wizard" type="button">Play first-time wizard</button>
             </div>
           </div>
 
@@ -553,6 +557,46 @@
                   </div>
                   <span id="mic-test-status" class="setting-summary"></span>
                 </div>
+              </div>
+            </div>
+            <h2 class="settings-group-title">Hotkeys</h2>
+            <div class="setting-row" data-settings-key="hotkey hotkey_secondary">
+              <div class="setting-info">
+                <strong>Save Replay</strong>
+                <span>Global shortcuts - use an F-key, a mouse button, or Ctrl/Alt/Shift plus a keyboard key. Either keybind saves.</span>
+              </div>
+              <div class="hotkey-recorder">
+                <div class="hotkey-recorder-row">
+                  <input id="set-hotkey" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="hotkey-status" />
+                  <input id="set-hotkey-2" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="hotkey-status" />
+                </div>
+                <span id="hotkey-status" class="hint">Click a field, then press F1-F11/F13-F24, middle mouse, Mouse4, Mouse5, or a modified keyboard key. Esc clears the keybind.</span>
+              </div>
+            </div>
+            <div class="setting-row" data-settings-key="recording_hotkey recording_hotkey_secondary">
+              <div class="setting-info">
+                <strong>Start / Stop recording</strong>
+                <span>Optional global shortcuts for starting or finalizing a full-session recording. Either keybind toggles recording; the replay buffer stays on when recording stops.</span>
+              </div>
+              <div class="hotkey-recorder">
+                <div class="hotkey-recorder-row">
+                  <input id="set-recording-hotkey" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="recording-hotkey-status" />
+                  <input id="set-recording-hotkey-2" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="recording-hotkey-status" />
+                </div>
+                <span id="recording-hotkey-status" class="hint">Click a field, then press F1-F11/F13-F24, middle mouse, Mouse4, Mouse5, or a modified keyboard key. Esc clears the keybind.</span>
+              </div>
+            </div>
+            <div class="setting-row" data-settings-key="bookmark_hotkey bookmark_hotkey_secondary">
+              <div class="setting-info">
+                <strong>Drop bookmark</strong>
+                <span>Marks the current moment on the recording timeline so you can find it again while reviewing. Bookmarks appear on the review timeline of the session or replay that covers them.</span>
+              </div>
+              <div class="hotkey-recorder">
+                <div class="hotkey-recorder-row">
+                  <input id="set-bookmark-hotkey" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="bookmark-hotkey-status" />
+                  <input id="set-bookmark-hotkey-2" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="bookmark-hotkey-status" />
+                </div>
+                <span id="bookmark-hotkey-status" class="hint">Click a field, then press F1-F11/F13-F24, middle mouse, Mouse4, Mouse5, or a modified keyboard key. Esc clears the keybind.</span>
               </div>
             </div>
           </div>
@@ -882,9 +926,7 @@
                 </label>
               </div>
             </div>
-          </div>
-
-          <div class="settings-section" id="settings-panel-cloud" data-section="cloud" role="tabpanel" aria-labelledby="settings-tab-cloud" hidden>
+            <h2 class="settings-group-title" id="settings-group-cloud" tabindex="-1">Cloud</h2>
             <div class="setting-row" data-settings-key="cloud.credential_target cloud.connected_user_id">
               <div class="setting-info">
                 <strong>Connection</strong>
@@ -930,58 +972,6 @@
                 <input id="cloud-delete-local-after-upload" type="checkbox" />
                 <span>Delete local files after successful upload</span>
               </label>
-            </div>
-          </div>
-
-          <div class="settings-section" id="settings-panel-hotkeys" data-section="hotkeys" role="tabpanel" aria-labelledby="settings-tab-hotkeys" hidden>
-            <div class="setting-row" data-settings-key="hotkey hotkey_secondary">
-              <div class="setting-info">
-                <strong>Save Replay</strong>
-                <span>Global shortcuts - use an F-key, a mouse button, or Ctrl/Alt/Shift plus a keyboard key. Either keybind saves.</span>
-              </div>
-              <div class="hotkey-recorder">
-                <div class="hotkey-recorder-row">
-                  <input id="set-hotkey" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="hotkey-status" />
-                  <input id="set-hotkey-2" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="hotkey-status" />
-                </div>
-                <span id="hotkey-status" class="hint">Click a field, then press F1-F11/F13-F24, middle mouse, Mouse4, Mouse5, or a modified keyboard key. Esc clears the keybind.</span>
-              </div>
-            </div>
-            <div class="setting-row" data-settings-key="recording_hotkey recording_hotkey_secondary">
-              <div class="setting-info">
-                <strong>Start / Stop recording</strong>
-                <span>Optional global shortcuts for starting or finalizing a full-session recording. Either keybind toggles recording; the replay buffer stays on when recording stops.</span>
-              </div>
-              <div class="hotkey-recorder">
-                <div class="hotkey-recorder-row">
-                  <input id="set-recording-hotkey" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="recording-hotkey-status" />
-                  <input id="set-recording-hotkey-2" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="recording-hotkey-status" />
-                </div>
-                <span id="recording-hotkey-status" class="hint">Click a field, then press F1-F11/F13-F24, middle mouse, Mouse4, Mouse5, or a modified keyboard key. Esc clears the keybind.</span>
-              </div>
-            </div>
-            <div class="setting-row" data-settings-key="bookmark_hotkey bookmark_hotkey_secondary">
-              <div class="setting-info">
-                <strong>Drop bookmark</strong>
-                <span>Marks the current moment on the recording timeline so you can find it again while reviewing. Bookmarks appear on the review timeline of the session or replay that covers them.</span>
-              </div>
-              <div class="hotkey-recorder">
-                <div class="hotkey-recorder-row">
-                  <input id="set-bookmark-hotkey" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="bookmark-hotkey-status" />
-                  <input id="set-bookmark-hotkey-2" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="bookmark-hotkey-status" />
-                </div>
-                <span id="bookmark-hotkey-status" class="hint">Click a field, then press F1-F11/F13-F24, middle mouse, Mouse4, Mouse5, or a modified keyboard key. Esc clears the keybind.</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="settings-section" id="settings-panel-misc" data-section="misc" role="tabpanel" aria-labelledby="settings-tab-misc" hidden>
-            <div class="setting-row">
-              <div class="setting-info">
-                <strong>First-time setup</strong>
-                <span>Run through Clipline's initial setup again.</span>
-              </div>
-              <button id="play-first-run-wizard" type="button">Play first-time wizard</button>
             </div>
           </div>
 
@@ -1049,7 +1039,7 @@
         <footer class="settings-actions">
           <button id="settings-save" type="button" class="primary">Save Settings</button>
           <button id="settings-close" type="button">Close</button>
-          <span id="settings-discard-warning" class="settings-discard-warning" hidden>Careful--your changes aren't saved.</span>
+          <span id="settings-discard-warning" class="settings-discard-warning" hidden>Careful — your changes aren't saved.</span>
           <span id="settings-status" class="hint"></span>
         </footer>
         </div>
