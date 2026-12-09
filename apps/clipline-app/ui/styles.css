@@ -3317,7 +3317,14 @@ button.primary.settings-save-glow::after {
   text-align: left;
 }
 .context-menu button[hidden] { display: none; }
-.context-menu button:hover { background: var(--panel-2); }
+.context-menu button:hover,
+.context-menu button:focus-visible { background: var(--panel-2); }
+.context-menu-sep {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--line);
+}
+.context-menu-sep[hidden] { display: none; }
 .context-menu button:disabled {
   color: var(--muted);
   opacity: 0.55;

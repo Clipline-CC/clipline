@@ -706,6 +706,12 @@ $("clip-menu-upload").addEventListener("click", () => {
   else if (cloudRecordUploaded(record)) openCloudClipUrl(record);
   else openUploadDialog(clip);
 });
+$("clip-menu-add-to-group").addEventListener("click", () => {
+  const clip = clipContextTarget;
+  hideClipContextMenu();
+  if (clip) openGalleryGroupPicker([clip]);
+});
+$("clip-context-menu").addEventListener("keydown", onClipContextMenuKeydown);
 $("clip-menu-rename").addEventListener("click", () => {
   const clip = clipContextTarget;
   hideClipContextMenu();

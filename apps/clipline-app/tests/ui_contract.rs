@@ -5034,8 +5034,8 @@ fn no_native_browser_dialogs() {
     let copy_shareable = html.find("id=\"clip-menu-copy-shareable\"").unwrap();
     let delete = html.find("id=\"clip-menu-delete\"").unwrap();
     assert!(
-        select < play && rename_file < copy && copy < copy_shareable && copy_shareable < delete,
-        "Select should lead the library clip menu; clipboard actions should sit between Rename file and Delete"
+        select < play && copy_shareable < copy && copy < rename_file && rename_file < delete,
+        "Select should lead the library clip menu; Share (copy) actions sit before Organize (rename), and Delete is last"
     );
 }
 
@@ -11154,4 +11154,44 @@ fn bulk_bar_offers_organize_actions_with_delete_last() {
     let rs = read_ui_js("../src/library/groups.rs");
     assert!(rs.contains("pub async fn add_to_group"));
     assert!(read_ui_js("../src/app/setup.rs").contains("crate::library::groups::add_to_group"));
+}
+
+#[test]
+fn clip_context_menu_is_grouped_labelled_and_keyboard_operable() {
+    let html = index_html();
+    let start = html.find("id=\"clip-context-menu\"").expect("context menu");
+    let menu = &html[start..start + html[start..].find("</div>\n\n").unwrap()];
+    assert!(menu.contains("role=\"menu\""));
+    assert_eq!(menu.matches("role=\"separator\"").count(), 3, "Open | Share | Organize | Delete");
+    assert_eq!(menu.matches("role=\"menuitem\"").count(), 14);
+    let at = |needle: &str| menu.find(needle).unwrap_or_else(|| panic!("menu missing {needle}"));
+    let sep: Vec<usize> = menu.match_indices("role=\"separator\"").map(|(i, _)| i).collect();
+    assert!(at("id=\"clip-menu-select\"") < at("id=\"clip-menu-play\"") && at("id=\"clip-menu-play\"") < sep[0]);
+    for share in ["clip-menu-copy-shareable", "clip-menu-copy\"", "clip-menu-upload", "clip-menu-open-cloud-page"] {
+        let position = at(&format!("id=\"{share}"));
+        assert!(sep[0] < position && position < sep[1], "{share} belongs to Share");
+    }
+    for organize in ["favorite", "add-to-group", "rename\"", "rename-file", "remove-group"] {
+        let position = at(&format!("id=\"clip-menu-{organize}"));
+        assert!(sep[1] < position && position < sep[2], "{organize} belongs to Organize");
+    }
+    assert!(sep[2] < at("id=\"clip-menu-delete\""));
+    for label in [">Copy to share<", ">Copy original file<", ">Rename title<", ">Rename file…<", ">Add to group…<"] {
+        assert!(menu.contains(label), "disambiguated label {label}");
+    }
+    assert!(!menu.contains(">Copy to clipboard<") && !menu.contains(">Copy shareable clip<"));
+
+    let gallery = read_ui_js("library-gallery.js");
+    let present = js_function_body(&gallery, "presentClipContextMenu");
+    assert!(present.contains("syncContextMenuSeparators(menu)"));
+    assert!(present.contains("clipContextKeyboardOrigin"), "keyboard-opened menus take focus");
+    assert!(js_function_body(&gallery, "hideClipContextMenu").contains("restore.focus()"));
+    let keys = js_function_body(&gallery, "onClipContextMenuKeydown");
+    for key in ["ArrowDown", "ArrowUp", "Home", "End", "Tab"] {
+        assert!(keys.contains(key), "menu keyboard handling covers {key}");
+    }
+    let main = read_ui_js("main.js");
+    assert!(main.contains("$(\"clip-context-menu\").addEventListener(\"keydown\", onClipContextMenuKeydown)"));
+    assert!(main.contains("openGalleryGroupPicker([clip])"));
+    assert!(read_ui_js("styles.css").contains(".context-menu-sep"));
 }

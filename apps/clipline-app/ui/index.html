@@ -1570,20 +1570,24 @@
     </div>
   </dialog>
 
-  <div id="clip-context-menu" class="context-menu" hidden>
-    <button id="clip-menu-select" type="button">Select</button>
-    <button id="clip-menu-play" type="button">Play</button>
-    <button id="clip-menu-open-cloud-page" type="button">Open cloud page</button>
-    <button id="clip-menu-copy-cloud-link" type="button">Copy cloud link</button>
-    <button id="clip-menu-export-play" type="button">Export play as clip</button>
-    <button id="clip-menu-upload" type="button">Upload</button>
-    <button id="clip-menu-rename" type="button">Rename</button>
-    <button id="clip-menu-rename-file" type="button">Rename file</button>
-    <button id="clip-menu-favorite" type="button">Add to favorites</button>
-    <button id="clip-menu-copy" type="button">Copy to clipboard</button>
-    <button id="clip-menu-copy-shareable" type="button">Copy shareable clip</button>
-    <button id="clip-menu-remove-group" type="button">Remove from group</button>
-    <button id="clip-menu-delete" type="button" class="danger-text">Delete</button>
+  <div id="clip-context-menu" class="context-menu" role="menu" aria-label="Clip actions" hidden>
+    <button id="clip-menu-select" type="button" role="menuitem">Select</button>
+    <button id="clip-menu-play" type="button" role="menuitem">Play</button>
+    <div class="context-menu-sep" role="separator" hidden></div>
+    <button id="clip-menu-open-cloud-page" type="button" role="menuitem">Open cloud page</button>
+    <button id="clip-menu-copy-cloud-link" type="button" role="menuitem">Copy cloud link</button>
+    <button id="clip-menu-export-play" type="button" role="menuitem">Export play as clip</button>
+    <button id="clip-menu-copy-shareable" type="button" role="menuitem">Copy to share</button>
+    <button id="clip-menu-copy" type="button" role="menuitem">Copy original file</button>
+    <button id="clip-menu-upload" type="button" role="menuitem">Upload</button>
+    <div class="context-menu-sep" role="separator" hidden></div>
+    <button id="clip-menu-favorite" type="button" role="menuitem">Add to favorites</button>
+    <button id="clip-menu-add-to-group" type="button" role="menuitem">Add to group…</button>
+    <button id="clip-menu-rename" type="button" role="menuitem">Rename title</button>
+    <button id="clip-menu-rename-file" type="button" role="menuitem">Rename file…</button>
+    <button id="clip-menu-remove-group" type="button" role="menuitem">Remove from group</button>
+    <div class="context-menu-sep" role="separator" hidden></div>
+    <button id="clip-menu-delete" type="button" role="menuitem" class="danger-text">Delete</button>
   </div>
 
   <script src="presentation-core.js"></script>

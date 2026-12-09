@@ -896,6 +896,7 @@ function renderCloudClips() {
 // context-menu key opens the card menu.
 var galleryFocusRestoreKey = "";
 var clipContextKeyboardOrigin = false;
+var clipContextReturnFocus = null;
 
 function galleryCards(root) {
   return [...root.querySelectorAll(".card")];
@@ -1058,13 +1059,12 @@ function showClipContextMenu(ev, clip) {
   upload.disabled = busy || (uploaded ? !record.remote_clip_id : !cloudConnected());
   $("clip-menu-rename").hidden = false;
   $("clip-menu-rename-file").hidden = false;
+  $("clip-menu-add-to-group").hidden = Boolean(clip.group || clip.source_group);
   const favorite = $("clip-menu-favorite");
   favorite.hidden = false;
   favorite.textContent = clip.favorite ? "Remove from favorites" : "Add to favorites";
   $("clip-menu-delete").hidden = false;
-  const menu = $("clip-context-menu");
-  menu.hidden = false;
-  positionContextMenu(menu, ev.clientX, ev.clientY);
+  presentClipContextMenu(ev);
 }
 
 function showGroupClipContextMenu(ev, clip) {
@@ -1085,13 +1085,12 @@ function showGroupClipContextMenu(ev, clip) {
     "clip-menu-rename-file",
     "clip-menu-copy",
     "clip-menu-copy-shareable",
+    "clip-menu-add-to-group",
   ]) $(id).hidden = true;
   $("clip-menu-favorite").hidden = true;
   $("clip-menu-remove-group").hidden = false;
   $("clip-menu-delete").hidden = false;
-  const menu = $("clip-context-menu");
-  menu.hidden = false;
-  positionContextMenu(menu, ev.clientX, ev.clientY);
+  presentClipContextMenu(ev);
 }
 
 function showCloudClipContextMenu(ev, entry) {
@@ -1116,10 +1115,9 @@ function showCloudClipContextMenu(ev, entry) {
   $("clip-menu-rename").hidden = true;
   $("clip-menu-rename-file").hidden = true;
   $("clip-menu-favorite").hidden = true;
+  $("clip-menu-add-to-group").hidden = true;
   $("clip-menu-delete").hidden = true;
-  const menu = $("clip-context-menu");
-  menu.hidden = false;
-  positionContextMenu(menu, ev.clientX, ev.clientY);
+  presentClipContextMenu(ev);
 }
 
 function showGamePlayContextMenu(ev, play) {
@@ -1144,15 +1142,69 @@ function showGamePlayContextMenu(ev, play) {
   $("clip-menu-rename").hidden = true;
   $("clip-menu-rename-file").hidden = true;
   $("clip-menu-favorite").hidden = true;
+  $("clip-menu-add-to-group").hidden = true;
   $("clip-menu-delete").hidden = true;
+  presentClipContextMenu(ev);
+}
+
+// Shows the menu with only the separators that sit between visible groups, and
+// moves focus into it when it was opened from the keyboard.
+function presentClipContextMenu(ev) {
   const menu = $("clip-context-menu");
+  clipContextReturnFocus = clipContextKeyboardOrigin ? document.activeElement : null;
   menu.hidden = false;
+  syncContextMenuSeparators(menu);
   positionContextMenu(menu, ev.clientX, ev.clientY);
+  if (clipContextKeyboardOrigin) {
+    const first = clipContextMenuItems()[0];
+    if (first) first.focus();
+  }
+}
+
+function syncContextMenuSeparators(menu) {
+  let pending = null;
+  let seenItem = false;
+  for (const child of menu.children) {
+    if (child.classList.contains("context-menu-sep")) {
+      child.hidden = true;
+      pending = child;
+    } else if (!child.hidden) {
+      if (pending && seenItem) pending.hidden = false;
+      pending = null;
+      seenItem = true;
+    }
+  }
+}
+
+function clipContextMenuItems() {
+  return [...document.querySelectorAll("#clip-context-menu button")]
+    .filter((item) => !item.hidden && !item.disabled);
+}
+
+function onClipContextMenuKeydown(ev) {
+  const items = clipContextMenuItems();
+  const index = items.indexOf(document.activeElement);
+  let next = -1;
+  if (ev.key === "ArrowDown") next = (index + 1) % items.length;
+  else if (ev.key === "ArrowUp") next = (index <= 0 ? items.length : index) - 1;
+  else if (ev.key === "Home") next = 0;
+  else if (ev.key === "End") next = items.length - 1;
+  else if (ev.key === "Tab") {
+    ev.preventDefault();
+    hideClipContextMenu();
+    return;
+  } else return;
+  ev.preventDefault();
+  if (items[next]) items[next].focus();
 }
 
 function hideClipContextMenu() {
   const menu = $("clip-context-menu");
+  const restore = clipContextReturnFocus;
+  clipContextReturnFocus = null;
+  const hadFocus = menu && !menu.hidden && menu.contains(document.activeElement);
   if (menu) menu.hidden = true;
+  if (hadFocus && restore && restore.isConnected) restore.focus();
   clipContextTarget = null;
   cloudContextTarget = null;
   gamePlayContextTarget = null;
