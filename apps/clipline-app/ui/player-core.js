@@ -16,6 +16,13 @@ const PlayerCore = (() => {
   // Fine-step fallback when the clip's true frame rate is unknown.
   const DEFAULT_FINE_STEP_S = 1 / 60;
   const QUICK_TRIM_WINDOW_S = 30;
+  // Entering trim mode frames the moment, not the whole clip: this much lead-up
+  // and aftermath around a marker, or this much either side of the playhead.
+  const TRIM_BEFORE_MARKER_S = 8;
+  const TRIM_AFTER_MARKER_S = 4;
+  const TRIM_AROUND_PLAYHEAD_S = 10;
+  // A marker farther than this from the playhead is not "the one being looked at".
+  const TRIM_NEAR_MARKER_S = 15;
   const AUDIO_SIDECAR_DRIFT_DEADBAND_S = 0.025;
 
   // YouTube grammar: controls pin while paused, fade when playing and idle.
@@ -52,6 +59,30 @@ const PlayerCore = (() => {
     const name = String(clip && clip.name || "").trim();
     if (name) return name;
     return pathBaseName(clip && clip.path);
+  };
+
+  // Header meta line under the clip title. The file name is shown only when it adds
+  // something the title does not (a title that is the file name would say it twice).
+  const reviewClipMetaText = ({ title, fileName, sizeLabel, durationS } = {}) => {
+    const stem = (value) => String(value || "").trim().replace(/\.[A-Za-z0-9]{2,4}$/, "").toLowerCase();
+    const parts = [];
+    if (Number.isFinite(durationS) && durationS > 0) parts.push(fmtDur(durationS));
+    if (sizeLabel) parts.push(sizeLabel);
+    const name = String(fileName || "").trim();
+    if (name && stem(name) !== stem(title)) parts.push(name);
+    return parts.join(" · ");
+  };
+
+  // What the deck says after an export: the outcome and the new length, not the
+  // file name or the keyframe it snapped to.
+  const exportSuccessText = (durationS, groupName = "") => {
+    const length = !Number.isFinite(durationS) || durationS < 0
+      ? ""
+      : Math.round(durationS * 10) / 10 < 59.95
+        ? `${(Math.round(durationS * 10) / 10).toFixed(1)} s`
+        : fmtDur(durationS);
+    const lead = groupName ? `Added to “${groupName}”` : "Clip created";
+    return length ? `${lead} · ${length}` : lead;
   };
 
   const windowsClipPathKey = (path) => {
@@ -615,6 +646,50 @@ const PlayerCore = (() => {
     return { start, end: start + span };
   };
 
+  // Where a fresh trim starts. A range the user already made for this clip wins;
+  // otherwise frame the active (or nearest) marker, or the playhead when no
+  // marker is within reach. The window slides to stay inside the clip rather than
+  // shrinking, and a clip shorter than the window is simply the whole clip.
+  const trimEntryRange = ({
+    duration,
+    playhead,
+    markers,
+    activeMarkerS = null,
+    remembered = null,
+  } = {}) => {
+    const dur = Number(duration);
+    if (!(dur > 0)) return { start: 0, end: 0, source: "playhead" };
+    if (remembered) {
+      const start = Number(remembered.start);
+      const end = Number(remembered.end);
+      if (Number.isFinite(start) && Number.isFinite(end)
+          && start >= 0 && start < dur - MIN_TRIM_GAP_S && end - start >= MIN_TRIM_GAP_S) {
+        return { ...resolveTrim(start, end, dur), source: "remembered" };
+      }
+    }
+    const here = Number.isFinite(Number(playhead)) ? clampTime(Number(playhead), dur) : 0;
+    let anchor = Number.isFinite(activeMarkerS) ? clampTime(activeMarkerS, dur) : null;
+    if (anchor === null) {
+      let best = Infinity;
+      for (const marker of Array.isArray(markers) ? markers : []) {
+        const t = marker ? Number(marker.t_s) : NaN;
+        if (!Number.isFinite(t)) continue;
+        const distance = Math.abs(t - here);
+        if (distance <= TRIM_NEAR_MARKER_S && distance < best) {
+          best = distance;
+          anchor = clampTime(t, dur);
+        }
+      }
+    }
+    const fromMarker = anchor !== null;
+    const before = fromMarker ? TRIM_BEFORE_MARKER_S : TRIM_AROUND_PLAYHEAD_S;
+    const after = fromMarker ? TRIM_AFTER_MARKER_S : TRIM_AROUND_PLAYHEAD_S;
+    const centre = fromMarker ? anchor : here;
+    const span = Math.min(dur, before + after);
+    const start = Math.max(0, Math.min(dur - span, centre - before));
+    return { start, end: start + span, source: fromMarker ? "marker" : "playhead" };
+  };
+
   const trimPlaybackStopTime = (trimMode, paused, currentTime, trimEnd) =>
     trimMode && !paused && Number.isFinite(currentTime) && currentTime >= trimEnd ? trimEnd : null;
 
@@ -657,6 +732,79 @@ const PlayerCore = (() => {
   const markerSummary = (markers) => {
     if (!markers.length) return "no markers";
     return markers.length === 1 ? "1 marker" : `${markers.length} markers`;
+  };
+
+  // Which marker leads a cluster: the moment worth seeing wins over the noise
+  // around it (a multikill over the kills it summarises).
+  const CLUSTER_CATEGORY_RANK = {
+    spree: 7, objective: 6, bookmark: 5, structure: 4, kill: 3, assist: 2, death: 1, info: 0,
+  };
+  const markerClusterRank = (marker, presentation = null) =>
+    ownObjectValue(CLUSTER_CATEGORY_RANK, markerCategoryFor(marker, presentation)) || 0;
+
+  // Markers that would paint on top of each other collapse into one cluster so
+  // none is hidden: same instant, or closer than `minGapPx` to the cluster's first
+  // marker. Only markers inside the visible window take part.
+  const clusterTimelineMarkers = (markers, {
+    view,
+    widthPx = 0,
+    minGapPx = 18,
+    presentation = null,
+  } = {}) => {
+    const span = view && Number(view.span) > 0 ? Number(view.span) : 0;
+    const start = view && Number.isFinite(Number(view.start)) ? Number(view.start) : 0;
+    if (!span) return [];
+    const pxPerSecond = widthPx > 0 ? widthPx / span : 0;
+    const visible = (Array.isArray(markers) ? markers : [])
+      .filter((m) => m && Number.isFinite(Number(m.t_s)))
+      .map((marker, index) => ({ marker, index, t: Number(marker.t_s) }))
+      .filter(({ t }) => {
+        const percent = percentForView(t, start, span);
+        return percent >= -2 && percent <= 102;
+      })
+      .sort((a, b) => a.t - b.t || a.index - b.index);
+    const clusters = [];
+    for (const { marker, t } of visible) {
+      const open = clusters[clusters.length - 1];
+      const gapS = open ? t - open.t_s : Infinity;
+      const merges = open && (gapS < MARKER_EPSILON_S
+        || (pxPerSecond > 0 && gapS * pxPerSecond < minGapPx));
+      if (merges) {
+        open.markers.push(marker);
+        open.count++;
+        if (markerClusterRank(marker, presentation) > markerClusterRank(open.top, presentation)) {
+          open.top = marker;
+        }
+      } else {
+        clusters.push({
+          t_s: t,
+          leftPercent: percentForView(t, start, span),
+          count: 1,
+          markers: [marker],
+          top: marker,
+        });
+      }
+    }
+    return clusters;
+  };
+
+  const markerHeadline = (marker, presentation = null) => {
+    const label = marker && marker.pluginMarker && typeof marker.label === "string" && marker.label.trim()
+      ? marker.label.trim()
+      : markerLabel(marker && marker.kind, presentation);
+    const victim = marker && typeof marker.victim === "string" ? marker.victim.trim() : "";
+    return victim ? `${label} → ${victim}` : label;
+  };
+
+  // "3K Multikill · 0:20": what it is and when, for hover/focus on the timeline.
+  const markerTooltipText = (marker, presentation = null) =>
+    `${markerHeadline(marker, presentation)} · ${fmtDur(marker && marker.t_s)}`;
+
+  const markerClusterTooltipLines = (markers, presentation = null, limit = 6) => {
+    const list = Array.isArray(markers) ? markers : [];
+    const lines = list.slice(0, limit).map((marker) => markerTooltipText(marker, presentation));
+    if (list.length > limit) lines.push(`+${list.length - limit} more`);
+    return lines;
   };
 
   const rawPlays = (plays) => Array.isArray(plays) ? plays : [];
@@ -3934,6 +4082,13 @@ const PlayerCore = (() => {
     editPoints,
     resolveTrim,
     quickTrimRange,
+    trimEntryRange,
+    clusterTimelineMarkers,
+    reviewClipMetaText,
+    exportSuccessText,
+    markerClusterRank,
+    markerTooltipText,
+    markerClusterTooltipLines,
     trimPlaybackStopTime,
     trimDrag,
     slideTrim,

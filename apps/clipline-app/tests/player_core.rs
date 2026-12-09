@@ -7460,3 +7460,221 @@ fn m4_image_proxy_url_mask_sink_propagation_and_catalog_mode_rules() {
         "http://clipline-img.localhost/img?scope=league&mode=fetch&url=https%3A%2F%2Fddragon.leagueoflegends.com%2Fcdn%2F16.13.1%2Fimg%2Fchampion%2FAhri.png"
     );
 }
+
+#[test]
+fn trim_entry_range_wraps_the_nearest_marker_and_never_defaults_to_the_whole_clip() {
+    let mut ctx = player_core_context();
+    fn range(ctx: &mut Context, args: &str) -> String {
+        eval_json(ctx, &format!("PlayerCore.trimEntryRange({args})"))
+    }
+
+    // A marker inside reach: 8 s before, 4 s after.
+    assert_eq!(
+        range(&mut ctx, "{duration: 120, playhead: 52, markers: [{t_s: 50}, {t_s: 90}]}"),
+        r#"{"start":42,"end":54,"source":"marker"}"#
+    );
+    // The active (selected) marker wins over the nearer one.
+    assert_eq!(
+        range(&mut ctx, "{duration: 120, playhead: 52, markers: [{t_s: 50}, {t_s: 90}], activeMarkerS: 90}"),
+        r#"{"start":82,"end":94,"source":"marker"}"#
+    );
+    // Near the start the window slides instead of shrinking.
+    assert_eq!(
+        range(&mut ctx, "{duration: 30, playhead: 0, markers: [{t_s: 1.5}]}"),
+        r#"{"start":0,"end":12,"source":"marker"}"#
+    );
+    // Near the end the window slides back.
+    assert_eq!(
+        range(&mut ctx, "{duration: 30, playhead: 29, markers: [{t_s: 28.4}]}"),
+        r#"{"start":18,"end":30,"source":"marker"}"#
+    );
+    // A 30 s clip is never offered whole.
+    assert_eq!(
+        range(&mut ctx, "{duration: 30, playhead: 20, markers: [{t_s: 20}, {t_s: 20}]}"),
+        r#"{"start":12,"end":24,"source":"marker"}"#
+    );
+    // No marker within reach: the playhead, 10 s either side.
+    assert_eq!(
+        range(&mut ctx, "{duration: 900, playhead: 400, markers: [{t_s: 20}]}"),
+        r#"{"start":390,"end":410,"source":"playhead"}"#
+    );
+    assert_eq!(
+        range(&mut ctx, "{duration: 900, playhead: 3, markers: []}"),
+        r#"{"start":0,"end":20,"source":"playhead"}"#
+    );
+    assert_eq!(
+        range(&mut ctx, "{duration: 900, playhead: 898, markers: null}"),
+        r#"{"start":880,"end":900,"source":"playhead"}"#
+    );
+    // Clips shorter than the window are the whole clip; nothing to trim from.
+    assert_eq!(
+        range(&mut ctx, "{duration: 6, playhead: 3, markers: [{t_s: 3}]}"),
+        r#"{"start":0,"end":6,"source":"marker"}"#
+    );
+    assert_eq!(
+        range(&mut ctx, "{duration: 0, playhead: 0, markers: []}"),
+        r#"{"start":0,"end":0,"source":"playhead"}"#
+    );
+    // Junk input degrades to the playhead rule rather than NaN.
+    assert_eq!(
+        range(&mut ctx, "{duration: 100, playhead: NaN, markers: [{t_s: NaN}, null, {}]}"),
+        r#"{"start":0,"end":20,"source":"playhead"}"#
+    );
+}
+
+#[test]
+fn trim_entry_range_keeps_a_range_the_user_already_made() {
+    let mut ctx = player_core_context();
+    fn range(ctx: &mut Context, args: &str) -> String {
+        eval_json(ctx, &format!("PlayerCore.trimEntryRange({args})"))
+    }
+    assert_eq!(
+        range(&mut ctx, "{duration: 120, playhead: 5, markers: [{t_s: 5}], remembered: {start: 61.5, end: 70}}"),
+        r#"{"start":61.5,"end":70,"source":"remembered"}"#
+    );
+    // A remembered range is re-clamped if the duration shrank under it.
+    assert_eq!(
+        range(&mut ctx, "{duration: 65, playhead: 5, markers: [], remembered: {start: 61.5, end: 70}}"),
+        r#"{"start":61.5,"end":65,"source":"remembered"}"#
+    );
+    // An unusable one is ignored.
+    assert_eq!(
+        range(&mut ctx, "{duration: 120, playhead: 50, markers: [], remembered: {start: 40, end: 40}}"),
+        r#"{"start":40,"end":60,"source":"playhead"}"#
+    );
+    assert_eq!(
+        range(&mut ctx, "{duration: 120, playhead: 50, markers: [], remembered: {start: NaN, end: 9}}"),
+        r#"{"start":40,"end":60,"source":"playhead"}"#
+    );
+}
+
+#[test]
+fn marker_clusters_group_markers_that_would_overlap_on_the_timeline() {
+    let mut ctx = player_core_context();
+    fn clusters(ctx: &mut Context, markers: &str, view: &str) -> String {
+        eval_json(
+            ctx,
+            &format!(
+                "PlayerCore.clusterTimelineMarkers({markers}, {{view: {view}, widthPx: 600, minGapPx: 18}}).map((c) => [c.t_s, c.count, c.markers.map((m) => m.id), c.top.id, +c.leftPercent.toFixed(2)])"
+            ),
+        )
+    }
+
+    // Two markers at the same instant always share a cluster; the notable one leads.
+    assert_eq!(
+        clusters(
+            &mut ctx,
+            "[{id:'k', t_s: 20, kind: 'kill', category:'kill', pluginMarker: true}, {id:'3k', t_s: 20, kind: 'multikill', category:'spree', pluginMarker: true}]",
+            "{start: 0, span: 30}"
+        ),
+        r#"[[20,2,["k","3k"],"3k",66.67]]"#
+    );
+    // 30 s over 600 px is 20 px/s: markers 0.5 s (10 px) apart merge, 1 s (20 px) apart do not.
+    assert_eq!(
+        clusters(
+            &mut ctx,
+            "[{id:'a', t_s: 5, kind:'ChampionKill'}, {id:'b', t_s: 5.5, kind:'ChampionKill'}, {id:'c', t_s: 6.5, kind:'ChampionKill'}]",
+            "{start: 0, span: 30}"
+        ),
+        r#"[[5,2,["a","b"],"a",16.67],[6.5,1,["c"],"c",21.67]]"#
+    );
+    // Zooming in separates them again.
+    assert_eq!(
+        clusters(
+            &mut ctx,
+            "[{id:'a', t_s: 5, kind:'ChampionKill'}, {id:'b', t_s: 5.5, kind:'ChampionKill'}]",
+            "{start: 4, span: 3}"
+        ),
+        r#"[[5,1,["a"],"a",33.33],[5.5,1,["b"],"b",50]]"#
+    );
+    // Markers outside the visible window are left out entirely.
+    assert_eq!(
+        clusters(
+            &mut ctx,
+            "[{id:'a', t_s: 1, kind:'ChampionKill'}, {id:'b', t_s: 25, kind:'ChampionKill'}]",
+            "{start: 10, span: 10}"
+        ),
+        "[]"
+    );
+    // Input order does not matter, and nothing is dropped.
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "PlayerCore.clusterTimelineMarkers([{id:'b', t_s: 9}, {id:'a', t_s: 2}, {id:'c', t_s: 2}], {view: {start:0, span:30}, widthPx: 600, minGapPx: 18}).flatMap((c) => c.markers.map((m) => m.id)).join('')"
+        ),
+        "acb"
+    );
+    // Without a measured width only identical instants merge.
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "PlayerCore.clusterTimelineMarkers([{id:'a', t_s: 2}, {id:'b', t_s: 2}, {id:'c', t_s: 2.2}], {view: {start:0, span:30}, widthPx: 0}).map((c) => c.count).join(',')"
+        ),
+        "2,1"
+    );
+}
+
+#[test]
+fn marker_tooltip_text_names_the_event_and_when_it_happened() {
+    let mut ctx = player_core_context();
+    assert_eq!(
+        eval(&mut ctx, "PlayerCore.markerTooltipText({t_s: 20, kind: 'multikill', pluginMarker: true, label: '3K Multikill'}, null)"),
+        "3K Multikill · 0:20"
+    );
+    assert_eq!(
+        eval(&mut ctx, "PlayerCore.markerTooltipText({t_s: 74.6, kind: 'kill', pluginMarker: true, label: 'Kill', victim: 'bot_alpha'}, null)"),
+        "Kill → bot_alpha · 1:15"
+    );
+    assert_eq!(
+        eval(&mut ctx, "PlayerCore.markerTooltipText({t_s: 11.2, kind: 'Bookmark'}, null)"),
+        "Bookmark · 0:11"
+    );
+    assert_eq!(
+        eval(&mut ctx, "PlayerCore.markerTooltipText({t_s: 3, kind: 'ChampionKill', actor: 'Ahri', victim: 'Zed'}, null)"),
+        "Champion Kill → Zed · 0:03"
+    );
+    assert_eq!(
+        eval(&mut ctx, "PlayerCore.markerClusterTooltipLines([{t_s: 20, kind: 'kill', pluginMarker: true, label: 'Kill'}, {t_s: 20, kind: 'multikill', pluginMarker: true, label: '3K Multikill'}], null, 1).join('|')"),
+        "Kill · 0:20|+1 more"
+    );
+}
+
+#[test]
+fn review_header_meta_shows_the_file_name_only_when_the_title_is_not_it() {
+    let mut ctx = player_core_context();
+    let mut meta = |args: &str| eval(&mut ctx, &format!("PlayerCore.reviewClipMetaText({args})"));
+    // The title is the file name: say it once, in the title.
+    assert_eq!(
+        meta("{title: 'cs2_replay_mirage', fileName: 'cs2_replay_mirage.mp4', sizeLabel: '28.0 MB', durationS: 30}"),
+        "0:30 · 28.0 MB"
+    );
+    assert_eq!(
+        meta("{title: 'CS2_Replay_Mirage.MP4', fileName: 'cs2_replay_mirage.mp4', sizeLabel: '28.0 MB', durationS: 30}"),
+        "0:30 · 28.0 MB"
+    );
+    // A real title leaves the file name useful.
+    assert_eq!(
+        meta("{title: 'Mirage', fileName: 'cs2_replay_mirage.mp4', sizeLabel: '28.0 MB', durationS: 30}"),
+        "0:30 · 28.0 MB · cs2_replay_mirage.mp4"
+    );
+    // Duration is optional until the video reports it.
+    assert_eq!(
+        meta("{title: 'Mirage', fileName: 'a.mp4', sizeLabel: '1.0 MB'}"),
+        "1.0 MB · a.mp4"
+    );
+    assert_eq!(
+        meta("{title: 'a', fileName: 'a.mp4', sizeLabel: '1.0 MB', durationS: 0}"),
+        "1.0 MB"
+    );
+}
+
+#[test]
+fn export_success_text_is_plain_language_with_the_new_length() {
+    let mut ctx = player_core_context();
+    let mut text = |args: &str| eval(&mut ctx, &format!("PlayerCore.exportSuccessText({args})"));
+    assert_eq!(text("12.43"), "Clip created · 12.4 s");
+    assert_eq!(text("59.96"), "Clip created · 1:00");
+    assert_eq!(text("185"), "Clip created · 3:05");
+    assert_eq!(text("NaN"), "Clip created");
+    assert_eq!(text("12.4, 'Road to ace'"), "Added to “Road to ace” · 12.4 s");
+}
