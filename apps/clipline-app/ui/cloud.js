@@ -150,11 +150,11 @@ async function loadRailProfileAvatar(
 }
 
 async function openRailProfile() {
-  $("error").textContent = "";
+  clearError();
   try {
     await invoke("open_cloud_user_profile");
   } catch (e) {
-    $("error").textContent = String(e);
+    setError(String(e));
   }
 }
 
@@ -379,7 +379,7 @@ async function openCloudClipUrl(entry) {
   try {
     await invoke("open_cloud_clip", { remoteClipId: entry.remote_clip_id });
   } catch (e) {
-    $("error").textContent = String(e);
+    setError(String(e));
     setDeckStatus("could not open cloud clip", { transient: true });
   }
 }
@@ -418,7 +418,7 @@ async function openCloudEntryInApp(entry) {
     if (!isForegroundWorkCurrent(lifecycleWork)) return;
     if (!isCurrent()) return;
     clearCloudDownloadNotice();
-    $("error").textContent = `Could not play cloud clip: ${String(e)}`;
+    setError(e, { message: "Clipline couldn’t play this cloud clip." });
   }
 }
 
@@ -631,7 +631,7 @@ async function reloadSettings() {
 async function connectCloud() {
   if (cloudConnectionBusy) return;
   syncSettingsDraftFromForm({ resetDiscard: false });
-  $("error").textContent = "";
+  clearError();
   const hostUrl = $("cloud-host-url").value.trim();
   syncCloudHttpWarning();
   const plainHttpOrigin = cloudInsecureHttpOrigin(hostUrl);
@@ -675,7 +675,7 @@ async function disconnectCloud() {
   if (cloudConnectionBusy) return;
   syncSettingsDraftFromForm({ resetDiscard: false });
   $("cloud-connect-status").textContent = "";
-  $("error").textContent = "";
+  clearError();
   cloudConnectionBusy = true;
   syncCloudConnectionButtons();
   try {
@@ -692,7 +692,7 @@ async function disconnectCloud() {
 
 async function copyCloudUrl(record) {
   setDeckStatus("");
-  $("error").textContent = "";
+  clearError();
   if (!cloudShareUrl(record)) {
     setDeckStatus("this clip has no public share link", { transient: true });
     return;
@@ -701,7 +701,7 @@ async function copyCloudUrl(record) {
     await navigator.clipboard.writeText(record.remote_url);
     setDeckStatus("cloud link copied", { transient: true });
   } catch (e) {
-    $("error").textContent = String(e);
+    setError(String(e));
   }
 }
 
@@ -709,7 +709,7 @@ function openUploadDialog(clip) {
   if (!clip) return;
   if (!cloudConnected()) {
     setDeckStatus("");
-    $("error").textContent = "Connect Clipline Cloud before uploading.";
+    setError("Connect Clipline Cloud before uploading.");
     syncUploadClipButton();
     return;
   }
@@ -774,14 +774,14 @@ async function uploadClipToCloud(clip, request = {}) {
   if (!clip) return;
   if (!cloudConnected()) {
     setDeckStatus("");
-    $("error").textContent = "Connect Clipline Cloud before uploading.";
+    setError("Connect Clipline Cloud before uploading.");
     syncUploadClipButton();
     return;
   }
   const accountKey = cloudAccountKey();
   setDeckStatus("uploading to cloud...", { accountKey });
   setNotice("cloud upload started", { transient: true });
-  $("error").textContent = "";
+  clearError();
   try {
     await flushAudioSelectionSave(clip.path);
     if (accountKey !== cloudAccountKey()) return;
@@ -807,7 +807,7 @@ async function uploadClipToCloud(clip, request = {}) {
         setDeckStatus("cloud upload ready; public link unavailable", { transient: true });
       } else if (result.record.upload_status === "failed") {
         setDeckStatus("");
-        $("error").textContent = result.record.error || "cloud upload failed";
+        setError(result.record.error || "cloud upload failed");
       } else {
         setDeckStatus("cloud upload processing", { accountKey });
       }
@@ -855,7 +855,7 @@ async function uploadClipToCloud(clip, request = {}) {
   } catch (e) {
     if (accountKey !== cloudAccountKey()) return;
     setDeckStatus("");
-    $("error").textContent = String(e);
+    setError(String(e));
     renderClips();
   }
 }

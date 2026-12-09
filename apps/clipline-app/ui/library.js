@@ -478,7 +478,7 @@ async function reorderGroupMembers(group, orderedPaths) {
     setDeckStatus("group order updated", { transient: true });
   } catch (error) {
     setDeckStatus("");
-    $("error").textContent = String(error);
+    setError(String(error));
   } finally {
     groupReorderPending = false;
   }
@@ -520,7 +520,7 @@ async function createOpenGroupCompilation() {
       return exportedClip;
     } catch (error) {
       setDeckStatus("");
-      $("error").textContent = String(error);
+      setError(String(error));
       return null;
     }
   })();
@@ -562,9 +562,9 @@ async function deleteOpenGroup() {
     await applyDeletion(report.deleted);
     const notice = deletionNotice(report.deleted.length);
     if (notice) setNotice(notice, { transient: true });
-    $("error").textContent = formatDeletionFailures(report.failed);
+    setError(formatDeletionFailures(report.failed));
   } catch (error) {
-    $("error").textContent = String(error);
+    setError(String(error));
   }
 }
 
@@ -594,7 +594,7 @@ async function removeClipFromGroup(clip) {
     setNotice("removed clip from group", { transient: true });
     await refreshStorage();
   } catch (error) {
-    $("error").textContent = String(error);
+    setError(String(error));
   }
 }
 
@@ -707,16 +707,17 @@ function invalidateLocalClipsRefresh() {
 }
 
 function applyLocalLibraryWarnings(warnings) {
-  const error = $("error");
-  if (localLibraryWarning && error.textContent === localLibraryWarning) {
-    error.textContent = "";
-  }
   const normalized = Array.isArray(warnings)
     ? warnings.map((warning) => String(warning || "").trim()).filter(Boolean)
     : [];
-  localLibraryWarning = normalized.join(" ");
+  const localLibraryWarning = normalized.join(" ");
   if (localLibraryWarning) {
-    error.textContent = localLibraryWarning;
+    setError(localLibraryWarning, {
+      message: "Some clips couldn’t be loaded from your Library.",
+      source: "local-library",
+    });
+  } else {
+    clearError("local-library");
   }
 }
 

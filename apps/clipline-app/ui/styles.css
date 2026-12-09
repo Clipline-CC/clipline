@@ -1361,7 +1361,7 @@ label span { white-space: nowrap; }
 .app {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
   height: calc(100vh - var(--titlebar-h));
   overflow: hidden;
 }
@@ -1515,24 +1515,21 @@ body.window-unfocused .rail-game.active::before {
 .rail-game .placeholder svg { width: 23px; height: 23px; fill: currentColor; }
 .rail-game .source-icon svg { width: 27px; height: 27px; fill: none; }
 
-/* App-wide notices/errors as a bottom-center toast (relocated out of the
-   retired expanded sidebar). Hidden when empty. */
+/* Give feedback its own row so it never covers either view's controls. */
 .app-status {
-  position: fixed;
-  left: 50%;
-  bottom: 16px;
-  transform: translateX(-50%);
-  z-index: 50;
+  grid-area: 2 / 2;
+  justify-self: center;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   gap: 6px;
-  max-width: min(80vw, 560px);
-  text-align: center;
-  pointer-events: none;
+  max-width: min(calc(100% - 24px), 560px);
+}
+.app-status:has(> :not([hidden], #notice:empty)) {
+  padding: 6px 0 8px;
 }
 .app-status #notice,
-.app-status #error {
+.error-toast {
   margin: 0;
   padding: 7px 14px;
   border-radius: 8px;
@@ -1541,8 +1538,29 @@ body.window-unfocused .rail-game.active::before {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   min-height: 0;
 }
+.app-status #notice { text-align: center; }
 .app-status #notice:empty,
-.app-status #error:empty { display: none; }
+.error-toast[hidden] { display: none; }
+.error-toast-row { display: flex; align-items: center; gap: 10px; }
+.error-toast-row #error { flex: 1; min-height: 0; color: var(--text); }
+#error-dismiss { padding: 4px; }
+#error-dismiss svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  margin: auto;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+#error-details { color: var(--muted); font-size: 12px; }
+#error-details summary { width: fit-content; cursor: pointer; }
+#error-detail {
+  max-height: 5rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
 .poster-runtime-warning {
   display: flex;
   align-items: center;
@@ -1563,6 +1581,7 @@ body.window-unfocused .rail-game.active::before {
 
 /* ---- sidebar ---- */
 .sidebar {
+  grid-area: 1 / 1 / 3 / 2;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   min-height: 0;
@@ -3333,6 +3352,7 @@ button.primary.settings-save-glow::after {
 
 /* ---- review pane ---- */
 .review {
+  grid-area: 1 / 2;
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   min-width: 0;

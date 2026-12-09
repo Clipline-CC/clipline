@@ -88,7 +88,7 @@ async function ensureFfmpegRuntime(retry = null) {
       } catch (_) {
         // Keep the original install error.
       }
-      if (ffmpegInstallPhase() !== "cancelled") $("error").textContent = String(error);
+      if (ffmpegInstallPhase() !== "cancelled") setError(String(error));
       throw error;
     })
     .finally(() => {
@@ -132,7 +132,7 @@ async function loadVideoEncoders(lifecycleWork = captureForegroundWork()) {
   } catch (e) {
     if (!isForegroundWorkCurrent(lifecycleWork)) return false;
     videoEncoders = [];
-    $("error").textContent = e;
+    setError(e);
   }
   renderVideoEncoderSelect();
   if (currentSettings) syncRecordingFields();
@@ -172,7 +172,7 @@ async function loadGamePlugins(lifecycleWork = captureForegroundWork()) {
   } catch (e) {
     if (!isForegroundWorkCurrent(lifecycleWork)) return false;
     syncGamePluginCatalog([]);
-    $("error").textContent = e;
+    setError(e);
     return true;
   }
 }
@@ -369,7 +369,7 @@ function renderIgnoredSteamGames() {
         applyIgnoredSteamGames(await invoke("unignore_steam_game", { appId: game.app_id }));
       } catch (error) {
         askAgain.disabled = false;
-        $("error").textContent = String(error);
+        setError(String(error));
       }
     });
     row.append(name, askAgain);
@@ -543,7 +543,7 @@ async function refreshGameWindows() {
   const lifecycleWork = captureForegroundWork();
   if (!lifecycleWork) return false;
   const scanId = ++gameWindowsScanId;
-  $("error").textContent = "";
+  clearError();
   $("game-window-list").replaceChildren();
   const loading = document.createElement("div");
   loading.className = "hint";
@@ -569,7 +569,7 @@ async function refreshGameWindows() {
       || scanId !== gameWindowsScanId
       || !$("game-window-picker-dialog").open
     ) return false;
-    $("error").textContent = e;
+    setError(e);
     gameWindows = [];
     windowPreviews = WindowPickerCore.abandon(windowPreviews);
     renderGameWindows();
@@ -580,7 +580,7 @@ async function refreshGameWindows() {
 async function showDetectedGamesDialog() {
   const lifecycleWork = captureForegroundWork();
   if (!lifecycleWork) return;
-  $("error").textContent = "";
+  clearError();
   if (!$("detected-games-dialog").open) $("detected-games-dialog").showModal();
   const scanId = ++detectedGamesScanId;
   selectedDetectedGameIds = new Set();
@@ -606,7 +606,7 @@ async function showDetectedGamesDialog() {
       || scanId !== detectedGamesScanId
       || !$("detected-games-dialog").open
     ) return;
-    $("error").textContent = e;
+    setError(e);
     detectedGameCandidates = [];
     renderDetectedGames();
   }

@@ -349,6 +349,13 @@ function fillSettings(s) {
   resetSettingsBaselineFromForm();
 }
 
+function openStorageSettings() {
+  toggleSettings(true);
+  const tab = $("settings-tab-storage");
+  tab.click();
+  tab.focus();
+}
+
 function renderSettingsGameLists() {
   renderGamePlugins();
   renderCustomGames();

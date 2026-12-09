@@ -5,7 +5,7 @@ $('win-min').addEventListener('click', async () => {
   try {
     await invoke('minimize_main_window');
   } catch (e) {
-    $('error').textContent = e;
+    setError(e, { message: "Clipline couldn’t minimize the window." });
   }
 });
 $('win-max').addEventListener('click', () => appWindow.toggleMaximize());
@@ -33,13 +33,13 @@ function requestRefresh() {
     const work = captureForegroundWork();
     if (!work) return;
     refresh().catch((error) => {
-      if (isForegroundWorkCurrent(work)) $("error").textContent = String(error);
+      if (isForegroundWorkCurrent(work)) setError(String(error));
     });
   }, 40);
 }
 
 listen("saved", (e) => {
-  $("error").textContent = "";
+  clearError();
   const s = e.payload;
   const savedKind = s.full_session ? "session" : "replay";
   setNotice(`saved ${fmtDur(s.seconds)} ${savedKind}`, { transient: true });
@@ -100,7 +100,7 @@ listen("image-cache-updated", () => {
   handleImageCacheUpdated();
 });
 
-listen("error", (e) => { $("error").textContent = e.payload; });
+listen("error", (e) => { setError(e.payload); });
 
 listen("mic-test", (e) => {
   if (!micTestRunning) return;
@@ -145,17 +145,15 @@ function applyPluginStatusSnapshot(snapshot) {
   pluginStatusState = result.state;
   const diag = pluginStatusState.diagnostic || "";
   if (result.cleared) {
-    if ($("error") && $("error").dataset.pluginDiagnostic === "true") {
-      $("error").textContent = "";
-      delete $("error").dataset.pluginDiagnostic;
-    }
+    clearError("plugin-diagnostic");
   } else if (
     diag
     && (pluginStatusState.breaker_tripped || pluginStatusState.worker_missing_or_blocked)
-    && $("error")
   ) {
-    $("error").textContent = diag;
-    $("error").dataset.pluginDiagnostic = "true";
+    setError(diag, {
+      message: "Game event tracking is unavailable. Recording can continue.",
+      source: "plugin-diagnostic",
+    });
   }
 }
 
@@ -273,7 +271,7 @@ async function answerSteamGamePrompt(add) {
     $("steam-game-prompt-error").textContent = failure;
     $("steam-game-prompt-error").hidden = false;
   } else {
-    $("error").textContent = failure;
+    setError(failure);
   }
 }
 
@@ -423,7 +421,7 @@ listen("cloud-upload-progress", (e) => {
   if (progress.account_key !== cloudAccountKey()) return;
   const update = upsertCloudProgress(progress);
   if (progress.error) {
-    $("error").textContent = progress.error;
+    setError(progress.error);
   } else if (progress.upload_status === "uploading") {
     const total = Number(progress.file_size_bytes) || 0;
     const done = Number(progress.received_size_bytes) || 0;
@@ -507,7 +505,7 @@ $("ffmpeg-runtime-install").addEventListener("click", () => {
 });
 $("ffmpeg-runtime-cancel").addEventListener("click", () => {
   void cancelFfmpegRuntimeInstall().catch((error) => {
-    $("error").textContent = String(error);
+    setError(String(error));
   });
 });
 $("gallery-sort").addEventListener("change", (ev) => { gallerySort = ev.target.value; renderClips(); });
@@ -739,7 +737,7 @@ window.addEventListener("resize", () => {
 });
 $("settings-save").addEventListener("click", async () => {
   $("settings-status").textContent = "";
-  $("error").textContent = "";
+  clearError();
   if (!syncSettingsDraftFromForm().hotkey) {
     setHotkeyStatus("Save Replay needs at least one keybind.", "error");
     $("settings-status").textContent = "Save Replay needs at least one keybind.";
@@ -754,7 +752,7 @@ $("settings-save").addEventListener("click", async () => {
     $("settings-status").textContent = "saved";
     await refresh();
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   }
 });
 
@@ -954,7 +952,7 @@ $("storage-quota-folder").addEventListener("click", async () => {
   try {
     await invoke("open_media_folder");
   } catch (error) {
-    $("error").textContent = String(error);
+    setError(String(error));
   }
 });
 $("storage-quota-settings").addEventListener("click", () => {
@@ -969,7 +967,7 @@ $("storage-quota-recheck").addEventListener("click", async () => {
     await invoke("recheck_storage_quota", { announce: true });
     requestRefresh();
   } catch (error) {
-    $("error").textContent = String(error);
+    setError(String(error));
   } finally {
     button.disabled = false;
   }
@@ -1223,7 +1221,7 @@ async function restartAsAdministrator() {
   button.disabled = true;
   cancel.disabled = true;
   button.textContent = "Waiting for Windows...";
-  $("error").textContent = "";
+  clearError();
   try {
     const restarted = await invoke("restart_as_administrator");
     if (!restarted) {
@@ -1235,7 +1233,7 @@ async function restartAsAdministrator() {
     button.disabled = false;
     cancel.disabled = false;
     button.textContent = "Restart as Administrator";
-    $("error").textContent = String(error);
+    setError(String(error));
     if (!dialog.open) {
       const processInstanceId = String(
         (activeDetectedGame && activeDetectedGame.process_instance_id) || "",
@@ -1278,7 +1276,7 @@ function startForegroundBootWork() {
       }
     })
     .catch((e) => {
-      if (isForegroundWorkCurrent(lifecycleWork)) $("error").textContent = e;
+      if (isForegroundWorkCurrent(lifecycleWork)) setError(e);
     })
     .finally(() => {
       if (foregroundBootPromise !== pending) return;
@@ -1331,7 +1329,7 @@ async function reportFrontendReady() {
     const response = await invoke("frontend_ready");
     const warnings = response && response.warnings;
     if (Array.isArray(warnings) && warnings.length) {
-      $("error").textContent = warnings.join(" ");
+      setError(warnings.join(" "));
     }
     applyWindowLifecycleSnapshot(response && response.window_lifecycle);
     applyBuildInfo(response && response.build);

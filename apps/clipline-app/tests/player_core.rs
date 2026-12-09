@@ -884,6 +884,7 @@ fn clip_rename_does_not_release_a_new_source_and_restores_the_original_trim() {
       var isCloudOnlyReviewClip = () => false, $ = () => ({ value: 'new title' });
       var captureForegroundWork = () => 1, isForegroundWorkCurrent = (work) => work === 1;
       var setDeckStatus = () => {}, setNotice = () => {}, renderClips = () => {};
+      var clearError = () => {}, setError = () => {};
       var afterNextPaint = () => Promise.resolve();
       var invoke = () => {
         invokes++;
@@ -938,6 +939,7 @@ fn review_title_rename_refreshes_foreground_gallery_after_leaving_review() {
       };
       var setDeckStatus = (message) => effects.push(['deck', message]);
       var setNotice = (message) => effects.push(['notice', message]);
+      var clearError = () => {};
       var renderClips = () => effects.push(['gallery', clipsCache[0].title]);
       var replaceClipInCache = (path, renamed) => {
         clipsCache = clipsCache.map((clip) => PlayerCore.sameClipPath(clip.path, path) ? renamed : clip);
@@ -992,6 +994,7 @@ fn superseded_review_copy_cannot_clear_the_newer_copy_feedback() {
       var isCloudOnlyReviewClip = () => false;
       var captureForegroundWork = () => 1, isForegroundWorkCurrent = (work) => work === 1;
       var setDeckStatus = (value) => { status = value; }, setNotice = (value) => { notice = value; };
+      var clearError = () => {};
       var selectedAudioTrackIdsForClip = () => [], clipAudioTracks = () => [];
       var flushAudioSelectionSave = async () => {};
       var invoke = () => new Promise((resolve, reject) => copies.push({ resolve, reject }));
@@ -1022,8 +1025,8 @@ fn finished_export_refreshes_the_foreground_library_after_leaving_review() {
         .unwrap();
     ctx.eval(Source::from_bytes(r#"
       var currentClip, lifecycle, clipsCache, resolveExport, result, effects;
-      var button = {}, error = {};
-      var $ = () => error;
+      var button = {}, clearError = () => {};
+      var $ = () => ({});
       var captureForegroundWork = () => WindowLifecycleCore.captureWork(lifecycle);
       var isForegroundWorkCurrent = (work) => WindowLifecycleCore.isWorkCurrent(lifecycle, work);
       var setDeckStatus = (message) => effects.push(['deck', message]);
@@ -1124,8 +1127,8 @@ fn cloud_review_download_cannot_replace_a_newer_open_request() {
     ctx.eval(Source::from_bytes(r#"
       var reviewOpenGeneration = 0;
       var clipsCache = [], downloads = [], opened = [], notices = [], rejects = [];
-      var errorDisplay = { textContent: "" };
-      var $ = () => errorDisplay;
+      var elements = {}, $ = (id) => elements[id] ??= { textContent: "", hidden: true };
+      var window = { setTimeout: () => 1, clearTimeout: () => {} };
       var captureForegroundWork = () => 1;
       var isForegroundWorkCurrent = () => true;
       var cloudAccountKey = () => "account";
@@ -1139,7 +1142,9 @@ fn cloud_review_download_cannot_replace_a_newer_open_request() {
         rejects.push(reject);
       });
     "#)).unwrap();
-    ctx.eval(Source::from_bytes(include_str!("../ui/cloud.js"))).unwrap();
+    for source in [include_str!("../ui/feedback.js"), include_str!("../ui/cloud.js")] {
+        ctx.eval(Source::from_bytes(source)).unwrap();
+    }
     eval(&mut ctx, r#"
       cloudLocalClipForEntry = () => null;
       cloudClipAssetRequest = () => ({});
@@ -1166,8 +1171,8 @@ fn cloud_review_download_cannot_replace_a_newer_open_request() {
     "#);
     ctx.run_jobs().unwrap();
     assert_eq!(
-        eval_json(&mut ctx, "[errorDisplay.textContent, notices.at(-1)]"),
-        r#"["Could not play cloud clip: network unavailable",""]"#
+        eval_json(&mut ctx, r#"[$("error").textContent, $("error-detail").textContent, notices.at(-1)]"#),
+        r#"["Clipline couldn’t play this cloud clip.","network unavailable",""]"#
     );
 }
 

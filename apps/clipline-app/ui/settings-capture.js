@@ -302,20 +302,20 @@ function renderPlaybackSourceRows(sources = null) {
 function addPlaybackSource() {
   const sources = readPlaybackSourceRows();
   if (sources.length >= MAX_PLAYBACK_SOURCES) {
-    $("error").textContent = `You can add up to ${MAX_PLAYBACK_SOURCES} playback sources.`;
+    setError(`You can add up to ${MAX_PLAYBACK_SOURCES} playback sources.`);
     return;
   }
   if (sources.some((source) => !source.device_id)) {
-    $("error").textContent = "Choose a specific output device before adding another source.";
+    setError("Choose a specific output device before adding another source.");
     return;
   }
   const used = new Set(sources.map((source) => source.device_id));
   const device = audioDevices.outputs.find((candidate) => !used.has(candidate.id));
   if (!device) {
-    $("error").textContent = "No additional playback devices are available.";
+    setError("No additional playback devices are available.");
     return;
   }
-  $("error").textContent = "";
+  clearError();
   sources.push({ device_id: device.id, label: device.name, volume: 1 });
   renderPlaybackSourceRows(sources);
   syncAudioFields();
@@ -464,18 +464,23 @@ function stopMicTestUi(message = "stopped") {
 }
 
 function stopMicTest() {
-  const error = $(micTestSurface === "first-run" ? "first-run-error" : "error");
+  const surface = micTestSurface;
   stopMicTestUi("stopped");
   micTestCommand = micTestCommand
     .then(() => invoke("stop_microphone_test"))
-    .catch((e) => { error.textContent = e; });
+    .catch((e) => showMicTestError(surface, e));
   return micTestCommand;
+}
+
+function showMicTestError(surface, raw) {
+  if (surface === "first-run") $("first-run-error").textContent = raw;
+  else if (raw) setError(raw, { message: "Clipline couldn’t test the microphone." });
+  else clearError();
 }
 
 async function testMic(surface = "settings") {
   surface = surface === "first-run" ? "first-run" : "settings";
-  const error = $(surface === "first-run" ? "first-run-error" : "error");
-  error.textContent = "";
+  showMicTestError(surface, "");
   if (micTestRunning) {
     await stopMicTest();
     return;
@@ -518,7 +523,7 @@ async function testMic(surface = "settings") {
       return;
     }
     stopMicTestUi("error");
-    error.textContent = e;
+    showMicTestError(surface, e);
   }
 }
 
@@ -606,7 +611,7 @@ async function toggleRecording() {
     }
     updateCaptureStatus();
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   } finally {
     $("rail-game").disabled = false;
   }
@@ -624,7 +629,7 @@ async function toggleSessionRecording() {
     fullSessionRecordingActive = Boolean(requested);
     updateCaptureStatus();
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   } finally {
     $("rail-status").disabled = false;
   }
@@ -700,12 +705,6 @@ function focusHotkeyRecorder(field) {
   return false;
 }
 
-function hotkeyCapturePauseErrorTarget() {
-  const firstRun = $("first-run-setup");
-  if (firstRun && !firstRun.hidden) return $("first-run-error");
-  return $("error");
-}
-
 var hotkeyCapturePauseChain = Promise.resolve();
 var lastSentHotkeyCapturePause = false;
 
@@ -722,8 +721,9 @@ function syncHotkeyCapturePause() {
     )
     .then(flushHotkeyCapturePause)
     .catch((error) => {
-      const node = hotkeyCapturePauseErrorTarget();
-      if (node) node.textContent = String(error);
+      const firstRun = $("first-run-setup");
+      if (firstRun && !firstRun.hidden) $("first-run-error").textContent = String(error);
+      else setError(error, { message: "Clipline couldn’t update the recording shortcuts." });
     });
 }
 
@@ -840,7 +840,7 @@ async function loadDisplays(lifecycleWork = captureForegroundWork()) {
   } catch (e) {
     if (!isForegroundWorkCurrent(lifecycleWork)) return false;
     $("region-display-label").textContent = "display list unavailable";
-    $("error").textContent = e;
+    setError(e);
     return true;
   }
 }
@@ -887,7 +887,7 @@ async function loadAudioDevices(lifecycleWork = captureForegroundWork()) {
     return true;
   } catch (e) {
     if (!isForegroundWorkCurrent(lifecycleWork)) return false;
-    $("error").textContent = e;
+    setError(e);
     return true;
   }
 }

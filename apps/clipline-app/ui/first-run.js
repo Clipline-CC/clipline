@@ -593,7 +593,7 @@ async function finishFirstRunSetup() {
         updateCaptureStatus();
         await refresh();
       } catch (error) {
-        $("error").textContent = `Setup was saved, but recording could not start: ${error}`;
+        setError(error, { message: "Setup was saved. Clipline couldn’t start recording." });
       }
     }
   } catch (error) {

@@ -48,7 +48,7 @@ function resumeForegroundSettingsWork() {
       if (isForegroundWorkCurrent(lifecycleWork)) renderVisibleSettingsSection();
     })
     .catch((e) => {
-      if (isForegroundWorkCurrent(lifecycleWork)) $("error").textContent = e;
+      if (isForegroundWorkCurrent(lifecycleWork)) setError(e);
     });
 }
 
@@ -819,7 +819,7 @@ function syncReviewFullscreenState() {
 
 async function toggleReviewFullscreen() {
   if (!currentClip) return;
-  $("error").textContent = "";
+  clearError();
   try {
     if (reviewFullscreenActive()) {
       await document.exitFullscreen();
@@ -827,7 +827,7 @@ async function toggleReviewFullscreen() {
       await stageFrame.requestFullscreen();
     }
   } catch (error) {
-    $("error").textContent = `full screen: ${error}`;
+    setError(error, { message: "Clipline couldn’t switch to full screen." });
   }
 }
 

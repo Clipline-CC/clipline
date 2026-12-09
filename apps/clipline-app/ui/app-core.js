@@ -114,7 +114,6 @@ var cloudClipsLoading = false;
 var cloudClipsError = "";
 var cloudClipsRequestGate = CloudCore.createRequestGate();
 var localClipsRequestGate = CloudCore.createRequestGate();
-var localLibraryWarning = "";
 var railProfileAvatarKey = "";
 var railProfileAvatarRequest = 0;
 var railCaptureTargetIconKey = "";
@@ -299,7 +298,7 @@ function clearCloudDownloadNotice() {
 
 function showPostRefreshFeedback(feedback) {
   if (feedback.accountKey && feedback.accountKey !== cloudAccountKey()) return;
-  if (feedback.error) $("error").textContent = feedback.error;
+  if (feedback.error) setError(feedback.error);
   if (feedback.notice) setNotice(feedback.notice, { transient: true });
 }
 
@@ -495,7 +494,7 @@ function queueAudioSelectionSave(clip, ids) {
       const message = String(error);
       audioSelectionSaveErrors.set(pathKey, message);
       if (currentClip && PlayerCore.sameClipPath(currentClip.path, path)) {
-        $("error").textContent = message;
+        setError(message);
       }
     }
   });

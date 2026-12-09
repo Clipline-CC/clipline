@@ -14,7 +14,7 @@ async function exportRangeAsClip(startS, endS, {
   if (!lifecycleWork) return;
   const sourceGeneration = reviewSourceGeneration;
   const workIsCurrent = () => reviewAsyncWorkStillCurrent(lifecycleWork, sourceClip.path, sourceGeneration);
-  $("error").textContent = "";
+  clearError();
   if (button) button.disabled = true;
   setDeckStatus("exporting…");
   await afterNextPaint();
@@ -63,7 +63,7 @@ async function exportRangeAsClip(startS, endS, {
   } catch (e) {
     if (workIsCurrent()) {
       setDeckStatus("");
-      $("error").textContent = e;
+      setError(e);
     }
     return null;
   } finally {
@@ -307,9 +307,9 @@ async function deleteClip(path = currentClip && currentClip.path) {
     await invoke("delete_clip", { path });
     await applyDeletion([path]);
     setNotice("clip deleted", { transient: true });
-    $("error").textContent = "";
+    clearError();
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   }
 }
 
@@ -337,9 +337,9 @@ async function toggleClipFavorite(clip) {
     setNotice(result.favorite ? "added to favorites" : "removed from favorites", {
       transient: true,
     });
-    $("error").textContent = "";
+    clearError();
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   } finally {
     clipFavoritesInFlight.delete(pathKey);
   }
@@ -351,7 +351,7 @@ async function openFolder() {
   try {
     await invoke("reveal_clip", { path: currentClip.path });
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   }
 }
 
@@ -374,7 +374,7 @@ async function copyClipToClipboard(event, clip = currentClip, originalOverride =
     ? selectedAudioTrackIdsForClip(clip)
     : defaultAudioTrackIds(clip);
   if (reviewingClip) $("copy-clip").disabled = true;
-  $("error").textContent = "";
+  clearError();
   if (original) {
     if (reviewingClip) setDeckStatus("");
   } else {
@@ -416,7 +416,7 @@ async function copyClipToClipboard(event, clip = currentClip, originalOverride =
     } else {
       if (reviewingClip) setDeckStatus("");
       setNotice("");
-      $("error").textContent = error;
+      setError(error);
     }
   } finally {
     if (reviewingClip && workIsCurrent()) $("copy-clip").disabled = false;
@@ -432,7 +432,7 @@ async function chooseMediaFolder() {
       $("settings-status").textContent = "folder selected - save to apply";
     }
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   }
 }
 
@@ -445,6 +445,6 @@ async function chooseReplayCacheFolder() {
       $("settings-status").textContent = "replay cache folder selected - save to apply";
     }
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   }
 }

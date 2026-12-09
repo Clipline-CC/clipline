@@ -523,7 +523,7 @@ async function saveClipRename(ev) {
   const oldPath = oldClip.path;
   const nextName = $("rename-input").value.trim();
   if (!nextName) {
-    $("error").textContent = "Clip name cannot be empty.";
+    setError("Clip name cannot be empty.");
     $("rename-input").focus();
     return;
   }
@@ -534,7 +534,7 @@ async function saveClipRename(ev) {
   const rate = video.playbackRate;
   renamePending = true;
   setClipRenameControlsDisabled(true);
-  $("error").textContent = "";
+  clearError();
   setDeckStatus("renaming clip...");
   let expectedSourceGeneration = reviewSourceGeneration;
   const workIsCurrent = () => reviewAsyncWorkStillCurrent(lifecycleWork, oldPath, expectedSourceGeneration);
@@ -564,7 +564,7 @@ async function saveClipRename(ev) {
     if (mediaReleased) restoreVideoAfterRename(renamed.path, resumeTime, shouldResume, rate, trimRange);
   } catch (e) {
     if (!workIsCurrent()) return;
-    $("error").textContent = String(e);
+    setError(String(e));
     if (mediaReleased) {
       setClipRenameControlsDisabled(false);
       restoreVideoAfterRename(oldPath, resumeTime, shouldResume, rate, trimRange);
@@ -700,7 +700,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
   resetSelectedAudioTracks(clip);
   currentReviewAudioTrackIds = PlayerCore.directPlaybackAudioTrackIds(clipAudioTracks(clip));
   currentReviewAudioKey = audioSelectionKey(clip, currentReviewAudioTrackIds);
-  $("error").textContent = "";
+  clearError();
   setDeckStatus("");
   $("stage-note").textContent = "loading…";
   setClipTitleEditing(false);

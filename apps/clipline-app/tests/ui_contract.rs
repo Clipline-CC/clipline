@@ -10,6 +10,19 @@ fn index_html() -> String {
     fs::read_to_string(path).expect("read ui/index.html")
 }
 
+#[test]
+fn shell_notices_have_live_regions_and_keyboard_controls() {
+    let html = index_html();
+    for required in [
+        "id=\"notice\" role=\"status\"",
+        "id=\"error\" role=\"alert\"",
+        "id=\"error-dismiss\"",
+        "id=\"error-details\"",
+    ] {
+        assert!(html.contains(required), "missing {required}");
+    }
+}
+
 const APP_UI_JS: &[&str] = &[
     "presentation-core.js",
     "cloud-core.js",
@@ -18,6 +31,7 @@ const APP_UI_JS: &[&str] = &[
     "window-lifecycle-core.js",
     "support-core.js",
     "app-core.js",
+    "feedback.js",
     "settings.js",
     "settings-capture.js",
     "settings-ffmpeg-games.js",
@@ -2717,7 +2731,7 @@ fn local_library_refresh_rejects_stale_snapshots_and_reports_event_errors() {
         "local Library reads need a latest-request generation gate"
     );
     assert!(
-        app_core.contains("var localLibraryWarning = \"\";"),
+        read_ui_js("feedback.js").contains("source && visibleErrorSource !== source"),
         "the UI must remember which visible error belongs to a partial Library scan"
     );
     for required in [
@@ -2744,10 +2758,10 @@ fn local_library_refresh_rejects_stale_snapshots_and_reports_event_errors() {
     );
     let apply_warnings = js_function_body(&library, "applyLocalLibraryWarnings");
     for required in [
-        "error.textContent === localLibraryWarning",
-        "error.textContent = \"\";",
-        "localLibraryWarning = normalized.join(\" \");",
-        "error.textContent = localLibraryWarning;",
+        "clearError(\"local-library\");",
+        "const localLibraryWarning = normalized.join(\" \");",
+        "setError(localLibraryWarning,",
+        "source: \"local-library\"",
     ] {
         assert!(
             apply_warnings.contains(required),
@@ -5993,7 +6007,7 @@ fn account_switch_clears_only_stale_upload_deck_status() {
                     "#,
                 ))
                 .unwrap();
-            for name in ["cloud-core.js", "app-core.js", "cloud.js"] {
+            for name in ["cloud-core.js", "app-core.js", "feedback.js", "settings.js", "cloud.js"] {
                 context
                     .eval(Source::from_bytes(&read_ui_js(name)))
                     .unwrap();
@@ -8560,6 +8574,7 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
             "cs2-gsi-confirm-cancel", "cs2-gsi-confirm-accept"
         ].map((id) => [id, new Node(id.includes("dialog") ? "dialog" : "div")]));
         var $ = (id) => domNodes[id] || new Node();
+        var window = { clearTimeout() {}, setTimeout() { return 1; } };
         var document = {
             createElement: (tag) => new Node(tag),
             createTextNode: (text) => { const n = new Node("#text"); n.textContent = text; return n; },
@@ -8608,6 +8623,7 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
     ctx.eval(Source::from_bytes(presentation_core.as_bytes())).unwrap();
     ctx.eval(Source::from_bytes(player_core.as_bytes())).unwrap();
     ctx.eval(Source::from_bytes(settings_js.as_bytes())).unwrap();
+    ctx.eval(Source::from_bytes(&read_ui_js("feedback.js"))).unwrap();
     ctx.eval(Source::from_bytes(plugins_js.as_bytes())).unwrap();
     ctx.eval(Source::from_bytes(
         br#"

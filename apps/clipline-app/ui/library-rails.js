@@ -480,7 +480,7 @@ function renderReviewSideRail(clip = currentClip) {
         linkBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           invoke("open_plugin_external_url", { url: safeUrl }).catch((error) => {
-            $("error").textContent = String(error);
+            setError(String(error));
           });
         });
         text.appendChild(linkBtn);

@@ -916,10 +916,10 @@ async function bulkDeleteSelected() {
     await applyDeletion(report.deleted);
     const notice = deletionNotice(report.deleted.length);
     if (notice) setNotice(notice, { transient: true });
-    $("error").textContent = formatDeletionFailures(report.failed);
+    setError(formatDeletionFailures(report.failed));
     if (report.deleted.length > 0) exitSelectMode();
     else clearSelection();
   } catch (e) {
-    $("error").textContent = String(e);
+    setError(String(e));
   }
 }

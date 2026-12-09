@@ -20,14 +20,6 @@
     </div>
   </div>
   <div class="app rail">
-    <div id="app-status" class="app-status">
-      <div id="notice"></div>
-      <div id="error"></div>
-      <div id="poster-runtime-warning" class="poster-runtime-warning" role="alert" hidden>
-        <span id="poster-runtime-warning-text">Thumbnails need Clipline's optional FFmpeg component.</span>
-        <button id="poster-runtime-install" type="button">Install FFmpeg</button>
-      </div>
-    </div>
     <aside class="sidebar">
       <div class="sidebar-top">
         <h1 class="brand">
@@ -1036,6 +1028,26 @@
         </div>
       </section>
     </main>
+    <div id="app-status" class="app-status">
+      <div id="notice" role="status"></div>
+      <div id="error-toast" class="error-toast" hidden>
+        <div class="error-toast-row">
+          <span id="error" role="alert"></span>
+          <button id="error-action" type="button" hidden></button>
+          <button id="error-dismiss" type="button" aria-label="Dismiss error">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
+          </button>
+        </div>
+        <details id="error-details">
+          <summary>Details</summary>
+          <div id="error-detail"></div>
+        </details>
+      </div>
+      <div id="poster-runtime-warning" class="poster-runtime-warning" role="alert" hidden>
+        <span id="poster-runtime-warning-text">Thumbnails need Clipline's optional FFmpeg component.</span>
+        <button id="poster-runtime-install" type="button">Install FFmpeg</button>
+      </div>
+    </div>
   </div>
 
   <section id="first-run-setup" class="first-run-setup" role="dialog" aria-modal="true" aria-label="Clipline setup" hidden>
@@ -1541,6 +1553,7 @@
   <script src="support-core.js"></script>
   <script src="window-picker-core.js"></script>
   <script src="app-core.js"></script>
+  <script src="feedback.js"></script>
   <script src="settings.js"></script>
   <script src="settings-capture.js"></script>
   <script src="settings-ffmpeg-games.js"></script>
