@@ -535,7 +535,7 @@ pub(crate) fn remove_from_group_file(root: &Path, path: &Path) -> Result<(), Str
 /// Moves whole, ungrouped clips into a group (membership is sidecar metadata, so
 /// no media is touched). Order, stale-compilation cleanup and crash rollback all
 /// ride the same journaled transaction as a reorder.
-pub(crate) fn add_to_group_file(
+fn add_to_group_file(
     root: &Path,
     name: &str,
     paths: &[PathBuf],
@@ -545,25 +545,34 @@ pub(crate) fn add_to_group_file(
         return Err("choose at least one clip to add".into());
     }
     let _guard = crate::gc::lock_clip_mutations();
+    let canonical_root = canonical_media_root(root)?;
+    let paths = paths
+        .iter()
+        .map(|path| {
+            let path = path.to_str().ok_or("clip path must be UTF-8")?;
+            validate_clip_path_from_canonical_root(root, &canonical_root, path)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let root = canonical_root.as_path();
     recover_group_order_transaction_unlocked(root)?;
     let (mut members, compilations) = scan_group(root, &name)?;
     let existing: Vec<ClipGroup> = members.iter().map(|member| member.group.clone()).collect();
     let (canonical, mut order) = canonical_group(&existing, &name);
     let mut seen = HashSet::new();
     for path in paths {
-        if !seen.insert(windows_clip_path_key(path)) {
+        if !seen.insert(windows_clip_path_key(&path)) {
             continue;
         }
-        let metadata = read_clip_metadata_checked(path)?
+        let metadata = read_clip_metadata_checked(&path)?
             .ok_or("this clip has no Clipline metadata and cannot join a group")?;
         if metadata.group.is_some() {
             return Err("clip is already in a group".into());
         }
-        if clip_kind_from_metadata(path, &metadata) == "compilation" {
+        if clip_kind_from_metadata(&path, &metadata) == "compilation" {
             return Err("a group compilation cannot join a group".into());
         }
         members.push(GroupMember {
-            path: path.clone(),
+            path,
             group: ClipGroup {
                 name: canonical.clone(),
                 order,
@@ -586,15 +595,10 @@ pub async fn add_to_group(
     paths: Vec<String>,
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<(), String> {
-    let name = normalized_group_name(&name)?;
     let media_dir = settings.media_dir();
     tauri::async_runtime::spawn_blocking(move || {
         let root = clips_dir(&media_dir)?;
-        let canonical = canonical_media_root(&root)?;
-        let paths = paths
-            .iter()
-            .map(|path| validate_clip_path_from_canonical_root(&root, &canonical, path))
-            .collect::<Result<Vec<_>, _>>()?;
+        let paths: Vec<_> = paths.into_iter().map(PathBuf::from).collect();
         add_to_group_file(&root, &name, &paths)
     })
     .await
@@ -1117,6 +1121,26 @@ mod tests {
         std::fs::write(&unmanaged, b"clip").unwrap();
         assert!(add_to_group_file(dir.path(), "Highlights", &[unmanaged]).is_err());
         assert_eq!(read_clip_metadata(&fresh_b).unwrap().group.unwrap().order, 6);
+    }
+
+    #[test]
+    fn add_to_group_accepts_a_canonical_clip_under_a_junction_root() {
+        let dir = clipline_test_utils::TestDir::new("clipline-groups", "add-through-junction");
+        let clip = dir.write("real/clip.mp4", 8);
+        write_clip_metadata(&clip, &ClipMetadata::default()).unwrap();
+        let root = dir.path().join("junction");
+        let output = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&root)
+            .arg(clip.parent().unwrap())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let canonical_clip = clip.canonicalize().unwrap();
+        let result = add_to_group_file(&root, "Highlights", &[canonical_clip]);
+        std::fs::remove_dir(&root).unwrap();
+        result.unwrap();
+        assert_eq!(read_clip_metadata(&clip).unwrap().group.unwrap().name, "Highlights");
     }
 
     #[test]
