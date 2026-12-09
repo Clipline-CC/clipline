@@ -190,3 +190,47 @@ fn accessible_names_carry_the_facts_a_sighted_user_reads_off_the_card() {
         "Run"
     );
 }
+
+#[test]
+fn a_date_titled_card_does_not_repeat_the_clock_time_on_line_two() {
+    let mut ctx = context();
+    eval(&mut ctx, NOW);
+    // The fallback title is already "Dec 9 · 4:01 PM", so line 2 keeps only what it adds.
+    for (when, expected) in [
+        ("at(2026, 11, 9, 16, 1)", "Today"),
+        ("at(2026, 11, 8, 23, 50)", "Yesterday"),
+        ("at(2026, 11, 5, 8, 3)", ""),
+        ("at(2025, 11, 31, 10, 30)", "2025"),
+    ] {
+        assert_eq!(
+            eval(&mut ctx, &format!("GalleryCardCore.leadLabel(unix({when}), 'date', now)")),
+            expected,
+            "{when}"
+        );
+    }
+    // Every other title keeps the full time, so it still tells clips apart.
+    for source in ["custom", "preview", "plugin", "champion", "highlight"] {
+        assert_eq!(
+            eval(
+                &mut ctx,
+                &format!("GalleryCardCore.leadLabel(unix(at(2026, 11, 9, 21, 14)), '{source}', now)")
+            ),
+            "Today 9:14 PM",
+            "{source}"
+        );
+    }
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "GalleryCardCore.metaLine({ time: GalleryCardCore.leadLabel(unix(at(2026, 11, 9, 16, 1)), 'date', now), title: 'Dec 9 · 4:01 PM', parts: ['15:00', '1.8 GB'] })"
+        ),
+        "Today · 15:00 · 1.8 GB"
+    );
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "GalleryCardCore.metaLine({ time: GalleryCardCore.leadLabel(unix(at(2026, 11, 5, 8, 3)), 'date', now), title: 'Dec 5 · 8:03 AM', parts: ['15:00', '1.8 GB'] })"
+        ),
+        "15:00 · 1.8 GB"
+    );
+}

@@ -38,6 +38,26 @@ var GalleryCardCore = (() => {
       : `${day}, ${date.getFullYear()}, ${clock(date)}`;
   };
 
+  // A card titled by its date ("Dec 9 · 4:01 PM") already says the day and the
+  // clock time, so line 2 keeps only the relative day ("Today"/"Yesterday") or,
+  // for a clip from another year, the year the date title leaves out.
+  const dayLabel = (unixS, nowMs = Date.now()) => {
+    const seconds = Number(unixS);
+    if (!Number.isFinite(seconds) || seconds <= 0) return "";
+    const date = new Date(seconds * 1000);
+    const now = new Date(nowMs);
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+    const when = date.getTime();
+    if (when >= startOfToday) return "Today";
+    if (when >= startOfYesterday) return "Yesterday";
+    return date.getFullYear() === now.getFullYear() ? "" : String(date.getFullYear());
+  };
+
+  // What opens line 2: the full time, unless the title is the date-time itself.
+  const leadLabel = (unixS, titleSource = "", nowMs = Date.now()) =>
+    titleSource === "date" ? dayLabel(unixS, nowMs) : timeLabel(unixS, nowMs);
+
   const statValue = (value) => {
     const n = Number(value);
     return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
@@ -115,5 +135,5 @@ var GalleryCardCore = (() => {
   const ariaLabel = ({ title = "", kindLabel = "", duration = "", time = "", favorite = false } = {}) =>
     [title, kindLabel, duration, time, favorite ? "favorite" : ""].map(text).filter(Boolean).join(", ");
 
-  return Object.freeze({ timeLabel, cardTitle, csPerMin, metaLine, ariaLabel });
+  return Object.freeze({ timeLabel, dayLabel, leadLabel, cardTitle, csPerMin, metaLine, ariaLabel });
 })();

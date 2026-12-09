@@ -2534,7 +2534,7 @@ fn review_player_owns_all_controls() {
             && main_js().contains("detail.className = \"game-meta\"")
             && main_js().contains("if (cardPreview.summary && !cardTitleUsesSummary)")
             && main_js().contains("const titleInfo = resolveClipCardTitle(c, { kind, cardPreview, duration })")
-            && main_js().contains("time: GalleryCardCore.timeLabel(c.modified_unix)")
+            && main_js().contains("time: GalleryCardCore.leadLabel(c.modified_unix, titleInfo.source)")
             && main_js().contains("else if (!cardPreview.summary && digest) infoParts.push(digest)")
             && !main_js().contains("LEAGUE_OF_LEGENDS_ID")
             && !main_js().contains("isLeagueClip")
@@ -7395,7 +7395,7 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
     for required in [
         "group.size_mb = group.members.reduce",
         "libraryItemMeta(group.duration_s, group.size_mb, group.modified_unix)",
-        "GalleryCardCore.timeLabel(c.modified_unix)",
+        "GalleryCardCore.leadLabel(c.modified_unix, titleInfo.source)",
     ] {
         assert!(
             js.contains(required),

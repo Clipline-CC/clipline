@@ -412,7 +412,7 @@ function clipCard(c) {
     title: cardTitle,
     kindLabel: CLIP_KIND_LABELS[kind],
     duration: Number.isFinite(duration) ? fmtDur(duration) : "",
-    time: GalleryCardCore.timeLabel(c.modified_unix),
+    time: GalleryCardCore.leadLabel(c.modified_unix, titleInfo.source),
     favorite: !!c.favorite,
   }));
   if (selectMode && gallerySource === "local") el.setAttribute("aria-pressed", String(selected));
@@ -539,7 +539,7 @@ function clipCard(c) {
   if (cardPreview.summary && c.plugin_summary) infoParts.push(cardPreview.summary);
   else if (!cardPreview.summary && digest) infoParts.push(digest);
   info.textContent = GalleryCardCore.metaLine({
-    time: GalleryCardCore.timeLabel(c.modified_unix),
+    time: GalleryCardCore.leadLabel(c.modified_unix, titleInfo.source),
     title: cardTitle,
     parts: infoParts,
   });
