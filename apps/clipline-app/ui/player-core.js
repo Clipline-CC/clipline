@@ -1853,6 +1853,8 @@ const PlayerCore = (() => {
         icon,
         actor: typeof m.actor === "string" ? m.actor : "",
         victim: typeof m.target === "string" ? m.target : "",
+        imageKey: typeof m.image_key === "string" ? m.image_key : "",
+        targetImageKey: typeof m.target_image_key === "string" ? m.target_image_key : "",
         badges: Array.isArray(m.badges) ? m.badges.filter((b) => typeof b === "string") : [],
         allegiance: typeof m.allegiance === "string" ? m.allegiance : "neutral",
         involves_local_player: Boolean(m.involves_local_player),
@@ -2441,6 +2443,28 @@ const PlayerCore = (() => {
     const icon = rawIcon ? resolveImageRef(rawIcon, { sink: "img", proxyUrl }) : "";
     if (icon) item.icon = icon;
 
+    if (marker && marker.pluginMarker) {
+      const pluginIcon = safePluginImageUrl(
+        ownObjectValue(options.pluginKinds, kind)?.icon_ref, { sink: "img", proxyUrl },
+      );
+      if (marker.imageKey || marker.targetImageKey || pluginIcon) {
+        const images = options.pluginImages;
+        const imageForKey = (key) => key && images && Object.prototype.hasOwnProperty.call(images, key)
+          ? safePluginImageUrl(images[key], { sink: "img", proxyUrl })
+          : "";
+        const actorImage = imageForKey(marker.imageKey);
+        const targetImage = imageForKey(marker.targetImageKey);
+        const slot = (name, asset) => asset
+          ? { name, asset, initials: playerInitials(name) }
+          : eventRailActorIconSlot(name, presentation, options);
+        item.icon = (!marker.actor && actorImage) || pluginIcon || item.icon;
+        item.actor = slot(marker.actor, marker.actor ? actorImage : "");
+        item.victim = slot(marker.victim, targetImage);
+        item.layout = item.actor && item.victim ? "duel" : "actor_event";
+        return item;
+      }
+    }
+
     const railLayout = String(railConfig.layout || "").trim();
     if (railLayout === "duel") {
       const actor = participantSlot(marker && marker.actor, summary, presentation, options);
@@ -2503,6 +2527,8 @@ const PlayerCore = (() => {
     const ddOptions = {
       ...opts,
       data_dragon: opts.data_dragon || (presentation && presentation.data_dragon) || undefined,
+      pluginImages: clip.plugin_data_v1?.images,
+      pluginKinds: clip.plugin_data_v1?.kinds,
     };
 
     // 1. Events mode (native match events or plugin_data v1 markers).

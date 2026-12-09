@@ -479,6 +479,7 @@ fn replay(
             producer_version: producer.producer_version,
             partial: false,
             kinds: BTreeMap::new(),
+            images: Default::default(),
             markers: Vec::new(),
             intervals: Vec::new(),
             metadata_groups: Vec::new(),

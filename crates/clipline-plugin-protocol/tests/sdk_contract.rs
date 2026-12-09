@@ -168,6 +168,8 @@ fn dts_matches_protocol_constants_and_wire_contracts() {
             label_override: FieldUpdate::Set("Headshot".into()),
             actor: FieldUpdate::Unchanged,
             target: FieldUpdate::Clear,
+            image_key: FieldUpdate::Unchanged,
+            target_image_key: FieldUpdate::Unchanged,
             allegiance: FieldUpdate::Set(MarkerAllegiance::Friendly),
             badges: FieldUpdate::Set(vec!["HS".into()]),
             importance: Some(2),

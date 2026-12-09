@@ -1074,6 +1074,7 @@ pub(crate) fn await_and_attach_plugin_data(
                 producer_version: meta.producer_version,
                 partial: true,
                 kinds: Default::default(),
+                images: Default::default(),
                 markers: Vec::new(),
                 intervals: Vec::new(),
                 metadata_groups: Vec::new(),

@@ -111,6 +111,18 @@ pub(crate) fn sanitize_plugin_data_v1_with_cache(
                 .then_some(canonical)
         })
     };
+    let mut resolved_images = std::collections::HashMap::new();
+    data.images = data
+        .images
+        .into_iter()
+        .take(clipline_events::DEFAULT_MAX_PLUGIN_IMAGES)
+        .filter_map(|(key, raw)| {
+            let resolved = resolved_images
+                .entry(raw.clone())
+                .or_insert_with(|| resolve(&raw));
+            resolved.clone().map(|image| (key, image))
+        })
+        .collect();
     for kind in data.kinds.values_mut() {
         kind.icon_ref = kind.icon_ref.as_deref().and_then(&resolve);
     }
@@ -540,6 +552,33 @@ pub(crate) fn game_from_markers(markers: Option<&ClipMarkers>) -> Option<ClipGam
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plugin_image_dictionary_uses_the_producer_policy_and_keeps_marker_keys() {
+        let package = crate::game_plugins::test_cs2_worker_plugin();
+        let data = serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "game_key": "cs2", "game_name": "Counter-Strike 2",
+            "producer_id": package.manifest.id,
+            "producer_version": "1.0.0",
+            "images": {
+                "shared": "asset:assets/icon.png",
+                "undeclared": "asset:assets/undeclared.png",
+                "remote": "https://cdn.example.com/icon.png",
+                "inline": "data:image/png;base64,AAAA"
+            },
+            "markers": [
+                {"id":"a","kind":"kill","t_s":1,"importance":0,"involves_local_player":true,"image_key":"shared"},
+                {"id":"b","kind":"kill","t_s":2,"importance":0,"involves_local_player":true,"target_image_key":"shared"}
+            ]
+        })).unwrap();
+        let sanitized = super::sanitize_plugin_data_v1_with_cache(data, Some(&package.asset_policy), None);
+        let encoded = serde_json::to_value(sanitized).unwrap();
+        assert_eq!(encoded["images"].as_object().unwrap().len(), 1);
+        assert!(encoded["images"]["shared"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        assert_eq!(encoded["markers"][0]["image_key"], "shared");
+        assert_eq!(encoded["markers"][1]["target_image_key"], "shared");
+        assert!(!encoded["markers"].to_string().contains("base64"));
+    }
+
     use super::*;
     use clipline_test_utils::TestDir;
     use clipline_events::ClipMarkers;

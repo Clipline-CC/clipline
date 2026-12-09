@@ -915,10 +915,13 @@ function gameEventPortrait(slot) {
   } else {
     portrait.textContent = slot.initials || "?";
   }
-  const name = document.createElement("span");
-  name.className = "game-event-name";
-  name.textContent = slot.name || slot.champion || "?";
-  root.append(portrait, name);
+  root.appendChild(portrait);
+  if (slot.name || slot.champion) {
+    const name = document.createElement("span");
+    name.className = "game-event-name";
+    name.textContent = slot.name || slot.champion;
+    root.appendChild(name);
+  }
   return root;
 }
 
@@ -926,6 +929,7 @@ function gameEventIcon(view, marker, presentation) {
   const icon = document.createElement("span");
   icon.className = "game-event-kind-icon";
   icon.title = view.label || markerDisplayLabel(marker, presentation);
+  const glyph = (marker.pluginMarker && marker.glyph) || markerStyle(marker.kind, presentation).glyph;
   if (view.icon) {
     const img = document.createElement("img");
     img.loading = "lazy";
@@ -935,11 +939,11 @@ function gameEventIcon(view, marker, presentation) {
     img.setAttribute("aria-hidden", "true");
     img.addEventListener("error", () => {
       img.remove();
-      icon.textContent = markerStyle(marker.kind, presentation).glyph;
+      icon.textContent = glyph;
     }, { once: true });
     icon.appendChild(img);
   } else {
-    icon.textContent = markerStyle(marker.kind, presentation).glyph;
+    icon.textContent = glyph;
   }
   return icon;
 }

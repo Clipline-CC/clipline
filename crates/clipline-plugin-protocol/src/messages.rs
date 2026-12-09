@@ -119,6 +119,10 @@ pub enum StepOutputOp {
         #[serde(flatten)]
         def: MarkerKindDef,
     },
+    DefineImage {
+        id: String,
+        image_ref: String,
+    },
     /// Omitted or null time, importance, and flags preserve prior values.
     /// A new or pruned id defaults to observation time, 0, and false.
     UpsertMarker {
@@ -132,6 +136,10 @@ pub enum StepOutputOp {
         actor: FieldUpdate<String>,
         #[serde(default, skip_serializing_if = "is_unchanged")]
         target: FieldUpdate<String>,
+        #[serde(default, skip_serializing_if = "is_unchanged")]
+        image_key: FieldUpdate<String>,
+        #[serde(default, skip_serializing_if = "is_unchanged")]
+        target_image_key: FieldUpdate<String>,
         #[serde(default, skip_serializing_if = "is_unchanged")]
         allegiance: FieldUpdate<MarkerAllegiance>,
         #[serde(default, skip_serializing_if = "is_unchanged")]
@@ -187,6 +195,7 @@ impl StepOutputOp {
             Self::EndMatch => PluginLogOp::EndMatch,
             Self::StartMatch => PluginLogOp::StartMatch,
             Self::DefineKind { id, def } => PluginLogOp::DefineKind { id, def },
+            Self::DefineImage { id, image_ref } => PluginLogOp::DefineImage { id, image_ref },
             Self::UpsertMarker {
                 id,
                 t_recording_s,
@@ -194,6 +203,8 @@ impl StepOutputOp {
                 label_override,
                 actor,
                 target,
+                image_key,
+                target_image_key,
                 allegiance,
                 badges,
                 importance,
@@ -206,6 +217,8 @@ impl StepOutputOp {
                 label_override,
                 actor,
                 target,
+                image_key,
+                target_image_key,
                 allegiance,
                 badges,
                 importance,
@@ -618,6 +631,36 @@ mod tests {
         assert_eq!(snapshot(&log), (3.0, 7, true));
         apply(&mut log, r#"{"op":"upsert_marker","id":"m","kind":"kill","t_recording_s":4,"importance":0,"involves_local_player":false}"#, 7.0);
         assert_eq!(snapshot(&log), (4.0, 0, false));
+    }
+
+    #[test]
+    fn image_ops_project_capped_definitions_and_preserve_or_clear_marker_keys() {
+        let mut log = clipline_events::PluginMarkerLog::new(clipline_events::PluginProducerMeta {
+            game_key: "test".into(),
+            game_name: "Test".into(),
+            producer_id: "test".into(),
+            producer_version: "1.0.0".into(),
+        });
+        let apply = |log: &mut clipline_events::PluginMarkerLog, value: serde_json::Value| {
+            let op: StepOutputOp = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&op).unwrap(), value);
+            log.apply_ops(&[op.into_log_op()], 1.0, 1.0, 0.0);
+        };
+        use serde_json::json;
+        for i in 0..=clipline_events::DEFAULT_MAX_PLUGIN_IMAGES {
+            apply(&mut log, json!({"op":"define_image","id":format!("icon-{i}"),"image_ref":"asset:assets/icon.png"}));
+            apply(&mut log, json!({"op":"upsert_marker","id":format!("m-{i}"),"kind":"hit","image_key":format!("icon-{i}")}));
+        }
+        apply(&mut log, json!({"op":"upsert_marker","id":"m-0","kind":"hit","target_image_key":"icon-1"}));
+        let snapshot = log.snapshot_plugin_data(0.0, 2.0, false).unwrap();
+        assert_eq!(snapshot.images.len(), clipline_events::DEFAULT_MAX_PLUGIN_IMAGES);
+        assert_eq!(snapshot.markers[0].image_key.as_deref(), Some("icon-0"));
+        assert_eq!(snapshot.markers[0].target_image_key.as_deref(), Some("icon-1"));
+        apply(&mut log, json!({"op":"upsert_marker","id":"m-0","kind":"hit","image_key":null}));
+        let snapshot = log.snapshot_plugin_data(0.0, 2.0, false).unwrap();
+        assert!(!snapshot.images.contains_key("icon-0"));
+        assert_eq!(snapshot.markers[0].image_key, None);
+        assert_eq!(snapshot.markers[0].target_image_key.as_deref(), Some("icon-1"));
     }
 
     #[test]

@@ -10198,6 +10198,102 @@ fn m4_dev_mode_installed_rows_carry_the_unreviewed_badge_and_status_notices() {
 }
 
 #[test]
+fn plugin_event_rail_renders_dictionary_icons_through_the_review_proxy() {
+    let mut ctx = plugin_icon_rail_context();
+    assert_eq!(
+        ui_step(
+            &mut ctx,
+            r#"gamePlugins = [{ id: "mod_tracker" }];
+               renderPluginIconRail({
+                   actor: "https://cdn.example.com/actor.png",
+                   target: "data:image/png;base64,AAAA"
+               }, "https://cdn.example.com/weapon.png");"#,
+            "railNodes().filter((node) => node.tagName === 'IMG').map((img) => img.src)"
+        ),
+        serde_json::json!([
+            "http://clipline-img.localhost/img?scope=mod_tracker&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Factor.png",
+            "http://clipline-img.localhost/img?scope=mod_tracker&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Fweapon.png",
+            "data:image/png;base64,AAAA"
+        ])
+    );
+}
+
+#[test]
+fn uninstalled_plugin_event_rail_uses_cached_icons_and_falls_back_to_the_glyph() {
+    let mut ctx = plugin_icon_rail_context();
+    assert_eq!(
+        ui_step(
+            &mut ctx,
+            r#"renderPluginIconRail({ target: "https://cdn.example.com/cached.png" });"#,
+            "railNodes().filter((node) => node.tagName === 'IMG').map((img) => img.src)"
+        ),
+        serde_json::json!([
+            "http://clipline-img.localhost/img?scope=mod_tracker&mode=cache&url=https%3A%2F%2Fcdn.example.com%2Fcached.png"
+        ])
+    );
+    assert_eq!(
+        ui_step(
+            &mut ctx,
+            "renderPluginIconRail({});",
+            r#"railNodes().filter((node) => node.className === "game-event-kind-icon").map((node) => node.textContent)"#
+        ),
+        serde_json::json!(["★"])
+    );
+}
+
+fn plugin_icon_rail_context() -> boa_engine::Context {
+    use boa_engine::{Context, Source};
+
+    let mut ctx = Context::default();
+    for script in [
+        DEV_MODE_UI_STUB_JS,
+        &read_ui_js("presentation-core.js"),
+        &player_core_js(),
+        &read_ui_js("library.js"),
+        &read_ui_js("library-rails.js"),
+        r#"
+        for (const id of ["review-side-rail", "review-side-rail-title", "review-side-rail-summary", "review-side-rail-list"]) {
+            makeEl("div", id).closest = () => null;
+        }
+        globalThis.video = { currentTime: 0 };
+        globalThis.activeGroupName = "";
+        globalThis.fmtDur = PlayerCore.fmtDur;
+        globalThis.markerStyle = PlayerCore.markerStyle;
+        globalThis.syncGameEventRail = () => {};
+        globalThis.pluginPresentationForClip = () => null;
+        globalThis.gameReviewEnabledForClip = () => true;
+        globalThis.gameReviewSettingsForClip = () => ({});
+        globalThis.clipPlays = () => [];
+        globalThis.reviewProxyUrlForClip = (clip) => PlayerCore.clipImageProxy(clip, "review", gamePlugins);
+        globalThis.clipMatchEventMarkers = (clip) =>
+            PlayerCore.pluginReviewMarkers(clip.plugin_data_v1, { proxyUrl: reviewProxyUrlForClip(clip) });
+        function railNodes(root = $("review-side-rail-list")) {
+            return [root, ...root.children.flatMap((child) => railNodes(child))];
+        }
+        function renderPluginIconRail(images, kindIcon = null) {
+            currentClip = {
+                duration_s: 10,
+                plugin_data_v1: {
+                    producer_id: "mod_tracker",
+                    kinds: { hit: { category: "kill", label: "Hit", glyph: "★", icon_ref: kindIcon } },
+                    images,
+                    markers: [{
+                        id: "hit", kind: "hit", t_s: 1, actor: "Alpha", target: "Bravo",
+                        image_key: "actor", target_image_key: "target"
+                    }]
+                }
+            };
+            renderReviewSideRail(currentClip);
+        }
+        "#,
+    ] {
+        ctx.eval(Source::from_bytes(script.as_bytes()))
+            .unwrap_or_else(|e| panic!("load the Review event rail: {e}"));
+    }
+    ctx
+}
+
+#[test]
 fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_review() {
     use boa_engine::{Context, Source};
 
