@@ -228,6 +228,8 @@ pub(crate) fn preserve_backend_owned_settings_fields(settings: &mut AppSettings,
     settings.osu = backend.osu.clone();
     settings.games.ignored_steam_games = backend.games.ignored_steam_games.clone();
     settings.games.cs2_gsi = backend.games.cs2_gsi.clone();
+    settings.games.plugin_http_push = backend.games.plugin_http_push.clone();
+    settings.games.plugin_log_sources = backend.games.plugin_log_sources.clone();
     settings.games.dev_plugin = backend.games.dev_plugin.clone();
     settings.cursor_overlay_prompt_answered = backend.cursor_overlay_prompt_answered;
 }

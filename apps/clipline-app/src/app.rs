@@ -24,6 +24,7 @@ mod runtime_control;
 mod commands;
 #[path = "app/dev_plugins_cmd.rs"]
 mod dev_plugins_cmd;
+mod plugin_connectors_cmd;
 #[path = "app/steam_prompt.rs"]
 mod steam_prompt;
 #[path = "app/cursor_overlay_prompt.rs"]

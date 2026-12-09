@@ -241,6 +241,14 @@ pub fn run() {
             crate::cs2_setup::cs2_gsi_rebind,
             crate::cs2_setup::cs2_gsi_remove_cfg,
             crate::cs2_setup::cs2_gsi_browse_folder,
+            super::plugin_connectors_cmd::plugin_connection_status,
+            super::plugin_connectors_cmd::plugin_connection_copy_token,
+            super::plugin_connectors_cmd::plugin_connection_rotate_token,
+            super::plugin_connectors_cmd::plugin_connection_rebind,
+            super::plugin_connectors_cmd::plugin_log_source_status,
+            super::plugin_connectors_cmd::plugin_log_source_confirm,
+            super::plugin_connectors_cmd::plugin_log_source_browse,
+            super::plugin_connectors_cmd::plugin_log_source_clear,
             dev_plugins_cmd::get_dev_plugin_state,
             dev_plugins_cmd::set_dev_mode_enabled,
             dev_plugins_cmd::browse_dev_plugin_folder,
@@ -338,6 +346,10 @@ pub fn run() {
                 runtime_state
                     .cs2_gsi_host()
                     .sync_from_settings(&runtime_state.settings());
+                let mut inner = runtime_state.0.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                super::plugin_connectors_cmd::sync_http_push(&mut inner);
+                inner.plugins.plugin_log_host.sync_sources(&inner.settings.games.plugin_log_sources);
             }
             let osu_app = app.handle().clone();
             let osu_media_root = media_dir_for_setup.clone();

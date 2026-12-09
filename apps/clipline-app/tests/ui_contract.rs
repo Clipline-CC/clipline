@@ -10905,3 +10905,76 @@ fn orphaned_cs2_cfg_banner_surfaces_removal_when_no_cs2_plugin_is_registered() {
         "settings-game-plugins.js must keep cs2_gsi_remove_cfg reachable when no CS2 tracker is registered"
     );
 }
+#[test]
+fn plugin_connection_tab_uses_host_commands_and_plain_text() {
+    use boa_engine::{Context, Source};
+    let mut ctx = Context::default();
+    let js = read_ui_js("settings-game-plugins.js");
+    let harness = format!(r#"
+        {DEV_MODE_UI_STUB_JS}
+        {js}
+        const commands = [];
+        invokeHandlers.plugin_connection_status = (args) => {{
+            commands.push(args.producerId);
+            return {{ listening: true, port: 12345, endpoint: "http://127.0.0.1:12345/p/dota", has_token: true, setup_hint: "<b>literal</b>" }};
+        }};
+        globalThis.connectorTestRoot = renderDeclarativeSettingsTab(
+            {{id: "dota"}}, {{id: "plugin_connection", controls: []}}, {{}});
+        globalThis.connectorTestCommands = commands;
+    "#);
+    ctx.eval(Source::from_bytes(&harness)).unwrap();
+    ctx.run_jobs().unwrap();
+    let result = ctx.eval(Source::from_bytes(r#"
+        JSON.stringify([connectorTestCommands, connectorTestRoot.children.flatMap(section =>
+            section.children.map(node => node.textContent))])
+    "#)).unwrap();
+    let result = result.as_string().unwrap().to_std_string_escaped();
+    assert!(result.contains("dota"));
+    assert!(result.contains("Listening on 127.0.0.1:12345"));
+    assert!(result.contains("<b>literal</b>"));
+    assert!(result.contains("Copy token"));
+}
+
+#[test]
+fn plugin_log_source_tab_requires_explicit_confirmation_and_displays_plain_text() {
+    use boa_engine::{Context, Source};
+
+    let mut ctx = Context::default();
+    let js = read_ui_js("settings-game-plugins.js");
+    let harness = format!(r#"
+        {DEV_MODE_UI_STUB_JS}
+        {js}
+        const path = "C:/Games/<log>";
+        const scope = "Folder matching WoWCombatLog*.txt";
+        const source = {{ confirmed_path: null, candidates: [{{ path, scope }}], setup_hint: "<b>Enable logging</b>" }};
+        invokeHandlers.plugin_log_source_status = () => source;
+        invokeHandlers.plugin_log_source_confirm = (args) => ({{ ...source, confirmed_path: args.path }});
+        invokeHandlers.plugin_log_source_clear = () => source;
+        globalThis.logTestRoot = renderDeclarativeSettingsTab(
+            {{id: "game"}}, {{id: "plugin_log_source", controls: []}}, {{}});
+    "#);
+    ctx.eval(Source::from_bytes(&harness)).unwrap();
+    ctx.run_jobs().unwrap();
+    let mut eval = |script: &str| ctx.eval(Source::from_bytes(script)).unwrap();
+    assert_eq!(eval(r#"
+        const [confirmed, hint, , detected, browse, clear] = logTestRoot.children[0].children;
+        confirmed.textContent === "Not configured" && clear.disabled &&
+            hint.textContent === "<b>Enable logging</b>" &&
+            detected.children[0].children[0].textContent === `${path} (${scope})` &&
+            browse.children[0].textContent === "Choose log file or folder..." &&
+            invoked.length === 1
+    "#).as_boolean(), Some(true));
+    eval(r#"detected.children[0].children[1].dispatch("click")"#);
+    ctx.run_jobs().unwrap();
+    assert_eq!(ctx.eval(Source::from_bytes(r#"
+        confirmed.textContent === path && !clear.disabled &&
+            invoked[1][0] === "plugin_log_source_confirm" &&
+            invoked[1][1].producerId === "game" && invoked[1][1].path === path
+    "#)).unwrap().as_boolean(), Some(true));
+    ctx.eval(Source::from_bytes(r#"clear.dispatch("click")"#)).unwrap();
+    ctx.run_jobs().unwrap();
+    assert_eq!(ctx.eval(Source::from_bytes(r#"
+        confirmed.textContent === "Not configured" && clear.disabled &&
+            invoked[2][0] === "plugin_log_source_clear"
+    "#)).unwrap().as_boolean(), Some(true));
+}

@@ -69,6 +69,52 @@ Choose a distinct plugin `id`. Clipline reserves `cs2`, `league_of_legends`, `va
 
 Set the optional `min_clipline_version` to the first Clipline release that supports the features your plugin needs. Use strict `MAJOR.MINOR.PATCH` with no prefix, prerelease, or build suffix. Clipline checks the requirement during loading and GitHub staging. Builds that predate this check ignore unknown manifest fields.
 
+## Telemetry connectors
+
+Choose exactly one source per manifest. CS2 plugins use the legacy `"telemetry_source": "cs2_gsi"` field. Other plugins use the typed `telemetry` object with `type: "loopback_http_push"` or `type: "log_file_tail"`. Connector changes require renewed permission approval.
+
+### Local HTTP Push
+
+Use this connector when a game or mod can send JSON objects over HTTP. The host-owned **Connection** tab (`plugin_connection`) provides the exact `http://127.0.0.1:<port>/p/<producer_id>` URL and a per-producer 256-bit token. The port is shared by enabled HTTP Push plugins. Use the tab to copy the URL or token, rotate the token, or change the shared port.
+
+```json
+{
+  "type": "loopback_http_push",
+  "auth_mode": "body_token",
+  "body_token_pointer": "/auth/token",
+  "ack_unauthorized_200": true,
+  "setup_hint": "Paste the supplied URL and token into your Dota 2 GSI configuration."
+}
+```
+
+Send `POST` with a loopback `Host` header and no `Origin` header. The default `auth_mode: "bearer_header"` uses `Authorization: Bearer <token>`. For `body_token`, supply the token string at the RFC 6901 `body_token_pointer`. Clipline strips that leaf before passing the object to `step()`. The default response to failed authentication is HTTP 401. Set `ack_unauthorized_200: true` for Valve GSI clients that retry on 401. Those requests receive HTTP 200 and produce no step. The listener caps request bodies at 256 KiB and accepts up to 30 authenticated requests per producer per second.
+
+### Local Log File Tail
+
+Use this connector when a game writes useful events to a local UTF-8 log.
+
+```json
+{
+  "type": "log_file_tail",
+  "known_locations": [
+    { "root": "local_appdata", "rel": "MyGame/Saved/Logs", "filename_glob": "Game*.log" }
+  ],
+  "line_prefixes": ["LogMatch:", "LogMap:"],
+  "backscan_bytes": 16384,
+  "setup_hint": "Enable game logging, then confirm the log in Settings."
+}
+```
+
+Discovery supports `local_appdata`, `appdata`, `documents`, and `steam_library` roots, with relative directories and `*` and `?` filename wildcards. The user must confirm a detected file or choose a file or folder in the host-owned **Log Source** tab (`plugin_log_source`). A confirmed folder uses the declared globs, or `*.log` and `*.txt` when `known_locations` is empty. Clipline follows file rotation and truncation and rejects symbolic links and Windows reparse points.
+
+The reader starts at EOF by default. Use `backscan_bytes` to include up to 64 KiB of prior data, beginning with a complete line. Clipline rejects UTF-16 or binary logs with a diagnostic in the Log Source tab. Supply one to sixteen literal `line_prefixes`. Clipline drops nonmatching lines and redacts common credentials and labeled PUUIDs or subjects before passing matching lines to `step()`. Each `LogFileTailEvent` is `{ lines: string[] }`, capped at 256 lines and 64 KiB of serialized JSON, at up to 10 Hz. When buffered lines are dropped, the next surviving batch has `meta.telemetry_dropped` set.
+
+Clipline owns both Settings tabs and renders optional `setup_hint` as plain text. Keep those reserved tab IDs out of the manifest's `presentation.settings_tabs`.
+
+### Save watermarks
+
+The host tracks a watermark for the active source. HTTP Push and CS2 GSI advance with receipt time. Log File Tail advances when a poll reaches EOF and queues its matching lines. A save waits until the watermark covers its end time and the worker has processed the covered observations. A save that reaches its flush deadline first can include `partial: true`.
+
 ## Minimal `transform.js`
 
 Use JSDoc `@type` hints with `index.d.ts` for editor autocomplete without any bundler:

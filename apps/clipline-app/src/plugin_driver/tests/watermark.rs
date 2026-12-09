@@ -148,6 +148,29 @@ fn immediate_source_flushes_without_a_watermark() {
 }
 
 #[test]
+fn confirmed_log_advances_the_save_fence_at_eof_even_without_matching_lines() {
+    let (controller, clock, _gate) = start("log_file_tail", 1);
+    let dir = TestDir::new("clipline-log-tail", "watermark");
+    let path = dir.path().join("events.log");
+    std::fs::write(&path, "Ignored: this never enters the worker\n").unwrap();
+    let host = PluginLogHost::default();
+    let _attachment = host.attach(
+        &controller.plugin_id, 7, controller.ingress(),
+        clipline_plugin_protocol::CanonicalLogFileTail {
+            line_prefixes: vec!["Match: ".into()],
+            known_locations: vec![],
+            backscan_bytes: 4096,
+            setup_hint: None,
+        },
+    );
+    let end_s = clock.t0.elapsed().as_secs_f64();
+    let save = controller.request_save_flush(0.0, end_s, Duration::from_secs(4), false);
+    assert!(matches!(save.rx.recv_timeout(Duration::from_millis(40)), Err(mpsc::RecvTimeoutError::Timeout)));
+    host.sync_sources(&[(controller.plugin_id.clone(), path.display().to_string())].into());
+    assert!(save.rx.recv_timeout(Duration::from_secs(2)).unwrap().is_none());
+}
+
+#[test]
 fn save_deadline_returns_the_log_even_while_the_next_step_is_stalled() {
     let (controller, clock, gate) = start("loopback_http_push", 1);
     accept(&controller, clock, 2, "k2");
@@ -228,4 +251,91 @@ fn finalizer_receive_slack_preserves_a_late_driver_deadline_snapshot() {
     };
     assert!(data.partial);
     assert_eq!(data.markers[0].id, "k2");
+}
+
+#[test]
+fn log_batch_crossing_save_cutoff_retains_markers_inside_clip_window() {
+    use clipline_plugin_protocol::{CanonicalTelemetry, TelemetryManifestSpec};
+    use std::io::Write as _;
+
+    let dir = clipline_test_utils::TestDir::new("clipline-log-host", "straddle");
+    let path = dir.path().join("game.log");
+    std::fs::write(&path, "").unwrap();
+
+    let mut package = game_plugins::test_cs2_worker_plugin();
+    package.manifest.id = "log_straddle_test".into();
+    package.manifest.game_key = "test_game".into();
+    package.manifest.game_name = "Test Game".into();
+    package.manifest.executable_names = vec!["test_game.exe".into()];
+    package.manifest.telemetry_source = None;
+    package.manifest.telemetry = Some(TelemetryManifestSpec::LogFileTail {
+        known_locations: vec![],
+        line_prefixes: vec!["Kill: ".into()],
+        backscan_bytes: 0,
+        setup_hint: None,
+    });
+    package.bundle_js = r#"
+        function createPlugin() {
+            return {
+                init() { return {}; },
+                step(state, event) {
+                    const outputs = (event.lines || []).map((line, i) => ({
+                        op: "upsert_marker",
+                        id: "kill-" + i + "-" + line.trim(),
+                        kind: "kill",
+                        label_override: line
+                    }));
+                    return { state, outputs };
+                }
+            };
+        }
+    "#
+    .into();
+    let CanonicalTelemetry::LogFileTail(spec) = package.manifest.telemetry().unwrap() else {
+        panic!("expected log_file_tail");
+    };
+
+    let clock = PluginSessionClock::now();
+    let controller = PluginSessionController::start_with_config(
+        PluginDriverConfig {
+            package,
+            detection_generation: 11,
+            session_clock: clock,
+            worker_location: WorkerLocation::Found(find_built_worker_exe()),
+            settings_json: "{}".into(),
+            timeouts: SupervisorTimeouts {
+                init_wall_timeout: Duration::from_secs(10),
+                ..SupervisorTimeouts::default()
+            },
+            custom_launcher: None,
+            status_callback: None,
+            log_callback: None,
+        },
+        None,
+    );
+
+    let host = PluginLogHost::default();
+    host.sync_sources(&[("log_straddle_test".into(), path.display().to_string())].into());
+    let _attachment = host.attach("log_straddle_test", 11, controller.ingress(), spec);
+
+    // Wait for an initial EOF watermark so `last_eof` is established before the kill line arrives.
+    let initial_end = clock.t0.elapsed().as_secs_f64();
+    let warmup = controller.request_save_flush(0.0, initial_end, Duration::from_secs(3), false);
+    assert!(warmup.rx.recv_timeout(Duration::from_secs(3)).unwrap().is_none());
+
+    // Advance slightly past the established EOF, write a kill line, and request a save right away
+    // so the next 100ms poll reads the batch after `end_s` and crosses the EOF fence.
+    thread::sleep(Duration::from_millis(15));
+    {
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "Kill: ACE").unwrap();
+        file.flush().unwrap();
+    }
+    let end_s = clock.t0.elapsed().as_secs_f64();
+    let save = controller.request_save_flush(0.0, end_s, Duration::from_secs(3), false);
+    let data = receive(save);
+    assert!(!data.partial, "EOF poll should satisfy save watermark cleanly");
+    assert_eq!(data.markers.len(), 1);
+    assert_eq!(data.markers[0].label_override.as_deref(), Some("Kill: ACE"));
+    controller.shutdown();
 }

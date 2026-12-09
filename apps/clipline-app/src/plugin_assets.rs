@@ -423,11 +423,13 @@ fn open_verified_handle(
 }
 
 #[cfg(windows)]
-fn paths_equal_windows(a: &Path, b: &Path) -> bool {
+pub(crate) fn paths_equal_windows(a: &Path, b: &Path) -> bool {
     let norm = |p: &Path| {
         let s = p.to_string_lossy();
-        let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
-        stripped.to_ascii_lowercase()
+        if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{}", unc.to_ascii_lowercase());
+        }
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_ascii_lowercase()
     };
     norm(a) == norm(b)
 }

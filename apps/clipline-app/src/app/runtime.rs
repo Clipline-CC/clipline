@@ -27,6 +27,8 @@ type PluginStatusEmitter = Arc<dyn Fn(crate::plugin_driver::PluginStatusSnapshot
 #[derive(Clone)]
 pub(crate) struct PluginRuntimeBridge {
     pub(crate) cs2_gsi_host: crate::plugin_driver::Cs2GsiHost,
+    pub(crate) http_push_host: crate::plugin_connectors::http_push::PluginHttpPushHost,
+    pub(crate) plugin_log_host: crate::plugin_connectors::log_host::PluginLogHost,
     pub(crate) dev_plugins: Arc<Mutex<crate::dev_plugins::DevPluginManager>>,
     pub(crate) logs: crate::plugin_driver::PluginLogBuffer,
     status: Arc<Mutex<crate::plugin_driver::PluginStatusSnapshot>>,
@@ -43,6 +45,8 @@ impl PluginRuntimeBridge {
     pub(crate) fn with_dev_plugins(manager: crate::dev_plugins::DevPluginManager) -> Self {
         Self {
             cs2_gsi_host: crate::plugin_driver::Cs2GsiHost::new(),
+            http_push_host: Default::default(),
+            plugin_log_host: Default::default(),
             dev_plugins: Arc::new(Mutex::new(manager)),
             logs: crate::plugin_driver::PluginLogBuffer::new(),
             status: Arc::new(Mutex::new(crate::plugin_driver::PluginStatusSnapshot::idle(0))),
@@ -319,6 +323,7 @@ impl RuntimeState {
         inner.exiting = true;
         inner.recording_generation = inner.recording_generation.wrapping_add(1);
         inner.plugins.cs2_gsi_host.stop();
+        inner.plugins.http_push_host.stop();
         let plugins = inner.plugins.clone();
         Self::record_stopped_status(&mut inner);
         let shutdown = RecorderShutdown {
@@ -549,6 +554,8 @@ impl RuntimeState {
                 custom_games,
                 ignored_steam_games: games.ignored_steam_games.clone(),
                 cs2_gsi: None,  // detection never needs the CS2 endpoint or its token
+                plugin_http_push: Default::default(),
+                plugin_log_sources: Default::default(),
                 dev_plugin: Default::default(),
             },
             inner.recording_desired && !inner.exiting && inner.settings.league.has_gate(),
@@ -636,6 +643,8 @@ impl RuntimeState {
         }
         options.detection_generation = inner.recording_generation.wrapping_add(1).max(1);
         options.cs2_gsi_host = Some(inner.plugins.cs2_gsi_host.clone());
+        options.plugin_http_push_host = Some(inner.plugins.http_push_host.clone());
+        options.plugin_log_host = Some(inner.plugins.plugin_log_host.clone());
         options.plugin_status_callback = Some(inner.plugins.callback());
         options.plugin_log_callback = options
             .active_game
