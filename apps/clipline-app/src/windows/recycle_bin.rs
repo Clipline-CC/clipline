@@ -6,7 +6,7 @@ use std::os::windows::{
     fs::OpenOptionsExt,
     io::AsRawHandle,
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use windows::core::{implement, Error, Ref, HRESULT, PCWSTR};
 use windows::Win32::{
@@ -17,14 +17,15 @@ use windows::Win32::{
     },
     UI::Shell::{
         FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
-        IShellItem, SHCreateItemFromParsingName, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE,
-        FOF_NOERRORUI, FOF_NO_UI, FOF_SILENT, FOF_WANTNUKEWARNING, SIGDN_DESKTOPABSOLUTEPARSING,
+        IShellItem, SHCreateItemFromParsingName, FOFX_EARLYFAILURE, FOFX_NOCOPYHOOKS,
+        FOFX_RECYCLEONDELETE,
+        FOF_NO_UI, FOF_RENAMEONCOLLISION, FOF_WANTNUKEWARNING, SIGDN_DESKTOPABSOLUTEPARSING,
         TSF_DELETE_RECYCLE_IF_POSSIBLE,
     },
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FileIdInfo, GetFileInformationByHandleEx, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
-    FILE_READ_ATTRIBUTES,
+    FileIdInfo, GetFileInformationByHandleEx, MoveFileExW, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_ID_INFO, FILE_READ_ATTRIBUTES,
 };
 
 use crate::recycle::RecycleBin;
@@ -115,22 +116,23 @@ impl RecycleBin for ShellRecycleBin {
             return Ok(());
         }
         let parent = path.parent().expect("a validated clip has a parent");
-        let name = wide(path.file_name().expect("a validated clip has a name"));
-        let restore = || -> windows::core::Result<()> {
-            let destination = shell_path(parent)?;
-            let sink: IFileOperationProgressSink = RecycleProgress {
-                destination: Some(path.to_owned()),
-                ..RecycleProgress::default()
-            }
-            .into();
+        let staging = parent.join(format!(".clipline-restore-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&staging).map_err(|error| format!("create restore folder: {error}"))?;
+        let filename = path.file_name().expect("a validated clip has a name");
+        let staged = staging.join(filename);
+        let name = wide(filename);
+        let move_from_bin = || -> windows::core::Result<()> {
+            let destination = shell_path(&staging)?;
+            let sink: IFileOperationProgressSink = RecycleProgress::default().into();
             // SAFETY: both strings are NUL-terminated and all interfaces stay on this apartment.
             unsafe {
                 let source: IShellItem =
                     SHCreateItemFromParsingName(PCWSTR(entry.name.as_ptr()), None)?;
                 let operation: IFileOperation =
                     CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
-                // Leave collision confirmation enabled so the Shell never silently replaces a file.
-                operation.SetOperationFlags(FOF_SILENT | FOF_NOERRORUI | FOFX_EARLYFAILURE)?;
+                operation.SetOperationFlags(
+                    FOF_NO_UI | FOF_RENAMEONCOLLISION | FOFX_EARLYFAILURE | FOFX_NOCOPYHOOKS,
+                )?;
                 operation.MoveItem(&source, &destination, PCWSTR(name.as_ptr()), &sink)?;
                 operation.PerformOperations()?;
                 if operation.GetAnyOperationsAborted()?.as_bool() {
@@ -139,16 +141,26 @@ impl RecycleBin for ShellRecycleBin {
             }
             Ok(())
         };
-        restore().map_err(|error| {
-            format!(
-                "Could not restore {} from the Recycle Bin: {error}",
-                path.display()
-            )
-        })?;
-        if self.needs_restore(path, entry)? {
-            return Err(format!("Windows did not restore {}.", path.display()));
+        let moved = move_from_bin();
+        let result = if file_identity(&staged).is_ok_and(|identity| identity == entry.identity) {
+            install_restored_file(&staged, path).map_err(|error| {
+                format!(
+                    "Could not move the restored file to its original name. The file is at {}. {error}",
+                    staged.display()
+                )
+            })
+        } else {
+            Err(moved.err().map_or_else(
+                || "Windows did not return the expected file from the Recycle Bin.".into(),
+                |error| format!("Could not restore the file from the Recycle Bin. {error}"),
+            ))
+        };
+        match std::fs::remove_dir(&staging) {
+            Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty => {
+                result.map_err(|error| format!("{error} Restore folder {}.", staging.display()))
+            }
+            _ => result,
         }
-        Ok(())
     }
 }
 
@@ -177,6 +189,19 @@ fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain([0]).collect()
 }
 
+fn install_restored_file(staged: &Path, original: &Path) -> io::Result<()> {
+    let staged = wide(staged.as_os_str());
+    let original = wide(original.as_os_str());
+    // SAFETY: both UTF-16 paths are NUL-terminated. Zero flags require an
+    // atomic same-volume move and reject a destination created after staging.
+    let moved = unsafe { MoveFileExW(staged.as_ptr(), original.as_ptr(), 0) };
+    if moved != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 fn shell_path(path: &Path) -> windows::core::Result<IShellItem> {
     let wide_path = wide(path.as_os_str());
     let prefix = wide(OsStr::new(r"\\?\"));
@@ -191,7 +216,6 @@ type RecycleResult = std::rc::Rc<RefCell<Option<windows::core::Result<Vec<u16>>>
 #[implement(IFileOperationProgressSink)]
 struct RecycleProgress {
     recycled: RecycleResult,
-    destination: Option<PathBuf>,
 }
 
 type Item<'a> = Ref<'a, IShellItem>;
@@ -228,14 +252,6 @@ impl IFileOperationProgressSink_Impl for RecycleProgress_Impl {
     }
 
     fn PreMoveItem(&self, _: u32, _: Item<'_>, _: Item<'_>, _: &PCWSTR) -> ShellResult {
-        if self.destination.as_ref().is_some_and(|path| {
-            !matches!(
-                std::fs::symlink_metadata(path),
-                Err(error) if error.kind() == ErrorKind::NotFound
-            )
-        }) {
-            return Err(Error::from(E_ABORT));
-        }
         Ok(())
     }
 
@@ -310,6 +326,20 @@ impl IFileOperationProgressSink_Impl for RecycleProgress_Impl {
     fn ResumeTimer(&self) -> ShellResult {
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn restore_install_keeps_a_file_created_after_staging() {
+    let dir = clipline_test_utils::TestDir::new("clipline-recycle", "late-collision");
+    let original = dir.path().join("clip.mp4");
+    let staged = dir.path().join("staged.mp4");
+    std::fs::write(&original, b"racing file").unwrap();
+    std::fs::write(&staged, b"recycled file").unwrap();
+
+    assert!(install_restored_file(&staged, &original).is_err());
+    assert_eq!(std::fs::read(&original).unwrap(), b"racing file");
+    assert_eq!(std::fs::read(&staged).unwrap(), b"recycled file");
 }
 
 #[cfg(test)]
