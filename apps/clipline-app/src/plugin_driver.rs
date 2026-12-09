@@ -17,36 +17,40 @@
 //!   `emit_saved_clip`.
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use clipline_events::{
-    encode_plugin_data_v1, fit_plugin_data_to_budget, has_marker_sidecar_content,
-    parse_plugin_data, ClipMarkers, ParsedPluginData, PluginDataBudget, PluginDataV1,
-    PluginLogOp, PluginMarkerLog, PluginProducerMeta, DEFAULT_CLOCK_SKEW_TOLERANCE_S,
-};
-use clipline_plugin_host::locate::{launch_failure_hint, locate_worker_for_current_exe, WorkerLocation};
+use clipline_events::{PluginDataV1, PluginProducerMeta};
+use clipline_plugin_host::locate::{locate_worker_for_current_exe, WorkerLocation};
 use clipline_plugin_host::{
-    PluginSessionSpec, PluginSupervisor, SupervisorError, SupervisorTimeouts, WorkerLauncher,
-    WorkerLogCallback, WorkerLogEvent,
+    SupervisorTimeouts, WorkerLauncher, WorkerLogCallback, WorkerLogEvent,
 };
-use clipline_plugin_protocol::{ConsoleLevel, StepOutputOp};
-use clipline_storage::{remove_clip_ownership_marker, StorageStatus};
+use clipline_plugin_protocol::ConsoleLevel;
 
 use crate::cs2_gsi::{BindError, GsiLimits, GsiListener, GsiPost, GsiToken};
 use crate::game_plugins::{self, WorkerPluginPackage};
 use crate::markers::PollerMsg;
-use crate::service::{Event, ServiceOptions};
 use crate::settings::AppSettings;
 use crate::util::unix_now_ms_i64;
+
+mod ingress;
+use ingress::{
+    run_plugin_driver_loop, DriverControl, IngressQueue, SaveFlushRequest, WatermarkMode,
+    DEFAULT_SHUTDOWN_DRAIN_BUDGET,
+};
+pub(crate) use ingress::PluginIngressHandle;
+mod save_finalizer;
+pub(crate) use save_finalizer::{
+    await_and_attach_plugin_data, PendingReplayFinalize, SaveFinalizer,
+};
 
 pub(crate) const MAX_PLUGIN_INGRESS_QUEUE: usize = 64;
 pub(crate) const MAX_POLLER_DRAIN_PER_TICK: usize = 8;
 pub(crate) const DEFAULT_SAVE_FLUSH_DEADLINE: Duration = Duration::from_millis(500);
+const FINALIZER_RECV_SLACK: Duration = Duration::from_millis(500);
 /// Bounded worker log ring limits (survives session exit; never written to tracing/support bundles).
 pub(crate) const MAX_PLUGIN_LOG_LINES: usize = 200;
 pub(crate) const MAX_PLUGIN_LOG_BYTES: usize = 64 * 1024;
@@ -239,37 +243,13 @@ pub(crate) fn drain_bounded<T>(rx: &Receiver<T>, max_items: usize) -> Vec<T> {
 // Bounded Ingress Queue + Plugin Driver Thread
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
-struct StampedObservation {
-    seq: u64,
-    obs_recording_s: f64,
-    now_unix_ms: i64,
-    dropped_before: bool,
-    event_json: String,
-}
-
-struct SaveFlushRequest {
-    start_s: f64,
-    end_s: f64,
-    recording_start_unix_ms: i64,
-    cutoff_seq: u64,
-    deadline: Instant,
-    close_open_intervals: bool,
-    reply_tx: Sender<Option<PluginDataV1>>,
-}
-
 /// Handle returned by [`PluginSessionController::request_save_flush`], pairing
 /// the flush channel with the producer and clip start for partial fallbacks.
 pub(crate) struct PluginSaveFlush {
     pub(crate) rx: Receiver<Option<PluginDataV1>>,
     producer: PluginProducerMeta,
     recording_start_unix_ms: i64,
-}
-
-enum DriverControl {
-    Prune { oldest_media_s: f64 },
-    FlushSave(SaveFlushRequest),
-    Shutdown,
+    recv_timeout: Duration,
 }
 
 /// The monotonic origin and its wall-clock twin, sampled at session startup.
@@ -285,120 +265,6 @@ impl PluginSessionClock {
             t0: Instant::now(),
             start_unix_ms: unix_now_ms_i64(),
         }
-    }
-}
-
-struct IngressQueue {
-    detection_generation: u64,
-    /// The run offset changes on `StartupResize` so pending saves keep their
-    /// original window on this stable session clock.
-    session_clock: PluginSessionClock,
-    run_offset_s: f64,
-    next_seq: u64,
-    last_processed_seq: u64,
-    in_flight: Option<(u64, f64)>,
-    queue: VecDeque<StampedObservation>,
-    overflow_dropped: bool,
-    total_dropped: u64,
-    commands: VecDeque<DriverControl>,
-    closed: bool,
-}
-
-impl IngressQueue {
-    fn new(detection_generation: u64, session_clock: PluginSessionClock) -> Self {
-        Self {
-            detection_generation,
-            session_clock,
-            run_offset_s: 0.0,
-            next_seq: 1,
-            last_processed_seq: 0,
-            in_flight: None,
-            queue: VecDeque::with_capacity(MAX_PLUGIN_INGRESS_QUEUE),
-            overflow_dropped: false,
-            total_dropped: 0,
-            commands: VecDeque::new(),
-            closed: false,
-        }
-    }
-
-    fn cutoff_seq_for_end_s(&self, end_s: f64) -> u64 {
-        let mut cutoff = self.last_processed_seq;
-        if let Some((seq, obs_s)) = self.in_flight {
-            if obs_s <= end_s {
-                cutoff = cutoff.max(seq);
-            }
-        }
-        for obs in &self.queue {
-            if obs.obs_recording_s <= end_s {
-                cutoff = cutoff.max(obs.seq);
-            }
-        }
-        cutoff
-    }
-}
-
-/// Thread-safe handle for feeding stamped telemetry observations into a
-/// running plugin session without blocking the caller.
-#[derive(Clone)]
-pub(crate) struct PluginIngressHandle {
-    shared: Arc<(Mutex<IngressQueue>, Condvar)>,
-}
-
-impl PluginIngressHandle {
-    /// Stamp and enqueue one observation. Drops stale/mismatched
-    /// `detection_generation` payloads; on queue overflow (> 64), drops the
-    /// oldest queued entry and flags the **first surviving observation** after
-    /// the gap with `telemetry_dropped` so cumulative-diff plugins (like CS2)
-    /// rebaseline cleanly without emitting phantom events.
-    pub(crate) fn accept_observation(
-        &self,
-        detection_generation: u64,
-        received_at: Instant,
-        now_unix_ms: i64,
-        dropped_before: bool,
-        event_json: String,
-    ) -> bool {
-        let (lock, cvar) = &*self.shared;
-        let mut guard = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.closed || detection_generation != guard.detection_generation {
-            return false;
-        }
-        let obs_recording_s = received_at
-            .saturating_duration_since(guard.session_clock.t0)
-            .as_secs_f64();
-        let seq = guard.next_seq;
-        guard.next_seq = guard.next_seq.saturating_add(1);
-
-        if guard.queue.len() >= MAX_PLUGIN_INGRESS_QUEUE {
-            guard.queue.pop_front();
-            if let Some(front) = guard.queue.front_mut() {
-                front.dropped_before = true;
-            } else {
-                guard.overflow_dropped = true;
-            }
-            guard.total_dropped = guard.total_dropped.saturating_add(1);
-        }
-        let effective_dropped = dropped_before || std::mem::take(&mut guard.overflow_dropped);
-        guard.queue.push_back(StampedObservation {
-            seq,
-            obs_recording_s,
-            now_unix_ms,
-            dropped_before: effective_dropped,
-            event_json,
-        });
-        cvar.notify_one();
-        true
-    }
-
-    #[cfg(test)]
-    pub(crate) fn dropped_count(&self) -> u64 {
-        self.shared
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .total_dropped
     }
 }
 
@@ -463,10 +329,11 @@ impl PluginSessionController {
         status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
         log_callback: Option<WorkerLogCallback>,
     ) -> Option<Self> {
+        let telemetry = package.manifest.telemetry().ok()?;
         let worker_location = locate_worker_for_current_exe();
         // Only attach CS2 GSI telemetry when the matched executable is actually
         // `cs2.exe` AND the active plugin manifest still claims `cs2.exe`.
-        let effective_gsi_host = if package.manifest.telemetry().is_ok_and(|telemetry| telemetry.is_cs2_gsi())
+        let effective_gsi_host = if telemetry.is_cs2_gsi()
             && package.manifest.claims_cs2_executable()
             && matched_exe_name
                 .is_some_and(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"))
@@ -504,8 +371,16 @@ impl PluginSessionController {
             producer_version: config.package.manifest.version.clone(),
         };
         let detection_generation = config.detection_generation;
+        let telemetry = config.package.manifest.telemetry().ok();
+        let watermark_mode = if telemetry.as_ref()
+            .is_some_and(|telemetry| telemetry.requires_explicit_watermark())
+        {
+            WatermarkMode::Explicit
+        } else {
+            WatermarkMode::Immediate
+        };
         let shared = Arc::new((
-            Mutex::new(IngressQueue::new(detection_generation, config.session_clock)),
+            Mutex::new(IngressQueue::new(detection_generation, config.session_clock, watermark_mode)),
             Condvar::new(),
         ));
         let ingress = PluginIngressHandle {
@@ -539,12 +414,12 @@ impl PluginSessionController {
 
         // Attach to app-level CS2 GSI host only when this plugin consumes
         // `cs2_gsi` and its manifest claims `cs2.exe`.
-        if config.package.manifest.telemetry().is_ok_and(|telemetry| telemetry.is_cs2_gsi())
+        let gsi_host = gsi_host.filter(|_| {
+            telemetry.as_ref().is_some_and(|telemetry| telemetry.is_cs2_gsi())
             && config.package.manifest.claims_cs2_executable()
-        {
-            if let Some(host) = gsi_host.as_ref() {
-                host.attach_consumer(detection_generation, ingress.clone());
-            }
+        });
+        if let Some(host) = gsi_host.as_ref() {
+            host.attach_consumer(detection_generation, ingress.clone());
         }
 
         let driver_status = Arc::clone(&status);
@@ -620,11 +495,8 @@ impl PluginSessionController {
         cvar.notify_one();
     }
 
-    /// Request an asynchronous, non-blocking save flush for `[start_s, end_s]`
-    /// in the current recorder run's clock. Translates `[start_s, end_s]` into
-    /// the stable session-wide timeline via `run_offset_s` and captures the
-    /// exact `cutoff_seq` of every observation accepted with
-    /// `obs_recording_s <= session_end_s`.
+    /// Request an asynchronous save for `[start_s, end_s)` on the recorder run's
+    /// clock. Explicit sources can establish the cutoff later by reporting EOF.
     pub(crate) fn request_save_flush(
         &self,
         start_s: f64,
@@ -644,7 +516,7 @@ impl PluginSessionController {
             .start_unix_ms
             .saturating_add((session_start_s * 1000.0).round() as i64);
         let cutoff_seq = guard.cutoff_seq_for_end_s(session_end_s);
-        guard.commands.push_back(DriverControl::FlushSave(SaveFlushRequest {
+        guard.saves.push(SaveFlushRequest {
             start_s: session_start_s,
             end_s: session_end_s,
             recording_start_unix_ms,
@@ -652,12 +524,13 @@ impl PluginSessionController {
             deadline: Instant::now() + flush_timeout,
             close_open_intervals,
             reply_tx,
-        }));
+        });
         cvar.notify_one();
         PluginSaveFlush {
             rx: reply_rx,
             producer: self.producer.clone(),
             recording_start_unix_ms,
+            recv_timeout: flush_timeout.saturating_add(FINALIZER_RECV_SLACK),
         }
     }
 
@@ -666,6 +539,9 @@ impl PluginSessionController {
     }
 
     fn shutdown_inner(&mut self) {
+        let Some(handle) = self.driver_thread.take() else {
+            return;
+        };
         if let Some(host) = self.gsi_host.take() {
             host.detach_consumer(self.detection_generation);
         }
@@ -675,12 +551,12 @@ impl PluginSessionController {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.closed = true;
-            guard.commands.push_back(DriverControl::Shutdown);
+            guard.commands.push_back(DriverControl::Shutdown {
+                deadline: Instant::now() + DEFAULT_SHUTDOWN_DRAIN_BUDGET,
+            });
             cvar.notify_one();
         }
-        if let Some(handle) = self.driver_thread.take() {
-            let _ = handle.join();
-        }
+        let _ = handle.join();
         tracing::info!(event = "plugin_session_stopped", plugin_id = %self.plugin_id);
     }
 }
@@ -692,7 +568,7 @@ impl Drop for PluginSessionController {
 }
 
 fn update_status(
-    slot: &Arc<Mutex<PluginStatusSnapshot>>,
+    slot: &Mutex<PluginStatusSnapshot>,
     callback: Option<&Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
     mutate: impl FnOnce(&mut PluginStatusSnapshot),
 ) {
@@ -706,467 +582,6 @@ fn update_status(
     };
     if let Some(cb) = callback {
         cb(snapshot);
-    }
-}
-
-fn run_plugin_driver_loop(
-    config: PluginDriverConfig,
-    shared: Arc<(Mutex<IngressQueue>, Condvar)>,
-    boundary_tx: Sender<PollerMsg>,
-    status_slot: Arc<Mutex<PluginStatusSnapshot>>,
-) {
-    let meta = PluginProducerMeta {
-        game_key: config.package.manifest.game_key.clone(),
-        game_name: config.package.manifest.game_name.clone(),
-        producer_id: config.package.manifest.id.clone(),
-        producer_version: config.package.manifest.version.clone(),
-    };
-    let mut plugin_log = PluginMarkerLog::new(meta);
-    let mut supervisor = match config.worker_location {
-        WorkerLocation::Found(worker_exe) => {
-            let spec = PluginSessionSpec {
-                worker_exe,
-                plugin_id: config.package.manifest.id.clone(),
-                plugin_version: config.package.manifest.version.clone(),
-                bundle_js: config.package.bundle_js,
-                settings_json: config.settings_json,
-                initial_now_unix_ms: unix_now_ms_i64(),
-                rng_seed: config.detection_generation.max(1),
-                timeouts: config.timeouts,
-                #[cfg(windows)]
-                job_config: clipline_plugin_host::windows::plugin_job::JobConfig::default(),
-            };
-            let mut sup = match config.custom_launcher {
-                Some(launcher) => PluginSupervisor::with_launcher(spec, launcher),
-                None => PluginSupervisor::new(spec),
-            };
-            sup.set_log_callback(config.log_callback);
-            Some(sup)
-        }
-        WorkerLocation::Missing { .. } => None,
-    };
-
-    let mut processed_seq: u64 = 0;
-    let mut pending_saves: Vec<SaveFlushRequest> = Vec::new();
-    let mut deferred_prune_s: Option<f64> = None;
-    let mut worker_unavailable_or_degraded = supervisor.is_none();
-
-    let apply_safe_prune = |log: &mut PluginMarkerLog,
-                            requested: Option<f64>,
-                            saves: &[SaveFlushRequest]| {
-        let Some(oldest) = requested else { return };
-        let effective = saves
-            .iter()
-            .map(|s| s.start_s)
-            .fold(oldest, |acc, s| acc.min(s));
-        log.retain_from_recording_offset(effective);
-    };
-
-    let resolve_ready_saves = |log: &mut PluginMarkerLog,
-                               saves: &mut Vec<SaveFlushRequest>,
-                               processed: u64,
-                               degraded: bool,
-                               breaker_tripped: bool,
-                               force_all: bool| {
-        let now = Instant::now();
-        let mut idx = 0;
-        while idx < saves.len() {
-            let ready = force_all
-                || processed >= saves[idx].cutoff_seq
-                || now >= saves[idx].deadline
-                || breaker_tripped
-                || degraded;
-            if ready {
-                let req = saves.remove(idx);
-                if req.close_open_intervals {
-                    log.close_open_intervals(req.end_s);
-                }
-                let incomplete = processed < req.cutoff_seq || breaker_tripped || degraded;
-                let data = log
-                    .snapshot_plugin_data(req.start_s, req.end_s, incomplete)
-                    .map(|mut data| {
-                        data.recording_start_unix_ms = Some(req.recording_start_unix_ms);
-                        data
-                    });
-                let _ = req.reply_tx.send(data);
-            } else {
-                idx += 1;
-            }
-        }
-    };
-
-    loop {
-        let (commands, next_obs, recording_t0) = {
-            let (lock, cvar) = &*shared;
-            let mut guard = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            loop {
-                let has_work = !guard.commands.is_empty() || !guard.queue.is_empty();
-                let earliest_deadline = pending_saves.iter().map(|s| s.deadline).min();
-                let deadline_due = earliest_deadline.is_some_and(|d| Instant::now() >= d);
-                if has_work || deadline_due {
-                    break;
-                }
-                if let Some(deadline) = earliest_deadline {
-                    let wait = deadline.saturating_duration_since(Instant::now());
-                    let (next_guard, _) = cvar
-                        .wait_timeout(guard, wait.max(Duration::from_millis(1)))
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard = next_guard;
-                } else {
-                    guard = cvar
-                        .wait(guard)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
-            }
-            let cmds: Vec<DriverControl> = guard.commands.drain(..).collect();
-            let obs = if cmds.iter().any(|c| matches!(c, DriverControl::Shutdown)) {
-                None
-            } else {
-                let popped = guard.queue.pop_front();
-                if let Some(ref o) = popped {
-                    guard.in_flight = Some((o.seq, o.obs_recording_s));
-                }
-                popped
-            };
-            (cmds, obs, guard.session_clock.t0)
-        };
-
-        let mut shutting_down = false;
-        for cmd in commands {
-            match cmd {
-                DriverControl::Prune { oldest_media_s } => {
-                    deferred_prune_s = Some(
-                        deferred_prune_s.map_or(oldest_media_s, |prev| prev.max(oldest_media_s)),
-                    );
-                    apply_safe_prune(&mut plugin_log, deferred_prune_s, &pending_saves);
-                }
-                DriverControl::FlushSave(req) => {
-                    pending_saves.push(req);
-                }
-                DriverControl::Shutdown => {
-                    shutting_down = true;
-                }
-            }
-        }
-
-        let breaker_tripped = supervisor
-            .as_ref()
-            .is_some_and(|sup| sup.status().breaker_tripped);
-
-        if shutting_down {
-            resolve_ready_saves(
-                &mut plugin_log,
-                &mut pending_saves,
-                processed_seq,
-                worker_unavailable_or_degraded,
-                breaker_tripped,
-                true,
-            );
-            if let Some(mut sup) = supervisor.take() {
-                sup.shutdown();
-            }
-            break;
-        }
-
-        // Resolve any saves already satisfied BEFORE processing the next
-        // observation (critical for independent overlapping-save cutoffs!).
-        resolve_ready_saves(
-            &mut plugin_log,
-            &mut pending_saves,
-            processed_seq,
-            worker_unavailable_or_degraded,
-            breaker_tripped,
-            false,
-        );
-        apply_safe_prune(&mut plugin_log, deferred_prune_s, &pending_saves);
-
-        if let Some(obs) = next_obs {
-            let now_recording_s = Instant::now()
-                .saturating_duration_since(recording_t0)
-                .as_secs_f64()
-                .max(obs.obs_recording_s);
-
-            if let Some(sup) = supervisor.as_mut() {
-                match sup.step(
-                    obs.now_unix_ms,
-                    obs.obs_recording_s,
-                    obs.dropped_before,
-                    &obs.event_json,
-                ) {
-                    Ok(step_out) => {
-                        let ops: Vec<_> = step_out
-                            .outputs
-                            .into_iter()
-                            .map(StepOutputOp::into_log_op)
-                            .collect();
-                        for op in &ops {
-                            match op {
-                                PluginLogOp::StartMatch => {
-                                    let _ = boundary_tx.send(PollerMsg::MatchStarted);
-                                }
-                                PluginLogOp::EndMatch => {
-                                    let _ = boundary_tx.send(PollerMsg::MatchEnded);
-                                }
-                                _ => {}
-                            }
-                        }
-                        plugin_log.apply_ops(
-                            &ops,
-                            obs.obs_recording_s,
-                            now_recording_s,
-                            DEFAULT_CLOCK_SKEW_TOLERANCE_S,
-                        );
-                    }
-                    Err(err) => {
-                        let st = sup.status();
-                        let is_launch = matches!(err, SupervisorError::LaunchFailed(_));
-                        let hint = if is_launch {
-                            let io_err = std::io::Error::new(
-                                std::io::ErrorKind::PermissionDenied,
-                                err.to_string(),
-                            );
-                            format!("{} ({})", launch_failure_hint(&io_err), err)
-                        } else {
-                            err.to_string()
-                        };
-                        if st.breaker_tripped {
-                            worker_unavailable_or_degraded = true;
-                        }
-                        update_status(&status_slot, config.status_callback.as_ref(), |s| {
-                            s.state = if st.breaker_tripped {
-                                PluginRuntimeState::BreakerTripped
-                            } else if is_launch {
-                                PluginRuntimeState::Unavailable
-                            } else {
-                                PluginRuntimeState::Degraded
-                            };
-                            s.diagnostic = Some(hint);
-                            s.worker_missing_or_blocked = is_launch;
-                            s.breaker_tripped = st.breaker_tripped;
-                            s.partial_saves = s.partial_saves || st.breaker_tripped || is_launch;
-                        });
-                    }
-                }
-            }
-
-            processed_seq = obs.seq;
-            {
-                let mut guard = shared
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.last_processed_seq = processed_seq;
-                guard.in_flight = None;
-            }
-
-            let breaker_tripped = supervisor
-                .as_ref()
-                .is_some_and(|sup| sup.status().breaker_tripped);
-            resolve_ready_saves(
-                &mut plugin_log,
-                &mut pending_saves,
-                processed_seq,
-                worker_unavailable_or_degraded,
-                breaker_tripped,
-                false,
-            );
-            apply_safe_prune(&mut plugin_log, deferred_prune_s, &pending_saves);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Race-Free Off-Capture-Loop Save Finalizer
-// ---------------------------------------------------------------------------
-
-pub(crate) struct PendingReplayFinalize {
-    pub(crate) pending_mp4_path: PathBuf,
-    pub(crate) final_mp4_path: PathBuf,
-    pub(crate) seconds: f64,
-    pub(crate) clip_markers: ClipMarkers,
-    pub(crate) plugin_flush: Option<PluginSaveFlush>,
-    pub(crate) flush_deadline: Duration,
-    pub(crate) clips_dir: PathBuf,
-    pub(crate) opts: ServiceOptions,
-    pub(crate) events: Sender<Event>,
-}
-
-/// Publish a pending MP4 (`.mp4.tmp` for replays, `.mp4.recording` for full
-/// sessions) together with its atomic `.markers.json` sidecar under **one**
-/// `gc::lock_clip_mutations()` critical section, releasing the lock BEFORE
-/// returning so callers can invoke `emit_saved_clip` without non-reentrant
-/// deadlock against `gc::enforce_quota_with_clip_policy`.
-pub(crate) fn publish_pending_media_and_sidecar(
-    pending_mp4_path: &Path,
-    final_mp4_path: &Path,
-    clip: &mut ClipMarkers,
-    events: &Sender<Event>,
-) -> Result<usize, String> {
-    let budget = PluginDataBudget {
-        max_total_sidecar_bytes: crate::util::MAX_JSON_SIDECAR_BYTES as usize,
-        ..PluginDataBudget::default()
-    };
-    if let Err(e) = fit_plugin_data_to_budget(clip, &budget) {
-        let _ = events.send(Event::Error {
-            message: format!("fit marker sidecar for {final_mp4_path:?}: {e}"),
-        });
-        clip.plugin_data = None;
-    }
-    let plugin_markers = match parse_plugin_data(clip.plugin_data.as_deref()) {
-        ParsedPluginData::V1(data) => data.markers.len(),
-        ParsedPluginData::Absent | ParsedPluginData::Unsupported => 0,
-    };
-    let markers = clip.markers.len() + clip.bookmarks.len() + plugin_markers;
-    let write_sidecar = has_marker_sidecar_content(clip);
-
-    // Single mutation-lock critical section: Library scans and renames never
-    // see `final_mp4_path` without its matching `.markers.json` sidecar!
-    let _guard = crate::gc::lock_clip_mutations();
-    std::fs::rename(pending_mp4_path, final_mp4_path).map_err(|e| {
-        format!(
-            "publish finalized clip {} -> {}: {e}",
-            pending_mp4_path.display(),
-            final_mp4_path.display()
-        )
-    })?;
-    if write_sidecar {
-        if let Err(e) = crate::library::write_marker_sidecar_atomically(final_mp4_path, clip) {
-            let _ = events.send(Event::Error {
-                message: format!("write marker sidecar for {final_mp4_path:?}: {e}"),
-            });
-        }
-    }
-    // `_guard` drops here before returning!
-    Ok(markers)
-}
-
-/// Attach the flushed `PluginDataV1` (marking `partial: true` on flush timeout)
-/// to `clip.plugin_data`.
-pub(crate) fn await_and_attach_plugin_data(
-    clip: &mut ClipMarkers,
-    plugin_flush: Option<PluginSaveFlush>,
-    flush_deadline: Duration,
-) {
-    let Some(flush) = plugin_flush else {
-        return;
-    };
-    let data = match flush.rx.recv_timeout(flush_deadline) {
-        Ok(Some(data)) => data,
-        Ok(None) => return,
-        Err(_) => {
-            let meta = flush.producer;
-            PluginDataV1 {
-                schema_version: clipline_events::PLUGIN_DATA_SCHEMA_VERSION_V1,
-                game_key: meta.game_key,
-                game_name: meta.game_name,
-                producer_id: meta.producer_id,
-                producer_version: meta.producer_version,
-                partial: true,
-                kinds: Default::default(),
-                images: Default::default(),
-                markers: Vec::new(),
-                intervals: Vec::new(),
-                metadata_groups: Vec::new(),
-                card: None,
-                facets: Vec::new(),
-                recording_start_unix_ms: Some(flush.recording_start_unix_ms),
-                match_id: None,
-                extra: Default::default(),
-            }
-        }
-    };
-    if let Ok(raw) = encode_plugin_data_v1(&data) {
-        clip.plugin_data = Some(raw);
-    }
-}
-
-/// Dedicated off-capture-loop replay save finalizer. Owns one background worker
-/// thread that processes `PendingReplayFinalize` jobs sequentially and feeds
-/// back resulting `StorageStatus` values so the capture loop keeps quota
-/// baselines accurate without blocking capture.
-pub(crate) struct SaveFinalizer {
-    job_tx: Option<Sender<PendingReplayFinalize>>,
-    storage_rx: Receiver<StorageStatus>,
-    worker: Option<JoinHandle<()>>,
-}
-
-impl SaveFinalizer {
-    pub(crate) fn spawn() -> Self {
-        let (job_tx, job_rx) = mpsc::channel::<PendingReplayFinalize>();
-        let (storage_tx, storage_rx) = mpsc::channel::<StorageStatus>();
-        let worker = thread::Builder::new()
-            .name("clipline-save-finalizer".into())
-            .spawn(move || {
-                while let Ok(mut job) = job_rx.recv() {
-                    await_and_attach_plugin_data(
-                        &mut job.clip_markers,
-                        job.plugin_flush,
-                        job.flush_deadline,
-                    );
-                    match publish_pending_media_and_sidecar(
-                        &job.pending_mp4_path,
-                        &job.final_mp4_path,
-                        &mut job.clip_markers,
-                        &job.events,
-                    ) {
-                        Ok(markers) => {
-                            let status = crate::service::emit_saved_clip_public(
-                                &job.events,
-                                &job.clips_dir,
-                                &job.final_mp4_path,
-                                job.seconds,
-                                markers,
-                                false,
-                                None,
-                                None,
-                                &job.opts,
-                            );
-                            let _ = storage_tx.send(status);
-                        }
-                        Err(err) => {
-                            let _ = std::fs::remove_file(&job.pending_mp4_path);
-                            let _ = remove_clip_ownership_marker(&job.final_mp4_path);
-                            let _ = job.events.send(Event::Error { message: err });
-                        }
-                    }
-                }
-            })
-            .expect("spawn save finalizer thread");
-        Self {
-            job_tx: Some(job_tx),
-            storage_rx,
-            worker: Some(worker),
-        }
-    }
-
-    pub(crate) fn enqueue(&self, job: PendingReplayFinalize) -> Result<(), ()> {
-        let Some(tx) = self.job_tx.as_ref() else {
-            return Err(());
-        };
-        tx.send(job).map_err(|_| ())
-    }
-
-    pub(crate) fn drain_storage_updates(&self) -> Vec<StorageStatus> {
-        drain_bounded(&self.storage_rx, MAX_POLLER_DRAIN_PER_TICK)
-    }
-
-    pub(crate) fn finish_all(&mut self) {
-        self.finish_inner();
-    }
-
-    fn finish_inner(&mut self) {
-        self.job_tx.take();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
-
-impl Drop for SaveFinalizer {
-    fn drop(&mut self) {
-        self.finish_inner();
     }
 }
 

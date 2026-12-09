@@ -384,12 +384,12 @@ pub(crate) fn spawn(opts: ServiceOptions) -> Result<SpawnedRecorder, String> {
                 }
             }
 
-            // Flush all pending off-loop saves BEFORE shutting down the plugin
-            // worker so in-flight save flushes complete with full plugin data.
-            save_finalizer.finish_all();
+            // Close ingress and give the driver a bounded drain before waiting
+            // for finalization of the remaining replay files.
             if let Some(controller) = plugin_controller {
                 controller.shutdown();
             }
+            save_finalizer.finish_all();
         })
         .map_err(|e| format!("spawn recorder thread: {e}"))?;
     Ok(SpawnedRecorder {
@@ -865,7 +865,6 @@ fn run(
                                     seconds,
                                     clip_markers,
                                     plugin_flush,
-                                    flush_deadline: crate::plugin_driver::DEFAULT_SAVE_FLUSH_DEADLINE,
                                     clips_dir: clips_dir.clone(),
                                     opts: opts.clone(),
                                     events: events.clone(),

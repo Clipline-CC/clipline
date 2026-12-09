@@ -1,0 +1,231 @@
+use super::*;
+
+type StepGate = Arc<(Mutex<usize>, Condvar)>;
+
+fn start(source: &str, steps: usize) -> (PluginSessionController, PluginSessionClock, StepGate) {
+    let mut package = game_plugins::test_cs2_worker_plugin();
+    let mut manifest = serde_json::to_value(&package.manifest).unwrap();
+    manifest.as_object_mut().unwrap().remove("telemetry_source");
+    manifest["telemetry"] = if source == "log_file_tail" {
+        serde_json::json!({"type": source, "known_locations": [], "line_prefixes": ["Match: "]})
+    } else {
+        serde_json::json!({"type": source})
+    };
+    package.manifest = serde_json::from_value(manifest).unwrap();
+
+    let clock = PluginSessionClock::now();
+    let gate = Arc::new((Mutex::new(steps), Condvar::new()));
+    let worker_gate = Arc::clone(&gate);
+    let controller = PluginSessionController::start_with_config(
+        PluginDriverConfig {
+            package,
+            detection_generation: 7,
+            session_clock: clock,
+            worker_location: WorkerLocation::Found(PathBuf::from("mock-worker.exe")),
+            settings_json: "{}".into(),
+            timeouts: SupervisorTimeouts {
+                step_wall_timeout: Duration::from_secs(2),
+                ..SupervisorTimeouts::default()
+            },
+            custom_launcher: Some(Box::new(move |_| {
+                Ok(spawn_gated_mock_worker(Arc::clone(&worker_gate), None))
+            })),
+            log_callback: None,
+            status_callback: None,
+        },
+        None,
+    );
+    (controller, clock, gate)
+}
+
+fn accept(controller: &PluginSessionController, clock: PluginSessionClock, at: u64, action: &str) {
+    assert!(controller.ingress().accept_observation(
+        7,
+        clock.t0 + Duration::from_secs(at),
+        clock.start_unix_ms + at as i64 * 1000,
+        false,
+        serde_json::json!({"action": action}).to_string(),
+    ));
+}
+
+fn release(gate: &StepGate, steps: usize) {
+    *gate.0.lock().unwrap() = steps;
+    gate.1.notify_all();
+}
+
+fn receive(flush: PluginSaveFlush) -> PluginDataV1 {
+    flush
+        .rx
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn explicit_watermark_deadline_preserves_processed_markers() {
+    let (controller, clock, _gate) = start("log_file_tail", 1);
+    accept(&controller, clock, 2, "k2");
+    let save = controller.request_save_flush(0.0, 5.0, Duration::from_millis(400), false);
+    let data = receive(save);
+    assert!(data.partial, "EOF never crossed the end of the save window");
+    assert_eq!(data.markers[0].id, "k2");
+}
+
+#[test]
+fn explicit_save_waits_for_its_first_watermark_fence_and_includes_buffered_markers() {
+    let (controller, clock, gate) = start("log_file_tail", 1);
+    let ingress = controller.ingress();
+    accept(&controller, clock, 2, "k2");
+    let save = controller.request_save_flush(0.0, 5.0, Duration::from_secs(2), false);
+    assert!(!ingress.report_watermark(6, clock.t0 + Duration::from_secs(5)));
+    assert!(ingress.report_watermark(7, clock.t0 + Duration::from_secs(4)));
+    assert!(matches!(
+        save.rx.recv_timeout(Duration::from_millis(60)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+
+    accept(&controller, clock, 3, "k3");
+    assert!(ingress.report_watermark(7, clock.t0 + Duration::from_secs(5)));
+    assert!(matches!(
+        save.rx.recv_timeout(Duration::from_millis(60)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+
+    // This observation is stamped inside the window, but accepted after EOF
+    // crossed it. A newer watermark must leave the existing save fence alone.
+    accept(&controller, clock, 4, "open_round_and_k1");
+    assert!(ingress.report_watermark(7, clock.t0 + Duration::from_secs(6)));
+    assert!(ingress.report_watermark(7, clock.t0 + Duration::from_secs(5)));
+    let later_save = controller.request_save_flush(0.0, 5.0, Duration::from_secs(2), false);
+    release(&gate, 2);
+
+    for data in [receive(save), receive(later_save)] {
+        assert!(!data.partial);
+        let ids: Vec<_> = data
+            .markers
+            .iter()
+            .map(|marker| marker.id.as_str())
+            .collect();
+        assert_eq!(ids, ["k2", "k3"]);
+    }
+}
+
+#[test]
+fn explicit_save_with_an_evicted_fence_does_not_wait_for_newer_steps() {
+    let (controller, clock, gate) = start("log_file_tail", 0);
+    let ingress = controller.ingress();
+    accept(&controller, clock, 1, "k2");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !ingress.shared.0.lock().unwrap().queue.is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "first observation should be in flight"
+        );
+        thread::yield_now();
+    }
+    accept(&controller, clock, 2, "k3");
+    assert!(ingress.report_watermark(7, clock.t0 + Duration::from_secs(5)));
+    let save = controller.request_save_flush(0.0, 5.0, Duration::from_secs(3), false);
+    for _ in 0..MAX_PLUGIN_INGRESS_QUEUE {
+        accept(&controller, clock, 6, "open_round_and_k1");
+    }
+    assert_eq!(ingress.dropped_count(), 1);
+    release(&gate, 1);
+
+    let data = receive(save);
+    assert!(data.partial);
+    assert_eq!(data.markers.len(), 1);
+    assert_eq!(data.markers[0].id, "k2");
+}
+
+#[test]
+fn immediate_source_flushes_without_a_watermark() {
+    let (controller, clock, _gate) = start("loopback_http_push", 1);
+    accept(&controller, clock, 2, "k2");
+    let data = receive(controller.request_save_flush(0.0, 5.0, Duration::from_secs(3), false));
+    assert!(!data.partial);
+    assert_eq!(data.markers[0].id, "k2");
+}
+
+#[test]
+fn save_deadline_returns_the_log_even_while_the_next_step_is_stalled() {
+    let (controller, clock, gate) = start("loopback_http_push", 1);
+    accept(&controller, clock, 2, "k2");
+    let first = receive(controller.request_save_flush(0.0, 5.0, Duration::from_secs(3), false));
+    assert_eq!(first.markers[0].id, "k2");
+
+    accept(&controller, clock, 3, "k3");
+    let flush = controller.request_save_flush(0.0, 5.0, Duration::from_millis(50), false);
+    let result = flush.rx.recv_timeout(Duration::from_millis(600));
+    release(&gate, 2);
+    let data = result
+        .expect("driver must resolve while the next step is stalled")
+        .unwrap();
+    assert!(data.partial);
+    assert_eq!(data.markers.len(), 1);
+    assert_eq!(data.markers[0].id, "k2");
+}
+
+#[test]
+fn shutdown_drains_accepted_observations_before_resolving_a_save() {
+    let (controller, clock, gate) = start("loopback_http_push", 0);
+    accept(&controller, clock, 2, "k2");
+    accept(&controller, clock, 3, "k3");
+    let flush = controller.request_save_flush(0.0, 5.0, Duration::from_secs(2), false);
+    let ingress = controller.ingress();
+    let shutdown = thread::spawn(move || controller.shutdown());
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !ingress.shared.0.lock().unwrap().closed {
+        assert!(Instant::now() < deadline);
+        thread::yield_now();
+    }
+    release(&gate, 2);
+    let data = receive(flush);
+    shutdown.join().unwrap();
+    assert!(!data.partial);
+    assert_eq!(data.markers.len(), 2);
+}
+
+#[test]
+fn shutdown_honors_an_earlier_save_deadline_with_a_stalled_worker() {
+    let (controller, clock, _gate) = start("loopback_http_push", 1);
+    accept(&controller, clock, 2, "k2");
+    receive(controller.request_save_flush(0.0, 5.0, Duration::from_secs(3), false));
+    accept(&controller, clock, 3, "k3");
+    let flush = controller.request_save_flush(0.0, 5.0, Duration::from_millis(40), false);
+    let started = Instant::now();
+    controller.shutdown();
+    let data = receive(flush);
+    assert!(started.elapsed() < Duration::from_millis(210));
+    assert!(data.partial);
+    assert_eq!(data.markers.len(), 1);
+}
+
+#[test]
+fn finalizer_receive_slack_preserves_a_late_driver_deadline_snapshot() {
+    let (controller, clock, _gate) = start("loopback_http_push", 1);
+    accept(&controller, clock, 2, "k2");
+    let mut data = receive(controller.request_save_flush(0.0, 5.0, Duration::from_secs(3), false));
+    data.partial = true;
+
+    let driver_budget = Duration::from_millis(30);
+    let mut flush = controller.request_save_flush(0.0, 5.0, driver_budget, false);
+    assert!(flush.recv_timeout > driver_budget);
+    let (tx, rx) = mpsc::channel();
+    flush.rx = rx;
+    let delayed_snapshot = thread::spawn(move || {
+        thread::sleep(driver_budget + Duration::from_millis(80));
+        let _ = tx.send(Some(data));
+    });
+    let mut clip: ClipMarkers = serde_json::from_value(serde_json::json!({
+        "recording_start_s": 0.0, "duration_s": 5.0, "markers": []
+    }))
+    .unwrap();
+    await_and_attach_plugin_data(&mut clip, Some(flush));
+    delayed_snapshot.join().unwrap();
+    let ParsedPluginData::V1(data) = parse_plugin_data(clip.plugin_data.as_deref()) else {
+        panic!("expected partial plugin data");
+    };
+    assert!(data.partial);
+    assert_eq!(data.markers[0].id, "k2");
+}

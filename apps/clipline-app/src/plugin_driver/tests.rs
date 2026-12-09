@@ -2,15 +2,22 @@ use super::*;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
 
-use clipline_plugin_host::{SpawnedWorker, WorkerHandle};
+use clipline_events::{parse_plugin_data, ClipMarkers, ParsedPluginData};
+use clipline_plugin_host::{PluginSessionSpec, SpawnedWorker, WorkerHandle};
 use clipline_plugin_protocol::{
-    read_bounded_line, write_bounded_line, HostMessage, WorkerMessage, MAX_INIT_FRAME_BYTES,
+    read_bounded_line, write_bounded_line, HostMessage, StepOutputOp, WorkerMessage, MAX_INIT_FRAME_BYTES,
     MAX_STEP_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use clipline_test_utils::TestDir;
 use serde_json::value::RawValue;
+
+use crate::service::{Event, ServiceOptions};
+
+mod watermark;
 
 fn locate_built_worker_exe(workspace_root: &Path) -> Option<PathBuf> {
     let exe_name = format!("clipline-plugin-host{}", std::env::consts::EXE_SUFFIX);
@@ -197,7 +204,6 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
                 plugin_data: None,
             },
             plugin_flush: Some(flush),
-            flush_deadline: Duration::from_secs(5),
             clips_dir: media.clone(),
             opts,
             events: events_tx,
@@ -631,7 +637,6 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
                 plugin_data: None,
             },
             plugin_flush: Some(save1_flush),
-            flush_deadline: Duration::from_secs(5),
             clips_dir: media.clone(),
             opts,
             events: ev_tx,
@@ -761,11 +766,7 @@ function createPlugin() {
         selected_audio_track_ids: None,
         plugin_data: None,
     };
-    await_and_attach_plugin_data(
-        &mut clip,
-        Some(flush),
-        Duration::from_millis(250),
-    );
+    await_and_attach_plugin_data(&mut clip, Some(flush));
     let ParsedPluginData::V1(v1) = parse_plugin_data(clip.plugin_data.as_deref()) else {
         panic!("expected partial PluginDataV1 after timeout/breaker");
     };
@@ -1371,6 +1372,7 @@ fn save_finalizer_flush_timeout_writes_partial_true_with_producer_attribution() 
     let (_hung_tx, hung_rx) = mpsc::channel::<Option<PluginDataV1>>();
     let flush = PluginSaveFlush {
         rx: hung_rx,
+        recv_timeout: Duration::from_millis(60),
         recording_start_unix_ms: 1_700_000_000_123,
         producer: PluginProducerMeta {
             game_key: "cs2".into(),
@@ -1398,7 +1400,6 @@ fn save_finalizer_flush_timeout_writes_partial_true_with_producer_attribution() 
                 plugin_data: None,
             },
             plugin_flush: Some(flush),
-            flush_deadline: Duration::from_millis(60),
             clips_dir: media.clone(),
             opts: ServiceOptions {
                 media_dir: media.clone(),
@@ -1607,7 +1608,7 @@ fn gsi_router_preserves_both_timestamps_after_queue_delay() {
         start_unix_ms: 1_700_000_000_000,
     };
     let shared = Arc::new((
-        Mutex::new(IngressQueue::new(7, session_clock)),
+        Mutex::new(IngressQueue::new(7, session_clock, WatermarkMode::Immediate)),
         Condvar::new(),
     ));
     let consumer = ActiveGsiConsumer {
