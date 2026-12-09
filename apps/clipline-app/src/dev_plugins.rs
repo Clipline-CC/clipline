@@ -401,9 +401,12 @@ pub struct LoadedLocalPlugin {
 }
 
 /// Host-enforced effective recording mode for a `LocalUnreviewed` plugin.
-/// Clipline clamps CS2 GSI plugins to `ReplaysOnly`.
+/// Whenever `cs2_gsi` or `cs2.exe` is involved, Clipline unconditionally clamps
+/// recording to `ReplaysOnly` regardless of the manifest's `recording_mode`.
 pub fn effective_local_recording_mode(manifest: &WorkerPluginManifest) -> GameRecordingMode {
-    if manifest.telemetry().is_ok_and(|telemetry| telemetry.is_cs2_gsi()) {
+    let touches_cs2 = manifest.telemetry().is_ok_and(|telemetry| telemetry.is_cs2_gsi())
+        || manifest.claims_cs2_executable();
+    if touches_cs2 {
         GameRecordingMode::ReplaysOnly
     } else {
         manifest.recording_mode.into()

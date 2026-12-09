@@ -550,13 +550,13 @@ fn worker_manifest_to_profile_manifest(
     } else {
         manifest.default_enabled
     };
-    let default_recording_mode: GameRecordingMode = if is_local && telemetry.is_cs2_gsi() {
+    let touches_cs2 = telemetry.is_cs2_gsi() || manifest.claims_cs2_executable();
+    let default_recording_mode: GameRecordingMode = if is_local && touches_cs2 {
         GameRecordingMode::ReplaysOnly
     } else {
         manifest.recording_mode.into()
     };
-    let replays_only =
-        default_recording_mode == GameRecordingMode::ReplaysOnly || telemetry.is_cs2_gsi();
+    let replays_only = default_recording_mode == GameRecordingMode::ReplaysOnly || touches_cs2;
 
     // Validate the manifest's own presentation strictly under its host-assigned
     // trust and capabilities BEFORE injecting host-owned CS2 Setup UI.
