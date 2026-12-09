@@ -1,4 +1,15 @@
 const REPLACEMENT: &str = "[REDACTED]";
+const AUTH_SCHEMES: &[&str] = &[
+    "bearer",
+    "basic",
+    "token",
+    "digest",
+    "oauth",
+    "bot",
+    "apikey",
+    "negotiate",
+    "ntlm",
+];
 const SECRET_KEYS: &[&str] = &[
     "token",
     "access_token",
@@ -81,8 +92,19 @@ fn secret_at(bytes: &[u8], cursor: usize) -> Option<(usize, usize)> {
                 cursor + start + quoted_value_end(&rest[start..], quote),
             ));
         }
-        if let Some(value) = bearer_value(&rest[end..]) {
+        if *label == "authorization" {
+            if let Some(value) = auth_scheme_value(&rest[end..]) {
+                end += value;
+            }
+        } else if let Some(value) = bearer_value(&rest[end..]) {
             end += value;
+        }
+        if let Some(&quote @ (b'"' | b'\'')) = rest.get(end) {
+            let start = end + 1;
+            return Some((
+                cursor + start,
+                cursor + start + quoted_value_end(&rest[start..], quote),
+            ));
         }
         let len = value_end(&rest[end..]);
         if len > 0 {
@@ -119,6 +141,22 @@ fn space_len(bytes: &[u8]) -> usize {
         .iter()
         .take_while(|byte| byte.is_ascii_whitespace())
         .count()
+}
+
+fn auth_scheme_value(bytes: &[u8]) -> Option<usize> {
+    for scheme in AUTH_SCHEMES {
+        let len = scheme.len();
+        if bytes
+            .get(..len)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme.as_bytes()))
+        {
+            let spaces = space_len(&bytes[len..]);
+            if spaces > 0 && value_end(&bytes[len + spaces..]) > 0 {
+                return Some(len + spaces);
+            }
+        }
+    }
+    None
 }
 
 fn bearer_value(bytes: &[u8]) -> Option<usize> {

@@ -144,9 +144,11 @@ impl Tailer {
             .spawn(move || {
                 let mut poller = TailPoller::new(path, spec);
                 let mut batch = Batch::default();
+                let mut last_eof: Option<(std::time::Instant, i64)> = None;
                 while !cancellation.load(Ordering::Relaxed) {
+                    let poll_started = super::ingress_time();
                     let progress = poller.poll(&mut batch);
-                    let (received_at, unix_ms) = super::ingress_time();
+                    let eof_time = super::ingress_time();
                     if cancellation.load(Ordering::Relaxed) {
                         break;
                     }
@@ -158,20 +160,27 @@ impl Tailer {
                         _ => "Could not read the confirmed log path. Check access and links.",
                     });
                     if let Some((json, dropped)) = batch.take() {
+                        // Lines read during this poll were written between the
+                        // prior EOF boundary and `eof_time`. Stamp the batch
+                        // with the prior EOF instant so a batch that crosses a
+                        // save cutoff retains its markers inside `[start_s, end_s)`
+                        // while EOF progress advances independently to `eof_time`.
+                        let (obs_at, obs_unix_ms) = last_eof.unwrap_or(poll_started);
                         if !ingress.accept_observation(
                             generation,
-                            received_at,
-                            unix_ms,
+                            obs_at,
+                            obs_unix_ms,
                             dropped,
                             json,
                         ) {
                             break;
                         }
                     }
-                    if matches!(progress, Ok(true))
-                        && !ingress.report_watermark(generation, received_at)
-                    {
-                        break;
+                    if matches!(progress, Ok(true)) {
+                        last_eof = Some(eof_time);
+                        if !ingress.report_watermark(generation, eof_time.0) {
+                            break;
+                        }
                     }
                     thread::park_timeout(POLL_PERIOD);
                 }

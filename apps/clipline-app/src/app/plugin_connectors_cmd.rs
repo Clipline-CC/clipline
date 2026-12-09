@@ -173,9 +173,16 @@ pub(super) fn plugin_connection_rebind(
 }
 
 #[derive(Serialize)]
+pub(super) struct LogSourceCandidateDto {
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
+}
+
+#[derive(Serialize)]
 pub(super) struct LogSourceStatus {
     confirmed_path: Option<String>,
-    candidates: Vec<String>,
+    candidates: Vec<LogSourceCandidateDto>,
     diagnostic: Option<&'static str>,
     setup_hint: Option<String>,
 }
@@ -188,10 +195,16 @@ fn log_spec(producer: &str) -> Result<CanonicalLogFileTail, String> {
     }
 }
 
-fn detected_logs(app: &tauri::AppHandle, spec: &CanonicalLogFileTail) -> Vec<String> {
+fn detected_logs(app: &tauri::AppHandle, spec: &CanonicalLogFileTail) -> Vec<LogSourceCandidateDto> {
     log_discovery::discover(&spec.known_locations, app.path().document_dir().ok())
         .into_iter()
-        .filter_map(|path| path.into_os_string().into_string().ok())
+        .filter_map(|candidate| {
+            let path = candidate.path.into_os_string().into_string().ok()?;
+            Some(LogSourceCandidateDto {
+                path,
+                scope: candidate.scope,
+            })
+        })
         .collect()
 }
 
@@ -229,7 +242,10 @@ fn change_log_source(
         let spec = log_spec(producer)?;
         let path = match change {
             LogPathChange::Detect(candidate) => {
-                if !detected_logs(app, &spec).contains(&candidate) {
+                if !detected_logs(app, &spec)
+                    .iter()
+                    .any(|item| item.path == candidate)
+                {
                     return Err(
                         "The detected log changed. Reopen Log Source to refresh the list.".into(),
                     );

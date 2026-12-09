@@ -937,10 +937,12 @@ function renderPluginLogSourceTab(plugin) {
     diagnostic.textContent = source.diagnostic || "";
     diagnostic.hidden = !source.diagnostic;
     detected.replaceChildren();
-    for (const path of source.candidates || []) {
+    for (const candidate of source.candidates || []) {
+      const path = typeof candidate === "string" ? candidate : candidate.path;
+      const scope = typeof candidate === "string" ? null : candidate.scope;
       const row = document.createElement("div");
       const name = document.createElement("code");
-      name.textContent = path;
+      name.textContent = scope ? `${path} (${scope})` : path;
       row.append(name, connectorButton("Use detected log", () => run(
         "plugin_log_source_confirm", { ...args, path },
       )));

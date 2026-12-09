@@ -7,8 +7,18 @@ use std::time::SystemTime;
 use clipline_plugin_protocol::KnownLogLocation;
 use clipline_storage::is_link_or_reparse_point;
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+pub(crate) struct DiscoveredLogSource {
+    pub(crate) path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) scope: Option<String>,
+}
+
 #[cfg(windows)]
-pub(crate) fn discover(locations: &[KnownLogLocation], documents: Option<PathBuf>) -> Vec<PathBuf> {
+pub(crate) fn discover(
+    locations: &[KnownLogLocation],
+    documents: Option<PathBuf>,
+) -> Vec<DiscoveredLogSource> {
     use clipline_plugin_protocol::LogLocationRoot;
     let steam = if locations
         .iter()
@@ -41,10 +51,10 @@ pub(crate) fn discover(locations: &[KnownLogLocation], documents: Option<PathBuf
     })
 }
 
-fn discover_in<'a>(
+pub(super) fn discover_in<'a>(
     locations: &[KnownLogLocation],
     roots: impl Fn(&KnownLogLocation) -> &'a [PathBuf],
-) -> Vec<PathBuf> {
+) -> Vec<DiscoveredLogSource> {
     let mut candidates = BTreeSet::new();
     for location in locations {
         for root in roots(location) {
@@ -53,11 +63,28 @@ fn discover_in<'a>(
             if !verified_path(root).is_ok_and(|metadata| metadata.is_dir()) {
                 continue;
             }
-            let directory = root.join(&location.rel);
+            // Join each canonical manifest segment separately so Windows
+            // paths always use native separators and pass handle verification.
+            let directory = location
+                .rel
+                .split('/')
+                .fold(root.clone(), |path, segment| path.join(segment));
             if let Ok(Some(file)) =
                 newest_matching(&directory, std::slice::from_ref(&location.filename_glob))
             {
-                candidates.insert(file);
+                let is_rotating = location.filename_glob.contains(['*', '?']);
+                let candidate = if is_rotating {
+                    DiscoveredLogSource {
+                        path: directory,
+                        scope: Some(format!("Folder matching {}", location.filename_glob)),
+                    }
+                } else {
+                    DiscoveredLogSource {
+                        path: file,
+                        scope: None,
+                    }
+                };
+                candidates.insert(candidate);
             }
         }
     }
@@ -183,21 +210,41 @@ mod tests {
     use clipline_test_utils::TestDir;
 
     #[test]
-    fn discovery_selects_matching_regular_files_under_the_supplied_root() {
+    fn discovery_returns_folder_for_rotating_globs_and_file_for_fixed_names() {
         let root = TestDir::new("clipline-log-source", "discovery");
-        let logs = root.path().join("Game/Logs");
+        let logs = root.path().join("Game").join("Logs");
         fs::create_dir_all(&logs).unwrap();
-        let candidate = logs.join("WoWCombatLog-01.TXT");
-        fs::write(&candidate, "").unwrap();
+        let rotating = logs.join("WoWCombatLog-01.TXT");
+        let fixed = logs.join("ShooterGame.log");
+        fs::write(&rotating, "").unwrap();
+        fs::write(&fixed, "").unwrap();
         fs::write(logs.join("secret.txt"), "").unwrap();
         fs::create_dir(logs.join("WoWCombatLog-02.txt")).unwrap();
-        let location = KnownLogLocation {
+        let rotating_loc = KnownLogLocation {
             root: LogLocationRoot::Documents,
             rel: "Game/Logs".into(),
             filename_glob: "WoWCombatLog-??.txt".into(),
         };
+        let fixed_loc = KnownLogLocation {
+            root: LogLocationRoot::Documents,
+            rel: "Game/Logs".into(),
+            filename_glob: "ShooterGame.log".into(),
+        };
         let roots = [root.path().to_owned()];
-        assert_eq!(discover_in(&[location], |_| &roots), vec![candidate]);
+        assert_eq!(
+            discover_in(&[rotating_loc], |_| &roots),
+            vec![DiscoveredLogSource {
+                path: logs.clone(),
+                scope: Some("Folder matching WoWCombatLog-??.txt".into()),
+            }]
+        );
+        assert_eq!(
+            discover_in(&[fixed_loc], |_| &roots),
+            vec![DiscoveredLogSource {
+                path: fixed,
+                scope: None,
+            }]
+        );
     }
 
     #[cfg(unix)]

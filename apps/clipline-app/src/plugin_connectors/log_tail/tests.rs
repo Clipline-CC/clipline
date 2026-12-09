@@ -118,3 +118,71 @@ fn tail_drains_old_file_and_opens_replacement_after_share_delete_rotation() {
     fs::remove_file(rotated).unwrap();
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn discovered_nested_fixed_and_rotating_sources_open_and_follow_new_filenames() {
+    use clipline_plugin_protocol::{KnownLogLocation, LogLocationRoot};
+    let root = clipline_test_utils::TestDir::new("clipline-log-tail", "nested-discovery");
+    let logs_dir = root.path().join("MyGame").join("Saved").join("Logs");
+    fs::create_dir_all(&logs_dir).unwrap();
+    let fixed_file = logs_dir.join("Game.log");
+    fs::write(&fixed_file, "LogMatch: fixed-line\n").unwrap();
+    let first_rot = logs_dir.join("WoWCombatLog-01.txt");
+    fs::write(&first_rot, "LogMatch: rot-01\n").unwrap();
+
+    let roots = [root.path().to_owned()];
+
+    // 1. Nested fixed filename discovers native path that open_verified accepts.
+    let fixed_loc = KnownLogLocation {
+        root: LogLocationRoot::LocalAppdata,
+        rel: "MyGame/Saved/Logs".into(),
+        filename_glob: "Game.log".into(),
+    };
+    let fixed_candidates = log_discovery::discover_in(std::slice::from_ref(&fixed_loc), |_| &roots);
+    assert_eq!(fixed_candidates.len(), 1);
+    assert!(fixed_candidates[0].scope.is_none());
+    let mut fixed_poller = TailPoller::new(
+        fixed_candidates[0].path.clone(),
+        CanonicalLogFileTail {
+            known_locations: vec![fixed_loc],
+            line_prefixes: vec!["LogMatch:".into()],
+            backscan_bytes: 1024,
+            setup_hint: None,
+        },
+    );
+    let mut batch = Batch::default();
+    assert!(fixed_poller.poll(&mut batch).unwrap());
+    assert!(batch.take().unwrap().0.contains("fixed-line"));
+
+    // 2. Nested wildcard glob discovers the verified folder and picks up a newly rotated basename.
+    let rot_loc = KnownLogLocation {
+        root: LogLocationRoot::Documents,
+        rel: "MyGame/Saved/Logs".into(),
+        filename_glob: "WoWCombatLog-*.txt".into(),
+    };
+    let rot_candidates = log_discovery::discover_in(std::slice::from_ref(&rot_loc), |_| &roots);
+    assert_eq!(rot_candidates.len(), 1);
+    assert_eq!(rot_candidates[0].path, logs_dir);
+    assert_eq!(
+        rot_candidates[0].scope.as_deref(),
+        Some("Folder matching WoWCombatLog-*.txt")
+    );
+    let mut rot_poller = TailPoller::new(
+        rot_candidates[0].path.clone(),
+        CanonicalLogFileTail {
+            known_locations: vec![rot_loc],
+            line_prefixes: vec!["LogMatch:".into()],
+            backscan_bytes: 1024,
+            setup_hint: None,
+        },
+    );
+    assert!(rot_poller.poll(&mut batch).unwrap());
+    assert!(batch.take().unwrap().0.contains("rot-01"));
+
+    // Wait briefly or bump mtime by creating a newer rotated basename beside the old one.
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    let second_rot = logs_dir.join("WoWCombatLog-02.txt");
+    fs::write(&second_rot, "LogMatch: rot-02\n").unwrap();
+    assert!(rot_poller.poll(&mut batch).unwrap());
+    assert!(batch.take().unwrap().0.contains("rot-02"));
+}

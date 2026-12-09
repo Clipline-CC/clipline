@@ -10944,8 +10944,9 @@ fn plugin_log_source_tab_requires_explicit_confirmation_and_displays_plain_text(
     let harness = format!(r#"
         {DEV_MODE_UI_STUB_JS}
         {js}
-        const path = "C:/Games/<log>.txt";
-        const source = {{ confirmed_path: null, candidates: [path], setup_hint: "<b>Enable logging</b>" }};
+        const path = "C:/Games/<log>";
+        const scope = "Folder matching WoWCombatLog*.txt";
+        const source = {{ confirmed_path: null, candidates: [{{ path, scope }}], setup_hint: "<b>Enable logging</b>" }};
         invokeHandlers.plugin_log_source_status = () => source;
         invokeHandlers.plugin_log_source_confirm = (args) => ({{ ...source, confirmed_path: args.path }});
         invokeHandlers.plugin_log_source_clear = () => source;
@@ -10959,7 +10960,7 @@ fn plugin_log_source_tab_requires_explicit_confirmation_and_displays_plain_text(
         const [confirmed, hint, , detected, browse, clear] = logTestRoot.children[0].children;
         confirmed.textContent === "Not configured" && clear.disabled &&
             hint.textContent === "<b>Enable logging</b>" &&
-            detected.children[0].children[0].textContent === path &&
+            detected.children[0].children[0].textContent === `${path} (${scope})` &&
             browse.children[0].textContent === "Choose log file or folder..." &&
             invoked.length === 1
     "#).as_boolean(), Some(true));
