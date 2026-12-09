@@ -34,11 +34,11 @@ use clipline_plugin_host::{
     PluginSessionSpec, PluginSupervisor, SupervisorError, SupervisorTimeouts, WorkerLauncher,
     WorkerLogCallback, WorkerLogEvent,
 };
-use clipline_plugin_protocol::{ConsoleLevel, StepOutputOp};
+use clipline_plugin_protocol::{CanonicalTelemetry, ConsoleLevel, StepOutputOp};
 use clipline_storage::{remove_clip_ownership_marker, StorageStatus};
 
 use crate::cs2_gsi::{BindError, GsiLimits, GsiListener, GsiPost, GsiToken};
-use crate::game_plugins::{self, WorkerPluginPackage, CS2_GSI_EVENT_SOURCE};
+use crate::game_plugins::{self, WorkerPluginPackage};
 use crate::markers::PollerMsg;
 use crate::service::{Event, ServiceOptions};
 use crate::settings::AppSettings;
@@ -466,12 +466,8 @@ impl PluginSessionController {
         let worker_location = locate_worker_for_current_exe();
         // Only attach CS2 GSI telemetry when the matched executable is actually
         // `cs2.exe` AND the active plugin manifest still claims `cs2.exe`.
-        let claims_cs2_exe = package
-            .manifest
-            .executable_names
-            .iter()
-            .any(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"));
-        let effective_gsi_host = if claims_cs2_exe
+        let effective_gsi_host = if package.manifest.telemetry() == Ok(CanonicalTelemetry::Cs2Gsi)
+            && package.manifest.claims_cs2_executable()
             && matched_exe_name
                 .is_some_and(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"))
         {
@@ -543,13 +539,8 @@ impl PluginSessionController {
 
         // Attach to app-level CS2 GSI host only when this plugin consumes
         // `cs2_gsi` and its manifest claims `cs2.exe`.
-        if config.package.manifest.telemetry_source == CS2_GSI_EVENT_SOURCE
-            && config
-                .package
-                .manifest
-                .executable_names
-                .iter()
-                .any(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"))
+        if config.package.manifest.telemetry() == Ok(CanonicalTelemetry::Cs2Gsi)
+            && config.package.manifest.claims_cs2_executable()
         {
             if let Some(host) = gsi_host.as_ref() {
                 host.attach_consumer(detection_generation, ingress.clone());
@@ -1074,6 +1065,7 @@ pub(crate) fn await_and_attach_plugin_data(
                 producer_version: meta.producer_version,
                 partial: true,
                 kinds: Default::default(),
+                images: Default::default(),
                 markers: Vec::new(),
                 intervals: Vec::new(),
                 metadata_groups: Vec::new(),
@@ -1365,6 +1357,11 @@ impl Cs2GsiHost {
         let reg = game_plugins::registry();
         let plugin_enabled = reg
             .owner_for_executable("cs2.exe")
+            .filter(|owner_id| {
+                reg.worker_plugin(owner_id).is_some_and(|pkg| {
+                    pkg.manifest.telemetry() == Ok(CanonicalTelemetry::Cs2Gsi)
+                })
+            })
             .and_then(|owner_id| reg.profiles().iter().find(|plugin| plugin.id() == owner_id))
             .is_some_and(|plugin| plugin.settings(&settings.games).enabled);
         let desired = if plugin_enabled {

@@ -251,14 +251,18 @@ fn revoked_cs2_exe_on_reload_clears_active_game_and_blocks_gsi_attachment() {
         )
     );
 
-    // Reload with `cs2.exe` removed: a permission shrink auto-activates.
+    let mut revoked_package = host.manager.active_package().unwrap().clone();
+    // A local CS2 plugin that removes cs2.exe no longer passes validation.
     manifest["executable_names"] = serde_json::json!(["cs2_helper.exe"]);
     write_manifest(dir.path(), &manifest);
     run_dev_plugin_handover(&mut host, root.path(), |_, _, _| {
         Ok(MutationEffects::reevaluate())
     })
     .unwrap();
-    assert_eq!(host.published.as_ref().unwrap().status, "active");
+    assert!(matches!(
+        host.manager.lifecycle(),
+        DevPluginLifecycle::LoadError { message } if message.contains("cs2.exe")
+    ));
     let registry = host.committed_registry.as_ref().unwrap();
     assert!(
         !crate::games::built_in_game_still_configured_for_exe_in_registry(
@@ -270,7 +274,7 @@ fn revoked_cs2_exe_on_reload_clears_active_game_and_blocks_gsi_attachment() {
         "an active cs2.exe session must be cleared when reload removes cs2.exe"
     );
     assert!(
-        crate::games::built_in_game_still_configured_for_exe_in_registry(
+        !crate::games::built_in_game_still_configured_for_exe_in_registry(
             &host.settings.games,
             &identity,
             "cs2_helper.exe",
@@ -280,10 +284,11 @@ fn revoked_cs2_exe_on_reload_clears_active_game_and_blocks_gsi_attachment() {
 
     // Defense in depth: the session controller must not attach Cs2GsiHost for a
     // package that no longer claims `cs2.exe`.
+    revoked_package.manifest.executable_names = vec!["cs2_helper.exe".into()];
     let gsi_host = crate::plugin_driver::Cs2GsiHost::new();
     let controller = crate::plugin_driver::PluginSessionController::start_with_config(
         crate::plugin_driver::PluginDriverConfig {
-            package: host.manager.active_package().unwrap().clone(),
+            package: revoked_package,
             detection_generation: 1,
             session_clock: crate::plugin_driver::PluginSessionClock::now(),
             worker_location: clipline_plugin_host::locate::WorkerLocation::Missing {

@@ -17,7 +17,7 @@ pub use ids::{
     OSU_ID, RESERVED_BUILT_IN_IDS, VALORANT_ID,
 };
 pub use manifest::{
-    is_plugin_hosted_event_source, ManifestRecordingMode, WorkerPluginManifest,
+    is_plugin_hosted_event_source, CanonicalTelemetry, ManifestRecordingMode, WorkerPluginManifest,
     CS2_GSI_EVENT_SOURCE, GAME_PROFILE_SCHEMA_VERSION,
 };
 pub use messages::{
@@ -33,7 +33,8 @@ pub use presentation::{
     PlayBlocksPresentation, PlayRailPresentation, PluginTrust, PresentationManifest,
     SearchFacetDescriptor, SearchFacetValueDescriptor, SettingsCheckboxItem,
     SettingsCheckboxSection, SettingsControlDescriptor, SettingsControlKind, SettingsSelectOption,
-    SettingsTabDescriptor, HOST_RESERVED_CS2_GSI_TAB_ID,
+    SettingsTabDescriptor, HOST_RESERVED_CS2_GSI_TAB_ID, HOST_RESERVED_PLUGIN_CONNECTION_TAB_ID,
+    HOST_RESERVED_PLUGIN_LOG_SOURCE_TAB_ID,
 };
 pub use urls::{
     is_valid_host, normalize_assets_subtree_path, normalize_https_origin,

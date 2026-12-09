@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use clipline_plugin_protocol::{
-    normalize_https_origin, HostPresentationCapabilities, PluginTrust, WorkerPluginManifest,
-    CS2_GSI_EVENT_SOURCE, MAX_BUNDLE_BYTES,
+    normalize_https_origin, CanonicalTelemetry, HostPresentationCapabilities, PluginTrust,
+    WorkerPluginManifest, MAX_BUNDLE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
@@ -209,7 +209,7 @@ impl PluginPermissionSnapshot {
             producer_id: manifest.id.clone(),
             game_key: manifest.game_key.clone(),
             game_name: manifest.game_name.trim().to_string(),
-            telemetry_source: manifest.telemetry_source.clone(),
+            telemetry_source: manifest.telemetry()?.as_str().into(),
             executable_names: exes.into_iter().collect(),
             remote_image_origins: origins.into_iter().collect(),
             recording_mode: effective_recording_mode,
@@ -269,7 +269,7 @@ impl PluginPermissionSnapshot {
     /// `cs2.exe`. Sessions matched on those executables are still attributed
     /// to Counter-Strike 2 in Library and Cloud.
     pub fn has_extra_cs2_attributed_executables(&self) -> bool {
-        self.telemetry_source == CS2_GSI_EVENT_SOURCE
+        CanonicalTelemetry::from_source(&self.telemetry_source) == Ok(CanonicalTelemetry::Cs2Gsi)
             && self.executable_names.iter().any(|exe| exe != "cs2.exe")
     }
 }
@@ -383,11 +383,8 @@ pub struct LoadedLocalPlugin {
 /// Whenever `cs2_gsi` or `cs2.exe` is involved, Clipline unconditionally clamps
 /// recording to `ReplaysOnly` regardless of the manifest's `recording_mode`.
 pub fn effective_local_recording_mode(manifest: &WorkerPluginManifest) -> GameRecordingMode {
-    let touches_cs2 = manifest.telemetry_source == CS2_GSI_EVENT_SOURCE
-        || manifest
-            .executable_names
-            .iter()
-            .any(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"));
+    let touches_cs2 = manifest.telemetry() == Ok(CanonicalTelemetry::Cs2Gsi)
+        || manifest.claims_cs2_executable();
     if touches_cs2 {
         GameRecordingMode::ReplaysOnly
     } else {
@@ -433,6 +430,7 @@ pub(crate) fn load_local_plugin_folder_with_content_sha256(
     let local_caps = HostPresentationCapabilities::none_for_local();
     let manifest =
         WorkerPluginManifest::from_json(&manifest_json, PluginTrust::LocalUnreviewed, &local_caps)?;
+    manifest.check_min_clipline_version(env!("CARGO_PKG_VERSION"))?;
 
     let entry_rel_path = crate::plugin_assets::normalize_relative_asset_path(&manifest.entry)
         .ok_or_else(|| format!("invalid plugin entry path {:?}", manifest.entry))?;
@@ -1846,6 +1844,51 @@ mod tests {
     }
 
     #[test]
+    fn legacy_settings_permission_snapshot_round_trips_telemetry_as_a_string() {
+        let legacy_settings = serde_json::json!({
+            "dev_plugin": {
+                "enabled": true,
+                "folder": r"c:\plugins\my_cs2",
+                "approved_permissions": {
+                    "canonical_folder_path": r"c:\plugins\my_cs2",
+                    "producer_id": "my_cs2_tracker",
+                    "game_key": "cs2",
+                    "game_name": "Counter-Strike 2",
+                    "telemetry_source": "cs2_gsi",
+                    "executable_names": ["cs2.exe"],
+                    "remote_image_origins": ["https://cdn.example.com"],
+                    "recording_mode": "replays_only"
+                }
+            }
+        });
+        let games: crate::settings::GameSettings = serde_json::from_value(legacy_settings).unwrap();
+        let prior = games.dev_plugin.approved_permissions.unwrap();
+        let manifest: WorkerPluginManifest =
+            serde_json::from_value(base_manifest("my_cs2_tracker")).unwrap();
+        let new = PluginPermissionSnapshot::from_manifest(
+            Path::new(r"c:\plugins\my_cs2"),
+            &manifest,
+            GameRecordingMode::ReplaysOnly,
+        )
+        .unwrap();
+        assert_eq!(prior, new);
+        let encoded = serde_json::to_value(new).unwrap();
+        assert_eq!(encoded["telemetry_source"].as_str(), Some("cs2_gsi"));
+    }
+
+    #[test]
+    fn local_folder_rejects_a_plugin_requiring_a_newer_clipline() {
+        let mut manifest = base_manifest("my_cs2_tracker");
+        manifest["min_clipline_version"] = serde_json::json!("999.0.0");
+        let dir = write_sample_plugin_folder("newer-host", &manifest, "");
+        let error = load_local_plugin_folder(&dir, None).unwrap_err();
+        assert!(
+            error.contains("999.0.0") && error.contains("Update Clipline"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn load_valid_local_folder_clamps_replays_only_and_normalizes_snapshot() {
         let dir = write_sample_plugin_folder(
             "valid",
@@ -2718,7 +2761,7 @@ mod tests {
         let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "github-recovery");
         let plugins_root = dir.path().join("plugins");
         let first = staged_github_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]);
-        let second = staged_github_package("other_tracker", 12, "1.0.0", &["other.exe"]);
+        let second = staged_github_package("other_tracker", 12, "1.0.0", &["cs2.exe"]);
         write_version(&plugins_root, &first);
         write_version(&plugins_root, &second);
 
@@ -2784,10 +2827,10 @@ mod tests {
             registry.owner_for_executable("cs2.exe"),
             Some("clipline_cs2")
         );
-        assert_eq!(
-            registry.owner_for_executable("other.exe"),
-            Some("other_tracker")
-        );
+        assert!(matches!(
+            manager.github_plugins()["other_tracker"],
+            GithubPluginRuntimeState::Conflict { .. }
+        ));
     }
 
     #[test]
@@ -2796,7 +2839,7 @@ mod tests {
         let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "github-tamper");
         let plugins_root = dir.path().join("plugins");
         let healthy = staged_github_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]);
-        let tampered = staged_github_package("other_tracker", 12, "1.0.0", &["other.exe"]);
+        let tampered = staged_github_package("other_tracker", 12, "1.0.0", &["cs2.exe"]);
         write_version(&plugins_root, &healthy);
         write_version(&plugins_root, &tampered);
 
@@ -2849,7 +2892,7 @@ mod tests {
         let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "github-precedence");
         let plugins_root = dir.path().join("plugins");
         let github = staged_github_package("github_cs2", 11, "1.0.0", &["cs2.exe"]);
-        let same_id = staged_github_package("local_cs2", 12, "1.0.0", &["helper.exe"]);
+        let same_id = staged_github_package("local_cs2", 12, "1.0.0", &["cs2.exe", "helper.exe"]);
         write_version(&plugins_root, &github);
         write_version(&plugins_root, &same_id);
 
@@ -2997,7 +3040,8 @@ mod tests {
         let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "github-unshadow");
         let plugins_root = dir.path().join("plugins");
         let github_exe_clash = staged_github_package("github_cs2", 11, "1.0.0", &["cs2.exe"]);
-        let github_same_id = staged_github_package("local_cs2", 12, "1.0.0", &["helper.exe"]);
+        let github_same_id =
+            staged_github_package("local_cs2", 12, "1.0.0", &["cs2.exe", "helper.exe"]);
         write_version(&plugins_root, &github_exe_clash);
         write_version(&plugins_root, &github_same_id);
 
@@ -3042,8 +3086,7 @@ mod tests {
             Some("local_cs2")
         );
 
-        // Clearing the local folder must promote both installed GitHub plugins
-        // back to unshadowed Active on the very next build_registry().
+        // Clearing the local folder promotes the first installed CS2 claimant.
         dev_settings.folder = None;
         assert_eq!(
             manager.evaluate_folder(&dev_settings, &BTreeMap::new()),
@@ -3051,10 +3094,7 @@ mod tests {
         );
         let registry = manager.build_registry().unwrap();
         assert_eq!(registry.owner_for_executable("cs2.exe"), Some("github_cs2"));
-        assert_eq!(
-            registry.owner_for_executable("helper.exe"),
-            Some("local_cs2")
-        );
+        assert_eq!(registry.owner_for_executable("helper.exe"), None);
         assert!(matches!(
             manager.github_plugins()["github_cs2"],
             GithubPluginRuntimeState::Active {
@@ -3062,6 +3102,23 @@ mod tests {
                 ..
             }
         ));
+        assert!(matches!(
+            manager.github_plugins()["local_cs2"],
+            GithubPluginRuntimeState::Conflict { .. }
+        ));
+
+        // Removing that claimant lets the other installed version take over.
+        manager
+            .remove_github_plugin(
+                "github_cs2",
+                &plugins_root,
+                &mut dev_settings,
+                &mut BTreeMap::new(),
+            )
+            .unwrap();
+        let registry = manager.build_registry().unwrap();
+        assert_eq!(registry.owner_for_executable("cs2.exe"), Some("local_cs2"));
+        assert_eq!(registry.owner_for_executable("helper.exe"), Some("local_cs2"));
         assert!(matches!(
             manager.github_plugins()["local_cs2"],
             GithubPluginRuntimeState::Active {
@@ -3093,7 +3150,7 @@ mod tests {
         let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "recovery-no-sweep");
         let plugins_root = dir.path().join("plugins");
         let in_backup = staged_github_package("clipline_cs2", 11, "1.0.0", &["cs2.exe"]);
-        let newer_install = staged_github_package("newer_tracker", 12, "1.0.0", &["newer.exe"]);
+        let newer_install = staged_github_package("newer_tracker", 12, "1.0.0", &["cs2.exe"]);
         write_version(&plugins_root, &in_backup);
         write_version(&plugins_root, &newer_install);
         let newer_dir = plugins_root
@@ -3122,7 +3179,7 @@ mod tests {
         let dir = clipline_test_utils::TestDir::new("clipline-dev-plugins", "dup-exe-sibling");
         let plugins_root = dir.path().join("plugins");
         let bad = staged_github_package("dup_exe_plugin", 11, "1.0.0", &["cs2.exe", "CS2.exe"]);
-        let healthy = staged_github_package("healthy_tracker", 12, "1.0.0", &["other.exe"]);
+        let healthy = staged_github_package("healthy_tracker", 12, "1.0.0", &["cs2.exe"]);
         write_version(&plugins_root, &bad);
         write_version(&plugins_root, &healthy);
 
@@ -3144,7 +3201,7 @@ mod tests {
 
         let registry = committed.expect("healthy sibling still commits a registry");
         assert_eq!(
-            registry.owner_for_executable("other.exe"),
+            registry.owner_for_executable("cs2.exe"),
             Some("healthy_tracker")
         );
         assert!(registry.worker_plugin("dup_exe_plugin").is_none());

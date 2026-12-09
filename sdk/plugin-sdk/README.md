@@ -16,7 +16,7 @@ my-cs2-tracker/
 
 ## Volunteer quickstart manifest (`clipline-plugin.json`)
 
-Local plugins use a distinct non-reserved `id` (never `cs2`, `league_of_legends`, `valorant`, or `osu`), set `"game_key": "cs2"` when using `"telemetry_source": "cs2_gsi"`, and may only declare non-privileged `config.*` controls and `https://` `help_link`s (the host automatically injects CS2 Setup UI when overriding `cs2.exe`):
+Choose a distinct plugin `id`. Clipline reserves `cs2`, `league_of_legends`, `valorant`, and `osu`. For `"telemetry_source": "cs2_gsi"`, set `"game_key": "cs2"` and include `"cs2.exe"` in `executable_names`. Clipline adds the CS2 Setup tab and clamps CS2 plugins to replay recording. Local plugins can declare non-privileged `config.*` controls and HTTPS help links.
 
 ```json clipline-plugin.json
 {
@@ -67,6 +67,8 @@ Local plugins use a distinct non-reserved `id` (never `cs2`, `league_of_legends`
 }
 ```
 
+Set the optional `min_clipline_version` to the first Clipline release that supports the features your plugin needs. Use strict `MAJOR.MINOR.PATCH` with no prefix, prerelease, or build suffix. Clipline checks the requirement during loading and GitHub staging. Builds that predate this check ignore unknown manifest fields.
+
 ## Minimal `transform.js`
 
 Use JSDoc `@type` hints with `index.d.ts` for editor autocomplete without any bundler:
@@ -99,6 +101,25 @@ function createPlugin(ctx) {
 }
 ```
 
+## Refining markers and using images
+
+`upsert_marker` requires `id` and `kind` on every call. An explicit `t_recording_s` selects the owning match by recording time. Omit it or pass `null` to refine the most recent retained marker with that ID, even after a new match starts. With an omitted or `null` timestamp and no retained marker, Clipline inserts at the observation time.
+
+- Omitted `FieldUpdate` values such as `actor`, `target`, `image_key`, and `target_image_key` preserve the previous value. Pass `null` to clear or a value to replace.
+- For `importance`, `involves_local_player`, and `estimated`, omission and `null` both preserve the previous value. On insert they default to `0`, `false`, and `false`. Set `estimated: true` when the marker is inferred and refine it when confirmed.
+- `upsert_interval` requires `title`. `update_snapshot.match_id` sets a producer-defined match identifier for the clip sidecar. Omit it to preserve the current ID or pass `null` to clear it. Clipline also stamps the clip's `recording_start_unix_ms`. Trimming in Clipline 1.0.16 and earlier drops fields those readers do not recognize.
+
+Use `define_image` to share a single image reference across markers. Clipline accepts a declared local asset such as `asset:assets/icon.png` or an HTTPS URL whose origin is in `remote_image_origins`. Assign the definition's ID to `image_key` for the actor portrait or, when there is no actor, the event icon. Use `target_image_key` for the target portrait and `define_kind.icon_ref` for a kind-level icon such as a weapon.
+
+```js
+outputs.push(
+  { op: "define_image", id: "local", image_ref: "asset:assets/icon.png" },
+  { op: "upsert_marker", id: "kill-42", kind: "kill", actor: "Local player", image_key: "local" },
+);
+```
+
+Clipline keeps up to 128 image IDs per recording and allows redefining an existing ID. The clip sidecar's `images` dictionary carries the definitions referenced by its retained markers. Review falls back to the marker glyph or text when artwork is unavailable.
+
 ## Capturing an auth-stripped `.jsonl` fixture
 
 Never commit live Valve GSI bearer tokens to fixture files. When capturing local GSI POST bodies to a `.jsonl` file, strip the top-level `"auth"` object from every JSON line before saving or sharing:
@@ -125,15 +146,11 @@ cargo run -p clipline-plugin-runtime --bin clipline-plugin-test -- path/to/my-cs
 
 # Golden diff check + custom plugin config settings:
 cargo run -p clipline-plugin-runtime --bin clipline-plugin-test -- path/to/my-cs2-tracker capture-stripped.jsonl --settings '{"track_aces":true}' --golden expected.json
-
-# Validate a bundled first-party plugin seed (e.g. bundled CS2):
-cargo run -p clipline-plugin-runtime --bin clipline-plugin-test -- apps/clipline-app/plugin-seeds/cs2 crates/clipline-plugin-runtime/tests/fixtures/cs2/casual-round.jsonl --bundled --respawn-every 5
 ```
 
 ## Loading in Clipline Developer Mode
 
 1. Open **Settings -> Games** and enable **Developer Mode**.
-2. If overriding `cs2.exe`, enable **Override bundled CS2 tracker**.
-3. Click **Choose plugin folder...** and select your plugin directory.
-4. Review the permission summary and click **Approve & activate**.
-5. Enable your local tracker in **Supported Games** (all local plugins start disabled by default) and use **Reload** + the **Worker Logs** panel to iterate.
+2. Click **Choose plugin folder...** and select your plugin directory.
+3. Review the permission summary and click **Approve & activate**.
+4. Enable your local tracker in **Supported Games** (all local plugins start disabled by default) and use **Reload** + the **Worker Logs** panel to iterate.

@@ -1,13 +1,17 @@
 //! Shared test utilities for the Clipline workspace.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A temporary directory that is automatically removed when dropped.
 ///
 /// Every test site passes a `prefix` (e.g. `"clipline-library"`) and a
-/// per-test `name`. The resulting directory is unique per process and
-/// timestamp, so parallel tests never collide.
+/// per-test `name`. The resulting directory is unique per process, timestamp,
+/// and monotonic counter, so parallel tests never collide even on coarse
+/// Windows system clocks.
 pub struct TestDir(PathBuf);
 
 impl TestDir {
@@ -16,8 +20,9 @@ impl TestDir {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("{prefix}-{name}-{}-{unique}", std::process::id()));
+        let seq = NEXT_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir()
+            .join(format!("{prefix}-{name}-{}-{unique}-{seq}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)
     }

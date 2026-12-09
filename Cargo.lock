@@ -959,6 +959,7 @@ name = "clipline-plugin-protocol"
 version = "0.1.0"
 dependencies = [
  "clipline-events",
+ "semver 1.0.28",
  "serde",
  "serde_json",
 ]

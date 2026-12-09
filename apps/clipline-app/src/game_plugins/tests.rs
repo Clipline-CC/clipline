@@ -620,23 +620,18 @@ fn external_cs2_gsi_worker_gets_host_setup_prompt_status_and_replays_only_clamp(
         .expect("secondary approved executable matches when cs2.exe is absent");
     assert_eq!(fallback_matched.exe_name, "cs2_launcher.exe");
 
-    // A cs2_gsi worker that does NOT claim cs2.exe cannot receive live GSI from the
-    // recorder, so the host must not inject the CS2 Setup tab or enable prompt for it.
+    // A local cs2_gsi worker must claim cs2.exe to use the CS2 game key.
     let mut non_cs2_exe = test_cs2_worker_plugin();
     non_cs2_exe.manifest.id = "cs2_replay_helper".into();
     non_cs2_exe.manifest.executable_names = vec!["cs2_helper.exe".into()];
     non_cs2_exe.manifest.presentation = None;
     let non_cs2_reg = GameRegistry::build_with_workers(default_native_profiles(), vec![non_cs2_exe])
-        .expect("non-cs2.exe worker builds");
-    let helper_entry = non_cs2_reg
-        .catalog()
-        .into_iter()
-        .find(|entry| entry.id == "cs2_replay_helper")
-        .expect("helper catalog entry");
-    assert!(
-        helper_entry.presentation.is_none(),
-        "cs2_gsi plugin omitting cs2.exe must not receive host CS2 Setup presentation"
-    );
+        .expect("invalid workers do not block the registry");
+    assert!(non_cs2_reg.worker_plugin("cs2_replay_helper").is_none());
+    assert!(matches!(
+        non_cs2_reg.worker_conflicts().get("cs2_replay_helper"),
+        Some(WorkerPluginConflict::Invalid { message }) if message.contains("cs2.exe")
+    ));
 }
 
 #[test]
@@ -671,9 +666,11 @@ fn build_with_workers_keeps_valid_plugins_and_reports_per_plugin_conflicts() {
     let mut primary = test_cs2_worker_plugin();
     primary.manifest.presentation = None;
 
-    // A second valid worker on a distinct executable keeps running.
+    // A second trusted worker on a distinct executable keeps running.
     let mut obs_bridge = test_cs2_worker_plugin();
+    obs_bridge.trust = PluginTrust::BundledFirstParty;
     obs_bridge.manifest.id = "cs2_obs_bridge".into();
+    obs_bridge.manifest.game_key = "obs_bridge".into();
     obs_bridge.manifest.executable_names = vec!["cs2_obs_bridge.exe".into()];
     obs_bridge.manifest.presentation = None;
 
@@ -690,7 +687,7 @@ fn build_with_workers_keeps_valid_plugins_and_reports_per_plugin_conflicts() {
     // Native executable collision (osu!.exe): rejected into worker_conflicts without failing build_with_workers.
     let mut native_exe_clash = test_cs2_worker_plugin();
     native_exe_clash.manifest.id = "osu_impostor".into();
-    native_exe_clash.manifest.executable_names = vec!["osu!.exe".into()];
+    native_exe_clash.manifest.executable_names = vec!["osu!.exe".into(), "cs2.exe".into()];
     native_exe_clash.manifest.presentation = None;
 
     let reg = GameRegistry::build_with_workers(

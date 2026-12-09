@@ -359,6 +359,10 @@ function renderReviewSideRail(clip = currentClip) {
       time.className = "game-event-time";
       time.textContent = fmtDur(marker.t_s || 0);
       button.title = markerDisplayLabel(marker, presentation);
+      if (marker.pluginMarker) {
+        button.title = `${time.textContent} ${view.text}`;
+        button.setAttribute("aria-label", button.title);
+      }
       if (view.layout === "duel" && view.actor && view.victim) {
         button.classList.add("game-event-duel");
         button.append(
@@ -377,6 +381,8 @@ function renderReviewSideRail(clip = currentClip) {
             gameEventPortrait(view.actor),
             icon,
           );
+        } else if (view.victim) {
+          button.append(time, gameEventPortrait(view.victim), icon);
         } else {
           const label = document.createElement("span");
           label.className = "game-event-label";

@@ -33,6 +33,8 @@ export declare const MAX_CONSOLE_MESSAGE_BYTES: 512;
 export declare const MAX_PLUGIN_DATA_BYTES: 2097152;
 /** Default maximum total `.markers.json` sidecar file size (8 MiB). */
 export declare const DEFAULT_MAX_TOTAL_SIDECAR_BYTES: 8388608;
+/** Maximum number of image definitions in a recording and in a projected clip. */
+export declare const DEFAULT_MAX_PLUGIN_IMAGES: 128;
 
 // --- Synchronous plugin runtime contract ------------------------------------
 
@@ -171,6 +173,13 @@ export interface DefineKindOp extends MarkerKindDef {
   id: string;
 }
 
+export interface DefineImageOp {
+  op: "define_image";
+  id: string;
+  /** Declared `asset:assets/…` path or HTTPS URL on an approved image origin. */
+  image_ref: string;
+}
+
 export interface StartMatchOp {
   op: "start_match";
 }
@@ -179,19 +188,29 @@ export interface EndMatchOp {
   op: "end_match";
 }
 
+/** Update a retained marker by ID. Omitted fields preserve existing values. */
 export interface UpsertMarkerOp {
   op: "upsert_marker";
   id: string;
-  /** Optional recording-relative timestamp in seconds; defaults to `meta.obs_recording_s`. */
-  t_recording_s?: number;
+  /** Seconds from recording start. Omitted/null preserves the retained time or uses `meta.obs_recording_s` on insert. */
+  t_recording_s?: number | null;
+  /** Required on inserts and updates. */
   kind: string;
   label_override?: FieldUpdate<string>;
   actor?: FieldUpdate<string>;
   target?: FieldUpdate<string>;
+  /** ID from `define_image` for the actor or the event when there is no actor. */
+  image_key?: FieldUpdate<string>;
+  /** ID from `define_image` for the target portrait. */
+  target_image_key?: FieldUpdate<string>;
   allegiance?: FieldUpdate<MarkerAllegiance>;
   badges?: FieldUpdate<string[]>;
-  importance?: number;
-  involves_local_player?: boolean;
+  /** Omitted/null preserves the current value or defaults to 0 on insert. */
+  importance?: number | null;
+  /** Omitted/null preserves the current value or defaults to false on insert. */
+  involves_local_player?: boolean | null;
+  /** Whether the marker is estimated. Omitted/null preserves it or defaults to false on insert. */
+  estimated?: boolean | null;
 }
 
 export interface UpsertIntervalOp {
@@ -214,12 +233,15 @@ export interface UpdateSnapshotOp {
   card?: FieldUpdate<CardSummary>;
   metadata_groups?: FieldUpdate<MetadataGroup[]>;
   facets?: FieldUpdate<StoredFacet[]>;
+  /** Producer-defined match identifier. Pass null to clear it. */
+  match_id?: FieldUpdate<string>;
 }
 
 export type StepOutputOp =
   | StartMatchOp
   | EndMatchOp
   | DefineKindOp
+  | DefineImageOp
   | UpsertMarkerOp
   | UpsertIntervalOp
   | UpdateSnapshotOp;
@@ -231,10 +253,13 @@ export interface PluginMarker {
   label_override?: string;
   actor?: string;
   target?: string;
+  image_key?: string;
+  target_image_key?: string;
   allegiance?: MarkerAllegiance;
   badges?: string[];
   importance: number;
   involves_local_player: boolean;
+  estimated?: boolean;
 }
 
 export interface PluginInterval {
@@ -259,11 +284,15 @@ export interface PluginDataV1 {
   producer_version: string;
   partial?: boolean;
   kinds?: Record<string, MarkerKindDef>;
+  images?: Record<string, string>;
   markers?: PluginMarker[];
   intervals?: PluginInterval[];
   metadata_groups?: MetadataGroup[];
   card?: CardSummary;
   facets?: StoredFacet[];
+  /** Host-stamped wall-clock start of this clip, in Unix milliseconds. */
+  recording_start_unix_ms?: number;
+  match_id?: string;
 }
 
 // --- Plugin manifest (`clipline-plugin.json`) & PresentationManifest --------
@@ -401,7 +430,9 @@ export interface WorkerPluginManifest {
   /** Distinct lowercase plugin ID (cannot reuse reserved built-ins: `league_of_legends`, `valorant`, `osu`, `cs2`). */
   id: string;
   version: string;
-  /** Built-in game key for clip attribution (must be `"cs2"` when `telemetry_source === "cs2_gsi"`). */
+  /** Minimum host version as MAJOR.MINOR.PATCH. */
+  min_clipline_version?: string;
+  /** Game key for clip attribution. CS2 GSI requires `"cs2"` and `"cs2.exe"` in executable_names. */
   game_key: string;
   game_name: string;
   summary: string;

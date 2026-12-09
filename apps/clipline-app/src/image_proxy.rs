@@ -1366,6 +1366,13 @@ fn current_league_data_dragon_config() -> Option<LeagueDataDragonConfig> {
 /// gallery card + Review artwork (League Data Dragon, osu! covers, and plugin
 /// `remote_image_origins`), capped at `MAX_PREFETCH_URLS_PER_CLIP` (32).
 pub(crate) fn collect_clip_remote_image_urls(markers: &ClipMarkers) -> Vec<(String, String)> {
+    collect_clip_remote_image_urls_with_registry(markers, &crate::game_plugins::registry())
+}
+
+fn collect_clip_remote_image_urls_with_registry(
+    markers: &ClipMarkers,
+    registry: &crate::game_plugins::GameRegistry,
+) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
@@ -1453,7 +1460,7 @@ pub(crate) fn collect_clip_remote_image_urls(markers: &ClipMarkers) -> Vec<(Stri
 
     // 3. Plugin data v1 remote image URLs allowed by that producer's live policy.
     if let ParsedPluginData::V1(v1) = clipline_events::parse_plugin_data(markers.plugin_data.as_deref()) {
-        if let Some(policy) = crate::game_plugins::asset_policy(&v1.producer_id) {
+        if let Some(policy) = registry.asset_policy(&v1.producer_id) {
             let mut push_plugin_ref = |raw_opt: Option<&str>| {
                 if let Some(raw) = raw_opt {
                     if let Some(valid) = policy.validate_remote_image_url(raw) {
@@ -1482,6 +1489,9 @@ pub(crate) fn collect_clip_remote_image_urls(markers: &ClipMarkers) -> Vec<(Stri
                     }
                     MetadataGroup::Stats { .. } | MetadataGroup::KeyValues { .. } => {}
                 }
+            }
+            for image_ref in v1.images.values() {
+                push_plugin_ref(Some(image_ref));
             }
         }
     }
@@ -2187,6 +2197,11 @@ mod tests {
             producer_version: "1.0.0".into(),
             partial: false,
             kinds,
+            images: std::collections::BTreeMap::from([
+                ("cached".into(), "https://CDN.EXAMPLE.COM:443/cached.png".into()),
+                ("miss".into(), "https://cdn.example.com/uncached.png".into()),
+                ("asset".into(), "asset:assets/icon.png".into()),
+            ]),
             markers: Vec::new(),
             intervals: Vec::new(),
             metadata_groups: Vec::new(),
@@ -2204,6 +2219,10 @@ mod tests {
         };
 
         let sanitized = crate::library::sanitize_plugin_data_v1_with_cache(data, None, Some(&cache));
+        assert_eq!(
+            sanitized.images,
+            std::collections::BTreeMap::from([("cached".into(), cached_url.into())])
+        );
         assert_eq!(
             sanitized.kinds["hit"].icon_ref.as_deref(),
             Some("https://cdn.example.com/cached.png"),
@@ -2374,5 +2393,32 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn clip_prefetch_collects_unique_dictionary_urls_only_from_the_live_producer() {
+        let mut package = crate::game_plugins::test_cs2_worker_plugin();
+        package.manifest.remote_image_origins = vec!["https://cdn.example.com".into()];
+        package.asset_policy.remote_image_origins.insert("https://cdn.example.com".into());
+        let markers: ClipMarkers = serde_json::from_str(r#"{
+            "recording_start_s":0,"duration_s":5,"markers":[],
+            "plugin_data":{
+                "schema_version":1,"game_key":"cs2","game_name":"Counter-Strike 2",
+                "producer_id":"clipline_cs2","producer_version":"1.0.0",
+                "images":{
+                    "actor":"https://CDN.EXAMPLE.COM:443/icon.png",
+                    "target":"https://cdn.example.com/icon.png",
+                    "blocked":"https://other.example.com/icon.png",
+                    "asset":"asset:assets/icon.png"
+                }
+            }
+        }"#).unwrap();
+        let installed = crate::game_plugins::GameRegistry::build(vec![], vec![package]).unwrap();
+        assert_eq!(
+            collect_clip_remote_image_urls_with_registry(&markers, &installed),
+            vec![("clipline_cs2".into(), "https://cdn.example.com/icon.png".into())]
+        );
+        let removed = crate::game_plugins::GameRegistry::build(vec![], vec![]).unwrap();
+        assert!(collect_clip_remote_image_urls_with_registry(&markers, &removed).is_empty());
     }
 }

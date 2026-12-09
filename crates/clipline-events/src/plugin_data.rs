@@ -20,6 +20,7 @@ pub const DEFAULT_MAX_TOTAL_SIDECAR_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_MAX_PLUGIN_MARKERS: usize = 2_000;
 pub const DEFAULT_MAX_PLUGIN_INTERVALS: usize = 500;
 pub const DEFAULT_MAX_PLUGIN_KINDS: usize = 100;
+pub const DEFAULT_MAX_PLUGIN_IMAGES: usize = 128;
 pub const DEFAULT_MAX_PLUGIN_FACETS: usize = 32;
 pub const DEFAULT_MAX_PLUGIN_METADATA_GROUPS: usize = 32;
 pub const DEFAULT_CLOCK_SKEW_TOLERANCE_S: f64 = 5.0;
@@ -31,6 +32,7 @@ pub struct PluginDataBudget {
     pub max_markers: usize,
     pub max_intervals: usize,
     pub max_kinds: usize,
+    pub max_images: usize,
     pub max_facets: usize,
     pub max_metadata_groups: usize,
 }
@@ -43,6 +45,7 @@ impl Default for PluginDataBudget {
             max_markers: DEFAULT_MAX_PLUGIN_MARKERS,
             max_intervals: DEFAULT_MAX_PLUGIN_INTERVALS,
             max_kinds: DEFAULT_MAX_PLUGIN_KINDS,
+            max_images: DEFAULT_MAX_PLUGIN_IMAGES,
             max_facets: DEFAULT_MAX_PLUGIN_FACETS,
             max_metadata_groups: DEFAULT_MAX_PLUGIN_METADATA_GROUPS,
         }
@@ -140,6 +143,10 @@ pub struct PluginMarker {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_image_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allegiance: Option<MarkerAllegiance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub badges: Vec<String>,
@@ -191,6 +198,8 @@ pub struct PluginDataV1 {
     pub partial: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub kinds: BTreeMap<String, MarkerKindDef>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub images: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<PluginMarker>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -278,6 +287,8 @@ pub struct PluginMarkerUpsert {
     pub actor: FieldUpdate<String>,
     #[serde(default, skip_serializing_if = "FieldUpdate::is_unchanged")]
     pub target: FieldUpdate<String>,
+    pub image_key: FieldUpdate<String>,
+    pub target_image_key: FieldUpdate<String>,
     #[serde(default, skip_serializing_if = "FieldUpdate::is_unchanged")]
     pub allegiance: FieldUpdate<MarkerAllegiance>,
     #[serde(default, skip_serializing_if = "FieldUpdate::is_unchanged")]
@@ -318,6 +329,7 @@ pub enum PluginLogOp {
     EndMatch,
     StartMatch,
     DefineKind { id: String, def: MarkerKindDef },
+    DefineImage { id: String, image_ref: String },
     UpsertMarker(PluginMarkerUpsert),
     UpsertInterval(PluginIntervalUpsert),
     UpdateSnapshot(PluginSnapshotUpdate),
@@ -344,6 +356,7 @@ struct MatchRecord {
 pub struct PluginMarkerLog {
     meta: PluginProducerMeta,
     kinds: BTreeMap<String, MarkerKindDef>,
+    images: BTreeMap<String, String>,
     matches: Vec<MatchRecord>,
     retained_from_s: Option<f64>,
 }
@@ -414,6 +427,7 @@ impl PluginMarkerLog {
         Self {
             meta,
             kinds: BTreeMap::new(),
+            images: BTreeMap::new(),
             matches: Vec::new(),
             retained_from_s: None,
         }
@@ -440,6 +454,14 @@ impl PluginMarkerLog {
                 PluginLogOp::DefineKind { id, def } => {
                     if !id.is_empty() {
                         self.kinds.insert(id.clone(), def.clone());
+                    }
+                }
+                PluginLogOp::DefineImage { id, image_ref } => {
+                    if !id.is_empty()
+                        && !image_ref.is_empty()
+                        && (self.images.len() < DEFAULT_MAX_PLUGIN_IMAGES || self.images.contains_key(id))
+                    {
+                        self.images.insert(id.clone(), image_ref.clone());
                     }
                 }
                 PluginLogOp::UpsertMarker(upsert) => {
@@ -522,6 +544,8 @@ impl PluginMarkerLog {
                         apply_opt_update(&mut existing.label_override, &upsert.label_override);
                         apply_opt_update(&mut existing.actor, &upsert.actor);
                         apply_opt_update(&mut existing.target, &upsert.target);
+                        apply_opt_update(&mut existing.image_key, &upsert.image_key);
+                        apply_opt_update(&mut existing.target_image_key, &upsert.target_image_key);
                         apply_opt_update(&mut existing.allegiance, &upsert.allegiance);
                         apply_vec_update(&mut existing.badges, &upsert.badges);
                         if let Some(importance) = upsert.importance {
@@ -545,6 +569,8 @@ impl PluginMarkerLog {
                             label_override: opt_from_update(&upsert.label_override),
                             actor: opt_from_update(&upsert.actor),
                             target: opt_from_update(&upsert.target),
+                            image_key: opt_from_update(&upsert.image_key),
+                            target_image_key: opt_from_update(&upsert.target_image_key),
                             allegiance: opt_from_update(&upsert.allegiance),
                             badges: vec_from_update(&upsert.badges),
                             importance: upsert.importance.unwrap_or_default(),
@@ -846,6 +872,7 @@ impl PluginMarkerLog {
             producer_version: self.meta.producer_version.clone(),
             partial: force_partial,
             kinds,
+            images: project_images(&self.images, &markers),
             markers,
             intervals,
             metadata_groups,
@@ -954,6 +981,7 @@ pub fn crop_plugin_data_v1(data: &PluginDataV1, start_s: f64, end_s: f64) -> Plu
         producer_version: data.producer_version.clone(),
         partial: data.partial,
         kinds,
+        images: project_images(&data.images, &markers),
         markers,
         intervals,
         metadata_groups: Vec::new(),
@@ -1000,6 +1028,12 @@ pub fn fit_plugin_data_to_budget(
     let mut shed = enforce_count_caps(&mut data, budget);
     loop {
         prune_unreferenced_kinds(&mut data);
+        let referenced_images = referenced_image_keys(&data.markers);
+        data.images.retain(|key, _| referenced_images.contains(key.as_str()));
+        while data.images.len() > budget.max_images {
+            data.images.pop_last();
+            shed = true;
+        }
         if shed {
             data.partial = true;
         }
@@ -1081,6 +1115,17 @@ fn enforce_count_caps(data: &mut PluginDataV1, budget: &PluginDataBudget) -> boo
 }
 
 fn shed_next_plugin_item(data: &mut PluginDataV1) -> bool {
+    if !data.images.is_empty() {
+        // Optional artwork degrades cleanly to glyphs; shed images before
+        // deleting gameplay markers so artwork bloat never displaces events.
+        let batch = (data.images.len() / 4).max(1);
+        for _ in 0..batch {
+            if data.images.pop_last().is_none() {
+                break;
+            }
+        }
+        return true;
+    }
     if let Some(idx) = lowest_priority_marker_index(&data.markers) {
         // Shed in batches when large so fitting converges quickly without O(n^2) serialization.
         let batch = (data.markers.len() / 8).max(1);
@@ -1136,6 +1181,25 @@ fn prune_unreferenced_kinds(data: &mut PluginDataV1) {
     data.kinds.retain(|k, _| referenced.contains(k.as_str()));
 }
 
+fn referenced_image_keys(markers: &[PluginMarker]) -> BTreeSet<&str> {
+    markers
+        .iter()
+        .flat_map(|marker| [marker.image_key.as_deref(), marker.target_image_key.as_deref()])
+        .flatten()
+        .collect()
+}
+
+fn project_images(
+    images: &BTreeMap<String, String>,
+    markers: &[PluginMarker],
+) -> BTreeMap<String, String> {
+    referenced_image_keys(markers)
+        .into_iter()
+        .filter_map(|key| images.get(key).map(|image_ref| (key.to_owned(), image_ref.clone())))
+        .take(DEFAULT_MAX_PLUGIN_IMAGES)
+        .collect()
+}
+
 fn close_open_intervals_in_match(record: &mut MatchRecord, end_s: f64) {
     for interval in &mut record.intervals {
         if interval.t_end_s.is_none() {
@@ -1178,6 +1242,59 @@ fn vec_from_update<T: Clone>(update: &FieldUpdate<Vec<T>>) -> Vec<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projection_and_crop_keep_only_referenced_images() {
+        let mut log = PluginMarkerLog::new(cs2_meta());
+        let mut first = sample_marker_upsert("first", Some(1.0), 0, false);
+        first.image_key = FieldUpdate::Set("actor".into());
+        first.target_image_key = FieldUpdate::Set("target".into());
+        let mut second = sample_marker_upsert("second", Some(2.0), 0, false);
+        second.image_key = FieldUpdate::Set("later".into());
+        let mut ops: Vec<_> = ["actor", "target", "later", "unused"]
+            .into_iter()
+            .map(|id| PluginLogOp::DefineImage {
+                id: id.into(),
+                image_ref: format!("asset:assets/{id}.png"),
+            })
+            .collect();
+        ops.extend([PluginLogOp::UpsertMarker(first), PluginLogOp::UpsertMarker(second)]);
+        log.apply_ops(&ops, 2.0, 2.0, 0.0);
+
+        let projected = log.snapshot_plugin_data(0.0, 3.0, false).unwrap();
+        assert_eq!(projected.images.len(), 3);
+        let cropped = crop_plugin_data_v1(&projected, 0.0, 2.0);
+        assert_eq!(cropped.images.keys().map(String::as_str).collect::<Vec<_>>(), ["actor", "target"]);
+        assert_eq!(cropped.markers[0].target_image_key.as_deref(), Some("target"));
+    }
+
+    #[test]
+    fn budget_fitting_prunes_images_after_marker_shedding_and_caps_referenced_images() {
+        let mut data: PluginDataV1 = serde_json::from_value(legacy_plugin_data()).unwrap();
+        data.markers[0].image_key = Some("actor".into());
+        data.markers[0].target_image_key = Some("target".into());
+        let mut shed_marker = data.markers[0].clone();
+        shed_marker.id = "shed".into();
+        shed_marker.involves_local_player = false;
+        shed_marker.image_key = Some("shed".into());
+        data.markers[0].involves_local_player = true;
+        data.markers.push(shed_marker);
+        data.images = ["actor", "target", "shed"]
+            .into_iter()
+            .map(|id| (id.into(), format!("asset:assets/{id}.png")))
+            .collect();
+        let mut sidecar = crate::MarkerLog::new().clip_markers(0.0, 4.0);
+        sidecar.plugin_data = Some(encode_plugin_data_v1(&data).unwrap());
+        let budget = PluginDataBudget { max_markers: 1, max_images: 1, ..Default::default() };
+        assert!(fit_plugin_data_to_budget(&mut sidecar, &budget).unwrap());
+        let ParsedPluginData::V1(fitted) = parse_plugin_data(sidecar.plugin_data.as_deref()) else {
+            panic!("fitted plugin data");
+        };
+        assert_eq!(fitted.markers.len(), 1);
+        assert_eq!(fitted.images, BTreeMap::from([("actor".into(), "asset:assets/actor.png".into())]));
+        assert_eq!(fitted.markers[0].image_key.as_deref(), Some("actor"));
+        assert!(fitted.partial);
+    }
     use crate::markers::{ClipAudioTrack, ClipBookmark};
 
     fn cs2_meta() -> PluginProducerMeta {
@@ -1206,6 +1323,8 @@ mod tests {
             label_override: FieldUpdate::Unchanged,
             actor: FieldUpdate::Set("LocalPlayer".into()),
             target: FieldUpdate::Set("Enemy".into()),
+            image_key: FieldUpdate::Unchanged,
+            target_image_key: FieldUpdate::Unchanged,
             allegiance: FieldUpdate::Set(MarkerAllegiance::Friendly),
             badges: FieldUpdate::Set(vec!["HS".into()]),
             importance: Some(importance),
@@ -1460,6 +1579,7 @@ mod tests {
             producer_id: "cs2".into(),
             producer_version: "1.0.0".into(),
             partial: false,
+            images: BTreeMap::new(),
             kinds: BTreeMap::from([("kill".into(), kill_kind())]),
             markers: Vec::new(),
             intervals: Vec::new(),
@@ -1637,6 +1757,8 @@ mod tests {
                     label_override: FieldUpdate::Set("Headshot".into()),
                     actor: FieldUpdate::Unchanged,
                     target: FieldUpdate::Clear,
+                    image_key: FieldUpdate::Unchanged,
+                    target_image_key: FieldUpdate::Unchanged,
                     allegiance: FieldUpdate::Unchanged,
                     badges: FieldUpdate::Unchanged,
                     importance: Some(8),
@@ -1720,6 +1842,7 @@ mod tests {
             producer_id: "cs2".into(),
             producer_version: "1.0.0".into(),
             partial: false,
+            images: BTreeMap::new(),
             kinds: BTreeMap::from([
                 ("kill".into(), kill_kind()),
                 (
@@ -1740,6 +1863,8 @@ mod tests {
                     label_override: None,
                     actor: Some("Me".into()),
                     target: None,
+                    image_key: None,
+                    target_image_key: None,
                     allegiance: None,
                     badges: Vec::new(),
                     importance: 7,
@@ -1754,6 +1879,8 @@ mod tests {
                     label_override: None,
                     actor: None,
                     target: None,
+                    image_key: None,
+                    target_image_key: None,
                     allegiance: None,
                     badges: Vec::new(),
                     importance: 5,
@@ -1864,6 +1991,7 @@ mod tests {
             producer_id: "cs2".into(),
             producer_version: "1.0.0".into(),
             partial: false,
+            images: BTreeMap::new(),
             kinds: BTreeMap::from([("kill".into(), kill_kind())]),
             markers: vec![
                 PluginMarker {
@@ -1873,6 +2001,8 @@ mod tests {
                     label_override: None,
                     actor: Some("Other".into()),
                     target: None,
+                    image_key: None,
+                    target_image_key: None,
                     allegiance: None,
                     badges: Vec::new(),
                     importance: 9,
@@ -1887,6 +2017,8 @@ mod tests {
                     label_override: None,
                     actor: Some("Me".into()),
                     target: None,
+                    image_key: None,
+                    target_image_key: None,
                     allegiance: None,
                     badges: Vec::new(),
                     importance: 3,
@@ -1901,6 +2033,8 @@ mod tests {
                     label_override: None,
                     actor: Some("Me".into()),
                     target: None,
+                    image_key: None,
+                    target_image_key: None,
                     allegiance: None,
                     badges: Vec::new(),
                     importance: 9,
@@ -1966,5 +2100,80 @@ mod tests {
         assert_eq!(clip.selected_audio_track_ids, Some(Vec::new()));
         assert_eq!(clip.bookmarks, vec![ClipBookmark { t_s: 4.5 }]);
         assert!(serde_json::to_vec_pretty(&clip).unwrap().len() <= tight_budget.max_total_sidecar_bytes);
+    }
+
+    #[test]
+    fn budget_fitting_sheds_optional_images_before_deleting_markers() {
+        let mut images = BTreeMap::new();
+        let mut markers = Vec::new();
+        for i in 0..6 {
+            let key = format!("img_{i:02}");
+            images.insert(key.clone(), format!("https://cdn.example.com/{}/icon.png", "a".repeat(200)));
+            markers.push(PluginMarker {
+                id: format!("m-{i}"),
+                t_s: i as f64 + 1.0,
+                kind: "kill".into(),
+                label_override: None,
+                actor: Some("Me".into()),
+                target: Some("Enemy".into()),
+                image_key: Some(key),
+                target_image_key: None,
+                allegiance: Some(MarkerAllegiance::Friendly),
+                badges: Vec::new(),
+                importance: 5,
+                involves_local_player: true,
+                estimated: false,
+                extra: BTreeMap::new(),
+            });
+        }
+        let v1 = PluginDataV1 {
+            schema_version: PLUGIN_DATA_SCHEMA_VERSION_V1,
+            game_key: "cs2".into(),
+            game_name: "Counter-Strike 2".into(),
+            producer_id: "cs2".into(),
+            producer_version: "1.0.0".into(),
+            partial: false,
+            kinds: BTreeMap::from([("kill".into(), kill_kind())]),
+            images,
+            markers,
+            intervals: Vec::new(),
+            metadata_groups: Vec::new(),
+            card: None,
+            facets: Vec::new(),
+            recording_start_unix_ms: None,
+            match_id: None,
+            extra: BTreeMap::new(),
+        };
+        let mut without_images = v1.clone();
+        without_images.images.clear();
+        without_images.partial = true;
+        let bytes_without_images = encode_plugin_data_v1(&without_images).unwrap().get().len();
+        let bytes_with_images = encode_plugin_data_v1(&v1).unwrap().get().len();
+        assert!(bytes_with_images > bytes_without_images + 1000);
+
+        let mut clip = ClipMarkers {
+            recording_start_s: 0.0,
+            duration_s: 10.0,
+            player_summary: None,
+            audio_tracks: Vec::new(),
+            selected_audio_track_ids: None,
+            plays: Vec::new(),
+            markers: Vec::new(),
+            bookmarks: Vec::new(),
+            plugin_data: Some(encode_plugin_data_v1(&v1).unwrap()),
+        };
+
+        // Budget fits all 6 markers + partial artwork, but not all 6 long image URLs.
+        let budget = PluginDataBudget {
+            max_plugin_bytes: bytes_without_images + 500,
+            ..PluginDataBudget::default()
+        };
+        assert!(fit_plugin_data_to_budget(&mut clip, &budget).unwrap());
+        let ParsedPluginData::V1(fitted) = parse_plugin_data(clip.plugin_data.as_deref()) else {
+            panic!("expected V1 plugin_data");
+        };
+        assert!(fitted.partial);
+        assert_eq!(fitted.markers.len(), 6, "artwork pressure must not drop any markers");
+        assert!(fitted.images.len() < 6, "optional images should be shed first");
     }
 }

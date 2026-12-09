@@ -4,6 +4,14 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-08) — Flexible Plugin Platform Milestone P1 (P1.1–P1.6)
+
+- **P1.1–P1.3** landed in PR #362. GSI stamps millisecond wall time at ingress, marker upserts preserve omitted fields across retained matches, and additive v1 sidecar data survives P1 trims and budget fitting.
+- **P1.4** adds bounded shared image dictionaries to clip sidecars. Review resolves images under the producer's policy, uses cached artwork after uninstall, and falls back to glyphs when artwork is missing.
+- **P1.5** centralizes CS2 telemetry checks, pins reserved game keys and Settings tabs, and validates `min_clipline_version` during loading and GitHub staging. Permission snapshots still store telemetry as a string.
+- **P1.6** updates the [plugin SDK](sdk/plugin-sdk/README.md) and its wire contract tests. The [P1 plan](docs/superpowers/plans/2026-12-08-flexible-plugin-platform.md) tracks the six slices.
+- **Verified** on Windows with `CI=1` (2,425 passed, 6 ignored) and clean-cache workspace Clippy. The touched crates also passed a Linux-target check. All six external CS2 goldens matched and passed respawn continuity at five-event intervals, or three-event intervals for the four-event fixtures.
+
 ## Checkpoint (2026-12-07): Nightly `1.0.16` Published (`nightly-v1.0.16`)
 
 - **Published Nightly `1.0.16`:**

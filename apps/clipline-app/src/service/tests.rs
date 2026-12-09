@@ -1277,6 +1277,7 @@ fn clips_dir_resolved_with_probe(
                     producer_version: "1.0.0".into(),
                     partial: false,
                     kinds: std::collections::BTreeMap::new(),
+                    images: Default::default(),
                     markers: Vec::new(),
                     intervals: Vec::new(),
                     metadata_groups: vec![clipline_events::MetadataGroup::Stats {

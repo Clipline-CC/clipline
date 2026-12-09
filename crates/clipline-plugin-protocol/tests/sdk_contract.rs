@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use clipline_events::{
     CardSummary, FieldUpdate, MarkerAllegiance, MarkerKindDef, MetadataGroup, MetadataIconItem,
-    PluginStat, StoredFacet, DEFAULT_MAX_TOTAL_SIDECAR_BYTES, MAX_PLUGIN_DATA_BYTES,
-    PLUGIN_DATA_SCHEMA_VERSION_V1,
+    PluginStat, StoredFacet, DEFAULT_MAX_PLUGIN_IMAGES, DEFAULT_MAX_TOTAL_SIDECAR_BYTES,
+    MAX_PLUGIN_DATA_BYTES, PLUGIN_DATA_SCHEMA_VERSION_V1,
 };
 use clipline_plugin_protocol::{
     reserved_built_in_id, HostPresentationCapabilities, PluginTrust, StepOutputOp,
@@ -56,6 +56,7 @@ fn dts_matches_protocol_constants_and_wire_contracts() {
         ("MAX_CONSOLE_ENTRIES_PER_STEP", MAX_CONSOLE_ENTRIES_PER_STEP),
         ("MAX_CONSOLE_MESSAGE_BYTES", MAX_CONSOLE_MESSAGE_BYTES),
         ("MAX_PLUGIN_DATA_BYTES", MAX_PLUGIN_DATA_BYTES),
+        ("DEFAULT_MAX_PLUGIN_IMAGES", DEFAULT_MAX_PLUGIN_IMAGES),
         ("DEFAULT_MAX_TOTAL_SIDECAR_BYTES", DEFAULT_MAX_TOTAL_SIDECAR_BYTES),
     ];
     for (name, value) in expected_constants {
@@ -161,6 +162,10 @@ fn dts_matches_protocol_constants_and_wire_contracts() {
                 icon_ref: None,
             },
         },
+        StepOutputOp::DefineImage {
+            id: "rifle".into(),
+            image_ref: "asset:assets/rifle.png".into(),
+        },
         StepOutputOp::UpsertMarker {
             id: "m1".into(),
             t_recording_s: Some(1.0),
@@ -168,11 +173,13 @@ fn dts_matches_protocol_constants_and_wire_contracts() {
             label_override: FieldUpdate::Set("Headshot".into()),
             actor: FieldUpdate::Unchanged,
             target: FieldUpdate::Clear,
+            image_key: FieldUpdate::Set("rifle".into()),
+            target_image_key: FieldUpdate::Clear,
             allegiance: FieldUpdate::Set(MarkerAllegiance::Friendly),
             badges: FieldUpdate::Set(vec!["HS".into()]),
             importance: Some(2),
             involves_local_player: Some(true),
-            estimated: None,
+            estimated: Some(true),
         },
         StepOutputOp::UpsertInterval {
             id: "r1".into(),
@@ -228,7 +235,7 @@ fn dts_matches_protocol_constants_and_wire_contracts() {
                 value: "de_mirage".into(),
                 value_label: "Mirage".into(),
             }]),
-            match_id: FieldUpdate::Unchanged,
+            match_id: FieldUpdate::Set("de_mirage-42".into()),
         },
     ];
     for op in &all_ops {
@@ -294,6 +301,48 @@ fn dts_matches_protocol_constants_and_wire_contracts() {
 }
 
 #[test]
+fn p1_sdk_declares_additive_fields_on_the_correct_wire_types() {
+    let dts = std::fs::read_to_string(sdk_dir().join("index.d.ts")).unwrap();
+    for (name, fields) in [
+        ("DefineImageOp", &["id: string;", "image_ref: string;"][..]),
+        (
+            "UpsertMarkerOp",
+            &[
+                "t_recording_s?: number | null;",
+                "kind: string;",
+                "image_key?: FieldUpdate<string>;",
+                "target_image_key?: FieldUpdate<string>;",
+                "importance?: number | null;",
+                "involves_local_player?: boolean | null;",
+                "estimated?: boolean | null;",
+            ],
+        ),
+        ("UpdateSnapshotOp", &["match_id?: FieldUpdate<string>;"]),
+        (
+            "PluginMarker",
+            &["image_key?: string;", "target_image_key?: string;", "estimated?: boolean;"],
+        ),
+        (
+            "PluginDataV1",
+            &[
+                "images?: Record<string, string>;",
+                "match_id?: string;",
+                "recording_start_unix_ms?: number;",
+            ],
+        ),
+        ("WorkerPluginManifest", &["min_clipline_version?: string;"]),
+    ] {
+        let signature = format!("export interface {name} {{");
+        let (_, body) = dts.split_once(&signature).unwrap_or_else(|| panic!("missing {name}"));
+        let (body, _) = body.split_once("\n}").unwrap();
+        for field in fields {
+            assert!(body.lines().any(|line| line.trim() == *field), "{name} is missing {field}");
+        }
+    }
+    assert!(dts.contains("| DefineImageOp"));
+}
+
+#[test]
 fn parity_fixtures_validate_external_cs2_fixture_and_volunteer_quickstart_manifests() {
     // The frozen external CS2 fixture validates as an unreviewed local plugin and
     // leaves the host-owned CS2 Setup tab to the host instead of declaring it.
@@ -337,6 +386,9 @@ fn parity_fixtures_validate_external_cs2_fixture_and_volunteer_quickstart_manife
         readme.contains("auth"),
         "README must include an auth-stripped .jsonl capture recipe"
     );
+    for stale in ["Override bundled CS2 tracker", "apps/clipline-app/plugin-seeds/cs2"] {
+        assert!(!readme.contains(stale), "stale CS2 instructions: {stale}");
+    }
 
     let marker = "```json clipline-plugin.json";
     let start = readme
