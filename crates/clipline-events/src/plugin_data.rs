@@ -210,6 +210,12 @@ pub enum FieldUpdate<T> {
     Set(T),
 }
 
+impl<T> FieldUpdate<T> {
+    pub fn is_unchanged(&self) -> bool {
+        matches!(self, Self::Unchanged)
+    }
+}
+
 impl<'de, T: DeserializeOwned> Deserialize<'de> for FieldUpdate<T> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -239,18 +245,30 @@ pub struct PluginProducerMeta {
     pub producer_version: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// A marker identified across all retained matches. JSON null and omission
+/// preserve the time, importance, and local-player flag on update. For a new
+/// or pruned id they default to the observation time, 0, and false. JSON null
+/// clears fields represented by `FieldUpdate`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginMarkerUpsert {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t_recording_s: Option<f64>,
     pub kind: String,
+    #[serde(default, skip_serializing_if = "FieldUpdate::is_unchanged")]
     pub label_override: FieldUpdate<String>,
+    #[serde(default, skip_serializing_if = "FieldUpdate::is_unchanged")]
     pub actor: FieldUpdate<String>,
+    #[serde(default, skip_serializing_if = "FieldUpdate::is_unchanged")]
     pub target: FieldUpdate<String>,
+    #[serde(default, skip_serializing_if = "FieldUpdate::is_unchanged")]
     pub allegiance: FieldUpdate<MarkerAllegiance>,
+    #[serde(default, skip_serializing_if = "FieldUpdate::is_unchanged")]
     pub badges: FieldUpdate<Vec<String>>,
-    pub importance: u8,
-    pub involves_local_player: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub importance: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub involves_local_player: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -404,19 +422,29 @@ impl PluginMarkerLog {
                     }
                 }
                 PluginLogOp::UpsertMarker(upsert) => {
-                    let Ok(t_s) = validate_recording_time(
-                        upsert.t_recording_s,
-                        obs_recording_s,
-                        now_recording_s,
-                        skew_tolerance_s,
-                    ) else {
-                        continue;
+                    let existing = self
+                        .matches
+                        .iter_mut()
+                        .rev()
+                        .find_map(|record| record.markers.iter_mut().find(|m| m.id == upsert.id));
+                    let t_s = match (upsert.t_recording_s, existing.as_deref()) {
+                        (None, Some(marker)) => marker.t_s,
+                        (worker_t_s, _) => {
+                            let Ok(t_s) = validate_recording_time(
+                                worker_t_s,
+                                obs_recording_s,
+                                now_recording_s,
+                                skew_tolerance_s,
+                            ) else {
+                                continue;
+                            };
+                            t_s
+                        }
                     };
                     if self.retained_from_s.is_some_and(|floor| t_s < floor) {
                         continue;
                     }
-                    let current = self.ensure_active_match(t_s);
-                    if let Some(existing) = current.markers.iter_mut().find(|m| m.id == upsert.id) {
+                    if let Some(existing) = existing {
                         existing.t_s = t_s;
                         existing.kind = upsert.kind.clone();
                         apply_opt_update(&mut existing.label_override, &upsert.label_override);
@@ -424,10 +452,14 @@ impl PluginMarkerLog {
                         apply_opt_update(&mut existing.target, &upsert.target);
                         apply_opt_update(&mut existing.allegiance, &upsert.allegiance);
                         apply_vec_update(&mut existing.badges, &upsert.badges);
-                        existing.importance = upsert.importance;
-                        existing.involves_local_player = upsert.involves_local_player;
+                        if let Some(importance) = upsert.importance {
+                            existing.importance = importance;
+                        }
+                        if let Some(involves_local_player) = upsert.involves_local_player {
+                            existing.involves_local_player = involves_local_player;
+                        }
                     } else {
-                        current.markers.push(PluginMarker {
+                        self.ensure_active_match(t_s).markers.push(PluginMarker {
                             id: upsert.id.clone(),
                             t_s,
                             kind: upsert.kind.clone(),
@@ -436,8 +468,8 @@ impl PluginMarkerLog {
                             target: opt_from_update(&upsert.target),
                             allegiance: opt_from_update(&upsert.allegiance),
                             badges: vec_from_update(&upsert.badges),
-                            importance: upsert.importance,
-                            involves_local_player: upsert.involves_local_player,
+                            importance: upsert.importance.unwrap_or_default(),
+                            involves_local_player: upsert.involves_local_player.unwrap_or_default(),
                         });
                     }
                 }
@@ -1083,9 +1115,88 @@ mod tests {
             target: FieldUpdate::Set("Enemy".into()),
             allegiance: FieldUpdate::Set(MarkerAllegiance::Friendly),
             badges: FieldUpdate::Set(vec!["HS".into()]),
-            importance,
-            involves_local_player: local,
+            importance: Some(importance),
+            involves_local_player: Some(local),
         }
+    }
+
+    #[test]
+    fn marker_upsert_without_a_timestamp_refines_the_previous_match() {
+        let mut log = PluginMarkerLog::new(cs2_meta());
+        log.apply_ops(
+            &[PluginLogOp::UpsertMarker(sample_marker_upsert(
+                "m", Some(2.0), 7, true,
+            ))],
+            2.0,
+            2.0,
+            0.0,
+        );
+        log.apply_ops(&[PluginLogOp::StartMatch], 3.0, 3.0, 0.0);
+        let mut update = sample_marker_upsert("m", None, 3, false);
+        update.label_override = FieldUpdate::Set("Refined".into());
+        log.apply_ops(&[PluginLogOp::UpsertMarker(update)], 4.0, 4.0, 0.0);
+
+        assert!(log.matches[1].markers.is_empty());
+        let marker = &log.matches[0].markers[0];
+        assert_eq!(marker.t_s, 2.0);
+        assert_eq!(marker.label_override.as_deref(), Some("Refined"));
+    }
+
+    #[test]
+    fn marker_retention_checks_existing_time_when_observation_is_below_floor() {
+        let mut log = PluginMarkerLog::new(cs2_meta());
+        log.apply_ops(
+            &[PluginLogOp::UpsertMarker(sample_marker_upsert(
+                "m", Some(5.0), 7, true,
+            ))],
+            5.0,
+            5.0,
+            0.0,
+        );
+        log.retain_from_recording_offset(4.0);
+        log.apply_ops(
+            &[PluginLogOp::UpsertMarker(sample_marker_upsert("m", None, 3, false))],
+            3.0,
+            5.0,
+            0.0,
+        );
+        log.apply_ops(
+            &[PluginLogOp::UpsertMarker(sample_marker_upsert(
+                "m", Some(3.0), 9, true,
+            ))],
+            6.0,
+            6.0,
+            0.0,
+        );
+
+        let data = log.snapshot_plugin_data(0.0, 10.0, false).unwrap();
+        assert_eq!(data.markers.len(), 1);
+        assert_eq!(data.markers[0].t_s, 5.0);
+        assert_eq!(data.markers[0].importance, 3);
+    }
+
+    #[test]
+    fn marker_upsert_for_a_pruned_id_uses_observation_time() {
+        let mut log = PluginMarkerLog::new(cs2_meta());
+        log.apply_ops(
+            &[PluginLogOp::UpsertMarker(sample_marker_upsert(
+                "m", Some(2.0), 7, true,
+            ))],
+            2.0,
+            2.0,
+            0.0,
+        );
+        log.retain_from_recording_offset(4.0);
+        log.apply_ops(
+            &[PluginLogOp::UpsertMarker(sample_marker_upsert("m", None, 3, false))],
+            5.0,
+            5.0,
+            0.0,
+        );
+
+        let data = log.snapshot_plugin_data(0.0, 10.0, false).unwrap();
+        assert_eq!(data.markers.len(), 1);
+        assert_eq!(data.markers[0].t_s, 5.0);
     }
 
     #[test]
@@ -1283,8 +1394,8 @@ mod tests {
                     target: FieldUpdate::Clear,
                     allegiance: FieldUpdate::Unchanged,
                     badges: FieldUpdate::Unchanged,
-                    importance: 8,
-                    involves_local_player: true,
+                    importance: Some(8),
+                    involves_local_player: Some(true),
                 }),
                 PluginLogOp::UpdateSnapshot(PluginSnapshotUpdate {
                     card: FieldUpdate::Unchanged,

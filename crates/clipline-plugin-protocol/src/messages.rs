@@ -107,7 +107,7 @@ pub enum WorkerMessage {
 
 /// Wire representation of one plugin output operation returned from `step()`.
 ///
-/// Optional fields distinguish omitted (`Unchanged`), JSON `null` (`Clear`),
+/// `FieldUpdate` fields distinguish omitted (`Unchanged`), JSON `null` (`Clear`),
 /// and a provided value (`Set(v)`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -119,6 +119,8 @@ pub enum StepOutputOp {
         #[serde(flatten)]
         def: MarkerKindDef,
     },
+    /// Omitted or null time, importance, and local-player flag preserve prior
+    /// values. A new or pruned id defaults to observation time, 0, and false.
     UpsertMarker {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -134,10 +136,10 @@ pub enum StepOutputOp {
         allegiance: FieldUpdate<MarkerAllegiance>,
         #[serde(default, skip_serializing_if = "is_unchanged")]
         badges: FieldUpdate<Vec<String>>,
-        #[serde(default)]
-        importance: u8,
-        #[serde(default)]
-        involves_local_player: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        importance: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        involves_local_player: Option<bool>,
     },
     UpsertInterval {
         id: String,
@@ -172,7 +174,7 @@ pub enum StepOutputOp {
 }
 
 fn is_unchanged<T>(update: &FieldUpdate<T>) -> bool {
-    matches!(update, FieldUpdate::Unchanged)
+    update.is_unchanged()
 }
 
 impl StepOutputOp {
@@ -579,6 +581,35 @@ mod tests {
             console: Vec::new(),
         };
         assert!(validate_step_result(&too_many_outputs, 11, 4).is_err());
+    }
+
+    #[test]
+    fn marker_upsert_wire_values_preserve_or_replace_existing_fields() {
+        let mut log = clipline_events::PluginMarkerLog::new(clipline_events::PluginProducerMeta {
+            game_key: "test".into(),
+            game_name: "Test".into(),
+            producer_id: "test".into(),
+            producer_version: "1.0.0".into(),
+        });
+        let apply = |log: &mut clipline_events::PluginMarkerLog, json: &str, t_s: f64| {
+            let op: StepOutputOp = serde_json::from_str(json).unwrap();
+            log.apply_ops(&[op.into_log_op()], t_s, t_s, 0.0);
+        };
+        apply(&mut log, r#"{"op":"upsert_marker","id":"m","kind":"kill"}"#, 2.0);
+        let snapshot = |log: &clipline_events::PluginMarkerLog| {
+            let m = log.snapshot_plugin_data(0.0, 20.0, false).unwrap().markers.remove(0);
+            (m.t_s, m.importance, m.involves_local_player)
+        };
+        assert_eq!(snapshot(&log), (2.0, 0, false));
+
+        apply(&mut log, r#"{"op":"upsert_marker","id":"m","kind":"kill","t_recording_s":3,"importance":7,"involves_local_player":true}"#, 4.0);
+        assert_eq!(snapshot(&log), (3.0, 7, true));
+        apply(&mut log, r#"{"op":"upsert_marker","id":"m","kind":"kill"}"#, 5.0);
+        assert_eq!(snapshot(&log), (3.0, 7, true));
+        apply(&mut log, r#"{"op":"upsert_marker","id":"m","kind":"kill","t_recording_s":null,"importance":null,"involves_local_player":null}"#, 6.0);
+        assert_eq!(snapshot(&log), (3.0, 7, true));
+        apply(&mut log, r#"{"op":"upsert_marker","id":"m","kind":"kill","t_recording_s":4,"importance":0,"involves_local_player":false}"#, 7.0);
+        assert_eq!(snapshot(&log), (4.0, 0, false));
     }
 
     #[test]

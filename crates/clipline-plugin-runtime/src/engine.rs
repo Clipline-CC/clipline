@@ -527,6 +527,14 @@ mod tests {
             .unwrap();
         assert_eq!(res.state_json.get(), r#"{"count":1}"#);
         assert_eq!(res.outputs.len(), 2);
+        assert!(matches!(
+            res.outputs[1],
+            StepOutputOp::UpsertMarker {
+                importance: Some(7),
+                involves_local_player: Some(true),
+                ..
+            }
+        ));
         assert_eq!(res.console.len(), 2);
         assert_eq!(res.console[0].level, ConsoleLevel::Log);
         assert_eq!(res.console[0].message, "saw kill 4.5");

@@ -27,8 +27,7 @@ use std::time::{Duration, Instant};
 use clipline_events::{
     encode_plugin_data_v1, fit_plugin_data_to_budget, has_marker_sidecar_content,
     parse_plugin_data, ClipMarkers, ParsedPluginData, PluginDataBudget, PluginDataV1,
-    PluginIntervalUpsert, PluginLogOp, PluginMarkerLog, PluginMarkerUpsert, PluginProducerMeta,
-    PluginSnapshotUpdate, DEFAULT_CLOCK_SKEW_TOLERANCE_S,
+    PluginLogOp, PluginMarkerLog, PluginProducerMeta, DEFAULT_CLOCK_SKEW_TOLERANCE_S,
 };
 use clipline_plugin_host::locate::{launch_failure_hint, locate_worker_for_current_exe, WorkerLocation};
 use clipline_plugin_host::{
@@ -237,78 +236,6 @@ pub(crate) fn drain_bounded<T>(rx: &Receiver<T>, max_items: usize) -> Vec<T> {
     out
 }
 
-pub(crate) fn convert_step_outputs(outputs: &[StepOutputOp]) -> Vec<PluginLogOp> {
-    outputs
-        .iter()
-        .map(|op| match op {
-            StepOutputOp::EndMatch => PluginLogOp::EndMatch,
-            StepOutputOp::StartMatch => PluginLogOp::StartMatch,
-            StepOutputOp::DefineKind { id, def } => PluginLogOp::DefineKind {
-                id: id.clone(),
-                def: def.clone(),
-            },
-            StepOutputOp::UpsertMarker {
-                id,
-                t_recording_s,
-                kind,
-                label_override,
-                actor,
-                target,
-                allegiance,
-                badges,
-                importance,
-                involves_local_player,
-            } => PluginLogOp::UpsertMarker(PluginMarkerUpsert {
-                id: id.clone(),
-                t_recording_s: *t_recording_s,
-                kind: kind.clone(),
-                label_override: label_override.clone(),
-                actor: actor.clone(),
-                target: target.clone(),
-                allegiance: allegiance.clone(),
-                badges: badges.clone(),
-                importance: *importance,
-                involves_local_player: *involves_local_player,
-            }),
-            StepOutputOp::UpsertInterval {
-                id,
-                t_start_recording_s,
-                t_end_recording_s,
-                title,
-                subtitle,
-                image_ref,
-                badges,
-                stats,
-                url,
-                estimated,
-                exportable,
-            } => PluginLogOp::UpsertInterval(PluginIntervalUpsert {
-                id: id.clone(),
-                t_start_recording_s: *t_start_recording_s,
-                t_end_recording_s: t_end_recording_s.clone(),
-                title: title.clone(),
-                subtitle: subtitle.clone(),
-                image_ref: image_ref.clone(),
-                badges: badges.clone(),
-                stats: stats.clone(),
-                url: url.clone(),
-                estimated: *estimated,
-                exportable: *exportable,
-            }),
-            StepOutputOp::UpdateSnapshot {
-                card,
-                metadata_groups,
-                facets,
-            } => PluginLogOp::UpdateSnapshot(PluginSnapshotUpdate {
-                card: card.clone(),
-                metadata_groups: metadata_groups.clone(),
-                facets: facets.clone(),
-            }),
-        })
-        .collect()
-}
-
-// ---------------------------------------------------------------------------
 // Bounded Ingress Queue + Plugin Driver Thread
 // ---------------------------------------------------------------------------
 
@@ -953,7 +880,11 @@ fn run_plugin_driver_loop(
                     &obs.event_json,
                 ) {
                     Ok(step_out) => {
-                        let ops = convert_step_outputs(&step_out.outputs);
+                        let ops: Vec<_> = step_out
+                            .outputs
+                            .into_iter()
+                            .map(StepOutputOp::into_log_op)
+                            .collect();
                         for op in &ops {
                             match op {
                                 PluginLogOp::StartMatch => {

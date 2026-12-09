@@ -1009,8 +1009,8 @@ fn spawn_gated_mock_worker(
                                 target: clipline_events::FieldUpdate::Unchanged,
                                 allegiance: clipline_events::FieldUpdate::Unchanged,
                                 badges: clipline_events::FieldUpdate::Unchanged,
-                                importance: 7,
-                                involves_local_player: true,
+                                importance: Some(7),
+                                involves_local_player: Some(true),
                             },
                         ],
                         "k2" => vec![StepOutputOp::UpsertMarker {
@@ -1022,8 +1022,8 @@ fn spawn_gated_mock_worker(
                             target: clipline_events::FieldUpdate::Unchanged,
                             allegiance: clipline_events::FieldUpdate::Unchanged,
                             badges: clipline_events::FieldUpdate::Unchanged,
-                            importance: 7,
-                            involves_local_player: true,
+                            importance: Some(7),
+                            involves_local_player: Some(true),
                         }],
                         "k3" => vec![StepOutputOp::UpsertMarker {
                             id: "k3".into(),
@@ -1034,8 +1034,8 @@ fn spawn_gated_mock_worker(
                             target: clipline_events::FieldUpdate::Unchanged,
                             allegiance: clipline_events::FieldUpdate::Unchanged,
                             badges: clipline_events::FieldUpdate::Unchanged,
-                            importance: 7,
-                            involves_local_player: true,
+                            importance: Some(7),
+                            involves_local_player: Some(true),
                         }],
                         _ => Vec::new(),
                     };
