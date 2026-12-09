@@ -43,7 +43,7 @@ use crate::game_plugins::{self, WorkerPluginPackage, CS2_GSI_EVENT_SOURCE};
 use crate::markers::PollerMsg;
 use crate::service::{Event, ServiceOptions};
 use crate::settings::AppSettings;
-use crate::util::unix_now_i64;
+use crate::util::unix_now_ms_i64;
 
 pub(crate) const MAX_PLUGIN_INGRESS_QUEUE: usize = 64;
 pub(crate) const MAX_POLLER_DRAIN_PER_TICK: usize = 8;
@@ -116,7 +116,7 @@ impl PluginLogBuffer {
         }
         let message = truncate_utf8_bytes(raw_message, MAX_PLUGIN_LOG_MESSAGE_BYTES);
         let entry = PluginLogEntry {
-            timestamp_ms: unix_now_i64().saturating_mul(1000),
+            timestamp_ms: unix_now_ms_i64(),
             level: level.to_string(),
             plugin_id: plugin_id.to_string(),
             message,
@@ -792,7 +792,7 @@ fn run_plugin_driver_loop(
                 plugin_version: config.package.manifest.version.clone(),
                 bundle_js: config.package.bundle_js,
                 settings_json: config.settings_json,
-                initial_now_unix_ms: unix_now_i64().saturating_mul(1000),
+                initial_now_unix_ms: unix_now_ms_i64(),
                 rng_seed: config.detection_generation.max(1),
                 timeouts: config.timeouts,
                 #[cfg(windows)]
@@ -1234,10 +1234,27 @@ impl Drop for SaveFinalizer {
 // App-level CS2 GSI Listener Host
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 struct ActiveGsiConsumer {
     detection_generation: u64,
     attached_at: Instant,
     handle: PluginIngressHandle,
+}
+
+impl ActiveGsiConsumer {
+    fn forward(&self, post: GsiPost) {
+        // A post received before this consumer attached belongs to an older generation.
+        if post.received_at < self.attached_at {
+            return;
+        }
+        self.handle.accept_observation(
+            self.detection_generation,
+            post.received_at,
+            post.received_unix_ms,
+            post.dropped_before,
+            post.json,
+        );
+    }
 }
 
 struct ActiveGsiListener {
@@ -1378,23 +1395,9 @@ impl Cs2GsiHost {
                     let consumer = consumer_ref
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .as_ref()
-                        .map(|c| (c.detection_generation, c.attached_at, c.handle.clone()));
-                    if let Some((gen, attached_at, handle)) = consumer {
-                        // Drop posts that arrived BEFORE this consumer generation
-                        // attached so a pre-swap queued post can never enter a new
-                        // plugin generation.
-                        if post.received_at < attached_at {
-                            continue;
-                        }
-                        let now_ms = unix_now_i64().saturating_mul(1000);
-                        handle.accept_observation(
-                            gen,
-                            post.received_at,
-                            now_ms,
-                            post.dropped_before,
-                            post.json,
-                        );
+                        .clone();
+                    if let Some(consumer) = consumer {
+                        consumer.forward(post);
                     }
                 }
             })

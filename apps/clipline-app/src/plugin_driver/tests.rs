@@ -533,7 +533,7 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
                 ..SupervisorTimeouts::default()
             },
             custom_launcher: Some(Box::new(move |_spec| {
-                Ok(spawn_gated_mock_worker(Arc::clone(&gate_for_worker)))
+                Ok(spawn_gated_mock_worker(Arc::clone(&gate_for_worker), None))
             })),
             status_callback: None,
             log_callback: None,
@@ -911,7 +911,10 @@ fn spawn_real_worker_handle(spec: &PluginSessionSpec) -> std::io::Result<Spawned
     })
 }
 
-fn spawn_gated_mock_worker(gate: Arc<(Mutex<usize>, Condvar)>) -> SpawnedWorker {
+fn spawn_gated_mock_worker(
+    gate: Arc<(Mutex<usize>, Condvar)>,
+    init_tx: Option<Sender<i64>>,
+) -> SpawnedWorker {
     let (host_in_r, host_in_w) = std::io::pipe().unwrap();
     let (host_out_r, mut host_out_w) = std::io::pipe().unwrap();
     let (host_err_r, _host_err_w) = std::io::pipe().unwrap();
@@ -935,12 +938,16 @@ fn spawn_gated_mock_worker(gate: Arc<(Mutex<usize>, Condvar)>) -> SpawnedWorker 
             session_generation,
             plugin_id,
             plugin_version,
+            now_unix_ms,
             ..
         } = serde_json::from_str(&init_line).unwrap()
         else {
             alive_worker.store(false, Ordering::SeqCst);
             return;
         };
+        if let Some(init_tx) = init_tx {
+            let _ = init_tx.send(now_unix_ms);
+        }
         let ready = serde_json::to_vec(&WorkerMessage::Ready {
             protocol_version: PROTOCOL_VERSION,
             session_generation,
@@ -1154,7 +1161,7 @@ fn pending_save_retains_original_window_when_startup_resize_happens_before_step_
                 ..SupervisorTimeouts::default()
             },
             custom_launcher: Some(Box::new(move |_spec| {
-                Ok(spawn_gated_mock_worker(Arc::clone(&gate_for_worker)))
+                Ok(spawn_gated_mock_worker(Arc::clone(&gate_for_worker), None))
             })),
             status_callback: None,
             log_callback: None,
@@ -1519,6 +1526,67 @@ function createPlugin() {
         assert_eq!(parsed["min_kills"], 2);
         assert_eq!(parsed["mode"], "config_b");
     }
+}
+
+#[test]
+fn plugin_log_entry_uses_wall_clock_milliseconds() {
+    let buffer = PluginLogBuffer::new();
+    let before = unix_now_ms_i64();
+    buffer.push(buffer.current_generation(), "test", "info", "hello");
+    let after = unix_now_ms_i64();
+    assert!((before..=after).contains(&buffer.snapshot()[0].timestamp_ms));
+}
+
+#[test]
+fn gsi_router_preserves_both_timestamps_after_queue_delay() {
+    let session_t0 = Instant::now() - Duration::from_secs(5);
+    let shared = Arc::new((Mutex::new(IngressQueue::new(7, session_t0)), Condvar::new()));
+    let consumer = ActiveGsiConsumer {
+        detection_generation: 7,
+        attached_at: session_t0,
+        handle: PluginIngressHandle { shared: shared.clone() },
+    };
+    // Simulate a post dequeued well after its ingress timestamps were captured.
+    consumer.forward(GsiPost {
+        json: "{}".into(),
+        received_at: session_t0 + Duration::from_millis(125),
+        received_unix_ms: 1_700_000_000_125,
+        dropped_before: false,
+    });
+    let obs = shared.0.lock().unwrap().queue.pop_front().unwrap();
+    assert_eq!(obs.obs_recording_s, 0.125);
+    assert_eq!(obs.now_unix_ms, 1_700_000_000_125);
+}
+
+#[test]
+fn worker_init_uses_wall_clock_milliseconds() {
+    let (init_tx, init_rx) = mpsc::channel();
+    let t0 = Instant::now();
+    let before = unix_now_ms_i64();
+    let controller = PluginSessionController::start_with_config(
+        PluginDriverConfig {
+            package: game_plugins::test_cs2_worker_plugin(),
+            detection_generation: 7,
+            recording_t0: t0,
+            worker_location: WorkerLocation::Found(PathBuf::from("mock-worker")),
+            settings_json: "{}".into(),
+            timeouts: SupervisorTimeouts::default(),
+            custom_launcher: Some(Box::new(move |_| {
+                Ok(spawn_gated_mock_worker(
+                    Arc::new((Mutex::new(1), Condvar::new())),
+                    Some(init_tx.clone()),
+                ))
+            })),
+            status_callback: None,
+            log_callback: None,
+        },
+        None,
+    );
+    controller.ingress().accept_observation(7, t0, before, false, "{}".into());
+    let now_unix_ms = init_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let after = unix_now_ms_i64();
+    controller.shutdown();
+    assert!((before..=after).contains(&now_unix_ms));
 }
 
 #[test]

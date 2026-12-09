@@ -244,6 +244,16 @@ pub(crate) fn unix_now_i64() -> i64 {
     unix_seconds_i64_at(SystemTime::now())
 }
 
+pub(crate) fn unix_now_ms_i64() -> i64 {
+    unix_millis_i64_at(SystemTime::now())
+}
+
+fn unix_millis_i64_at(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or_default()
+}
+
 fn unix_seconds_at(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
@@ -325,6 +335,12 @@ pub(crate) fn effective_audio_track_ids_from_tracks(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unix_milliseconds_keep_the_subsecond_component() {
+        let time = super::UNIX_EPOCH + std::time::Duration::from_micros(1_700_000_000_123_456);
+        assert_eq!(super::unix_millis_i64_at(time), 1_700_000_000_123);
+    }
+
     use super::*;
     use clipline_events::ClipAudioTrack;
     use clipline_mp4::{
