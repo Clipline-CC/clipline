@@ -12,32 +12,14 @@ use crate::urls::{
     normalize_assets_subtree_path, normalize_https_origin, normalize_relative_asset_path,
 };
 
+mod telemetry;
+pub use telemetry::{
+    is_plugin_hosted_event_source, CanonicalLogFileTail, CanonicalLoopbackHttpPush,
+    CanonicalTelemetry, HttpPushAuthMode, KnownLogLocation, LogLocationRoot, TelemetryManifestSpec,
+};
+
 pub const GAME_PROFILE_SCHEMA_VERSION: u32 = 1;
 pub const CS2_GSI_EVENT_SOURCE: &str = "cs2_gsi";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CanonicalTelemetry {
-    Cs2Gsi,
-}
-
-impl CanonicalTelemetry {
-    pub fn from_source(source: &str) -> Result<Self, String> {
-        match source {
-            CS2_GSI_EVENT_SOURCE => Ok(Self::Cs2Gsi),
-            _ => Err(format!("unsupported plugin telemetry source {source:?}")),
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Cs2Gsi => CS2_GSI_EVENT_SOURCE,
-        }
-    }
-}
-
-pub fn is_plugin_hosted_event_source(source: &str) -> bool {
-    CanonicalTelemetry::from_source(source).is_ok()
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,7 +45,10 @@ pub struct WorkerPluginManifest {
     pub default_enabled: bool,
     pub recording_mode: ManifestRecordingMode,
     pub executable_names: Vec<String>,
-    pub telemetry_source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<TelemetryManifestSpec>,
     pub entry: String,
     #[serde(default)]
     pub remote_image_origins: Vec<String>,
@@ -75,7 +60,15 @@ pub struct WorkerPluginManifest {
 
 impl WorkerPluginManifest {
     pub fn telemetry(&self) -> Result<CanonicalTelemetry, String> {
-        CanonicalTelemetry::from_source(&self.telemetry_source)
+        match (self.telemetry_source.as_deref(), &self.telemetry) {
+            (Some(_), Some(_)) => {
+                Err("worker plugin cannot specify both telemetry_source and telemetry".into())
+            }
+            (None, None) => Err("worker plugin telemetry_source or telemetry is required".into()),
+            (Some(CS2_GSI_EVENT_SOURCE), None) => Ok(CanonicalTelemetry::Cs2Gsi),
+            (Some(source), None) => Err(format!("unsupported plugin telemetry source {source:?}")),
+            (None, Some(spec)) => spec.canonicalize(),
+        }
     }
 
     pub fn claims_cs2_executable(&self) -> bool {
@@ -165,8 +158,7 @@ impl WorkerPluginManifest {
         if trust == PluginTrust::LocalUnreviewed {
             match reserved_built_in_id(&self.game_key) {
                 None => {}
-                Some(CS2_ID)
-                    if telemetry == CanonicalTelemetry::Cs2Gsi && self.claims_cs2_executable() => {}
+                Some(CS2_ID) if telemetry.is_cs2_gsi() && self.claims_cs2_executable() => {}
                 Some(VALORANT_ID)
                     if matches!(self.executable_names.as_slice(),
                         [exe] if exe.eq_ignore_ascii_case("VALORANT-Win64-Shipping.exe")) => {}
@@ -186,11 +178,11 @@ impl WorkerPluginManifest {
                     ));
                 }
             }
-            if telemetry == CanonicalTelemetry::Cs2Gsi && self.game_key != CS2_ID {
+            if telemetry.is_cs2_gsi() && self.game_key != CS2_ID {
                 return Err(format!(
                     "local plugin {:?} using telemetry_source {:?} must declare game_key {:?}",
                     self.id,
-                    telemetry.as_str(),
+                    telemetry.as_source_str(),
                     CS2_ID
                 ));
             }
@@ -239,7 +231,8 @@ mod tests {
             default_enabled: false,
             recording_mode: ManifestRecordingMode::ReplaysOnly,
             executable_names: vec!["cs2.exe".into()],
-            telemetry_source: CS2_GSI_EVENT_SOURCE.into(),
+            telemetry_source: Some(CS2_GSI_EVENT_SOURCE.into()),
+            telemetry: None,
             entry: "transform.js".into(),
             remote_image_origins: vec!["https://cdn.example.com".into()],
             assets: BTreeMap::from([("icon".into(), "assets/icon.png".into())]),
@@ -274,7 +267,139 @@ mod tests {
         let manifest = sample_local_manifest("my_cs2_tracker", CS2_ID);
         let telemetry = manifest.telemetry().unwrap();
         assert_eq!(telemetry, CanonicalTelemetry::Cs2Gsi);
-        assert_eq!(telemetry.as_str(), "cs2_gsi");
+        assert_eq!(telemetry.as_source_str(), "cs2_gsi");
+    }
+
+    fn typed_manifest(telemetry: serde_json::Value) -> serde_json::Value {
+        let mut manifest =
+            serde_json::to_value(sample_local_manifest("local_tracker", VALORANT_ID)).unwrap();
+        manifest.as_object_mut().unwrap().remove("telemetry_source");
+        manifest["executable_names"] = serde_json::json!(["VALORANT-Win64-Shipping.exe"]);
+        manifest["telemetry"] = telemetry;
+        manifest
+    }
+
+    fn parse_manifest(value: &serde_json::Value) -> Result<WorkerPluginManifest, String> {
+        WorkerPluginManifest::from_json(
+            &value.to_string(),
+            PluginTrust::LocalUnreviewed,
+            &HostPresentationCapabilities::none_for_local(),
+        )
+    }
+
+    #[test]
+    fn typed_telemetry_supports_valorant_and_preserves_reserved_game_pins() {
+        for (spec, source) in [
+            (
+                serde_json::json!({"type": "loopback_http_push"}),
+                "loopback_http_push",
+            ),
+            (
+                serde_json::json!({"type": "log_file_tail", "known_locations": [],
+                "line_prefixes": ["LogMatch: "]}),
+                "log_file_tail",
+            ),
+        ] {
+            let mut manifest = typed_manifest(spec);
+            assert!(parse_manifest(&manifest).is_ok(), "{manifest}");
+            assert!(is_plugin_hosted_event_source(source));
+            for key in [CS2_ID, OSU_ID, LEAGUE_OF_LEGENDS_ID] {
+                manifest["game_key"] = key.into();
+                assert!(parse_manifest(&manifest).unwrap_err().contains("reserved"));
+            }
+        }
+    }
+
+    #[test]
+    fn manifest_requires_one_telemetry_source_and_reserves_legacy_cs2_syntax() {
+        let mut manifest = typed_manifest(serde_json::json!({"type": "loopback_http_push"}));
+        manifest["telemetry_source"] = "cs2_gsi".into();
+        assert!(parse_manifest(&manifest).unwrap_err().contains("both"));
+        manifest.as_object_mut().unwrap().remove("telemetry_source");
+        manifest.as_object_mut().unwrap().remove("telemetry");
+        assert!(parse_manifest(&manifest).unwrap_err().contains("required"));
+        manifest["telemetry"] = serde_json::json!({"type": "cs2_gsi"});
+        assert!(parse_manifest(&manifest).is_err());
+    }
+
+    #[test]
+    fn http_telemetry_validates_auth_pointer_and_host_owned_routing() {
+        let mut spec = serde_json::json!({"type": "loopback_http_push", "auth_mode": "body_token"});
+        assert!(parse_manifest(&typed_manifest(spec.clone())).is_err());
+        for invalid in [
+            "",
+            "token",
+            "/bad~",
+            "/bad~2",
+            &format!("/{}", "x".repeat(128)),
+        ] {
+            spec["body_token_pointer"] = invalid.into();
+            assert!(
+                parse_manifest(&typed_manifest(spec.clone())).is_err(),
+                "{invalid:?}"
+            );
+        }
+        spec["body_token_pointer"] = "/auth~1config/~0token".into();
+        assert!(parse_manifest(&typed_manifest(spec.clone())).is_ok());
+        spec["auth_mode"] = "bearer_header".into();
+        assert!(parse_manifest(&typed_manifest(spec.clone())).is_err());
+        spec.as_object_mut().unwrap().remove("body_token_pointer");
+        for field in ["path", "setup_hint"] {
+            spec[field] = " ".into();
+            assert!(parse_manifest(&typed_manifest(spec.clone())).is_err());
+            spec.as_object_mut().unwrap().remove(field);
+        }
+    }
+
+    #[test]
+    fn log_telemetry_rejects_unsafe_locations_and_unbounded_prefixes() {
+        let valid = serde_json::json!({
+            "type": "log_file_tail",
+            "known_locations": [{"root": "local_appdata", "rel": "Game/Saved/Logs",
+                "filename_glob": "Game*.log"}],
+            "line_prefixes": ["LogMatch: "],
+            "backscan_bytes": 65536
+        });
+        assert!(parse_manifest(&typed_manifest(valid.clone())).is_ok());
+        for (key, value) in [
+            ("root", "temp"),
+            ("rel", "/logs"),
+            ("rel", "\\logs"),
+            ("rel", "C:logs"),
+            ("rel", "Game/../logs"),
+            ("rel", "Game\\..\\logs"),
+            ("rel", "Logs\u{0000}"),
+            ("filename_glob", "../*.log"),
+            ("filename_glob", "Logs\\*.log"),
+            ("filename_glob", "*.log:stream"),
+            ("filename_glob", ""),
+        ] {
+            let mut spec = valid.clone();
+            spec["known_locations"][0][key] = value.into();
+            assert!(
+                parse_manifest(&typed_manifest(spec)).is_err(),
+                "{key} {value:?}"
+            );
+        }
+        for (key, value) in [
+            ("line_prefixes", serde_json::json!([])),
+            ("line_prefixes", serde_json::json!(["\t "])),
+            ("line_prefixes", serde_json::json!(["abc", "abc"])),
+            ("line_prefixes", serde_json::json!(["a".repeat(129)])),
+            (
+                "line_prefixes",
+                serde_json::json!((0..17).map(|i| i.to_string()).collect::<Vec<_>>()),
+            ),
+            ("backscan_bytes", serde_json::json!(65537)),
+            (
+                "known_locations",
+                serde_json::json!(vec![valid["known_locations"][0].clone(); 9]),
+            ),
+        ] {
+            let mut spec = valid.clone();
+            spec[key] = value;
+            assert!(parse_manifest(&typed_manifest(spec)).is_err(), "{key}");
+        }
     }
 
     #[test]
@@ -310,7 +435,7 @@ mod tests {
         assert!(manifest
             .validate(PluginTrust::LocalUnreviewed, &caps)
             .is_ok());
-        manifest.telemetry_source = "other_source".into();
+        manifest.telemetry_source = Some("other_source".into());
         assert!(manifest
             .validate(PluginTrust::LocalUnreviewed, &caps)
             .is_err());
@@ -360,7 +485,9 @@ mod tests {
     fn manifest_rejects_assets_outside_assets_subtree_and_bad_origins() {
         let caps = HostPresentationCapabilities::none_for_local();
         let mut bad_asset = sample_local_manifest("my_cs2_tracker", CS2_ID);
-        bad_asset.assets.insert("leak".into(), "transform.js".into());
+        bad_asset
+            .assets
+            .insert("leak".into(), "transform.js".into());
         assert!(bad_asset
             .validate(PluginTrust::LocalUnreviewed, &caps)
             .is_err());

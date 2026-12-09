@@ -34,7 +34,7 @@ use clipline_plugin_host::{
     PluginSessionSpec, PluginSupervisor, SupervisorError, SupervisorTimeouts, WorkerLauncher,
     WorkerLogCallback, WorkerLogEvent,
 };
-use clipline_plugin_protocol::{CanonicalTelemetry, ConsoleLevel, StepOutputOp};
+use clipline_plugin_protocol::{ConsoleLevel, StepOutputOp};
 use clipline_storage::{remove_clip_ownership_marker, StorageStatus};
 
 use crate::cs2_gsi::{BindError, GsiLimits, GsiListener, GsiPost, GsiToken};
@@ -466,7 +466,7 @@ impl PluginSessionController {
         let worker_location = locate_worker_for_current_exe();
         // Only attach CS2 GSI telemetry when the matched executable is actually
         // `cs2.exe` AND the active plugin manifest still claims `cs2.exe`.
-        let effective_gsi_host = if package.manifest.telemetry() == Ok(CanonicalTelemetry::Cs2Gsi)
+        let effective_gsi_host = if package.manifest.telemetry().is_ok_and(|telemetry| telemetry.is_cs2_gsi())
             && package.manifest.claims_cs2_executable()
             && matched_exe_name
                 .is_some_and(|exe| exe.trim().eq_ignore_ascii_case("cs2.exe"))
@@ -539,7 +539,7 @@ impl PluginSessionController {
 
         // Attach to app-level CS2 GSI host only when this plugin consumes
         // `cs2_gsi` and its manifest claims `cs2.exe`.
-        if config.package.manifest.telemetry() == Ok(CanonicalTelemetry::Cs2Gsi)
+        if config.package.manifest.telemetry().is_ok_and(|telemetry| telemetry.is_cs2_gsi())
             && config.package.manifest.claims_cs2_executable()
         {
             if let Some(host) = gsi_host.as_ref() {
@@ -1359,7 +1359,7 @@ impl Cs2GsiHost {
             .owner_for_executable("cs2.exe")
             .filter(|owner_id| {
                 reg.worker_plugin(owner_id).is_some_and(|pkg| {
-                    pkg.manifest.telemetry() == Ok(CanonicalTelemetry::Cs2Gsi)
+                    pkg.manifest.telemetry().is_ok_and(|telemetry| telemetry.is_cs2_gsi())
                 })
             })
             .and_then(|owner_id| reg.profiles().iter().find(|plugin| plugin.id() == owner_id))

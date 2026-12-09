@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use clipline_plugin_protocol::{
     normalize_https_origin, CanonicalTelemetry, HostPresentationCapabilities, PluginTrust,
-    WorkerPluginManifest, MAX_BUNDLE_BYTES,
+    WorkerPluginManifest, CS2_GSI_EVENT_SOURCE, MAX_BUNDLE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +61,7 @@ pub struct PluginPermissionSnapshot {
     pub game_key: String,
     pub game_name: String,
     pub telemetry_source: String,
+    pub telemetry_spec: Option<CanonicalTelemetry>,
     pub executable_names: Vec<String>,
     pub remote_image_origins: Vec<String>,
     pub recording_mode: GameRecordingMode,
@@ -78,6 +79,8 @@ struct PluginPermissionSnapshotWire<'a> {
     game_key: &'a str,
     game_name: &'a str,
     telemetry_source: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    telemetry_spec: Option<&'a CanonicalTelemetry>,
     executable_names: &'a [String],
     remote_image_origins: &'a [String],
     recording_mode: GameRecordingMode,
@@ -93,6 +96,8 @@ struct PluginPermissionSnapshotWireOwned {
     game_key: String,
     game_name: String,
     telemetry_source: String,
+    #[serde(default)]
+    telemetry_spec: Option<CanonicalTelemetry>,
     executable_names: Vec<String>,
     remote_image_origins: Vec<String>,
     recording_mode: GameRecordingMode,
@@ -107,6 +112,7 @@ impl Serialize for PluginPermissionSnapshot {
             game_key: &self.game_key,
             game_name: &self.game_name,
             telemetry_source: &self.telemetry_source,
+            telemetry_spec: self.telemetry_spec.as_ref(),
             executable_names: &self.executable_names,
             remote_image_origins: &self.remote_image_origins,
             recording_mode: self.recording_mode,
@@ -137,6 +143,9 @@ impl<'de> Deserialize<'de> for PluginPermissionSnapshot {
             producer_id: wire.producer_id,
             game_key: wire.game_key,
             game_name: wire.game_name,
+            telemetry_spec: wire.telemetry_spec.or_else(|| {
+                (wire.telemetry_source == CS2_GSI_EVENT_SOURCE).then_some(CanonicalTelemetry::Cs2Gsi)
+            }),
             telemetry_source: wire.telemetry_source,
             executable_names: wire.executable_names,
             remote_image_origins: wire.remote_image_origins,
@@ -204,12 +213,14 @@ impl PluginPermissionSnapshot {
             })?;
             origins.insert(norm);
         }
+        let telemetry = manifest.telemetry()?;
         Ok(Self {
             source,
             producer_id: manifest.id.clone(),
             game_key: manifest.game_key.clone(),
             game_name: manifest.game_name.trim().to_string(),
-            telemetry_source: manifest.telemetry()?.as_str().into(),
+            telemetry_source: telemetry.as_source_str().into(),
+            telemetry_spec: Some(telemetry),
             executable_names: exes.into_iter().collect(),
             remote_image_origins: origins.into_iter().collect(),
             recording_mode: effective_recording_mode,
@@ -259,6 +270,7 @@ impl PluginPermissionSnapshot {
             game_key: self.game_key.clone(),
             game_name: self.game_name.trim().to_string(),
             telemetry_source: self.telemetry_source.clone(),
+            telemetry_spec: self.telemetry_spec.clone(),
             executable_names: exes.into_iter().collect(),
             remote_image_origins: origins.into_iter().collect(),
             recording_mode: self.recording_mode,
@@ -269,8 +281,15 @@ impl PluginPermissionSnapshot {
     /// `cs2.exe`. Sessions matched on those executables are still attributed
     /// to Counter-Strike 2 in Library and Cloud.
     pub fn has_extra_cs2_attributed_executables(&self) -> bool {
-        CanonicalTelemetry::from_source(&self.telemetry_source) == Ok(CanonicalTelemetry::Cs2Gsi)
+        self.telemetry_spec.as_ref().is_some_and(CanonicalTelemetry::is_cs2_gsi)
             && self.executable_names.iter().any(|exe| exe != "cs2.exe")
+    }
+
+    fn telemetry_summary(&self) -> String {
+        self.telemetry_spec.as_ref().map_or_else(
+            || format!("{} (connector details unavailable)", self.telemetry_source),
+            CanonicalTelemetry::canonical_summary,
+        )
     }
 }
 
@@ -323,8 +342,10 @@ impl PermissionDiff {
             || prev.game_key != cand.game_key
             || prev.game_name != cand.game_name;
 
-        let telemetry_source_changed = if prev.telemetry_source != cand.telemetry_source {
-            Some((prev.telemetry_source.clone(), cand.telemetry_source.clone()))
+        let telemetry_source_changed = if prev.telemetry_source != cand.telemetry_source
+            || prev.telemetry_spec != cand.telemetry_spec
+        {
+            Some((prev.telemetry_summary(), cand.telemetry_summary()))
         } else {
             None
         };
@@ -380,12 +401,9 @@ pub struct LoadedLocalPlugin {
 }
 
 /// Host-enforced effective recording mode for a `LocalUnreviewed` plugin.
-/// Whenever `cs2_gsi` or `cs2.exe` is involved, Clipline unconditionally clamps
-/// recording to `ReplaysOnly` regardless of the manifest's `recording_mode`.
+/// Clipline clamps CS2 GSI plugins to `ReplaysOnly`.
 pub fn effective_local_recording_mode(manifest: &WorkerPluginManifest) -> GameRecordingMode {
-    let touches_cs2 = manifest.telemetry() == Ok(CanonicalTelemetry::Cs2Gsi)
-        || manifest.claims_cs2_executable();
-    if touches_cs2 {
+    if manifest.telemetry().is_ok_and(|telemetry| telemetry.is_cs2_gsi()) {
         GameRecordingMode::ReplaysOnly
     } else {
         manifest.recording_mode.into()
@@ -1872,8 +1890,62 @@ mod tests {
         )
         .unwrap();
         assert_eq!(prior, new);
+        assert!(!PermissionDiff::between(Some(&prior), &new).requires_approval);
         let encoded = serde_json::to_value(new).unwrap();
         assert_eq!(encoded["telemetry_source"].as_str(), Some("cs2_gsi"));
+        assert_eq!(encoded["telemetry_spec"]["type"], "cs2_gsi");
+    }
+
+    #[test]
+    fn canonical_telemetry_changes_require_reapproval_with_readable_details() {
+        let snapshot = |spec| {
+            let mut manifest = base_manifest("local_tracker");
+            manifest.as_object_mut().unwrap().remove("telemetry_source");
+            manifest["game_key"] = "valorant".into();
+            manifest["executable_names"] = serde_json::json!(["VALORANT-Win64-Shipping.exe"]);
+            manifest["telemetry"] = spec;
+            PluginPermissionSnapshot::from_manifest(
+                Path::new(r"c:\plugins\local_tracker"),
+                &serde_json::from_value(manifest).unwrap(),
+                GameRecordingMode::FullSession,
+            ).unwrap()
+        };
+        let bearer = serde_json::json!({"type":"loopback_http_push"});
+        let body = serde_json::json!({
+            "type":"loopback_http_push", "auth_mode":"body_token", "body_token_pointer":"/token"
+        });
+        let log = serde_json::json!({
+            "type":"log_file_tail", "known_locations": [], "line_prefixes":["LogMatch: "]
+        });
+        let check_change = |before, after, expected: &str| {
+            let before = snapshot(before);
+            let after = snapshot(after);
+            let diff = PermissionDiff::between(Some(&before), &after);
+            assert!(diff.requires_approval && !diff.shrunk);
+            let (old, new) = diff.telemetry_source_changed.unwrap();
+            assert_ne!(old, new);
+            assert!(new.contains(expected), "{new}");
+            assert_eq!(
+                serde_json::from_value::<PluginPermissionSnapshot>(serde_json::to_value(&after).unwrap()).unwrap(),
+                after
+            );
+        };
+        check_change(bearer, body.clone(), "/token");
+        check_change(body.clone(), log.clone(), "Local Log File Tail");
+        for (spec, key, value, expected) in [
+            (&body, "body_token_pointer", serde_json::json!("/auth"), "/auth"),
+            (&body, "ack_unauthorized_200", serde_json::json!(true), "200"),
+            (&log, "line_prefixes", serde_json::json!(["LogRound: "]), "LogRound"),
+            (&log, "known_locations", serde_json::json!([
+                {"root":"documents", "rel":"Game/Logs", "filename_glob":"Game*.log"}
+            ]), "Game/Logs"),
+            (&log, "backscan_bytes", serde_json::json!(8192), "8192"),
+            (&log, "setup_hint", serde_json::json!("Enable match logging"), "Enable match logging"),
+        ] {
+            let mut changed = spec.clone();
+            changed[key] = value;
+            check_change(spec.clone(), changed, expected);
+        }
     }
 
     #[test]

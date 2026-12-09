@@ -38,6 +38,8 @@ pub(crate) struct ActiveDevPluginDto {
 pub(crate) struct InstalledGithubPluginDto {
     pub(crate) producer_id: String,
     pub(crate) game_name: String,
+    pub(crate) telemetry_source: Option<String>,
+    pub(crate) telemetry_spec: Option<clipline_plugin_protocol::CanonicalTelemetry>,
     pub(crate) repo_id: u64,
     pub(crate) full_name: String,
     pub(crate) source_url: String,
@@ -211,6 +213,14 @@ fn project_installed_plugin(
     InstalledGithubPluginDto {
         producer_id: record.producer_id.clone(),
         game_name,
+        telemetry_source: record
+            .approved_permissions
+            .as_ref()
+            .map(|snapshot| snapshot.telemetry_source.clone()),
+        telemetry_spec: record
+            .approved_permissions
+            .as_ref()
+            .and_then(|snapshot| snapshot.telemetry_spec.clone()),
         repo_id: record.repo_id,
         full_name: record.full_name.clone(),
         source_url: record.source_url.clone(),
