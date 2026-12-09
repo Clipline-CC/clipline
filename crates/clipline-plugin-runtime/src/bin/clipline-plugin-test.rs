@@ -8,6 +8,13 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+#[path = "clipline_plugin_test/eval.rs"]
+mod eval;
+#[cfg(test)]
+#[path = "clipline_plugin_test/roi.rs"]
+mod roi;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,6 +39,14 @@ const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const DEFAULT_T0_UNIX_MS: i64 = 1_700_000_000_000;
 const DEFAULT_RNG_SEED: u64 = 42;
 const DEFAULT_STEP_MS: u64 = 500;
+
+#[cfg(test)]
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let raw =
+        fs::read_to_string(path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    serde_json::from_str(raw).map_err(|err| format!("invalid JSON in {}: {err}", path.display()))
+}
 
 struct CliArgs {
     plugin_dir: PathBuf,
