@@ -349,11 +349,19 @@ function fillSettings(s) {
   resetSettingsBaselineFromForm();
 }
 
-function openStorageSettings() {
+function openSettingsTab(tabId) {
   toggleSettings(true);
-  const tab = $("settings-tab-storage");
+  const tab = $(tabId);
   tab.click();
   tab.focus();
+}
+
+function openStorageSettings() {
+  openSettingsTab("settings-tab-storage");
+}
+
+function openCloudSettings() {
+  openSettingsTab("settings-tab-cloud");
 }
 
 function renderSettingsGameLists() {

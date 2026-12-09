@@ -432,7 +432,79 @@ var GallerySearchCore = (() => {
     return parts.join(" ");
   };
 
+  // ---- quick filter chips ---------------------------------------------------
+  // Kind chips (All / Replays / Sessions / Trims / Groups) are single-select;
+  // Favorites and Has markers are independent toggles that combine with a kind.
+  const KIND_CHIPS = Object.freeze(["all", "replay", "session", "trim", "group"]);
+  const TOGGLE_CHIPS = Object.freeze({ favorite: "favorite", marked: "marked" });
+  const KIND_LABELS = Object.freeze({
+    replay: "Replays",
+    session: "Sessions",
+    trim: "Trims",
+    group: "Groups",
+  });
+
+  const initialQuickFilters = () => ({ kind: "all", favorite: false, marked: false });
+
+  const applyQuickChip = (state, chip) => {
+    const next = { ...initialQuickFilters(), ...(state || {}) };
+    if (KIND_CHIPS.includes(chip)) next.kind = chip;
+    else if (Object.prototype.hasOwnProperty.call(TOGGLE_CHIPS, chip)) next[chip] = !next[chip];
+    return next;
+  };
+
+  const hasActiveQuickFilters = (state) => {
+    const filters = { ...initialQuickFilters(), ...(state || {}) };
+    return filters.kind !== "all" || filters.favorite || filters.marked;
+  };
+
+  // `helpers.kindOf(clip)` / `helpers.markerCount(clip)` keep this file free of
+  // the player core; `helpers.inGroup` is true while testing a group's members.
+  const clipPassesQuickFilters = (clip, state, helpers = {}) => {
+    const filters = { ...initialQuickFilters(), ...(state || {}) };
+    if (filters.kind === "group" && !helpers.inGroup) return false;
+    if (filters.kind === "replay" || filters.kind === "session" || filters.kind === "trim") {
+      if (typeof helpers.kindOf !== "function" || helpers.kindOf(clip) !== filters.kind) return false;
+    }
+    if (filters.favorite && !(clip && clip.favorite)) return false;
+    if (filters.marked) {
+      if (typeof helpers.markerCount !== "function" || !helpers.markerCount(clip)) return false;
+    }
+    return true;
+  };
+
+  // Names every active constraint so an empty result can say what to relax.
+  const describeQuickFilters = (state, { search = "", token = "" } = {}) => {
+    const filters = { ...initialQuickFilters(), ...(state || {}) };
+    const out = [];
+    if (KIND_LABELS[filters.kind]) out.push(KIND_LABELS[filters.kind]);
+    if (filters.favorite) out.push("Favorites");
+    if (filters.marked) out.push("Has markers");
+    const tokenText = String(token || "").trim();
+    if (tokenText) out.push(tokenText);
+    const query = String(search || "").trim();
+    if (query) out.push(`\u201c${query}\u201d`);
+    return out;
+  };
+
+  // Game-neutral by construction; installed plugins add their own facet names.
+  const searchPlaceholder = () => {
+    const names = [];
+    for (const filter of activeFilters) {
+      const label = String(filter.chipLabel || "").trim().toLowerCase();
+      if (label && !names.includes(label)) names.push(label);
+      if (names.length === 2) break;
+    }
+    return `Search clips, games${names.length ? `, ${names.join(", ")}` : ""}\u2026`;
+  };
+
   return Object.freeze({
+    initialQuickFilters,
+    applyQuickChip,
+    hasActiveQuickFilters,
+    clipPassesQuickFilters,
+    describeQuickFilters,
+    searchPlaceholder,
     buildRegistry,
     setRegistry,
     filters,

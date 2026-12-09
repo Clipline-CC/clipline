@@ -338,3 +338,137 @@ fn deterministic_collision_resolution_stable_identity_mode_all_and_arrival_order
         r#"{"sameOrder":true,"prefixA":"mode","prefixB":"game_b mode","prefixBLegacy":"game_b_legacy mode","modeAllMatchesA":true,"modeAllMatchesB":false,"distinctIdentities":true,"bMatchesB2":false,"spoofRegistered":false,"lolFilterId":"league_of_legends::lol-type"}"#
     );
 }
+
+const QUICK_HELPERS: &str = r#"
+const kindOf = (clip) => clip.kind;
+const markerCount = (clip) => clip.markers || 0;
+const clips = [
+  { id: 'replay-fav-marked', kind: 'replay', favorite: true, markers: 3 },
+  { id: 'replay-plain', kind: 'replay', favorite: false, markers: 0 },
+  { id: 'session-fav', kind: 'session', favorite: true, markers: 0 },
+  { id: 'session-marked', kind: 'session', favorite: false, markers: 5 },
+  { id: 'trim-fav-marked', kind: 'trim', favorite: true, markers: 1 },
+];
+const pick = (state, extra = {}) => clips
+  .filter((clip) => GallerySearchCore.clipPassesQuickFilters(clip, state, { kindOf, markerCount, ...extra }))
+  .map((clip) => clip.id).join(',');
+"#;
+
+fn quick_context() -> Context {
+    let mut ctx = context();
+    eval(&mut ctx, QUICK_HELPERS);
+    ctx
+}
+
+#[test]
+fn quick_filters_default_to_showing_everything() {
+    let mut ctx = quick_context();
+    assert_eq!(
+        eval(&mut ctx, "pick(GallerySearchCore.initialQuickFilters())"),
+        "replay-fav-marked,replay-plain,session-fav,session-marked,trim-fav-marked"
+    );
+}
+
+#[test]
+fn favorites_and_has_markers_combine_with_a_kind_instead_of_replacing_it() {
+    let mut ctx = quick_context();
+    assert_eq!(
+        eval(&mut ctx, "pick({ kind: 'replay', favorite: true, marked: false })"),
+        "replay-fav-marked"
+    );
+    assert_eq!(
+        eval(&mut ctx, "pick({ kind: 'session', favorite: false, marked: true })"),
+        "session-marked"
+    );
+    assert_eq!(
+        eval(&mut ctx, "pick({ kind: 'all', favorite: true, marked: true })"),
+        "replay-fav-marked,trim-fav-marked"
+    );
+    assert_eq!(eval(&mut ctx, "pick({ kind: 'trim', favorite: false, marked: false })"), "trim-fav-marked");
+    assert_eq!(eval(&mut ctx, "pick({ kind: 'replay', favorite: false, marked: true })"), "replay-fav-marked");
+    assert_eq!(eval(&mut ctx, "pick({ kind: 'session', favorite: true, marked: true })"), "");
+}
+
+#[test]
+fn the_groups_kind_only_shows_clips_inside_a_group_and_still_honors_toggles() {
+    let mut ctx = quick_context();
+    assert_eq!(eval(&mut ctx, "pick({ kind: 'group', favorite: false, marked: false })"), "");
+    assert_eq!(
+        eval(&mut ctx, "pick({ kind: 'group', favorite: true, marked: false }, { inGroup: true })"),
+        "replay-fav-marked,session-fav,trim-fav-marked"
+    );
+}
+
+#[test]
+fn chips_set_the_kind_but_toggle_favorites_and_markers_independently() {
+    let mut ctx = quick_context();
+    let steps = r#"
+      let s = GallerySearchCore.initialQuickFilters();
+      s = GallerySearchCore.applyQuickChip(s, 'favorite');
+      s = GallerySearchCore.applyQuickChip(s, 'replay');
+      s = GallerySearchCore.applyQuickChip(s, 'marked');
+      const combined = JSON.stringify(s);
+      s = GallerySearchCore.applyQuickChip(s, 'session');
+      const switched = JSON.stringify(s);
+      s = GallerySearchCore.applyQuickChip(s, 'favorite');
+      const unfavorited = JSON.stringify(s);
+      s = GallerySearchCore.applyQuickChip(s, 'all');
+      [combined, switched, unfavorited, JSON.stringify(s)].join('\n');
+    "#;
+    assert_eq!(
+        eval(&mut ctx, steps),
+        [
+            r#"{"kind":"replay","favorite":true,"marked":true}"#,
+            r#"{"kind":"session","favorite":true,"marked":true}"#,
+            r#"{"kind":"session","favorite":false,"marked":true}"#,
+            r#"{"kind":"all","favorite":false,"marked":true}"#,
+        ]
+        .join("\n")
+    );
+    assert_eq!(
+        eval(&mut ctx, "JSON.stringify(GallerySearchCore.applyQuickChip({ kind: 'trim', favorite: false, marked: false }, 'unknown'))"),
+        r#"{"kind":"trim","favorite":false,"marked":false}"#
+    );
+}
+
+#[test]
+fn active_filters_are_named_for_the_empty_state() {
+    let mut ctx = quick_context();
+    assert_eq!(
+        eval_json(
+            &mut ctx,
+            "GallerySearchCore.describeQuickFilters({ kind: 'replay', favorite: true, marked: true }, { search: 'mirage', token: 'Map: Mirage' })"
+        ),
+        r#"["Replays","Favorites","Has markers","Map: Mirage","“mirage”"]"#
+    );
+    assert_eq!(
+        eval_json(&mut ctx, "GallerySearchCore.describeQuickFilters(GallerySearchCore.initialQuickFilters(), {})"),
+        "[]"
+    );
+    assert_eq!(
+        eval_json(&mut ctx, "GallerySearchCore.describeQuickFilters({ kind: 'group', favorite: false, marked: false }, { search: '  ' })"),
+        r#"["Groups"]"#
+    );
+    assert_eq!(
+        eval(&mut ctx, "GallerySearchCore.hasActiveQuickFilters({ kind: 'all', favorite: false, marked: true })"),
+        "true"
+    );
+    assert_eq!(
+        eval(&mut ctx, "GallerySearchCore.hasActiveQuickFilters(GallerySearchCore.initialQuickFilters())"),
+        "false"
+    );
+}
+
+#[test]
+fn search_placeholder_stays_game_neutral_and_borrows_installed_facet_names() {
+    let mut ctx = context();
+    assert_eq!(eval(&mut ctx, "GallerySearchCore.searchPlaceholder()"), "Search clips, games…");
+    eval(
+        &mut ctx,
+        &format!("GallerySearchCore.setRegistry(GallerySearchCore.buildRegistry([{CS2_PLUGIN_JSON}, {LEAGUE_PLUGIN_JSON}], []))"),
+    );
+    assert_eq!(
+        eval(&mut ctx, "GallerySearchCore.searchPlaceholder()"),
+        "Search clips, games, map, team…"
+    );
+}

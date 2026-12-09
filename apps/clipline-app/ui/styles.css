@@ -3439,6 +3439,8 @@ button.primary.settings-save-glow::after {
   background: var(--field);
 }
 .gallery-search-field:focus-within { border-color: var(--line-strong); }
+/* Browser-default placeholder grey is ~4.0:1 on the field; the muted token clears 4.5:1. */
+#gallery-search::placeholder { color: var(--muted); opacity: 1; }
 .gallery-search-field input {
   flex: 1 1 72px;
   width: auto;
@@ -3664,6 +3666,12 @@ button.primary.settings-save-glow::after {
 .gallery-group-head::after { content: ""; flex: 1 1 auto; height: 1px; background: var(--line); }
 .gallery-group-head .gcount { letter-spacing: 0; text-transform: none; font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
 .gallery-empty { grid-column: 1 / -1; padding: 50px 20px; text-align: center; color: var(--muted); }
+.gallery-empty-text { margin: 0; }
+.gallery-empty-action {
+  margin-top: 14px; height: 30px; padding: 0 14px; border-radius: 999px;
+  border: 1px solid var(--line-strong); background: var(--panel-2); color: var(--text); font-size: 12.5px;
+}
+.gallery-empty-action:hover { border-color: var(--accent); }
 .gallery-empty.cloud-error {
   padding: 12px 14px;
   text-align: left;

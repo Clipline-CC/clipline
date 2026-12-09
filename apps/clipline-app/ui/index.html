@@ -90,7 +90,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
             <div class="gallery-search-field" id="gallery-search-field">
               <div id="gallery-search-tokens" class="gallery-search-tokens" hidden></div>
-              <input id="gallery-search" type="text" placeholder="Search clips, champions…" spellcheck="false" autocomplete="off" />
+              <input id="gallery-search" type="text" placeholder="Search clips and games…" aria-label="Search clips" spellcheck="false" autocomplete="off" />
             </div>
             <div id="gallery-search-menu" class="gallery-search-menu" hidden role="listbox"></div>
           </div>
@@ -110,15 +110,15 @@
         </header>
         <div id="gallery-filter" class="gallery-filter">
           <div class="gallery-filter-row">
-            <div class="gallery-filter-chips">
-              <button class="g-chip on" data-filter="all" type="button">All</button>
-              <button class="g-chip" data-filter="replay" type="button"><span class="g-dot" style="background:var(--accent)"></span>Replays</button>
-              <button class="g-chip" data-filter="session" type="button"><span class="g-dot" style="background:var(--session)"></span>Sessions</button>
-              <button class="g-chip" data-filter="trim" type="button"><span class="g-dot" style="background:var(--ok)"></span>Trims</button>
-              <button class="g-chip" data-filter="favorite" type="button"><span class="g-dot" style="background:var(--favorite)"></span>Favorites</button>
-              <span class="g-sep"></span>
-              <button class="g-chip" data-filter="group" type="button">Groups</button>
-              <button class="g-chip" data-filter="marked" type="button">Has markers</button>
+            <div class="gallery-filter-chips" role="group" aria-label="Filter clips">
+              <button class="g-chip on" data-filter="all" type="button" aria-pressed="true">All</button>
+              <button class="g-chip" data-filter="replay" type="button" aria-pressed="false"><span class="g-dot" style="background:var(--accent)"></span>Replays</button>
+              <button class="g-chip" data-filter="session" type="button" aria-pressed="false"><span class="g-dot" style="background:var(--session)"></span>Sessions</button>
+              <button class="g-chip" data-filter="trim" type="button" aria-pressed="false"><span class="g-dot" style="background:var(--ok)"></span>Trims</button>
+              <button class="g-chip" data-filter="group" type="button" aria-pressed="false">Groups</button>
+              <span class="g-sep" aria-hidden="true"></span>
+              <button class="g-chip" data-filter="favorite" type="button" aria-pressed="false"><span class="g-dot" style="background:var(--favorite)"></span>Favorites</button>
+              <button class="g-chip" data-filter="marked" type="button" aria-pressed="false">Has markers</button>
             </div>
             <div class="gallery-filter-actions">
               <button id="gallery-select-toggle" class="gallery-select-toggle" type="button" hidden>Select multiple</button>

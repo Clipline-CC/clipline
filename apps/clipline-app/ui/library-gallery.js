@@ -117,6 +117,8 @@ function syncGallerySearchFacets() {
     }
   }
   renderGallerySearchToken();
+  const input = $("gallery-search");
+  if (input) input.placeholder = GallerySearchCore.searchPlaceholder();
 }
 
 function renderGallerySearchToken() {
@@ -410,12 +412,11 @@ function filterGalleryClips(clips, { groupName = "" } = {}) {
   const items = [];
   let maxModifiedUnix = 0;
   for (const c of clips) {
-    if (galleryFilter === "group" && !groupName) continue;
-    const kind = clipKind(c);
-    if ((galleryFilter === "replay" || galleryFilter === "session" || galleryFilter === "trim")
-      && kind !== galleryFilter) continue;
-    if (galleryFilter === "favorite" && !c.favorite) continue;
-    if (galleryFilter === "marked" && !galleryClipMarkerCount(c)) continue;
+    if (!GallerySearchCore.clipPassesQuickFilters(c, galleryFilters, {
+      inGroup: Boolean(groupName),
+      kindOf: clipKind,
+      markerCount: galleryClipMarkerCount,
+    })) continue;
     if (typeof gallerySearchToken !== "undefined" && gallerySearchToken && gallerySearchToken.value) {
       if (!GallerySearchCore.clipMatchesFacet(c, gallerySearchToken)) continue;
     }
@@ -583,6 +584,56 @@ function beginBoundedGalleryRender() {
   posterObserver = createGalleryPosterObserver();
 }
 
+// Empty and no-match messages share one shape: a sentence plus, when there is
+// something to do about it, a single recovery button.
+function galleryEmptyState(message, { action = "", id = "", onAction = null } = {}) {
+  const empty = document.createElement("div");
+  empty.className = "gallery-empty";
+  empty.setAttribute("role", "status");
+  const text = document.createElement("p");
+  text.className = "gallery-empty-text";
+  text.textContent = message;
+  empty.appendChild(text);
+  if (action && onAction) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "gallery-empty-action";
+    if (id) button.id = id;
+    button.textContent = action;
+    button.addEventListener("click", onAction);
+    empty.appendChild(button);
+  }
+  return empty;
+}
+
+function syncGalleryFilterChips() {
+  for (const chip of document.querySelectorAll("#gallery-filter .g-chip")) {
+    const key = chip.dataset.filter;
+    const on = key === galleryFilters.kind || galleryFilters[key] === true;
+    chip.classList.toggle("on", on);
+    chip.setAttribute("aria-pressed", String(on));
+  }
+}
+
+function setGalleryQuickFilter(chip) {
+  galleryFilters = GallerySearchCore.applyQuickChip(galleryFilters, chip);
+  syncGalleryFilterChips();
+  renderClips();
+}
+
+// Resets every narrowing control: kind chip, toggles, facet token and free text.
+function clearGalleryFilters() {
+  galleryFilters = GallerySearchCore.initialQuickFilters();
+  gallerySearchToken = null;
+  gallerySearch = "";
+  const input = $("gallery-search");
+  if (input) input.value = "";
+  hideGallerySearchMenu();
+  syncGalleryFilterChips();
+  renderGallerySearchToken();
+  renderClips();
+}
+
 function renderClips() {
   clearTimeout(gallerySearchRenderTimer);
   gallerySearchRenderTimer = 0;
@@ -638,7 +689,7 @@ function renderClips() {
   const lastItems = lastGroup && lastGroup.clips || [];
   const tokenId = GallerySearchCore.tokenIdentity(gallerySearchToken);
   const identity = groupedGalleryIdentity(
-    `local|${galleryFilter}|${tokenId}|${gallerySort}|${galleryGroup}|${gallerySearch}|${libraryGroups.map((group) => `${group.name}:${group.members.map((clip) => clip.group.order).join(",")}`).join("|")}`,
+    `local|${JSON.stringify(galleryFilters)}|${tokenId}|${gallerySort}|${galleryGroup}|${gallerySearch}|${libraryGroups.map((group) => `${group.name}:${group.members.map((clip) => clip.group.order).join(",")}`).join("|")}`,
     items.length,
     firstItems[0],
     lastItems[lastItems.length - 1],
@@ -651,7 +702,7 @@ function renderClips() {
   const page = GalleryWindowCore.windowGroups(groups, galleryPageState);
   syncGalleryPagination(page);
   const visibleClips = GalleryWindowCore.countLocalClips(filtered, matchingGroups);
-  $("gallery-count").textContent = galleryFilter === "group"
+  $("gallery-count").textContent = galleryFilters.kind === "group"
     ? `${libraryGroups.length} of ${allLibraryGroups.length} group${allLibraryGroups.length === 1 ? "" : "s"}`
     : totalClips ? `${visibleClips} of ${totalClips}` : "";
   if (!clipsCache.length) {
@@ -662,10 +713,16 @@ function renderClips() {
     return;
   }
   if (!filtered.length && !libraryGroups.length) {
-    const empty = document.createElement("div");
-    empty.className = "gallery-empty";
-    empty.textContent = "No clips match those filters.";
-    root.appendChild(empty);
+    const names = GallerySearchCore.describeQuickFilters(galleryFilters, {
+      search: $("gallery-search").value,
+      token: gallerySearchToken && gallerySearchToken.value
+        ? GallerySearchCore.chipText(gallerySearchToken.id || gallerySearchToken.key, gallerySearchToken.value)
+        : "",
+    });
+    root.appendChild(galleryEmptyState(
+      names.length ? `No clips match ${names.join(" + ")}.` : "No clips match.",
+      { action: "Clear filters", id: "gallery-clear-filters", onAction: clearGalleryFilters },
+    ));
     return;
   }
   for (const group of page.groups) {
@@ -736,17 +793,20 @@ function renderCloudClips() {
     if (!entries.length) return;
   }
   if (!entries.length) {
-    const empty = document.createElement("div");
-    empty.className = "gallery-empty";
-    empty.textContent = cloudConnected() ? "No cloud clips yet." : "Not connected to Clipline Cloud.";
-    root.appendChild(empty);
+    root.appendChild(cloudConnected()
+      ? galleryEmptyState("No cloud clips yet.")
+      : galleryEmptyState("Not connected to Clipline Cloud.", {
+        action: "Open Cloud settings",
+        id: "gallery-open-cloud-settings",
+        onAction: openCloudSettings,
+      }));
     return;
   }
   if (!filtered.length) {
-    const empty = document.createElement("div");
-    empty.className = "gallery-empty";
-    empty.textContent = "No cloud clips match that search.";
-    root.appendChild(empty);
+    root.appendChild(galleryEmptyState(
+      `No cloud clips match \u201c${$("gallery-search").value.trim()}\u201d.`,
+      { action: "Clear search", id: "gallery-clear-filters", onAction: clearGalleryFilters },
+    ));
     return;
   }
   for (const entry of page.items) {

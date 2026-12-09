@@ -36,7 +36,7 @@ fn split_gallery_sorts_and_paginates_groups_with_clips() {
     let mut ctx = context();
     ctx.eval(Source::from_bytes(
         r#"
-        var galleryFilter = 'all', gallerySearchToken = null, gallerySearch = '';
+        var galleryFilters = GallerySearchCore.initialQuickFilters(), gallerySearchToken = null, gallerySearch = '';
         var gallerySort = 'marks', galleryGroup = 'game';
         function clipMarkers(c) { return c.markers || []; }
         clipsCache = [
@@ -117,7 +117,7 @@ fn grouped_gallery_filters_members_by_dynamic_plugin_facet() {
     let mut ctx = context();
     ctx.eval(Source::from_bytes(
         r#"
-        var galleryFilter = 'all', gallerySearch = '';
+        var galleryFilters = GallerySearchCore.initialQuickFilters(), gallerySearch = '';
         var gallerySort = 'new', galleryGroup = 'game';
         function clipMarkers(c) { return c.markers || []; }
         clipsCache = [
@@ -164,7 +164,7 @@ fn summary_only_plugin_marker_counts_affect_group_and_clip_sort_order() {
     let mut ctx = context();
     ctx.eval(Source::from_bytes(
         r#"
-        var galleryFilter = 'all', gallerySearchToken = null, gallerySearch = '';
+        var galleryFilters = GallerySearchCore.initialQuickFilters(), gallerySearchToken = null, gallerySearch = '';
         var gallerySort = 'marks', galleryGroup = 'game';
         function clipMarkers(c) { return c.markers || []; }
         function clipMarkerCount(c) {

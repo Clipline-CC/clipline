@@ -512,10 +512,7 @@ $("gallery-sort").addEventListener("change", (ev) => { gallerySort = ev.target.v
 $("gallery-group").addEventListener("change", (ev) => { galleryGroup = ev.target.value; renderClips(); });
 $("gallery-filter").addEventListener("click", (ev) => {
   const chip = ev.target.closest(".g-chip");
-  if (!chip) return;
-  galleryFilter = chip.dataset.filter;
-  for (const c of $("gallery-filter").querySelectorAll(".g-chip")) c.classList.toggle("on", c === chip);
-  renderClips();
+  if (chip) setGalleryQuickFilter(chip.dataset.filter);
 });
 $("rail-status").addEventListener("click", toggleSessionRecording);
 $("rail-game").addEventListener("click", toggleRecording);

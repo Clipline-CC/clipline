@@ -6027,6 +6027,7 @@ fn account_switch_clears_only_stale_upload_deck_status() {
                     var PlayerCore = {};
                     var WindowLifecycleCore = {initialState() { return {}; }};
                     var GalleryWindowCore = {initialState() { return {}; }};
+                    var GallerySearchCore = {initialQuickFilters() { return {}; }};
                     var WindowPickerCore = {initial() { return {}; }};
                     "#,
                 ))
@@ -7332,7 +7333,7 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
         "only group members and the selected current compilation should be hidden"
     );
     let filter_chips = html
-        .split("<div class=\"gallery-filter-chips\">")
+        .split("<div class=\"gallery-filter-chips\" role=\"group\" aria-label=\"Filter clips\">")
         .nth(1)
         .and_then(|rest| rest.split("</div>").next())
         .expect("gallery filter chips");
@@ -7340,8 +7341,8 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
     let groups_filter = filter_chips.find("data-filter=\"group\"").expect("Groups filter");
     let markers_filter = filter_chips.find("data-filter=\"marked\"").expect("Has markers filter");
     assert!(
-        separator < groups_filter && groups_filter < markers_filter,
-        "Groups must sit beside Has markers on the right side of the filter divider"
+        groups_filter < separator && separator < markers_filter,
+        "Groups is a single-select kind left of the divider; Favorites/Has markers are toggles right of it"
     );
     assert!(
         !js.contains("function renderGroupCards")
@@ -7980,7 +7981,7 @@ fn favorites_are_guarded_across_review_gallery_and_context_menu() {
         "review must hide the favorite button for cloud-only clips, reflect the flag, and patch the cache after toggling"
     );
     assert!(
-        library.contains(r#"galleryFilter === "favorite" && !c.favorite"#)
+        library.contains("GallerySearchCore.clipPassesQuickFilters(c, galleryFilters")
             && library.contains("card-fav-toggle")
             && library.contains("toggleClipFavorite(c)")
             && library.contains("clip.favorite ? \"Remove from favorites\" : \"Add to favorites\""),
@@ -8403,7 +8404,7 @@ fn plugin_status_replay_awaits_listener_before_frontend_ready_and_review_loads_d
     assert!(
         app_core.contains("function clipMarkerCount(")
             && app_core.contains("clip.plugin_summary.marker_count")
-            && gallery.contains(r#"galleryFilter === "marked" && !galleryClipMarkerCount(c)"#)
+            && gallery.contains("markerCount: galleryClipMarkerCount")
             && gallery.contains("galleryClipMarkerCount(member)"),
         "Library Marked filter and sort must include plugin_summary.marker_count before Review opens"
     );
@@ -11022,4 +11023,37 @@ fn gallery_recent_arrangement_uses_calendar_buckets() {
     let gallery = read_ui_js("library-gallery.js");
     assert!(js_function_body(&gallery, "gallerySmartGroups").contains("GalleryDateCore.buckets(clips)"));
     assert!(!gallery.contains("Earlier this week"));
+}
+
+#[test]
+fn gallery_quick_filters_combine_and_empty_states_offer_recovery() {
+    let html = index_html();
+    for required in [
+        "class=\"gallery-filter-chips\" role=\"group\" aria-label=\"Filter clips\"",
+        "data-filter=\"favorite\" type=\"button\" aria-pressed=\"false\"",
+        "data-filter=\"marked\" type=\"button\" aria-pressed=\"false\"",
+        "aria-label=\"Search clips\"",
+    ] {
+        assert!(html.contains(required), "missing {required}");
+    }
+    assert!(!html.contains("champions"), "search copy must stay game-neutral");
+    let gallery = read_ui_js("library-gallery.js");
+    let main = read_ui_js("main.js");
+    assert!(main.contains("setGalleryQuickFilter(chip.dataset.filter)"));
+    let apply = js_function_body(&gallery, "setGalleryQuickFilter");
+    assert!(apply.contains("GallerySearchCore.applyQuickChip(galleryFilters, chip)"));
+    let clear = js_function_body(&gallery, "clearGalleryFilters");
+    for required in [
+        "GallerySearchCore.initialQuickFilters()",
+        "gallerySearchToken = null",
+        "input.value = \"\"",
+    ] {
+        assert!(clear.contains(required), "clearGalleryFilters must reset {required}");
+    }
+    let render = js_function_body(&gallery, "renderClips");
+    assert!(render.contains("GallerySearchCore.describeQuickFilters(galleryFilters"));
+    assert!(render.contains("id: \"gallery-clear-filters\""));
+    let cloud = js_function_body(&gallery, "renderCloudClips");
+    assert!(cloud.contains("onAction: openCloudSettings"));
+    assert!(read_ui_js("settings.js").contains("function openCloudSettings()"));
 }

@@ -117,7 +117,8 @@ var localClipsRequestGate = CloudCore.createRequestGate();
 var railProfileAvatarKey = "";
 var railProfileAvatarRequest = 0;
 var railCaptureTargetIconKey = "";
-var galleryFilter = "all";
+// Kind chip + the Favorites / Has markers toggles (see GallerySearchCore).
+var galleryFilters = GallerySearchCore.initialQuickFilters();
 var gallerySearchToken = null;
 var gallerySearchPresentKey = "";
 var gallerySearchMenuIndex = 0;
