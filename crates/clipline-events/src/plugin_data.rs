@@ -1115,6 +1115,17 @@ fn enforce_count_caps(data: &mut PluginDataV1, budget: &PluginDataBudget) -> boo
 }
 
 fn shed_next_plugin_item(data: &mut PluginDataV1) -> bool {
+    if !data.images.is_empty() {
+        // Optional artwork degrades cleanly to glyphs; shed images before
+        // deleting gameplay markers so artwork bloat never displaces events.
+        let batch = (data.images.len() / 4).max(1);
+        for _ in 0..batch {
+            if data.images.pop_last().is_none() {
+                break;
+            }
+        }
+        return true;
+    }
     if let Some(idx) = lowest_priority_marker_index(&data.markers) {
         // Shed in batches when large so fitting converges quickly without O(n^2) serialization.
         let batch = (data.markers.len() / 8).max(1);
@@ -2089,5 +2100,80 @@ mod tests {
         assert_eq!(clip.selected_audio_track_ids, Some(Vec::new()));
         assert_eq!(clip.bookmarks, vec![ClipBookmark { t_s: 4.5 }]);
         assert!(serde_json::to_vec_pretty(&clip).unwrap().len() <= tight_budget.max_total_sidecar_bytes);
+    }
+
+    #[test]
+    fn budget_fitting_sheds_optional_images_before_deleting_markers() {
+        let mut images = BTreeMap::new();
+        let mut markers = Vec::new();
+        for i in 0..6 {
+            let key = format!("img_{i:02}");
+            images.insert(key.clone(), format!("https://cdn.example.com/{}/icon.png", "a".repeat(200)));
+            markers.push(PluginMarker {
+                id: format!("m-{i}"),
+                t_s: i as f64 + 1.0,
+                kind: "kill".into(),
+                label_override: None,
+                actor: Some("Me".into()),
+                target: Some("Enemy".into()),
+                image_key: Some(key),
+                target_image_key: None,
+                allegiance: Some(MarkerAllegiance::Friendly),
+                badges: Vec::new(),
+                importance: 5,
+                involves_local_player: true,
+                estimated: false,
+                extra: BTreeMap::new(),
+            });
+        }
+        let v1 = PluginDataV1 {
+            schema_version: PLUGIN_DATA_SCHEMA_VERSION_V1,
+            game_key: "cs2".into(),
+            game_name: "Counter-Strike 2".into(),
+            producer_id: "cs2".into(),
+            producer_version: "1.0.0".into(),
+            partial: false,
+            kinds: BTreeMap::from([("kill".into(), kill_kind())]),
+            images,
+            markers,
+            intervals: Vec::new(),
+            metadata_groups: Vec::new(),
+            card: None,
+            facets: Vec::new(),
+            recording_start_unix_ms: None,
+            match_id: None,
+            extra: BTreeMap::new(),
+        };
+        let mut without_images = v1.clone();
+        without_images.images.clear();
+        without_images.partial = true;
+        let bytes_without_images = encode_plugin_data_v1(&without_images).unwrap().get().len();
+        let bytes_with_images = encode_plugin_data_v1(&v1).unwrap().get().len();
+        assert!(bytes_with_images > bytes_without_images + 1000);
+
+        let mut clip = ClipMarkers {
+            recording_start_s: 0.0,
+            duration_s: 10.0,
+            player_summary: None,
+            audio_tracks: Vec::new(),
+            selected_audio_track_ids: None,
+            plays: Vec::new(),
+            markers: Vec::new(),
+            bookmarks: Vec::new(),
+            plugin_data: Some(encode_plugin_data_v1(&v1).unwrap()),
+        };
+
+        // Budget fits all 6 markers + partial artwork, but not all 6 long image URLs.
+        let budget = PluginDataBudget {
+            max_plugin_bytes: bytes_without_images + 500,
+            ..PluginDataBudget::default()
+        };
+        assert!(fit_plugin_data_to_budget(&mut clip, &budget).unwrap());
+        let ParsedPluginData::V1(fitted) = parse_plugin_data(clip.plugin_data.as_deref()) else {
+            panic!("expected V1 plugin_data");
+        };
+        assert!(fitted.partial);
+        assert_eq!(fitted.markers.len(), 6, "artwork pressure must not drop any markers");
+        assert!(fitted.images.len() < 6, "optional images should be shed first");
     }
 }
