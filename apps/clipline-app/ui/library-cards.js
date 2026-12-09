@@ -351,6 +351,33 @@ function clipCardFallbackTitle(clip) {
   return formatClipTitle(when.getMonth(), when.getDate(), when.getHours(), when.getMinutes());
 }
 
+function clipCardDuration(clip) {
+  return Number.isFinite(clip.duration_s)
+    ? clip.duration_s
+    : (clip.markers ? clip.markers.duration_s : NaN);
+}
+
+// One title rule for every surface that names a clip (card, delete dialog).
+function resolveClipCardTitle(clip, {
+  kind = clipKind(clip),
+  cardPreview = null,
+  duration = clipCardDuration(clip),
+} = {}) {
+  const fallbackTitle = clipCardFallbackTitle(clip);
+  const preview = cardPreview || clipGalleryCardPreview(clip, kind, fallbackTitle);
+  return GalleryCardCore.cardTitle({
+    customTitle: clip.title,
+    nameStem: PresentationCore.clipNameStem(clip.name),
+    previewTitle: preview.title,
+    titleSource: preview.titleSource,
+    fallbackTitle,
+    kind,
+    durationS: duration,
+    playerSummary: clip.markers && clip.markers.player_summary,
+    pluginSummary: clip.plugin_summary,
+  });
+}
+
 function clipCard(c) {
   const el = document.createElement("article");
   const selected = selectedClipPaths.has(GalleryWindowCore.clipPathKey(c.path));
@@ -358,7 +385,6 @@ function clipCard(c) {
     + (currentClip && currentClip.path === c.path ? " active" : "")
     + (selected ? " selected" : "");
   el.dataset.clipPath = c.path;
-  el.title = clipDisplayTitle(c) || c.name;
   const cloudRecord = clipCloudRecord(c);
   const uploadBusy = cloudRecord
     && ["queued", "uploading", "processing", "retrying"].includes(cloudRecord.upload_status);
@@ -366,13 +392,13 @@ function clipCard(c) {
   const kind = clipKind(c);
   const markers = clipMarkers(c);
   const presentation = pluginPresentationForClip(c);
-  const duration = Number.isFinite(c.duration_s)
-    ? c.duration_s
-    : (c.markers ? c.markers.duration_s : NaN);
+  const duration = clipCardDuration(c);
   const fallbackTitle = clipCardFallbackTitle(c);
   const cardPreview = clipGalleryCardPreview(c, kind, fallbackTitle);
-  const cardTitleUsesSummary = cardPreview.titleSource === "summary";
-  const cardTitle = cardPreview.title || fallbackTitle;
+  const titleInfo = resolveClipCardTitle(c, { kind, cardPreview, duration });
+  const cardTitleUsesSummary = cardPreview.titleSource === "summary" && titleInfo.source !== "custom";
+  const cardTitle = titleInfo.title;
+  el.title = cardTitle;
 
   // Thumbnail: gradient placeholder + lazily-loaded poster, with the kind chip,
   // a hover delete, a play glyph, the duration, and marker ticks layered on.
@@ -487,14 +513,22 @@ function clipCard(c) {
   const info = document.createElement("div");
   info.className = "card-sub";
   const digest = markerDigest(markers, presentation);
-  const infoParts = libraryItemMeta(duration, c.size_mb, c.modified_unix);
+  // Line 2 opens with the time so truncation only ever eats the tail.
+  const infoParts = [];
+  if (Number.isFinite(duration)) infoParts.push(fmtDur(duration));
+  if (Number.isFinite(Number(c.size_mb))) infoParts.push(fmtMegabytes(Number(c.size_mb)));
   if (c.game && c.game.queue && c.game.queue.label) infoParts.push(c.game.queue.label);
   if (cardPreview.facets && cardPreview.facets.length) {
     for (const facet of cardPreview.facets.slice(0, 2)) infoParts.push(facet.valueLabel);
   }
+  if (titleInfo.source === "champion") infoParts.push(GalleryCardCore.csPerMin(c.markers.player_summary));
   if (cardPreview.summary && c.plugin_summary) infoParts.push(cardPreview.summary);
   else if (!cardPreview.summary && digest) infoParts.push(digest);
-  info.textContent = infoParts.join(" · ");
+  info.textContent = GalleryCardCore.metaLine({
+    time: GalleryCardCore.timeLabel(c.modified_unix),
+    title: cardTitle,
+    parts: infoParts,
+  });
 
   meta.append(nameRow, info);
   if (cardPreview.summary && !cardTitleUsesSummary) {

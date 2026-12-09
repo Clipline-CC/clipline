@@ -44,6 +44,7 @@ const APP_UI_JS: &[&str] = &[
     "cloud-core.js",
     "gallery-window-core.js",
     "gallery-search-core.js",
+    "gallery-card-core.js",
     "window-lifecycle-core.js",
     "support-core.js",
     "app-core.js",
@@ -2522,10 +2523,9 @@ fn review_player_owns_all_controls() {
             && player_core_js().contains("const markerRailConfig =")
             && main_js().contains("detail.className = \"game-meta\"")
             && main_js().contains("if (cardPreview.summary && !cardTitleUsesSummary)")
-            && main_js().contains(
-                "const infoParts = libraryItemMeta(duration, c.size_mb, c.modified_unix)"
-            )
-            && main_js().contains("if (!cardPreview.summary && digest) infoParts.push(digest)")
+            && main_js().contains("const titleInfo = resolveClipCardTitle(c, { kind, cardPreview, duration })")
+            && main_js().contains("time: GalleryCardCore.timeLabel(c.modified_unix)")
+            && main_js().contains("else if (!cardPreview.summary && digest) infoParts.push(digest)")
             && !main_js().contains("LEAGUE_OF_LEGENDS_ID")
             && !main_js().contains("isLeagueClip")
             && !main_js().contains("function renderGamePanel")
@@ -7361,7 +7361,7 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
     for required in [
         "group.size_mb = group.members.reduce",
         "libraryItemMeta(group.duration_s, group.size_mb, group.modified_unix)",
-        "libraryItemMeta(duration, c.size_mb, c.modified_unix)",
+        "GalleryCardCore.timeLabel(c.modified_unix)",
     ] {
         assert!(
             js.contains(required),
@@ -10417,6 +10417,7 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
         "cloud-core.js",
         "gallery-window-core.js",
         "gallery-search-core.js",
+        "gallery-card-core.js",
         "window-lifecycle-core.js",
         "support-core.js",
         "window-picker-core.js",

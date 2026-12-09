@@ -112,8 +112,7 @@ function confirmDeleteDialog(title, { detail = "", clip = null, favoriteCount = 
     const favorite = $("confirm-favorite");
     titleEl.textContent = title;
     if (clip) {
-      const fallback = clipCardFallbackTitle(clip);
-      detail = clipGalleryCardPreview(clip, clipKind(clip), fallback).title || fallback;
+      detail = resolveClipCardTitle(clip).title;
       const poster = document.createElement("div");
       poster.className = "card-thumb";
       poster.style.cssText = thumbGradient(clip);
