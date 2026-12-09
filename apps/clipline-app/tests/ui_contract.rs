@@ -2038,7 +2038,6 @@ fn review_player_owns_all_controls() {
         "id=\"cloud-connection-status\"",
         "id=\"cloud-default-visibility\"",
         "id=\"cloud-delete-local-after-upload\"",
-        "id=\"cloud-auto-upload-rules\"",
         "data-tab=\"games\"",
         "data-section=\"games\"",
         "id=\"set-games-auto-detect\"",
@@ -2244,7 +2243,9 @@ fn review_player_owns_all_controls() {
             && main_js().contains("upload_clip_to_cloud")
             && main_js().contains("function openUploadDialog(clip)")
             && main_js().contains("title: request.title || clipUploadDefaultTitle(clip)")
-            && main_js().contains("visibility: request.visibility || cloudSettings().default_visibility || \"private\"")
+            && main_js().contains("visibility: request.visibility || cloudSettings().default_visibility || DEFAULT_UPLOAD_VISIBILITY")
+            && main_js().contains("const DEFAULT_UPLOAD_VISIBILITY = \"unlisted\"")
+            && !html.contains("id=\"cloud-auto-upload-rules\"")
             && html.contains("id=\"upload-dialog\"")
             && html.contains("id=\"upload-title\"")
             && html.contains("id=\"upload-description\"")

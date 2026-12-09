@@ -11,9 +11,8 @@ function fillCloudSettings(cloud) {
   $("cloud-host-url").value = connected ? "" : cloud.host_url || "";
   $("cloud-username").value = connected ? "" : cloud.connected_username || "";
   $("cloud-password").value = "";
-  $("cloud-default-visibility").value = cloud.default_visibility || "private";
+  $("cloud-default-visibility").value = cloud.default_visibility || DEFAULT_UPLOAD_VISIBILITY;
   $("cloud-delete-local-after-upload").checked = !!cloud.delete_local_after_upload;
-  $("cloud-auto-upload-rules").checked = false;
   syncCloudHttpWarning();
   const displayName = cloudDisplayName(cloud);
   $("cloud-connection-status").textContent = connected
@@ -187,9 +186,8 @@ function readCloudSettings() {
     : defaultCloudSettings();
   return {
     ...existing,
-    default_visibility: $("cloud-default-visibility").value || "private",
+    default_visibility: $("cloud-default-visibility").value || DEFAULT_UPLOAD_VISIBILITY,
     delete_local_after_upload: $("cloud-delete-local-after-upload").checked,
-    auto_upload_rules: false,
     uploads: { ...(existing.uploads || {}) },
   };
 }
@@ -723,7 +721,7 @@ function openUploadDialog(clip) {
   }
   $("upload-title").value = clipUploadDefaultTitle(clip);
   $("upload-description").value = "";
-  $("upload-visibility").value = cloudSettings().default_visibility || "private";
+  $("upload-visibility").value = cloudSettings().default_visibility || DEFAULT_UPLOAD_VISIBILITY;
   $("upload-dialog-status").textContent = "";
   $("upload-confirm").disabled = false;
   $("upload-cancel").disabled = false;
@@ -790,7 +788,7 @@ async function uploadClipToCloud(clip, request = {}) {
     const result = await invoke("upload_clip_to_cloud", {
       request: {
         path: clip.path,
-        visibility: request.visibility || cloudSettings().default_visibility || "private",
+        visibility: request.visibility || cloudSettings().default_visibility || DEFAULT_UPLOAD_VISIBILITY,
         title: request.title || clipUploadDefaultTitle(clip),
         description: request.description || null,
         audioTrackIds: request.audioTrackIds || null,

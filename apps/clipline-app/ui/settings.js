@@ -581,6 +581,8 @@ function defaultGameSettings() {
   };
 }
 
+const DEFAULT_UPLOAD_VISIBILITY = "unlisted";
+
 function defaultCloudSettings() {
   return {
     host_url: "",
@@ -589,7 +591,7 @@ function defaultCloudSettings() {
     connected_username: null,
     connected_display_name: null,
     credential_target: null,
-    default_visibility: "private",
+    default_visibility: DEFAULT_UPLOAD_VISIBILITY,
     delete_local_after_upload: false,
     auto_upload_rules: false,
     uploads: {},
