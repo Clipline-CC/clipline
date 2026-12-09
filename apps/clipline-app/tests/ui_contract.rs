@@ -45,6 +45,7 @@ const APP_UI_JS: &[&str] = &[
     "gallery-window-core.js",
     "gallery-search-core.js",
     "gallery-card-core.js",
+    "gallery-date-core.js",
     "window-lifecycle-core.js",
     "support-core.js",
     "app-core.js",
@@ -10418,6 +10419,7 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
         "gallery-window-core.js",
         "gallery-search-core.js",
         "gallery-card-core.js",
+        "gallery-date-core.js",
         "window-lifecycle-core.js",
         "support-core.js",
         "window-picker-core.js",
@@ -11009,4 +11011,15 @@ fn plugin_log_source_tab_requires_explicit_confirmation_and_displays_plain_text(
         confirmed.textContent === "Not configured" && clear.disabled &&
             invoked[2][0] === "plugin_log_source_clear"
     "#)).unwrap().as_boolean(), Some(true));
+}
+
+#[test]
+fn gallery_recent_arrangement_uses_calendar_buckets() {
+    let html = index_html();
+    let date_core = html.find("src=\"gallery-date-core.js\"").expect("date core script");
+    let app_core = html.find("src=\"app-core.js\"").unwrap();
+    assert!(date_core < app_core, "pure date core loads before controllers");
+    let gallery = read_ui_js("library-gallery.js");
+    assert!(js_function_body(&gallery, "gallerySmartGroups").contains("GalleryDateCore.buckets(clips)"));
+    assert!(!gallery.contains("Earlier this week"));
 }

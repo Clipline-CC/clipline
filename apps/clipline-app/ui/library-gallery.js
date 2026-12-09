@@ -484,22 +484,11 @@ function galleryGameGroups(clips) {
   return bucketGroups(clips, label, label);
 }
 
-// Relative-date buckets (Photos-style); only non-empty buckets are returned.
+// Calendar buckets (Today, Yesterday, This week, Last week, then per month and
+// year); only non-empty buckets are returned. Clips keep the incoming gallery
+// sort order inside a bucket; the buckets themselves always read newest-first.
 function gallerySmartGroups(clips) {
-  const sod = new Date();
-  sod.setHours(0, 0, 0, 0);
-  const todayStart = sod.getTime() / 1000;
-  const defs = [
-    { label: "Today", test: (t) => t >= todayStart },
-    { label: "Yesterday", test: (t) => t >= todayStart - 86400 && t < todayStart },
-    { label: "Earlier this week", test: (t) => t >= todayStart - 7 * 86400 && t < todayStart - 86400 },
-    { label: "Earlier", test: () => true },
-  ];
-  const out = defs.map((d) => ({ label: d.label, test: d.test, clips: [] }));
-  // Clips keep the incoming gallery-sort order; only the buckets themselves
-  // carry a fixed Today → Earlier reading order.
-  for (const c of clips) out.find((o) => o.test(c.modified_unix)).clips.push(c);
-  return out.filter((g) => g.clips.length).map(({ label, clips }) => ({ label, clips }));
+  return GalleryDateCore.buckets(clips);
 }
 
 function galleryGroups(clips) {
