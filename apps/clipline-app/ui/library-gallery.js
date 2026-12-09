@@ -603,6 +603,13 @@ function renderClips() {
   }
   syncUploadClipButton();
   syncReviewLocalActions();
+  const allLibraryGroups = localGroups();
+  const topLevelClips = topLevelLocalClips(clipsCache, allLibraryGroups);
+  const totalClips = GalleryWindowCore.countLocalClips(topLevelClips, allLibraryGroups);
+  $("rail-clips-count").textContent = totalClips < 1000
+    ? String(totalClips)
+    : totalClips.toLocaleString(undefined, { notation: "compact", maximumFractionDigits: 1 });
+  $("rail-library-status").title = `${plural(totalClips, "clip")} in library`;
   // Keep the home in sync: empty library shows the capture preview, otherwise
   // the gallery. (Editor/settings arbitration lives in updateViews.)
   updateViews();
@@ -629,11 +636,10 @@ function renderClips() {
   syncGallerySearchFacets();
   beginBoundedGalleryRender();
   pruneLocalPosterCache(clipsCache);
-  const allLibraryGroups = localGroups();
-  const topLevelClips = topLevelLocalClips(clipsCache, allLibraryGroups);
   const filteredResult = filterGalleryClips(topLevelClips);
   const filtered = filteredResult.items;
-  const libraryGroups = visibleLocalGroups(allLibraryGroups);
+  const matchingGroups = matchingLocalGroups(allLibraryGroups);
+  const libraryGroups = matchingGroups.map(({ group }) => group);
   const items = [...filtered, ...libraryGroups];
   const sorted = sortGalleryClips(items);
   const groups = galleryGroups(sorted);
@@ -655,11 +661,10 @@ function renderClips() {
   });
   const page = GalleryWindowCore.windowGroups(groups, galleryPageState);
   syncGalleryPagination(page);
-  const visibleItems = filtered.length + libraryGroups.length;
-  const totalItems = topLevelClips.length + allLibraryGroups.length;
+  const visibleClips = GalleryWindowCore.countLocalClips(filtered, matchingGroups);
   $("gallery-count").textContent = galleryFilter === "group"
     ? `${libraryGroups.length} of ${allLibraryGroups.length} group${allLibraryGroups.length === 1 ? "" : "s"}`
-    : totalItems ? `${visibleItems} of ${totalItems}` : "";
+    : totalClips ? `${visibleClips} of ${totalClips}` : "";
   if (!clipsCache.length) {
     const empty = document.createElement("div");
     empty.className = "gallery-empty";

@@ -670,8 +670,6 @@ async function refreshStorage(work = captureForegroundWork()) {
   const s = await invoke("storage_status");
   if (!isForegroundWorkCurrent(work)) return false;
   const quotaGb = s.quota_bytes == null ? 0 : Number(s.quota_bytes) / (1024 * 1024 * 1024);
-  $("rail-clips-count").textContent = compactCount(s.clip_count);
-  $("rail-library-status").title = `${plural(s.clip_count, "clip")} in library`;
   $("gallery-storage-used").textContent =
     fmtLibraryStorageUsage(s.total_bytes, quotaGb);
   if (storageQuotaBlocked) {
@@ -679,10 +677,6 @@ async function refreshStorage(work = captureForegroundWork()) {
     await invoke("recheck_storage_quota", { announce: false });
   }
   return true;
-}
-
-function compactCount(count) {
-  return count > 99 ? "99+" : String(count);
 }
 
 function plural(count, singular) {

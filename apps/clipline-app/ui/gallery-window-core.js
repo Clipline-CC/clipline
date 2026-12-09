@@ -201,7 +201,11 @@ var GalleryWindowCore = (() => {
       .startsWith("windows blocked ffmpeg");
   };
 
+  const countLocalClips = (ungrouped, groups) =>
+    ungrouped.length + groups.reduce((count, group) => count + group.members.length, 0);
+
   return Object.freeze({
+    countLocalClips,
     DEFAULT_PAGE_SIZE,
     initialState,
     updateState,

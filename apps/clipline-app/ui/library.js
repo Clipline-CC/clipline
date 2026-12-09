@@ -179,9 +179,11 @@ function groupReviewMeta(group, currentDuration = NaN) {
   return parts.filter(Boolean).join(" · ");
 }
 
-function visibleLocalGroups(groups = localGroups()) {
-  return groups.filter((group) =>
-    filterGalleryClips(group.members, { groupName: group.name }).items.length);
+function matchingLocalGroups(groups = localGroups()) {
+  return groups.map((group) => ({
+    group,
+    members: filterGalleryClips(group.members, { groupName: group.name }).items,
+  })).filter(({ members }) => members.length);
 }
 
 function groupPosterMosaic(group) {

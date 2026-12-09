@@ -41,6 +41,20 @@ fn eval(context: &mut Context, expression: &str) -> String {
 }
 
 #[test]
+fn library_count_counts_group_members_instead_of_group_cards() {
+    let mut context = context();
+    assert_eq!(
+        eval(
+            &mut context,
+            "String(GalleryWindowCore.countLocalClips(
+                [{kind: 'session'}, {kind: 'replay'}, {kind: 'trim'}],
+                [{members: [{kind: 'session'}, {kind: 'replay'}]}]))",
+        ),
+        "5"
+    );
+}
+
+#[test]
 fn classic_script_explicitly_exports_the_module_global() {
     let mut context = context();
     assert_eq!(
