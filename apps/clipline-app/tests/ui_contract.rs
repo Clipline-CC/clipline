@@ -7227,6 +7227,10 @@ fn gallery_supports_multi_select_bulk_actions() {
     for required in ["if (report.undo_token) showRecycleUndo", "formatDeletionFailures(report.failed)", "await applyDeletion(report.deleted);"] {
         assert!(complete.contains(required), "delete reconciliation needs {required}");
     }
+    let applied = complete.find("await applyDeletion(report.deleted);").unwrap();
+    assert!(applied < complete.find("showRecycleUndo(report.undo_token)").unwrap());
+    assert!(applied < complete.find("setError(failures").unwrap(),
+        "opening a surviving group member must happen before showing deletion failures");
     assert!(
         bulk_delete_fn.contains("if (report.deleted.length > 0) exitSelectMode();"),
         "bulk delete should leave select mode after at least one clip is removed"

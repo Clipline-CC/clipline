@@ -202,10 +202,10 @@ function showRecycleUndo(token) {
 
 async function completeDeletion(report) {
   clearError();
+  await applyDeletion(report.deleted);
   if (report.undo_token) showRecycleUndo(report.undo_token);
   const failures = formatDeletionFailures(report.failed);
   if (failures) setError(failures, { message: "Some files couldn’t be moved to the Recycle Bin." });
-  await applyDeletion(report.deleted);
 }
 
 async function applyDeletion(removedPaths) {
