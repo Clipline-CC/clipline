@@ -13,5 +13,6 @@ boa_engine = "0.21.1"
 boa_gc = "0.21.1"
 clipline-events = { path = "../clipline-events" }
 clipline-plugin-protocol = { path = "../clipline-plugin-protocol" }
+png = "0.17"
 serde = { workspace = true }
 serde_json = { workspace = true }

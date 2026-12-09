@@ -976,6 +976,7 @@ dependencies = [
  "boa_gc",
  "clipline-events",
  "clipline-plugin-protocol",
+ "png 0.17.16",
  "serde",
  "serde_json",
 ]
