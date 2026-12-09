@@ -28,16 +28,18 @@ pub async fn cloud_status<R: Runtime>(app: AppHandle<R>) -> Result<CloudConnecti
     .map_err(|error| format!("cloud status task: {error}"))?
 }
 
+fn connect_visibility(value: Option<&str>) -> String {
+    value
+        .map(normalize_cloud_visibility)
+        .unwrap_or_else(|| CloudSettings::default().default_visibility)
+}
+
 #[tauri::command]
 pub async fn cloud_connect<R: Runtime>(
     app: AppHandle<R>,
     request: CloudConnectRequest,
 ) -> Result<CloudConnectionStatus, String> {
-    let visibility = request
-        .default_visibility
-        .as_deref()
-        .map(normalize_cloud_visibility)
-        .unwrap_or_else(|| "private".to_string());
+    let visibility = connect_visibility(request.default_visibility.as_deref());
     let device_name = request
         .device_name
         .as_deref()
@@ -377,6 +379,16 @@ pub(crate) fn cloud_error_is_not_found(error: &CloudApiError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_connect_uses_the_settings_default_only_when_visibility_is_omitted() {
+        assert_eq!(
+            connect_visibility(None),
+            CloudSettings::default().default_visibility
+        );
+        assert_eq!(connect_visibility(Some("private")), "private");
+        assert_eq!(connect_visibility(Some("public")), "public");
+    }
 
     #[test]
     fn credential_target_includes_server_and_user() {
