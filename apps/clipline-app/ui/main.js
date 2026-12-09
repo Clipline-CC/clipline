@@ -481,6 +481,11 @@ $("gallery-select-toggle").addEventListener("click", () => {
 $("bulk-select-all").addEventListener("click", selectAllVisible);
 $("bulk-clear").addEventListener("click", clearSelection);
 $("bulk-delete").addEventListener("click", bulkDeleteSelected);
+$("bulk-favorite").addEventListener("click", bulkToggleFavorite);
+$("bulk-group").addEventListener("click", () => openGalleryGroupPicker(bulkSelectedClips()));
+$("bulk-upload").addEventListener("click", openBulkUploadDialog);
+$("bulk-upload-confirm").addEventListener("click", submitBulkUpload);
+$("bulk-upload-cancel").addEventListener("click", () => $("bulk-upload-dialog").close());
 $("group-picker-select").addEventListener("change", syncGroupPickerMode);
 $("group-picker-confirm").addEventListener("click", submitGroupPicker);
 $("group-picker-cancel").addEventListener("click", closeGroupPicker);

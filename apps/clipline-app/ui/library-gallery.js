@@ -92,8 +92,73 @@ function syncBulkBar() {
   const visible = (selectMode || count > 0) && gallerySource === "local";
   bar.hidden = !visible;
   $("bulk-count").textContent = `${count} selected`;
-  const del = $("bulk-delete");
-  if (del) del.disabled = count === 0;
+  const selected = bulkSelectedClips();
+  const allFavorite = selected.length > 0 && selected.every((clip) => clip.favorite);
+  $("bulk-favorite").textContent = allFavorite ? "Unfavorite" : "Favorite";
+  // Upload only exists while Clipline Cloud is connected; clips already
+  // uploaded are skipped, so it needs at least one that is not.
+  const upload = $("bulk-upload");
+  upload.hidden = !cloudConnected();
+  upload.disabled = !bulkUploadableClips(selected).length;
+  $("bulk-group").disabled = !selected.some((clip) => !clip.group && !clip.source_group);
+  for (const id of ["bulk-favorite", "bulk-delete"]) $(id).disabled = count === 0;
+}
+
+function bulkSelectedClips() {
+  return clipsCache.filter((clip) => selectedClipPaths.has(GalleryWindowCore.clipPathKey(clip.path)));
+}
+
+function bulkUploadableClips(clips) {
+  return clips.filter((clip) => !cloudRecordUploaded(clipCloudRecord(clip)));
+}
+
+// Favorite everything selected, or clear it when every selected clip already is one.
+async function bulkToggleFavorite() {
+  const clips = bulkSelectedClips();
+  if (!clips.length) return;
+  const favorite = !clips.every((clip) => clip.favorite);
+  let failed = 0;
+  for (const clip of clips) {
+    if (Boolean(clip.favorite) === favorite) continue;
+    try {
+      const result = await invoke("set_clip_favorite", { path: clip.path, favorite });
+      const latest = clipsCache.find((candidate) => PlayerCore.sameClipPath(candidate.path, clip.path));
+      if (latest) replaceClipInCache(clip.path, { ...latest, favorite: !!result.favorite });
+    } catch (e) {
+      failed += 1;
+    }
+  }
+  renderClips();
+  if (failed) {
+    setError(`${failed} favorite changes failed`, { message: `Clipline couldn’t update ${plural(failed, "clip")}.` });
+  } else {
+    setNotice(favorite ? "added to favorites" : "removed from favorites", { transient: true });
+  }
+}
+
+function openBulkUploadDialog() {
+  const clips = bulkUploadableClips(bulkSelectedClips());
+  if (!clips.length || $("bulk-upload-dialog").open) return;
+  if (!cloudConnected()) {
+    setError("Connect Clipline Cloud before uploading.");
+    return;
+  }
+  $("bulk-upload-title").textContent = `Upload ${plural(clips.length, "clip")}?`;
+  $("bulk-upload-detail").textContent = clips.length === 1
+    ? "Uploads with its current title."
+    : "Each clip uploads with its current title, one after another.";
+  $("bulk-upload-visibility").value = cloudSettings().default_visibility || DEFAULT_UPLOAD_VISIBILITY;
+  $("bulk-upload-dialog").showModal();
+}
+
+async function submitBulkUpload() {
+  const clips = bulkUploadableClips(bulkSelectedClips());
+  const visibility = $("bulk-upload-visibility").value;
+  $("bulk-upload-dialog").close();
+  exitSelectMode();
+  for (const clip of clips) {
+    await uploadClipToCloud(clip, { visibility, title: clipUploadDefaultTitle(clip) });
+  }
 }
 
 /* ---- gallery: filter / sort / group ---- */
@@ -1097,7 +1162,7 @@ function clipContextRecord() {
   return clipContextTarget ? clipCloudRecord(clipContextTarget) : null;
 }
 async function bulkDeleteSelected() {
-  const clips = clipsCache.filter((clip) => selectedClipPaths.has(GalleryWindowCore.clipPathKey(clip.path)));
+  const clips = bulkSelectedClips();
   if (!clips.length || !(await confirmBulkDelete(clips))) return;
   const paths = clips.map((clip) => clip.path);
   try {

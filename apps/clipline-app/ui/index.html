@@ -128,11 +128,15 @@
               <button id="gallery-select-toggle" class="gallery-select-toggle" type="button" hidden>Select multiple</button>
             </div>
           </div>
-          <div id="gallery-bulk-bar" class="gallery-bulk-bar" hidden>
-            <span id="bulk-count" class="bulk-count"></span>
+          <div id="gallery-bulk-bar" class="gallery-bulk-bar" role="toolbar" aria-label="Selected clips" hidden>
+            <span id="bulk-count" class="bulk-count" aria-live="polite"></span>
             <button id="bulk-select-all" type="button">Select page</button>
             <button id="bulk-clear" type="button">Clear</button>
-            <span class="g-sep"></span>
+            <span class="g-sep" aria-hidden="true"></span>
+            <button id="bulk-favorite" type="button">Favorite</button>
+            <button id="bulk-group" type="button">Add to group</button>
+            <button id="bulk-upload" type="button" hidden>Upload</button>
+            <span class="g-sep" aria-hidden="true"></span>
             <button id="bulk-delete" class="danger-text" type="button">Delete</button>
           </div>
         </div>
@@ -1400,7 +1404,7 @@
 
   <dialog id="group-picker-dialog">
     <div class="confirm-body upload-body">
-      <strong>Add clip to group</strong>
+      <strong id="group-picker-title">Add clip to group</strong>
       <label for="group-picker-select">Group</label>
       <select id="group-picker-select"></select>
       <div id="group-picker-new" class="group-picker-new" hidden>
@@ -1412,6 +1416,23 @@
     <div class="confirm-actions">
       <button id="group-picker-confirm" class="primary" type="button">Add clip</button>
       <button id="group-picker-cancel" type="button">Cancel</button>
+    </div>
+  </dialog>
+
+  <dialog id="bulk-upload-dialog" aria-labelledby="bulk-upload-title">
+    <div class="confirm-body upload-body">
+      <strong id="bulk-upload-title">Upload clips</strong>
+      <span id="bulk-upload-detail" class="hint"></span>
+      <label for="bulk-upload-visibility">Visibility</label>
+      <select id="bulk-upload-visibility">
+        <option value="private">Private</option>
+        <option value="unlisted" selected>Unlisted</option>
+        <option value="public">Public</option>
+      </select>
+    </div>
+    <div class="confirm-actions">
+      <button id="bulk-upload-confirm" class="primary" type="button">Upload</button>
+      <button id="bulk-upload-cancel" type="button" autofocus>Cancel</button>
     </div>
   </dialog>
 

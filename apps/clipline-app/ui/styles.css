@@ -3595,9 +3595,9 @@ button.primary.settings-save-glow::after {
 /* Multi-select bulk action bar, owned by the filter toolbar row. */
 .gallery-bulk-bar {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  width: 100%; min-height: 38px; padding: 4px 8px 4px 11px; border: 1px solid var(--line);
-  border-left: 2px solid var(--accent); border-radius: 7px;
-  background: rgba(var(--scrim-e-rgb), 0.72);
+  width: 100%; min-height: 38px; padding: 4px 8px 4px 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line)); border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--panel));
   box-sizing: border-box;
 }
 .gallery-bulk-bar[hidden] { display: none; }

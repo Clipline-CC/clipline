@@ -251,9 +251,11 @@ function syncGroupPickerMode() {
 
 var groupPickerTarget = null;
 var groupPickerExport = null;
+// Whole clips chosen in the Library ("Add to group"); null while the picker
+// serves Review's trim export.
+var groupPickerClips = null;
 
-function openGroupPicker() {
-  if (!currentClip) return;
+function fillGroupPickerOptions() {
   const groups = localGroups();
   const select = $("group-picker-select");
   select.replaceChildren();
@@ -269,20 +271,77 @@ function openGroupPicker() {
   select.appendChild(create);
   select.value = groups.length ? groups[0].name : "";
   $("group-picker-name").value = "";
+  return groups;
+}
+
+function openGroupPicker() {
+  if (!currentClip) return;
+  groupPickerClips = null;
+  $("group-picker-title").textContent = "Add clip to group";
+  $("group-picker-confirm").textContent = "Add clip";
+  const groups = fillGroupPickerOptions();
   groupPickerTarget = { clip: currentClip, start: trimStart, end: trimEnd, reviewSourceGeneration };
   if (!groupPickerExport) $("group-picker-status").textContent = "";
   $("group-picker-confirm").disabled = !!groupPickerExport;
   syncGroupPickerMode();
   if (!$("group-picker-dialog").open) $("group-picker-dialog").showModal();
-  if (groups.length) select.focus();
+  if (groups.length) $("group-picker-select").focus();
+}
+
+// Library "Add to group": moves whole, ungrouped clips into a group. Clips that
+// already belong to a group (or are generated compilations) are left out.
+function openGalleryGroupPicker(clips) {
+  const eligible = (clips || []).filter((clip) =>
+    clip && clip.path && !clip.group && !clip.source_group && clipKind(clip) !== "compilation");
+  if (!eligible.length || $("group-picker-dialog").open) return;
+  groupPickerTarget = null;
+  groupPickerClips = eligible;
+  $("group-picker-title").textContent = eligible.length === 1
+    ? "Add clip to group"
+    : `Add ${eligible.length} clips to group`;
+  $("group-picker-confirm").textContent = "Add to group";
+  const groups = fillGroupPickerOptions();
+  $("group-picker-status").textContent = "Clips move into the group and show under it in the Library.";
+  $("group-picker-confirm").disabled = false;
+  syncGroupPickerMode();
+  $("group-picker-dialog").showModal();
+  if (groups.length) $("group-picker-select").focus();
+}
+
+async function submitGalleryGroupPicker() {
+  const clips = groupPickerClips;
+  if (!clips || $("group-picker-confirm").disabled) return;
+  const creating = $("group-picker-select").value === "";
+  const name = (creating ? $("group-picker-name").value : $("group-picker-select").value).trim();
+  if (!name) {
+    $("group-picker-status").textContent = "Group name is required.";
+    $("group-picker-name").focus();
+    return;
+  }
+  $("group-picker-confirm").disabled = true;
+  $("group-picker-status").textContent = "Adding…";
+  try {
+    await invoke("add_to_group", { name, paths: clips.map((clip) => clip.path) });
+    forgetGroupCompilations(name);
+    invalidateLocalClipsRefresh();
+    closeGroupPicker();
+    if (selectMode || selectedClipPaths.size) exitSelectMode();
+    await refresh();
+    setNotice(`added ${plural(clips.length, "clip")} to ${name}`, { transient: true });
+  } catch (error) {
+    $("group-picker-confirm").disabled = false;
+    $("group-picker-status").textContent = String(error);
+  }
 }
 
 function closeGroupPicker() {
   groupPickerTarget = null;
+  groupPickerClips = null;
   if ($("group-picker-dialog").open) $("group-picker-dialog").close();
 }
 
 async function submitGroupPicker() {
+  if (groupPickerClips) return submitGalleryGroupPicker();
   if ($("group-picker-confirm").disabled) return;
   const target = groupPickerTarget;
   if (groupPickerExport || !$("group-picker-dialog").open) return;

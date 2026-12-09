@@ -7164,8 +7164,8 @@ fn gallery_supports_multi_select_bulk_actions() {
         "multi-select mode should use whole-card selection, not a competing per-card checkbox"
     );
     assert!(
-        !html.contains("id=\"bulk-upload\"") && !html.contains("Upload to cloud"),
-        "bulk actions should not expose bulk cloud upload"
+        html.contains("id=\"bulk-upload\" type=\"button\" hidden") && !html.contains("Upload to cloud"),
+        "bulk upload is hidden until Clipline Cloud is connected and goes through its own confirm dialog"
     );
     assert!(
         !html.contains("id=\"bulk-cancel\"") && !js.contains("$(\"bulk-cancel\")"),
@@ -11113,4 +11113,45 @@ fn gallery_toolbar_wraps_and_names_arrange_by() {
     }
     let search = css_rule_body(&css, ".gallery-search");
     assert!(search.contains("flex: 1 1 200px") && search.contains("min-width: 0"));
+}
+
+#[test]
+fn bulk_bar_offers_organize_actions_with_delete_last() {
+    let html = index_html();
+    let bar_start = html.find("id=\"gallery-bulk-bar\"").expect("bulk bar");
+    let bar = &html[bar_start..bar_start + html[bar_start..].find("</div>").unwrap()];
+    let order: Vec<usize> = [
+        "id=\"bulk-select-all\"",
+        "id=\"bulk-clear\"",
+        "id=\"bulk-favorite\"",
+        "id=\"bulk-group\"",
+        "id=\"bulk-upload\" type=\"button\" hidden",
+        "id=\"bulk-delete\"",
+    ]
+    .iter()
+    .map(|needle| bar.find(needle).unwrap_or_else(|| panic!("bulk bar missing {needle}")))
+    .collect();
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "Delete is last, Upload before it");
+    assert!(bar.matches("class=\"g-sep\"").count() >= 2, "Delete sits behind its own separator");
+    assert!(html.contains("id=\"bulk-upload-dialog\" aria-labelledby=\"bulk-upload-title\""));
+    assert!(html.contains("id=\"group-picker-title\""));
+
+    let gallery = read_ui_js("library-gallery.js");
+    let sync = js_function_body(&gallery, "syncBulkBar");
+    assert!(sync.contains("upload.hidden = !cloudConnected()"), "Upload only while Cloud is connected");
+    assert!(js_function_body(&gallery, "bulkToggleFavorite").contains("invoke(\"set_clip_favorite\""));
+    assert!(js_function_body(&gallery, "submitBulkUpload").contains("uploadClipToCloud(clip,"));
+    let library = read_ui_js("library.js");
+    assert!(js_function_body(&library, "submitGalleryGroupPicker").contains("invoke(\"add_to_group\""));
+    assert!(js_function_body(&library, "submitGroupPicker").contains("if (groupPickerClips) return submitGalleryGroupPicker()"));
+    let main = read_ui_js("main.js");
+    for wire in ["$(\"bulk-favorite\")", "$(\"bulk-group\")", "$(\"bulk-upload\")"] {
+        assert!(main.contains(wire), "main.js must wire {wire}");
+    }
+    let css = styles_css();
+    let rule = css_rule_body(&css, ".gallery-bulk-bar {");
+    assert!(!rule.contains("border-left"), "the bulk bar must not use a side-stripe accent");
+    let rs = read_ui_js("../src/library/groups.rs");
+    assert!(rs.contains("pub async fn add_to_group"));
+    assert!(read_ui_js("../src/app/setup.rs").contains("crate::library::groups::add_to_group"));
 }
