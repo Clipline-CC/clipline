@@ -711,6 +711,7 @@ fn supported_game_review_settings_default_to_current_enhanced_view() {
             auto_detect_steam_launches: false,
             ignored_steam_games: Vec::new(),
             cs2_gsi: None,
+            plugin_http_push: Default::default(),
             dev_plugin: Default::default(),
             plugins: BTreeMap::from([(
                 "league_of_legends".into(),
@@ -1745,6 +1746,7 @@ fn settings_round_trip_json() {
             auto_detect_steam_launches: false,
             ignored_steam_games: Vec::new(),
             cs2_gsi: None,
+            plugin_http_push: Default::default(),
             dev_plugin: Default::default(),
             plugins: BTreeMap::from([(
                 "league_of_legends".into(),
@@ -1785,6 +1787,7 @@ fn validation_rejects_custom_game_without_match_identity() {
             auto_detect_steam_launches: false,
             ignored_steam_games: Vec::new(),
             cs2_gsi: None,
+            plugin_http_push: Default::default(),
             dev_plugin: Default::default(),
             plugins: BTreeMap::new(),
             custom_games: vec![CustomGameSettings {

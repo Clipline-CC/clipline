@@ -18,6 +18,7 @@ use serde_json::value::RawValue;
 use crate::service::{Event, ServiceOptions};
 
 mod watermark;
+mod http_push;
 
 fn locate_built_worker_exe(workspace_root: &Path) -> Option<PathBuf> {
     let exe_name = format!("clipline-plugin-host{}", std::env::consts::EXE_SUFFIX);
@@ -1751,6 +1752,7 @@ fn cs2_gsi_host_drops_pre_swap_queued_posts_and_only_attaches_for_cs2_exe() {
         PluginSessionClock::now(),
         "{}".into(),
         Some(host.clone()),
+        None,
         None,
         None,
     )

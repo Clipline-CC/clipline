@@ -710,12 +710,14 @@ mod tests {
         };
         settings.cloud.connected_username = Some("private-user".into());
         settings.osu.client_id = Some("private-client".into());
+        settings.games.plugin_http_push.tokens.insert("private-producer".into(), "private-http-token".into());
         let json = safe_settings(&settings).to_string();
         for forbidden in [
             "private\\clips",
             "private window",
             "private-user",
             "private-client",
+            "plugin_http_push", "private-producer", "private-http-token",
         ] {
             assert!(!json.contains(forbidden));
         }

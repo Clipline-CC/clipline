@@ -215,6 +215,7 @@ impl RuntimeState {
                     }
                 };
             retirement.committed = true;
+            super::plugin_connectors_cmd::sync_http_push(&mut inner);
             (committed, inner.recording_generation)
         };
         let CommittedRuntimeRestart {

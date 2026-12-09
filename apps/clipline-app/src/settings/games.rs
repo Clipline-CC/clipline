@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::types::CustomGameSettings;
+pub use crate::plugin_connectors::http_push::PluginHttpPushSettings;
 
 /// Bounds for per-plugin non-secret `games.plugins.<id>.config` maps.
 /// Enforced leniently on disk load (resetting only the offending entry) and
@@ -351,6 +352,8 @@ pub struct GameSettings {
     /// only the CS2 setup commands change it; UI saves preserve it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cs2_gsi: Option<Cs2GsiSettings>,
+    #[serde(default, skip_serializing_if = "PluginHttpPushSettings::is_default")]
+    pub plugin_http_push: PluginHttpPushSettings,
     /// Developer Mode local plugin folder settings and approved permission
     /// snapshot. Backend-owned: only Developer Mode commands edit it; UI saves
     /// preserve it.
@@ -549,6 +552,8 @@ struct GameSettingsWire {
     /// Kept as raw JSON so a corrupt entry drops only itself.
     #[serde(default)]
     cs2_gsi: Option<serde_json::Value>,
+    #[serde(default)]
+    plugin_http_push: Option<serde_json::Value>,
     /// Kept as raw JSON so a corrupt entry degrades to default without
     /// quarantining the entire settings file.
     #[serde(default)]
@@ -566,6 +571,7 @@ impl Default for GameSettings {
             custom_games: Vec::new(),
             ignored_steam_games: Vec::new(),
             cs2_gsi: None,
+            plugin_http_push: Default::default(),
             dev_plugin: DeveloperPluginSettings::default(),
         }
     }
@@ -594,6 +600,9 @@ impl<'de> Deserialize<'de> for GameSettings {
             cs2_gsi: wire
                 .cs2_gsi
                 .and_then(|value| serde_json::from_value(value).ok()),
+            plugin_http_push: wire.plugin_http_push
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or_default(),
             dev_plugin: wire
                 .dev_plugin
                 .and_then(|value| serde_json::from_value(value).ok())
@@ -664,6 +673,9 @@ impl GameSettings {
             custom_games,
             ignored_steam_games,
             cs2_gsi,
+            plugin_http_push: obj.get("plugin_http_push")
+                .and_then(|value| serde_json::from_value(value.clone()).ok())
+                .unwrap_or_default(),
             dev_plugin,
         }
     }

@@ -28,11 +28,12 @@ use clipline_plugin_host::locate::{locate_worker_for_current_exe, WorkerLocation
 use clipline_plugin_host::{
     SupervisorTimeouts, WorkerLauncher, WorkerLogCallback, WorkerLogEvent,
 };
-use clipline_plugin_protocol::ConsoleLevel;
+use clipline_plugin_protocol::{CanonicalTelemetry, ConsoleLevel};
 
 use crate::cs2_gsi::{BindError, GsiLimits, GsiListener, GsiPost, GsiToken};
 use crate::game_plugins::{self, WorkerPluginPackage};
 use crate::markers::PollerMsg;
+use crate::plugin_connectors::http_push::{Attachment, PluginHttpPushHost};
 use crate::settings::AppSettings;
 use crate::util::unix_now_ms_i64;
 
@@ -291,6 +292,7 @@ pub(crate) struct PluginSessionController {
     status: Arc<Mutex<PluginStatusSnapshot>>,
     driver_thread: Option<JoinHandle<()>>,
     gsi_host: Option<Cs2GsiHost>,
+    http_attachment: Option<Attachment>,
 }
 
 impl PluginSessionController {
@@ -302,6 +304,7 @@ impl PluginSessionController {
         session_clock: PluginSessionClock,
         settings_json: String,
         gsi_host: Option<Cs2GsiHost>,
+        http_push_host: Option<&PluginHttpPushHost>,
         status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
         log_callback: Option<WorkerLogCallback>,
     ) -> Option<Self> {
@@ -312,6 +315,7 @@ impl PluginSessionController {
             session_clock,
             settings_json,
             gsi_host,
+            http_push_host,
             status_callback,
             log_callback,
         )
@@ -326,6 +330,7 @@ impl PluginSessionController {
         session_clock: PluginSessionClock,
         settings_json: String,
         gsi_host: Option<Cs2GsiHost>,
+        http_push_host: Option<&PluginHttpPushHost>,
         status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
         log_callback: Option<WorkerLogCallback>,
     ) -> Option<Self> {
@@ -342,7 +347,7 @@ impl PluginSessionController {
         } else {
             None
         };
-        let controller = Self::start_with_config(
+        let mut controller = Self::start_with_config(
             PluginDriverConfig {
                 package,
                 detection_generation,
@@ -356,7 +361,18 @@ impl PluginSessionController {
             },
             effective_gsi_host,
         );
+        if let (CanonicalTelemetry::LoopbackHttpPush(_), Some(host)) = (telemetry, http_push_host) {
+            controller.attach_http_push(host);
+        }
         Some(controller)
+    }
+
+    fn attach_http_push(&mut self, host: &PluginHttpPushHost) {
+        let ingress = self.ingress.clone();
+        let generation = self.detection_generation;
+        self.http_attachment = Some(host.attach(&self.plugin_id, move |received_at, unix_ms, dropped, json| {
+            ingress.accept_observation(generation, received_at, unix_ms, dropped, json)
+        }));
     }
 
     pub(crate) fn start_with_config(
@@ -440,6 +456,7 @@ impl PluginSessionController {
             status,
             driver_thread: Some(driver_thread),
             gsi_host,
+            http_attachment: None,
         }
     }
 
@@ -545,6 +562,7 @@ impl PluginSessionController {
         if let Some(host) = self.gsi_host.take() {
             host.detach_consumer(self.detection_generation);
         }
+        drop(self.http_attachment.take());
         {
             let (lock, cvar) = &*self.ingress.shared;
             let mut guard = lock

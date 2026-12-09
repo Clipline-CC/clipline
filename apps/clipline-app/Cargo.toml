@@ -51,6 +51,9 @@ windows-core = "0.61"
 rfd = "0.15"
 png = "0.17"
 base64 = "0.22"
+getrandom = "0.4"
+httparse = "1"
+subtle = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json"] }
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -81,6 +84,9 @@ windows-sys = { version = "0.61", features = [
 tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
+getrandom = "0.4"
+httparse = "1"
+subtle = "2"
 base64 = "0.22"
 shiguredo_opus = { workspace = true }
 boa_engine = "0.21.1"

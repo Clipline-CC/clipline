@@ -533,6 +533,19 @@ fn inject_host_cs2_setup_presentation(presentation: Option<PresentationManifest>
     pres
 }
 
+fn inject_host_connector_tab(
+    presentation: &mut Option<PresentationManifest>, id: &str, label: &str,
+) {
+    let tabs = &mut presentation.get_or_insert_with(PresentationManifest::default).settings_tabs;
+    let position = tabs.iter().position(|tab| tab.id == "general").map_or(0, |idx| idx + 1);
+    tabs.insert(position, presentation::SettingsTabDescriptor {
+        id: id.into(),
+        label: label.into(),
+        status_provider: None,
+        controls: Vec::new(),
+    });
+}
+
 fn worker_manifest_to_profile_manifest(
     manifest: &WorkerPluginManifest,
     trust: PluginTrust,
@@ -568,7 +581,7 @@ fn worker_manifest_to_profile_manifest(
     // external plugins that actually claim `cs2.exe` (and therefore receive
     // live CS2 GSI events) get the host Setup tab, enable prompt, and status.
     let is_first_party_worker = trust == PluginTrust::BundledFirstParty;
-    let presentation = if !is_first_party_worker
+    let mut presentation = if !is_first_party_worker
         && telemetry.is_cs2_gsi()
         && manifest.claims_cs2_executable()
     {
@@ -603,6 +616,11 @@ fn worker_manifest_to_profile_manifest(
     };
     // Validate structural profile invariants against the un-injected presentation.
     profile.validate_with_trust(trust, caps)?;
+    if matches!(telemetry, clipline_plugin_protocol::CanonicalTelemetry::LoopbackHttpPush(_)) {
+        inject_host_connector_tab(
+            &mut presentation, clipline_plugin_protocol::HOST_RESERVED_PLUGIN_CONNECTION_TAB_ID, "Connection",
+        );
+    }
     profile.presentation = presentation;
     Ok(profile)
 }

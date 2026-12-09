@@ -83,6 +83,8 @@ mod osu_api;
 mod osu_enrichment;
 #[cfg(any(windows, test))]
 mod plugin_assets;
+#[cfg(any(windows, test))]
+mod plugin_connectors;
 #[cfg(windows)]
 mod plugin_driver;
 #[cfg(windows)]

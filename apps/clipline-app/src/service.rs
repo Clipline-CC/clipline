@@ -207,6 +207,7 @@ pub struct ServiceOptions {
     pub plugin_settings_json: String,
     /// App-level CS2 GSI listener host attached while a CS2 plugin session runs.
     pub(crate) cs2_gsi_host: Option<crate::plugin_driver::Cs2GsiHost>,
+    pub(crate) plugin_http_push_host: Option<crate::plugin_connectors::http_push::PluginHttpPushHost>,
     /// Callback notified whenever the active plugin session changes status.
     pub(crate) plugin_status_callback:
         Option<Arc<dyn Fn(crate::plugin_driver::PluginStatusSnapshot) + Send + Sync>>,
@@ -241,6 +242,7 @@ impl Default for ServiceOptions {
             detection_generation: 1,
             plugin_settings_json: "{}".to_owned(),
             cs2_gsi_host: None,
+            plugin_http_push_host: None,
             plugin_status_callback: None,
             plugin_log_callback: None,
         }
@@ -344,6 +346,7 @@ pub(crate) fn spawn(opts: ServiceOptions) -> Result<SpawnedRecorder, String> {
                     crate::plugin_driver::PluginSessionClock::now(),
                     opts.plugin_settings_json.clone(),
                     opts.cs2_gsi_host.clone(),
+                    opts.plugin_http_push_host.as_ref(),
                     opts.plugin_status_callback.clone(),
                     opts.plugin_log_callback.clone(),
                 )

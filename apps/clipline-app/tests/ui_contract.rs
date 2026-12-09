@@ -10905,3 +10905,32 @@ fn orphaned_cs2_cfg_banner_surfaces_removal_when_no_cs2_plugin_is_registered() {
         "settings-game-plugins.js must keep cs2_gsi_remove_cfg reachable when no CS2 tracker is registered"
     );
 }
+#[test]
+fn plugin_connection_tab_uses_host_commands_and_plain_text() {
+    use boa_engine::{Context, Source};
+    let mut ctx = Context::default();
+    let js = read_ui_js("settings-game-plugins.js");
+    let harness = format!(r#"
+        {DEV_MODE_UI_STUB_JS}
+        {js}
+        const commands = [];
+        invokeHandlers.plugin_connection_status = (args) => {{
+            commands.push(args.producerId);
+            return {{ listening: true, port: 12345, endpoint: "http://127.0.0.1:12345/p/dota", has_token: true, setup_hint: "<b>literal</b>" }};
+        }};
+        globalThis.connectorTestRoot = renderDeclarativeSettingsTab(
+            {{id: "dota"}}, {{id: "plugin_connection", controls: []}}, {{}});
+        globalThis.connectorTestCommands = commands;
+    "#);
+    ctx.eval(Source::from_bytes(&harness)).unwrap();
+    ctx.run_jobs().unwrap();
+    let result = ctx.eval(Source::from_bytes(r#"
+        JSON.stringify([connectorTestCommands, connectorTestRoot.children.flatMap(section =>
+            section.children.map(node => node.textContent))])
+    "#)).unwrap();
+    let result = result.as_string().unwrap().to_std_string_escaped();
+    assert!(result.contains("dota"));
+    assert!(result.contains("Listening on 127.0.0.1:12345"));
+    assert!(result.contains("<b>literal</b>"));
+    assert!(result.contains("Copy token"));
+}

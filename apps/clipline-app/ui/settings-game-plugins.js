@@ -831,7 +831,93 @@ function renderDeclarativeHelpLink(control) {
   return section;
 }
 
+function connectorButton(label, action) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.addEventListener("click", action);
+  return button;
+}
+
+function renderPluginConnectionTab(plugin) {
+  const root = document.createElement("div");
+  root.className = "game-plugin-settings-panel";
+  const section = document.createElement("section");
+  section.className = "game-plugin-settings-section";
+  const status = document.createElement("p");
+  const endpoint = document.createElement("code");
+  const token = document.createElement("p");
+  const hint = document.createElement("p");
+  const feedback = document.createElement("p");
+  feedback.setAttribute("role", "status");
+  const args = { producerId: plugin.id };
+  let busy = false;
+  function show(connection) {
+    status.textContent = connection.listening
+      ? "Listening on 127.0.0.1:" + connection.port
+      : connection.diagnostic || "Not running";
+    endpoint.textContent = connection.endpoint || "";
+    copyUrl.disabled = !connection.endpoint;
+    token.textContent = connection.has_token ? "Token ••••••••••••••••" : "Token not generated";
+    hint.textContent = connection.setup_hint || "";
+    hint.hidden = !connection.setup_hint;
+  }
+  async function run(action) {
+    if (busy) return;
+    busy = true;
+    feedback.textContent = "";
+    try {
+      await action();
+    } catch (error) {
+      feedback.textContent = String(error);
+    } finally {
+      busy = false;
+    }
+  }
+  const copyUrl = connectorButton("Copy URL", () => run(async () => {
+    await invoke("copy_text_to_clipboard", { text: endpoint.textContent });
+    feedback.textContent = "URL copied";
+  }));
+  copyUrl.disabled = true;
+  const copyToken = connectorButton("Copy token", () => run(async () => {
+    await invoke("plugin_connection_copy_token", args);
+    show(await invoke("plugin_connection_status", args));
+    feedback.textContent = "Token copied";
+  }));
+  const rotateToken = connectorButton("Rotate token", () => run(async () => {
+    show(await invoke("plugin_connection_rotate_token", args));
+    feedback.textContent = "Token rotated. Update the game or mod configuration.";
+  }));
+  const port = document.createElement("input");
+  port.type = "text";
+  port.inputMode = "numeric";
+  port.placeholder = "Automatic";
+  port.setAttribute("aria-label", "New port, blank for automatic");
+  const rebind = () => run(async () => {
+    const value = port.value.trim();
+    if (value && (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 65535)) {
+      feedback.textContent = "Enter a port from 1 to 65535, or leave it blank.";
+      return;
+    }
+    show(await invoke("plugin_connection_rebind", { ...args, port: value ? Number(value) : null }));
+    port.value = "";
+    feedback.textContent = "Shared port updated";
+  });
+  port.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      rebind();
+    }
+  });
+  section.append(status, endpoint, token, hint, copyUrl, copyToken, rotateToken,
+    port, connectorButton("Use a different port", rebind), feedback);
+  root.appendChild(section);
+  run(async () => show(await invoke("plugin_connection_status", args)));
+  return root;
+}
+
 function renderDeclarativeSettingsTab(plugin, tabDescriptor, settings) {
+  if (tabDescriptor.id === "plugin_connection") return renderPluginConnectionTab(plugin);
   const root = document.createElement("div");
   const hasFormGroup = Array.isArray(tabDescriptor.controls)
     && tabDescriptor.controls.some((c) => c && c.type === "form_group");
