@@ -1288,6 +1288,9 @@ fn clips_dir_resolved_with_probe(
                     }],
                     card: None,
                     facets: Vec::new(),
+                    recording_start_unix_ms: None,
+                    match_id: None,
+                    extra: Default::default(),
                 })
                 .unwrap(),
             ),

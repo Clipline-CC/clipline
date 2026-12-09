@@ -128,12 +128,13 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
         "host must report its own bound port as available"
     );
 
-    let t0 = Instant::now();
+    let session_clock = PluginSessionClock::now();
+    let t0 = session_clock.t0;
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
             package: game_plugins::test_cs2_worker_plugin(),
             detection_generation: 42,
-            recording_t0: t0,
+            session_clock,
             worker_location: WorkerLocation::Found(worker_exe),
             settings_json: "{}".into(),
             timeouts: SupervisorTimeouts {
@@ -248,12 +249,13 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
 
 #[test]
 fn stale_and_menu_generation_gsi_payloads_are_ignored() {
-    let t0 = Instant::now();
+    let session_clock = PluginSessionClock::now();
+    let t0 = session_clock.t0;
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
             package: game_plugins::test_cs2_worker_plugin(),
             detection_generation: 10,
-            recording_t0: t0,
+            session_clock,
             worker_location: WorkerLocation::Found(find_built_worker_exe()),
             settings_json: "{}".into(),
             timeouts: SupervisorTimeouts::default(),
@@ -298,7 +300,8 @@ fn flood_caps_per_tick_drain_at_8_drops_excess_and_resets_cs2_diffing_without_ph
     //    snapshots. The FIRST surviving snapshot reports kills=2 and MUST
     //    carry `telemetry_dropped = true` so CS2 rebaselines with ZERO
     //    phantom `player_kill` markers!
-    let t0 = Instant::now();
+    let session_clock = PluginSessionClock::now();
+    let t0 = session_clock.t0;
     let worker_exe = find_built_worker_exe();
     let step_gate = Arc::new((Mutex::new(1usize), Condvar::new()));
     let gate_for_worker = Arc::clone(&step_gate);
@@ -307,7 +310,7 @@ fn flood_caps_per_tick_drain_at_8_drops_excess_and_resets_cs2_diffing_without_ph
         PluginDriverConfig {
             package: game_plugins::test_cs2_worker_plugin(),
             detection_generation: 1,
-            recording_t0: t0,
+            session_clock,
             worker_location: WorkerLocation::Found(worker_exe.clone()),
             settings_json: "{}".into(),
             timeouts: SupervisorTimeouts {
@@ -397,14 +400,15 @@ fn flood_caps_per_tick_drain_at_8_drops_excess_and_resets_cs2_diffing_without_ph
 
 #[test]
 fn plugin_session_survives_startup_resize_with_open_interval_and_reanchors_cleanly() {
-    let t0 = Instant::now();
+    let session_clock = PluginSessionClock::now();
+    let t0 = session_clock.t0;
     let spawns = Arc::new(AtomicUsize::new(0));
     let spawns_count = Arc::clone(&spawns);
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
             package: game_plugins::test_cs2_worker_plugin(),
             detection_generation: 1,
-            recording_t0: t0,
+            session_clock,
             worker_location: WorkerLocation::Found(find_built_worker_exe()),
             settings_json: "{}".into(),
             timeouts: SupervisorTimeouts {
@@ -517,13 +521,14 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
     // QUEUED, pruning happens during the wait, and obs 3 arrives for Save 2.
     let step_gate = Arc::new((Mutex::new(0usize), Condvar::new()));
     let gate_for_worker = Arc::clone(&step_gate);
-    let t0 = Instant::now();
+    let session_clock = PluginSessionClock::now();
+    let t0 = session_clock.t0;
 
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
             package: game_plugins::test_cs2_worker_plugin(),
             detection_generation: 1,
-            recording_t0: t0,
+            session_clock,
             worker_location: WorkerLocation::Found(PathBuf::from("mock-worker.exe")),
             settings_json: "{}".into(),
             timeouts: SupervisorTimeouts {
@@ -533,7 +538,7 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
                 ..SupervisorTimeouts::default()
             },
             custom_launcher: Some(Box::new(move |_spec| {
-                Ok(spawn_gated_mock_worker(Arc::clone(&gate_for_worker)))
+                Ok(spawn_gated_mock_worker(Arc::clone(&gate_for_worker), None))
             })),
             status_callback: None,
             log_callback: None,
@@ -695,7 +700,8 @@ function createPlugin() {
 }
 "#
     .into();
-    let t0 = Instant::now();
+    let session_clock = PluginSessionClock::now();
+    let t0 = session_clock.t0;
     let seen_breaker = Arc::new(AtomicBool::new(false));
     let seen_breaker_cb = Arc::clone(&seen_breaker);
 
@@ -703,7 +709,7 @@ function createPlugin() {
         PluginDriverConfig {
             package: pkg,
             detection_generation: 1,
-            recording_t0: t0,
+            session_clock,
             worker_location: WorkerLocation::Found(find_built_worker_exe()),
             settings_json: "{}".into(),
             timeouts: SupervisorTimeouts {
@@ -757,9 +763,8 @@ function createPlugin() {
     };
     await_and_attach_plugin_data(
         &mut clip,
-        Some(flush.rx),
+        Some(flush),
         Duration::from_millis(250),
-        Some(&flush.producer),
     );
     let ParsedPluginData::V1(v1) = parse_plugin_data(clip.plugin_data.as_deref()) else {
         panic!("expected partial PluginDataV1 after timeout/breaker");
@@ -778,13 +783,57 @@ function createPlugin() {
 }
 
 #[test]
+fn replay_and_full_session_projections_stamp_clip_start_from_session_clock() {
+    let session_clock = PluginSessionClock {
+        t0: Instant::now(),
+        start_unix_ms: 1_700_000_000_123,
+    };
+    let controller = PluginSessionController::start_with_config(
+        PluginDriverConfig {
+            package: game_plugins::test_cs2_worker_plugin(),
+            detection_generation: 7,
+            session_clock,
+            worker_location: WorkerLocation::Found(PathBuf::from("mock-worker")),
+            settings_json: "{}".into(),
+            timeouts: SupervisorTimeouts::default(),
+            custom_launcher: Some(Box::new(|_| {
+                let gate = Arc::new((Mutex::new(1), Condvar::new()));
+                Ok(spawn_gated_mock_worker(gate, None))
+            })),
+            status_callback: None,
+            log_callback: None,
+        },
+        None,
+    );
+    controller.reanchor_recording_origin(session_clock.t0 + Duration::from_millis(325));
+    assert!(controller.ingress().accept_observation(
+        7,
+        session_clock.t0 + Duration::from_secs(2),
+        session_clock.start_unix_ms + 2000,
+        false,
+        r#"{"action":"open_round_and_k1"}"#.into(),
+    ));
+
+    for (start_s, full_session, expected) in [
+        (1.1256, false, 1_700_000_001_574),
+        (0.0, true, 1_700_000_000_448),
+    ] {
+        let flush = controller.request_save_flush(start_s, 5.0, Duration::from_secs(2), full_session);
+        let data = flush.rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        assert!(!data.partial);
+        assert_eq!(data.markers.len(), 1);
+        assert_eq!(data.recording_start_unix_ms, Some(expected));
+    }
+    controller.shutdown();
+}
+
+#[test]
 fn missing_worker_surfaces_unavailable_diagnostic_while_saves_continue() {
-    let t0 = Instant::now();
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
             package: game_plugins::test_cs2_worker_plugin(),
             detection_generation: 1,
-            recording_t0: t0,
+            session_clock: PluginSessionClock::now(),
             worker_location: WorkerLocation::Missing {
                 searched: vec![PathBuf::from(r"C:\Missing\clipline-plugin-host.exe")],
             },
@@ -911,7 +960,10 @@ fn spawn_real_worker_handle(spec: &PluginSessionSpec) -> std::io::Result<Spawned
     })
 }
 
-fn spawn_gated_mock_worker(gate: Arc<(Mutex<usize>, Condvar)>) -> SpawnedWorker {
+fn spawn_gated_mock_worker(
+    gate: Arc<(Mutex<usize>, Condvar)>,
+    init_tx: Option<Sender<i64>>,
+) -> SpawnedWorker {
     let (host_in_r, host_in_w) = std::io::pipe().unwrap();
     let (host_out_r, mut host_out_w) = std::io::pipe().unwrap();
     let (host_err_r, _host_err_w) = std::io::pipe().unwrap();
@@ -935,12 +987,16 @@ fn spawn_gated_mock_worker(gate: Arc<(Mutex<usize>, Condvar)>) -> SpawnedWorker 
             session_generation,
             plugin_id,
             plugin_version,
+            now_unix_ms,
             ..
         } = serde_json::from_str(&init_line).unwrap()
         else {
             alive_worker.store(false, Ordering::SeqCst);
             return;
         };
+        if let Some(init_tx) = init_tx {
+            let _ = init_tx.send(now_unix_ms);
+        }
         let ready = serde_json::to_vec(&WorkerMessage::Ready {
             protocol_version: PROTOCOL_VERSION,
             session_generation,
@@ -1002,8 +1058,9 @@ fn spawn_gated_mock_worker(gate: Arc<(Mutex<usize>, Condvar)>) -> SpawnedWorker 
                                 target: clipline_events::FieldUpdate::Unchanged,
                                 allegiance: clipline_events::FieldUpdate::Unchanged,
                                 badges: clipline_events::FieldUpdate::Unchanged,
-                                importance: 7,
-                                involves_local_player: true,
+                                importance: Some(7),
+                                involves_local_player: Some(true),
+                                estimated: None,
                             },
                         ],
                         "k2" => vec![StepOutputOp::UpsertMarker {
@@ -1015,8 +1072,9 @@ fn spawn_gated_mock_worker(gate: Arc<(Mutex<usize>, Condvar)>) -> SpawnedWorker 
                             target: clipline_events::FieldUpdate::Unchanged,
                             allegiance: clipline_events::FieldUpdate::Unchanged,
                             badges: clipline_events::FieldUpdate::Unchanged,
-                            importance: 7,
-                            involves_local_player: true,
+                            importance: Some(7),
+                            involves_local_player: Some(true),
+                            estimated: None,
                         }],
                         "k3" => vec![StepOutputOp::UpsertMarker {
                             id: "k3".into(),
@@ -1027,8 +1085,9 @@ fn spawn_gated_mock_worker(gate: Arc<(Mutex<usize>, Condvar)>) -> SpawnedWorker 
                             target: clipline_events::FieldUpdate::Unchanged,
                             allegiance: clipline_events::FieldUpdate::Unchanged,
                             badges: clipline_events::FieldUpdate::Unchanged,
-                            importance: 7,
-                            involves_local_player: true,
+                            importance: Some(7),
+                            involves_local_player: Some(true),
+                            estimated: None,
                         }],
                         _ => Vec::new(),
                     };
@@ -1136,7 +1195,8 @@ fn spawn_step_gated_real_worker(
 
 #[test]
 fn pending_save_retains_original_window_when_startup_resize_happens_before_step_finishes() {
-    let t0 = Instant::now();
+    let session_clock = PluginSessionClock::now();
+    let t0 = session_clock.t0;
     let step_gate = Arc::new((Mutex::new(0usize), Condvar::new()));
     let gate_for_worker = Arc::clone(&step_gate);
 
@@ -1144,7 +1204,7 @@ fn pending_save_retains_original_window_when_startup_resize_happens_before_step_
         PluginDriverConfig {
             package: game_plugins::test_cs2_worker_plugin(),
             detection_generation: 1,
-            recording_t0: t0,
+            session_clock,
             worker_location: WorkerLocation::Found(PathBuf::from("mock-worker.exe")),
             settings_json: "{}".into(),
             timeouts: SupervisorTimeouts {
@@ -1154,7 +1214,7 @@ fn pending_save_retains_original_window_when_startup_resize_happens_before_step_
                 ..SupervisorTimeouts::default()
             },
             custom_launcher: Some(Box::new(move |_spec| {
-                Ok(spawn_gated_mock_worker(Arc::clone(&gate_for_worker)))
+                Ok(spawn_gated_mock_worker(Arc::clone(&gate_for_worker), None))
             })),
             status_callback: None,
             log_callback: None,
@@ -1305,6 +1365,7 @@ fn save_finalizer_flush_timeout_writes_partial_true_with_producer_attribution() 
     let (_hung_tx, hung_rx) = mpsc::channel::<Option<PluginDataV1>>();
     let flush = PluginSaveFlush {
         rx: hung_rx,
+        recording_start_unix_ms: 1_700_000_000_123,
         producer: PluginProducerMeta {
             game_key: "cs2".into(),
             game_name: "Counter-Strike 2".into(),
@@ -1352,6 +1413,7 @@ fn save_finalizer_flush_timeout_writes_partial_true_with_producer_attribution() 
     assert!(v1.partial, "SaveFinalizer timeout must set partial: true");
     assert_eq!(v1.game_key, "cs2");
     assert_eq!(v1.game_name, "Counter-Strike 2");
+    assert_eq!(v1.recording_start_unix_ms, Some(1_700_000_000_123));
 }
 
 #[test]
@@ -1428,14 +1490,15 @@ function createPlugin() {
 
     let seen_settings: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let seen_clone = Arc::clone(&seen_settings);
-    let t0 = Instant::now();
+    let session_clock = PluginSessionClock::now();
+    let t0 = session_clock.t0;
     let expected_json = r#"{"min_kills":2,"mode":"config_b"}"#;
 
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
             package: pkg,
             detection_generation: 7,
-            recording_t0: t0,
+            session_clock,
             worker_location: WorkerLocation::Found(find_built_worker_exe()),
             settings_json: expected_json.into(),
             timeouts: SupervisorTimeouts {
@@ -1522,6 +1585,75 @@ function createPlugin() {
 }
 
 #[test]
+fn plugin_log_entry_uses_wall_clock_milliseconds() {
+    let buffer = PluginLogBuffer::new();
+    let before = unix_now_ms_i64();
+    buffer.push(buffer.current_generation(), "test", "info", "hello");
+    let after = unix_now_ms_i64();
+    assert!((before..=after).contains(&buffer.snapshot()[0].timestamp_ms));
+}
+
+#[test]
+fn gsi_router_preserves_both_timestamps_after_queue_delay() {
+    let session_t0 = Instant::now() - Duration::from_secs(5);
+    let session_clock = PluginSessionClock {
+        t0: session_t0,
+        start_unix_ms: 1_700_000_000_000,
+    };
+    let shared = Arc::new((
+        Mutex::new(IngressQueue::new(7, session_clock)),
+        Condvar::new(),
+    ));
+    let consumer = ActiveGsiConsumer {
+        detection_generation: 7,
+        attached_at: session_t0,
+        handle: PluginIngressHandle { shared: shared.clone() },
+    };
+    // Simulate a post dequeued well after its ingress timestamps were captured.
+    consumer.forward(GsiPost {
+        json: "{}".into(),
+        received_at: session_t0 + Duration::from_millis(125),
+        received_unix_ms: 1_700_000_000_125,
+        dropped_before: false,
+    });
+    let obs = shared.0.lock().unwrap().queue.pop_front().unwrap();
+    assert_eq!(obs.obs_recording_s, 0.125);
+    assert_eq!(obs.now_unix_ms, 1_700_000_000_125);
+}
+
+#[test]
+fn worker_init_uses_wall_clock_milliseconds() {
+    let (init_tx, init_rx) = mpsc::channel();
+    let session_clock = PluginSessionClock::now();
+    let t0 = session_clock.t0;
+    let before = unix_now_ms_i64();
+    let controller = PluginSessionController::start_with_config(
+        PluginDriverConfig {
+            package: game_plugins::test_cs2_worker_plugin(),
+            detection_generation: 7,
+            session_clock,
+            worker_location: WorkerLocation::Found(PathBuf::from("mock-worker")),
+            settings_json: "{}".into(),
+            timeouts: SupervisorTimeouts::default(),
+            custom_launcher: Some(Box::new(move |_| {
+                Ok(spawn_gated_mock_worker(
+                    Arc::new((Mutex::new(1), Condvar::new())),
+                    Some(init_tx.clone()),
+                ))
+            })),
+            status_callback: None,
+            log_callback: None,
+        },
+        None,
+    );
+    controller.ingress().accept_observation(7, t0, before, false, "{}".into());
+    let now_unix_ms = init_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let after = unix_now_ms_i64();
+    controller.shutdown();
+    assert!((before..=after).contains(&now_unix_ms));
+}
+
+#[test]
 fn plugin_log_buffer_enforces_line_byte_utf8_generation_and_clear_invariants() {
     let buffer = PluginLogBuffer::new();
     let gen0 = buffer.current_generation();
@@ -1605,12 +1737,11 @@ fn cs2_gsi_host_drops_pre_swap_queued_posts_and_only_attaches_for_cs2_exe() {
     // Verify a multi-exe plugin matched on a non-cs2 executable does NOT attach to GSI.
     let mut cs2_pkg = game_plugins::test_cs2_worker_plugin();
     cs2_pkg.manifest.executable_names = vec!["cs2.exe".into(), "other_launcher.exe".into()];
-    let t0 = Instant::now();
     let non_cs2_ctrl = PluginSessionController::start_for_package(
         cs2_pkg,
         Some("other_launcher.exe"),
         99,
-        t0,
+        PluginSessionClock::now(),
         "{}".into(),
         Some(host.clone()),
         None,
@@ -1772,12 +1903,13 @@ function createPlugin(ctx) {
     let host = Cs2GsiHost::new();
     let port = host.bind_endpoint(0, token.clone()).expect("bind gsi host");
     let log_buffer = PluginLogBuffer::new();
-    let t0 = Instant::now();
+    let session_clock = PluginSessionClock::now();
+    let t0 = session_clock.t0;
     let controller = PluginSessionController::start_with_config(
         PluginDriverConfig {
             package: loaded.package.clone(),
             detection_generation: 101,
-            recording_t0: t0,
+            session_clock,
             worker_location: WorkerLocation::Found(worker_exe),
             settings_json: "{}".into(),
             timeouts: SupervisorTimeouts {

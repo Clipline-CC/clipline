@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -114,6 +114,7 @@ impl Default for GsiLimits {
 pub(crate) struct GsiPost {
     pub(crate) json: String,
     pub(crate) received_at: Instant,
+    pub(crate) received_unix_ms: i64,
     /// At least one authorized post was dropped (full queue or rate cap)
     /// since the previous forwarded post: the consumer must re-baseline.
     pub(crate) dropped_before: bool,
@@ -350,12 +351,21 @@ fn respond(stream: &mut TcpStream, code: u16) -> io::Result<()> {
     stream.flush()
 }
 
+fn unix_now_ms_i64() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or_default()
+}
+
 fn handle_connection(mut stream: TcpStream, shared: &Shared) {
     let code = match read_request(&mut stream) {
         Ok(Some(body)) => {
+            let received_at = Instant::now();
+            let received_unix_ms = unix_now_ms_i64();
             // ACK first: downstream handling never delays CS2.
             let _ = respond(&mut stream, 200);
-            accept_body(&body, shared);
+            accept_body(&body, shared, received_at, received_unix_ms);
             return;
         }
         Ok(None) => return, // silent or truncated client: just close
@@ -472,7 +482,7 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
             == 0
 }
 
-fn accept_body(body: &[u8], shared: &Shared) {
+fn accept_body(body: &[u8], shared: &Shared, received_at: Instant, received_unix_ms: i64) {
     let Ok(serde_json::Value::Object(mut snapshot)) = serde_json::from_slice(body) else {
         shared.counters.unauthorized.fetch_add(1, Ordering::Relaxed);
         return;
@@ -499,7 +509,8 @@ fn accept_body(body: &[u8], shared: &Shared) {
     let dropped_before = shared.dropped_pending.swap(false, Ordering::SeqCst);
     let post = GsiPost {
         json,
-        received_at: Instant::now(),
+        received_at,
+        received_unix_ms,
         dropped_before,
     };
     match shared.sink.try_send(post) {

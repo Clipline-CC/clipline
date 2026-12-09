@@ -170,8 +170,9 @@ fn dts_matches_protocol_constants_and_wire_contracts() {
             target: FieldUpdate::Clear,
             allegiance: FieldUpdate::Set(MarkerAllegiance::Friendly),
             badges: FieldUpdate::Set(vec!["HS".into()]),
-            importance: 2,
-            involves_local_player: true,
+            importance: Some(2),
+            involves_local_player: Some(true),
+            estimated: None,
         },
         StepOutputOp::UpsertInterval {
             id: "r1".into(),
@@ -227,6 +228,7 @@ fn dts_matches_protocol_constants_and_wire_contracts() {
                 value: "de_mirage".into(),
                 value_label: "Mirage".into(),
             }]),
+            match_id: FieldUpdate::Unchanged,
         },
     ];
     for op in &all_ops {
