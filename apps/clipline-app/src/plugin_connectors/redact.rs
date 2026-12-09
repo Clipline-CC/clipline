@@ -191,7 +191,7 @@ fn auth_atom_end(bytes: &[u8]) -> usize {
 
 fn auth_value_end(bytes: &[u8], allows_params: bool) -> usize {
     let mut pos = auth_atom_end(bytes);
-    if pos == 0 || !allows_params || !bytes[..pos].contains(&b'=') {
+    if pos == 0 || !allows_params {
         return pos;
     }
     while bytes.get(pos) == Some(&b',') {
