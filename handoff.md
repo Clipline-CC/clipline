@@ -4,6 +4,14 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-08) — Flexible Plugin Platform Milestone P2
+
+- **P2.1–P2.2** landed in `ed954337` with typed telemetry manifests, permission reapproval for connector changes, and source watermarks for save fences.
+- **P2.3** adds the shared loopback HTTP listener and the host-owned **Connection** tab. A Dota 2 GSI fixture sends real HTTP requests through the worker and verifies the resulting clip sidecar. CS2 retains its dedicated listener and setup workflow.
+- **P2.4** adds explicit confirmation in the host-owned **Log Source** tab, share-delete rotation, prefix filtering, credential redaction, and bounded UTF-8 line batches. The tailer reports EOF to the save fence and shows a diagnostic for UTF-16 input.
+- The SDK documents both connector manifests, reserved tabs, and how observations reach saves. [Plugin SDK](sdk/plugin-sdk/README.md)
+- **Verified** on Windows with `CI=1` (2,459 passed, 6 ignored) and clean-cache workspace Clippy (zero warnings). The Linux workspace check covered all targets in WSL. All six external CS2 goldens matched and passed respawn continuity at five-event intervals, or three-event intervals for the four-event fixtures.
+
 ## Checkpoint (2026-12-08) — Flexible Plugin Platform Milestone P1 (P1.1–P1.6)
 
 - **P1.1–P1.3** landed in PR #362. GSI stamps millisecond wall time at ingress, marker upserts preserve omitted fields across retained matches, and additive v1 sidecar data survives P1 trims and budget fitting.

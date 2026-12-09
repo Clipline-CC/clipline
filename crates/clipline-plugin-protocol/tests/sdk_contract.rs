@@ -39,6 +39,46 @@ fn package_json_is_valid_and_dual_licensed_spdx() {
 }
 
 #[test]
+fn sdk_declares_and_documents_the_host_telemetry_connectors() {
+    use clipline_plugin_protocol::{
+        HOST_RESERVED_PLUGIN_CONNECTION_TAB_ID, HOST_RESERVED_PLUGIN_LOG_SOURCE_TAB_ID,
+    };
+    let dts = std::fs::read_to_string(sdk_dir().join("index.d.ts")).unwrap();
+    for declaration in [
+        r#"type: "loopback_http_push";"#,
+        r#"type: "log_file_tail";"#,
+        r#"auth_mode: "body_token";"#,
+        r#"auth_mode?: "bearer_header";"#,
+        "body_token_pointer: string;",
+        "ack_unauthorized_200?: boolean;",
+        "setup_hint?: string;",
+        "known_locations: KnownLogLocation[];",
+        "line_prefixes: string[];",
+        "backscan_bytes?: number;",
+        "lines: string[];",
+        r#"{ telemetry_source: "cs2_gsi"; telemetry?: never }"#,
+        "{ telemetry: TelemetryManifestSpec; telemetry_source?: never }",
+    ] {
+        assert!(dts.contains(declaration), "missing declaration {declaration}");
+    }
+    let readme = std::fs::read_to_string(sdk_dir().join("README.md")).unwrap();
+    for text in [
+        HOST_RESERVED_PLUGIN_CONNECTION_TAB_ID,
+        HOST_RESERVED_PLUGIN_LOG_SOURCE_TAB_ID,
+        "watermark",
+        "UTF-16",
+        "line_prefixes",
+        "redacts",
+        "telemetry_dropped",
+        "64 KiB",
+        "256 lines",
+        "10 Hz",
+    ] {
+        assert!(readme.contains(text), "missing connector documentation for {text}");
+    }
+}
+
+#[test]
 fn dts_matches_protocol_constants_and_wire_contracts() {
     let dts = std::fs::read_to_string(sdk_dir().join("index.d.ts"))
         .expect("read sdk/plugin-sdk/index.d.ts");
@@ -332,8 +372,10 @@ fn p1_sdk_declares_additive_fields_on_the_correct_wire_types() {
         ),
         ("WorkerPluginManifest", &["min_clipline_version?: string;"]),
     ] {
-        let signature = format!("export interface {name} {{");
-        let (_, body) = dts.split_once(&signature).unwrap_or_else(|| panic!("missing {name}"));
+        let (_, body) = dts
+            .split_once(&format!("export interface {name} {{"))
+            .or_else(|| dts.split_once(&format!("export type {name} = {{")))
+            .unwrap_or_else(|| panic!("missing {name}"));
         let (body, _) = body.split_once("\n}").unwrap();
         for field in fields {
             assert!(body.lines().any(|line| line.trim() == *field), "{name} is missing {field}");

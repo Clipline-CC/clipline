@@ -359,7 +359,7 @@ export type SettingsControlDescriptor =
   | ConfigSettingsControlDescriptor;
 
 export interface SettingsTabDescriptor {
-  /** Tab ID (volunteer plugins may not use host-reserved `"cs2_gsi"`). */
+  /** Tab ID. The host owns `"cs2_gsi"`, `"plugin_connection"`, and `"plugin_log_source"`. */
   id: string;
   label: string;
   controls?: SettingsControlDescriptor[];
@@ -425,7 +425,51 @@ export interface PresentationManifest {
   settings_tabs?: SettingsTabDescriptor[];
 }
 
-export interface WorkerPluginManifest {
+export type LogLocationRoot = "local_appdata" | "appdata" | "documents" | "steam_library";
+
+export interface KnownLogLocation {
+  root: LogLocationRoot;
+  /** Relative directory under the selected host root. */
+  rel: string;
+  /** Filename pattern with optional `*` and `?` wildcards. */
+  filename_glob: string;
+}
+
+export type LoopbackHttpPushTelemetry = {
+  type: "loopback_http_push";
+  /** Acknowledge auth failures with HTTP 200 for clients that retry on 401. Defaults to false. */
+  ack_unauthorized_200?: boolean;
+  /** Plain text shown in the host-owned Connection tab. */
+  setup_hint?: string;
+} & (
+  | { auth_mode?: "bearer_header"; body_token_pointer?: never }
+  | {
+      auth_mode: "body_token";
+      /** RFC 6901 pointer to the credential string the host strips before the step. */
+      body_token_pointer: string;
+    }
+);
+
+export interface LogFileTailTelemetry {
+  type: "log_file_tail";
+  /** Candidate discovery locations. The user must confirm a source in Settings. */
+  known_locations: KnownLogLocation[];
+  /** One to sixteen literal, case-sensitive prefixes. The host drops other lines. */
+  line_prefixes: string[];
+  /** UTF-8 lookback from EOF on session start, up to 65536 bytes. Defaults to zero. */
+  backscan_bytes?: number;
+  /** Plain text shown in the host-owned Log Source tab. */
+  setup_hint?: string;
+}
+
+export type TelemetryManifestSpec = LoopbackHttpPushTelemetry | LogFileTailTelemetry;
+
+/** Log tail step payload. The host redacts these complete, prefix-matched UTF-8 lines. */
+export interface LogFileTailEvent {
+  lines: string[];
+}
+
+export type WorkerPluginManifest = {
   schema_version: 1;
   /** Distinct lowercase plugin ID (cannot reuse reserved built-ins: `league_of_legends`, `valorant`, `osu`, `cs2`). */
   id: string;
@@ -439,7 +483,6 @@ export interface WorkerPluginManifest {
   default_enabled?: boolean;
   recording_mode: ManifestRecordingMode;
   executable_names: string[];
-  telemetry_source: "cs2_gsi";
   /** Relative path to the synchronous JS bundle (e.g. `"transform.js"`). */
   entry: string;
   /** Allowed public `https://` image origins (e.g. `["https://cdn.example.com"]`). */
@@ -447,4 +490,7 @@ export interface WorkerPluginManifest {
   /** Declared local PNG/WebP assets strictly under `assets/` (e.g. `{ "icon": "assets/icon.png" }`). */
   assets?: Record<string, string>;
   presentation?: PresentationManifest;
-}
+} & (
+  | { telemetry_source: "cs2_gsi"; telemetry?: never }
+  | { telemetry: TelemetryManifestSpec; telemetry_source?: never }
+);
