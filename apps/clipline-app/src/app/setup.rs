@@ -321,6 +321,7 @@ pub fn run() {
             crate::library::groups::export_group,
             crate::library::groups::reorder_group,
             crate::library::groups::remove_from_group,
+            crate::library::groups::add_to_group,
             crate::library::prepare_clip_audio_sidecars,
             crate::library::set_clip_audio_selection,
             crate::library::reveal_clip,

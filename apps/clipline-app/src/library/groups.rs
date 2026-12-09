@@ -532,6 +532,75 @@ pub(crate) fn remove_from_group_file(root: &Path, path: &Path) -> Result<(), Str
     write_clip_metadata(path, &metadata)
 }
 
+/// Moves whole, ungrouped clips into a group (membership is sidecar metadata, so
+/// no media is touched). Order, stale-compilation cleanup and crash rollback all
+/// ride the same journaled transaction as a reorder.
+pub(crate) fn add_to_group_file(
+    root: &Path,
+    name: &str,
+    paths: &[PathBuf],
+) -> Result<(), String> {
+    let name = normalized_group_name(name)?;
+    if paths.is_empty() {
+        return Err("choose at least one clip to add".into());
+    }
+    let _guard = crate::gc::lock_clip_mutations();
+    recover_group_order_transaction_unlocked(root)?;
+    let (mut members, compilations) = scan_group(root, &name)?;
+    let existing: Vec<ClipGroup> = members.iter().map(|member| member.group.clone()).collect();
+    let (canonical, mut order) = canonical_group(&existing, &name);
+    let mut seen = HashSet::new();
+    for path in paths {
+        if !seen.insert(windows_clip_path_key(path)) {
+            continue;
+        }
+        let metadata = read_clip_metadata_checked(path)?
+            .ok_or("this clip has no Clipline metadata and cannot join a group")?;
+        if metadata.group.is_some() {
+            return Err("clip is already in a group".into());
+        }
+        if clip_kind_from_metadata(path, &metadata) == "compilation" {
+            return Err("a group compilation cannot join a group".into());
+        }
+        members.push(GroupMember {
+            path: path.clone(),
+            group: ClipGroup {
+                name: canonical.clone(),
+                order,
+            },
+            modified_unix: 0,
+        });
+        order = order.checked_add(1).ok_or("group is full")?;
+    }
+    if members.len() > MAX_COMPILATION_CLIPS {
+        return Err(format!(
+            "a group can hold at most {MAX_COMPILATION_CLIPS} clips"
+        ));
+    }
+    persist_group_order_unlocked(root, &members, &compilations)
+}
+
+#[tauri::command]
+pub async fn add_to_group(
+    name: String,
+    paths: Vec<String>,
+    settings: tauri::State<'_, StorageSettings>,
+) -> Result<(), String> {
+    let name = normalized_group_name(&name)?;
+    let media_dir = settings.media_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = clips_dir(&media_dir)?;
+        let canonical = canonical_media_root(&root)?;
+        let paths = paths
+            .iter()
+            .map(|path| validate_clip_path_from_canonical_root(&root, &canonical, path))
+            .collect::<Result<Vec<_>, _>>()?;
+        add_to_group_file(&root, &name, &paths)
+    })
+    .await
+    .map_err(|error| format!("add to group task: {error}"))?
+}
+
 #[tauri::command]
 pub async fn reorder_group(
     name: String,
@@ -980,6 +1049,74 @@ mod tests {
         assert!(!compilation.exists());
         assert!(!clip_metadata_path(&compilation).exists());
         assert!(!compilation.with_extension("markers.json").exists());
+    }
+
+    #[test]
+    fn adding_clips_appends_them_to_a_group_and_invalidates_its_compilation() {
+        let dir = clipline_test_utils::TestDir::new("clipline-groups", "add-to-group");
+        let existing = dir.path().join("existing.mp4");
+        let fresh_a = dir.path().join("a.mp4");
+        let fresh_b = dir.path().join("b.mp4");
+        let compilation = dir.path().join("highlights-compilation.mp4");
+        for path in [&existing, &fresh_a, &fresh_b, &compilation] {
+            std::fs::write(path, b"clip").unwrap();
+        }
+        write_clip_metadata(
+            &existing,
+            &ClipMetadata {
+                group: Some(ClipGroup {
+                    name: "Highlights".into(),
+                    order: 4,
+                }),
+                ..ClipMetadata::default()
+            },
+        )
+        .unwrap();
+        for path in [&fresh_a, &fresh_b] {
+            write_clip_metadata(
+                path,
+                &ClipMetadata {
+                    title: Some("Keep me".into()),
+                    ..ClipMetadata::default()
+                },
+            )
+            .unwrap();
+        }
+        write_clip_metadata(
+            &compilation,
+            &ClipMetadata {
+                kind: Some("compilation".into()),
+                source_group: Some("Highlights".into()),
+                source_group_fingerprint: Some("old".into()),
+                ..ClipMetadata::default()
+            },
+        )
+        .unwrap();
+
+        // The canonical spelling of the existing group wins and order appends.
+        add_to_group_file(
+            dir.path(),
+            "  highlights ",
+            &[fresh_a.clone(), fresh_b.clone(), fresh_a.clone()],
+        )
+        .unwrap();
+        let a = read_clip_metadata(&fresh_a).unwrap();
+        let b = read_clip_metadata(&fresh_b).unwrap();
+        assert_eq!(a.title.as_deref(), Some("Keep me"));
+        assert_eq!(a.group, Some(ClipGroup { name: "Highlights".into(), order: 5 }));
+        assert_eq!(b.group, Some(ClipGroup { name: "Highlights".into(), order: 6 }));
+        assert!(!compilation.exists(), "the stale compilation is removed");
+
+        // Already grouped, generated, unmanaged and empty requests are rejected
+        // without touching anything.
+        assert!(add_to_group_file(dir.path(), "Other", &[fresh_a.clone()])
+            .unwrap_err()
+            .contains("already in a group"));
+        assert!(add_to_group_file(dir.path(), "Highlights", &[]).is_err());
+        let unmanaged = dir.path().join("unmanaged.mp4");
+        std::fs::write(&unmanaged, b"clip").unwrap();
+        assert!(add_to_group_file(dir.path(), "Highlights", &[unmanaged]).is_err());
+        assert_eq!(read_clip_metadata(&fresh_b).unwrap().group.unwrap().order, 6);
     }
 
     #[test]
