@@ -7,6 +7,8 @@ fn redacts_realistic_log_credentials_without_removing_event_ids() {
         ("LogHttp: authorization: Bearer headerSecret x-riot-entitlements-jwt: entitlementSecret", &["headerSecret", "entitlementSecret"]),
         ("LogHttp: Authorization: Basic dXNlcjpwYXNz x-next: ok", &["dXNlcjpwYXNz"]),
         ("LogHttp: Authorization: Token tokSecret", &["tokSecret"]),
+        (r#"LogHttp: Authorization: Token token="railsSecret", nonce="nonceSecret" x-next: ok"#, &["railsSecret", "nonceSecret"]),
+        (r#"LogHttp: Authorization: Digest username="u", response="digestSecret""#, &["digestSecret"]),
         ("LogHttp: Authorization: rawSecret next=1", &["rawSecret"]),
         ("LogNet: https://example.test/?access_token=querySecret&password=passSecret&entitlement=xyz", &["querySecret", "passSecret", "xyz"]),
         ("COMBAT_LOG_EVENT subject=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhIn0.signature", &["AAAAAAAAAAAA", "eyJhbGci"]),

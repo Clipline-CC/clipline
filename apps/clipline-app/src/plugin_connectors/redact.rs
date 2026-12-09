@@ -96,15 +96,14 @@ fn secret_at(bytes: &[u8], cursor: usize) -> Option<(usize, usize)> {
             if let Some(value) = auth_scheme_value(&rest[end..]) {
                 end += value;
             }
-        } else if let Some(value) = bearer_value(&rest[end..]) {
-            end += value;
+            let len = auth_value_end(&rest[end..]);
+            if len > 0 {
+                return Some((cursor + end, cursor + end + len));
+            }
+            continue;
         }
-        if let Some(&quote @ (b'"' | b'\'')) = rest.get(end) {
-            let start = end + 1;
-            return Some((
-                cursor + start,
-                cursor + start + quoted_value_end(&rest[start..], quote),
-            ));
+        if let Some(value) = bearer_value(&rest[end..]) {
+            end += value;
         }
         let len = value_end(&rest[end..]);
         if len > 0 {
@@ -151,12 +150,51 @@ fn auth_scheme_value(bytes: &[u8]) -> Option<usize> {
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme.as_bytes()))
         {
             let spaces = space_len(&bytes[len..]);
-            if spaces > 0 && value_end(&bytes[len + spaces..]) > 0 {
+            if spaces > 0 && auth_value_end(&bytes[len + spaces..]) > 0 {
                 return Some(len + spaces);
             }
         }
     }
     None
+}
+
+fn auth_atom_end(bytes: &[u8]) -> usize {
+    if let Some(&quote @ (b'"' | b'\'')) = bytes.first() {
+        let inner = quoted_value_end(&bytes[1..], quote);
+        return (1 + inner + usize::from(bytes.get(1 + inner) == Some(&quote))).min(bytes.len());
+    }
+    let mut len = value_end(bytes);
+    if len > 0 {
+        if let Some(&quote @ (b'"' | b'\'')) = bytes.get(len) {
+            let inner = quoted_value_end(&bytes[len + 1..], quote);
+            len = (len + 1 + inner + usize::from(bytes.get(len + 1 + inner) == Some(&quote)))
+                .min(bytes.len());
+        }
+    }
+    len
+}
+
+fn auth_value_end(bytes: &[u8]) -> usize {
+    let mut pos = auth_atom_end(bytes);
+    if pos == 0 {
+        return 0;
+    }
+    while bytes.get(pos) == Some(&b',') {
+        let after_comma = pos + 1 + space_len(&bytes[pos + 1..]);
+        let key_len = bytes[after_comma..]
+            .iter()
+            .take_while(|b| base64url(**b))
+            .count();
+        if key_len == 0 || bytes.get(after_comma + key_len) != Some(&b'=') {
+            break;
+        }
+        let next_len = auth_atom_end(&bytes[after_comma..]);
+        if next_len == 0 {
+            break;
+        }
+        pos = after_comma + next_len;
+    }
+    pos
 }
 
 fn bearer_value(bytes: &[u8]) -> Option<usize> {
