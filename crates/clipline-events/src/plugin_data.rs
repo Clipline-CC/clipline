@@ -443,28 +443,69 @@ impl PluginMarkerLog {
                     }
                 }
                 PluginLogOp::UpsertMarker(upsert) => {
-                    let existing = self
-                        .matches
-                        .iter_mut()
-                        .rev()
-                        .find_map(|record| record.markers.iter_mut().find(|m| m.id == upsert.id));
-                    let t_s = match (upsert.t_recording_s, existing.as_deref()) {
-                        (None, Some(marker)) => marker.t_s,
-                        (worker_t_s, _) => {
+                    let (existing, t_s) = match upsert.t_recording_s {
+                        Some(worker_t_s) => {
                             let Ok(t_s) = validate_recording_time(
-                                worker_t_s,
+                                Some(worker_t_s),
                                 obs_recording_s,
                                 now_recording_s,
                                 skew_tolerance_s,
                             ) else {
                                 continue;
                             };
-                            t_s
+                            if self.retained_from_s.is_some_and(|floor| t_s < floor) {
+                                continue;
+                            }
+                            // Match-local IDs (e.g. CS2 `round_start-1`) repeat
+                            // across matches: scope timestamped upserts to the
+                            // match whose span owns `t_s` (or the open active
+                            // match when `t_s` falls outside closed spans) so a
+                            // new match never overwrites an earlier match's marker.
+                            let owning_idx = self
+                                .matches
+                                .iter()
+                                .rposition(|record| {
+                                    t_s >= record.started_at_s
+                                        && record.ended_at_s.is_none_or(|end_s| t_s <= end_s)
+                                })
+                                .or_else(|| {
+                                    self.matches
+                                        .last()
+                                        .is_some_and(|record| record.ended_at_s.is_none())
+                                        .then(|| self.matches.len() - 1)
+                                });
+                            let existing = owning_idx.and_then(|idx| {
+                                self.matches[idx]
+                                    .markers
+                                    .iter_mut()
+                                    .find(|m| m.id == upsert.id)
+                            });
+                            (existing, t_s)
+                        }
+                        None => {
+                            let existing = self.matches.iter_mut().rev().find_map(|record| {
+                                record.markers.iter_mut().find(|m| m.id == upsert.id)
+                            });
+                            let t_s = match existing.as_deref() {
+                                Some(marker) => marker.t_s,
+                                None => {
+                                    let Ok(t_s) = validate_recording_time(
+                                        None,
+                                        obs_recording_s,
+                                        now_recording_s,
+                                        skew_tolerance_s,
+                                    ) else {
+                                        continue;
+                                    };
+                                    t_s
+                                }
+                            };
+                            if self.retained_from_s.is_some_and(|floor| t_s < floor) {
+                                continue;
+                            }
+                            (existing, t_s)
                         }
                     };
-                    if self.retained_from_s.is_some_and(|floor| t_s < floor) {
-                        continue;
-                    }
                     if let Some(existing) = existing {
                         existing.t_s = t_s;
                         existing.kind = upsert.kind.clone();
@@ -1179,6 +1220,44 @@ mod tests {
         let marker = &log.matches[0].markers[0];
         assert_eq!(marker.t_s, 2.0);
         assert_eq!(marker.label_override.as_deref(), Some("Refined"));
+    }
+
+    #[test]
+    fn two_matches_reusing_round_marker_id_keep_both_markers_in_spanning_replay() {
+        let mut log = PluginMarkerLog::new(cs2_meta());
+        log.apply_ops(
+            &[
+                PluginLogOp::StartMatch,
+                PluginLogOp::UpsertMarker(sample_marker_upsert(
+                    "round_start-1",
+                    Some(15.0),
+                    2,
+                    false,
+                )),
+            ],
+            15.0,
+            15.0,
+            0.0,
+        );
+        log.apply_ops(
+            &[
+                PluginLogOp::EndMatch,
+                PluginLogOp::StartMatch,
+                PluginLogOp::UpsertMarker(sample_marker_upsert(
+                    "round_start-1",
+                    Some(95.0),
+                    2,
+                    false,
+                )),
+            ],
+            95.0,
+            95.0,
+            0.0,
+        );
+
+        let snapshot = log.snapshot_plugin_data(10.0, 100.0, false).unwrap();
+        let times: Vec<f64> = snapshot.markers.iter().map(|m| m.t_s).collect();
+        assert_eq!(times, vec![5.0, 85.0]);
     }
 
     #[test]
