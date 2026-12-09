@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -351,11 +351,18 @@ fn respond(stream: &mut TcpStream, code: u16) -> io::Result<()> {
     stream.flush()
 }
 
+fn unix_now_ms_i64() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or_default()
+}
+
 fn handle_connection(mut stream: TcpStream, shared: &Shared) {
     let code = match read_request(&mut stream) {
         Ok(Some(body)) => {
             let received_at = Instant::now();
-            let received_unix_ms = crate::util::unix_now_ms_i64();
+            let received_unix_ms = unix_now_ms_i64();
             // ACK first: downstream handling never delays CS2.
             let _ = respond(&mut stream, 200);
             accept_body(&body, shared, received_at, received_unix_ms);

@@ -71,9 +71,9 @@ fn authorized_post_is_acked_and_forwarded_without_auth() {
 #[test]
 fn http_ingress_captures_both_clocks_before_ack() {
     let (listener, rx) = start(1, test_limits());
-    let before = (Instant::now(), crate::util::unix_now_ms_i64());
+    let before = (Instant::now(), unix_now_ms_i64());
     assert_eq!(post(listener.port(), &payload(Some(TOKEN)), ""), Some(200));
-    let after = (Instant::now(), crate::util::unix_now_ms_i64());
+    let after = (Instant::now(), unix_now_ms_i64());
 
     let forwarded = rx.recv_timeout(Duration::from_secs(2)).unwrap();
     assert!((before.0..=after.0).contains(&forwarded.received_at));
