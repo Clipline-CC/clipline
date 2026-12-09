@@ -4,6 +4,15 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-09) — UI critique fixes, Slice 4 (Settings, first-run, type floor)
+
+- **Settings shell:** fixed height (`min(720px, 100%)` of the page) so the tab bar and footer never move; body scrolls and resets on tab change. Nine tabs became six — **General** (+ first-time wizard), **Capture** (+ Hotkeys), **Recording**, **Games**, **Storage & cloud**, **Support**. `openCloudSettings()` opens Storage & cloud and scrolls to `#settings-group-cloud`; plugin-declared Games tabs live in their own dialog and are unaffected.
+- **Type floor:** labels/meta are at least 11px (rail, card sub-line/duration/kind badge, CS2 stat labels, marker sublabels), ruler ticks 10px, first-run hints 12px. The marker-cluster count glyph stays 10px. The rail is still 64px.
+- **First-run / copy:** descriptions wrap (the global `label span { white-space: nowrap }` clipped the quota text); "Set region" and the lowercase placeholders are sentence case; the discard warning uses an icon + weight instead of a red glow; changed-state blur glows became rings.
+- **Review @ 960×640:** the events strip is one row tall and content-sized, the transport tightens to one row at a small picture (picture 431→566px wide; 360→495px in Trim). Space/Enter on a focused control (`PlayerCore.keyDefersToFocusedControl`) no longer toggles playback.
+- **Cards:** a date-titled card ("Dec 9 · 4:01 PM") no longer repeats the clock time on line 2 (`GalleryCardCore.leadLabel`).
+- **Verified:** `cargo test --workspace` is green except three native device tests that depend on the desktop session here (`bh10_file_copy…` clipboard access denied; two WGC live-frame tests) — they passed earlier on this branch and no Rust changed; clean-cache clippy is clean.
+
 ## Checkpoint (2026-12-08) — Flexible Plugin Platform Milestone P2
 
 - **P2.1–P2.2** landed in `ed954337` with typed telemetry manifests, permission reapproval for connector changes, and source watermarks for save fences.
