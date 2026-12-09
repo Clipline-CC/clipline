@@ -5157,6 +5157,7 @@ fn gallery_header_shows_library_storage_usage() {
     assert!(
         html.contains("id=\"gallery-count\"")
             && html.contains("id=\"gallery-storage-used\"")
+            && html.contains("id=\"gallery-storage-policy\"")
             && html.contains("class=\"gallery-stats\""),
         "gallery header should group clip count and storage so they wrap as whole phrases"
     );
@@ -5172,6 +5173,8 @@ fn gallery_header_shows_library_storage_usage() {
             && css.contains(".gallery-stats"),
         "storage usage should stay on one line and wrap as a unit with the clip count"
     );
+    assert!(read_ui_js("settings.js").contains("function openStorageSettings()"));
+    assert!(js.contains("$(\"gallery-storage-policy\").addEventListener(\"click\", openStorageSettings)"));
 }
 
 #[test]

@@ -10,10 +10,7 @@ function explainError(detail) {
   if (/storage quota|disk full|not enough (?:free )?disk space|os error 112/i.test(detail)) {
     return {
       message: "There isn’t enough room to finish this action.",
-      action: { label: "Storage settings", run: () => {
-        toggleSettings(true);
-        activateSettingsTab($("settings-tab-storage"), { focus: true });
-      } },
+      action: { label: "Storage settings", run: openStorageSettings },
     };
   }
   if (/clip no longer exists|os error [23]\b|the system cannot find the (?:file|path)/i.test(detail)) {

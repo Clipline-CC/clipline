@@ -3388,6 +3388,20 @@ button.primary.settings-save-glow::after {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.gallery-storage-used[data-quota-level="near"] { color: color-mix(in srgb, var(--warn) 75%, var(--text)); }
+.gallery-storage-used[data-quota-level="critical"] { color: color-mix(in srgb, var(--danger) 75%, var(--text)); }
+#gallery-storage-policy {
+  height: auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
 .gallery-source-tabs {
   display: inline-flex;
   align-items: center;

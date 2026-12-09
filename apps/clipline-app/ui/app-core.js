@@ -672,6 +672,17 @@ async function refreshStorage(work = captureForegroundWork()) {
   const quotaGb = s.quota_bytes == null ? 0 : Number(s.quota_bytes) / (1024 * 1024 * 1024);
   $("gallery-storage-used").textContent =
     fmtLibraryStorageUsage(s.total_bytes, quotaGb);
+  const usedFraction = quotaGb > 0 ? Number(s.total_bytes) / Number(s.quota_bytes) : 0;
+  $("gallery-storage-used").dataset.quotaLevel =
+    usedFraction >= 0.95 ? "critical" : usedFraction >= 0.85 ? "near" : "";
+  const policy = $("gallery-storage-policy");
+  policy.hidden = !(quotaGb > 0 && currentSettings?.auto_delete_when_over_quota);
+  if (!policy.hidden) {
+    const quota = `${quotaGb} GB`;
+    policy.textContent = `Auto-delete at ${quota}`;
+    policy.title = `Auto-delete removes oldest sessions at ${quota}. Open Storage settings.`;
+    policy.setAttribute("aria-label", policy.title);
+  }
   if (storageQuotaBlocked) {
     updateStorageQuotaUsage(s);
     await invoke("recheck_storage_quota", { announce: false });

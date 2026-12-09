@@ -957,9 +957,9 @@ $("storage-quota-folder").addEventListener("click", async () => {
 });
 $("storage-quota-settings").addEventListener("click", () => {
   $("storage-quota-dialog").close();
-  toggleSettings(true);
-  activateSettingsTab($("settings-tab-storage"), { focus: true });
+  openStorageSettings();
 });
+$("gallery-storage-policy").addEventListener("click", openStorageSettings);
 $("storage-quota-recheck").addEventListener("click", async () => {
   const button = $("storage-quota-recheck");
   button.disabled = true;
