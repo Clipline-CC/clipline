@@ -220,9 +220,8 @@ pub(super) fn finish_full_session_recording(
                 );
                 crate::plugin_driver::await_and_attach_plugin_data(
                     &mut clip,
-                    Some(flush.rx),
+                    Some(flush),
                     crate::plugin_driver::DEFAULT_SAVE_FLUSH_DEADLINE,
-                    Some(&flush.producer),
                 );
             }
             // Publish the pending `.mp4.recording` and its atomic `.markers.json`

@@ -484,6 +484,9 @@ fn replay(
             metadata_groups: Vec::new(),
             card: None,
             facets: Vec::new(),
+            recording_start_unix_ms: None,
+            match_id: None,
+            extra: BTreeMap::new(),
         });
 
     let mut sidecar = ClipMarkers {

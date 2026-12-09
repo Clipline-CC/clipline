@@ -285,7 +285,7 @@ fn revoked_cs2_exe_on_reload_clears_active_game_and_blocks_gsi_attachment() {
         crate::plugin_driver::PluginDriverConfig {
             package: host.manager.active_package().unwrap().clone(),
             detection_generation: 1,
-            recording_t0: std::time::Instant::now(),
+            session_clock: crate::plugin_driver::PluginSessionClock::now(),
             worker_location: clipline_plugin_host::locate::WorkerLocation::Missing {
                 searched: Vec::new(),
             },

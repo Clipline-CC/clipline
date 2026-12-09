@@ -335,14 +335,13 @@ pub(crate) fn spawn(opts: ServiceOptions) -> Result<SpawnedRecorder, String> {
             // StartupResize restart loop so the worker process, committed JS
             // state, open intervals, and pending saves survive startup resizes
             // and finish cleanly before `RecorderCompletion` resolves.
-            let initial_t0 = Instant::now();
             let plugin_controller = opts.active_game.as_ref().and_then(|game| {
                 let plugin_id = game.identity.plugin_id()?;
                 crate::plugin_driver::PluginSessionController::start_for_active_game(
                     plugin_id,
                     game.exe_name.as_deref(),
                     opts.detection_generation,
-                    initial_t0,
+                    crate::plugin_driver::PluginSessionClock::now(),
                     opts.plugin_settings_json.clone(),
                     opts.cs2_gsi_host.clone(),
                     opts.plugin_status_callback.clone(),

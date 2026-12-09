@@ -2198,6 +2198,9 @@ mod tests {
                 search_text: String::new(),
             }),
             facets: Vec::new(),
+            recording_start_unix_ms: None,
+            match_id: None,
+            extra: Default::default(),
         };
 
         let sanitized = crate::library::sanitize_plugin_data_v1_with_cache(data, None, Some(&cache));

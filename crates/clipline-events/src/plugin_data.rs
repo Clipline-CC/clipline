@@ -145,6 +145,14 @@ pub struct PluginMarker {
     pub badges: Vec<String>,
     pub importance: u8,
     pub involves_local_player: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub estimated: bool,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168,6 +176,8 @@ pub struct PluginInterval {
     pub estimated: bool,
     #[serde(default)]
     pub exportable: bool,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -191,6 +201,13 @@ pub struct PluginDataV1 {
     pub card: Option<CardSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub facets: Vec<StoredFacet>,
+    /// Host wall-clock timestamp for the start of the saved clip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_start_unix_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_id: Option<String>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -246,9 +263,9 @@ pub struct PluginProducerMeta {
 }
 
 /// A marker identified across all retained matches. JSON null and omission
-/// preserve the time, importance, and local-player flag on update. For a new
-/// or pruned id they default to the observation time, 0, and false. JSON null
-/// clears fields represented by `FieldUpdate`.
+/// preserve the time, importance, and flags on update. For a new or pruned id
+/// they default to the observation time, 0, and false. JSON null clears fields
+/// represented by `FieldUpdate`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginMarkerUpsert {
     pub id: String,
@@ -269,6 +286,8 @@ pub struct PluginMarkerUpsert {
     pub importance: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub involves_local_player: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -291,6 +310,7 @@ pub struct PluginSnapshotUpdate {
     pub card: FieldUpdate<CardSummary>,
     pub metadata_groups: FieldUpdate<Vec<MetadataGroup>>,
     pub facets: FieldUpdate<Vec<StoredFacet>>,
+    pub match_id: FieldUpdate<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -308,6 +328,7 @@ struct MatchSnapshot {
     card: Option<CardSummary>,
     metadata_groups: Vec<MetadataGroup>,
     facets: Vec<StoredFacet>,
+    match_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -458,6 +479,9 @@ impl PluginMarkerLog {
                         if let Some(involves_local_player) = upsert.involves_local_player {
                             existing.involves_local_player = involves_local_player;
                         }
+                        if let Some(estimated) = upsert.estimated {
+                            existing.estimated = estimated;
+                        }
                     } else {
                         self.ensure_active_match(t_s).markers.push(PluginMarker {
                             id: upsert.id.clone(),
@@ -470,6 +494,8 @@ impl PluginMarkerLog {
                             badges: vec_from_update(&upsert.badges),
                             importance: upsert.importance.unwrap_or_default(),
                             involves_local_player: upsert.involves_local_player.unwrap_or_default(),
+                            estimated: upsert.estimated.unwrap_or_default(),
+                            extra: BTreeMap::new(),
                         });
                     }
                 }
@@ -549,6 +575,7 @@ impl PluginMarkerLog {
                             url: opt_from_update(&upsert.url),
                             estimated: upsert.estimated.unwrap_or(false),
                             exportable: upsert.exportable.unwrap_or(false),
+                            extra: BTreeMap::new(),
                         });
                     }
                 }
@@ -562,6 +589,7 @@ impl PluginMarkerLog {
                     apply_opt_update(&mut next.card, &update.card);
                     apply_vec_update(&mut next.metadata_groups, &update.metadata_groups);
                     apply_vec_update(&mut next.facets, &update.facets);
+                    apply_opt_update(&mut next.match_id, &update.match_id);
                     if let Some((last_t, last_snap)) = current.snapshots.last_mut() {
                         if (*last_t - obs_recording_s).abs() < 1e-9 {
                             *last_snap = next;
@@ -725,6 +753,7 @@ impl PluginMarkerLog {
         intervals.sort_by(|a, b| a.t_start_s.total_cmp(&b.t_start_s));
 
         let active_snapshot = self.snapshot_active_at(start_s, end_s);
+        let match_id = active_snapshot.and_then(|snap| snap.match_id.clone());
         let (card, metadata_groups, facets) = match active_snapshot {
             Some(snap) => (
                 snap.card.clone(),
@@ -739,7 +768,8 @@ impl PluginMarkerLog {
             || !intervals.is_empty()
             || !metadata_groups.is_empty()
             || card.is_some()
-            || !facets.is_empty();
+            || !facets.is_empty()
+            || match_id.is_some();
         if !has_content {
             return None;
         }
@@ -766,6 +796,9 @@ impl PluginMarkerLog {
             metadata_groups,
             card,
             facets,
+            recording_start_unix_ms: None,
+            match_id,
+            extra: BTreeMap::new(),
         })
     }
 
@@ -813,8 +846,8 @@ impl PluginMarkerLog {
 /// Rebase a saved [`PluginDataV1`] into a keyframe-aligned trim `[start_s, end_s)`.
 ///
 /// Whole-match `card` and `metadata_groups` are omitted on trimmed subclips;
-/// `game_key`, `game_name`, `producer_id`, `producer_version`, and `facets`
-/// are carried forward. Saved open-ended intervals (`t_end_s: None`) are
+/// Game and producer attribution, facets, match id, and additive fields on
+/// retained records are carried forward. Saved open-ended intervals (`t_end_s: None`) are
 /// treated as point-anchored and kept iff `t_start_s` falls in `[start_s, end_s)`.
 pub fn crop_plugin_data_v1(data: &PluginDataV1, start_s: f64, end_s: f64) -> PluginDataV1 {
     let markers: Vec<PluginMarker> = data
@@ -871,6 +904,11 @@ pub fn crop_plugin_data_v1(data: &PluginDataV1, start_s: f64, end_s: f64) -> Plu
         metadata_groups: Vec::new(),
         card: None,
         facets: data.facets.clone(),
+        recording_start_unix_ms: data
+            .recording_start_unix_ms
+            .map(|ms| ms.saturating_add((start_s * 1000.0).round() as i64)),
+        match_id: data.match_id.clone(),
+        extra: data.extra.clone(),
     }
 }
 
@@ -1117,6 +1155,7 @@ mod tests {
             badges: FieldUpdate::Set(vec!["HS".into()]),
             importance: Some(importance),
             involves_local_player: Some(local),
+            estimated: None,
         }
     }
 
@@ -1200,6 +1239,92 @@ mod tests {
     }
 
     #[test]
+    fn legacy_v1_sidecar_omits_unset_additive_fields_when_reencoded() {
+        let data: PluginDataV1 = serde_json::from_value(legacy_plugin_data()).unwrap();
+        assert_eq!(data.recording_start_unix_ms, None);
+        assert_eq!(data.match_id, None);
+        assert!(!data.markers[0].estimated);
+        let encoded = serde_json::to_value(data).unwrap();
+        assert!(encoded.get("recording_start_unix_ms").is_none());
+        assert!(encoded.get("match_id").is_none());
+        assert!(encoded["markers"][0].get("estimated").is_none());
+    }
+
+    #[test]
+    fn trim_and_budget_fit_keep_extra_fields_on_retained_records() {
+        let mut json = legacy_plugin_data();
+        json["future_clip_field"] = serde_json::json!({"nested": [1, null, "value"]});
+        json["markers"][0]["future_marker_field"] = serde_json::json!("marker value");
+        json["intervals"][0]["future_interval_field"] = serde_json::json!([true, false]);
+        let data: PluginDataV1 = serde_json::from_value(json.clone()).unwrap();
+        let mut cropped = crop_plugin_data_v1(&data, 1.0, 3.0);
+        let mut low_priority_marker = cropped.markers[0].clone();
+        low_priority_marker.id = "shed-me".into();
+        low_priority_marker.importance = 0;
+        cropped.markers.push(low_priority_marker);
+        let mut clip = crate::MarkerLog::new().clip_markers(1.0, 3.0);
+        clip.plugin_data = Some(encode_plugin_data_v1(&cropped).unwrap());
+        let budget = PluginDataBudget {
+            max_markers: 1,
+            ..Default::default()
+        };
+        assert!(fit_plugin_data_to_budget(&mut clip, &budget).unwrap());
+
+        let outcome: serde_json::Value =
+            serde_json::from_str(clip.plugin_data.unwrap().get()).unwrap();
+        assert_eq!(outcome["future_clip_field"], json["future_clip_field"]);
+        assert_eq!(outcome["markers"][0]["id"], "m");
+        assert_eq!(
+            outcome["markers"][0]["future_marker_field"],
+            json["markers"][0]["future_marker_field"]
+        );
+        assert_eq!(
+            outcome["intervals"][0]["future_interval_field"],
+            json["intervals"][0]["future_interval_field"]
+        );
+    }
+
+    #[test]
+    fn trim_advances_the_wall_clock_start_and_preserves_match_id() {
+        let mut json = legacy_plugin_data();
+        json["recording_start_unix_ms"] = serde_json::json!(1_700_000_000_123_i64);
+        json["match_id"] = serde_json::json!("match-42");
+        let data: PluginDataV1 = serde_json::from_value(json).unwrap();
+        let cropped = crop_plugin_data_v1(&data, 1.1256, 3.0);
+        assert_eq!(cropped.recording_start_unix_ms, Some(1_700_000_001_249));
+        assert_eq!(cropped.match_id.as_deref(), Some("match-42"));
+    }
+
+    #[test]
+    fn trim_keeps_the_estimated_flag_on_clamped_closed_intervals() {
+        for estimated in [false, true] {
+            let mut json = legacy_plugin_data();
+            json["intervals"][0]["estimated"] = serde_json::json!(estimated);
+            let data: PluginDataV1 = serde_json::from_value(json).unwrap();
+            let cropped = crop_plugin_data_v1(&data, 1.0, 3.0);
+            let interval = &cropped.intervals[0];
+            assert_eq!(interval.t_start_s, 0.0);
+            assert_eq!(interval.t_end_s, Some(2.0));
+            assert_eq!(interval.estimated, estimated);
+        }
+    }
+
+    fn legacy_plugin_data() -> serde_json::Value {
+        serde_json::json!({
+            "schema_version": 1,
+            "game_key": "cs2",
+            "game_name": "Counter-Strike 2",
+            "producer_id": "cs2",
+            "producer_version": "1.0.0",
+            "markers": [{
+                "id": "m", "t_s": 2.0, "kind": "kill", "importance": 5,
+                "involves_local_player": true
+            }],
+            "intervals": [{"id": "i", "t_start_s": 0.0, "t_end_s": 4.0, "title": "Round"}]
+        })
+    }
+
+    #[test]
     fn parse_plugin_data_handles_absent_v1_future_and_malformed() {
         assert_eq!(parse_plugin_data(None), ParsedPluginData::Absent);
 
@@ -1230,6 +1355,9 @@ mod tests {
                 value: "de_inferno".into(),
                 value_label: "Inferno".into(),
             }],
+            recording_start_unix_ms: None,
+            match_id: None,
+            extra: BTreeMap::new(),
         };
         let encoded = encode_plugin_data_v1(&v1).unwrap();
         assert_eq!(
@@ -1374,6 +1502,7 @@ mod tests {
                         value: "de_inferno".into(),
                         value_label: "Inferno".into(),
                     }]),
+                    match_id: FieldUpdate::Unchanged,
                 }),
             ],
             10.0,
@@ -1396,11 +1525,13 @@ mod tests {
                     badges: FieldUpdate::Unchanged,
                     importance: Some(8),
                     involves_local_player: Some(true),
+                    estimated: None,
                 }),
                 PluginLogOp::UpdateSnapshot(PluginSnapshotUpdate {
                     card: FieldUpdate::Unchanged,
                     metadata_groups: FieldUpdate::Clear,
                     facets: FieldUpdate::Unchanged,
+                    match_id: FieldUpdate::Unchanged,
                 }),
             ],
             12.0,
@@ -1429,6 +1560,7 @@ mod tests {
                         value: "de_mirage".into(),
                         value_label: "Mirage".into(),
                     }]),
+                    match_id: FieldUpdate::Unchanged,
                 }),
             ],
             20.0,
@@ -1496,6 +1628,8 @@ mod tests {
                     badges: Vec::new(),
                     importance: 7,
                     involves_local_player: true,
+                    estimated: false,
+                    extra: BTreeMap::new(),
                 },
                 PluginMarker {
                     id: "at-end".into(),
@@ -1508,6 +1642,8 @@ mod tests {
                     badges: Vec::new(),
                     importance: 5,
                     involves_local_player: true,
+                    estimated: false,
+                    extra: BTreeMap::new(),
                 },
             ],
             intervals: vec![
@@ -1523,6 +1659,7 @@ mod tests {
                     url: None,
                     estimated: false,
                     exportable: true,
+                    extra: BTreeMap::new(),
                 },
                 PluginInterval {
                     id: "point-in".into(),
@@ -1536,6 +1673,7 @@ mod tests {
                     url: None,
                     estimated: false,
                     exportable: false,
+                    extra: BTreeMap::new(),
                 },
                 PluginInterval {
                     id: "point-out".into(),
@@ -1549,6 +1687,7 @@ mod tests {
                     url: None,
                     estimated: false,
                     exportable: false,
+                    extra: BTreeMap::new(),
                 },
             ],
             metadata_groups: vec![MetadataGroup::Stats {
@@ -1571,6 +1710,9 @@ mod tests {
                 value: "de_inferno".into(),
                 value_label: "Inferno".into(),
             }],
+            recording_start_unix_ms: None,
+            match_id: None,
+            extra: BTreeMap::new(),
         };
 
         let cropped = crop_plugin_data_v1(&v1, 10.0, 20.0);
@@ -1619,6 +1761,8 @@ mod tests {
                     badges: Vec::new(),
                     importance: 9,
                     involves_local_player: false,
+                    estimated: false,
+                    extra: BTreeMap::new(),
                 },
                 PluginMarker {
                     id: "local-low".into(),
@@ -1631,6 +1775,8 @@ mod tests {
                     badges: Vec::new(),
                     importance: 3,
                     involves_local_player: true,
+                    estimated: false,
+                    extra: BTreeMap::new(),
                 },
                 PluginMarker {
                     id: "local-high".into(),
@@ -1643,12 +1789,17 @@ mod tests {
                     badges: Vec::new(),
                     importance: 9,
                     involves_local_player: true,
+                    estimated: false,
+                    extra: BTreeMap::new(),
                 },
             ],
             intervals: Vec::new(),
             metadata_groups: Vec::new(),
             card: None,
             facets: Vec::new(),
+            recording_start_unix_ms: None,
+            match_id: None,
+            extra: BTreeMap::new(),
         };
 
         let mut clip = ClipMarkers {

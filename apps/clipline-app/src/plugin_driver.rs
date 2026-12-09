@@ -251,6 +251,7 @@ struct StampedObservation {
 struct SaveFlushRequest {
     start_s: f64,
     end_s: f64,
+    recording_start_unix_ms: i64,
     cutoff_seq: u64,
     deadline: Instant,
     close_open_intervals: bool,
@@ -258,11 +259,11 @@ struct SaveFlushRequest {
 }
 
 /// Handle returned by [`PluginSessionController::request_save_flush`], pairing
-/// the flush channel with the active producer metadata so timeout fallbacks
-/// always preserve attribution and set `partial: true`.
+/// the flush channel with the producer and clip start for partial fallbacks.
 pub(crate) struct PluginSaveFlush {
     pub(crate) rx: Receiver<Option<PluginDataV1>>,
-    pub(crate) producer: PluginProducerMeta,
+    producer: PluginProducerMeta,
+    recording_start_unix_ms: i64,
 }
 
 enum DriverControl {
@@ -271,12 +272,27 @@ enum DriverControl {
     Shutdown,
 }
 
+/// The monotonic origin and its wall-clock twin, sampled at session startup.
+#[derive(Clone, Copy)]
+pub(crate) struct PluginSessionClock {
+    t0: Instant,
+    start_unix_ms: i64,
+}
+
+impl PluginSessionClock {
+    pub(crate) fn now() -> Self {
+        Self {
+            t0: Instant::now(),
+            start_unix_ms: unix_now_ms_i64(),
+        }
+    }
+}
+
 struct IngressQueue {
     detection_generation: u64,
-    /// Stable session-wide recording origin. Never mutated on `StartupResize`;
-    /// instead `run_offset_s` records the current run's offset from `session_t0`
-    /// so pending saves from an earlier run keep their exact original window.
-    session_t0: Instant,
+    /// The run offset changes on `StartupResize` so pending saves keep their
+    /// original window on this stable session clock.
+    session_clock: PluginSessionClock,
     run_offset_s: f64,
     next_seq: u64,
     last_processed_seq: u64,
@@ -289,10 +305,10 @@ struct IngressQueue {
 }
 
 impl IngressQueue {
-    fn new(detection_generation: u64, session_t0: Instant) -> Self {
+    fn new(detection_generation: u64, session_clock: PluginSessionClock) -> Self {
         Self {
             detection_generation,
-            session_t0,
+            session_clock,
             run_offset_s: 0.0,
             next_seq: 1,
             last_processed_seq: 0,
@@ -350,7 +366,7 @@ impl PluginIngressHandle {
             return false;
         }
         let obs_recording_s = received_at
-            .saturating_duration_since(guard.session_t0)
+            .saturating_duration_since(guard.session_clock.t0)
             .as_secs_f64();
         let seq = guard.next_seq;
         guard.next_seq = guard.next_seq.saturating_add(1);
@@ -389,7 +405,7 @@ impl PluginIngressHandle {
 pub(crate) struct PluginDriverConfig {
     pub(crate) package: WorkerPluginPackage,
     pub(crate) detection_generation: u64,
-    pub(crate) recording_t0: Instant,
+    pub(crate) session_clock: PluginSessionClock,
     pub(crate) worker_location: WorkerLocation,
     pub(crate) settings_json: String,
     pub(crate) timeouts: SupervisorTimeouts,
@@ -417,7 +433,7 @@ impl PluginSessionController {
         plugin_id: &str,
         matched_exe_name: Option<&str>,
         detection_generation: u64,
-        recording_t0: Instant,
+        session_clock: PluginSessionClock,
         settings_json: String,
         gsi_host: Option<Cs2GsiHost>,
         status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
@@ -427,7 +443,7 @@ impl PluginSessionController {
             game_plugins::worker_plugin(plugin_id)?,
             matched_exe_name,
             detection_generation,
-            recording_t0,
+            session_clock,
             settings_json,
             gsi_host,
             status_callback,
@@ -441,7 +457,7 @@ impl PluginSessionController {
         package: WorkerPluginPackage,
         matched_exe_name: Option<&str>,
         detection_generation: u64,
-        recording_t0: Instant,
+        session_clock: PluginSessionClock,
         settings_json: String,
         gsi_host: Option<Cs2GsiHost>,
         status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
@@ -467,7 +483,7 @@ impl PluginSessionController {
             PluginDriverConfig {
                 package,
                 detection_generation,
-                recording_t0,
+                session_clock,
                 worker_location,
                 settings_json,
                 timeouts: SupervisorTimeouts::default(),
@@ -493,7 +509,7 @@ impl PluginSessionController {
         };
         let detection_generation = config.detection_generation;
         let shared = Arc::new((
-            Mutex::new(IngressQueue::new(detection_generation, config.recording_t0)),
+            Mutex::new(IngressQueue::new(detection_generation, config.session_clock)),
             Condvar::new(),
         ));
         let ingress = PluginIngressHandle {
@@ -589,15 +605,13 @@ impl PluginSessionController {
         let mut guard = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.run_offset_s = if new_recording_t0 >= guard.session_t0 {
+        let session_t0 = guard.session_clock.t0;
+        guard.run_offset_s = if new_recording_t0 >= session_t0 {
             new_recording_t0
-                .duration_since(guard.session_t0)
+                .duration_since(session_t0)
                 .as_secs_f64()
         } else {
-            -guard
-                .session_t0
-                .duration_since(new_recording_t0)
-                .as_secs_f64()
+            -session_t0.duration_since(new_recording_t0).as_secs_f64()
         };
     }
 
@@ -634,10 +648,15 @@ impl PluginSessionController {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let session_start_s = start_s + guard.run_offset_s;
         let session_end_s = end_s + guard.run_offset_s;
+        let recording_start_unix_ms = guard
+            .session_clock
+            .start_unix_ms
+            .saturating_add((session_start_s * 1000.0).round() as i64);
         let cutoff_seq = guard.cutoff_seq_for_end_s(session_end_s);
         guard.commands.push_back(DriverControl::FlushSave(SaveFlushRequest {
             start_s: session_start_s,
             end_s: session_end_s,
+            recording_start_unix_ms,
             cutoff_seq,
             deadline: Instant::now() + flush_timeout,
             close_open_intervals,
@@ -647,6 +666,7 @@ impl PluginSessionController {
         PluginSaveFlush {
             rx: reply_rx,
             producer: self.producer.clone(),
+            recording_start_unix_ms,
         }
     }
 
@@ -771,7 +791,12 @@ fn run_plugin_driver_loop(
                     log.close_open_intervals(req.end_s);
                 }
                 let incomplete = processed < req.cutoff_seq || breaker_tripped || degraded;
-                let data = log.snapshot_plugin_data(req.start_s, req.end_s, incomplete);
+                let data = log
+                    .snapshot_plugin_data(req.start_s, req.end_s, incomplete)
+                    .map(|mut data| {
+                        data.recording_start_unix_ms = Some(req.recording_start_unix_ms);
+                        data
+                    });
                 let _ = req.reply_tx.send(data);
             } else {
                 idx += 1;
@@ -814,7 +839,7 @@ fn run_plugin_driver_loop(
                 }
                 popped
             };
-            (cmds, obs, guard.session_t0)
+            (cmds, obs, guard.session_clock.t0)
         };
 
         let mut shutting_down = false;
@@ -1030,41 +1055,38 @@ pub(crate) fn publish_pending_media_and_sidecar(
 /// to `clip.plugin_data`.
 pub(crate) fn await_and_attach_plugin_data(
     clip: &mut ClipMarkers,
-    plugin_rx: Option<Receiver<Option<PluginDataV1>>>,
+    plugin_flush: Option<PluginSaveFlush>,
     flush_deadline: Duration,
-    fallback_meta: Option<&PluginProducerMeta>,
 ) {
-    let Some(rx) = plugin_rx else {
+    let Some(flush) = plugin_flush else {
         return;
     };
-    match rx.recv_timeout(flush_deadline) {
-        Ok(Some(data)) => {
-            if let Ok(raw) = encode_plugin_data_v1(&data) {
-                clip.plugin_data = Some(raw);
-            }
-        }
-        Ok(None) => {}
+    let data = match flush.rx.recv_timeout(flush_deadline) {
+        Ok(Some(data)) => data,
+        Ok(None) => return,
         Err(_) => {
-            if let Some(meta) = fallback_meta {
-                let partial = PluginDataV1 {
-                    schema_version: clipline_events::PLUGIN_DATA_SCHEMA_VERSION_V1,
-                    game_key: meta.game_key.clone(),
-                    game_name: meta.game_name.clone(),
-                    producer_id: meta.producer_id.clone(),
-                    producer_version: meta.producer_version.clone(),
-                    partial: true,
-                    kinds: Default::default(),
-                    markers: Vec::new(),
-                    intervals: Vec::new(),
-                    metadata_groups: Vec::new(),
-                    card: None,
-                    facets: Vec::new(),
-                };
-                if let Ok(raw) = encode_plugin_data_v1(&partial) {
-                    clip.plugin_data = Some(raw);
-                }
+            let meta = flush.producer;
+            PluginDataV1 {
+                schema_version: clipline_events::PLUGIN_DATA_SCHEMA_VERSION_V1,
+                game_key: meta.game_key,
+                game_name: meta.game_name,
+                producer_id: meta.producer_id,
+                producer_version: meta.producer_version,
+                partial: true,
+                kinds: Default::default(),
+                markers: Vec::new(),
+                intervals: Vec::new(),
+                metadata_groups: Vec::new(),
+                card: None,
+                facets: Vec::new(),
+                recording_start_unix_ms: Some(flush.recording_start_unix_ms),
+                match_id: None,
+                extra: Default::default(),
             }
         }
+    };
+    if let Ok(raw) = encode_plugin_data_v1(&data) {
+        clip.plugin_data = Some(raw);
     }
 }
 
@@ -1086,15 +1108,10 @@ impl SaveFinalizer {
             .name("clipline-save-finalizer".into())
             .spawn(move || {
                 while let Ok(mut job) = job_rx.recv() {
-                    let (plugin_rx, fallback_meta) = match job.plugin_flush {
-                        Some(flush) => (Some(flush.rx), Some(flush.producer)),
-                        None => (None, None),
-                    };
                     await_and_attach_plugin_data(
                         &mut job.clip_markers,
-                        plugin_rx,
+                        job.plugin_flush,
                         job.flush_deadline,
-                        fallback_meta.as_ref(),
                     );
                     match publish_pending_media_and_sidecar(
                         &job.pending_mp4_path,

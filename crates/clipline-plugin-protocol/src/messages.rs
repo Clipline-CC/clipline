@@ -119,8 +119,8 @@ pub enum StepOutputOp {
         #[serde(flatten)]
         def: MarkerKindDef,
     },
-    /// Omitted or null time, importance, and local-player flag preserve prior
-    /// values. A new or pruned id defaults to observation time, 0, and false.
+    /// Omitted or null time, importance, and flags preserve prior values.
+    /// A new or pruned id defaults to observation time, 0, and false.
     UpsertMarker {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,6 +140,8 @@ pub enum StepOutputOp {
         importance: Option<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         involves_local_player: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        estimated: Option<bool>,
     },
     UpsertInterval {
         id: String,
@@ -170,6 +172,8 @@ pub enum StepOutputOp {
         metadata_groups: FieldUpdate<Vec<MetadataGroup>>,
         #[serde(default, skip_serializing_if = "is_unchanged")]
         facets: FieldUpdate<Vec<StoredFacet>>,
+        #[serde(default, skip_serializing_if = "is_unchanged")]
+        match_id: FieldUpdate<String>,
     },
 }
 
@@ -194,6 +198,7 @@ impl StepOutputOp {
                 badges,
                 importance,
                 involves_local_player,
+                estimated,
             } => PluginLogOp::UpsertMarker(PluginMarkerUpsert {
                 id,
                 t_recording_s,
@@ -205,6 +210,7 @@ impl StepOutputOp {
                 badges,
                 importance,
                 involves_local_player,
+                estimated,
             }),
             Self::UpsertInterval {
                 id,
@@ -235,10 +241,12 @@ impl StepOutputOp {
                 card,
                 metadata_groups,
                 facets,
+                match_id,
             } => PluginLogOp::UpdateSnapshot(PluginSnapshotUpdate {
                 card,
                 metadata_groups,
                 facets,
+                match_id,
             }),
         }
     }
@@ -613,6 +621,61 @@ mod tests {
     }
 
     #[test]
+    fn match_id_and_marker_estimated_round_trip_from_step_to_sidecar() {
+        let mut log = clipline_events::PluginMarkerLog::new(clipline_events::PluginProducerMeta {
+            game_key: "test".into(),
+            game_name: "Test".into(),
+            producer_id: "test".into(),
+            producer_version: "1.0.0".into(),
+        });
+        let apply = |log: &mut clipline_events::PluginMarkerLog, json: &str, t_s: f64| {
+            let ops: Vec<StepOutputOp> = serde_json::from_str(json).unwrap();
+            let wire = serde_json::to_string(&ops).unwrap();
+            let ops = serde_json::from_str::<Vec<StepOutputOp>>(&wire)
+                .unwrap()
+                .into_iter()
+                .map(StepOutputOp::into_log_op)
+                .collect::<Vec<_>>();
+            log.apply_ops(&ops, t_s, t_s, 0.0);
+        };
+        apply(&mut log, r#"[{"op":"update_snapshot","match_id":"match-42"}]"#, 1.0);
+        let data = log.snapshot_plugin_data(0.0, 10.0, false).unwrap();
+        assert_eq!(data.match_id.as_deref(), Some("match-42"));
+
+        apply(
+            &mut log,
+            r#"[
+                {"op":"upsert_marker","id":"m","kind":"kill","estimated":true},
+                {"op":"upsert_marker","id":"m","kind":"kill","estimated":null},
+                {"op":"update_snapshot"}
+            ]"#,
+            2.0,
+        );
+        let data = log.snapshot_plugin_data(0.0, 10.0, false).unwrap();
+        let wire = clipline_events::encode_plugin_data_v1(&data).unwrap();
+        let clipline_events::ParsedPluginData::V1(parsed) =
+            clipline_events::parse_plugin_data(Some(&wire))
+        else {
+            panic!("expected a v1 sidecar");
+        };
+        assert_eq!(*parsed, data);
+        assert_eq!(parsed.match_id.as_deref(), Some("match-42"));
+        assert!(parsed.markers[0].estimated);
+
+        apply(
+            &mut log,
+            r#"[
+                {"op":"upsert_marker","id":"m","kind":"kill","estimated":false},
+                {"op":"update_snapshot","match_id":null}
+            ]"#,
+            3.0,
+        );
+        let data = log.snapshot_plugin_data(0.0, 10.0, false).unwrap();
+        assert_eq!(data.match_id, None);
+        assert!(!data.markers[0].estimated);
+    }
+
+    #[test]
     fn step_output_op_deserializes_omitted_vs_null_vs_value() {
         let json = r#"{
             "op": "update_snapshot",
@@ -624,6 +687,7 @@ mod tests {
             card,
             metadata_groups,
             facets,
+            match_id,
         } = parsed
         else {
             panic!("expected UpdateSnapshot");
@@ -631,5 +695,6 @@ mod tests {
         assert_eq!(card, FieldUpdate::Unchanged);
         assert_eq!(metadata_groups, FieldUpdate::Clear);
         assert!(matches!(facets, FieldUpdate::Set(v) if v.len() == 1));
+        assert_eq!(match_id, FieldUpdate::Unchanged);
     }
 }
