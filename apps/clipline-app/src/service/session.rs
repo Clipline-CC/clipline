@@ -43,7 +43,7 @@ pub(super) fn recover_abandoned_recordings(clips_dir: &Path, events: &Sender<Eve
             Err(e) => warn_user(events, format!("recover unfinished recordings: {e}")),
         }
     }
-    if let Err(error) = sweep_emptied_session_dirs(clips_dir) {
+    if let Err(error) = crate::library::sweep_sessions_preserving_undo(clips_dir) {
         warn_user(events, format!("clean empty session folders: {error}"));
     }
 }
@@ -397,7 +397,8 @@ pub(super) fn remove_discarded_clip(path: &Path) {
 
 pub(super) fn cleanup_discarded_session(path: &Path, media_root: &Path) {
     if let Some(session_dir) = path.parent() {
-        let _ = remove_emptied_session_dir_after_clip(session_dir, media_root);
+        let _guard = crate::gc::lock_clip_mutations();
+        let _ = crate::library::cleanup_session_after_clip_unlocked(session_dir, media_root);
     }
 }
 

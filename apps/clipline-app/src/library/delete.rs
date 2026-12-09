@@ -35,6 +35,22 @@ pub(crate) fn cleanup_session_after_clip_unlocked(
     remove_emptied_session_dir_after_clip(session, media_root)
 }
 
+pub(crate) fn sweep_sessions_preserving_undo(media_root: &Path) -> io::Result<usize> {
+    let _guard = crate::gc::lock_clip_mutations();
+    let state = PENDING_DELETION
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if state.as_ref().is_some_and(|pending| {
+        media_root
+            .canonicalize()
+            .is_ok_and(|root| root == pending.root)
+    }) {
+        return Ok(0);
+    }
+    drop(state);
+    clipline_storage::sweep_emptied_session_dirs(media_root)
+}
+
 fn sweep_finished_deletion_unlocked(pending: PendingDeletion) {
     for folder in pending.folders {
         if let Err(error) = cleanup_session_after_clip_unlocked(&folder, &pending.root) {
