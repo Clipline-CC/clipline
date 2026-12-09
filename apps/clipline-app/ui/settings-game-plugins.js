@@ -1180,7 +1180,7 @@ function renderGamePlugins() {
   if (!gamePlugins.length) {
     const empty = document.createElement("div");
     empty.className = "hint";
-    empty.textContent = "no supported games available";
+    empty.textContent = "No supported games available";
     root.appendChild(empty);
     syncSettingsChangeIndicators();
     // Removing the last plugin is what orphans its Steam cfg, so the banner must refresh here too.

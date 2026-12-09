@@ -42,7 +42,7 @@ function renderCaptureTargetSelect() {
   }
   const region = document.createElement("option");
   region.value = "display_region";
-  region.textContent = "SET REGION";
+  region.textContent = "Set region";
   select.appendChild(region);
   select.value = Array.from(select.options).some((option) => option.value === desired)
     ? desired

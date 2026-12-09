@@ -2112,8 +2112,8 @@ fn review_player_owns_all_controls() {
     assert!(main_js().contains("renderPlaybackSourceRows"));
     assert!(main_js().contains("playback_sources"));
     assert!(
-        html.contains("Close to Tray")
-            && html.contains("Minimize to Tray")
+        html.contains("Close to tray")
+            && html.contains("Minimize to tray")
             && html.contains("Updates")
             && html.contains("value=\"stable\"")
             && !html.contains("value=\"stable\" disabled")
@@ -2164,14 +2164,14 @@ fn review_player_owns_all_controls() {
             && main_js().contains("confirmQuit")
             && main_js().contains("close_to_tray === false")
             && styles_css().contains("#quit-dialog"),
-        "the window close button must confirm before quitting when Close to Tray is disabled"
+        "the window close button must confirm before quitting when Close to tray is disabled"
     );
     assert!(
         !html.contains(">primary monitor<")
             && main_js().contains("renderCaptureTargetSelect")
             && main_js().contains("displayCaptureValue")
             && main_js().contains("display:")
-            && html.contains(">SET REGION<")
+            && html.contains(">Set region<")
             && main_js().find("displayCaptureValue").unwrap()
                 < main_js().find("region.value = \"display_region\"").unwrap(),
         "capture target must list available displays before the display-region option"
@@ -2346,7 +2346,7 @@ fn review_player_owns_all_controls() {
     );
     assert!(
         html.contains(">Supported games<")
-            && html.contains("loading supported games...")
+            && html.contains("Loading supported games...")
             && !html.contains(">Game plugins<")
             && !html.contains("loading game plugins..."),
         "Settings > Games must name built-in integrations as supported games"
@@ -2457,7 +2457,7 @@ fn review_player_owns_all_controls() {
     );
     let settings = settings_js();
     let render_games = js_function_body(&settings, "renderGamePlugins");    assert!(
-        render_games.contains("empty.textContent = \"no supported games available\"")
+        render_games.contains("empty.textContent = \"No supported games available\"")
             && !render_games.contains("not installed")
             && !render_games.contains("repair available")
             && !render_games.contains("Package is current"),

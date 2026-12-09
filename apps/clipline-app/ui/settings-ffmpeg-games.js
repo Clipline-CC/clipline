@@ -305,7 +305,7 @@ function renderDetectedGames() {
   if (!addable.length) {
     const empty = document.createElement("div");
     empty.className = "hint";
-    empty.textContent = "no new games found";
+    empty.textContent = "No new games found";
     root.appendChild(empty);
     return;
   }
@@ -384,7 +384,7 @@ function renderCustomGames() {
   if (!customGames.length) {
     const empty = document.createElement("div");
     empty.className = "hint";
-    empty.textContent = "no custom games saved";
+    empty.textContent = "No custom games saved";
     root.appendChild(empty);
     syncSettingsChangeIndicators();
     return;
@@ -438,7 +438,7 @@ function renderGameWindows() {
   if (!gameWindows.length) {
     const empty = document.createElement("div");
     empty.className = "hint";
-    empty.textContent = "no running windows found";
+    empty.textContent = "No running windows found";
     root.appendChild(empty);
     return;
   }
@@ -780,7 +780,7 @@ function updateRegionFields() {
   const display = activeDisplay();
   $("region-display-label").textContent = display
     ? `${display.name} · ${display.width}x${display.height} at ${display.x}, ${display.y}`
-    : "no displays";
+    : "No displays";
   $("region-size-label").textContent = `${regionState.width}x${regionState.height}`;
 }
 
