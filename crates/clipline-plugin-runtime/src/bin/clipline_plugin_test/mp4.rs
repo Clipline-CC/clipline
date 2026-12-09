@@ -140,7 +140,7 @@ impl Decoder {
             "-map",
             "0:V:0",
             "-vf",
-            &format!("fps={}:start_time=0", args.fps),
+            &format!("fps={}:start_time=0:eof_action=pass", args.fps),
         ]);
         if let Some(duration) = args.duration_s {
             // FPS resampling can pad the final decoded tick. Cap the emitted sample count.

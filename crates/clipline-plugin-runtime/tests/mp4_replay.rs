@@ -190,4 +190,43 @@ fn synthetic_mp4_scores_perfectly_and_dumps_a_trimmed_window() {
         .find(|frame| frame["rois"]["flash"]["color_band_ratio"].as_f64().unwrap() > 0.75)
         .unwrap();
     assert_eq!(first_flash["t_recording_s"], 0.2);
+
+    // 60-fps source with a non-aligned 0.31 s window at 10 fps must retain the 0.3 s sample.
+    let mut ffmpeg60 = Command::new("ffmpeg");
+    ffmpeg60.current_dir(dir).args([
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=0x101010:s=160x120:r=60:d=1",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "clip60.mp4",
+    ]);
+    checked_output(ffmpeg60);
+    let non_aligned = run_replay(
+        dir,
+        &[
+            "--replay-mp4",
+            "clip60.mp4",
+            "--roi-spec",
+            "roi.json",
+            "--dump-rois",
+            "--duration-s",
+            "0.31",
+            "--fps",
+            "10",
+        ],
+    );
+    let non_aligned_frames = String::from_utf8(non_aligned.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(non_aligned_frames.len(), 4);
+    assert_eq!(non_aligned_frames[3]["t_recording_s"], 0.3);
 }
