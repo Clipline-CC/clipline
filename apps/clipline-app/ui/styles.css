@@ -3746,20 +3746,24 @@ button.primary.settings-save-glow::after {
 .card:hover .card-play { color: rgba(255,255,255,.9); }
 .card:hover .card-play svg { filter: drop-shadow(0 2px 6px rgba(0,0,0,.5)); }
 
+/* Kind badge: a quiet scrim chip with a hairline in the kind's own colour, so the
+   poster stays the loudest thing on the card. Session is the default kind and has
+   no badge; only the exceptions (Replay, Trim, Group, Cloud) are labelled. */
 .card-kind {
+  --kind: var(--muted);
   position: absolute; top: 8px; left: 8px; z-index: 2;
   display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px;
-  border-radius: 4px; background: rgba(var(--scrim-c-rgb),.66);
+  border-radius: 4px; background: rgba(var(--scrim-c-rgb),.72); color: var(--text);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--kind) 48%, transparent);
   font-family: var(--font-display); font-stretch: semi-condensed; font-weight: 700;
   font-size: 10px; text-transform: uppercase; letter-spacing: 0.07em;
 }
-.card-kind svg { display: block; width: 12px; height: 12px; fill: currentColor; }
+.card-kind svg { display: block; width: 12px; height: 12px; fill: currentColor; color: var(--kind); }
 .card-kind-label { display: block; line-height: 1; }
-.card-kind.replay { background: var(--accent); color: #14100c; }
-.card-kind.session { background: var(--session); color: #14100c; }
-.card-kind.trim { background: var(--ok); color: #14100c; }
-.card-kind.compilation { background: var(--session); color: #14100c; }
-.card-kind.group { background: var(--accent); color: var(--accent-text); }
+.card-kind.replay { --kind: var(--accent); }
+.card-kind.trim { --kind: var(--ok); }
+.card-kind.compilation, .card-kind.cloud { --kind: var(--session); }
+.card-kind.group { --kind: var(--accent); }
 
 .group-card-art {
   isolation: isolate;
@@ -3835,20 +3839,9 @@ button.primary.settings-save-glow::after {
   background: rgba(var(--scrim-c-rgb),.74); color: var(--text-strong); font-family: var(--font-mono); font-size: 10.5px; font-variant-numeric: tabular-nums;
 }
 
-.card-del {
-  position: absolute; top: 8px; right: 8px; z-index: 3;
-  width: 28px; height: 28px; min-width: 0; padding: 0;
-  display: grid; place-items: center; border: 0; border-radius: 6px;
-  background: rgba(var(--scrim-c-rgb),.7); color: var(--rec); opacity: 0; pointer-events: none; transition: opacity 0.12s ease;
-}
-.card:hover .card-del, .card:focus-within .card-del { opacity: 1; pointer-events: auto; }
-.card-del:hover { background: rgba(229,72,77,.85); color: #fff; }
-.card-del:active { transform: none; }
-.card-del svg { display: block; width: 15px; height: 15px; fill: currentColor; }
-
-/* Favorite star toggle on local cards; the hover delete sits right of it. */
+/* Favorite star toggle on local cards. */
 .card-fav-toggle {
-  position: absolute; top: 8px; right: 40px; z-index: 3;
+  position: absolute; top: 8px; right: 8px; z-index: 3;
   width: 28px; height: 28px; min-width: 0; padding: 0;
   display: grid; place-items: center; border: 0; border-radius: 6px;
   background: rgba(var(--scrim-c-rgb),.7); color: var(--muted);
@@ -3862,9 +3855,7 @@ button.primary.settings-save-glow::after {
 .card-fav-toggle.on:hover { color: var(--favorite); }
 .card-fav-toggle svg { display: block; width: 15px; height: 15px; fill: currentColor; }
 .card-fav-toggle svg.off { fill: none; stroke: currentColor; stroke-width: 1.8; }
-.gallery-grid.select-mode .card-del,
 .gallery-grid.select-mode .card-fav-toggle,
-.card.selected .card-del,
 .card.selected .card-fav-toggle {
   opacity: 0;
   pointer-events: none;

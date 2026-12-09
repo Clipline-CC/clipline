@@ -6,6 +6,7 @@
 // iterate the cards and match `dataset.clipPath` in JS instead.
 function applySelectionToCard(card, on) {
   card.classList.toggle("selected", on);
+  if (selectMode && gallerySource === "local") card.setAttribute("aria-pressed", String(on));
 }
 
 function findClipCard(path) {
@@ -76,6 +77,11 @@ function syncSelectionControls() {
   }
   const grid = $("gallery-grid");
   if (grid) grid.classList.toggle("select-mode", selectMode && gallerySource === "local");
+  const selecting = selectMode && gallerySource === "local";
+  for (const card of document.querySelectorAll("#gallery-grid .card[data-clip-path]")) {
+    if (selecting) card.setAttribute("aria-pressed", String(card.classList.contains("selected")));
+    else card.removeAttribute("aria-pressed");
+  }
   syncBulkBar();
 }
 
@@ -574,6 +580,7 @@ function releaseGalleryRoot(root) {
 }
 
 function beginBoundedGalleryRender() {
+  galleryFocusRestoreKey = focusedGalleryCardKey();
   if (posterObserver) posterObserver.disconnect();
   if (posterEvictionObserver) posterEvictionObserver.disconnect();
   posterRenderGeneration += 1;
@@ -739,6 +746,7 @@ function renderClips() {
     }
     for (const c of group.items) root.appendChild(c.members ? groupCard(c) : clipCard(c));
   }
+  finishGalleryRender(root);
 }
 
 function renderCloudClips() {
@@ -813,6 +821,133 @@ function renderCloudClips() {
     const localClip = cloudLocalClipForEntry(entry);
     root.appendChild(localClip ? clipCard(localClip) : cloudClipCard(entry));
   }
+  finishGalleryRender(root);
+}
+
+/* ---- gallery: keyboard navigation ---- */
+// One roving tab stop for the whole card grid: Tab enters and leaves the grid in
+// a single stop, arrow keys move between cards using their on-screen geometry
+// (GalleryNavCore), Enter/Space opens, Delete confirms a delete, and the
+// context-menu key opens the card menu.
+var galleryFocusRestoreKey = "";
+var clipContextKeyboardOrigin = false;
+
+function galleryCards(root) {
+  return [...root.querySelectorAll(".card")];
+}
+
+function focusedGalleryCardKey() {
+  const active = document.activeElement;
+  const card = active && active.classList && active.classList.contains("card")
+    ? active
+    : null;
+  return card && card.closest("#gallery-grid, #cloud-gallery-grid") ? card.dataset.cardKey || "" : "";
+}
+
+function setGalleryRovingCard(card) {
+  for (const other of galleryCards(card.parentElement)) other.tabIndex = other === card ? 0 : -1;
+}
+
+function findGalleryCard(root, key) {
+  return galleryCards(root).find((card) => card.dataset.cardKey === key) || null;
+}
+
+function focusGalleryCard(card, { scroll = true } = {}) {
+  if (!card) return false;
+  setGalleryRovingCard(card);
+  card.focus({ preventScroll: !scroll });
+  if (scroll && typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "nearest" });
+  return true;
+}
+
+// Called after every render: re-establish the tab stop and give focus back to
+// the card the user was on (a favorite toggle or Undo re-renders the grid).
+function finishGalleryRender(root) {
+  const cards = galleryCards(root);
+  const restoreKey = galleryFocusRestoreKey;
+  galleryFocusRestoreKey = "";
+  if (!cards.length) return;
+  const restored = restoreKey ? findGalleryCard(root, restoreKey) : null;
+  if (restored) {
+    focusGalleryCard(restored, { scroll: false });
+    return;
+  }
+  setGalleryRovingCard(cards.find((card) => card.classList.contains("active")) || cards[0]);
+}
+
+function openGalleryCardMenu(card) {
+  const box = card.getBoundingClientRect();
+  clipContextKeyboardOrigin = true;
+  card.dispatchEvent(new MouseEvent("contextmenu", {
+    bubbles: true,
+    cancelable: true,
+    clientX: box.left + Math.min(box.width / 2, 120),
+    clientY: box.top + Math.min(box.height / 2, 90),
+  }));
+  clipContextKeyboardOrigin = false;
+}
+
+// Delete on a focused card goes through the same confirm dialog as every other
+// delete path. Afterwards focus stays on the grid: the next card if this one
+// went to the Recycle Bin, the same card if the user cancelled.
+async function deleteFocusedGalleryCard(card) {
+  if (gallerySource !== "local" || !card.dataset.clipPath) return;
+  const root = card.parentElement;
+  const cards = galleryCards(root);
+  const index = cards.indexOf(card);
+  const fallbackKeys = [cards[index + 1], cards[index - 1]]
+    .filter(Boolean)
+    .map((neighbor) => neighbor.dataset.cardKey);
+  const bulk = selectedClipPaths.has(GalleryWindowCore.clipPathKey(card.dataset.clipPath));
+  await (bulk ? bulkDeleteSelected() : deleteClip(card.dataset.clipPath));
+  if (document.activeElement && document.activeElement !== document.body
+    && !document.activeElement.closest("#gallery-grid, #cloud-gallery-grid")) return;
+  const next = [card.dataset.cardKey, ...fallbackKeys]
+    .map((key) => findGalleryCard(root, key))
+    .find(Boolean);
+  focusGalleryCard(next);
+}
+
+function onGalleryGridKeydown(ev) {
+  const card = ev.target;
+  if (!card || !card.classList || !card.classList.contains("card")) return;
+  if (ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey)) {
+    ev.preventDefault();
+    openGalleryCardMenu(card);
+    return;
+  }
+  if (ev.altKey || ev.metaKey) return;
+  if (ev.key === "Enter" || ev.key === " ") {
+    ev.preventDefault();
+    card.click();
+    return;
+  }
+  if (ev.key === "Delete") {
+    ev.preventDefault();
+    void deleteFocusedGalleryCard(card);
+    return;
+  }
+  if (!GalleryNavCore.isNavigationKey(ev.key)) return;
+  ev.preventDefault();
+  const cards = galleryCards(card.parentElement);
+  const rects = cards.map((item) => {
+    const box = item.getBoundingClientRect();
+    return { left: box.left, top: box.top, width: box.width, height: box.height };
+  });
+  const next = GalleryNavCore.move(rects, cards.indexOf(card), ev.key, { ctrl: ev.ctrlKey });
+  if (cards[next] && cards[next] !== card) focusGalleryCard(cards[next]);
+}
+
+function onGalleryGridFocusin(ev) {
+  if (ev.target && ev.target.classList && ev.target.classList.contains("card")) {
+    setGalleryRovingCard(ev.target);
+  }
+}
+
+for (const id of ["gallery-grid", "cloud-gallery-grid"]) {
+  const grid = $(id);
+  grid.addEventListener("keydown", onGalleryGridKeydown);
+  grid.addEventListener("focusin", onGalleryGridFocusin);
 }
 
 function clearHeavyGalleryDom() {

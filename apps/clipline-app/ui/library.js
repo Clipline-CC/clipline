@@ -210,7 +210,8 @@ function groupPosterMosaic(group) {
 function groupCard(group) {
   const card = document.createElement("article");
   card.className = "card group-card";
-  card.tabIndex = 0;
+  card.tabIndex = -1;
+  card.dataset.cardKey = `group:${groupNameKey(group.name)}`;
   card.setAttribute("role", "button");
   card.setAttribute("aria-label", `Open group ${group.name}`);
   const art = document.createElement("div");
@@ -237,11 +238,6 @@ function groupCard(group) {
     if (!selectMode) openGroupView(group.name);
   };
   card.addEventListener("click", open);
-  card.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    open();
-  });
   return card;
 }
 

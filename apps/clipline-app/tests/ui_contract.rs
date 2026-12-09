@@ -46,6 +46,7 @@ const APP_UI_JS: &[&str] = &[
     "gallery-search-core.js",
     "gallery-card-core.js",
     "gallery-date-core.js",
+    "gallery-nav-core.js",
     "window-lifecycle-core.js",
     "support-core.js",
     "app-core.js",
@@ -7146,7 +7147,7 @@ fn gallery_supports_multi_select_bulk_actions() {
         ".gallery-filter-chips",
         ".gallery-filter-actions",
         ".gallery-grid.select-mode .card",
-        ".gallery-grid.select-mode .card-del",
+        ".gallery-grid.select-mode .card-fav-toggle",
         ".card.selected",
     ] {
         assert!(
@@ -7526,8 +7527,8 @@ fn gallery_card_hover_keeps_hit_target_stable() {
     let hover_rule = css_rule_body(&css, ".card:hover");
     let play_rule = css_rule_body(&css, ".card-play");
     let play_hover_rule = css_rule_body(&css, ".card:hover .card-play");
-    let delete_rule = css_rule_body(&css, ".card-del");
-    let delete_hover_rule = css_rule_body(&css, ".card:hover .card-del");
+    let star_rule = css_rule_body(&css, ".card-fav-toggle");
+    let star_hover_rule = css_rule_body(&css, ".card:hover .card-fav-toggle, .card:focus-within .card-fav-toggle");
 
     assert_eq!(
         css_decl_value(hover_rule, "transform"),
@@ -7555,14 +7556,14 @@ fn gallery_card_hover_keeps_hit_target_stable() {
         "the full-size play overlay should not transform on hover because it participates in thumbnail hit testing"
     );
     assert_eq!(
-        css_decl_value(delete_rule, "pointer-events"),
+        css_decl_value(star_rule, "pointer-events"),
         Some("none"),
-        "the invisible delete button should not be hit-testable before the card hover makes it visible"
+        "the invisible favorite star should not be hit-testable before the card hover makes it visible"
     );
     assert_eq!(
-        css_decl_value(delete_hover_rule, "pointer-events"),
+        css_decl_value(star_hover_rule, "pointer-events"),
         Some("auto"),
-        "the delete button should become clickable only while visible on card hover"
+        "the favorite star should become clickable only while visible on card hover"
     );
 }
 
@@ -10421,6 +10422,7 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
         "gallery-search-core.js",
         "gallery-card-core.js",
         "gallery-date-core.js",
+        "gallery-nav-core.js",
         "window-lifecycle-core.js",
         "support-core.js",
         "window-picker-core.js",
@@ -11056,4 +11058,41 @@ fn gallery_quick_filters_combine_and_empty_states_offer_recovery() {
     let cloud = js_function_body(&gallery, "renderCloudClips");
     assert!(cloud.contains("onAction: openCloudSettings"));
     assert!(read_ui_js("settings.js").contains("function openCloudSettings()"));
+}
+
+#[test]
+fn gallery_cards_are_keyboard_reachable_with_one_roving_tab_stop() {
+    let html = index_html();
+    let nav = html.find("src=\"gallery-nav-core.js\"").expect("nav core script");
+    assert!(nav < html.find("src=\"app-core.js\"").unwrap());
+    let cards = read_ui_js("library-cards.js");
+    let gallery = read_ui_js("library-gallery.js");
+    let library = read_ui_js("library.js");
+    for source in [js_function_body(&cards, "clipCard"), js_function_body(&cards, "cloudClipCard"), js_function_body(&library, "groupCard")] {
+        assert!(source.contains("tabIndex = -1"), "cards join the roving tab stop, not the tab sequence");
+        assert!(source.contains("dataset.cardKey"), "cards carry a stable key so focus survives re-render");
+    }
+    let clip_card = js_function_body(&cards, "clipCard");
+    assert!(clip_card.contains("setAttribute(\"role\", \"button\")"));
+    assert!(clip_card.contains("GalleryCardCore.ariaLabel("));
+    assert!(clip_card.contains("fav.tabIndex = -1"), "the star stays out of the tab sequence");
+    assert!(!clip_card.contains("card-del"), "no hover trash beside the favorite star");
+    assert!(clip_card.contains("if (kind !== \"session\") thumb.appendChild(kindChip)"));
+    assert!(!read_ui_js("styles.css").contains(".card-del"));
+
+    let keydown = js_function_body(&gallery, "onGalleryGridKeydown");
+    for required in [
+        "ev.key === \"ContextMenu\" || (ev.key === \"F10\" && ev.shiftKey)",
+        "ev.key === \"Enter\" || ev.key === \" \"",
+        "ev.key === \"Delete\"",
+        "GalleryNavCore.isNavigationKey(ev.key)",
+        "GalleryNavCore.move(rects",
+    ] {
+        assert!(keydown.contains(required), "grid keydown must handle {required}");
+    }
+    let delete = js_function_body(&gallery, "deleteFocusedGalleryCard");
+    assert!(delete.contains("deleteClip(card.dataset.clipPath)"), "Delete reuses the confirm-dialog path");
+    assert!(delete.contains("bulkDeleteSelected()"));
+    assert!(gallery.contains("grid.addEventListener(\"keydown\", onGalleryGridKeydown)"));
+    assert!(js_function_body(&gallery, "renderClips").contains("finishGalleryRender(root)"));
 }

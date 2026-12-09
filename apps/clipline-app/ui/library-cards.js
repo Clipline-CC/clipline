@@ -37,6 +37,10 @@ function cloudClipCard(entry) {
   const el = document.createElement("article");
   el.className = "card cloud-card";
   el.title = entry.title;
+  el.tabIndex = -1;
+  el.setAttribute("role", "button");
+  el.dataset.cardKey = `cloud:${entry.remote_clip_id || entry.title}`;
+  el.setAttribute("aria-label", `${entry.title}, cloud clip`);
 
   const thumb = document.createElement("div");
   thumb.className = "card-thumb";
@@ -52,7 +56,7 @@ function cloudClipCard(entry) {
   play.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'; // static markup, safe
 
   const kindChip = document.createElement("span");
-  kindChip.className = "card-kind session";
+  kindChip.className = "card-kind cloud";
   kindChip.title = "Cloud clip";
   kindChip.innerHTML =
     '<svg viewBox="0 0 24 24"><path d="M7.2 18h10.2a4.1 4.1 0 0 0 .4-8.2A6.2 6.2 0 0 0 5.9 8.1 5 5 0 0 0 7.2 18z"/></svg>';
@@ -140,7 +144,7 @@ function insertThumbMedia(thumb, media) {
     media.src = "";
     return;
   }
-  const firstOverlay = thumb.querySelector(".card-play, .card-kind, .card-dur, .card-markers, .card-del");
+  const firstOverlay = thumb.querySelector(".card-play, .card-kind, .card-dur, .card-markers");
   thumb.insertBefore(media, firstOverlay || null);
 }
 
@@ -385,6 +389,11 @@ function clipCard(c) {
     + (currentClip && currentClip.path === c.path ? " active" : "")
     + (selected ? " selected" : "");
   el.dataset.clipPath = c.path;
+  el.dataset.cardKey = GalleryWindowCore.clipPathKey(c.path);
+  // Focusable like a group card: one roving tab stop for the grid, arrow keys
+  // between cards, Enter/Space opens (see onGalleryGridKeydown).
+  el.tabIndex = -1;
+  el.setAttribute("role", "button");
   const cloudRecord = clipCloudRecord(c);
   const uploadBusy = cloudRecord
     && ["queued", "uploading", "processing", "retrying"].includes(cloudRecord.upload_status);
@@ -399,9 +408,18 @@ function clipCard(c) {
   const cardTitleUsesSummary = cardPreview.titleSource === "summary" && titleInfo.source !== "custom";
   const cardTitle = titleInfo.title;
   el.title = cardTitle;
+  el.setAttribute("aria-label", GalleryCardCore.ariaLabel({
+    title: cardTitle,
+    kindLabel: CLIP_KIND_LABELS[kind],
+    duration: Number.isFinite(duration) ? fmtDur(duration) : "",
+    time: GalleryCardCore.timeLabel(c.modified_unix),
+    favorite: !!c.favorite,
+  }));
+  if (selectMode && gallerySource === "local") el.setAttribute("aria-pressed", String(selected));
 
-  // Thumbnail: gradient placeholder + lazily-loaded poster, with the kind chip,
-  // a hover delete, a play glyph, the duration, and marker ticks layered on.
+  // Thumbnail: gradient placeholder + lazily-loaded poster, with the kind chip
+  // (Replay/Trim only; Session is the default and stays unlabeled), a favorite
+  // star, a play glyph, the duration, and marker ticks layered on.
   const thumb = document.createElement("div");
   thumb.className = "card-thumb";
   thumb.style.cssText = thumbGradient(c);
@@ -422,17 +440,12 @@ function clipCard(c) {
   kindLabel.textContent = CARD_KIND_LABELS[kind];
   kindChip.appendChild(kindLabel);
 
-  const del = document.createElement("button");
-  del.className = "card-del";
-  del.title = "Delete clip";
-  // Static markup, no clip data — innerHTML is safe here.
-  del.innerHTML =
-    '<svg viewBox="0 0 24 24"><path d="M9 3v1H4v2h16V4h-5V3H9zM6 8v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8H6zm3 2h2v9H9v-9zm4 0h2v9h-2v-9z"/></svg>';
-
-  // Favorite star sits left of the trash so it can be toggled without opening
-  // the clip; filled when favorited, outline otherwise.
+  // Favorite star toggles without opening the clip; filled when favorited,
+  // outline otherwise. Delete is deliberately not a hover control: it lives in
+  // the context menu, the bulk bar, Review, and the Delete key.
   const fav = document.createElement("button");
   fav.type = "button";
+  fav.tabIndex = -1; // the card owns the tab stop; the context menu offers Favorite
   fav.className = "card-fav-toggle" + (c.favorite ? " on" : "");
   fav.title = c.favorite ? "Remove from favorites" : "Add to favorites";
   fav.setAttribute("aria-pressed", String(!!c.favorite));
@@ -444,7 +457,8 @@ function clipCard(c) {
     toggleClipFavorite(c);
   });
 
-  thumb.append(play, kindChip, fav, del);
+  thumb.append(play, fav);
+  if (kind !== "session") thumb.appendChild(kindChip);
   if (Number.isFinite(duration)) {
     const dur = document.createElement("span");
     dur.className = "card-dur";
@@ -550,10 +564,6 @@ function clipCard(c) {
     else openClip(c);
   });
   el.addEventListener("contextmenu", (ev) => showClipContextMenu(ev, c));
-  del.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    deleteClip(c.path);
-  });
 
   return el;
 }
