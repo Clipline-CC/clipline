@@ -42,7 +42,7 @@ listen("saved", (e) => {
   clearError();
   const s = e.payload;
   const savedKind = s.full_session ? "session" : "replay";
-  setNotice(`saved ${fmtDur(s.seconds)} ${savedKind}`, { transient: true });
+  setNotice(`Saved ${fmtDur(s.seconds)} ${savedKind}`, { transient: true });
   requestRefresh();
 });
 
@@ -55,7 +55,7 @@ listen("bookmark-added", (e) => {
   // Guard the object first: `Number(null)` is 0, which would read as 0:00.
   const session_t_s = e.payload ? e.payload.session_t_s : null;
   const at = typeof session_t_s === "number" && Number.isFinite(session_t_s);
-  setNotice(at ? `bookmarked at ${fmtDur(session_t_s)}` : "bookmarked", {
+  setNotice(at ? `Bookmarked at ${fmtDur(session_t_s)}` : "Bookmarked", {
     transient: true,
   });
 });
@@ -426,10 +426,10 @@ listen("cloud-upload-progress", (e) => {
     const total = Number(progress.file_size_bytes) || 0;
     const done = Number(progress.received_size_bytes) || 0;
     setDeckStatus(total > 0
-      ? `cloud upload ${Math.round((done / total) * 100)}%`
-      : "cloud upload in progress", { accountKey: progress.account_key });
+      ? `Cloud upload ${Math.round((done / total) * 100)}%`
+      : "Cloud upload in progress", { accountKey: progress.account_key });
   } else if (progress.upload_status === "processing") {
-    setDeckStatus("cloud upload processing", { accountKey: progress.account_key });
+    setDeckStatus("Cloud upload processing", { accountKey: progress.account_key });
   }
   if (update.renderRequired) renderClips();
 });
@@ -819,13 +819,13 @@ video.addEventListener("ratechange", () => {
 video.addEventListener("volumechange", syncVolume);
 video.addEventListener("loadeddata", finishGroupPlaybackBridge);
 video.addEventListener("loadedmetadata", () => {
-  $("stage-note").textContent = `${video.videoWidth}x${video.videoHeight} · ${fmtDur(video.duration)}`;
+  setStageNote(`${video.videoWidth}x${video.videoHeight} · ${fmtDur(video.duration)}`, { tech: true });
   updateStageFrame();
   if (currentClip) {
     const group = activeGroup();
     $("pmeta").textContent = group
       ? groupReviewMeta(group, video.duration)
-      : `${fmtDur(video.duration)} · ${fmtMegabytes(currentClip.size_mb)} · ${PlayerCore.clipFileLabel(currentClip)}`;
+      : reviewClipMeta(currentClip, video.duration);
     if (video.duration !== timelineViewDuration) {
       setTrim(0, video.duration, { paint: false });
       applyView({ start: zoomStart, span: zoomSpan });
@@ -881,6 +881,43 @@ $("open-folder").addEventListener("click", openFolder);
 $("copy-clip").addEventListener("click", (event) => activeGroup()
   ? copyOpenGroup(event)
   : copyClipToClipboard(event));
+$("review-more-toggle").addEventListener("click", () => {
+  if (reviewMoreMenuOpen()) closeReviewMoreMenu({ restoreFocus: true });
+  else openReviewMoreMenu({ focusFirst: false });
+});
+$("review-more-toggle").addEventListener("keydown", (ev) => {
+  if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (!reviewMoreMenuOpen()) openReviewMoreMenu();
+});
+$("review-more-menu").addEventListener("keydown", onReviewMoreMenuKeydown);
+// Every item acts and then gets out of the way; focus returns to the "…" button
+// so a dialog the action opens hands focus back somewhere that still exists.
+$("review-more-menu").addEventListener("click", (ev) => {
+  if (ev.target.closest("[role=menuitem]")) closeReviewMoreMenu({ restoreFocus: true });
+});
+document.addEventListener("pointerdown", (ev) => {
+  if (reviewMoreMenuOpen() && !ev.target.closest("#review-more")) closeReviewMoreMenu();
+});
+$("copy-original").addEventListener("click", () => activeGroup()
+  ? copyOpenGroup({ shiftKey: true })
+  : copyClipToClipboard(null, currentClip, true));
+$("keys-open").addEventListener("click", () => $("keys-dialog").showModal());
+$("marker-cluster-menu").addEventListener("keydown", onMarkerClusterMenuKeydown);
+$("marker-cluster-menu").addEventListener("click", (ev) => {
+  const item = ev.target.closest("[role=menuitem]");
+  if (!item) return;
+  const time = Number(item.dataset.markerTime);
+  closeMarkerClusterMenu({ restoreFocus: true });
+  seekTo(time - MARKER_LEAD_S);
+  video.play().catch(() => syncPlayState());
+});
+document.addEventListener("pointerdown", (ev) => {
+  if (markerClusterMenuOpen() && !ev.target.closest("#marker-cluster-menu, .marker-cluster")) {
+    closeMarkerClusterMenu();
+  }
+});
 $("rename-clip").addEventListener("click", () => beginClipRename());
 $("clip-title-edit").addEventListener("submit", saveClipRename);
 $("rename-cancel").addEventListener("click", cancelClipRename);
@@ -1124,7 +1161,20 @@ document.addEventListener("keydown", (ev) => {
       hideRegionMenu();
       return;
     }
+    if (reviewMoreMenuOpen()) {
+      ev.preventDefault();
+      closeReviewMoreMenu({ restoreFocus: true });
+      return;
+    }
+    if (markerClusterMenuOpen()) {
+      ev.preventDefault();
+      closeMarkerClusterMenu({ restoreFocus: true });
+      return;
+    }
   }
+  // Space/Enter on a focused menu item activates it; they are not player shortcuts there.
+  if (reviewMoreMenuOpen() && $("review-more-menu").contains(ev.target)) return;
+  if (markerClusterMenuOpen() && $("marker-cluster-menu").contains(ev.target)) return;
   if (ev.code === "Escape" && settingsOpen) {
     ev.preventDefault();
     requestSettingsClose();
@@ -1180,12 +1230,12 @@ document.addEventListener("keydown", (ev) => {
     case "seek-to-end": seekTo(clipDuration()); break;
     case "set-in":
       if (activeGroup()) break;
-      if (!simpleTrimMode) setSimpleTrimMode(true);
+      if (!simpleTrimMode) setSimpleTrimMode(true, { framing: "playhead" });
       setTrim(reviewPlayheadTime(), trimEnd);
       break;
     case "set-out":
       if (activeGroup()) break;
-      if (!simpleTrimMode) setSimpleTrimMode(true);
+      if (!simpleTrimMode) setSimpleTrimMode(true, { framing: "playhead" });
       setTrim(trimStart, reviewPlayheadTime());
       break;
     case "next-marker": jumpMarker(1); break;
@@ -1202,7 +1252,11 @@ document.addEventListener("keydown", (ev) => {
       if (timelineZoomEnabled()) zoomToSelection();
       break;
     case "toggle-fullscreen": toggleReviewFullscreen(); break;
-    case "close": closeReview(); break;
+    // Esc steps back one level: out of Trim mode first (the in/out stay), then out of the clip.
+    case "close":
+      if (simpleTrimMode) setSimpleTrimMode(false);
+      else closeReview();
+      break;
   }
 });
 

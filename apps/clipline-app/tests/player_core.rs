@@ -1008,13 +1008,13 @@ fn superseded_review_copy_cannot_clear_the_newer_copy_feedback() {
     ctx.run_jobs().unwrap();
     assert_eq!(
         eval_json(&mut ctx, "[status, $('copy-clip').disabled]"),
-        r#"["preparing shareable clip...",true]"#
+        r#"["Preparing shareable clip…",true]"#
     );
     eval(&mut ctx, "copies[1].resolve();");
     ctx.run_jobs().unwrap();
     assert_eq!(
         eval_json(&mut ctx, "[status, notice, $('copy-clip').disabled]"),
-        r#"["shareable clip copied","shareable clip copied",false]"#
+        r#"["Shareable clip copied","Shareable clip copied",false]"#
     );
 }
 
@@ -1134,7 +1134,7 @@ fn cloud_review_download_cannot_replace_a_newer_open_request() {
       var cloudAccountKey = () => "account";
       var setNotice = (message) => notices.push(message);
       var clearCloudDownloadNotice = () => {
-        if (notices.at(-1) === "downloading cloud clip…") setNotice("");
+        if (notices.at(-1) === "Downloading cloud clip…") setNotice("");
       };
       var openClip = (clip) => { reviewOpenGeneration++; opened.push(clip.path); };
       var invoke = () => new Promise((resolve, reject) => {
@@ -1157,7 +1157,7 @@ fn cloud_review_download_cannot_replace_a_newer_open_request() {
     eval(&mut ctx, r#"downloads[0]({ path: "first.mp4" });"#);
     ctx.run_jobs().unwrap();
     assert_eq!(eval_json(&mut ctx, "opened"), r#"["second.mp4"]"#);
-    assert_eq!(eval_json(&mut ctx, "notices[0]"), r#""downloading cloud clip…""#);
+    assert_eq!(eval_json(&mut ctx, "notices[0]"), r#""Downloading cloud clip…""#);
     eval(&mut ctx, r#"
       openCloudEntryInApp({ remote_clip_id: "third" });
       openClip({ path: "local.mp4" });
@@ -1770,6 +1770,9 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
     ctx.eval(Source::from_bytes(&main[start..end])).unwrap();
     ctx.eval(Source::from_bytes(r#"
       var keyIntent = PlayerCore.keyIntent;
+      var reviewMoreMenuOpen = () => false, markerClusterMenuOpen = () => false;
+      var simpleTrimMode = false;
+      var setSimpleTrimMode = (on) => { simpleTrimMode = on; };
       var selectMode = false;
       var selectedClipPaths = new Map();
       var hideClipContextMenu = () => { fields['clip-context-menu'].hidden = true; };
@@ -1807,6 +1810,16 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
         ctx.eval(Source::from_bytes("key('Escape'); key('Escape');")).unwrap();
         assert_eq!(eval(&mut ctx, "currentClip === null"), "true", "a second Escape closes review");
     }
+    // Escape steps back one level: Trim mode ends first (the range is kept by
+    // setSimpleTrimMode), and only the next Escape closes the clip.
+    ctx.eval(Source::from_bytes(
+        "panel = fields['audio-track-panel']; panel.open = false; currentClip = {duration_s:60}; simpleTrimMode = true; key('Escape');",
+    ))
+    .unwrap();
+    assert_eq!(eval(&mut ctx, "simpleTrimMode"), "false", "first Escape leaves Trim mode");
+    assert_eq!(eval(&mut ctx, "currentClip !== null"), "true", "first Escape keeps the clip open");
+    ctx.eval(Source::from_bytes("key('Escape');")).unwrap();
+    assert_eq!(eval(&mut ctx, "currentClip === null"), "true", "second Escape closes the clip");
     assert_eq!(eval_json(&mut ctx, r#"
       (() => {
         currentClip = {};

@@ -3,7 +3,6 @@
 
 async function exportRangeAsClip(startS, endS, {
   button = null,
-  label = "",
   title = "",
   includeMarkers = true,
   group = "",
@@ -16,7 +15,7 @@ async function exportRangeAsClip(startS, endS, {
   const workIsCurrent = () => reviewAsyncWorkStillCurrent(lifecycleWork, sourceClip.path, sourceGeneration);
   clearError();
   if (button) button.disabled = true;
-  setDeckStatus("exporting…");
+  setDeckStatus("Creating clip…");
   await afterNextPaint();
   try {
     await flushAudioSelectionSave(sourceClip.path);
@@ -47,12 +46,13 @@ async function exportRangeAsClip(startS, endS, {
     else invalidateLocalClipsRefresh();
     clipsCache = [exportedClip, ...clipsCache.filter((clip) => !PlayerCore.sameClipPath(clip.path, exportedClip.path))];
     if (workIsCurrent()) {
-      const exportedLabel = label ? `${label} ${exported.name}` : exported.name;
-      setDeckStatus(`exported ${exportedLabel} · keyframe-aligned ${fmtTenths(exported.aligned_start_s)} – ${fmtTenths(exported.aligned_end_s)}`, { transient: true });
       if (exportedClip.group) {
+        setDeckStatus(PlayerCore.exportSuccessText(exported.duration_s, exportedClip.group.name), {
+          transient: true,
+        });
         setDeckStatusAction("Open group", () => openGroupView(exportedClip.group.name));
       } else {
-        setDeckStatusAction("Open clip", () => openClip(exportedClip));
+        showExportResult(exportedClip);
       }
     }
     if (isForegroundWorkCurrent(lifecycleWork)) {
@@ -71,6 +71,20 @@ async function exportRangeAsClip(startS, endS, {
   }
 }
 
+// "Clip created · 12.4 s" and what people do next with it; the file name is only a tooltip.
+function showExportResult(exportedClip) {
+  setDeckStatus(PlayerCore.exportSuccessText(exportedClip.duration_s), {
+    transient: true,
+    durationMs: EXPORT_RESULT_MS,
+  });
+  $("deck-status").title = exportedClip.name;
+  setDeckResultActions([
+    { label: "Copy to share", run: () => copyClipToClipboard(null, exportedClip) },
+    { label: "Show in folder", run: () => revealClipInFolder(exportedClip) },
+    ...(cloudConnected() ? [{ label: "Upload", run: () => openUploadDialog(exportedClip) }] : []),
+  ]);
+}
+
 async function exportTrim() {
   await exportRangeAsClip(trimStart, trimEnd, { button: $("export-clip") });
 }
@@ -83,7 +97,6 @@ async function exportPlayClip() {
   exportPlayInFlight = true;
   try {
     await exportRangeAsClip(target.range.start, target.range.end, {
-      label: "play",
       title: target.title,
       includeMarkers: false,
     });
@@ -389,7 +402,7 @@ async function toggleClipFavorite(clip) {
     if (PlayerCore.sameClipPath(currentClip?.path, clip.path)) currentClip = updated;
     syncFavoriteButton();
     renderClips();
-    setNotice(result.favorite ? "added to favorites" : "removed from favorites", {
+    setNotice(result.favorite ? "Added to favorites" : "Removed from favorites", {
       transient: true,
     });
     clearError();
@@ -400,14 +413,17 @@ async function toggleClipFavorite(clip) {
   }
 }
 
-async function openFolder() {
-  if (!currentClip) return;
-  if (isCloudOnlyReviewClip(currentClip)) return;
+async function revealClipInFolder(clip) {
+  if (!clip || isCloudOnlyReviewClip(clip)) return;
   try {
-    await invoke("reveal_clip", { path: currentClip.path });
+    await invoke("reveal_clip", { path: clip.path });
   } catch (e) {
     setError(e);
   }
+}
+
+function openFolder() {
+  return revealClipInFolder(currentClip);
 }
 
 var latestReviewClipCopy = null;
@@ -428,13 +444,13 @@ async function copyClipToClipboard(event, clip = currentClip, originalOverride =
   const audioTrackIds = reviewingClip
     ? selectedAudioTrackIdsForClip(clip)
     : defaultAudioTrackIds(clip);
-  if (reviewingClip) $("copy-clip").disabled = true;
+  if (reviewingClip) setReviewCopyDisabled(true);
   clearError();
   if (original) {
     if (reviewingClip) setDeckStatus("");
   } else {
-    if (reviewingClip) setDeckStatus("preparing shareable clip...");
-    else setNotice("preparing shareable clip...");
+    if (reviewingClip) setDeckStatus("Preparing shareable clip…");
+    else setNotice("Preparing shareable clip…");
   }
   try {
     await flushAudioSelectionSave(clip.path);
@@ -450,7 +466,7 @@ async function copyClipToClipboard(event, clip = currentClip, originalOverride =
       },
     });
     if (!workIsCurrent()) return;
-    const message = original ? "original clip copied" : "shareable clip copied";
+    const message = original ? "Original file copied" : "Shareable clip copied";
     if (reviewingClip) {
       setDeckStatus(message, { transient: true });
     }
@@ -474,7 +490,7 @@ async function copyClipToClipboard(event, clip = currentClip, originalOverride =
       setError(error);
     }
   } finally {
-    if (reviewingClip && workIsCurrent()) $("copy-clip").disabled = false;
+    if (reviewingClip && workIsCurrent()) setReviewCopyDisabled(false);
   }
 }
 

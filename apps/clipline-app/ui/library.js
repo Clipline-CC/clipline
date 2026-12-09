@@ -327,7 +327,7 @@ async function submitGalleryGroupPicker() {
     closeGroupPicker();
     if (selectMode || selectedClipPaths.size) exitSelectMode();
     await refresh();
-    setNotice(`added ${plural(clips.length, "clip")} to ${name}`, { transient: true });
+    setNotice(`Added ${plural(clips.length, "clip")} to ${name}`, { transient: true });
   } catch (error) {
     $("group-picker-confirm").disabled = false;
     $("group-picker-status").textContent = String(error);
@@ -385,9 +385,12 @@ function syncGroupReviewChrome() {
   $("clip-export-row").hidden = active;
   $("open-folder").title = active ? "Show current group clip in Explorer" : "Show this clip in Explorer";
   $("copy-clip").title = active
-    ? "Copy group compilation to clipboard"
-    : "Copy shareable clip to clipboard (Shift+click copies the original)";
-  $("delete-clip").title = active ? "Delete group and all clips" : "Delete source clip from disk";
+    ? "Copy the group compilation, ready to paste into a chat"
+    : "Copy a shareable version of this clip, ready to paste into a chat";
+  $("copy-original").title = active
+    ? "Copy the group compilation file as it is"
+    : "Copy the recorded file as it is, without preparing a shareable version";
+  $("delete-clip").title = active ? "Move the group and all its clips to the Recycle Bin" : "Move this clip to the Recycle Bin";
   if (active) simpleTrimMode = false;
 }
 
@@ -495,7 +498,7 @@ function advanceGroupPlayback() {
   if (!group || !currentClip) return;
   const index = group.members.findIndex((clip) => PlayerCore.sameClipPath(clip.path, currentClip.path));
   if (index < 0 || index + 1 >= group.members.length) {
-    setDeckStatus("group playback finished", { transient: true });
+    setDeckStatus("Group playback finished", { transient: true });
     return;
   }
   openGroupMember(group.members[index + 1]);
@@ -523,7 +526,7 @@ async function moveGroupClip(clip, direction) {
 async function reorderGroupMembers(group, orderedPaths) {
   if (groupReorderPending || !group) return;
   groupReorderPending = true;
-  setDeckStatus("reordering group…");
+  setDeckStatus("Reordering group…");
   try {
     const updates = await invoke("reorder_group", { name: group.name, orderedPaths });
     forgetGroupCompilations(group.name);
@@ -532,7 +535,7 @@ async function reorderGroupMembers(group, orderedPaths) {
     renderGroupClipRail();
     syncGroupReviewHeader();
     preloadNextGroupMember();
-    setDeckStatus("group order updated", { transient: true });
+    setDeckStatus("Group order updated", { transient: true });
   } catch (error) {
     setDeckStatus("");
     setError(String(error));
@@ -558,7 +561,7 @@ async function createOpenGroupCompilation() {
   const key = groupNameKey(name);
   if (groupCompilationInflight.has(key)) return groupCompilationInflight.get(key);
   const pending = (async () => {
-    setDeckStatus("exporting compilation…");
+    setDeckStatus("Creating compilation…");
     await afterNextPaint();
     try {
       const group = activeGroup();
@@ -573,7 +576,7 @@ async function createOpenGroupCompilation() {
       ];
       renderClips();
       await refreshStorage();
-      setDeckStatus("group compilation ready", { transient: true });
+      setDeckStatus("Group compilation ready", { transient: true });
       return exportedClip;
     } catch (error) {
       setDeckStatus("");
@@ -590,10 +593,10 @@ async function createOpenGroupCompilation() {
 }
 
 async function copyOpenGroup(event) {
-  $("copy-clip").disabled = true;
+  setReviewCopyDisabled(true);
   const exportedClip = groupCompilationClip() || await createOpenGroupCompilation();
   if (exportedClip) await copyClipToClipboard(event, exportedClip);
-  $("copy-clip").disabled = false;
+  setReviewCopyDisabled(false);
 }
 
 async function uploadOpenGroup() {
@@ -649,7 +652,7 @@ async function removeClipFromGroup(clip) {
       syncGroupReviewHeader();
       preloadNextGroupMember();
     }
-    setNotice("removed clip from group", { transient: true });
+    setNotice("Removed clip from group", { transient: true });
     await refreshStorage();
   } catch (error) {
     setError(String(error));

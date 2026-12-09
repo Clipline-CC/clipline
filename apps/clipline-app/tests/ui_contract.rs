@@ -1539,9 +1539,12 @@ fn quality_of_life_features_are_wired_through_the_app_shell() {
     );
     assert!(
         html.contains("id=\"deck-status-action\"")
-            && js.contains("setDeckStatusAction")
-            && js.contains("openClip(exportedClip)"),
-        "successful exports must offer a direct action to open the exact new clip"
+            && html.contains("id=\"deck-result-actions\"")
+            && js.contains("setDeckResultActions")
+            && js.contains("copyClipToClipboard(null, exportedClip)")
+            && js.contains("revealClipInFolder(exportedClip)")
+            && js.contains("openUploadDialog(exportedClip)"),
+        "successful exports must offer next steps for the exact new clip"
     );
     assert!(
         html.contains("id=\"fullscreen-toggle\"")
@@ -1904,7 +1907,13 @@ fn review_player_owns_all_controls() {
         "id=\"seek-forward\"",
         "id=\"prev-marker\"",
         "id=\"next-marker\"",
-        "id=\"marker-count\"",
+        "id=\"review-more-toggle\"",
+        "id=\"review-more-menu\"",
+        "id=\"copy-original\"",
+        "id=\"keys-open\"",
+        "id=\"marker-tooltip\"",
+        "id=\"marker-cluster-menu\"",
+        "id=\"deck-result-actions\"",
         "id=\"timeline\"",
         "id=\"trim-band\"",
         "id=\"handle-in\"",
@@ -2126,9 +2135,9 @@ fn review_player_owns_all_controls() {
         "general settings must expose and persist tray close/minimize/preview/update behavior"
     );
     assert!(
-        main_js().contains("function setSimpleTrimMode(active)")
+        main_js().contains("function setSimpleTrimMode(active, { framing = \"marker\" } = {})")
             && main_js().contains("function applyTimelineEditorPreference(")
-            && main_js().contains("quickTrimRange(")
+            && main_js().contains("PlayerCore.trimEntryRange(")
             && styles_css().contains("#trim-mode-toggle.active"),
         "review timeline must use the simple trim mode"
     );
@@ -2619,13 +2628,15 @@ fn review_player_owns_all_controls() {
     let open_folder = html.find("id=\"open-folder\"").expect("open folder button");
     let copy_clip = html.find("id=\"copy-clip\"").expect("copy clip button");
     let delete_clip = html.find("id=\"delete-clip\"").expect("delete clip button");
+    let more_toggle = html.find("id=\"review-more-toggle\"").expect("overflow toggle");
+    let more_menu = html.find("id=\"review-more-menu\"").expect("overflow menu");
     assert!(
-        upload_clip < open_folder,
-        "upload button must sit immediately left of Open Folder in the review header"
+        upload_clip < copy_clip && copy_clip < more_toggle && more_toggle < more_menu,
+        "the labeled Copy to share button sits before the overflow control"
     );
     assert!(
-        open_folder < copy_clip && copy_clip < delete_clip,
-        "copy clip must sit beside Open Folder before the destructive action"
+        more_menu < open_folder && open_folder < delete_clip,
+        "Show in folder and the destructive Delete live inside the overflow menu, Delete last"
     );
 
     // Conventional ordering: transport glued to the stage, timeline below it.
@@ -2651,11 +2662,10 @@ fn review_player_owns_all_controls() {
         "id=\"mute-toggle\"",
         "id=\"fullscreen-toggle\"",
         "id=\"upload-clip\"",
-        "id=\"open-folder\"",
         "id=\"copy-clip\"",
+        "id=\"review-more-toggle\"",
         "id=\"rail-save\"",
         "id=\"rail-settings\"",
-        "id=\"delete-clip\"",
         "id=\"export-clip\"",
     ] {
         let start = html.find(id).expect("transport button exists");
@@ -2666,6 +2676,20 @@ fn review_player_owns_all_controls() {
         assert!(
             html[start..body_end].contains("<svg"),
             "{id} must render an SVG icon, not a text label"
+        );
+    }
+    // Overflow actions are words, not icons: a menu of unlabeled glyphs is a guessing game.
+    for (id, label) in [
+        ("open-folder", "Show in folder"),
+        ("copy-original", "Copy original file"),
+        ("delete-clip", "Delete…"),
+    ] {
+        let start = html.find(&format!("id=\"{id}\"")).expect("menu item exists");
+        let end = html[start..].find("</button>").map(|o| start + o).expect("item closes");
+        let item = &html[start..end];
+        assert!(
+            item.contains("role=\"menuitem\"") && item.ends_with(label),
+            "#{id} must be a labelled menu item reading \"{label}\""
         );
     }
 }
@@ -2812,12 +2836,12 @@ fn cloud_upload_completion_preserves_equivalent_paths_and_reports_local_deletion
     let upload = js_function_body(&cloud, "uploadClipToCloud");
 
     assert!(
-        upload.contains("setNotice(\"cloud upload started\", { transient: true });")
+        upload.contains("setNotice(\"Cloud upload started\", { transient: true });")
             && upload.contains("const uploadStatus = result?.record?.upload_status || \"\";")
             && upload
                 .contains("[\"uploaded_private\", \"uploaded_public\"].includes(uploadStatus)")
-            && upload.contains("? \"cloud upload processing\"")
-            && upload.contains("const completionParts = [\"cloud upload finished\"];")
+            && upload.contains("? \"Cloud upload processing\"")
+            && upload.contains("const completionParts = [\"Cloud upload finished\"];")
             && upload.contains("completionParts.push(\"local copy deleted\");")
             && upload.contains("? completionParts.join(\" · \")"),
         "cloud uploads must distinguish remote processing from completed uploads"
@@ -2950,8 +2974,13 @@ fn keyboard_shortcuts_document_j_l_frame_step_and_arrows_seek() {
         "shortcut help must document J/L as the frame-step controls"
     );
     assert!(
-        html.contains("<div><dt><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>Back / forward 5s (<kbd>&#8679;</kbd> 1s)</dd></div>"),
+        html.contains("<div><dt><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>Back / forward 5 seconds</dd></div>"),
         "shortcut help must document arrow keys as the coarse seek controls"
+    );
+    assert!(
+        html.contains("<div><dt><kbd>&#8679;</kbd>+<kbd>&larr;</kbd>/<kbd>&rarr;</kbd></dt><dd>Nudge 1 second</dd></div>")
+            && html.matches("Nudge 1 second").count() == 1,
+        "the Shift+arrow nudge is documented once, in its own row"
     );
 }
 
@@ -3844,8 +3873,8 @@ fn review_header_meta_shows_file_name_not_folder_path() {
     );
     for assignment in &pmeta_assignments {
         assert!(
-            assignment.contains("PlayerCore.clipFileLabel("),
-            "#pmeta must render PlayerCore.clipFileLabel(...) so streams don't leak folders:{assignment}"
+            assignment.contains("reviewClipMeta("),
+            "#pmeta must render through reviewClipMeta(...) so streams don't leak folders:{assignment}"
         );
         assert!(
             !assignment.contains(".path}"),
@@ -4742,14 +4771,14 @@ fn timeline_view_and_trim_controls_are_wired() {
         .expect("trim toggle closes");
     let trim_toggle_markup = &html[trim_toggle..trim_toggle_end];
     let trim_label = trim_toggle_markup
-        .find("<span id=\"trim-mode-label\">Clip</span>")
+        .find("<span id=\"trim-mode-label\">Trim</span>")
         .expect("clip toggle label");
     let trim_icon = trim_toggle_markup.find("<svg").expect("clip toggle scissors");
     assert!(
         trim_label < trim_icon
-            && trim_toggle_markup.contains("title=\"Clip\"")
-            && trim_toggle_markup.contains("aria-label=\"Clip\""),
-        "the below-timeline scissors toggle should show Clip to the left of the scissors icon"
+            && trim_toggle_markup.contains("title=\"Trim this clip (I / O)\"")
+            && trim_toggle_markup.contains("aria-label=\"Trim\""),
+        "the below-timeline scissors toggle should show Trim to the left of the scissors icon"
     );
     assert!(
         timeline < marker_layer
@@ -4872,11 +4901,12 @@ fn timeline_view_and_trim_controls_are_wired() {
     );
     assert!(
         timeline_preference.contains("$(\"trim-mode-label\")")
-            && timeline_preference.contains("textContent = simpleTrimMode ? \"Close\" : \"Clip\"")
-            && timeline_preference.contains("toggle.title = simpleTrimMode ? \"Close\" : \"Clip\"")
+            && timeline_preference.contains("textContent = simpleTrimMode ? \"Done\" : \"Trim\"")
             && timeline_preference
-                .contains("setAttribute(\"aria-label\", simpleTrimMode ? \"Close\" : \"Clip\")"),
-        "the scissors toggle must read Close in clip mode and Clip when idle"
+                .contains("toggle.title = simpleTrimMode ? \"Done trimming (Esc)\" : \"Trim this clip (I / O)\"")
+            && timeline_preference
+                .contains("setAttribute(\"aria-label\", simpleTrimMode ? \"Done trimming\" : \"Trim\")"),
+        "the scissors toggle must read Done in trim mode and Trim when idle"
     );
     assert!(
         css.contains(".deck:not(.simple-trim-active) #export-clip")
@@ -6012,7 +6042,7 @@ fn account_switch_clears_only_stale_upload_deck_status() {
                     var nodes = new Map();
                     var document = {
                         getElementById(id) {
-                            if (!nodes.has(id)) nodes.set(id, {textContent: ''});
+                            if (!nodes.has(id)) nodes.set(id, {textContent: '', removeAttribute() {}, replaceChildren() {}});
                             return nodes.get(id);
                         },
                         querySelector() { return {}; },
@@ -6082,10 +6112,10 @@ fn account_switch_clears_only_stale_upload_deck_status() {
             context
                 .eval(Source::from_bytes(
                     r#"
-                    if (completed || $('deck-status').textContent !== 'uploading to cloud...')
+                    if (completed || $('deck-status').textContent !== 'Uploading to cloud…')
                         throw new Error('upload must still be pending');
                     resetCloudClipsCache();
-                    if ($('deck-status').textContent !== 'uploading to cloud...')
+                    if ($('deck-status').textContent !== 'Uploading to cloud…')
                         throw new Error('same-account reset cleared upload status');
                     backendSettings = settingsFor('b');
                     reloadSettings().then(() => { reloadCompleted = true; });
@@ -6101,7 +6131,7 @@ fn account_switch_clears_only_stale_upload_deck_status() {
                     onProgress({payload: {account_key: cloudAccountKey(),
                         local_clip_id: 'b', upload_status: 'uploading',
                         received_size_bytes: 50, file_size_bytes: 100}});
-                    if ($('deck-status').textContent !== 'cloud upload 50%')
+                    if ($('deck-status').textContent !== 'Cloud upload 50%')
                         throw new Error('B progress must own the newer status');
                     resetCloudClipsCache();
                     "#,
@@ -6118,7 +6148,7 @@ fn account_switch_clears_only_stale_upload_deck_status() {
             context
                 .eval(Source::from_bytes(&format!(
                     r#"
-                    if (!completed || $('deck-status').textContent !== 'cloud upload 50%'
+                    if (!completed || $('deck-status').textContent !== 'Cloud upload 50%'
                         || $('error').textContent || cloudSettings().uploads.a
                         || uploadCalls !== {})
                         throw new Error('old completion changed B state');
@@ -6136,7 +6166,7 @@ fn account_switch_clears_only_stale_upload_deck_status() {
                         throw new Error('account switch left B percentage status on C');
                     onProgress({payload: {account_key: cloudAccountKey(),
                         local_clip_id: 'c', upload_status: 'processing'}});
-                    setDeckStatus('exporting…');
+                    setDeckStatus('Creating clip…');
                     backendSettings = settingsFor('d');
                     reloadSettings();
                     "#,
@@ -6146,7 +6176,7 @@ fn account_switch_clears_only_stale_upload_deck_status() {
             context
                 .eval(Source::from_bytes(
                     r#"
-                    if ($('deck-status').textContent !== 'exporting…')
+                    if ($('deck-status').textContent !== 'Creating clip…')
                         throw new Error('account switch cleared unrelated deck status');
                     onProgress({payload: {account_key: cloudAccountKey(),
                         local_clip_id: 'd', upload_status: 'processing'}});
@@ -6173,7 +6203,7 @@ fn deck_status_success_toasts_auto_clear() {
         js.contains("DECK_STATUS_TOAST_MS")
             && js.contains("deckStatusToastTimer")
             && js.contains(
-                "function setDeckStatus(message, { transient = false, accountKey = \"\" } = {})",
+                "function setDeckStatus(message, { transient = false, accountKey = \"\", durationMs = DECK_STATUS_TOAST_MS } = {})",
             ),
         "deck status messages should flow through a helper that can schedule transient toasts"
     );
@@ -6184,12 +6214,11 @@ fn deck_status_success_toasts_auto_clear() {
     );
 
     for required in [
-        "setDeckStatus(audioSelectionLabel(currentClip), { transient: true })",
-        "setDeckStatus(\"clip renamed\", { transient: true })",
-        "setDeckStatus(`exported ${exportedLabel} · keyframe-aligned ${fmtTenths(exported.aligned_start_s)} – ${fmtTenths(exported.aligned_end_s)}`, { transient: true })",
+        "setDeckStatus(\"Clip renamed\", { transient: true })",
+        "setDeckStatus(PlayerCore.exportSuccessText(exportedClip.duration_s), {",
         "setDeckStatus(message, { transient: true })",
-        "setDeckStatus(\"cloud link copied\", { transient: true })",
-        "setDeckStatus(\"cloud upload ready\", { transient: true })",
+        "setDeckStatus(\"Cloud link copied\", { transient: true })",
+        "setDeckStatus(\"Cloud upload ready\", { transient: true })",
     ] {
         assert!(
             js.contains(required),
@@ -6198,11 +6227,11 @@ fn deck_status_success_toasts_auto_clear() {
     }
 
     for required in [
-        "setDeckStatus(\"switching audio tracks...\")",
-        "setDeckStatus(\"renaming clip...\")",
-        "setDeckStatus(\"exporting…\")",
-        "setDeckStatus(\"uploading to cloud...\", { accountKey })",
-        "setDeckStatus(\"cloud upload processing\", { accountKey })",
+        "setDeckStatus(\"Switching audio tracks…\")",
+        "setDeckStatus(\"Renaming clip…\")",
+        "setDeckStatus(\"Creating clip…\")",
+        "setDeckStatus(\"Uploading to cloud…\", { accountKey })",
+        "setDeckStatus(\"Cloud upload processing\", { accountKey })",
     ] {
         assert!(
             js.contains(required),
@@ -6527,18 +6556,22 @@ fn clipboard_copy_distinguishes_shareable_and_original_paths() {
         js.contains("async function copyClipToClipboard(event, clip = currentClip, originalOverride = null)")
             && js.contains("originalOverride ?? Boolean(event?.shiftKey)")
             && js.contains("original,")
-            && js.contains("setDeckStatus(\"preparing shareable clip...\")")
+            && js.contains("setDeckStatus(\"Preparing shareable clip…\")")
             && js.contains("setDeckStatus(message, { transient: true })")
             && js.contains("if (error === \"shareable clipboard export cancelled\")")
             && js.contains("$(\"copy-clip\").addEventListener(\"click\", (event) => activeGroup()")
             && js.contains("? copyOpenGroup(event)")
-            && js.contains(": copyClipToClipboard(event)"),
+            && js.contains(": copyClipToClipboard(event)")
+            && js.contains("$(\"copy-original\").addEventListener(\"click\", () => activeGroup()")
+            && js.contains("? copyOpenGroup({ shiftKey: true })")
+            && js.contains(": copyClipToClipboard(null, currentClip, true)"),
         "toolbar copy should adapt to long clips and quietly ignore superseded exports"
     );
     assert!(
         html.contains("id=\"clip-menu-copy\"")
             && html.contains("id=\"clip-menu-copy-shareable\"")
-            && html.contains("Shift+click copies the original"),
+            && html.contains("id=\"copy-original\"")
+            && html.contains("Copy original file"),
         "the explicit context actions and adaptive toolbar behavior must be discoverable"
     );
     assert!(
@@ -6581,10 +6614,10 @@ fn app_notice_toasts_auto_clear() {
     );
 
     for required in [
-        "setNotice(\"clip renamed\", { transient: true })",
+        "setNotice(\"Clip renamed\", { transient: true })",
         "setNotice(\"Restored from Recycle Bin\", { transient: true })",
         "window.setTimeout(hide, 8000)",
-        "setNotice(`saved ${fmtDur(s.seconds)} ${savedKind}`, { transient: true });",
+        "setNotice(`Saved ${fmtDur(s.seconds)} ${savedKind}`, { transient: true });",
     ] {
         assert!(
             js.contains(required),
@@ -7508,15 +7541,20 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
 #[test]
 fn returning_to_no_preview_selection_clears_stale_audio_status() {
     // Every applied selection (muted, direct, the playing set, a promotion) reports
-    // `selectionApplied`, which updates the key and then clears any stale
-    // "switching audio tracks" status with the selection's label.
+    // `selectionApplied`, which updates the key and then retires the stale
+    // "switching audio tracks" notice (the Audio tracks control already shows the selection).
     let review = review_js();
     let applied = js_function_body(&review, "handleReviewAudioSelectionApplied");
     let key_assign = applied.find("currentReviewAudioKey = report.selectionKey;").expect("key updated");
     let status = applied
-        .find("setDeckStatus(audioSelectionLabel(currentClip), { transient: true });")
-        .expect("status reset to the selection label");
-    assert!(key_assign < status, "the label reflects the new selection");
+        .find("setDeckStatus(\"\")")
+        .expect("switching notice retired");
+    assert!(key_assign < status, "the notice is retired against the new selection");
+    assert!(
+        applied.contains("=== \"Switching audio tracks…\"")
+            && !applied.contains("audioSelectionLabel"),
+        "only the switching notice is cleared; the selection is not repeated as a status"
+    );
     assert!(review.contains("if (command.kind === \"selectionApplied\") handleReviewAudioSelectionApplied(command);"));
 }
 
@@ -8222,7 +8260,7 @@ fn startup_and_first_run_guard_asynchronous_ui_work() {
     assert_eq!(js_function_body(&first_run, "openFirstRunSetup").matches("seedFirstRunFromSettings(settings)").count(), 1);
     assert!(js_function_body(&first_run, "finishFirstRunSetup").contains("queueSettingsWrite("));
     let cloud_open = js_function_body(&cloud, "openCloudEntryInApp");
-    assert!(cloud_open.contains("reviewOpenGeneration") && cloud_open.contains("setNotice(\"downloading cloud clip…\")"));
+    assert!(cloud_open.contains("reviewOpenGeneration") && cloud_open.contains("setNotice(\"Downloading cloud clip…\")"));
     assert!(js_function_body(&cloud, "reloadSettings").contains("settingsReloadGeneration"));
     assert!(js_function_body(&cloud, "loadCloudThumbnail").contains("makePosterImg(url,"));
     assert!(js_function_body(&main, "requestRefresh").contains("setTimeout("));
@@ -10538,6 +10576,7 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
                         return out;
                     }
                     scrollIntoView() {}
+                    getBoundingClientRect() { return { left: 0, top: 0, width: 1000, height: 40 }; }
                 }
                 const els = {};
                 for (const id of [
@@ -10546,7 +10585,7 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
                     "game-metadata-panel", "game-metadata-fields",
                     "marker-layer", "timeline-marker-panel", "timeline-marker-list",
                     "timeline-marker-summary", "timeline-markers-visibility", "timeline-markers-bookmarks",
-                    "marker-count", "prev-marker", "next-marker", "timeline", "play-block-layer", "error"
+                    "prev-marker", "next-marker", "timeline", "play-block-layer", "error"
                 ]) {
                     els[id] = new El("div", id);
                 }
@@ -11194,4 +11233,181 @@ fn clip_context_menu_is_grouped_labelled_and_keyboard_operable() {
     assert!(main.contains("$(\"clip-context-menu\").addEventListener(\"keydown\", onClipContextMenuKeydown)"));
     assert!(main.contains("openGalleryGroupPicker([clip])"));
     assert!(read_ui_js("styles.css").contains(".context-menu-sep"));
+}
+
+#[test]
+fn review_overflow_menu_is_an_accessible_disclosure_that_hides_with_the_attribute() {
+    let html = index_html();
+    let css = styles_css();
+    let main = main_js();
+    let player = review_js();
+
+    let toggle_start = html.find("id=\"review-more-toggle\"").expect("overflow toggle");
+    let toggle_end = html[toggle_start..].find('>').map(|o| toggle_start + o).unwrap();
+    let toggle = &html[toggle_start..toggle_end];
+    assert!(
+        toggle.contains("aria-haspopup=\"menu\"")
+            && toggle.contains("aria-expanded=\"false\"")
+            && toggle.contains("aria-controls=\"review-more-menu\"")
+            && toggle.contains("aria-label=\"More actions\""),
+        "the overflow toggle must announce itself as a menu button"
+    );
+    assert!(
+        html.contains("id=\"review-more-menu\" class=\"context-menu review-more-menu\" role=\"menu\"")
+            && css.contains(".review-more-menu[hidden]")
+            || css.contains(".context-menu[hidden]"),
+        "the overflow menu must not be defeated by its own display rule"
+    );
+    assert!(
+        css.contains(".share-button") && html.contains("<span>Copy to share</span>"),
+        "Copy to share is a visible, labelled primary action"
+    );
+    for required in [
+        "function reviewMoreMenuItems(",
+        "function openReviewMoreMenu(",
+        "function closeReviewMoreMenu(",
+        "function onReviewMoreMenuKeydown(",
+        "function reviewMoreMenuOpen(",
+    ] {
+        assert!(player.contains(required), "review-player.js must define {required}");
+    }
+    assert!(
+        main.contains("if (reviewMoreMenuOpen() && !ev.target.closest(\"#review-more\")) closeReviewMoreMenu();")
+            && main.contains("closeReviewMoreMenu({ restoreFocus: true })"),
+        "outside clicks dismiss the menu and keyboard dismissal returns focus to the toggle"
+    );
+    let open_clip = js_function_body(&player, "openClip");
+    let close_review = js_function_body(&player, "closeReview");
+    assert!(
+        open_clip.contains("closeReviewMoreMenu();") && close_review.contains("closeReviewMoreMenu();"),
+        "an open overflow menu must not survive a clip change or closing review"
+    );
+}
+
+#[test]
+fn trim_mode_frames_the_marker_and_escape_leaves_it_before_closing_the_clip() {
+    let main = main_js();
+    let timeline = read_ui_js("review-timeline.js");
+    let enter = js_function_body(&timeline, "setSimpleTrimMode");
+
+    assert!(
+        enter.contains("PlayerCore.trimEntryRange({")
+            && enter.contains("activeMarkerS: selectedGameEventTime")
+            && enter.contains("remembered: rememberedTrim")
+            && enter.contains("rememberedTrim = "),
+        "entering Trim frames the active marker or playhead and leaving remembers the range"
+    );
+    assert!(
+        main.contains("if (simpleTrimMode) setSimpleTrimMode(false);\n      else closeReview();"),
+        "the first Escape only leaves Trim mode; the next one closes the clip"
+    );
+    assert!(
+        main.contains("setSimpleTrimMode(true, { framing: \"playhead\" })"),
+        "the I/O keys frame the playhead, not the nearest marker"
+    );
+    let review = review_js();
+    for forgotten_in in ["openClip", "closeReview", "suspendReviewPlayback"] {
+        let body = js_function_body(&review, forgotten_in);
+        assert!(
+            body.contains("forgetRememberedTrim();"),
+            "{forgotten_in} must drop a remembered Trim range so it never leaks into another clip"
+        );
+    }
+}
+
+#[test]
+fn timeline_markers_show_tooltips_and_cluster_when_they_would_overlap() {
+    let html = index_html();
+    let css = styles_css();
+    let timeline = read_ui_js("review-timeline.js");
+
+    let ruler = html.find("id=\"ruler\"").expect("ruler");
+    let tooltip = html.find("id=\"marker-tooltip\"").expect("marker tooltip");
+    let menu = html.find("id=\"marker-cluster-menu\"").expect("cluster menu");
+    let timeline_main_end = html[ruler..].find("</div>").map(|o| ruler + o).unwrap();
+    assert!(
+        ruler < tooltip && tooltip < menu && timeline_main_end < tooltip + 1,
+        "the tooltip and cluster menu sit after the ruler inside the timeline stack"
+    );
+    assert!(
+        html.contains("id=\"marker-tooltip\" class=\"marker-tooltip\" role=\"presentation\" aria-hidden=\"true\"")
+            && html.contains("role=\"menu\" aria-label=\"Markers at this time\""),
+        "the tooltip is decorative (labels carry the accessible name) and the cluster list is a menu"
+    );
+    let render = js_function_body(&timeline, "renderMarkers");
+    assert!(
+        render.contains("PlayerCore.clusterTimelineMarkers(")
+            && render.contains("marker-badge")
+            && render.contains("aria-haspopup"),
+        "markers render from clusters with a count badge and an openable list"
+    );
+    assert!(
+        timeline.contains("function bindMarkerTooltips(")
+            && timeline.contains("layer.addEventListener(\"pointerover\"")
+            && timeline.contains("layer.addEventListener(\"focusin\""),
+        "tooltips show for both pointer hover and keyboard focus"
+    );
+    assert!(
+        js_function_body(&timeline, "bindTimelineButtons")
+            .contains("selector !== \".marker\" && !button.title"),
+        "markers use the custom tooltip, not a second native title"
+    );
+    assert!(
+        css.contains(".marker:focus-visible") && css.contains(".marker-badge"),
+        "focused markers and the count badge are styled"
+    );
+}
+
+#[test]
+fn help_dialog_has_a_visible_trigger_and_a_proper_heading_outline() {
+    let html = index_html();
+    let css = styles_css();
+
+    assert!(
+        html.contains("id=\"keys-open\"")
+            && html.contains("title=\"Keyboard shortcuts (?)\"")
+            && html.contains("aria-haspopup=\"dialog\""),
+        "keyboard help needs a visible button, not just the ? shortcut"
+    );
+    let dialog_start = html.find("id=\"keys-dialog\"").expect("keys dialog");
+    let dialog_end = html[dialog_start..].find("</dialog>").map(|o| dialog_start + o).unwrap();
+    let dialog = &html[dialog_start..dialog_end];
+    assert!(
+        dialog.contains("aria-labelledby=\"keys-title\"")
+            && dialog.contains("<h2 id=\"keys-title\">Keyboard shortcuts</h2>")
+            && !dialog.contains("<h4")
+            && dialog.matches("<h3>").count() == 4,
+        "the help dialog is an h2 with h3 sections, no skipped levels"
+    );
+    assert!(
+        css.contains(".keys-head h2") && css.contains(".keys-grid h3"),
+        "the heading selectors must follow the markup"
+    );
+    assert!(
+        main_js().contains("$(\"keys-open\").addEventListener(\"click\", () => $(\"keys-dialog\").showModal());"),
+        "the button opens the same dialog as the ? key"
+    );
+}
+
+#[test]
+fn export_result_row_offers_next_steps_and_upload_only_when_connected() {
+    let clips = read_ui_js("review-clips.js");
+    let body = js_function_body(&clips, "showExportResult");
+    assert!(
+        body.contains("PlayerCore.exportSuccessText(exportedClip.duration_s)")
+            && body.contains("label: \"Copy to share\"")
+            && body.contains("label: \"Show in folder\"")
+            && body.contains("...(cloudConnected() ? [{ label: \"Upload\"")
+            && body.contains("EXPORT_RESULT_MS"),
+        "the result line reports the new length and lists Copy to share, Show in folder and (when connected) Upload"
+    );
+    let app_core = read_ui_js("app-core.js");
+    assert!(
+        js_function_body(&app_core, "setDeckStatus").contains("setDeckResultActions([]);"),
+        "any later status must retire the result actions"
+    );
+    assert!(
+        styles_css().contains(".deck-result-actions[hidden] { display: none; }"),
+        "the result row must respect the hidden attribute"
+    );
 }

@@ -132,7 +132,7 @@ async function bulkToggleFavorite() {
   if (failed) {
     setError(`${failed} favorite changes failed`, { message: `Clipline couldn’t update ${plural(failed, "clip")}.` });
   } else {
-    setNotice(favorite ? "added to favorites" : "removed from favorites", { transient: true });
+    setNotice(favorite ? "Added to favorites" : "Removed from favorites", { transient: true });
   }
 }
 

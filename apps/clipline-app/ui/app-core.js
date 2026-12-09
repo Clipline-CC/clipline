@@ -213,6 +213,8 @@ var reviewAudioVolume = 1;
 var reviewAudioDriftTimer = 0;
 var renamePending = false;
 var DECK_STATUS_TOAST_MS = 3200;
+// A created clip's next steps outlast an ordinary toast: they need time to be read and used.
+var EXPORT_RESULT_MS = 20000;
 var deckStatusToastTimer = 0;
 var deckStatusAccountKey = "";
 var deckStatusActionHandler = null;
@@ -247,22 +249,41 @@ var MIC_MONITOR_MAX_LATENCY_S = 0.25;
 // moment so its lead-up plays rather than dropping the viewer right on it.
 var MARKER_LEAD_S = 1;
 
-function setDeckStatus(message, { transient = false, accountKey = "" } = {}) {
+function setDeckStatus(message, { transient = false, accountKey = "", durationMs = DECK_STATUS_TOAST_MS } = {}) {
   window.clearTimeout(deckStatusToastTimer);
   deckStatusToastTimer = 0;
   deckStatusAccountKey = accountKey;
   setDeckStatusAction("", null);
+  setDeckResultActions([]);
   $("deck-status").textContent = message;
+  $("deck-status").removeAttribute("title");
   if (!transient || !message) return;
 
   deckStatusToastTimer = window.setTimeout(() => {
     if ($("deck-status").textContent === message) {
       $("deck-status").textContent = "";
+      $("deck-status").removeAttribute("title");
       deckStatusAccountKey = "";
       setDeckStatusAction("", null);
+      setDeckResultActions([]);
     }
     deckStatusToastTimer = 0;
-  }, DECK_STATUS_TOAST_MS);
+  }, durationMs);
+}
+
+// Several next steps for the thing the deck just announced (a new clip): Copy to
+// share, Show in folder, Upload. They stay until the status clears.
+function setDeckResultActions(actions) {
+  const box = $("deck-result-actions");
+  box.replaceChildren(...actions.map(({ label, run }) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "deck-status-action";
+    button.textContent = label;
+    button.addEventListener("click", run);
+    return button;
+  }));
+  box.hidden = actions.length === 0;
 }
 
 function setDeckStatusAction(label, handler) {
@@ -294,7 +315,7 @@ function setNotice(message, { transient = false } = {}) {
 }
 
 function clearCloudDownloadNotice() {
-  if ($("notice")?.textContent === "downloading cloud clip…") setNotice("");
+  if ($("notice")?.textContent === "Downloading cloud clip…") setNotice("");
 }
 
 function showPostRefreshFeedback(feedback) {
@@ -606,14 +627,6 @@ function renderUploadAudioTracks(clip = uploadDialogClip) {
   }, { rowState: PlayerCore.reviewAudioTrackRowState });
 }
 
-function audioSelectionLabel(clip = currentClip) {
-  const tracks = clipAudioTracks(clip);
-  if (!tracks.length) return "";
-  const selected = PlayerCore.reviewAudioTrackSelectedRowCount(tracks, [...selectedAudioTrackIds]);
-  if (selected === tracks.length) return "audio: all tracks";
-  if (selected === 0) return "audio: muted";
-  return `audio: ${selected}/${tracks.length} tracks`;
-}
 
 function videoAspect() {
   return video.videoWidth > 0 && video.videoHeight > 0

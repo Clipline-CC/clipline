@@ -140,16 +140,14 @@ function applyTimelineEditorPreference({ paint = true } = {}) {
   toggle.hidden = group;
   toggle.classList.toggle("active", simpleTrimMode);
   toggle.setAttribute("aria-pressed", String(simpleTrimMode));
-  toggle.title = simpleTrimMode ? "Close" : "Clip";
-  toggle.setAttribute("aria-label", simpleTrimMode ? "Close" : "Clip");
+  toggle.title = simpleTrimMode ? "Done trimming (Esc)" : "Trim this clip (I / O)";
+  toggle.setAttribute("aria-label", simpleTrimMode ? "Done trimming" : "Trim");
   const trimLabel = $("trim-mode-label");
-  if (trimLabel) trimLabel.textContent = simpleTrimMode ? "Close" : "Clip";
+  if (trimLabel) trimLabel.textContent = simpleTrimMode ? "Done" : "Trim";
 
-  const exportLabel = $("export-clip").querySelector("span");
-  if (exportLabel) exportLabel.textContent = simpleTrimMode ? "Create Clip" : "Clip";
   $("timeline").title = simpleTrimMode
     ? "Drag the handles to trim · drag the selection to slide · click to seek"
-    : "Click to seek · press Clip to create a clip";
+    : "Click to seek · press Trim to make a clip";
   if (paint) paintTimeline();
 }
 
@@ -159,7 +157,16 @@ function timelineZoomEnabled() {
   return simpleTrimMode || Boolean(activeGroup());
 }
 
-function setSimpleTrimMode(active) {
+// The in/out the user last had open for this clip. Leaving Trim mode (Esc, Done)
+// must not throw the selection away; the next entry brings it back.
+var rememberedTrim = null;
+
+function forgetRememberedTrim() {
+  rememberedTrim = null;
+}
+
+// `framing: "playhead"` skips marker framing (I/O keys start from where you are).
+function setSimpleTrimMode(active, { framing = "marker" } = {}) {
   endDrag({ resume: false });
   if (activeGroup()) {
     simpleTrimMode = false;
@@ -167,10 +174,20 @@ function setSimpleTrimMode(active) {
     applyTimelineEditorPreference();
     return;
   }
+  const wasActive = simpleTrimMode;
   simpleTrimMode = !!active;
+  if (!simpleTrimMode && wasActive && currentClip) {
+    rememberedTrim = { start: trimStart, end: trimEnd };
+  }
   if (simpleTrimMode && currentClip) {
     const dur = clipDuration();
-    const range = quickTrimRange(reviewPlayheadTime(), dur);
+    const range = PlayerCore.trimEntryRange({
+      duration: dur,
+      playhead: reviewPlayheadTime(),
+      markers: framing === "marker" ? timelineMarkerData().timelineMarkers : [],
+      activeMarkerS: selectedGameEventTime,
+      remembered: rememberedTrim,
+    });
     setTrim(range.start, range.end);
     if (dur > 0) {
       noteViewActivity();
@@ -301,7 +318,10 @@ function refreshTimelineRect() {
   if (!timelineResizeObserver && typeof ResizeObserver === "function") {
     timelineResizeObserver = new ResizeObserver(() => {
       refreshTimelineRect();
-      if (currentClip) paintTimeline();
+      if (currentClip) {
+        paintTimeline();
+        scheduleMarkerRender();
+      }
     });
     timelineResizeObserver.observe(timeline);
   }
@@ -491,7 +511,8 @@ function bindTimelineButtons(layer, selector, activate) {
   });
   layer.addEventListener("pointerover", (ev) => {
     const button = ev.target.closest(selector);
-    if (button && !button.title) button.title = button.getAttribute("aria-label");
+    // Markers have their own tooltip; a native one on top would say it twice.
+    if (button && selector !== ".marker" && !button.title) button.title = button.getAttribute("aria-label");
   });
   layer.onclick = (ev) => {
     const button = ev.target.closest(selector);
@@ -601,34 +622,60 @@ function setTimelineMarkerMode(mode) {
   renderMarkers();
 }
 
+// Markers closer than this on screen share one cluster (a glyph is 18px wide).
+const MARKER_CLUSTER_GAP_PX = 18;
+var markerClusters = new WeakMap();
+var renderedMarkerWidth = 0;
+var markerRenderFrame = 0;
+
 function renderMarkers() {
   const data = timelineMarkerData();
   const markers = data.timelineMarkers;
   if (markers !== renderedMarkerPanel) renderTimelineMarkerPanel(data);
   const layer = $("marker-layer");
   bindTimelineButtons(layer, ".marker", playTimelineMarker);
+  bindMarkerTooltips(layer);
+  hideMarkerTooltip();
+  closeMarkerClusterMenu();
   const fragment = document.createDocumentFragment();
   const view = timelineView();
   const presentation = data.presentation;
-  for (const m of markers) {
-    const left = percentForView(m.t_s, view.start, view.span);
-    // The marker band isn't clipped like the track, so drop glyphs that would
-    // ride outside the visible window (a small margin keeps edge glyphs whole).
-    if (left < -2 || left > 102) continue;
+  const width = (timelineRect || refreshTimelineRect()).width;
+  renderedMarkerWidth = width;
+  // The marker band isn't clipped like the track, so markers that would ride
+  // outside the visible window are dropped; clustering keeps same-time and
+  // overlapping markers from hiding one another.
+  const clusters = PlayerCore.clusterTimelineMarkers(markers, {
+    view,
+    widthPx: width,
+    minGapPx: MARKER_CLUSTER_GAP_PX,
+    presentation,
+  });
+  for (const cluster of clusters) {
+    const m = cluster.top;
     const style = m.pluginMarker
       ? { cls: m.category || "info" }
       : markerStyle(m.kind, presentation);
     const marker = document.createElement("button");
     marker.type = "button";
     marker.className = `marker marker-${style.cls}`;
-    marker.dataset.markerTime = m.t_s;
-    marker.style.left = `${left}%`;
-    // A bookmark has no actor or victim to describe — only when it happened.
-    marker.setAttribute("aria-label", PlayerCore.isBookmarkMarker(m)
-      ? `Bookmark @ ${m.t_s.toFixed(1)}s`
-      : m.pluginMarker
-        ? `${m.label || m.kind}${m.actor ? " — " + m.actor : ""}${m.victim ? " → " + m.victim : ""} @ ${m.t_s.toFixed(1)}s`
-        : `${m.kind}${m.subtype ? ` (${m.subtype})` : ""} — ${m.actor}${m.victim ? " → " + m.victim : ""} @ ${m.t_s.toFixed(1)}s`);
+    marker.dataset.markerTime = cluster.t_s;
+    marker.style.left = `${cluster.leftPercent}%`;
+    markerClusters.set(marker, cluster);
+    const tooltipLines = PlayerCore.markerClusterTooltipLines(cluster.markers, presentation);
+    if (cluster.count > 1) {
+      marker.classList.add("marker-cluster");
+      marker.setAttribute("aria-haspopup", "menu");
+      marker.setAttribute("aria-expanded", "false");
+      marker.setAttribute("aria-label", `${cluster.count} events at ${fmtDur(cluster.t_s)}: ${tooltipLines.join(", ")}`);
+    } else {
+      // A bookmark has no actor or victim to describe — only when it happened.
+      marker.setAttribute("aria-label", PlayerCore.isBookmarkMarker(m)
+        ? `Bookmark @ ${m.t_s.toFixed(1)}s`
+        : m.pluginMarker
+          ? `${m.label || m.kind}${m.actor ? " — " + m.actor : ""}${m.victim ? " → " + m.victim : ""} @ ${m.t_s.toFixed(1)}s`
+          : `${m.kind}${m.subtype ? ` (${m.subtype})` : ""} — ${m.actor}${m.victim ? " → " + m.victim : ""} @ ${m.t_s.toFixed(1)}s`);
+    }
 
     const glyph = document.createElement("span");
     glyph.className = "glyph";
@@ -677,25 +724,153 @@ function renderMarkers() {
     }
     const hair = document.createElement("span");
     hair.className = "hair";
-    const sublabelText = PlayerCore.pluginMarkerSublabel(m);
+    marker.append(glyph);
+    const sublabelText = cluster.count === 1 ? PlayerCore.pluginMarkerSublabel(m) : "";
     if (sublabelText) {
       const sublabel = document.createElement("span");
       sublabel.className = "marker-sublabel";
       sublabel.textContent = sublabelText;
-      marker.append(glyph, sublabel, hair);
-    } else {
-      marker.append(glyph, hair);
+      marker.append(sublabel);
     }
+    if (cluster.count > 1) {
+      const badge = document.createElement("span");
+      badge.className = "marker-badge";
+      badge.setAttribute("aria-hidden", "true");
+      badge.textContent = String(cluster.count);
+      marker.append(badge);
+    }
+    marker.append(hair);
 
     fragment.appendChild(marker);
   }
   layer.replaceChildren(fragment);
-  $("marker-count").textContent = markerSummary(markers);
   $("prev-marker").disabled = !markers.length;
   $("next-marker").disabled = !markers.length;
 }
 
+// Clusters depend on the pixel width of the timeline: re-cluster when it changes.
+function scheduleMarkerRender() {
+  if (markerRenderFrame) return;
+  markerRenderFrame = requestAnimationFrame(() => {
+    markerRenderFrame = 0;
+    if (!currentClip) return;
+    const width = timelineRect?.width || 0;
+    if (Math.abs(width - renderedMarkerWidth) >= 1) renderMarkers();
+  });
+}
+
+/* ---- marker tooltip + cluster menu ---- */
+
+var markerTooltipTarget = null;
+
+function showMarkerTooltip(marker) {
+  const cluster = markerClusters.get(marker);
+  const tip = $("marker-tooltip");
+  if (!cluster || dragging || !$("marker-cluster-menu").hidden) return;
+  const presentation = timelineMarkerData().presentation;
+  tip.textContent = PlayerCore.markerClusterTooltipLines(cluster.markers, presentation).join("\n");
+  tip.hidden = false;
+  markerTooltipTarget = marker;
+  placeOverTimeline(tip, marker);
+}
+
+function hideMarkerTooltip() {
+  markerTooltipTarget = null;
+  const tip = $("marker-tooltip");
+  if (tip) tip.hidden = true;
+}
+
+// Centres `el` over `marker`, above the marker band, kept inside the timeline stack.
+function placeOverTimeline(el, marker) {
+  const stack = document.querySelector(".timeline-stack").getBoundingClientRect();
+  const box = marker.getBoundingClientRect();
+  const half = el.offsetWidth / 2;
+  const centre = box.left + box.width / 2 - stack.left;
+  const left = Math.max(half, Math.min(stack.width - half, centre));
+  el.style.left = `${left}px`;
+}
+
+function bindMarkerTooltips(layer) {
+  if (layer.dataset.tooltipBound) return;
+  layer.dataset.tooltipBound = "1";
+  layer.addEventListener("pointerover", (ev) => {
+    const marker = ev.target.closest(".marker");
+    if (marker) showMarkerTooltip(marker);
+  });
+  layer.addEventListener("pointerout", (ev) => {
+    const marker = ev.target.closest(".marker");
+    if (marker && marker === markerTooltipTarget && ev.relatedTarget?.closest?.(".marker") !== marker) {
+      hideMarkerTooltip();
+    }
+  });
+  layer.addEventListener("focusin", (ev) => {
+    const marker = ev.target.closest(".marker");
+    if (marker) showMarkerTooltip(marker);
+  });
+  layer.addEventListener("focusout", (ev) => {
+    if (ev.target.closest(".marker") === markerTooltipTarget) hideMarkerTooltip();
+  });
+}
+
+var markerClusterMenuTarget = null;
+
+function markerClusterMenuOpen() {
+  return !$("marker-cluster-menu").hidden;
+}
+
+function openMarkerClusterMenu(button) {
+  const cluster = markerClusters.get(button);
+  if (!cluster) return;
+  const menu = $("marker-cluster-menu");
+  const presentation = timelineMarkerData().presentation;
+  hideMarkerTooltip();
+  menu.replaceChildren(...cluster.markers.map((marker) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.setAttribute("role", "menuitem");
+    item.dataset.markerTime = marker.t_s;
+    item.textContent = PlayerCore.markerTooltipText(marker, presentation);
+    return item;
+  }));
+  menu.hidden = false;
+  markerClusterMenuTarget = button;
+  button.setAttribute("aria-expanded", "true");
+  placeOverTimeline(menu, button);
+  menu.querySelector("button")?.focus();
+}
+
+function closeMarkerClusterMenu({ restoreFocus = false } = {}) {
+  const menu = $("marker-cluster-menu");
+  if (menu.hidden) return;
+  const owner = markerClusterMenuTarget;
+  menu.hidden = true;
+  menu.replaceChildren();
+  markerClusterMenuTarget = null;
+  if (owner) owner.setAttribute("aria-expanded", "false");
+  if (restoreFocus && owner?.isConnected) owner.focus();
+}
+
+function onMarkerClusterMenuKeydown(ev) {
+  const items = [...$("marker-cluster-menu").querySelectorAll("button")];
+  const index = items.indexOf(document.activeElement);
+  let next = -1;
+  if (ev.key === "ArrowDown" || ev.key === "ArrowRight") next = (index + 1) % items.length;
+  else if (ev.key === "ArrowUp" || ev.key === "ArrowLeft") next = (index <= 0 ? items.length : index) - 1;
+  else if (ev.key === "Home") next = 0;
+  else if (ev.key === "End") next = items.length - 1;
+  else return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  items[next]?.focus();
+}
+
 function playTimelineMarker(button) {
+  // Overlapping markers open a list so each one stays reachable.
+  if (button.classList.contains("marker-cluster")) {
+    if (markerClusterMenuTarget === button) closeMarkerClusterMenu({ restoreFocus: true });
+    else openMarkerClusterMenu(button);
+    return;
+  }
   seekTo(Number(button.dataset.markerTime) - MARKER_LEAD_S);
   video.play().catch(() => syncPlayState());
 }
