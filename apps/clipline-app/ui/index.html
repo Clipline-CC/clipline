@@ -26,17 +26,19 @@
           <img class="logo-mark" src="assets/clipline-icon.svg" alt="" aria-hidden="true" />
           <span>Clip<b>line</b></span>
         </h1>
-        <div id="memory-usage" class="memory-usage">Using -- RAM</div>
-        <div id="memory-children" class="memory-children" hidden></div>
         <div id="rail-hotkey" class="rail-hotkey" title="Save Replay: F6">F6</div>
-        <button id="rail-game" class="rail-game stopped" type="button"
-          title="Start Desktop replay buffer" aria-label="Start Desktop replay buffer" aria-pressed="false">
-          <span class="placeholder source-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="12" rx="1.5"/><path d="M9 20h6M10.5 16.5 10 20M13.5 16.5 14 20"/></svg></span>
-        </button>
+        <div class="rail-buffer">
+          <button id="rail-game" class="rail-game stopped" type="button"
+            title="Start replay buffer" aria-label="Replay buffer off" aria-pressed="false">
+            <span class="placeholder source-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="12" rx="1.5"/><path d="M9 20h6M10.5 16.5 10 20M13.5 16.5 14 20"/></svg></span>
+          </button>
+          <span id="rail-buffer-state" role="status" data-state="off">Off</span>
+          <span id="rail-buffer-length" hidden></span>
+        </div>
       </div>
 
       <div class="sidebar-rail">
-        <button id="rail-status" title="Start recording" aria-pressed="false">
+        <button id="rail-status" title="Start full-session recording" aria-label="Full-session recording" aria-pressed="false">
           <span class="rail-status-dot"><span id="rail-dot" class="dot"></span></span>
           <span id="rail-status-text" class="rail-label">Record</span>
         </button>
@@ -992,6 +994,11 @@
               <button id="support-open-logs" type="button">Open Diagnostics Folder</button>
             </div>
             <span id="support-diagnostics-location" class="hint">Diagnostics folder: loading...</span>
+            <div class="support-memory hint">
+              <span>Clipline memory</span>
+              <span id="memory-usage" class="memory-usage">—</span>
+              <span id="memory-children" class="memory-children" hidden></span>
+            </div>
             <span id="support-upload-availability" class="hint" hidden></span>
             <div id="support-preparing" class="support-preparing" tabindex="-1" hidden>
               <span>Preparing the sanitized diagnostic package...</span>

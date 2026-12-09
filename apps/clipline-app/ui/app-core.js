@@ -692,20 +692,16 @@ async function refreshMemoryUsage() {
   try {
     const s = await invoke("memory_status");
     if (!isForegroundWorkCurrent(work) || document.hidden) return;
-    // Compact for the 64px rail; the "RAM" caption is a CSS ::before label.
-    // Headline is Clipline's own process so a regression here is visible; the
-    // webview runtime and any ffmpeg child are real but not ours to allocate,
-    // and blending them hides a ring regression inside Edge's noise.
     $("memory-usage").textContent = fmtBytes(s.process_private_working_set_bytes);
     const children = $("memory-children");
     if (children) {
       const bytes = s.children_private_working_set_bytes;
-      children.textContent = bytes > 0 ? `+${fmtBytes(bytes)} child` : "";
+      children.textContent = bytes > 0 ? `+${fmtBytes(bytes)} in child processes` : "";
       children.hidden = !(bytes > 0);
     }
   } catch (_) {
     if (!isForegroundWorkCurrent(work) || document.hidden) return;
-    $("memory-usage").textContent = "-- MB";
+    $("memory-usage").textContent = "Unavailable";
     const children = $("memory-children");
     if (children) {
       children.textContent = "";

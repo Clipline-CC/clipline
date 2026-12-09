@@ -532,40 +532,40 @@ function updateCaptureStatus() {
     activeDetectedGame && activeDetectedGame.active
       ? `Game: ${activeDetectedGame.name}`
       : fallbackCaptureSourceLabel(currentSettings || { capture_mode: "primary_monitor" });
-  let bufferReadyTitle = activeEncoderLabel
-    ? `Replay buffer ready · ${activeEncoderLabel}`
-    : "Replay buffer ready";
   renderRailGame();
   $("rail-status").classList.toggle("stopped", !fullSessionRecordingActive || storageQuotaBlocked);
   $("rail-status").classList.toggle("blocked", storageQuotaBlocked);
   $("rail-status").setAttribute("aria-pressed", String(fullSessionRecordingActive));
-  $("rail-status").setAttribute("aria-disabled", String(storageQuotaBlocked));
   $("rail-status").title = storageQuotaBlocked
-    ? "Recording disabled — storage quota full"
+    ? "Manage storage quota"
     : fullSessionRecordingActive
-      ? "Stop recording"
-      : `Start ${source} recording`;
-  $("rail-status-text").textContent = storageQuotaBlocked
-    ? "Full"
-    : fullSessionRecordingActive
-      ? "Rec"
-      : "Record";
+      ? "Stop full-session recording"
+      : "Start full-session recording";
+  $("rail-status-text").textContent = fullSessionRecordingActive ? "Rec" : "Record";
   $("rail-dot").className = `dot${fullSessionRecordingActive ? " on" : ""}`;
 
-  $("rail-game").classList.toggle("active", recordingActive && !storageQuotaBlocked);
-  $("rail-game").classList.toggle("stopped", !recordingRequested || storageQuotaBlocked);
-  $("rail-game").classList.toggle("waiting", recorderWaitingForGame);
-  $("rail-game").classList.toggle("blocked", storageQuotaBlocked);
-  $("rail-game").setAttribute("aria-pressed", String(recordingRequested));
-  $("rail-game").setAttribute("aria-disabled", String(storageQuotaBlocked));
-  $("rail-game").title = storageQuotaBlocked
-    ? "Replay buffer disabled — storage quota full"
-    : recordingActive
-      ? bufferReadyTitle
-      : recorderWaitingForGame
-        ? "Stop waiting for a game"
-        : `Start ${source} replay buffer`;
-  $("rail-game").setAttribute("aria-label", $("rail-game").title);
+  const game = $("rail-game");
+  const state = storageQuotaBlocked ? "blocked"
+    : recordingActive ? "live" : recorderWaitingForGame ? "waiting" : "off";
+  const label = { blocked: "Disk full", live: "Buffer live", waiting: "Waiting for game", off: "Off" }[state];
+  const duration = Number(currentSettings?.replay_window_s);
+  const length = state === "live" && duration > 0 ? `${duration} s` : "";
+  const bufferState = $("rail-buffer-state");
+  if (bufferState.textContent !== label) bufferState.textContent = label;
+  bufferState.dataset.state = state;
+  bufferState.title = state === "live" ? activeEncoderLabel : "";
+  $("rail-buffer-length").textContent = length;
+  $("rail-buffer-length").hidden = !length;
+  game.classList.toggle("active", state === "live");
+  game.classList.toggle("stopped", state === "off" || state === "blocked");
+  game.classList.toggle("waiting", state === "waiting");
+  game.classList.toggle("blocked", state === "blocked");
+  game.setAttribute("aria-pressed", String(recordingRequested));
+  game.setAttribute("aria-label", `Replay buffer: ${label}${length ? `, ${duration} seconds` : ""}`);
+  game.title = storageQuotaBlocked
+    ? "Manage storage quota"
+    : state === "waiting" ? "Stop waiting for a game"
+    : recordingRequested ? "Stop replay buffer" : `Start replay buffer · ${source}`;
   $("rail-save").disabled = storageQuotaBlocked || !recordingActive;
 }
 

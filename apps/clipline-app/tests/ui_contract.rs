@@ -1329,12 +1329,9 @@ fn active_replay_buffer_status_identifies_the_selected_encoder() {
         "the frontend must retain the backend's active encoder label and clear it when recording stops"
     );
     assert!(
-        update_status.contains("Replay buffer ready · ${activeEncoderLabel}")
-            && update_status.contains("$(\"rail-game\").title = storageQuotaBlocked")
-            && update_status.contains(": recordingActive")
-            && update_status.contains("? bufferReadyTitle")
-            && update_status.contains(": `Start ${source} replay buffer`;"),
-        "replay-buffer readiness must assign the concrete encoder selected by Automatic mode to the visible tooltip"
+        update_status.contains("bufferState.title = state === \"live\" ? activeEncoderLabel : \"\";")
+            && update_status.contains("? \"Stop replay buffer\""),
+        "live buffer state retains the encoder and the button tooltip describes its action"
     );
 }
 
@@ -1354,8 +1351,8 @@ fn capture_target_icon_is_the_replay_buffer_control() {
         "function captureTargetIcon()",
         "railCaptureTargetIconKey",
         "$(\"rail-game\").addEventListener(\"click\", toggleRecording)",
-        "$(\"rail-game\").classList.toggle(\"active\", recordingActive && !storageQuotaBlocked)",
-        "$(\"rail-game\").classList.toggle(\"stopped\"",
+        "game.classList.toggle(\"active\", state === \"live\")",
+        "game.classList.toggle(\"stopped\", state === \"off\" || state === \"blocked\")",
     ] {
         assert!(js.contains(required), "capture control needs `{required}`");
     }
@@ -1533,7 +1530,7 @@ fn quality_of_life_features_are_wired_through_the_app_shell() {
     assert!(
         js.contains("waiting_for_game")
             && js.contains("recorderWaitingForGame")
-            && js.contains("classList.toggle(\"waiting\", recorderWaitingForGame)")
+            && js.contains("classList.toggle(\"waiting\", state === \"waiting\")")
             && js.contains("? \"Stop waiting for a game\""),
         "recorder status must distinguish policy waiting from a manual stop"
     );
@@ -1941,7 +1938,7 @@ fn review_player_owns_all_controls() {
         "id=\"rail-dot\"",
         "id=\"rail-status-text\"",
         "id=\"rail-status\"",
-        "id=\"rail-status\" title=\"Start recording\" aria-pressed=\"false\"",
+        "id=\"rail-status\" title=\"Start full-session recording\"",
         "id=\"rail-game\"",
         "id=\"rail-save\"",
         "id=\"rail-library-status\"",
@@ -5095,14 +5092,14 @@ fn card_kind_badges_keep_text_optically_centered() {
 }
 
 #[test]
-fn shell_shows_live_memory_usage() {
+fn support_retains_live_memory_usage() {
     let html = index_html();
     let js = main_js();
     let css = styles_css();
 
     assert!(
-        html.contains("id=\"memory-usage\"") && html.contains("Using -- RAM"),
-        "sidebar chrome must include the RAM indicator placeholder"
+        html.split("id=\"settings-panel-support\"").nth(1).unwrap().contains("id=\"memory-usage\""),
+        "Support must show Clipline's own RAM usage"
     );
     assert!(
         html.contains("id=\"memory-children\""),
@@ -5131,7 +5128,7 @@ fn shell_shows_live_memory_usage() {
     );
     assert!(
         css.contains(".memory-usage") && css.contains("font-variant-numeric: tabular-nums"),
-        "memory usage should have stable numeric styling in the top-left chrome"
+        "memory usage should have stable numeric styling"
     );
     assert!(
         css.contains(".memory-children[hidden] { display: none; }"),
@@ -5142,6 +5139,13 @@ fn shell_shows_live_memory_usage() {
             && js.contains("children_private_working_set_bytes"),
         "the meter must read the split fields, not the blended tree total"
     );
+}
+
+#[test]
+fn rail_gives_replay_buffer_its_own_text_status() {
+    let html = index_html();
+    assert!(html.contains("id=\"rail-buffer-state\" role=\"status\""));
+    assert!(html.contains("id=\"rail-buffer-length\""));
 }
 
 #[test]
@@ -7887,9 +7891,10 @@ fn quota_full_is_a_durable_recording_lock_with_optional_auto_delete() {
         "quota handlers stay wired in main.js; the quota mutators live in app-core (global classic scope, not main.js module scope) so refreshStorage and rail controls can call them; background quota recovery must stay silent while manual checks may reopen the dialog"
     );
     assert!(
-        settings.contains("storageQuotaBlocked")
-            && settings.contains("Recording disabled — storage quota full"),
-        "recording and replay controls must render disabled while quota is blocked"
+        settings.contains("blocked: \"Disk full\"")
+            && settings.contains("$(\"rail-save\").disabled = storageQuotaBlocked || !recordingActive;")
+            && settings.contains("showStorageQuotaFull(storageQuotaState);\n    return;"),
+        "the replay control must show disk pressure and blocked actions must open quota recovery"
     );
 }
 

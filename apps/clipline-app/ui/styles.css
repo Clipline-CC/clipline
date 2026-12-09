@@ -1371,8 +1371,8 @@ label span { white-space: nowrap; }
   overflow: hidden;
 }
 
-/* Rail mode (the only mode now): a permanent 64px icon column — brand mark,
-   RAM, and the captured game's icon up top; review/gallery keeps the rest.
+/* Rail mode (the only mode now): a permanent 64px column for the brand,
+   replay buffer, and capture controls; review/gallery keeps the rest.
    The expand toggle and full sidebar were retired. */
 .app.rail { grid-template-columns: 64px minmax(0, 1fr); }
 .app.rail .sidebar-rail { display: flex; }
@@ -1385,25 +1385,6 @@ label span { white-space: nowrap; }
   padding: 12px 0 4px;
 }
 .app.rail .sidebar-top h1.brand { gap: 0; }
-.app.rail .memory-usage {
-  grid-column: auto;
-  grid-row: auto;
-  padding-left: 0;
-  text-align: center;
-  font-size: 11px;
-  line-height: 1.15;
-  white-space: normal;
-}
-.app.rail .memory-usage::before {
-  content: "RAM";
-  display: block;
-  font-size: 8.5px;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  color: var(--muted);
-  opacity: 0.85;
-}
 
 .rail-hotkey {
   display: grid;
@@ -1434,6 +1415,34 @@ label span { white-space: nowrap; }
   letter-spacing: 0.4px;
 }
 
+.rail-buffer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 0 3px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.2;
+}
+#rail-buffer-state::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 3px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  vertical-align: 1px;
+  color: var(--muted);
+}
+#rail-buffer-state:not([data-state="waiting"]) { white-space: nowrap; }
+#rail-buffer-state[data-state="live"]::before { color: var(--ok); background: currentColor; }
+#rail-buffer-state[data-state="waiting"]::before { color: var(--warn); border-width: 2px; }
+#rail-buffer-state[data-state="blocked"]::before { color: var(--danger); background: currentColor; }
+#rail-buffer-length { color: var(--muted); font-variant-numeric: tabular-nums; }
+
 .rail-game {
   position: relative;
   display: flex;
@@ -1442,9 +1451,6 @@ label span { white-space: nowrap; }
   width: 40px;
   height: 40px;
   flex: none;
-  /* A little extra breathing room above the captured-game icon, on top of the
-     rail's 10px rhythm, to set it apart from the RAM readout. */
-  margin-top: 8px;
   padding: 0;
   border-radius: 10px;
   background: var(--well);
@@ -1622,45 +1628,10 @@ body.window-unfocused .rail-game.active::before {
   white-space: nowrap;
 }
 
-.memory-usage {
-  grid-column: 1;
-  grid-row: 2;
-  min-width: 0;
-  padding-left: calc(var(--brand-logo-size) + var(--brand-gap));
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-/* Child processes (webview runtime, and ffmpeg on the CPU encoder path) read as
-   subordinate to Clipline's own figure. Explicit [hidden] because a `display`
-   rule on this element would otherwise defeat the attribute. */
-.memory-children {
-  grid-column: 1;
-  grid-row: 3;
-  min-width: 0;
-  padding-left: calc(var(--brand-logo-size) + var(--brand-gap));
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-  white-space: nowrap;
-  opacity: 0.75;
-}
-
+.support-memory { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+.memory-usage { color: var(--text); }
+.memory-usage, .memory-children { font-variant-numeric: tabular-nums; }
 .memory-children[hidden] { display: none; }
-
-.app.rail .memory-children {
-  grid-column: auto;
-  grid-row: auto;
-  padding-left: 0;
-  text-align: center;
-  white-space: normal;
-}
 
 .sidebar-rail button:hover { background: var(--panel-2); color: var(--text); }
 
