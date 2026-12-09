@@ -216,6 +216,7 @@ impl RuntimeState {
                 };
             retirement.committed = true;
             super::plugin_connectors_cmd::sync_http_push(&mut inner);
+            inner.plugins.plugin_log_host.sync_sources(&inner.settings.games.plugin_log_sources);
             (committed, inner.recording_generation)
         };
         let CommittedRuntimeRestart {

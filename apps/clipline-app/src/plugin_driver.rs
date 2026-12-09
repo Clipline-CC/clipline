@@ -34,6 +34,7 @@ use crate::cs2_gsi::{BindError, GsiLimits, GsiListener, GsiPost, GsiToken};
 use crate::game_plugins::{self, WorkerPluginPackage};
 use crate::markers::PollerMsg;
 use crate::plugin_connectors::http_push::{Attachment, PluginHttpPushHost};
+use crate::plugin_connectors::log_host::{LogAttachment, PluginLogHost};
 use crate::settings::AppSettings;
 use crate::util::unix_now_ms_i64;
 
@@ -293,6 +294,7 @@ pub(crate) struct PluginSessionController {
     driver_thread: Option<JoinHandle<()>>,
     gsi_host: Option<Cs2GsiHost>,
     http_attachment: Option<Attachment>,
+    log_attachment: Option<LogAttachment>,
 }
 
 impl PluginSessionController {
@@ -305,6 +307,7 @@ impl PluginSessionController {
         settings_json: String,
         gsi_host: Option<Cs2GsiHost>,
         http_push_host: Option<&PluginHttpPushHost>,
+        log_host: Option<&PluginLogHost>,
         status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
         log_callback: Option<WorkerLogCallback>,
     ) -> Option<Self> {
@@ -316,6 +319,7 @@ impl PluginSessionController {
             settings_json,
             gsi_host,
             http_push_host,
+            log_host,
             status_callback,
             log_callback,
         )
@@ -331,6 +335,7 @@ impl PluginSessionController {
         settings_json: String,
         gsi_host: Option<Cs2GsiHost>,
         http_push_host: Option<&PluginHttpPushHost>,
+        log_host: Option<&PluginLogHost>,
         status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
         log_callback: Option<WorkerLogCallback>,
     ) -> Option<Self> {
@@ -361,8 +366,20 @@ impl PluginSessionController {
             },
             effective_gsi_host,
         );
-        if let (CanonicalTelemetry::LoopbackHttpPush(_), Some(host)) = (telemetry, http_push_host) {
-            controller.attach_http_push(host);
+        match telemetry {
+            CanonicalTelemetry::LoopbackHttpPush(_) => {
+                if let Some(host) = http_push_host {
+                    controller.attach_http_push(host);
+                }
+            }
+            CanonicalTelemetry::LogFileTail(spec) => {
+                if let Some(host) = log_host {
+                    controller.log_attachment = Some(host.attach(
+                        &controller.plugin_id, detection_generation, controller.ingress.clone(), spec,
+                    ));
+                }
+            }
+            CanonicalTelemetry::Cs2Gsi => {}
         }
         Some(controller)
     }
@@ -457,6 +474,7 @@ impl PluginSessionController {
             driver_thread: Some(driver_thread),
             gsi_host,
             http_attachment: None,
+            log_attachment: None,
         }
     }
 
@@ -563,6 +581,7 @@ impl PluginSessionController {
             host.detach_consumer(self.detection_generation);
         }
         drop(self.http_attachment.take());
+        drop(self.log_attachment.take());
         {
             let (lock, cvar) = &*self.ingress.shared;
             let mut guard = lock

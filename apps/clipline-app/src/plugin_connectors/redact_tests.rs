@@ -1,0 +1,26 @@
+use super::redact;
+
+#[test]
+fn redacts_realistic_log_credentials_without_removing_event_ids() {
+    for (line, secrets) in [
+        (r#"LogShooter: MatchId=b6e1c581-27c2-45ab-a789-10dad69e7eb6 {"puuid": "8b0d70f6-7b84-4f03-8994-5b715a09b7e1"}"#, &["8b0d70f6"][..]),
+        ("LogHttp: authorization: Bearer headerSecret x-riot-entitlements-jwt: entitlementSecret", &["headerSecret", "entitlementSecret"]),
+        ("LogNet: https://example.test/?access_token=querySecret&password=passSecret&entitlement=xyz", &["querySecret", "passSecret", "xyz"]),
+        ("COMBAT_LOG_EVENT subject=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhIn0.signature", &["AAAAAAAAAAAA", "eyJhbGci"]),
+    ] {
+        let redacted = redact(line);
+        assert!(redacted.contains("[REDACTED]"));
+        for secret in secrets {
+            assert!(!redacted.contains(secret));
+        }
+        if line.contains("MatchId") {
+            assert!(redacted.contains("b6e1c581-27c2-45ab-a789-10dad69e7eb6"));
+        }
+    }
+}
+
+#[test]
+fn scanner_handles_a_long_near_match_without_repeated_suffix_scans() {
+    let line = format!("LogHttp: eyJ{}?token=secret", "eyJ".repeat(100_000));
+    assert!(redact(&line).ends_with("?token=[REDACTED]"));
+}

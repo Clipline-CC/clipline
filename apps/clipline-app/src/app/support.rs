@@ -711,6 +711,7 @@ mod tests {
         settings.cloud.connected_username = Some("private-user".into());
         settings.osu.client_id = Some("private-client".into());
         settings.games.plugin_http_push.tokens.insert("private-producer".into(), "private-http-token".into());
+        settings.games.plugin_log_sources.insert("private-log-producer".into(), r"C:\private-log\game.log".into());
         let json = safe_settings(&settings).to_string();
         for forbidden in [
             "private\\clips",
@@ -718,6 +719,7 @@ mod tests {
             "private-user",
             "private-client",
             "plugin_http_push", "private-producer", "private-http-token",
+            "plugin_log_sources", "private-log-producer", "private-log",
         ] {
             assert!(!json.contains(forbidden));
         }

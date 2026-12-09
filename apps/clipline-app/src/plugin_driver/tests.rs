@@ -1755,6 +1755,7 @@ fn cs2_gsi_host_drops_pre_swap_queued_posts_and_only_attaches_for_cs2_exe() {
         None,
         None,
         None,
+        None,
     )
     .expect("cs2 worker controller");
     // Send a live POST now; because non_cs2_ctrl matched other_launcher.exe, it must

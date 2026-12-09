@@ -916,8 +916,68 @@ function renderPluginConnectionTab(plugin) {
   return root;
 }
 
+function renderPluginLogSourceTab(plugin) {
+  const root = document.createElement("div");
+  root.className = "game-plugin-settings-panel";
+  const section = document.createElement("section");
+  section.className = "game-plugin-settings-section";
+  const confirmed = document.createElement("p");
+  const hint = document.createElement("p");
+  const detected = document.createElement("div");
+  const diagnostic = document.createElement("p");
+  const feedback = document.createElement("p");
+  feedback.setAttribute("role", "status");
+  const args = { producerId: plugin.id };
+  let busy = false;
+  function show(source) {
+    confirmed.textContent = source.confirmed_path || "Not configured";
+    clear.disabled = !source.confirmed_path;
+    hint.textContent = source.setup_hint || "";
+    hint.hidden = !source.setup_hint;
+    diagnostic.textContent = source.diagnostic || "";
+    diagnostic.hidden = !source.diagnostic;
+    detected.replaceChildren();
+    for (const path of source.candidates || []) {
+      const row = document.createElement("div");
+      const name = document.createElement("code");
+      name.textContent = path;
+      row.append(name, connectorButton("Use detected log", () => run(
+        "plugin_log_source_confirm", { ...args, path },
+      )));
+      detected.appendChild(row);
+    }
+  }
+  async function run(command, payload = args) {
+    if (busy) return;
+    busy = true;
+    feedback.textContent = "";
+    try {
+      const response = await invoke(command, payload);
+      if (response) show(response);
+    } catch (error) {
+      feedback.textContent = String(error);
+    } finally {
+      busy = false;
+    }
+  }
+  const browse = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = "Choose log file or folder...";
+  browse.append(summary,
+    connectorButton("Choose file...", () => run("plugin_log_source_browse", { ...args, folder: false })),
+    connectorButton("Choose folder...", () => run("plugin_log_source_browse", { ...args, folder: true })),
+  );
+  const clear = connectorButton("Clear", () => run("plugin_log_source_clear"));
+  clear.disabled = true;
+  section.append(confirmed, hint, diagnostic, detected, browse, clear, feedback);
+  root.appendChild(section);
+  run("plugin_log_source_status");
+  return root;
+}
+
 function renderDeclarativeSettingsTab(plugin, tabDescriptor, settings) {
   if (tabDescriptor.id === "plugin_connection") return renderPluginConnectionTab(plugin);
+  if (tabDescriptor.id === "plugin_log_source") return renderPluginLogSourceTab(plugin);
   const root = document.createElement("div");
   const hasFormGroup = Array.isArray(tabDescriptor.controls)
     && tabDescriptor.controls.some((c) => c && c.type === "form_group");

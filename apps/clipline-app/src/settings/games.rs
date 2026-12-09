@@ -354,6 +354,8 @@ pub struct GameSettings {
     pub cs2_gsi: Option<Cs2GsiSettings>,
     #[serde(default, skip_serializing_if = "PluginHttpPushSettings::is_default")]
     pub plugin_http_push: PluginHttpPushSettings,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_log_sources: BTreeMap<String, String>,
     /// Developer Mode local plugin folder settings and approved permission
     /// snapshot. Backend-owned: only Developer Mode commands edit it; UI saves
     /// preserve it.
@@ -554,6 +556,8 @@ struct GameSettingsWire {
     cs2_gsi: Option<serde_json::Value>,
     #[serde(default)]
     plugin_http_push: Option<serde_json::Value>,
+    #[serde(default)]
+    plugin_log_sources: Option<serde_json::Value>,
     /// Kept as raw JSON so a corrupt entry degrades to default without
     /// quarantining the entire settings file.
     #[serde(default)]
@@ -572,6 +576,7 @@ impl Default for GameSettings {
             ignored_steam_games: Vec::new(),
             cs2_gsi: None,
             plugin_http_push: Default::default(),
+            plugin_log_sources: BTreeMap::new(),
             dev_plugin: DeveloperPluginSettings::default(),
         }
     }
@@ -601,6 +606,9 @@ impl<'de> Deserialize<'de> for GameSettings {
                 .cs2_gsi
                 .and_then(|value| serde_json::from_value(value).ok()),
             plugin_http_push: wire.plugin_http_push
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or_default(),
+            plugin_log_sources: wire.plugin_log_sources
                 .and_then(|value| serde_json::from_value(value).ok())
                 .unwrap_or_default(),
             dev_plugin: wire
@@ -674,6 +682,9 @@ impl GameSettings {
             ignored_steam_games,
             cs2_gsi,
             plugin_http_push: obj.get("plugin_http_push")
+                .and_then(|value| serde_json::from_value(value.clone()).ok())
+                .unwrap_or_default(),
+            plugin_log_sources: obj.get("plugin_log_sources")
                 .and_then(|value| serde_json::from_value(value.clone()).ok())
                 .unwrap_or_default(),
             dev_plugin,

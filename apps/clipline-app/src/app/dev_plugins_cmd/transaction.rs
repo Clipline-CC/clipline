@@ -255,6 +255,7 @@ fn merge_backend_owned(
             && !staged.games.dev_plugin.installed.iter().any(|record| record.producer_id == id)
         {
             merged.games.plugin_http_push.tokens.remove(id);
+            merged.games.plugin_log_sources.remove(id);
         }
     }
     merged
@@ -387,6 +388,7 @@ pub(crate) fn remove_github_install(
     )?;
     if !local_owns_id {
         games.plugin_http_push.tokens.remove(producer_id);
+        games.plugin_log_sources.remove(producer_id);
     }
     Ok(MutationEffects {
         touched_plugin: (!local_owns_id).then(|| producer_id.to_string()),

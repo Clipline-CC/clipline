@@ -292,6 +292,7 @@ impl AppSettings {
             plugin_settings_json: "{}".to_owned(),
             cs2_gsi_host: None,
             plugin_http_push_host: None,
+            plugin_log_host: None,
             plugin_status_callback: None,
             plugin_log_callback: None,
         })

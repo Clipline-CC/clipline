@@ -616,10 +616,17 @@ fn worker_manifest_to_profile_manifest(
     };
     // Validate structural profile invariants against the un-injected presentation.
     profile.validate_with_trust(trust, caps)?;
-    if matches!(telemetry, clipline_plugin_protocol::CanonicalTelemetry::LoopbackHttpPush(_)) {
-        inject_host_connector_tab(
-            &mut presentation, clipline_plugin_protocol::HOST_RESERVED_PLUGIN_CONNECTION_TAB_ID, "Connection",
-        );
+    use clipline_plugin_protocol::{
+        CanonicalTelemetry, HOST_RESERVED_PLUGIN_CONNECTION_TAB_ID, HOST_RESERVED_PLUGIN_LOG_SOURCE_TAB_ID,
+    };
+    match telemetry {
+        CanonicalTelemetry::LoopbackHttpPush(_) => inject_host_connector_tab(
+            &mut presentation, HOST_RESERVED_PLUGIN_CONNECTION_TAB_ID, "Connection",
+        ),
+        CanonicalTelemetry::LogFileTail(_) => inject_host_connector_tab(
+            &mut presentation, HOST_RESERVED_PLUGIN_LOG_SOURCE_TAB_ID, "Log Source",
+        ),
+        CanonicalTelemetry::Cs2Gsi => {}
     }
     profile.presentation = presentation;
     Ok(profile)

@@ -207,8 +207,6 @@ impl PluginIngressHandle {
     }
 
     /// Report EOF (or equivalent progress) after enqueueing the covered batch.
-    // The explicit connector that calls this lands in P2.4.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn report_watermark(
         &self,
         detection_generation: u64,

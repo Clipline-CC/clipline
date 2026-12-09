@@ -10934,3 +10934,46 @@ fn plugin_connection_tab_uses_host_commands_and_plain_text() {
     assert!(result.contains("<b>literal</b>"));
     assert!(result.contains("Copy token"));
 }
+
+#[test]
+fn plugin_log_source_tab_requires_explicit_confirmation_and_displays_plain_text() {
+    use boa_engine::{Context, Source};
+
+    let mut ctx = Context::default();
+    let js = read_ui_js("settings-game-plugins.js");
+    let harness = format!(r#"
+        {DEV_MODE_UI_STUB_JS}
+        {js}
+        const path = "C:/Games/<log>.txt";
+        const source = {{ confirmed_path: null, candidates: [path], setup_hint: "<b>Enable logging</b>" }};
+        invokeHandlers.plugin_log_source_status = () => source;
+        invokeHandlers.plugin_log_source_confirm = (args) => ({{ ...source, confirmed_path: args.path }});
+        invokeHandlers.plugin_log_source_clear = () => source;
+        globalThis.logTestRoot = renderDeclarativeSettingsTab(
+            {{id: "game"}}, {{id: "plugin_log_source", controls: []}}, {{}});
+    "#);
+    ctx.eval(Source::from_bytes(&harness)).unwrap();
+    ctx.run_jobs().unwrap();
+    let mut eval = |script: &str| ctx.eval(Source::from_bytes(script)).unwrap();
+    assert_eq!(eval(r#"
+        const [confirmed, hint, , detected, browse, clear] = logTestRoot.children[0].children;
+        confirmed.textContent === "Not configured" && clear.disabled &&
+            hint.textContent === "<b>Enable logging</b>" &&
+            detected.children[0].children[0].textContent === path &&
+            browse.children[0].textContent === "Choose log file or folder..." &&
+            invoked.length === 1
+    "#).as_boolean(), Some(true));
+    eval(r#"detected.children[0].children[1].dispatch("click")"#);
+    ctx.run_jobs().unwrap();
+    assert_eq!(ctx.eval(Source::from_bytes(r#"
+        confirmed.textContent === path && !clear.disabled &&
+            invoked[1][0] === "plugin_log_source_confirm" &&
+            invoked[1][1].producerId === "game" && invoked[1][1].path === path
+    "#)).unwrap().as_boolean(), Some(true));
+    ctx.eval(Source::from_bytes(r#"clear.dispatch("click")"#)).unwrap();
+    ctx.run_jobs().unwrap();
+    assert_eq!(ctx.eval(Source::from_bytes(r#"
+        confirmed.textContent === "Not configured" && clear.disabled &&
+            invoked[2][0] === "plugin_log_source_clear"
+    "#)).unwrap().as_boolean(), Some(true));
+}

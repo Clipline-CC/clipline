@@ -148,6 +148,29 @@ fn immediate_source_flushes_without_a_watermark() {
 }
 
 #[test]
+fn confirmed_log_advances_the_save_fence_at_eof_even_without_matching_lines() {
+    let (controller, clock, _gate) = start("log_file_tail", 1);
+    let dir = TestDir::new("clipline-log-tail", "watermark");
+    let path = dir.path().join("events.log");
+    std::fs::write(&path, "Ignored: this never enters the worker\n").unwrap();
+    let host = PluginLogHost::default();
+    let _attachment = host.attach(
+        &controller.plugin_id, 7, controller.ingress(),
+        clipline_plugin_protocol::CanonicalLogFileTail {
+            line_prefixes: vec!["Match: ".into()],
+            known_locations: vec![],
+            backscan_bytes: 4096,
+            setup_hint: None,
+        },
+    );
+    let end_s = clock.t0.elapsed().as_secs_f64();
+    let save = controller.request_save_flush(0.0, end_s, Duration::from_secs(4), false);
+    assert!(matches!(save.rx.recv_timeout(Duration::from_millis(40)), Err(mpsc::RecvTimeoutError::Timeout)));
+    host.sync_sources(&[(controller.plugin_id.clone(), path.display().to_string())].into());
+    assert!(save.rx.recv_timeout(Duration::from_secs(2)).unwrap().is_none());
+}
+
+#[test]
 fn save_deadline_returns_the_log_even_while_the_next_step_is_stalled() {
     let (controller, clock, gate) = start("loopback_http_push", 1);
     accept(&controller, clock, 2, "k2");

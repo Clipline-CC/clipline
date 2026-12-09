@@ -1,11 +1,15 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
-use clipline_plugin_protocol::{CanonicalLoopbackHttpPush, CanonicalTelemetry};
+use clipline_plugin_protocol::{
+    CanonicalLogFileTail, CanonicalLoopbackHttpPush, CanonicalTelemetry,
+};
 use serde::Serialize;
 use tauri::{Manager, State, WebviewWindow};
 
 use super::{RuntimeInner, RuntimeState};
 use crate::game_plugins;
+use crate::plugin_connectors::log_discovery;
 use crate::settings::games::PluginHttpPushSettings;
 
 #[derive(Serialize)]
@@ -166,4 +170,164 @@ pub(super) fn plugin_connection_rebind(
         apply_http_push(&mut inner, requested)?;
     }
     connection_status(&inner, &producer_id)
+}
+
+#[derive(Serialize)]
+pub(super) struct LogSourceStatus {
+    confirmed_path: Option<String>,
+    candidates: Vec<String>,
+    diagnostic: Option<&'static str>,
+    setup_hint: Option<String>,
+}
+
+fn log_spec(producer: &str) -> Result<CanonicalLogFileTail, String> {
+    match game_plugins::worker_plugin(producer).and_then(|plugin| plugin.manifest.telemetry().ok())
+    {
+        Some(CanonicalTelemetry::LogFileTail(spec)) => Ok(spec),
+        _ => Err("This plugin does not use Local Log File Tail".into()),
+    }
+}
+
+fn detected_logs(app: &tauri::AppHandle, spec: &CanonicalLogFileTail) -> Vec<String> {
+    log_discovery::discover(&spec.known_locations, app.path().document_dir().ok())
+        .into_iter()
+        .filter_map(|path| path.into_os_string().into_string().ok())
+        .collect()
+}
+
+fn log_source_status(app: &tauri::AppHandle, producer: &str) -> Result<LogSourceStatus, String> {
+    let spec = log_spec(producer)?;
+    let candidates = detected_logs(app, &spec);
+    let state = app.state::<RuntimeState>();
+    let inner = state.0.lock().map_err(|_| "runtime state lock poisoned")?;
+    Ok(LogSourceStatus {
+        confirmed_path: inner
+            .settings
+            .games
+            .plugin_log_sources
+            .get(producer)
+            .cloned(),
+        candidates,
+        diagnostic: inner.plugins.plugin_log_host.diagnostic(producer),
+        setup_hint: spec.setup_hint,
+    })
+}
+
+enum LogPathChange {
+    Detect(String),
+    Browse(PathBuf),
+    Clear,
+}
+
+fn change_log_source(
+    app: &tauri::AppHandle,
+    producer: &str,
+    change: LogPathChange,
+) -> Result<LogSourceStatus, String> {
+    {
+        let _save = RuntimeState::lock_cloud_settings_save()?;
+        let spec = log_spec(producer)?;
+        let path = match change {
+            LogPathChange::Detect(candidate) => {
+                if !detected_logs(app, &spec).contains(&candidate) {
+                    return Err(
+                        "The detected log changed. Reopen Log Source to refresh the list.".into(),
+                    );
+                }
+                Some(candidate)
+            }
+            LogPathChange::Browse(path) => Some(
+                path.into_os_string()
+                    .into_string()
+                    .map_err(|_| "The selected log path cannot be saved as text")?,
+            ),
+            LogPathChange::Clear => None,
+        };
+        if let Some(path) = &path {
+            log_discovery::verified_path(std::path::Path::new(path)).map_err(|_| {
+                "Choose a regular log file or folder without symbolic links or junctions"
+            })?;
+        }
+        let state = app.state::<RuntimeState>();
+        let mut inner = state.0.lock().map_err(|_| "runtime state lock poisoned")?;
+        if inner.exiting {
+            return Err("The app is shutting down".into());
+        }
+        let mut next = inner.settings.clone();
+        let sources = &mut next.games.plugin_log_sources;
+        match path {
+            Some(path) => {
+                sources.insert(producer.into(), path);
+            }
+            None => {
+                sources.remove(producer);
+            }
+        }
+        if next.games.plugin_log_sources != inner.settings.games.plugin_log_sources {
+            next.save()?;
+            inner
+                .plugins
+                .plugin_log_host
+                .sync_sources(&next.games.plugin_log_sources);
+            inner.settings.games.plugin_log_sources = next.games.plugin_log_sources;
+        }
+    }
+    log_source_status(app, producer)
+}
+
+#[tauri::command]
+pub(super) async fn plugin_log_source_status(
+    app: tauri::AppHandle,
+    producer_id: String,
+) -> Result<LogSourceStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || log_source_status(&app, &producer_id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn plugin_log_source_confirm(
+    app: tauri::AppHandle,
+    producer_id: String,
+    path: String,
+) -> Result<LogSourceStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        change_log_source(&app, &producer_id, LogPathChange::Detect(path))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn plugin_log_source_browse(
+    app: tauri::AppHandle,
+    producer_id: String,
+    folder: bool,
+) -> Result<Option<LogSourceStatus>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        log_spec(&producer_id)?;
+        let dialog = rfd::FileDialog::new();
+        let selected = if folder {
+            dialog.set_title("Choose log folder").pick_folder()
+        } else {
+            dialog.set_title("Choose log file").pick_file()
+        };
+        selected
+            .map(|path| change_log_source(&app, &producer_id, LogPathChange::Browse(path)))
+            .transpose()
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn plugin_log_source_clear(
+    app: tauri::AppHandle,
+    producer_id: String,
+) -> Result<LogSourceStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        change_log_source(&app, &producer_id, LogPathChange::Clear)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
