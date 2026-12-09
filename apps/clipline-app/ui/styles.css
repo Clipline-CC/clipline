@@ -1159,7 +1159,7 @@ h1 {
   font-family: var(--font-display);
   font-stretch: semi-condensed;
   font-weight: 700;
-  font-size: 18px;
+  font-size: 22px;
   text-transform: uppercase;
   letter-spacing: 0.8px;
 }
@@ -2169,7 +2169,7 @@ body.window-unfocused .rail-game.active::before {
   margin: 10px 0 0;
   padding-top: 22px;
   border-top: 1px solid var(--line-strong);
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 650;
   line-height: 1.3;
   color: var(--text);
@@ -3406,7 +3406,7 @@ button.primary.settings-save-glow::after {
   min-width: 0;
   flex: 0 1 auto;
 }
-.gallery-head h1 { font-size: 18px; flex: 0 0 auto; }
+.gallery-head h1 { font-size: 22px; flex: 0 0 auto; }
 .gallery-stats {
   display: flex;
   flex-wrap: wrap;
@@ -3999,7 +3999,7 @@ button.primary.settings-save-glow::after {
 .clip-title-display[hidden] { display: none; }
 .review-head .clip-title strong {
   min-width: 0;
-  font-size: 15px;
+  font-size: 17px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5650,7 +5650,7 @@ button.primary.settings-save-glow::after {
 }
 .keys-grid h3 {
   margin: 10px 0 6px;
-  font-size: 11px;
+  font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--muted);
