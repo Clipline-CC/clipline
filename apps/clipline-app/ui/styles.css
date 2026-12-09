@@ -1126,6 +1126,11 @@ img[src="assets/clipline-icon.svg"] {
 
 * { box-sizing: border-box; }
 
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 :root { scrollbar-color: var(--scrollbar) transparent; }
 :where(:root, .first-run-intro, .first-run-content, .library, .support-preview ul,
   .settings-body, .custom-games, .game-plugin-settings-body, .detected-games-list,
@@ -3889,6 +3894,7 @@ button.primary.settings-save-glow::after {
   outline-offset: -2px;
   box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.38);
 }
+.card:focus-visible { outline-offset: -2px; }
 
 .card-markers { position: absolute; left: 0; right: 0; bottom: 0; height: 14px; z-index: 1; pointer-events: none; }
 .card-markers i { position: absolute; bottom: 0; width: 2px; height: 9px; margin-left: -1px; background: var(--mc, var(--mc-info)); opacity: .9; border-radius: 1px; }
