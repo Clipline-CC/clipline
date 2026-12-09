@@ -13,7 +13,6 @@ use std::time::Instant;
 
 use clipline_capture::windows::CapturableWindow;
 use clipline_events::GameId;
-use clipline_plugin_protocol::CanonicalTelemetry;
 use serde::{Deserialize, Serialize};
 
 use crate::markers::MarkerSource;
@@ -542,8 +541,6 @@ fn worker_manifest_to_profile_manifest(
 ) -> Result<GameProfileManifest, String> {
     let is_local = trust == PluginTrust::LocalUnreviewed;
     let telemetry = manifest.telemetry()?;
-    let claims_cs2_exe = manifest.claims_cs2_executable();
-    let touches_cs2 = claims_cs2_exe || telemetry == CanonicalTelemetry::Cs2Gsi;
 
     // Host-enforced defaults for local plugins:
     // - Always default to disabled (ignoring manifest `default_enabled: true`).
@@ -553,6 +550,7 @@ fn worker_manifest_to_profile_manifest(
     } else {
         manifest.default_enabled
     };
+    let touches_cs2 = telemetry.is_cs2_gsi() || manifest.claims_cs2_executable();
     let default_recording_mode: GameRecordingMode = if is_local && touches_cs2 {
         GameRecordingMode::ReplaysOnly
     } else {
@@ -571,8 +569,8 @@ fn worker_manifest_to_profile_manifest(
     // live CS2 GSI events) get the host Setup tab, enable prompt, and status.
     let is_first_party_worker = trust == PluginTrust::BundledFirstParty;
     let presentation = if !is_first_party_worker
-        && telemetry == CanonicalTelemetry::Cs2Gsi
-        && claims_cs2_exe
+        && telemetry.is_cs2_gsi()
+        && manifest.claims_cs2_executable()
     {
         Some(inject_host_cs2_setup_presentation(
             manifest.presentation.clone(),
@@ -600,7 +598,7 @@ fn worker_manifest_to_profile_manifest(
             reject_title_contains: Vec::new(),
             require_title_contains: Vec::new(),
         },
-        event_source: Some(telemetry.as_str().into()),
+        event_source: Some(telemetry.as_source_str().into()),
         presentation: manifest.presentation.clone(),
     };
     // Validate structural profile invariants against the un-injected presentation.

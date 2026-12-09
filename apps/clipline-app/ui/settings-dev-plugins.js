@@ -44,7 +44,8 @@ function applyDevPluginState(next) {
 function devPluginStatusSummary(state = devPluginState) {
   if (!state.enabled) return "Developer Mode is off. Only built-in and bundled trackers run.";
   if (state.status === "active" && state.active) {
-    return `Active: ${state.active.game_name} (${state.active.producer_id} v${state.active.version}) — Unreviewed local plugin`;
+    const telemetry = state.active.snapshot ? ` · ${devTelemetryDetails(state.active.snapshot)}` : "";
+    return `Active: ${state.active.game_name} (${state.active.producer_id} v${state.active.version}) — Unreviewed local plugin${telemetry}`;
   }
   if (state.status === "pending_approval" && state.pending_approval) {
     const snap = state.pending_approval.snapshot;
@@ -54,6 +55,42 @@ function devPluginStatusSummary(state = devPluginState) {
     return "Local plugin could not be loaded. Built-in trackers remain active.";
   }
   return "Select a local plugin folder containing clipline-plugin.json and transform.js, or install a plugin from GitHub.";
+}
+
+function devTelemetryDetails(snapshot) {
+  const spec = snapshot.telemetry_spec || {};
+  const type = spec.type || snapshot.telemetry_source;
+  let details;
+  switch (type) {
+    case "cs2_gsi":
+      return "CS2 Game State Integration";
+    case "loopback_http_push": {
+      if (!spec.type) return "Local HTTP Push";
+      const auth = spec.auth_mode === "body_token"
+        ? `body token at ${JSON.stringify(spec.body_token_pointer)}`
+        : "bearer header";
+      details = `Local HTTP Push (${auth})`;
+      if (spec.ack_unauthorized_200) details += ", returns HTTP 200 for unauthorized requests";
+      break;
+    }
+    case "log_file_tail": {
+      if (!spec.type) return "Local Log File Tail";
+      const roots = {
+        local_appdata: "Local AppData", appdata: "AppData",
+        documents: "Documents", steam_library: "Steam Library",
+      };
+      const locations = (spec.known_locations || []).map(
+        loc => `${roots[loc.root]} / ${loc.rel}/${loc.filename_glob}`
+      );
+      const prefixes = (spec.line_prefixes || []).map(prefix => JSON.stringify(prefix)).join(", ");
+      details = `Local Log File Tail (prefixes [${prefixes}], locations ${locations.join(", ") || "manual browse"})`;
+      if (spec.backscan_bytes > 0) details += `, backscan up to ${spec.backscan_bytes} bytes`;
+      break;
+    }
+    default:
+      return type || "none";
+  }
+  return spec.setup_hint ? `${details}, setup ${JSON.stringify(spec.setup_hint)}` : details;
 }
 
 function devPermissionChangeItems(diff, prefix = "") {
@@ -90,7 +127,7 @@ function renderDevPluginApprovalPanel(state = devPluginState) {
   if (titleEl) {
     titleEl.textContent = diff.is_initial_grant
       ? `Approve local plugin permissions (${snap.producer_id || "local"})`
-      : `Permissions expanded on reload (${snap.producer_id || "local"})`;
+      : `Permissions changed on reload (${snap.producer_id || "local"})`;
   }
 
   if (listEl) {
@@ -99,7 +136,7 @@ function renderDevPluginApprovalPanel(state = devPluginState) {
     if (diff.is_initial_grant) {
       items.push(`Plugin ID: ${snap.producer_id || "unknown"} (game: ${snap.game_name || snap.game_key || "unknown"})`);
       items.push(`Folder: ${snap.canonical_folder_path || ""}`);
-      items.push(`Telemetry source: ${snap.telemetry_source || "none"}`);
+      items.push(`Telemetry source: ${devTelemetryDetails(snap)}`);
       items.push(`Recording mode: ${snap.recording_mode || "replays_only"}`);
     } else if (diff.identity_or_folder_changed) {
       items.push(`Plugin identity or folder changed (${snap.producer_id || "unknown"})`);
@@ -227,11 +264,11 @@ function githubApprovalItems(approval) {
     `Plugin ID: ${approval.producer_id} (game: ${snap.game_name || snap.game_key || "unknown"})`,
     `Version: ${approval.version}`,
     `Executables: ${listOrNone(snap.executable_names)}`,
-    `Telemetry source: ${snap.telemetry_source || "none"}`,
+    `Telemetry source: ${devTelemetryDetails(snap)}`,
     `Remote image origins: ${listOrNone(snap.remote_image_origins)}`,
     `Recording mode: ${snap.recording_mode || "replays_only"}`,
   ];
-  if (approval.is_update) {
+  if (approval.is_update || (approval.is_reapproval && !diff.is_initial_grant)) {
     items.push(...devPermissionChangeItems(diff, "New since your last approval — "));
   }
   return items;
@@ -314,9 +351,10 @@ function renderGithubInstalledRow(row) {
       runDevPluginCommand("remove_github_plugin", { producerId: row.producer_id });
     }),
   );
+  const telemetry = row.telemetry_source ? ` · ${devTelemetryDetails(row)}` : "";
   el.append(
     head,
-    devPluginEl("div", "dev-plugin-github-meta", `${row.full_name} @ ${row.installed_ref} (${shortSha(row.commit_sha)})`),
+    devPluginEl("div", "dev-plugin-github-meta", `${row.full_name} @ ${row.installed_ref} (${shortSha(row.commit_sha)})${telemetry}`),
     notice,
     upToDate,
     actions,

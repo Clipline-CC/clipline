@@ -1169,3 +1169,41 @@ fn league_and_cs2_manifests_declare_search_facets_in_serialized_catalog() {
         .collect();
     assert_eq!(cs2_keys, vec!["map"]);
 }
+
+#[test]
+fn typed_connector_claiming_cs2_exe_is_clamped_to_replays_only() {
+    let manifest_json = serde_json::json!({
+        "schema_version": 1,
+        "id": "cs2_custom_push",
+        "version": "1.0.0",
+        "game_key": "cs2_custom",
+        "game_name": "CS2 Custom",
+        "summary": "Custom connector claiming CS2 executable",
+        "recording_mode": "full_session",
+        "executable_names": ["CS2.EXE"],
+        "telemetry": {
+            "type": "loopback_http_push"
+        },
+        "entry": "transform.js"
+    })
+    .to_string();
+    let caps = HostPresentationCapabilities::none_for_local();
+    let manifest =
+        WorkerPluginManifest::from_json(&manifest_json, PluginTrust::LocalUnreviewed, &caps)
+            .expect("manifest validates");
+
+    assert_eq!(
+        crate::dev_plugins::effective_local_recording_mode(&manifest),
+        GameRecordingMode::ReplaysOnly
+    );
+
+    let profile = worker_manifest_to_profile_manifest(
+        &manifest,
+        PluginTrust::LocalUnreviewed,
+        &caps,
+        None,
+    )
+    .expect("profile builds");
+    assert_eq!(profile.default_recording_mode, GameRecordingMode::ReplaysOnly);
+    assert!(profile.replays_only);
+}

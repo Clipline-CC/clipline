@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -429,8 +430,14 @@ impl LiveWorker {
         &self,
         wall_deadline: Instant,
         cpu_budget: Option<(Duration, Duration)>,
+        cancelled: Option<&AtomicBool>,
     ) -> Result<String, SupervisorError> {
         loop {
+            if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Err(SupervisorError::Timeout(
+                    "plugin session is shutting down".into(),
+                ));
+            }
             if let Ok(write_err) = self.writer_err_rx.try_recv() {
                 return Err(SupervisorError::Protocol(format!(
                     "worker stdin write failed: {write_err}"
@@ -554,6 +561,7 @@ pub struct PluginSupervisor {
     last_diagnostic: Option<String>,
     last_stderr_tail: String,
     log_callback: Option<WorkerLogCallback>,
+    cancelled: Option<Arc<AtomicBool>>,
 }
 
 impl PluginSupervisor {
@@ -575,11 +583,17 @@ impl PluginSupervisor {
             last_diagnostic: None,
             last_stderr_tail: String::new(),
             log_callback: None,
+            cancelled: None,
         }
     }
 
     pub fn set_log_callback(&mut self, callback: Option<WorkerLogCallback>) {
         self.log_callback = callback;
+    }
+
+    /// Let a session owner interrupt in-progress worker I/O on shutdown.
+    pub fn set_cancel_flag(&mut self, cancelled: Arc<AtomicBool>) {
+        self.cancelled = Some(cancelled);
     }
 
     fn emit_console_entries(&self, entries: &[ConsoleEntry]) {
@@ -664,7 +678,7 @@ impl PluginSupervisor {
 
         let live = LiveWorker::start(spawned, self.log_callback.clone());
         let init_result = (|| -> Result<String, SupervisorError> {
-            let hello_line = live.recv_line_until(deadline, None)?;
+            let hello_line = live.recv_line_until(deadline, None, self.cancelled.as_deref())?;
             let hello: WorkerMessage = serde_json::from_str(&hello_line)
                 .map_err(|e| SupervisorError::Protocol(format!("parse hello: {e}")))?;
             validate_hello(&hello).map_err(SupervisorError::Protocol)?;
@@ -685,7 +699,7 @@ impl PluginSupervisor {
             live.send_frame(init_bytes, MAX_INIT_FRAME_BYTES)
                 .map_err(SupervisorError::InitFailed)?;
 
-            let ready_line = live.recv_line_until(deadline, None)?;
+            let ready_line = live.recv_line_until(deadline, None, self.cancelled.as_deref())?;
             let ready: WorkerMessage = serde_json::from_str(&ready_line)
                 .map_err(|e| SupervisorError::Protocol(format!("parse ready: {e}")))?;
             match &ready {
@@ -778,7 +792,8 @@ impl PluginSupervisor {
             (|| -> Result<SupervisedStepOutput, SupervisorError> {
                 live.send_frame(step_bytes, MAX_STEP_FRAME_BYTES)
                     .map_err(SupervisorError::StepFailed)?;
-                let reply_line = live.recv_line_until(wall_deadline, cpu_budget)?;
+                let reply_line =
+                    live.recv_line_until(wall_deadline, cpu_budget, self.cancelled.as_deref())?;
                 let reply: WorkerMessage = serde_json::from_str(&reply_line)
                     .map_err(|e| SupervisorError::Protocol(format!("parse step reply: {e}")))?;
                 match &reply {
@@ -936,6 +951,45 @@ mod tests {
 
     fn pipe_pair() -> (std::io::PipeReader, std::io::PipeWriter) {
         std::io::pipe().expect("create anonymous OS pipe")
+    }
+
+    #[test]
+    fn cancel_flag_terminates_worker_stalled_in_init() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let terminated = Arc::new(AtomicBool::new(false));
+        let worker_terminated = terminated.clone();
+        let (launched_tx, launched_rx) = mpsc::channel();
+        let mut supervisor = PluginSupervisor::with_launcher(
+            base_spec(SupervisorTimeouts::default()),
+            Box::new(move |_| {
+                let (input, stdin) = pipe_pair();
+                let (stdout, output) = pipe_pair();
+                let (stderr, errors) = pipe_pair();
+                let stopped = worker_terminated.clone();
+                thread::spawn(move || {
+                    while !stopped.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    drop((input, output, errors));
+                });
+                launched_tx.send(()).unwrap();
+                Ok(SpawnedWorker {
+                    handle: Box::new(MockHandle { terminated: worker_terminated.clone() }),
+                    stdin: Box::new(stdin),
+                    stdout: Box::new(stdout),
+                    stderr: Box::new(stderr),
+                })
+            }),
+        );
+        supervisor.set_cancel_flag(cancelled.clone());
+        let (result_tx, result_rx) = mpsc::channel();
+        let thread = thread::spawn(move || result_tx.send(supervisor.ensure_started()).unwrap());
+        launched_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        cancelled.store(true, Ordering::Release);
+        let result = result_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(matches!(result, Err(SupervisorError::Timeout(message)) if message.contains("shutting down")));
+        assert!(terminated.load(Ordering::Acquire));
+        thread.join().unwrap();
     }
 
     #[test]

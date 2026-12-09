@@ -9748,6 +9748,61 @@ fn ui_snapshot(ctx: &mut boa_engine::Context, js: &str) -> serde_json::Value {
 }
 
 #[test]
+fn dev_plugin_http_push_approval_and_installed_card_show_auth_details() {
+    let mut ctx = github_ui_context();
+    let view = ui_snapshot(&mut ctx, r#"
+        const http = {
+            telemetry_source: "loopback_http_push",
+            telemetry_spec: { type: "loopback_http_push", auth_mode: "body_token",
+                body_token_pointer: "/auth/~0token", ack_unauthorized_200: true },
+        };
+        applyDevPluginState(devState({
+            pending_github_approvals: [approval({ snapshot: { ...baseSnapshot, ...http } })],
+            installed_github_plugins: [installedRow({ ...http })],
+        }));
+    "#);
+    for card in [
+        view["approvals"][0]["items"].to_string(),
+        view["installed"][0]["meta"].to_string(),
+    ] {
+        for text in ["Local HTTP Push", "body token", "/auth/~0token", "200"] {
+            assert!(card.contains(text), "{card}");
+        }
+    }
+}
+
+#[test]
+fn dev_plugin_log_tail_approval_shows_prefixes_locations_and_backscan() {
+    let mut ctx = github_ui_context();
+    let items = ui_step(&mut ctx, r#"
+        applyDevPluginState(devState({ pending_approval: {
+            candidate_id: 14, diff: baseDiff, snapshot: {
+                ...baseSnapshot, telemetry_source: "log_file_tail",
+                telemetry_spec: { type: "log_file_tail", line_prefixes: ["LogMatch: "],
+                    known_locations: [{ root: "local_appdata", rel: "Game/Logs", filename_glob: "Game*.log" }],
+                    backscan_bytes: 4096 },
+            },
+        } }));
+    "#, "$('dev-plugin-approval-list').children.map(li => li.textContent)").to_string();
+    for text in ["Local Log File Tail", "LogMatch: ", "Local AppData", "Game/Logs", "Game*.log", "4096"] {
+        assert!(items.contains(text), "{items}");
+    }
+}
+
+#[test]
+fn dev_plugin_telemetry_change_shows_before_and_after_on_github_reapproval() {
+    let mut ctx = github_ui_context();
+    let view = ui_snapshot(&mut ctx, r#"
+        applyDevPluginState(devState({ pending_github_approvals: [approval({
+            is_reapproval: true, diff: { ...baseDiff, is_initial_grant: false,
+                telemetry_source_changed: ["Local HTTP Push (bearer header)", "Local HTTP Push (body token /auth)"] },
+        })] }));
+    "#);
+    let items = view["approvals"][0]["items"].to_string();
+    assert!(items.contains("Local HTTP Push (bearer header) -> Local HTTP Push (body token /auth)"), "{items}");
+}
+
+#[test]
 fn m4_dev_mode_github_ui_markup_and_hidden_rules() {
     let html = index_html();
     for id in [
@@ -9830,7 +9885,7 @@ fn m4_dev_mode_install_from_github_shows_loading_typed_errors_and_the_staged_app
             "Plugin ID: clipline_cs2 (game: Counter-Strike 2)",
             "Version: 1.0.0",
             "Executables: cs2.exe",
-            "Telemetry source: cs2_gsi",
+            "Telemetry source: CS2 Game State Integration",
             "Remote image origins: https://cdn.example.com",
             "Recording mode: replays_only",
         ])
