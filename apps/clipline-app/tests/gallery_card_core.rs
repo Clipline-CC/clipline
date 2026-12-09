@@ -260,3 +260,17 @@ fn line_two_keeps_a_facet_that_only_appears_inside_another_word_of_the_title() {
         "0:30"
     );
 }
+
+#[test]
+fn a_clip_stamped_after_today_is_labelled_by_its_own_date_not_today() {
+    let mut ctx = context();
+    eval(&mut ctx, NOW);
+    assert_eq!(
+        eval(&mut ctx, "GalleryCardCore.timeLabel(unix(at(2026, 11, 10, 8, 3)), now)"),
+        "Dec 10, 8:03 AM"
+    );
+    assert_eq!(eval(&mut ctx, "GalleryCardCore.dayLabel(unix(at(2026, 11, 10, 8, 3)), now)"), "");
+    assert_eq!(eval(&mut ctx, "GalleryCardCore.dayLabel(unix(at(2027, 0, 2, 8, 3)), now)"), "2027");
+    // Later today (clock skew within the day) is still Today.
+    assert_eq!(eval(&mut ctx, "GalleryCardCore.dayLabel(unix(at(2026, 11, 9, 23, 59)), now)"), "Today");
+}

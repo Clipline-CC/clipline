@@ -28,10 +28,12 @@ var GalleryCardCore = (() => {
     const date = new Date(seconds * 1000);
     const now = new Date(nowMs);
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startOfTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
     const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
     const when = date.getTime();
-    if (when >= startOfToday) return `Today ${clock(date)}`;
-    if (when >= startOfYesterday) return `Yesterday ${clock(date)}`;
+    // Calendar dates, not "since midnight": a clip stamped after today reads as its own date.
+    if (when >= startOfToday && when < startOfTomorrow) return `Today ${clock(date)}`;
+    if (when >= startOfYesterday && when < startOfToday) return `Yesterday ${clock(date)}`;
     const day = `${MONTHS[date.getMonth()]} ${date.getDate()}`;
     return date.getFullYear() === now.getFullYear()
       ? `${day}, ${clock(date)}`
@@ -47,10 +49,11 @@ var GalleryCardCore = (() => {
     const date = new Date(seconds * 1000);
     const now = new Date(nowMs);
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startOfTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
     const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
     const when = date.getTime();
-    if (when >= startOfToday) return "Today";
-    if (when >= startOfYesterday) return "Yesterday";
+    if (when >= startOfToday && when < startOfTomorrow) return "Today";
+    if (when >= startOfYesterday && when < startOfToday) return "Yesterday";
     return date.getFullYear() === now.getFullYear() ? "" : String(date.getFullYear());
   };
 
