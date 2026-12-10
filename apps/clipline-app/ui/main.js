@@ -913,8 +913,9 @@ $("marker-cluster-menu").addEventListener("click", (ev) => {
   const item = ev.target.closest("[role=menuitem]");
   if (!item) return;
   const time = Number(item.dataset.markerTime);
-  // A list opened by hover hands nothing back: focus would pop the stack's tooltip.
-  closeMarkerClusterMenu({ restoreFocus: !markerMenuOpenedByHover });
+  // Only a keyboard pick (Enter or Space: a click with no pointer detail) hands
+  // focus back to the stack; after a mouse or touch pick it would pop its tooltip.
+  closeMarkerClusterMenu({ restoreFocus: ev.detail === 0 });
   seekTo(time - MARKER_LEAD_S);
   video.play().catch(() => syncPlayState());
 });
@@ -1183,7 +1184,8 @@ document.addEventListener("keydown", (ev) => {
     }
     if (markerClusterMenuOpen()) {
       ev.preventDefault();
-      closeMarkerClusterMenu({ restoreFocus: true });
+      // A hovered list never held focus: leave it where the user had it.
+      closeMarkerClusterMenu({ restoreFocus: $("marker-cluster-menu").contains(document.activeElement) });
       return;
     }
   }

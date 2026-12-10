@@ -546,7 +546,7 @@ function bindTimelineButtons(layer, selector, activate) {
     const button = ev.target.closest(selector);
     if (!button) return;
     ev.stopPropagation();
-    activate(button);
+    activate(button, ev);
   };
 }
 
@@ -984,9 +984,18 @@ function onMarkerClusterMenuKeydown(ev) {
   items[next]?.focus();
 }
 
-function playTimelineMarker(button) {
+function playTimelineMarker(button, ev = null) {
   // A stack plays from its first event, like a single marker; hovering it (or
-  // Down on the keyboard) lists each event.
+  // Down on the keyboard) lists each event. Touch has no hover, so a tap on a
+  // stack lists its events instead.
+  if (ev?.pointerType === "touch" && button.classList.contains("marker-cluster")) {
+    if (markerClusterMenuTarget === button) closeMarkerClusterMenu();
+    else {
+      closeMarkerClusterMenu();
+      openMarkerClusterMenu(button, { focus: false });
+    }
+    return;
+  }
   seekTo(Number(button.dataset.markerTime) - MARKER_LEAD_S);
   video.play().catch(() => syncPlayState());
 }
