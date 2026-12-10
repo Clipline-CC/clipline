@@ -179,6 +179,25 @@ var GalleryWindowCore = (() => {
     return `exact:${text}`;
   };
 
+  // Drop selected clips that no longer match what the gallery shows (a filter or
+  // search changed), so "N selected" and bulk actions only ever touch clips the
+  // user can see. `selection` maps clipPathKey -> path; returns how many left.
+  const pruneSelection = (selection, matchingClips) => {
+    if (!selection || typeof selection.keys !== "function" || !selection.size) return 0;
+    const keep = new Set();
+    for (const clip of Array.isArray(matchingClips) ? matchingClips : []) {
+      if (clip) keep.add(clipPathKey(clip.path));
+    }
+    let removed = 0;
+    for (const key of [...selection.keys()]) {
+      if (!keep.has(key)) {
+        selection.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  };
+
   const posterRuntimeUnavailable = (error) => {
     const detail = error && typeof error === "object" && "message" in error
       ? error.message
@@ -201,7 +220,28 @@ var GalleryWindowCore = (() => {
       .startsWith("windows blocked ffmpeg");
   };
 
+  // The pagination label counts gallery cards (a group is one card), while the
+  // header counts clips. So the visible text states only the page, and the range
+  // lives in `detail` (tooltip / accessible name) with its unit spelled out.
+  // `unit` is "card" for the local gallery and "clip" for cloud entries.
+  const pageLabel = (info, unit = "card") => {
+    if (!info || !info.pageCount) return { text: "", detail: "" };
+    const first = info.start + 1;
+    const range = first === info.end ? String(first) : `${first}–${info.end}`;
+    const noun = first === info.end ? unit : `${unit}s`;
+    const note = unit === "card" ? " · a group is one card" : "";
+    return {
+      text: `Page ${info.page + 1} of ${info.pageCount}`,
+      detail: `Showing ${noun} ${range} of ${info.total}${note}`,
+    };
+  };
+
+  const countLocalClips = (ungrouped, groups) =>
+    ungrouped.length + groups.reduce((count, group) => count + group.members.length, 0);
+
   return Object.freeze({
+    countLocalClips,
+    pageLabel,
     DEFAULT_PAGE_SIZE,
     initialState,
     updateState,
@@ -212,6 +252,7 @@ var GalleryWindowCore = (() => {
     cacheGet,
     cacheSet,
     clipPathKey,
+    pruneSelection,
     posterRuntimeUnavailable,
     posterRuntimeBlocked,
   });

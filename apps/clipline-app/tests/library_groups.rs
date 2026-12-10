@@ -36,7 +36,7 @@ fn split_gallery_sorts_and_paginates_groups_with_clips() {
     let mut ctx = context();
     ctx.eval(Source::from_bytes(
         r#"
-        var galleryFilter = 'all', gallerySearchToken = null, gallerySearch = '';
+        var galleryFilters = GallerySearchCore.initialQuickFilters(), gallerySearchToken = null, gallerySearch = '';
         var gallerySort = 'marks', galleryGroup = 'game';
         function clipMarkers(c) { return c.markers || []; }
         clipsCache = [
@@ -47,7 +47,7 @@ fn split_gallery_sorts_and_paginates_groups_with_clips() {
             {path:'C:/plain.mp4',game:{name:'Game'},session:'S',
                 modified_unix:20,size_mb:1,markers:[1]}
         ];
-        var items = [...filterGalleryClips(topLevelLocalClips()).items, ...visibleLocalGroups()];
+        var items = [...filterGalleryClips(topLevelLocalClips()).items, ...matchingLocalGroups().map(({group}) => group)];
         var buckets = galleryGroups(sortGalleryClips(items));
         var page = GalleryWindowCore.windowGroups(buckets, GalleryWindowCore.initialState(1));
         var group = page.groups[0].items[0];
@@ -117,7 +117,7 @@ fn grouped_gallery_filters_members_by_dynamic_plugin_facet() {
     let mut ctx = context();
     ctx.eval(Source::from_bytes(
         r#"
-        var galleryFilter = 'all', gallerySearch = '';
+        var galleryFilters = GallerySearchCore.initialQuickFilters(), gallerySearch = '';
         var gallerySort = 'new', galleryGroup = 'game';
         function clipMarkers(c) { return c.markers || []; }
         clipsCache = [
@@ -150,7 +150,7 @@ fn grouped_gallery_filters_members_by_dynamic_plugin_facet() {
         ];
         GallerySearchCore.setRegistry(GallerySearchCore.buildRegistry([], clipsCache));
         var gallerySearchToken = { id: 'cs2::map', producerId: 'cs2', key: 'map', value: 'de_mirage' };
-        var visible = visibleLocalGroups();
+        var visible = matchingLocalGroups().map(({group}) => group);
         if (visible.length !== 1 || visible[0].name !== 'Mirage Highlights') {
             throw 'expected only Mirage Highlights group under cs2::map=de_mirage, got ' + JSON.stringify(visible);
         }
@@ -164,7 +164,7 @@ fn summary_only_plugin_marker_counts_affect_group_and_clip_sort_order() {
     let mut ctx = context();
     ctx.eval(Source::from_bytes(
         r#"
-        var galleryFilter = 'all', gallerySearchToken = null, gallerySearch = '';
+        var galleryFilters = GallerySearchCore.initialQuickFilters(), gallerySearchToken = null, gallerySearch = '';
         var gallerySort = 'marks', galleryGroup = 'game';
         function clipMarkers(c) { return c.markers || []; }
         function clipMarkerCount(c) {
@@ -196,7 +196,7 @@ fn summary_only_plugin_marker_counts_affect_group_and_clip_sort_order() {
                 plugin_summary: { producer_id: 'cs2', marker_count: 4 }
             }
         ];
-        var items = [...filterGalleryClips(topLevelLocalClips()).items, ...visibleLocalGroups()];
+        var items = [...filterGalleryClips(topLevelLocalClips()).items, ...matchingLocalGroups().map(({group}) => group)];
         var sorted = sortGalleryClips(items);
         var names = sorted.map((it) => it.members ? it.name : it.path);
         if (JSON.stringify(names) !== JSON.stringify(['High Group', 'C:/mid_single.mp4', 'Low Group'])) {

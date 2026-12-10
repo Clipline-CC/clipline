@@ -11,6 +11,7 @@ mod sessions;
 
 pub use empty_sessions::{
     remove_emptied_session_dir, remove_emptied_session_dir_after_clip, sweep_emptied_session_dirs,
+    take_emptied_session_meta,
 };
 pub use files::{
     CLIP_OWNERSHIP_MARKER_SUFFIX, CLIP_SIDECAR_SUFFIXES, FAVORITE_MARKER_SUFFIX, MARKERS_SUFFIX,
@@ -24,7 +25,10 @@ pub use ownership::{
     write_session_metadata,
 };
 pub(crate) use ownership::SESSION_META_FILE;
-pub use quota::{ClipGcPolicy, GcReport, enforce_quota, enforce_quota_with_policy};
+pub use quota::{
+    ClipGcPolicy, GcReport, enforce_quota, enforce_quota_with_policy,
+    enforce_quota_with_policy_and_cleanup,
+};
 pub use recovery::{
     RecordingFinalization, RecordingRecoveryReport, delete_all_managed_media,
     recover_recording_files,

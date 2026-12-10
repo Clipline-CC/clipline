@@ -10,14 +10,47 @@ fn index_html() -> String {
     fs::read_to_string(path).expect("read ui/index.html")
 }
 
+#[test]
+fn shell_notices_have_live_regions_and_keyboard_controls() {
+    let html = index_html();
+    for required in [
+        "id=\"notice\" role=\"status\"",
+        "id=\"error\" role=\"alert\"",
+        "id=\"error-dismiss\"",
+        "id=\"error-details\"",
+    ] {
+        assert!(html.contains(required), "missing {required}");
+    }
+}
+
+#[test]
+fn recycle_confirmation_names_its_content_and_defaults_to_cancel() {
+    let html = index_html();
+    for required in [
+        "aria-labelledby=\"confirm-title\"",
+        "aria-describedby=\"confirm-detail confirm-recycle-hint confirm-favorite\"",
+        "id=\"confirm-cancel\" type=\"button\" autofocus",
+        "id=\"confirm-thumb\"",
+        "id=\"confirm-favorite\"",
+        "id=\"recycle-message\" role=\"status\"",
+        "id=\"recycle-undo\"",
+    ] {
+        assert!(html.contains(required), "missing {required}");
+    }
+}
+
 const APP_UI_JS: &[&str] = &[
     "presentation-core.js",
     "cloud-core.js",
     "gallery-window-core.js",
     "gallery-search-core.js",
+    "gallery-card-core.js",
+    "gallery-date-core.js",
+    "gallery-nav-core.js",
     "window-lifecycle-core.js",
     "support-core.js",
     "app-core.js",
+    "feedback.js",
     "settings.js",
     "settings-capture.js",
     "settings-ffmpeg-games.js",
@@ -1299,12 +1332,10 @@ fn active_replay_buffer_status_identifies_the_selected_encoder() {
         "the frontend must retain the backend's active encoder label and clear it when recording stops"
     );
     assert!(
-        update_status.contains("Replay buffer ready · ${activeEncoderLabel}")
-            && update_status.contains("$(\"rail-game\").title = storageQuotaBlocked")
-            && update_status.contains(": recordingActive")
-            && update_status.contains("? bufferReadyTitle")
-            && update_status.contains(": `Start ${source} replay buffer`;"),
-        "replay-buffer readiness must assign the concrete encoder selected by Automatic mode to the visible tooltip"
+        update_status.contains("bufferState.title = state === \"live\" && activeEncoderLabel")
+            && update_status.contains("· ${activeEncoderLabel}`")
+            && update_status.contains("? \"Stop replay buffer\""),
+        "live buffer state retains the encoder and the button tooltip describes its action"
     );
 }
 
@@ -1324,8 +1355,8 @@ fn capture_target_icon_is_the_replay_buffer_control() {
         "function captureTargetIcon()",
         "railCaptureTargetIconKey",
         "$(\"rail-game\").addEventListener(\"click\", toggleRecording)",
-        "$(\"rail-game\").classList.toggle(\"active\", recordingActive && !storageQuotaBlocked)",
-        "$(\"rail-game\").classList.toggle(\"stopped\"",
+        "game.classList.toggle(\"active\", state === \"live\")",
+        "game.classList.toggle(\"stopped\", state === \"off\" || state === \"blocked\")",
     ] {
         assert!(js.contains(required), "capture control needs `{required}`");
     }
@@ -1503,15 +1534,18 @@ fn quality_of_life_features_are_wired_through_the_app_shell() {
     assert!(
         js.contains("waiting_for_game")
             && js.contains("recorderWaitingForGame")
-            && js.contains("classList.toggle(\"waiting\", recorderWaitingForGame)")
+            && js.contains("classList.toggle(\"waiting\", state === \"waiting\")")
             && js.contains("? \"Stop waiting for a game\""),
         "recorder status must distinguish policy waiting from a manual stop"
     );
     assert!(
         html.contains("id=\"deck-status-action\"")
-            && js.contains("setDeckStatusAction")
-            && js.contains("openClip(exportedClip)"),
-        "successful exports must offer a direct action to open the exact new clip"
+            && html.contains("id=\"deck-result-actions\"")
+            && js.contains("setDeckResultActions")
+            && js.contains("copyClipToClipboard(null, exportedClip)")
+            && js.contains("revealClipInFolder(exportedClip)")
+            && js.contains("openUploadDialog(exportedClip)"),
+        "successful exports must offer next steps for the exact new clip"
     );
     assert!(
         html.contains("id=\"fullscreen-toggle\"")
@@ -1874,7 +1908,13 @@ fn review_player_owns_all_controls() {
         "id=\"seek-forward\"",
         "id=\"prev-marker\"",
         "id=\"next-marker\"",
-        "id=\"marker-count\"",
+        "id=\"review-more-toggle\"",
+        "id=\"review-more-menu\"",
+        "id=\"copy-original\"",
+        "id=\"keys-open\"",
+        "id=\"marker-tooltip\"",
+        "id=\"marker-cluster-menu\"",
+        "id=\"deck-result-actions\"",
         "id=\"timeline\"",
         "id=\"trim-band\"",
         "id=\"handle-in\"",
@@ -1911,7 +1951,7 @@ fn review_player_owns_all_controls() {
         "id=\"rail-dot\"",
         "id=\"rail-status-text\"",
         "id=\"rail-status\"",
-        "id=\"rail-status\" title=\"Start recording\" aria-pressed=\"false\"",
+        "id=\"rail-status\" title=\"Start full-session recording\"",
         "id=\"rail-game\"",
         "id=\"rail-save\"",
         "id=\"rail-library-status\"",
@@ -2025,8 +2065,7 @@ fn review_player_owns_all_controls() {
         "id=\"set-replay-disk-quota\"",
         "id=\"replay-disk-estimate\"",
         "id=\"set-replay-disk-ack\"",
-        "data-tab=\"cloud\"",
-        "data-section=\"cloud\"",
+        "id=\"settings-group-cloud\"",
         "id=\"cloud-connect-fields\"",
         "id=\"cloud-host-url\"",
         "id=\"cloud-username\"",
@@ -2038,7 +2077,6 @@ fn review_player_owns_all_controls() {
         "id=\"cloud-connection-status\"",
         "id=\"cloud-default-visibility\"",
         "id=\"cloud-delete-local-after-upload\"",
-        "id=\"cloud-auto-upload-rules\"",
         "data-tab=\"games\"",
         "data-section=\"games\"",
         "id=\"set-games-auto-detect\"",
@@ -2075,8 +2113,8 @@ fn review_player_owns_all_controls() {
     assert!(main_js().contains("renderPlaybackSourceRows"));
     assert!(main_js().contains("playback_sources"));
     assert!(
-        html.contains("Close to Tray")
-            && html.contains("Minimize to Tray")
+        html.contains("Close to tray")
+            && html.contains("Minimize to tray")
             && html.contains("Updates")
             && html.contains("value=\"stable\"")
             && !html.contains("value=\"stable\" disabled")
@@ -2097,9 +2135,9 @@ fn review_player_owns_all_controls() {
         "general settings must expose and persist tray close/minimize/preview/update behavior"
     );
     assert!(
-        main_js().contains("function setSimpleTrimMode(active)")
+        main_js().contains("function setSimpleTrimMode(active, { framing = \"marker\", bound = null } = {})")
             && main_js().contains("function applyTimelineEditorPreference(")
-            && main_js().contains("quickTrimRange(")
+            && main_js().contains("PlayerCore.trimEntryRange(")
             && styles_css().contains("#trim-mode-toggle.active"),
         "review timeline must use the simple trim mode"
     );
@@ -2127,14 +2165,14 @@ fn review_player_owns_all_controls() {
             && main_js().contains("confirmQuit")
             && main_js().contains("close_to_tray === false")
             && styles_css().contains("#quit-dialog"),
-        "the window close button must confirm before quitting when Close to Tray is disabled"
+        "the window close button must confirm before quitting when Close to tray is disabled"
     );
     assert!(
         !html.contains(">primary monitor<")
             && main_js().contains("renderCaptureTargetSelect")
             && main_js().contains("displayCaptureValue")
             && main_js().contains("display:")
-            && html.contains(">SET REGION<")
+            && html.contains(">Set region<")
             && main_js().find("displayCaptureValue").unwrap()
                 < main_js().find("region.value = \"display_region\"").unwrap(),
         "capture target must list available displays before the display-region option"
@@ -2244,7 +2282,9 @@ fn review_player_owns_all_controls() {
             && main_js().contains("upload_clip_to_cloud")
             && main_js().contains("function openUploadDialog(clip)")
             && main_js().contains("title: request.title || clipUploadDefaultTitle(clip)")
-            && main_js().contains("visibility: request.visibility || cloudSettings().default_visibility || \"private\"")
+            && main_js().contains("visibility: request.visibility || cloudSettings().default_visibility || DEFAULT_UPLOAD_VISIBILITY")
+            && main_js().contains("const DEFAULT_UPLOAD_VISIBILITY = \"unlisted\"")
+            && !html.contains("id=\"cloud-auto-upload-rules\"")
             && html.contains("id=\"upload-dialog\"")
             && html.contains("id=\"upload-title\"")
             && html.contains("id=\"upload-description\"")
@@ -2307,7 +2347,7 @@ fn review_player_owns_all_controls() {
     );
     assert!(
         html.contains(">Supported games<")
-            && html.contains("loading supported games...")
+            && html.contains("Loading supported games...")
             && !html.contains(">Game plugins<")
             && !html.contains("loading game plugins..."),
         "Settings > Games must name built-in integrations as supported games"
@@ -2418,7 +2458,7 @@ fn review_player_owns_all_controls() {
     );
     let settings = settings_js();
     let render_games = js_function_body(&settings, "renderGamePlugins");    assert!(
-        render_games.contains("empty.textContent = \"no supported games available\"")
+        render_games.contains("empty.textContent = \"No supported games available\"")
             && !render_games.contains("not installed")
             && !render_games.contains("repair available")
             && !render_games.contains("Package is current"),
@@ -2494,10 +2534,9 @@ fn review_player_owns_all_controls() {
             && player_core_js().contains("const markerRailConfig =")
             && main_js().contains("detail.className = \"game-meta\"")
             && main_js().contains("if (cardPreview.summary && !cardTitleUsesSummary)")
-            && main_js().contains(
-                "const infoParts = libraryItemMeta(duration, c.size_mb, c.modified_unix)"
-            )
-            && main_js().contains("if (!cardPreview.summary && digest) infoParts.push(digest)")
+            && main_js().contains("const titleInfo = resolveClipCardTitle(c, { kind, cardPreview, duration })")
+            && main_js().contains("time: GalleryCardCore.leadLabel(c.modified_unix, titleInfo.source)")
+            && main_js().contains("else if (!cardPreview.summary && digest) infoParts.push(digest)")
             && !main_js().contains("LEAGUE_OF_LEGENDS_ID")
             && !main_js().contains("isLeagueClip")
             && !main_js().contains("function renderGamePanel")
@@ -2589,13 +2628,15 @@ fn review_player_owns_all_controls() {
     let open_folder = html.find("id=\"open-folder\"").expect("open folder button");
     let copy_clip = html.find("id=\"copy-clip\"").expect("copy clip button");
     let delete_clip = html.find("id=\"delete-clip\"").expect("delete clip button");
+    let more_toggle = html.find("id=\"review-more-toggle\"").expect("overflow toggle");
+    let more_menu = html.find("id=\"review-more-menu\"").expect("overflow menu");
     assert!(
-        upload_clip < open_folder,
-        "upload button must sit immediately left of Open Folder in the review header"
+        upload_clip < copy_clip && copy_clip < more_toggle && more_toggle < more_menu,
+        "the labeled Copy to share button sits before the overflow control"
     );
     assert!(
-        open_folder < copy_clip && copy_clip < delete_clip,
-        "copy clip must sit beside Open Folder before the destructive action"
+        more_menu < open_folder && open_folder < delete_clip,
+        "Show in folder and the destructive Delete live inside the overflow menu, Delete last"
     );
 
     // Conventional ordering: transport glued to the stage, timeline below it.
@@ -2621,11 +2662,10 @@ fn review_player_owns_all_controls() {
         "id=\"mute-toggle\"",
         "id=\"fullscreen-toggle\"",
         "id=\"upload-clip\"",
-        "id=\"open-folder\"",
         "id=\"copy-clip\"",
+        "id=\"review-more-toggle\"",
         "id=\"rail-save\"",
         "id=\"rail-settings\"",
-        "id=\"delete-clip\"",
         "id=\"export-clip\"",
     ] {
         let start = html.find(id).expect("transport button exists");
@@ -2636,6 +2676,20 @@ fn review_player_owns_all_controls() {
         assert!(
             html[start..body_end].contains("<svg"),
             "{id} must render an SVG icon, not a text label"
+        );
+    }
+    // Overflow actions are words, not icons: a menu of unlabeled glyphs is a guessing game.
+    for (id, label) in [
+        ("open-folder", "Show in folder"),
+        ("copy-original", "Copy original file"),
+        ("delete-clip", "Delete…"),
+    ] {
+        let start = html.find(&format!("id=\"{id}\"")).expect("menu item exists");
+        let end = html[start..].find("</button>").map(|o| start + o).expect("item closes");
+        let item = &html[start..end];
+        assert!(
+            item.contains("role=\"menuitem\"") && item.ends_with(label),
+            "#{id} must be a labelled menu item reading \"{label}\""
         );
     }
 }
@@ -2716,7 +2770,7 @@ fn local_library_refresh_rejects_stale_snapshots_and_reports_event_errors() {
         "local Library reads need a latest-request generation gate"
     );
     assert!(
-        app_core.contains("var localLibraryWarning = \"\";"),
+        read_ui_js("feedback.js").contains("source && visibleErrorSource !== source"),
         "the UI must remember which visible error belongs to a partial Library scan"
     );
     for required in [
@@ -2743,10 +2797,10 @@ fn local_library_refresh_rejects_stale_snapshots_and_reports_event_errors() {
     );
     let apply_warnings = js_function_body(&library, "applyLocalLibraryWarnings");
     for required in [
-        "error.textContent === localLibraryWarning",
-        "error.textContent = \"\";",
-        "localLibraryWarning = normalized.join(\" \");",
-        "error.textContent = localLibraryWarning;",
+        "clearError(\"local-library\");",
+        "const localLibraryWarning = normalized.join(\" \");",
+        "setError(localLibraryWarning,",
+        "source: \"local-library\"",
     ] {
         assert!(
             apply_warnings.contains(required),
@@ -2782,12 +2836,12 @@ fn cloud_upload_completion_preserves_equivalent_paths_and_reports_local_deletion
     let upload = js_function_body(&cloud, "uploadClipToCloud");
 
     assert!(
-        upload.contains("setNotice(\"cloud upload started\", { transient: true });")
+        upload.contains("setNotice(\"Cloud upload started\", { transient: true });")
             && upload.contains("const uploadStatus = result?.record?.upload_status || \"\";")
             && upload
                 .contains("[\"uploaded_private\", \"uploaded_public\"].includes(uploadStatus)")
-            && upload.contains("? \"cloud upload processing\"")
-            && upload.contains("const completionParts = [\"cloud upload finished\"];")
+            && upload.contains("? \"Cloud upload processing\"")
+            && upload.contains("const completionParts = [\"Cloud upload finished\"];")
             && upload.contains("completionParts.push(\"local copy deleted\");")
             && upload.contains("? completionParts.join(\" · \")"),
         "cloud uploads must distinguish remote processing from completed uploads"
@@ -2920,8 +2974,13 @@ fn keyboard_shortcuts_document_j_l_frame_step_and_arrows_seek() {
         "shortcut help must document J/L as the frame-step controls"
     );
     assert!(
-        html.contains("<div><dt><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>Back / forward 5s (<kbd>&#8679;</kbd> 1s)</dd></div>"),
+        html.contains("<div><dt><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>Back / forward 5 seconds</dd></div>"),
         "shortcut help must document arrow keys as the coarse seek controls"
+    );
+    assert!(
+        html.contains("<div><dt><kbd>&#8679;</kbd>+<kbd>&larr;</kbd>/<kbd>&rarr;</kbd></dt><dd>Nudge 1 second</dd></div>")
+            && html.matches("Nudge 1 second").count() == 1,
+        "the Shift+arrow nudge is documented once, in its own row"
     );
 }
 
@@ -2936,7 +2995,7 @@ fn settings_opens_as_popup_and_guards_unsaved_discard() {
         "id=\"settings-title\"",
         "id=\"settings-popup-shell\"",
         "id=\"settings-discard-warning\"",
-        "Careful--your changes aren't saved.",
+        "Careful — your changes aren't saved.",
     ] {
         assert!(
             html.contains(required),
@@ -2982,7 +3041,7 @@ fn settings_opens_as_popup_and_guards_unsaved_discard() {
         "if (!settingsDiscardWarningArmed || !allowDiscard)",
         "$(\"settings-close\").textContent = dirty ? \"Discard Changes\" : \"Close\"",
         "$(\"settings-save\").classList.toggle(\"settings-save-glow\"",
-        "$(\"settings-discard-warning\").textContent = \"Careful--your changes aren't saved.\"",
+        "$(\"settings-discard-warning\").textContent = \"Careful — your changes aren't saved.\"",
         "$(\"rail-settings\").addEventListener(\"click\", () => {",
         "$(\"settings-close\").addEventListener(\"click\", requestSettingsClose)",
         "$(\"settings-page\").addEventListener(\"pointerdown\", (ev) => {",
@@ -3365,7 +3424,12 @@ fn timeline_batches_input_and_builds_layers_off_dom() {
     assert_eq!(open.matches("applyView(").count(), 1);
     let metadata = main.split("video.addEventListener(\"loadedmetadata\",").nth(1).unwrap()
         .split("$(\"play-toggle\")").next().unwrap();
-    assert!(metadata.contains("video.duration !== timelineViewDuration"), "matching duration metadata reuses the initial timeline build");
+    assert!(metadata.contains("reconcileTimelineToMediaDuration();"), "metadata reconciles the timeline instead of resetting Trim");
+    let reconcile = js_function_body(&timeline, "reconcileTimelineToMediaDuration");
+    assert!(
+        reconcile.contains("PlayerCore.metadataDurationPlan(") && reconcile.contains("viewDuration: timelineViewDuration"),
+        "matching duration metadata reuses the initial timeline build, and Trim keeps its range"
+    );
     let rails = read_ui_js("library-rails.js");
     for name in ["syncGameEventRail", "syncGamePlayRail"] {
         let sync = js_function_body(&rails, name);
@@ -3814,8 +3878,8 @@ fn review_header_meta_shows_file_name_not_folder_path() {
     );
     for assignment in &pmeta_assignments {
         assert!(
-            assignment.contains("PlayerCore.clipFileLabel("),
-            "#pmeta must render PlayerCore.clipFileLabel(...) so streams don't leak folders:{assignment}"
+            assignment.contains("reviewClipMeta("),
+            "#pmeta must render through reviewClipMeta(...) so streams don't leak folders:{assignment}"
         );
         assert!(
             !assignment.contains(".path}"),
@@ -4712,14 +4776,14 @@ fn timeline_view_and_trim_controls_are_wired() {
         .expect("trim toggle closes");
     let trim_toggle_markup = &html[trim_toggle..trim_toggle_end];
     let trim_label = trim_toggle_markup
-        .find("<span id=\"trim-mode-label\">Clip</span>")
+        .find("<span id=\"trim-mode-label\">Trim</span>")
         .expect("clip toggle label");
     let trim_icon = trim_toggle_markup.find("<svg").expect("clip toggle scissors");
     assert!(
         trim_label < trim_icon
-            && trim_toggle_markup.contains("title=\"Clip\"")
-            && trim_toggle_markup.contains("aria-label=\"Clip\""),
-        "the below-timeline scissors toggle should show Clip to the left of the scissors icon"
+            && trim_toggle_markup.contains("title=\"Trim this clip (I / O)\"")
+            && trim_toggle_markup.contains("aria-label=\"Trim\""),
+        "the below-timeline scissors toggle should show Trim to the left of the scissors icon"
     );
     assert!(
         timeline < marker_layer
@@ -4842,11 +4906,12 @@ fn timeline_view_and_trim_controls_are_wired() {
     );
     assert!(
         timeline_preference.contains("$(\"trim-mode-label\")")
-            && timeline_preference.contains("textContent = simpleTrimMode ? \"Close\" : \"Clip\"")
-            && timeline_preference.contains("toggle.title = simpleTrimMode ? \"Close\" : \"Clip\"")
+            && timeline_preference.contains("textContent = simpleTrimMode ? \"Done\" : \"Trim\"")
             && timeline_preference
-                .contains("setAttribute(\"aria-label\", simpleTrimMode ? \"Close\" : \"Clip\")"),
-        "the scissors toggle must read Close in clip mode and Clip when idle"
+                .contains("toggle.title = simpleTrimMode ? \"Done trimming (Esc)\" : \"Trim this clip (I / O)\"")
+            && timeline_preference
+                .contains("setAttribute(\"aria-label\", simpleTrimMode ? \"Done trimming\" : \"Trim\")"),
+        "the scissors toggle must read Done in trim mode and Trim when idle"
     );
     assert!(
         css.contains(".deck:not(.simple-trim-active) #export-clip")
@@ -5004,8 +5069,8 @@ fn no_native_browser_dialogs() {
     let copy_shareable = html.find("id=\"clip-menu-copy-shareable\"").unwrap();
     let delete = html.find("id=\"clip-menu-delete\"").unwrap();
     assert!(
-        select < play && rename_file < copy && copy < copy_shareable && copy_shareable < delete,
-        "Select should lead the library clip menu; clipboard actions should sit between Rename file and Delete"
+        select < play && copy_shareable < copy && copy < rename_file && rename_file < delete,
+        "Select should lead the library clip menu; Share (copy) actions sit before Organize (rename), and Delete is last"
     );
 }
 
@@ -5064,14 +5129,14 @@ fn card_kind_badges_keep_text_optically_centered() {
 }
 
 #[test]
-fn shell_shows_live_memory_usage() {
+fn support_retains_live_memory_usage() {
     let html = index_html();
     let js = main_js();
     let css = styles_css();
 
     assert!(
-        html.contains("id=\"memory-usage\"") && html.contains("Using -- RAM"),
-        "sidebar chrome must include the RAM indicator placeholder"
+        html.split("id=\"settings-panel-support\"").nth(1).unwrap().contains("id=\"memory-usage\""),
+        "Support must show Clipline's own RAM usage"
     );
     assert!(
         html.contains("id=\"memory-children\""),
@@ -5100,7 +5165,7 @@ fn shell_shows_live_memory_usage() {
     );
     assert!(
         css.contains(".memory-usage") && css.contains("font-variant-numeric: tabular-nums"),
-        "memory usage should have stable numeric styling in the top-left chrome"
+        "memory usage should have stable numeric styling"
     );
     assert!(
         css.contains(".memory-children[hidden] { display: none; }"),
@@ -5114,6 +5179,39 @@ fn shell_shows_live_memory_usage() {
 }
 
 #[test]
+fn rail_gives_replay_buffer_its_own_text_status() {
+    let html = index_html();
+    assert!(html.contains("id=\"rail-buffer-state\" role=\"status\""));
+    assert!(html.contains("id=\"rail-buffer-length\""));
+}
+
+#[test]
+fn rail_buffer_label_fits_the_rail_and_keeps_its_full_meaning() {
+    let html = index_html();
+    let css = styles_css();
+    let js = read_ui_js("settings-capture.js");
+    // The rail is 64px wide (~59px for text at 11px Segoe UI): "Buffer live"
+    // measured 57px and "Waiting for game" wrapped to two lines. Visible
+    // labels are one short word; the live region still announces the full
+    // phrase through a visually hidden prefix, and the tooltip spells it out.
+    let state = &html[html.find("id=\"rail-buffer-state\"").unwrap()..];
+    let state = &state[..state.find("id=\"rail-buffer-length\"").unwrap()];
+    assert!(state.contains("<span class=\"sr-only\">Replay buffer: </span>"));
+    assert!(state.contains("id=\"rail-buffer-label\""));
+    assert!(js.contains(
+        "const shortLabel = { blocked: \"Disk full\", live: \"Live\", waiting: \"Waiting\", off: \"Off\" }[state];"
+    ));
+    assert!(js.contains("$(\"rail-buffer-label\")") && js.contains("bufferState.title = "));
+    assert_eq!(
+        css_decl_value(css_rule_body(&css, "#rail-buffer-state {"), "white-space"),
+        Some("nowrap")
+    );
+    let sr_only = css_rule_body(&css, ".sr-only");
+    assert_eq!(css_decl_value(sr_only, "position"), Some("absolute"));
+    assert!(sr_only.contains("clip-path: inset(50%)"));
+}
+
+#[test]
 fn gallery_header_shows_library_storage_usage() {
     let html = index_html();
     let js = main_js();
@@ -5122,6 +5220,7 @@ fn gallery_header_shows_library_storage_usage() {
     assert!(
         html.contains("id=\"gallery-count\"")
             && html.contains("id=\"gallery-storage-used\"")
+            && html.contains("id=\"gallery-storage-policy\"")
             && html.contains("class=\"gallery-stats\""),
         "gallery header should group clip count and storage so they wrap as whole phrases"
     );
@@ -5137,6 +5236,8 @@ fn gallery_header_shows_library_storage_usage() {
             && css.contains(".gallery-stats"),
         "storage usage should stay on one line and wrap as a unit with the clip count"
     );
+    assert!(read_ui_js("settings.js").contains("function openStorageSettings()"));
+    assert!(js.contains("$(\"gallery-storage-policy\").addEventListener(\"click\", openStorageSettings)"));
 }
 
 #[test]
@@ -5175,6 +5276,25 @@ fn gallery_renders_one_bounded_page_for_local_and_cloud_sources() {
         cloud.contains("GalleryWindowCore.windowItems(filtered, galleryPageState)")
             && cloud.contains("for (const entry of page.items)"),
         "cloud rendering must only create cards from the current page"
+    );
+    // One unit per number: the header counts clips, the page window counts cards
+    // (a group is one card). The pagination bar shows only "Page N of M"; the
+    // range and its unit live in the tooltip / accessible name, and the header
+    // count's tooltip names clips, so the two never read as a disagreement.
+    let pagination = js_function_body(&library, "syncGalleryPagination");
+    assert!(
+        pagination.contains("GalleryWindowCore.pageLabel(page, unit)")
+            && pagination.contains("labelEl.title = label.detail")
+            && pagination.contains("pagination.setAttribute(")
+            && !pagination.contains("page.start + 1"),
+        "pagination must show only the page and name the range's unit in its tooltip and aria-label"
+    );
+    assert!(
+        local.contains("syncGalleryPagination(page);")
+            && cloud.contains("syncGalleryPagination(page, \"clip\");")
+            && local.contains("$(\"gallery-count\").title")
+            && cloud.contains("$(\"gallery-count\").title"),
+        "local pages are cards, cloud pages are clips, and both header counts name their unit"
     );
     assert!(
         library.contains("GalleryWindowCore.updateState(galleryPageState")
@@ -5972,7 +6092,7 @@ fn account_switch_clears_only_stale_upload_deck_status() {
                     var nodes = new Map();
                     var document = {
                         getElementById(id) {
-                            if (!nodes.has(id)) nodes.set(id, {textContent: ''});
+                            if (!nodes.has(id)) nodes.set(id, {textContent: '', removeAttribute() {}, replaceChildren() {}});
                             return nodes.get(id);
                         },
                         querySelector() { return {}; },
@@ -5988,11 +6108,12 @@ fn account_switch_clears_only_stale_upload_deck_status() {
                     var PlayerCore = {};
                     var WindowLifecycleCore = {initialState() { return {}; }};
                     var GalleryWindowCore = {initialState() { return {}; }};
+                    var GallerySearchCore = {initialQuickFilters() { return {}; }};
                     var WindowPickerCore = {initial() { return {}; }};
                     "#,
                 ))
                 .unwrap();
-            for name in ["cloud-core.js", "app-core.js", "cloud.js"] {
+            for name in ["cloud-core.js", "app-core.js", "feedback.js", "settings.js", "cloud.js"] {
                 context
                     .eval(Source::from_bytes(&read_ui_js(name)))
                     .unwrap();
@@ -6041,10 +6162,10 @@ fn account_switch_clears_only_stale_upload_deck_status() {
             context
                 .eval(Source::from_bytes(
                     r#"
-                    if (completed || $('deck-status').textContent !== 'uploading to cloud...')
+                    if (completed || $('deck-status').textContent !== 'Uploading to cloud…')
                         throw new Error('upload must still be pending');
                     resetCloudClipsCache();
-                    if ($('deck-status').textContent !== 'uploading to cloud...')
+                    if ($('deck-status').textContent !== 'Uploading to cloud…')
                         throw new Error('same-account reset cleared upload status');
                     backendSettings = settingsFor('b');
                     reloadSettings().then(() => { reloadCompleted = true; });
@@ -6060,7 +6181,7 @@ fn account_switch_clears_only_stale_upload_deck_status() {
                     onProgress({payload: {account_key: cloudAccountKey(),
                         local_clip_id: 'b', upload_status: 'uploading',
                         received_size_bytes: 50, file_size_bytes: 100}});
-                    if ($('deck-status').textContent !== 'cloud upload 50%')
+                    if ($('deck-status').textContent !== 'Cloud upload 50%')
                         throw new Error('B progress must own the newer status');
                     resetCloudClipsCache();
                     "#,
@@ -6077,7 +6198,7 @@ fn account_switch_clears_only_stale_upload_deck_status() {
             context
                 .eval(Source::from_bytes(&format!(
                     r#"
-                    if (!completed || $('deck-status').textContent !== 'cloud upload 50%'
+                    if (!completed || $('deck-status').textContent !== 'Cloud upload 50%'
                         || $('error').textContent || cloudSettings().uploads.a
                         || uploadCalls !== {})
                         throw new Error('old completion changed B state');
@@ -6095,7 +6216,7 @@ fn account_switch_clears_only_stale_upload_deck_status() {
                         throw new Error('account switch left B percentage status on C');
                     onProgress({payload: {account_key: cloudAccountKey(),
                         local_clip_id: 'c', upload_status: 'processing'}});
-                    setDeckStatus('exporting…');
+                    setDeckStatus('Creating clip…');
                     backendSettings = settingsFor('d');
                     reloadSettings();
                     "#,
@@ -6105,7 +6226,7 @@ fn account_switch_clears_only_stale_upload_deck_status() {
             context
                 .eval(Source::from_bytes(
                     r#"
-                    if ($('deck-status').textContent !== 'exporting…')
+                    if ($('deck-status').textContent !== 'Creating clip…')
                         throw new Error('account switch cleared unrelated deck status');
                     onProgress({payload: {account_key: cloudAccountKey(),
                         local_clip_id: 'd', upload_status: 'processing'}});
@@ -6132,7 +6253,7 @@ fn deck_status_success_toasts_auto_clear() {
         js.contains("DECK_STATUS_TOAST_MS")
             && js.contains("deckStatusToastTimer")
             && js.contains(
-                "function setDeckStatus(message, { transient = false, accountKey = \"\" } = {})",
+                "function setDeckStatus(message, { transient = false, accountKey = \"\", durationMs = DECK_STATUS_TOAST_MS } = {})",
             ),
         "deck status messages should flow through a helper that can schedule transient toasts"
     );
@@ -6143,12 +6264,11 @@ fn deck_status_success_toasts_auto_clear() {
     );
 
     for required in [
-        "setDeckStatus(audioSelectionLabel(currentClip), { transient: true })",
-        "setDeckStatus(\"clip renamed\", { transient: true })",
-        "setDeckStatus(`exported ${exportedLabel} · keyframe-aligned ${fmtTenths(exported.aligned_start_s)} – ${fmtTenths(exported.aligned_end_s)}`, { transient: true })",
+        "setDeckStatus(\"Clip renamed\", { transient: true })",
+        "setDeckStatus(PlayerCore.exportSuccessText(exportedClip.duration_s), {",
         "setDeckStatus(message, { transient: true })",
-        "setDeckStatus(\"cloud link copied\", { transient: true })",
-        "setDeckStatus(\"cloud upload ready\", { transient: true })",
+        "setDeckStatus(\"Cloud link copied\", { transient: true })",
+        "setDeckStatus(\"Cloud upload ready\", { transient: true })",
     ] {
         assert!(
             js.contains(required),
@@ -6157,11 +6277,11 @@ fn deck_status_success_toasts_auto_clear() {
     }
 
     for required in [
-        "setDeckStatus(\"switching audio tracks...\")",
-        "setDeckStatus(\"renaming clip...\")",
-        "setDeckStatus(\"exporting…\")",
-        "setDeckStatus(\"uploading to cloud...\", { accountKey })",
-        "setDeckStatus(\"cloud upload processing\", { accountKey })",
+        "setDeckStatus(\"Switching audio tracks…\")",
+        "setDeckStatus(\"Renaming clip…\")",
+        "setDeckStatus(\"Creating clip…\")",
+        "setDeckStatus(\"Uploading to cloud…\", { accountKey })",
+        "setDeckStatus(\"Cloud upload processing\", { accountKey })",
     ] {
         assert!(
             js.contains(required),
@@ -6486,18 +6606,22 @@ fn clipboard_copy_distinguishes_shareable_and_original_paths() {
         js.contains("async function copyClipToClipboard(event, clip = currentClip, originalOverride = null)")
             && js.contains("originalOverride ?? Boolean(event?.shiftKey)")
             && js.contains("original,")
-            && js.contains("setDeckStatus(\"preparing shareable clip...\")")
+            && js.contains("setDeckStatus(\"Preparing shareable clip…\")")
             && js.contains("setDeckStatus(message, { transient: true })")
             && js.contains("if (error === \"shareable clipboard export cancelled\")")
             && js.contains("$(\"copy-clip\").addEventListener(\"click\", (event) => activeGroup()")
             && js.contains("? copyOpenGroup(event)")
-            && js.contains(": copyClipToClipboard(event)"),
+            && js.contains(": copyClipToClipboard(event)")
+            && js.contains("$(\"copy-original\").addEventListener(\"click\", () => activeGroup()")
+            && js.contains("? copyOpenGroup({ shiftKey: true })")
+            && js.contains(": copyClipToClipboard(null, currentClip, true)"),
         "toolbar copy should adapt to long clips and quietly ignore superseded exports"
     );
     assert!(
         html.contains("id=\"clip-menu-copy\"")
             && html.contains("id=\"clip-menu-copy-shareable\"")
-            && html.contains("Shift+click copies the original"),
+            && html.contains("id=\"copy-original\"")
+            && html.contains("Copy original file"),
         "the explicit context actions and adaptive toolbar behavior must be discoverable"
     );
     assert!(
@@ -6540,9 +6664,10 @@ fn app_notice_toasts_auto_clear() {
     );
 
     for required in [
-        "setNotice(\"clip renamed\", { transient: true })",
-        "setNotice(\"clip deleted\", { transient: true })",
-        "setNotice(`saved ${fmtDur(s.seconds)} ${savedKind}`, { transient: true });",
+        "setNotice(\"Clip renamed\", { transient: true })",
+        "setNotice(\"Restored from Recycle Bin\", { transient: true })",
+        "window.setTimeout(hide, 8000)",
+        "setNotice(`Saved ${fmtDur(s.seconds)} ${savedKind}`, { transient: true });",
     ] {
         assert!(
             js.contains(required),
@@ -6951,13 +7076,12 @@ fn replayed_first_run_setup_is_cancelable_and_preserves_hidden_settings() {
 }
 
 #[test]
-fn settings_misc_tab_replays_first_run_setup() {
+fn settings_general_tab_replays_first_run_setup() {
     let html = index_html();
     let wizard = read_ui_js("first-run.js");
 
     for required in [
-        "id=\"settings-tab-misc\"",
-        "id=\"settings-panel-misc\"",
+        "id=\"settings-panel-general\"",
         "id=\"play-first-run-wizard\"",
         ">Play first-time wizard</button>",
     ] {
@@ -6999,6 +7123,61 @@ fn settings_misc_tab_replays_first_run_setup() {
             "reopening the wizard must reset `{required}`"
         );
     }
+}
+
+#[test]
+fn recycle_refusal_offers_a_separate_permanent_delete_confirmation() {
+    let review = read_ui_js("review-clips.js");
+    let complete = js_function_body(&review, "completeDeletion");
+    let app = app_rs();
+    assert!(complete.contains("report.requires_permanent_delete"));
+    assert!(complete.contains("Delete permanently"));
+    assert!(review.contains("await confirmDeleteDialog(\"Delete permanently?\""));
+    assert!(app.contains("crate::library::delete_clips_permanently"));
+}
+
+#[test]
+fn permanent_delete_only_invokes_the_backend_after_the_second_confirmation() {
+    use boa_engine::{Context, Source};
+
+    let mut context = Context::default();
+    context.eval(Source::from_bytes(r#"
+        var $ = () => ({ textContent: "Delete this clip?" });
+        var clipsCache = [{ path: "oversize.mp4", title: "Practice take" }];
+        var PlayerCore = { sameClipPath: (left, right) => left === right };
+        var events = [], action, answer;
+        var clearError = () => {};
+        var setError = (_, options) => { events.push(options.message); action = options.action; };
+        var setNotice = () => {};
+        var plural = (count, label) => `${count} ${label}`;
+        var invoke = (command, args) => {
+            events.push([command, args.token]);
+            return Promise.resolve({ deleted: ["oversize.mp4"], failed: [] });
+        };
+    "#)).unwrap();
+    context.eval(Source::from_bytes(&read_ui_js("review-clips.js"))).unwrap();
+    context.eval(Source::from_bytes(r#"
+        applyDeletion = async (paths) => { events.push(paths); clipsCache = []; };
+        showRecycleUndo = (token) => events.push(token);
+        confirmDeleteDialog = (title, options) => {
+            events.push([title, options.permanentReason, options.clip?.title]);
+            return new Promise(resolve => { answer = resolve; });
+        };
+        var declined = { token: "confirmed-list", clips: [["oversize.mp4", "too_large"]] };
+        completeDeletion({ deleted: ["recycled.mp4"], undo_token: "undo", requires_permanent_delete: declined });
+    "#)).unwrap();
+    context.run_jobs().unwrap();
+    context.eval(Source::from_bytes("action.run(); answer(false);\n")).unwrap();
+    context.run_jobs().unwrap();
+    let before = context.eval(Source::from_bytes("JSON.stringify(events)")).unwrap();
+    assert_eq!(before.as_string().unwrap().to_std_string_escaped(),
+        r#"[["recycled.mp4"],"undo","Windows couldn’t recycle 1 clip.",["Delete permanently?","A file is too large for the Recycle Bin.","Practice take"]]"#);
+
+    context.eval(Source::from_bytes("action.run(); answer(true);\n")).unwrap();
+    context.run_jobs().unwrap();
+    let after = context.eval(Source::from_bytes("JSON.stringify(events.slice(-2))")).unwrap();
+    assert_eq!(after.as_string().unwrap().to_std_string_escaped(),
+        r#"[["delete_clips_permanently","confirmed-list"],["oversize.mp4"]]"#);
 }
 
 #[test]
@@ -7050,8 +7229,8 @@ fn gallery_supports_multi_select_bulk_actions() {
     assert!(
         html.find("id=\"gallery-sort\"")
             .expect("gallery sort exists")
-            < filter_chips,
-        "Select multiple should live in the filter toolbar, not the main gallery header"
+            > filter_chips,
+        "Arrange by and Sort share the filter toolbar so the header only holds search at 960px"
     );
 
     for required in [
@@ -7065,7 +7244,7 @@ fn gallery_supports_multi_select_bulk_actions() {
         "function syncSelectionControls",
         "function syncBulkBar",
         "function applyDeletion",
-        "function deletionNotice",
+        "function showRecycleUndo",
         "function confirmBulkDelete",
         "function bulkDeleteSelected",
         "const DEFAULT_DELETE_CONFIRM_TITLE",
@@ -7088,14 +7267,14 @@ fn gallery_supports_multi_select_bulk_actions() {
 
     assert!(
         library.contains("pub async fn delete_clips")
-            && library.contains("fn delete_clips_impl")
+            && library.contains("fn recycle_clips_unlocked")
             && library.contains("fn remove_clip_files")
             && library.contains("DeletedClipsReport"),
         "library.rs must expose a shared deletion helper, batch delete command, testable core, and report struct"
     );
     assert!(
-        app.contains("crate::library::delete_clips"),
-        "native command registry must register delete_clips"
+        app.contains("crate::library::delete_clips") && app.contains("crate::library::undo_delete"),
+        "native command registry must register delete and undo"
     );
 
     for required in [
@@ -7105,7 +7284,7 @@ fn gallery_supports_multi_select_bulk_actions() {
         ".gallery-filter-chips",
         ".gallery-filter-actions",
         ".gallery-grid.select-mode .card",
-        ".gallery-grid.select-mode .card-del",
+        ".gallery-grid.select-mode .card-fav-toggle",
         ".card.selected",
     ] {
         assert!(
@@ -7122,8 +7301,8 @@ fn gallery_supports_multi_select_bulk_actions() {
         "multi-select mode should use whole-card selection, not a competing per-card checkbox"
     );
     assert!(
-        !html.contains("id=\"bulk-upload\"") && !html.contains("Upload to cloud"),
-        "bulk actions should not expose bulk cloud upload"
+        html.contains("id=\"bulk-upload\" type=\"button\" hidden") && !html.contains("Upload to cloud"),
+        "bulk upload is hidden until Clipline Cloud is connected and goes through its own confirm dialog"
     );
     assert!(
         !html.contains("id=\"bulk-cancel\"") && !js.contains("$(\"bulk-cancel\")"),
@@ -7136,7 +7315,7 @@ fn gallery_supports_multi_select_bulk_actions() {
         .and_then(|rest| rest.split("async function openFolder").next())
         .expect("deleteClip function body exists");
     assert!(
-        delete_clip_fn.contains("await applyDeletion([path]);"),
+        delete_clip_fn.contains("await completeDeletion(await invoke(\"delete_clip\", { path }));"),
         "single delete should use the shared post-delete reconciliation helper"
     );
 
@@ -7146,17 +7325,18 @@ fn gallery_supports_multi_select_bulk_actions() {
         .and_then(|rest| rest.split("/* ---- backend events ---- */").next())
         .expect("bulkDeleteSelected function body exists");
     assert!(
-        bulk_delete_fn.contains("await applyDeletion(report.deleted);"),
+        bulk_delete_fn.contains("await completeDeletion(report);"),
         "bulk delete should refresh storage and close the current review through the shared helper"
     );
-    assert!(
-        bulk_delete_fn.contains("deletionNotice(report.deleted.length)"),
-        "bulk delete should suppress zero-delete notices and pluralize nonzero deletes"
-    );
-    assert!(
-        bulk_delete_fn.contains("formatDeletionFailures(report.failed)"),
-        "bulk delete must surface partial failures even when the current clip was removed"
-    );
+    let review = read_ui_js("review-clips.js");
+    let complete = js_function_body(&review, "completeDeletion");
+    for required in ["if (report.undo_token) showRecycleUndo", "formatDeletionFailures(report.failed)", "await applyDeletion(report.deleted);"] {
+        assert!(complete.contains(required), "delete reconciliation needs {required}");
+    }
+    let applied = complete.find("await applyDeletion(report.deleted);").unwrap();
+    assert!(applied < complete.find("showRecycleUndo(report.undo_token)").unwrap());
+    assert!(applied < complete.find("setError(failures").unwrap(),
+        "opening a surviving group member must happen before showing deletion failures");
     assert!(
         bulk_delete_fn.contains("if (report.deleted.length > 0) exitSelectMode();"),
         "bulk delete should leave select mode after at least one clip is removed"
@@ -7295,7 +7475,7 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
         "only group members and the selected current compilation should be hidden"
     );
     let filter_chips = html
-        .split("<div class=\"gallery-filter-chips\">")
+        .split("<div class=\"gallery-filter-chips\" role=\"group\" aria-label=\"Filter clips\">")
         .nth(1)
         .and_then(|rest| rest.split("</div>").next())
         .expect("gallery filter chips");
@@ -7303,8 +7483,8 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
     let groups_filter = filter_chips.find("data-filter=\"group\"").expect("Groups filter");
     let markers_filter = filter_chips.find("data-filter=\"marked\"").expect("Has markers filter");
     assert!(
-        separator < groups_filter && groups_filter < markers_filter,
-        "Groups must sit beside Has markers on the right side of the filter divider"
+        groups_filter < separator && separator < markers_filter,
+        "Groups is a single-select kind left of the divider; Favorites/Has markers are toggles right of it"
     );
     assert!(
         !js.contains("function renderGroupCards")
@@ -7325,7 +7505,7 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
     for required in [
         "group.size_mb = group.members.reduce",
         "libraryItemMeta(group.duration_s, group.size_mb, group.modified_unix)",
-        "libraryItemMeta(duration, c.size_mb, c.modified_unix)",
+        "GalleryCardCore.leadLabel(c.modified_unix, titleInfo.source)",
     ] {
         assert!(
             js.contains(required),
@@ -7368,7 +7548,7 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
         "pub struct ClipGroup",
         "group: Option<ClipGroup>",
         "source_group_fingerprint: Option<String>",
-        "delete_clip_with_group_compilations_unlocked",
+        "recycle_clips_unlocked",
     ] {
         assert!(library.contains(required), "group backend must include `{required}`");
     }
@@ -7391,16 +7571,10 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
         !js_function_body(&js, "renderClips").contains("renderGroupClipRail"),
         "gallery rendering must not own review-player rail rendering"
     );
-    let grouped_delete = library
-        .split("fn delete_clip_with_group_compilations_unlocked")
-        .nth(1)
-        .and_then(|rest| rest.split("fn delete_clip_file").next())
-        .expect("group-aware clip deletion helper");
-    assert!(
-        grouped_delete.find("active_upload_source_error(target)").expect("member upload guard")
-            < grouped_delete.find("remove_group_compilations_unlocked").expect("compilation cleanup"),
-        "a blocked member upload must fail before its group compilation is invalidated"
-    );
+    assert!(library.contains("active_upload_source_error(clip)"));
+    assert!(library.contains("append_recycle_paths(&target, &mut paths)")
+        && library.contains("recycle_one_clip(bin, path, compilation, report, &mut refused)")
+        && library.contains("recycle_files(bin, paths)"));
     assert!(
         js.contains("document.addEventListener(\"dragover\", preventExternalFileDrop)")
             && js.contains("document.addEventListener(\"drop\", preventExternalFileDrop)")
@@ -7477,15 +7651,20 @@ fn groups_are_created_from_trim_and_managed_in_the_library() {
 #[test]
 fn returning_to_no_preview_selection_clears_stale_audio_status() {
     // Every applied selection (muted, direct, the playing set, a promotion) reports
-    // `selectionApplied`, which updates the key and then clears any stale
-    // "switching audio tracks" status with the selection's label.
+    // `selectionApplied`, which updates the key and then retires the stale
+    // "switching audio tracks" notice (the Audio tracks control already shows the selection).
     let review = review_js();
     let applied = js_function_body(&review, "handleReviewAudioSelectionApplied");
     let key_assign = applied.find("currentReviewAudioKey = report.selectionKey;").expect("key updated");
     let status = applied
-        .find("setDeckStatus(audioSelectionLabel(currentClip), { transient: true });")
-        .expect("status reset to the selection label");
-    assert!(key_assign < status, "the label reflects the new selection");
+        .find("setDeckStatus(\"\")")
+        .expect("switching notice retired");
+    assert!(key_assign < status, "the notice is retired against the new selection");
+    assert!(
+        applied.contains("=== \"Switching audio tracks…\"")
+            && !applied.contains("audioSelectionLabel"),
+        "only the switching notice is cleared; the selection is not repeated as a status"
+    );
     assert!(review.contains("if (command.kind === \"selectionApplied\") handleReviewAudioSelectionApplied(command);"));
 }
 
@@ -7496,8 +7675,8 @@ fn gallery_card_hover_keeps_hit_target_stable() {
     let hover_rule = css_rule_body(&css, ".card:hover");
     let play_rule = css_rule_body(&css, ".card-play");
     let play_hover_rule = css_rule_body(&css, ".card:hover .card-play");
-    let delete_rule = css_rule_body(&css, ".card-del");
-    let delete_hover_rule = css_rule_body(&css, ".card:hover .card-del");
+    let star_rule = css_rule_body(&css, ".card-fav-toggle");
+    let star_hover_rule = css_rule_body(&css, ".card:hover .card-fav-toggle, .card:focus-within .card-fav-toggle");
 
     assert_eq!(
         css_decl_value(hover_rule, "transform"),
@@ -7525,14 +7704,14 @@ fn gallery_card_hover_keeps_hit_target_stable() {
         "the full-size play overlay should not transform on hover because it participates in thumbnail hit testing"
     );
     assert_eq!(
-        css_decl_value(delete_rule, "pointer-events"),
+        css_decl_value(star_rule, "pointer-events"),
         Some("none"),
-        "the invisible delete button should not be hit-testable before the card hover makes it visible"
+        "the invisible favorite star should not be hit-testable before the card hover makes it visible"
     );
     assert_eq!(
-        css_decl_value(delete_hover_rule, "pointer-events"),
+        css_decl_value(star_hover_rule, "pointer-events"),
         Some("auto"),
-        "the delete button should become clickable only while visible on card hover"
+        "the favorite star should become clickable only while visible on card hover"
     );
 }
 
@@ -7732,9 +7911,6 @@ fn settings_tabs_and_support_phases_are_accessible() {
         ("recording", "false"),
         ("games", "false"),
         ("storage", "false"),
-        ("cloud", "false"),
-        ("hotkeys", "false"),
-        ("misc", "false"),
         ("support", "false"),
     ] {
         assert!(
@@ -7866,9 +8042,10 @@ fn quota_full_is_a_durable_recording_lock_with_optional_auto_delete() {
         "quota handlers stay wired in main.js; the quota mutators live in app-core (global classic scope, not main.js module scope) so refreshStorage and rail controls can call them; background quota recovery must stay silent while manual checks may reopen the dialog"
     );
     assert!(
-        settings.contains("storageQuotaBlocked")
-            && settings.contains("Recording disabled — storage quota full"),
-        "recording and replay controls must render disabled while quota is blocked"
+        settings.contains("blocked: \"Disk full\"")
+            && settings.contains("$(\"rail-save\").disabled = storageQuotaBlocked || !recordingActive;")
+            && settings.contains("showStorageQuotaFull(storageQuotaState);\n    return;"),
+        "the replay control must show disk pressure and blocked actions must open quota recovery"
     );
 }
 
@@ -7950,7 +8127,7 @@ fn favorites_are_guarded_across_review_gallery_and_context_menu() {
         "review must hide the favorite button for cloud-only clips, reflect the flag, and patch the cache after toggling"
     );
     assert!(
-        library.contains(r#"galleryFilter === "favorite" && !c.favorite"#)
+        library.contains("GallerySearchCore.clipPassesQuickFilters(c, galleryFilters")
             && library.contains("card-fav-toggle")
             && library.contains("toggleClipFavorite(c)")
             && library.contains("clip.favorite ? \"Remove from favorites\" : \"Add to favorites\""),
@@ -8190,7 +8367,7 @@ fn startup_and_first_run_guard_asynchronous_ui_work() {
     assert_eq!(js_function_body(&first_run, "openFirstRunSetup").matches("seedFirstRunFromSettings(settings)").count(), 1);
     assert!(js_function_body(&first_run, "finishFirstRunSetup").contains("queueSettingsWrite("));
     let cloud_open = js_function_body(&cloud, "openCloudEntryInApp");
-    assert!(cloud_open.contains("reviewOpenGeneration") && cloud_open.contains("setNotice(\"downloading cloud clip…\")"));
+    assert!(cloud_open.contains("reviewOpenGeneration") && cloud_open.contains("setNotice(\"Downloading cloud clip…\")"));
     assert!(js_function_body(&cloud, "reloadSettings").contains("settingsReloadGeneration"));
     assert!(js_function_body(&cloud, "loadCloudThumbnail").contains("makePosterImg(url,"));
     assert!(js_function_body(&main, "requestRefresh").contains("setTimeout("));
@@ -8373,7 +8550,7 @@ fn plugin_status_replay_awaits_listener_before_frontend_ready_and_review_loads_d
     assert!(
         app_core.contains("function clipMarkerCount(")
             && app_core.contains("clip.plugin_summary.marker_count")
-            && gallery.contains(r#"galleryFilter === "marked" && !galleryClipMarkerCount(c)"#)
+            && gallery.contains("markerCount: galleryClipMarkerCount")
             && gallery.contains("galleryClipMarkerCount(member)"),
         "Library Marked filter and sort must include plugin_summary.marker_count before Review opens"
     );
@@ -8559,6 +8736,7 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
             "cs2-gsi-confirm-cancel", "cs2-gsi-confirm-accept"
         ].map((id) => [id, new Node(id.includes("dialog") ? "dialog" : "div")]));
         var $ = (id) => domNodes[id] || new Node();
+        var window = { clearTimeout() {}, setTimeout() { return 1; } };
         var document = {
             createElement: (tag) => new Node(tag),
             createTextNode: (text) => { const n = new Node("#text"); n.textContent = text; return n; },
@@ -8607,6 +8785,7 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
     ctx.eval(Source::from_bytes(presentation_core.as_bytes())).unwrap();
     ctx.eval(Source::from_bytes(player_core.as_bytes())).unwrap();
     ctx.eval(Source::from_bytes(settings_js.as_bytes())).unwrap();
+    ctx.eval(Source::from_bytes(&read_ui_js("feedback.js"))).unwrap();
     ctx.eval(Source::from_bytes(plugins_js.as_bytes())).unwrap();
     ctx.eval(Source::from_bytes(
         br#"
@@ -10386,6 +10565,9 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
         "cloud-core.js",
         "gallery-window-core.js",
         "gallery-search-core.js",
+        "gallery-card-core.js",
+        "gallery-date-core.js",
+        "gallery-nav-core.js",
         "window-lifecycle-core.js",
         "support-core.js",
         "window-picker-core.js",
@@ -10501,6 +10683,7 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
                         return out;
                     }
                     scrollIntoView() {}
+                    getBoundingClientRect() { return { left: 0, top: 0, width: 1000, height: 40 }; }
                 }
                 const els = {};
                 for (const id of [
@@ -10509,7 +10692,7 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
                     "game-metadata-panel", "game-metadata-fields",
                     "marker-layer", "timeline-marker-panel", "timeline-marker-list",
                     "timeline-marker-summary", "timeline-markers-visibility", "timeline-markers-bookmarks",
-                    "marker-count", "prev-marker", "next-marker", "timeline", "play-block-layer", "error"
+                    "prev-marker", "next-marker", "timeline", "play-block-layer", "error"
                 ]) {
                     els[id] = new El("div", id);
                 }
@@ -10977,4 +11160,754 @@ fn plugin_log_source_tab_requires_explicit_confirmation_and_displays_plain_text(
         confirmed.textContent === "Not configured" && clear.disabled &&
             invoked[2][0] === "plugin_log_source_clear"
     "#)).unwrap().as_boolean(), Some(true));
+}
+
+#[test]
+fn gallery_recent_arrangement_uses_calendar_buckets() {
+    let html = index_html();
+    let date_core = html.find("src=\"gallery-date-core.js\"").expect("date core script");
+    let app_core = html.find("src=\"app-core.js\"").unwrap();
+    assert!(date_core < app_core, "pure date core loads before controllers");
+    let gallery = read_ui_js("library-gallery.js");
+    assert!(js_function_body(&gallery, "gallerySmartGroups").contains("GalleryDateCore.buckets(clips)"));
+    assert!(!gallery.contains("Earlier this week"));
+}
+
+#[test]
+fn gallery_quick_filters_combine_and_empty_states_offer_recovery() {
+    let html = index_html();
+    for required in [
+        "class=\"gallery-filter-chips\" role=\"group\" aria-label=\"Filter clips\"",
+        "data-filter=\"favorite\" type=\"button\" aria-pressed=\"false\"",
+        "data-filter=\"marked\" type=\"button\" aria-pressed=\"false\"",
+        "aria-label=\"Search clips\"",
+    ] {
+        assert!(html.contains(required), "missing {required}");
+    }
+    assert!(!html.contains("champions"), "search copy must stay game-neutral");
+    let gallery = read_ui_js("library-gallery.js");
+    let main = read_ui_js("main.js");
+    assert!(main.contains("setGalleryQuickFilter(chip.dataset.filter)"));
+    let apply = js_function_body(&gallery, "setGalleryQuickFilter");
+    assert!(apply.contains("GallerySearchCore.applyQuickChip(galleryFilters, chip)"));
+    let clear = js_function_body(&gallery, "clearGalleryFilters");
+    for required in [
+        "GallerySearchCore.initialQuickFilters()",
+        "gallerySearchToken = null",
+        "input.value = \"\"",
+    ] {
+        assert!(clear.contains(required), "clearGalleryFilters must reset {required}");
+    }
+    let render = js_function_body(&gallery, "renderClips");
+    assert!(render.contains("GallerySearchCore.describeQuickFilters(galleryFilters"));
+    assert!(render.contains("id: \"gallery-clear-filters\""));
+    let cloud = js_function_body(&gallery, "renderCloudClips");
+    assert!(cloud.contains("onAction: openCloudSettings"));
+    assert!(read_ui_js("settings.js").contains("function openCloudSettings()"));
+}
+
+#[test]
+fn gallery_cards_are_keyboard_reachable_with_one_roving_tab_stop() {
+    let html = index_html();
+    let nav = html.find("src=\"gallery-nav-core.js\"").expect("nav core script");
+    assert!(nav < html.find("src=\"app-core.js\"").unwrap());
+    let cards = read_ui_js("library-cards.js");
+    let gallery = read_ui_js("library-gallery.js");
+    let library = read_ui_js("library.js");
+    for source in [js_function_body(&cards, "clipCard"), js_function_body(&cards, "cloudClipCard"), js_function_body(&library, "groupCard")] {
+        assert!(source.contains("tabIndex = -1"), "cards join the roving tab stop, not the tab sequence");
+        assert!(source.contains("dataset.cardKey"), "cards carry a stable key so focus survives re-render");
+    }
+    let clip_card = js_function_body(&cards, "clipCard");
+    assert!(clip_card.contains("setAttribute(\"role\", \"button\")"));
+    assert!(clip_card.contains("GalleryCardCore.ariaLabel("));
+    assert!(clip_card.contains("fav.tabIndex = -1"), "the star stays out of the tab sequence");
+    assert!(!clip_card.contains("card-del"), "no hover trash beside the favorite star");
+    assert!(clip_card.contains("if (kind !== \"session\") thumb.appendChild(kindChip)"));
+    assert!(!read_ui_js("styles.css").contains(".card-del"));
+
+    let keydown = js_function_body(&gallery, "onGalleryGridKeydown");
+    for required in [
+        "ev.key === \"ContextMenu\" || (ev.key === \"F10\" && ev.shiftKey)",
+        "ev.key === \"Enter\" || ev.key === \" \"",
+        "ev.key === \"Delete\"",
+        "GalleryNavCore.isNavigationKey(ev.key)",
+        "GalleryNavCore.move(rects",
+    ] {
+        assert!(keydown.contains(required), "grid keydown must handle {required}");
+    }
+    let delete = js_function_body(&gallery, "deleteFocusedGalleryCard");
+    assert!(delete.contains("deleteClip(card.dataset.clipPath)"), "Delete reuses the confirm-dialog path");
+    assert!(delete.contains("bulkDeleteSelected()"));
+    assert!(gallery.contains("grid.addEventListener(\"keydown\", onGalleryGridKeydown)"));
+    assert!(js_function_body(&gallery, "renderClips").contains("finishGalleryRender(root)"));
+}
+
+#[test]
+fn gallery_toolbar_wraps_and_names_arrange_by() {
+    let html = index_html();
+    assert!(html.contains("<span>Arrange by</span>"));
+    assert!(!html.contains("Group: "), "\"Group\" is reserved for user compilations");
+    assert!(html.contains("<span>Sort</span>"));
+    let css = styles_css();
+    for selector in [".gallery-head", ".gallery-filter-row", ".gallery-filter-actions"] {
+        assert_eq!(
+            css_decl_value(css_rule_body(&css, selector), "flex-wrap"),
+            Some("wrap"),
+            "{selector} must wrap instead of clipping at the 960px minimum width"
+        );
+    }
+    let search = css_rule_body(&css, ".gallery-search");
+    assert!(search.contains("flex: 1 1 200px") && search.contains("min-width: 0"));
+}
+
+#[test]
+fn bulk_bar_offers_organize_actions_with_delete_last() {
+    let html = index_html();
+    let bar_start = html.find("id=\"gallery-bulk-bar\"").expect("bulk bar");
+    let bar = &html[bar_start..bar_start + html[bar_start..].find("</div>").unwrap()];
+    let order: Vec<usize> = [
+        "id=\"bulk-select-all\"",
+        "id=\"bulk-clear\"",
+        "id=\"bulk-favorite\"",
+        "id=\"bulk-group\"",
+        "id=\"bulk-upload\" type=\"button\" hidden",
+        "id=\"bulk-delete\"",
+    ]
+    .iter()
+    .map(|needle| bar.find(needle).unwrap_or_else(|| panic!("bulk bar missing {needle}")))
+    .collect();
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "Delete is last, Upload before it");
+    assert!(bar.matches("class=\"g-sep\"").count() >= 2, "Delete sits behind its own separator");
+    assert!(html.contains("id=\"bulk-upload-dialog\" aria-labelledby=\"bulk-upload-title\""));
+    assert!(html.contains("id=\"group-picker-title\""));
+
+    let gallery = read_ui_js("library-gallery.js");
+    let sync = js_function_body(&gallery, "syncBulkBar");
+    assert!(sync.contains("upload.hidden = !cloudConnected()"), "Upload only while Cloud is connected");
+    assert!(js_function_body(&gallery, "bulkToggleFavorite").contains("invoke(\"set_clip_favorite\""));
+    let bulk_upload = js_function_body(&gallery, "submitBulkUpload");
+    assert!(bulk_upload.contains("uploadClipToCloud(clip,"));
+    assert!(
+        !bulk_upload.contains("audioTrackIds"),
+        "bulk uploads leave the audio selection to the backend: the saved Review choice, or the untouched file"
+    );
+    assert!(
+        bulk_upload.contains("const expectedAccount = cloudAccountIdentity();")
+            && bulk_upload.contains("if (accountKey !== cloudAccountKey())")
+            && bulk_upload.contains("expectedAccount,"),
+        "a bulk upload stays bound to the account it was confirmed for"
+    );
+    let cloud = read_ui_js("cloud.js");
+    let upload = js_function_body(&cloud, "uploadClipToCloud");
+    assert!(
+        upload.contains("const expectedAccount = request.expectedAccount || cloudAccountIdentity();")
+            && upload.contains("if (accountKey !== cloudAccountKey()) return;\n  setDeckStatus")
+            && upload.contains("expectedAccount,\n      },"),
+        "every upload names the account it was confirmed for"
+    );
+    let library = read_ui_js("library.js");
+    assert!(js_function_body(&library, "submitGalleryGroupPicker").contains("invoke(\"add_to_group\""));
+    assert!(js_function_body(&library, "submitGroupPicker").contains("if (groupPickerClips) return submitGalleryGroupPicker()"));
+    let main = read_ui_js("main.js");
+    for wire in ["$(\"bulk-favorite\")", "$(\"bulk-group\")", "$(\"bulk-upload\")"] {
+        assert!(main.contains(wire), "main.js must wire {wire}");
+    }
+    let css = styles_css();
+    let rule = css_rule_body(&css, ".gallery-bulk-bar {");
+    assert!(!rule.contains("border-left"), "the bulk bar must not use a side-stripe accent");
+    let rs = read_ui_js("../src/library/groups.rs");
+    assert!(rs.contains("pub async fn add_to_group"));
+    assert!(read_ui_js("../src/app/setup.rs").contains("crate::library::groups::add_to_group"));
+}
+
+#[test]
+fn clip_context_menu_is_grouped_labelled_and_keyboard_operable() {
+    let html = index_html();
+    let start = html.find("id=\"clip-context-menu\"").expect("context menu");
+    let menu = &html[start..start + html[start..].find("</div>\n\n").unwrap()];
+    assert!(menu.contains("role=\"menu\""));
+    assert_eq!(menu.matches("role=\"separator\"").count(), 3, "Open | Share | Organize | Delete");
+    assert_eq!(menu.matches("role=\"menuitem\"").count(), 14);
+    let at = |needle: &str| menu.find(needle).unwrap_or_else(|| panic!("menu missing {needle}"));
+    let sep: Vec<usize> = menu.match_indices("role=\"separator\"").map(|(i, _)| i).collect();
+    assert!(at("id=\"clip-menu-select\"") < at("id=\"clip-menu-play\"") && at("id=\"clip-menu-play\"") < sep[0]);
+    for share in ["clip-menu-copy-shareable", "clip-menu-copy\"", "clip-menu-upload", "clip-menu-open-cloud-page"] {
+        let position = at(&format!("id=\"{share}"));
+        assert!(sep[0] < position && position < sep[1], "{share} belongs to Share");
+    }
+    for organize in ["favorite", "add-to-group", "rename\"", "rename-file", "remove-group"] {
+        let position = at(&format!("id=\"clip-menu-{organize}"));
+        assert!(sep[1] < position && position < sep[2], "{organize} belongs to Organize");
+    }
+    assert!(sep[2] < at("id=\"clip-menu-delete\""));
+    for label in [">Copy to share<", ">Copy original file<", ">Rename title<", ">Rename file…<", ">Add to group…<"] {
+        assert!(menu.contains(label), "disambiguated label {label}");
+    }
+    assert!(!menu.contains(">Copy to clipboard<") && !menu.contains(">Copy shareable clip<"));
+
+    let gallery = read_ui_js("library-gallery.js");
+    let present = js_function_body(&gallery, "presentClipContextMenu");
+    assert!(present.contains("syncContextMenuSeparators(menu)"));
+    assert!(present.contains("clipContextKeyboardOrigin"), "keyboard-opened menus take focus");
+    assert!(js_function_body(&gallery, "hideClipContextMenu").contains("restore.focus()"));
+    let keys = js_function_body(&gallery, "onClipContextMenuKeydown");
+    for key in ["ArrowDown", "ArrowUp", "Home", "End", "Tab"] {
+        assert!(keys.contains(key), "menu keyboard handling covers {key}");
+    }
+    let main = read_ui_js("main.js");
+    assert!(main.contains("$(\"clip-context-menu\").addEventListener(\"keydown\", onClipContextMenuKeydown)"));
+    assert!(main.contains("openGalleryGroupPicker([clip])"));
+    assert!(read_ui_js("styles.css").contains(".context-menu-sep"));
+}
+
+#[test]
+fn review_overflow_menu_is_an_accessible_disclosure_that_hides_with_the_attribute() {
+    let html = index_html();
+    let css = styles_css();
+    let main = main_js();
+    let player = review_js();
+
+    let toggle_start = html.find("id=\"review-more-toggle\"").expect("overflow toggle");
+    let toggle_end = html[toggle_start..].find('>').map(|o| toggle_start + o).unwrap();
+    let toggle = &html[toggle_start..toggle_end];
+    assert!(
+        toggle.contains("aria-haspopup=\"menu\"")
+            && toggle.contains("aria-expanded=\"false\"")
+            && toggle.contains("aria-controls=\"review-more-menu\"")
+            && toggle.contains("aria-label=\"More actions\""),
+        "the overflow toggle must announce itself as a menu button"
+    );
+    assert!(
+        html.contains("id=\"review-more-menu\" class=\"context-menu review-more-menu\" role=\"menu\"")
+            && (css.contains(".review-more-menu[hidden]") || css.contains(".context-menu[hidden]")),
+        "the overflow menu must not be defeated by its own display rule"
+    );
+    assert!(
+        css.contains(".share-button") && html.contains("<span>Copy to share</span>"),
+        "Copy to share is a visible, labelled primary action"
+    );
+    for required in [
+        "function reviewMoreMenuItems(",
+        "function openReviewMoreMenu(",
+        "function closeReviewMoreMenu(",
+        "function onReviewMoreMenuKeydown(",
+        "function reviewMoreMenuOpen(",
+    ] {
+        assert!(player.contains(required), "review-player.js must define {required}");
+    }
+    assert!(
+        main.contains("if (reviewMoreMenuOpen() && !ev.target.closest(\"#review-more\")) closeReviewMoreMenu({ keepFocus: true });")
+            && main.contains("closeReviewMoreMenu({ restoreFocus: true })"),
+        "outside clicks dismiss the menu and keyboard dismissal returns focus to the toggle"
+    );
+    let transient = js_function_body(&player, "closeReviewTransientMenus");
+    for close in ["closeReviewMoreMenu();", "closeMarkerClusterMenu();", "hideMarkerTooltip();"] {
+        assert!(transient.contains(close), "transient review menus all close together: {close}");
+    }
+    for name in ["openClip", "closeReview", "suspendReviewPlayback"] {
+        assert!(
+            js_function_body(&player, name).contains("closeReviewTransientMenus();"),
+            "{name} must not leave an open overflow/cluster menu or tooltip behind to swallow the next Escape"
+        );
+    }
+}
+
+#[test]
+fn review_overflow_menu_keys_and_focus_hand_off_cleanly() {
+    let main = main_js();
+    let player = review_js();
+    // Down/Up on the toggle enter an already-open menu at the first/last item.
+    let toggle_keys = main
+        .split("$(\"review-more-toggle\").addEventListener(\"keydown\"")
+        .nth(1)
+        .and_then(|rest| rest.split("$(\"review-more-menu\").addEventListener(\"keydown\"").next())
+        .expect("toggle keydown handler");
+    assert!(
+        toggle_keys.contains("if (reviewMoreMenuOpen()) focusReviewMoreMenuItem(which);")
+            && toggle_keys.contains("ev.key === \"ArrowDown\" ? \"first\" : \"last\""),
+        "ArrowDown/ArrowUp on the toggle must not be swallowed while the menu is open"
+    );
+    assert!(js_function_body(&player, "focusReviewMoreMenuItem").contains("items[items.length - 1]?.focus()"));
+    // The menu closes in the capture phase, before an item's handler opens a modal.
+    assert!(
+        main.contains("if (ev.target.closest(\"[role=menuitem]\")) closeReviewMoreMenu({ restoreFocus: true });
+}, true);"),
+        "close the overflow menu before the item runs so Delete's confirm returns focus to the toggle"
+    );
+}
+
+#[test]
+fn a_marker_stack_plays_on_click_and_lists_its_events_on_hover() {
+    let timeline = read_ui_js("review-timeline.js");
+    let play = js_function_body(&timeline, "playTimelineMarker");
+    let touch_branch_end = play.find("return;
+  }
+  seekTo(").expect("touch branch returns before playing");
+    assert!(
+        play[touch_branch_end..].contains("seekTo(Number(button.dataset.markerTime) - MARKER_LEAD_S)")
+            && !play[touch_branch_end..].contains("openMarkerClusterMenu"),
+        "clicking a stack plays from its first event, like a single marker"
+    );
+    let bind = js_function_body(&timeline, "bindMarkerTooltips");
+    assert!(
+        bind.contains("hoverMarkerStack(marker)") && bind.contains("ev.pointerType !== \"touch\""),
+        "hovering a stack lists its events"
+    );
+    assert!(
+        bind.contains("ev.key !== \"ArrowDown\" && ev.key !== \"ArrowUp\"")
+            && bind.contains("openMarkerClusterMenu(marker);"),
+        "Down or Up on a focused stack opens the list from the keyboard"
+    );
+    let hover = js_function_body(&timeline, "hoverMarkerStack");
+    assert!(
+        hover.contains("openMarkerClusterMenu(marker, { focus: false })")
+            && hover.contains("MARKER_MENU_HOVER_OPEN_MS"),
+        "a hovered list doesn't steal focus or flash while the pointer passes"
+    );
+    assert!(
+        js_function_body(&timeline, "bindMarkerMenuHover").contains("\"pointerenter\", cancelMarkerMenuHover")
+            && js_function_body(&timeline, "leaveMarkerStack").contains("MARKER_MENU_HOVER_CLOSE_MS"),
+        "the list waits for the pointer to travel from the stack to it"
+    );
+    assert!(js_function_body(&timeline, "openMarkerClusterMenu")
+        .contains("if (focus) menu.querySelector(\"button\")?.focus();"));
+    let main = main_js();
+    assert!(
+        main.contains("closeMarkerClusterMenu({ restoreFocus: ev.detail === 0 })"),
+        "only a keyboard pick hands focus back to the stack"
+    );
+    assert!(
+        main.contains("closeMarkerClusterMenu({ restoreFocus: $(\"marker-cluster-menu\").contains(document.activeElement) })"),
+        "Escape on a hovered list leaves focus where the user had it"
+    );
+    assert!(
+        play.contains("ev?.pointerType === \"touch\" && button.classList.contains(\"marker-cluster\")")
+            && play.contains("openMarkerClusterMenu(button, { focus: false })"),
+        "touch has no hover, so a tap on a stack lists its events"
+    );
+    assert!(
+        js_function_body(&timeline, "bindTimelineButtons").contains("activate(button, ev);"),
+        "activation knows which pointer clicked"
+    );
+}
+
+#[test]
+fn open_context_menus_and_cluster_menus_own_the_keyboard() {
+    let main = main_js();
+    let gallery = read_ui_js("library-gallery.js");
+    let keys = js_function_body(&gallery, "onClipContextMenuKeydown");
+    assert!(
+        keys.matches("ev.stopPropagation();").count() >= 2,
+        "context menu keys (including Tab) must not reach the player shortcuts behind it"
+    );
+    let stop = main.find("if (!$(\"clip-context-menu\").hidden) return;").expect("guard in the review key handler");
+    let escape = main.find("hideClipContextMenu();
+      return;").expect("escape closes the context menu");
+    assert!(escape < stop, "Escape still closes the open context menu before the guard");
+    let timeline = read_ui_js("review-timeline.js");
+    let cluster = js_function_body(&timeline, "onMarkerClusterMenuKeydown");
+    assert!(
+        cluster.contains("ev.key === \"Tab\"") && cluster.contains("closeMarkerClusterMenu({ restoreFocus: true })"),
+        "Tab closes the cluster menu"
+    );
+}
+
+#[test]
+fn marker_cluster_menu_scrolls_and_truncates_instead_of_outgrowing_the_window() {
+    let css = styles_css();
+    let menu = css_rule_body(&css, ".marker-cluster-menu {
+  display: grid;");
+    assert!(menu.contains("max-height: min(260px, 50vh)") && menu.contains("overflow-y: auto"));
+    let item = css_rule_body(&css, ".marker-cluster-menu button");
+    assert!(item.contains("text-overflow: ellipsis") && item.contains("overflow: hidden"));
+    let timeline = read_ui_js("review-timeline.js");
+    let place = js_function_body(&timeline, "placeOverTimeline");
+    assert!(
+        place.find("el.style.left = \"0px\"").expect("reset") < place.find("el.offsetWidth").expect("measure"),
+        "reset `left` before measuring so a tooltip near the right edge is not shrink-wrapped"
+    );
+    let open = js_function_body(&timeline, "openMarkerClusterMenu");
+    assert!(open.contains("item.title = text") && open.contains("aria-label"), "truncated rows keep the full text");
+}
+
+#[test]
+fn trim_mode_frames_the_marker_and_escape_leaves_it_before_closing_the_clip() {
+    let main = main_js();
+    let timeline = read_ui_js("review-timeline.js");
+    let enter = js_function_body(&timeline, "setSimpleTrimMode");
+
+    assert!(
+        enter.contains("PlayerCore.trimEntryRange({")
+            && enter.contains("activeMarkerS: markerFraming ? selectedGameEventTime : null")
+            && enter.contains("PlayerCore.trimEntryWithBound({")
+            && enter.contains("remembered: rememberedTrim")
+            && enter.contains("rememberedTrim = "),
+        "entering Trim frames the active marker or playhead and leaving remembers the range"
+    );
+    assert!(
+        main.contains("if (simpleTrimMode) setSimpleTrimMode(false);\n      else closeReview();"),
+        "the first Escape only leaves Trim mode; the next one closes the clip"
+    );
+    assert!(
+        main.contains("setSimpleTrimMode(true, { framing: \"playhead\", bound: \"in\" })")
+            && main.contains("setSimpleTrimMode(true, { framing: \"playhead\", bound: \"out\" })"),
+        "the I/O keys frame the playhead and apply their bound before zooming, not the nearest marker"
+    );
+    let review = review_js();
+    for forgotten_in in ["openClip", "closeReview", "suspendReviewPlayback"] {
+        let body = js_function_body(&review, forgotten_in);
+        assert!(
+            body.contains("forgetRememberedTrim();"),
+            "{forgotten_in} must drop a remembered Trim range so it never leaks into another clip"
+        );
+    }
+}
+
+#[test]
+fn timeline_markers_show_tooltips_and_cluster_when_they_would_overlap() {
+    let html = index_html();
+    let css = styles_css();
+    let timeline = read_ui_js("review-timeline.js");
+
+    let ruler = html.find("id=\"ruler\"").expect("ruler");
+    let tooltip = html.find("id=\"marker-tooltip\"").expect("marker tooltip");
+    let menu = html.find("id=\"marker-cluster-menu\"").expect("cluster menu");
+    let timeline_main_end = html[ruler..].find("</div>").map(|o| ruler + o).unwrap();
+    assert!(
+        ruler < tooltip && tooltip < menu && timeline_main_end < tooltip + 1,
+        "the tooltip and cluster menu sit after the ruler inside the timeline stack"
+    );
+    assert!(
+        html.contains("id=\"marker-tooltip\" class=\"marker-tooltip\" role=\"presentation\" aria-hidden=\"true\"")
+            && html.contains("role=\"menu\" aria-label=\"Markers at this time\""),
+        "the tooltip is decorative (labels carry the accessible name) and the cluster list is a menu"
+    );
+    let render = js_function_body(&timeline, "renderMarkers");
+    assert!(
+        render.contains("PlayerCore.clusterTimelineMarkers(")
+            && render.contains("marker-badge")
+            && render.contains("aria-haspopup"),
+        "markers render from clusters with a count badge and an openable list"
+    );
+    assert!(
+        timeline.contains("function bindMarkerTooltips(")
+            && timeline.contains("layer.addEventListener(\"pointerover\"")
+            && timeline.contains("layer.addEventListener(\"focusin\""),
+        "tooltips show for both pointer hover and keyboard focus"
+    );
+    assert!(
+        js_function_body(&timeline, "bindTimelineButtons")
+            .contains("selector !== \".marker\" && !button.title"),
+        "markers use the custom tooltip, not a second native title"
+    );
+    assert!(
+        css.contains(".marker:focus-visible") && css.contains(".marker-badge"),
+        "focused markers and the count badge are styled"
+    );
+}
+
+#[test]
+fn help_dialog_has_a_visible_trigger_and_a_proper_heading_outline() {
+    let html = index_html();
+    let css = styles_css();
+
+    assert!(
+        html.contains("id=\"keys-open\"")
+            && html.contains("title=\"Keyboard shortcuts (?)\"")
+            && html.contains("aria-haspopup=\"dialog\""),
+        "keyboard help needs a visible button, not just the ? shortcut"
+    );
+    let dialog_start = html.find("id=\"keys-dialog\"").expect("keys dialog");
+    let dialog_end = html[dialog_start..].find("</dialog>").map(|o| dialog_start + o).unwrap();
+    let dialog = &html[dialog_start..dialog_end];
+    assert!(
+        dialog.contains("aria-labelledby=\"keys-title\"")
+            && dialog.contains("<h2 id=\"keys-title\">Keyboard shortcuts</h2>")
+            && !dialog.contains("<h4")
+            && dialog.matches("<h3>").count() == 4,
+        "the help dialog is an h2 with h3 sections, no skipped levels"
+    );
+    assert!(
+        css.contains(".keys-head h2") && css.contains(".keys-grid h3"),
+        "the heading selectors must follow the markup"
+    );
+    assert!(
+        main_js().contains("$(\"keys-open\").addEventListener(\"click\", () => $(\"keys-dialog\").showModal());"),
+        "the button opens the same dialog as the ? key"
+    );
+}
+
+#[test]
+fn export_result_row_offers_next_steps_and_upload_only_when_connected() {
+    let clips = read_ui_js("review-clips.js");
+    let body = js_function_body(&clips, "showExportResult");
+    assert!(
+        body.contains("PlayerCore.exportSuccessText(exportedClip.duration_s)")
+            && body.contains("label: \"Copy to share\"")
+            && body.contains("label: \"Show in folder\"")
+            && body.contains("...(cloudConnected() ? [{ label: \"Upload\"")
+            && body.contains("EXPORT_RESULT_MS"),
+        "the result line reports the new length and lists Copy to share, Show in folder and (when connected) Upload"
+    );
+    let app_core = read_ui_js("app-core.js");
+    assert!(
+        js_function_body(&app_core, "setDeckStatus").contains("setDeckResultActions([]);"),
+        "any later status must retire the result actions"
+    );
+    assert!(
+        styles_css().contains(".deck-result-actions[hidden] { display: none; }"),
+        "the result row must respect the hidden attribute"
+    );
+}
+
+#[test]
+fn settings_shell_is_fixed_height_with_six_merged_tabs() {
+    let html = index_html();
+    let css = styles_css();
+    let settings_js = read_ui_js("settings.js");
+
+    // F28: six tabs; Hotkeys, Misc and Cloud now live inside other panels.
+    let nav_start = html.find("id=\"settings-tabs\"").expect("settings tabs");
+    let nav = &html[nav_start..nav_start + html[nav_start..].find("</nav>").unwrap()];
+    assert_eq!(nav.matches("role=\"tab\"").count(), 6, "settings must keep six tabs");
+    for gone in ["settings-tab-hotkeys", "settings-tab-misc", "settings-tab-cloud"] {
+        assert!(!html.contains(gone), "{gone} was merged into another tab");
+    }
+    let panel = |name: &str| {
+        let start = html
+            .find(&format!("id=\"settings-panel-{name}\""))
+            .expect("settings panel");
+        let end = html[start..]
+            .find("<div class=\"settings-section")
+            .map_or(html.len(), |offset| start + offset);
+        &html[start..end]
+    };
+    assert!(panel("capture").contains("id=\"set-hotkey\""), "Hotkeys live in Capture");
+    assert!(panel("capture").contains("id=\"set-bookmark-hotkey\""));
+    assert!(panel("general").contains("id=\"play-first-run-wizard\""), "wizard replay lives in General");
+    assert!(panel("storage").contains("id=\"cloud-connect\""), "Cloud lives in Storage & cloud");
+    assert!(panel("storage").contains("id=\"settings-group-cloud\""));
+    assert!(
+        settings_js.contains("openSettingsTab(\"settings-tab-storage\", { scrollTo: \"settings-group-cloud\" })"),
+        "openCloudSettings must land on the Cloud group"
+    );
+
+    // F17: the shell has a fixed height (not max-height) so the tab bar never jumps.
+    let shell = css_rule_body(&css, ".settings-popup-shell {");
+    assert!(css_decl_value(shell, "height").is_some_and(|value| value.starts_with("min(720px")));
+    assert!(css_decl_value(shell, "max-height").is_none());
+    assert!(
+        read_ui_js("main.js").contains("document.querySelector(\"#settings-page .settings-body\").scrollTop = 0"),
+        "switching tabs must reset the body scroll"
+    );
+
+    // F40: the discard warning carries urgency with weight and an icon, not a glow.
+    let warning = css_rule_body(&css, ".settings-discard-warning {");
+    assert!(css_decl_value(warning, "text-shadow").is_none());
+    assert!(css.contains(".settings-discard-warning::before"));
+}
+
+#[test]
+fn compact_review_layout_keeps_the_picture_large_at_the_minimum_window() {
+    let css = styles_css();
+    let narrow = &css[css.find("@media (max-width: 980px) {\n  .review-body {").expect("980px review block")..];
+    let narrow = &narrow[..narrow.find("\n.stage-frame {").expect("end of 980px block")];
+    // The events strip is sized to its cards (capped), with the title beside them.
+    assert!(narrow.contains("grid-template-rows: minmax(0, 1fr) minmax(0, auto)"));
+    assert!(!narrow.contains("minmax(112px, 22vh)"), "the strip must not reserve a fixed 22vh");
+    assert!(narrow.contains("grid-template-columns: auto minmax(0, 1fr)"), "title and cards share one row");
+    assert!(narrow.contains("max-height: max(112px, 22vh)"));
+    // The transport tightens up at a small picture so it stays a single row.
+    let compact = &css[css.find("@container stage (max-width: 520px)").expect("compact transport query")..];
+    let compact = &compact[..compact.find("\n}\n").unwrap()];
+    assert!(compact.contains(".transport button { width: 30px; height: 30px; padding: 6px; }"));
+    assert!(compact.contains("#rate-select { width: 64px;"));
+}
+
+#[test]
+fn every_id_styled_modal_shares_the_dialog_chrome_and_scrim() {
+    let html = index_html();
+    let css = styles_css();
+    // Dialogs styled by class carry a `class=`; the rest must be in the shared
+    // `#id, ... { width; border; background }` and `::backdrop` lists, or the
+    // browser draws a raw UA dialog with a black backdrop.
+    let mut checked = 0;
+    for chunk in html.split("<dialog id=\"").skip(1) {
+        let id = chunk.split('"').next().unwrap();
+        let tag = chunk.split('>').next().unwrap();
+        if tag.contains("class=") {
+            continue;
+        }
+        checked += 1;
+        assert!(css.contains(&format!("#{id},
+")) || css.contains(&format!("#{id} {{")), "#{id} needs the shared dialog chrome");
+        assert!(css.contains(&format!("#{id}::backdrop")), "#{id} needs the shared dialog scrim");
+    }
+    assert!(checked >= 10, "the dialog scan found the id-styled dialogs");
+    assert!(css.contains("#bulk-upload-dialog,
+"), "the bulk upload dialog is in the shared chrome list");
+}
+
+#[test]
+fn danger_text_hovers_keep_readable_text_on_their_tint() {
+    let css = styles_css();
+    for selector in [".context-menu button.danger-text:hover", ".gallery-bulk-bar button.danger-text:hover"] {
+        let body = css_rule_body(&css, selector);
+        assert!(body.contains("color: var(--text)"), "{selector} must not stay red on its red tint");
+    }
+}
+
+#[test]
+fn flex_and_grid_display_rules_do_not_defeat_the_hidden_attribute() {
+    let css = styles_css();
+    assert!(css.contains(".inline-icon-button[hidden] { display: none; }"));
+    assert!(css.contains(".region-box[hidden] { display: none; }"));
+    let player = review_js();
+    assert!(
+        js_function_body(&player, "beginClipRename").contains("if (activeGroup()) return;"),
+        "a group review has no single title to rename"
+    );
+    assert!(!css.contains("#marker-count"), "the dead #marker-count rule is gone");
+}
+
+#[test]
+fn bulk_selection_tracks_filters_and_favorite_runs_once_with_real_errors() {
+    let gallery = read_ui_js("library-gallery.js");
+    let render = js_function_body(&gallery, "renderClips");
+    assert!(
+        render.contains("GalleryWindowCore.pruneSelection(selectedClipPaths, filtered)"),
+        "a filter/search change must drop selected clips the gallery no longer shows"
+    );
+    let favorite = js_function_body(&gallery, "bulkToggleFavorite");
+    assert!(
+        favorite.contains("if (bulkFavoriteRunning) return;")
+            && favorite.contains("$(\"bulk-favorite\").disabled = true;")
+            && favorite.contains("failures.push(`${clip.name || clip.path}: ${String(e)}`)")
+            && favorite.contains("setError(failures.join("),
+        "bulk favorite is single-flight and keeps each clip's raw error as Details"
+    );
+    let delete_focus = js_function_body(&gallery, "deleteFocusedGalleryCard");
+    assert!(
+        delete_focus.contains("GalleryNavCore.nearestOrder(cards.length, index)")
+            && delete_focus.contains("|| galleryCards(root)[0]"),
+        "focus falls back to the nearest remaining card, never the body"
+    );
+    assert!(
+        gallery.contains("search: gallerySearch,"),
+        "the empty state describes the committed search, not an uncommitted draft"
+    );
+    let library = read_ui_js("library.js");
+    let submit = js_function_body(&library, "submitGalleryGroupPicker");
+    let add = submit.find("invoke(\"add_to_group\"").expect("add_to_group");
+    let refresh = submit.find("await refresh()").expect("refresh");
+    assert!(
+        submit[refresh..].contains("setError(String(error))") && !submit[add..refresh].contains("await refresh"),
+        "a refresh failure after the dialog closed is an app error, not a write into the closed dialog"
+    );
+    assert!(
+        library.contains("$(\"error-detail\").textContent\n        || $(\"error\").textContent"),
+        "the group picker shows the raw detail, not the generic toast line"
+    );
+}
+
+#[test]
+fn pointer_dismissal_and_rename_escape_do_not_steal_focus_or_close_the_clip() {
+    let main = main_js();
+    let player = review_js();
+    assert!(
+        main.contains("closeReviewMoreMenu({ keepFocus: true })")
+            && js_function_body(&player, "closeReviewMoreMenu").contains("!keepFocus &&"),
+        "clicking the video dismisses the overflow menu without returning focus to the toggle"
+    );
+    let escape = main
+        .split("if (ev.code === \"Escape\") {")
+        .nth(1)
+        .expect("escape block in the review key handler");
+    let rename = escape.find("closest(\"#clip-title-edit\")").expect("rename guard");
+    let context = escape.find("$(\"clip-context-menu\").hidden").expect("context menu guard");
+    assert!(
+        rename < context && escape[rename..context].contains("cancelClipRename();"),
+        "Escape inside the inline rename cancels the rename before anything else handles it"
+    );
+}
+
+#[test]
+fn search_focus_ring_wraps_the_whole_field() {
+    let css = styles_css();
+    // The visible control is the bordered field (icon + tokens + input), so the
+    // keyboard ring must outline it rather than the borderless inner input.
+    assert_eq!(
+        css_decl_value(
+            css_rule_body(&css, ".gallery-search-field input:focus-visible"),
+            "outline"
+        ),
+        Some("none")
+    );
+    let field = css_rule_body(&css, ".gallery-search-field:has(input:focus-visible)");
+    assert_eq!(css_decl_value(field, "outline"), Some("2px solid var(--accent)"));
+}
+
+#[test]
+fn changed_setting_highlight_is_evenly_inset_and_paint_only() {
+    let css = styles_css();
+    // Rows with vertical-only padding paint the highlight on a pseudo-element
+    // that extends past the text by the same 16px as the vertical padding.
+    let pseudo = css_rule_body(&css, ".setting-row::before");
+    assert_eq!(css_decl_value(pseudo, "inset"), Some("0 -16px -1px"));
+    assert_eq!(css_decl_value(pseudo, "opacity"), Some("0"));
+    assert_eq!(
+        css_decl_value(css_rule_body(&css, ".setting-row.compact::before"), "inset-inline"),
+        Some("-12px")
+    );
+    assert_eq!(
+        css_decl_value(css_rule_body(&css, ".setting-row.setting-changed::before"), "opacity"),
+        Some("1")
+    );
+    // Toggling the changed state must not change geometry (see the perf guard
+    // in glows_and_meters_avoid_per_frame_layout_and_paint).
+    let row = css_rule_body(&css, ".setting-row.setting-changed");
+    for property in ["padding", "padding-inline", "margin", "margin-inline", "inset"] {
+        assert_eq!(css_decl_value(row, property), None, "{property} would relayout the row");
+    }
+}
+
+#[test]
+fn app_status_floats_over_content_clear_of_each_views_controls() {
+    use boa_engine::{Context, Source};
+
+    // Toasts used to take their own grid row, so every message pushed the
+    // whole view up. They now overlay the content cell and JS picks an anchor
+    // that keeps them off the active view's controls.
+    let css = styles_css();
+    let status = css_rule_body(&css, ".app-status {");
+    assert_eq!(css_decl_value(status, "grid-area"), Some("1 / 2"));
+    assert_eq!(css_decl_value(status, "pointer-events"), Some("none"));
+    assert!(css_rule_body(&css, ".app-status > *").contains("pointer-events: auto"));
+    assert!(css_rule_body(&css, ".app-status[data-anchor=\"top\"]").contains("align-self: start"));
+
+    let mut ctx = Context::default();
+    ctx.eval(Source::from_bytes(read_ui_js("feedback.js").as_bytes()))
+        .expect("eval feedback.js");
+    let out = ctx
+        .eval(Source::from_bytes(
+            br#"JSON.stringify([
+                // Gallery: sit 8px above the pagination bar.
+                appStatusPlacement({ mainTop: 32, mainBottom: 760, paginationTop: 716 }),
+                // Review: tuck under the header, off the transport and timeline.
+                appStatusPlacement({ mainTop: 32, mainBottom: 760, reviewHeadBottom: 100, paginationTop: 716 }),
+                // Settings popup open: bottom gutter, whatever is behind it.
+                appStatusPlacement({ mainTop: 32, mainBottom: 760, settingsOpen: true, reviewHeadBottom: 100 }),
+                // Nothing measurable (empty library, first paint).
+                appStatusPlacement({ mainTop: 32, mainBottom: 760 }),
+            ])"#,
+        ))
+        .expect("eval placement")
+        .as_string()
+        .expect("json string")
+        .to_std_string_escaped();
+    assert_eq!(
+        out,
+        r#"[{"anchor":"bottom","offset":52},{"anchor":"top","offset":76},{"anchor":"bottom","offset":12},{"anchor":"bottom","offset":12}]"#
+    );
 }

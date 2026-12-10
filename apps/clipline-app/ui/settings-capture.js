@@ -42,7 +42,7 @@ function renderCaptureTargetSelect() {
   }
   const region = document.createElement("option");
   region.value = "display_region";
-  region.textContent = "SET REGION";
+  region.textContent = "Set region";
   select.appendChild(region);
   select.value = Array.from(select.options).some((option) => option.value === desired)
     ? desired
@@ -302,20 +302,20 @@ function renderPlaybackSourceRows(sources = null) {
 function addPlaybackSource() {
   const sources = readPlaybackSourceRows();
   if (sources.length >= MAX_PLAYBACK_SOURCES) {
-    $("error").textContent = `You can add up to ${MAX_PLAYBACK_SOURCES} playback sources.`;
+    setError(`You can add up to ${MAX_PLAYBACK_SOURCES} playback sources.`);
     return;
   }
   if (sources.some((source) => !source.device_id)) {
-    $("error").textContent = "Choose a specific output device before adding another source.";
+    setError("Choose a specific output device before adding another source.");
     return;
   }
   const used = new Set(sources.map((source) => source.device_id));
   const device = audioDevices.outputs.find((candidate) => !used.has(candidate.id));
   if (!device) {
-    $("error").textContent = "No additional playback devices are available.";
+    setError("No additional playback devices are available.");
     return;
   }
-  $("error").textContent = "";
+  clearError();
   sources.push({ device_id: device.id, label: device.name, volume: 1 });
   renderPlaybackSourceRows(sources);
   syncAudioFields();
@@ -464,18 +464,23 @@ function stopMicTestUi(message = "stopped") {
 }
 
 function stopMicTest() {
-  const error = $(micTestSurface === "first-run" ? "first-run-error" : "error");
+  const surface = micTestSurface;
   stopMicTestUi("stopped");
   micTestCommand = micTestCommand
     .then(() => invoke("stop_microphone_test"))
-    .catch((e) => { error.textContent = e; });
+    .catch((e) => showMicTestError(surface, e));
   return micTestCommand;
+}
+
+function showMicTestError(surface, raw) {
+  if (surface === "first-run") $("first-run-error").textContent = raw;
+  else if (raw) setError(raw, { message: "Clipline couldn’t test the microphone." });
+  else clearError();
 }
 
 async function testMic(surface = "settings") {
   surface = surface === "first-run" ? "first-run" : "settings";
-  const error = $(surface === "first-run" ? "first-run-error" : "error");
-  error.textContent = "";
+  showMicTestError(surface, "");
   if (micTestRunning) {
     await stopMicTest();
     return;
@@ -518,7 +523,7 @@ async function testMic(surface = "settings") {
       return;
     }
     stopMicTestUi("error");
-    error.textContent = e;
+    showMicTestError(surface, e);
   }
 }
 
@@ -527,40 +532,51 @@ function updateCaptureStatus() {
     activeDetectedGame && activeDetectedGame.active
       ? `Game: ${activeDetectedGame.name}`
       : fallbackCaptureSourceLabel(currentSettings || { capture_mode: "primary_monitor" });
-  let bufferReadyTitle = activeEncoderLabel
-    ? `Replay buffer ready · ${activeEncoderLabel}`
-    : "Replay buffer ready";
   renderRailGame();
   $("rail-status").classList.toggle("stopped", !fullSessionRecordingActive || storageQuotaBlocked);
   $("rail-status").classList.toggle("blocked", storageQuotaBlocked);
   $("rail-status").setAttribute("aria-pressed", String(fullSessionRecordingActive));
-  $("rail-status").setAttribute("aria-disabled", String(storageQuotaBlocked));
   $("rail-status").title = storageQuotaBlocked
-    ? "Recording disabled — storage quota full"
+    ? "Manage storage quota"
     : fullSessionRecordingActive
-      ? "Stop recording"
-      : `Start ${source} recording`;
-  $("rail-status-text").textContent = storageQuotaBlocked
-    ? "Full"
-    : fullSessionRecordingActive
-      ? "Rec"
-      : "Record";
+      ? "Stop full-session recording"
+      : "Start full-session recording";
+  $("rail-status-text").textContent = fullSessionRecordingActive ? "Rec" : "Record";
   $("rail-dot").className = `dot${fullSessionRecordingActive ? " on" : ""}`;
 
-  $("rail-game").classList.toggle("active", recordingActive && !storageQuotaBlocked);
-  $("rail-game").classList.toggle("stopped", !recordingRequested || storageQuotaBlocked);
-  $("rail-game").classList.toggle("waiting", recorderWaitingForGame);
-  $("rail-game").classList.toggle("blocked", storageQuotaBlocked);
-  $("rail-game").setAttribute("aria-pressed", String(recordingRequested));
-  $("rail-game").setAttribute("aria-disabled", String(storageQuotaBlocked));
-  $("rail-game").title = storageQuotaBlocked
-    ? "Replay buffer disabled — storage quota full"
-    : recordingActive
-      ? bufferReadyTitle
-      : recorderWaitingForGame
-        ? "Stop waiting for a game"
-        : `Start ${source} replay buffer`;
-  $("rail-game").setAttribute("aria-label", $("rail-game").title);
+  const game = $("rail-game");
+  const state = storageQuotaBlocked ? "blocked"
+    : recordingActive ? "live" : recorderWaitingForGame ? "waiting" : "off";
+  // The rail fits one short word; the full phrase goes to the tooltip, the
+  // button's aria-label, and the status region's visually hidden prefix.
+  const shortLabel = { blocked: "Disk full", live: "Live", waiting: "Waiting", off: "Off" }[state];
+  const fullLabel = {
+    blocked: "Replay buffer stopped: disk full",
+    live: "Replay buffer live",
+    waiting: "Replay buffer waiting for a game",
+    off: "Replay buffer off",
+  }[state];
+  const duration = Number(currentSettings?.replay_window_s);
+  const length = state === "live" && duration > 0 ? `${duration} s` : "";
+  const bufferState = $("rail-buffer-state");
+  const bufferLabel = $("rail-buffer-label");
+  if (bufferLabel.textContent !== shortLabel) bufferLabel.textContent = shortLabel;
+  bufferState.dataset.state = state;
+  bufferState.title = state === "live" && activeEncoderLabel
+    ? `${fullLabel}${length ? ` · ${length}` : ""} · ${activeEncoderLabel}`
+    : fullLabel;
+  $("rail-buffer-length").textContent = length;
+  $("rail-buffer-length").hidden = !length;
+  game.classList.toggle("active", state === "live");
+  game.classList.toggle("stopped", state === "off" || state === "blocked");
+  game.classList.toggle("waiting", state === "waiting");
+  game.classList.toggle("blocked", state === "blocked");
+  game.setAttribute("aria-pressed", String(recordingRequested));
+  game.setAttribute("aria-label", `${fullLabel}${length ? `, ${duration} seconds` : ""}`);
+  game.title = storageQuotaBlocked
+    ? "Manage storage quota"
+    : state === "waiting" ? "Stop waiting for a game"
+    : recordingRequested ? "Stop replay buffer" : `Start replay buffer · ${source}`;
   $("rail-save").disabled = storageQuotaBlocked || !recordingActive;
 }
 
@@ -606,7 +622,7 @@ async function toggleRecording() {
     }
     updateCaptureStatus();
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   } finally {
     $("rail-game").disabled = false;
   }
@@ -624,7 +640,7 @@ async function toggleSessionRecording() {
     fullSessionRecordingActive = Boolean(requested);
     updateCaptureStatus();
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   } finally {
     $("rail-status").disabled = false;
   }
@@ -700,12 +716,6 @@ function focusHotkeyRecorder(field) {
   return false;
 }
 
-function hotkeyCapturePauseErrorTarget() {
-  const firstRun = $("first-run-setup");
-  if (firstRun && !firstRun.hidden) return $("first-run-error");
-  return $("error");
-}
-
 var hotkeyCapturePauseChain = Promise.resolve();
 var lastSentHotkeyCapturePause = false;
 
@@ -722,8 +732,9 @@ function syncHotkeyCapturePause() {
     )
     .then(flushHotkeyCapturePause)
     .catch((error) => {
-      const node = hotkeyCapturePauseErrorTarget();
-      if (node) node.textContent = String(error);
+      const firstRun = $("first-run-setup");
+      if (firstRun && !firstRun.hidden) $("first-run-error").textContent = String(error);
+      else setError(error, { message: "Clipline couldn’t update the recording shortcuts." });
     });
 }
 
@@ -840,7 +851,7 @@ async function loadDisplays(lifecycleWork = captureForegroundWork()) {
   } catch (e) {
     if (!isForegroundWorkCurrent(lifecycleWork)) return false;
     $("region-display-label").textContent = "display list unavailable";
-    $("error").textContent = e;
+    setError(e);
     return true;
   }
 }
@@ -887,7 +898,7 @@ async function loadAudioDevices(lifecycleWork = captureForegroundWork()) {
     return true;
   } catch (e) {
     if (!isForegroundWorkCurrent(lifecycleWork)) return false;
-    $("error").textContent = e;
+    setError(e);
     return true;
   }
 }

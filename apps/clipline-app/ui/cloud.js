@@ -11,9 +11,8 @@ function fillCloudSettings(cloud) {
   $("cloud-host-url").value = connected ? "" : cloud.host_url || "";
   $("cloud-username").value = connected ? "" : cloud.connected_username || "";
   $("cloud-password").value = "";
-  $("cloud-default-visibility").value = cloud.default_visibility || "private";
+  $("cloud-default-visibility").value = cloud.default_visibility || DEFAULT_UPLOAD_VISIBILITY;
   $("cloud-delete-local-after-upload").checked = !!cloud.delete_local_after_upload;
-  $("cloud-auto-upload-rules").checked = false;
   syncCloudHttpWarning();
   const displayName = cloudDisplayName(cloud);
   $("cloud-connection-status").textContent = connected
@@ -151,11 +150,11 @@ async function loadRailProfileAvatar(
 }
 
 async function openRailProfile() {
-  $("error").textContent = "";
+  clearError();
   try {
     await invoke("open_cloud_user_profile");
   } catch (e) {
-    $("error").textContent = String(e);
+    setError(String(e));
   }
 }
 
@@ -187,9 +186,8 @@ function readCloudSettings() {
     : defaultCloudSettings();
   return {
     ...existing,
-    default_visibility: $("cloud-default-visibility").value || "private",
+    default_visibility: $("cloud-default-visibility").value || DEFAULT_UPLOAD_VISIBILITY,
     delete_local_after_upload: $("cloud-delete-local-after-upload").checked,
-    auto_upload_rules: false,
     uploads: { ...(existing.uploads || {}) },
   };
 }
@@ -297,6 +295,16 @@ function cloudAccountKey() {
   return CloudCore.accountKey(cloudSettings());
 }
 
+/** The connected account, as an upload names the account it was confirmed for. */
+function cloudAccountIdentity() {
+  const cloud = cloudSettings();
+  return {
+    host_url: cloud.host_url || "",
+    connected_user_id: cloud.connected_user_id || null,
+    credential_target: cloud.credential_target || null,
+  };
+}
+
 function resetCloudClipsCache() {
   if (deckStatusAccountKey && deckStatusAccountKey !== cloudAccountKey()) setDeckStatus("");
   cloudClipsRequestGate.invalidate();
@@ -381,8 +389,8 @@ async function openCloudClipUrl(entry) {
   try {
     await invoke("open_cloud_clip", { remoteClipId: entry.remote_clip_id });
   } catch (e) {
-    $("error").textContent = String(e);
-    setDeckStatus("could not open cloud clip", { transient: true });
+    setError(String(e));
+    setDeckStatus("Couldn’t open cloud clip", { transient: true });
   }
 }
 
@@ -402,7 +410,7 @@ async function openCloudEntryInApp(entry) {
   if (!lifecycleWork) return;
   const accountKey = cloudAccountKey();
   const isCurrent = () => generation === reviewOpenGeneration && accountKey === cloudAccountKey();
-  setNotice("downloading cloud clip…");
+  setNotice("Downloading cloud clip…");
   try {
     const clip = await invoke("cache_cloud_clip_media", {
       request: cloudClipAssetRequest(entry),
@@ -420,7 +428,7 @@ async function openCloudEntryInApp(entry) {
     if (!isForegroundWorkCurrent(lifecycleWork)) return;
     if (!isCurrent()) return;
     clearCloudDownloadNotice();
-    $("error").textContent = `Could not play cloud clip: ${String(e)}`;
+    setError(e, { message: "Clipline couldn’t play this cloud clip." });
   }
 }
 
@@ -633,7 +641,7 @@ async function reloadSettings() {
 async function connectCloud() {
   if (cloudConnectionBusy) return;
   syncSettingsDraftFromForm({ resetDiscard: false });
-  $("error").textContent = "";
+  clearError();
   const hostUrl = $("cloud-host-url").value.trim();
   syncCloudHttpWarning();
   const plainHttpOrigin = cloudInsecureHttpOrigin(hostUrl);
@@ -677,7 +685,7 @@ async function disconnectCloud() {
   if (cloudConnectionBusy) return;
   syncSettingsDraftFromForm({ resetDiscard: false });
   $("cloud-connect-status").textContent = "";
-  $("error").textContent = "";
+  clearError();
   cloudConnectionBusy = true;
   syncCloudConnectionButtons();
   try {
@@ -694,16 +702,16 @@ async function disconnectCloud() {
 
 async function copyCloudUrl(record) {
   setDeckStatus("");
-  $("error").textContent = "";
+  clearError();
   if (!cloudShareUrl(record)) {
-    setDeckStatus("this clip has no public share link", { transient: true });
+    setDeckStatus("This clip has no public share link", { transient: true });
     return;
   }
   try {
     await navigator.clipboard.writeText(record.remote_url);
-    setDeckStatus("cloud link copied", { transient: true });
+    setDeckStatus("Cloud link copied", { transient: true });
   } catch (e) {
-    $("error").textContent = String(e);
+    setError(String(e));
   }
 }
 
@@ -711,7 +719,7 @@ function openUploadDialog(clip) {
   if (!clip) return;
   if (!cloudConnected()) {
     setDeckStatus("");
-    $("error").textContent = "Connect Clipline Cloud before uploading.";
+    setError("Connect Clipline Cloud before uploading.");
     syncUploadClipButton();
     return;
   }
@@ -723,7 +731,7 @@ function openUploadDialog(clip) {
   }
   $("upload-title").value = clipUploadDefaultTitle(clip);
   $("upload-description").value = "";
-  $("upload-visibility").value = cloudSettings().default_visibility || "private";
+  $("upload-visibility").value = cloudSettings().default_visibility || DEFAULT_UPLOAD_VISIBILITY;
   $("upload-dialog-status").textContent = "";
   $("upload-confirm").disabled = false;
   $("upload-cancel").disabled = false;
@@ -776,42 +784,46 @@ async function uploadClipToCloud(clip, request = {}) {
   if (!clip) return;
   if (!cloudConnected()) {
     setDeckStatus("");
-    $("error").textContent = "Connect Clipline Cloud before uploading.";
+    setError("Connect Clipline Cloud before uploading.");
     syncUploadClipButton();
     return;
   }
-  const accountKey = cloudAccountKey();
-  setDeckStatus("uploading to cloud...", { accountKey });
-  setNotice("cloud upload started", { transient: true });
-  $("error").textContent = "";
+  // A batch confirmed for one account never continues on another.
+  const expectedAccount = request.expectedAccount || cloudAccountIdentity();
+  const accountKey = CloudCore.accountKey(expectedAccount);
+  if (accountKey !== cloudAccountKey()) return;
+  setDeckStatus("Uploading to cloud…", { accountKey });
+  setNotice("Cloud upload started", { transient: true });
+  clearError();
   try {
     await flushAudioSelectionSave(clip.path);
     if (accountKey !== cloudAccountKey()) return;
     const result = await invoke("upload_clip_to_cloud", {
       request: {
         path: clip.path,
-        visibility: request.visibility || cloudSettings().default_visibility || "private",
+        visibility: request.visibility || cloudSettings().default_visibility || DEFAULT_UPLOAD_VISIBILITY,
         title: request.title || clipUploadDefaultTitle(clip),
         description: request.description || null,
         audioTrackIds: request.audioTrackIds || null,
+        expectedAccount,
       },
     });
     if (accountKey !== cloudAccountKey()) return;
     if (result && result.record) {
       upsertCloudUploadRecord(result.record);
       if (result.record.upload_status === "uploaded_private") {
-        setDeckStatus("cloud upload ready — private", { transient: true });
+        setDeckStatus("Cloud upload ready — private", { transient: true });
       } else if (result.record.remote_url && result.record.upload_status === "uploaded_processing") {
-        setDeckStatus("cloud upload processing; link available", { transient: true });
+        setDeckStatus("Cloud upload processing; link available", { transient: true });
       } else if (result.record.remote_url && result.record.upload_status.startsWith("uploaded_")) {
-        setDeckStatus("cloud upload ready", { transient: true });
+        setDeckStatus("Cloud upload ready", { transient: true });
       } else if (result.record.upload_status === "uploaded_public") {
-        setDeckStatus("cloud upload ready; public link unavailable", { transient: true });
+        setDeckStatus("Cloud upload ready; public link unavailable", { transient: true });
       } else if (result.record.upload_status === "failed") {
         setDeckStatus("");
-        $("error").textContent = result.record.error || "cloud upload failed";
+        setError(result.record.error || "cloud upload failed");
       } else {
-        setDeckStatus("cloud upload processing", { accountKey });
+        setDeckStatus("Cloud upload processing", { accountKey });
       }
     }
     const uploadStatus = result?.record?.upload_status || "";
@@ -829,7 +841,7 @@ async function uploadClipToCloud(clip, request = {}) {
       }
     }
     if (accountKey !== cloudAccountKey()) return;
-    const completionParts = ["cloud upload finished"];
+    const completionParts = ["Cloud upload finished"];
     if (linkCopied) completionParts.push("link copied");
     if (clipboardNotice) completionParts.push(clipboardNotice);
     if (result?.local_deleted) completionParts.push("local copy deleted");
@@ -843,7 +855,7 @@ async function uploadClipToCloud(clip, request = {}) {
       accountKey,
       error: result?.record?.error || "",
       notice: uploadStatus === "uploaded_processing"
-        ? "cloud upload processing"
+        ? "Cloud upload processing"
         : uploadFinished
           ? completionParts.join(" · ")
           : "",
@@ -857,7 +869,7 @@ async function uploadClipToCloud(clip, request = {}) {
   } catch (e) {
     if (accountKey !== cloudAccountKey()) return;
     setDeckStatus("");
-    $("error").textContent = String(e);
+    setError(String(e));
     renderClips();
   }
 }

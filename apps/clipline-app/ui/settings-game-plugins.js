@@ -282,7 +282,7 @@ async function runCs2GsiInstall(folder) {
 
 async function promptCs2GsiOnEnable(plugin) {
   try {
-    $("error").textContent = "";
+    clearError();
     const status = await invoke("cs2_gsi_status");
     if (status && status.cfg_status === "current" && !status.port_in_use) {
       return;
@@ -304,16 +304,16 @@ async function promptCs2GsiOnEnable(plugin) {
     }
     showGamePluginSettingsDialog(plugin, "cs2_gsi");
   } catch (e) {
-    $("error").textContent = String(e);
+    setError(String(e));
   }
 }
 
 async function runCs2GsiAction(plugin, tabId, action) {
   try {
-    $("error").textContent = "";
+    clearError();
     await action();
   } catch (e) {
-    $("error").textContent = String(e);
+    setError(String(e));
   }
   if (plugin) updateGamePluginSummary(plugin);
   if (
@@ -385,12 +385,12 @@ const HOST_SETTINGS_WORKFLOWS = {
     try {
       await invoke("open_osu_api_setup_guide");
     } catch (e) {
-      $("error").textContent = String(e);
+      setError(String(e));
     }
   },
   osu_account_save: async (_plugin, ctx) => {
     const { inputs, statusEl, setBusy } = ctx.formCtx;
-    $("error").textContent = "";
+    clearError();
     setBusy(true);
     try {
       await saveOsuApiSettingsFromInputs(
@@ -407,7 +407,7 @@ const HOST_SETTINGS_WORKFLOWS = {
   },
   osu_account_save_and_test: async (_plugin, ctx) => {
     const { inputs, statusEl, setBusy } = ctx.formCtx;
-    $("error").textContent = "";
+    clearError();
     setBusy(true);
     try {
       await saveOsuApiSettingsFromInputs(
@@ -824,7 +824,7 @@ function renderDeclarativeHelpLink(control) {
   button.title = safeUrl;
   button.addEventListener("click", () => {
     invoke("open_plugin_external_url", { url: safeUrl }).catch((e) => {
-      $("error").textContent = String(e);
+      setError(String(e));
     });
   });
   section.appendChild(button);
@@ -1180,7 +1180,7 @@ function renderGamePlugins() {
   if (!gamePlugins.length) {
     const empty = document.createElement("div");
     empty.className = "hint";
-    empty.textContent = "no supported games available";
+    empty.textContent = "No supported games available";
     root.appendChild(empty);
     syncSettingsChangeIndicators();
     // Removing the last plugin is what orphans its Steam cfg, so the banner must refresh here too.
@@ -1288,10 +1288,10 @@ function refreshOrphanedCs2CfgBanner() {
     removeBtn.addEventListener("click", async () => {
       removeBtn.disabled = true;
       try {
-        $("error").textContent = "";
+        clearError();
         await invoke("cs2_gsi_remove_cfg");
       } catch (e) {
-        $("error").textContent = String(e);
+        setError(String(e));
       } finally {
         removeBtn.disabled = false;
         refreshOrphanedCs2CfgBanner();

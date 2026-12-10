@@ -229,6 +229,16 @@ fn upload_bytes_for_audio_selection(
     }
 }
 
+/// The audio tracks to upload. A request without a selection (a bulk upload)
+/// still honors the clip's saved Review selection, so a track the user
+/// excluded never leaves the machine.
+pub(crate) fn upload_audio_track_ids<'a>(
+    requested: Option<&'a [String]>,
+    markers: Option<&'a ClipMarkers>,
+) -> Option<&'a [String]> {
+    requested.or_else(|| markers.and_then(|markers| markers.selected_audio_track_ids.as_deref()))
+}
+
 pub(crate) fn upload_audio_selection_plan(
     markers: Option<&ClipMarkers>,
     selected_audio_track_ids: Option<&[String]>,
@@ -340,6 +350,24 @@ mod tests {
             source_type(Path::new("clip_1_trim_001000_002000.mp4")),
             "trim"
         );
+    }
+
+    #[test]
+    fn an_upload_without_a_selection_keeps_the_clips_saved_selection() {
+        let mut markers = audio_markers();
+        markers.selected_audio_track_ids = Some(vec!["output".to_string()]);
+        let ids = upload_audio_track_ids(None, Some(&markers));
+        assert_eq!(
+            upload_audio_selection_plan(Some(&markers), ids).unwrap(),
+            UploadAudioSelectionPlan::Remux(vec![0]),
+            "the deselected microphone never uploads"
+        );
+        let requested = vec!["microphone".to_string()];
+        assert_eq!(
+            upload_audio_track_ids(Some(&requested), Some(&markers)),
+            Some(requested.as_slice())
+        );
+        assert_eq!(upload_audio_track_ids(None, Some(&audio_markers())), None);
     }
 
     #[test]

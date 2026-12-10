@@ -3,6 +3,13 @@
 // evaluates this file with presentation-core.js in Boa, so both stay DOM-free.
 const PlayerCore = (() => {
   const MIN_TRIM_GAP_S = 0.1;
+  // Float slack when comparing trim spans against MIN_TRIM_GAP_S (1.2 - 1.1 < 0.1).
+  const TRIM_RANGE_EPSILON_S = 1e-6;
+
+  // A marker's time only when it really is a finite number. `Number(null)` and
+  // `Number("")` are 0, which would plant a phantom marker at the clip start.
+  const markerTimeS = (marker) =>
+    marker && typeof marker.t_s === "number" && Number.isFinite(marker.t_s) ? marker.t_s : NaN;
   const MARKER_EPSILON_S = 0.05;
   const OVERLAY_HIDE_MS = 2000;
   // The most you can zoom the edit timeline in: the visible window never shrinks
@@ -16,6 +23,13 @@ const PlayerCore = (() => {
   // Fine-step fallback when the clip's true frame rate is unknown.
   const DEFAULT_FINE_STEP_S = 1 / 60;
   const QUICK_TRIM_WINDOW_S = 30;
+  // Entering trim mode frames the moment, not the whole clip: this much lead-up
+  // and aftermath around a marker, or this much either side of the playhead.
+  const TRIM_BEFORE_MARKER_S = 8;
+  const TRIM_AFTER_MARKER_S = 4;
+  const TRIM_AROUND_PLAYHEAD_S = 10;
+  // A marker farther than this from the playhead is not "the one being looked at".
+  const TRIM_NEAR_MARKER_S = 15;
   const AUDIO_SIDECAR_DRIFT_DEADBAND_S = 0.025;
 
   // YouTube grammar: controls pin while paused, fade when playing and idle.
@@ -52,6 +66,30 @@ const PlayerCore = (() => {
     const name = String(clip && clip.name || "").trim();
     if (name) return name;
     return pathBaseName(clip && clip.path);
+  };
+
+  // Header meta line under the clip title. The file name is shown only when it adds
+  // something the title does not (a title that is the file name would say it twice).
+  const reviewClipMetaText = ({ title, fileName, sizeLabel, durationS } = {}) => {
+    const stem = (value) => String(value || "").trim().replace(/\.[A-Za-z0-9]{2,4}$/, "").toLowerCase();
+    const parts = [];
+    if (Number.isFinite(durationS) && durationS > 0) parts.push(fmtDur(durationS));
+    if (sizeLabel) parts.push(sizeLabel);
+    const name = String(fileName || "").trim();
+    if (name && stem(name) !== stem(title)) parts.push(name);
+    return parts.join(" · ");
+  };
+
+  // What the deck says after an export: the outcome and the new length, not the
+  // file name or the keyframe it snapped to.
+  const exportSuccessText = (durationS, groupName = "") => {
+    const length = !Number.isFinite(durationS) || durationS < 0
+      ? ""
+      : Math.round(durationS * 10) / 10 < 59.95
+        ? `${(Math.round(durationS * 10) / 10).toFixed(1)} s`
+        : fmtDur(durationS);
+    const lead = groupName ? `Added to “${groupName}”` : "Clip created";
+    return length ? `${lead} · ${length}` : lead;
   };
 
   const windowsClipPathKey = (path) => {
@@ -615,6 +653,56 @@ const PlayerCore = (() => {
     return { start, end: start + span };
   };
 
+  // Where a fresh trim starts. A range the user already made for this clip wins;
+  // otherwise frame the active (or nearest) marker, or the playhead when no
+  // marker is within reach. The window slides to stay inside the clip rather than
+  // shrinking, and a clip shorter than the window is simply the whole clip.
+  const trimEntryRange = ({
+    duration,
+    playhead,
+    markers,
+    activeMarkerS = null,
+    remembered = null,
+  } = {}) => {
+    const dur = Number(duration);
+    if (!Number.isFinite(dur) || !(dur > 0)) return { start: 0, end: 0, source: "playhead" };
+    if (remembered) {
+      const start = Number(remembered.start);
+      const end = Number(remembered.end);
+      if (Number.isFinite(start) && Number.isFinite(end) && start >= 0) {
+        // Judge the range as it will be shown (clamped to the clip), with a
+        // rounding tolerance so a legal minimum-length range such as
+        // 29.9..30 or 1.1..1.2 is not discarded by float error.
+        const kept = resolveTrim(start, end, dur);
+        if (start < dur - MIN_TRIM_GAP_S + TRIM_RANGE_EPSILON_S && kept.end - kept.start >= MIN_TRIM_GAP_S - TRIM_RANGE_EPSILON_S
+            && end - start >= MIN_TRIM_GAP_S - TRIM_RANGE_EPSILON_S) {
+          return { ...kept, source: "remembered" };
+        }
+      }
+    }
+    const here = Number.isFinite(Number(playhead)) ? clampTime(Number(playhead), dur) : 0;
+    let anchor = Number.isFinite(activeMarkerS) ? clampTime(activeMarkerS, dur) : null;
+    if (anchor === null) {
+      let best = Infinity;
+      for (const marker of Array.isArray(markers) ? markers : []) {
+        const t = markerTimeS(marker);
+        if (!Number.isFinite(t)) continue;
+        const distance = Math.abs(t - here);
+        if (distance <= TRIM_NEAR_MARKER_S && distance < best) {
+          best = distance;
+          anchor = clampTime(t, dur);
+        }
+      }
+    }
+    const fromMarker = anchor !== null;
+    const before = fromMarker ? TRIM_BEFORE_MARKER_S : TRIM_AROUND_PLAYHEAD_S;
+    const after = fromMarker ? TRIM_AFTER_MARKER_S : TRIM_AROUND_PLAYHEAD_S;
+    const centre = fromMarker ? anchor : here;
+    const span = Math.min(dur, before + after);
+    const start = Math.max(0, Math.min(dur - span, centre - before));
+    return { start, end: start + span, source: fromMarker ? "marker" : "playhead" };
+  };
+
   const trimPlaybackStopTime = (trimMode, paused, currentTime, trimEnd) =>
     trimMode && !paused && Number.isFinite(currentTime) && currentTime >= trimEnd ? trimEnd : null;
 
@@ -624,6 +712,44 @@ const PlayerCore = (() => {
       return resolveTrim(Math.min(time, end - MIN_TRIM_GAP_S), end, duration);
     }
     return resolveTrim(start, Math.max(time, start + MIN_TRIM_GAP_S), duration);
+  };
+
+  // What the timeline does when the media's real duration arrives. The sidecar
+  // duration and the container's often differ by a frame or two, and Trim can be
+  // entered before metadata exists, so a changed duration must not wipe a Trim
+  // range the user is already working on:
+  //  - "keep":    nothing changed (or no usable duration yet)
+  //  - "reset":   not trimming; the range is simply the whole clip
+  //  - "reclamp": trimming with a framed view; clamp the range to the new length
+  //  - "reframe": trimming before any duration was known; frame it now
+  const metadataDurationPlan = ({ trimActive = false, viewDuration = null, duration } = {}) => {
+    const dur = Number(duration);
+    if (!Number.isFinite(dur) || !(dur > 0)) return "keep";
+    if (viewDuration === dur) return "keep";
+    if (!trimActive) return "reset";
+    return Number(viewDuration) > 0 ? "reclamp" : "reframe";
+  };
+
+  // Entering Trim from the I/O keys: frame from the playhead (a remembered range
+  // only counts while the playhead sits inside it, so I at 15 s inside a kept
+  // 10-20 s still trims 15-20), then apply the bound at the playhead. The
+  // result always contains the playhead edge, so the view can zoom to it.
+  const trimEntryWithBound = ({ bound, duration, playhead, remembered = null } = {}) => {
+    const dur = Number(duration);
+    if (!Number.isFinite(dur) || !(dur > 0)) return { start: 0, end: 0, source: "playhead" };
+    const here = Number.isFinite(Number(playhead)) ? clampTime(Number(playhead), dur) : 0;
+    const rStart = remembered ? Number(remembered.start) : NaN;
+    const rEnd = remembered ? Number(remembered.end) : NaN;
+    const inside = Number.isFinite(rStart) && Number.isFinite(rEnd)
+      && here >= rStart - TRIM_RANGE_EPSILON_S && here <= rEnd + TRIM_RANGE_EPSILON_S;
+    const base = trimEntryRange({
+      duration: dur,
+      playhead: here,
+      markers: [],
+      remembered: inside ? remembered : null,
+    });
+    const next = trimDrag(bound === "out" ? "out" : "in", here, base.start, base.end, dur);
+    return { ...next, source: base.source };
   };
 
   // Slide the whole selection so its start lands at newStart, preserving its
@@ -657,6 +783,79 @@ const PlayerCore = (() => {
   const markerSummary = (markers) => {
     if (!markers.length) return "no markers";
     return markers.length === 1 ? "1 marker" : `${markers.length} markers`;
+  };
+
+  // Which marker leads a cluster: the moment worth seeing wins over the noise
+  // around it (a multikill over the kills it summarises).
+  const CLUSTER_CATEGORY_RANK = {
+    spree: 7, objective: 6, bookmark: 5, structure: 4, kill: 3, assist: 2, death: 1, info: 0,
+  };
+  const markerClusterRank = (marker, presentation = null) =>
+    ownObjectValue(CLUSTER_CATEGORY_RANK, markerCategoryFor(marker, presentation)) || 0;
+
+  // Markers that would paint on top of each other collapse into one cluster so
+  // none is hidden: same instant, or closer than `minGapPx` to the cluster's first
+  // marker. Only markers inside the visible window take part.
+  const clusterTimelineMarkers = (markers, {
+    view,
+    widthPx = 0,
+    minGapPx = 18,
+    presentation = null,
+  } = {}) => {
+    const span = view && Number(view.span) > 0 ? Number(view.span) : 0;
+    const start = view && Number.isFinite(Number(view.start)) ? Number(view.start) : 0;
+    if (!span) return [];
+    const pxPerSecond = widthPx > 0 ? widthPx / span : 0;
+    const visible = (Array.isArray(markers) ? markers : [])
+      .filter((m) => Number.isFinite(markerTimeS(m)))
+      .map((marker, index) => ({ marker, index, t: markerTimeS(marker) }))
+      .filter(({ t }) => {
+        const percent = percentForView(t, start, span);
+        return percent >= -2 && percent <= 102;
+      })
+      .sort((a, b) => a.t - b.t || a.index - b.index);
+    const clusters = [];
+    for (const { marker, t } of visible) {
+      const open = clusters[clusters.length - 1];
+      const gapS = open ? t - open.t_s : Infinity;
+      const merges = open && (gapS < MARKER_EPSILON_S
+        || (pxPerSecond > 0 && gapS * pxPerSecond < minGapPx));
+      if (merges) {
+        open.markers.push(marker);
+        open.count++;
+        if (markerClusterRank(marker, presentation) > markerClusterRank(open.top, presentation)) {
+          open.top = marker;
+        }
+      } else {
+        clusters.push({
+          t_s: t,
+          leftPercent: percentForView(t, start, span),
+          count: 1,
+          markers: [marker],
+          top: marker,
+        });
+      }
+    }
+    return clusters;
+  };
+
+  const markerHeadline = (marker, presentation = null) => {
+    const label = marker && marker.pluginMarker && typeof marker.label === "string" && marker.label.trim()
+      ? marker.label.trim()
+      : markerLabel(marker && marker.kind, presentation);
+    const victim = marker && typeof marker.victim === "string" ? marker.victim.trim() : "";
+    return victim ? `${label} → ${victim}` : label;
+  };
+
+  // "3K Multikill · 0:20": what it is and when, for hover/focus on the timeline.
+  const markerTooltipText = (marker, presentation = null) =>
+    `${markerHeadline(marker, presentation)} · ${fmtDur(marker && marker.t_s)}`;
+
+  const markerClusterTooltipLines = (markers, presentation = null, limit = 6) => {
+    const list = Array.isArray(markers) ? markers : [];
+    const lines = list.slice(0, limit).map((marker) => markerTooltipText(marker, presentation));
+    if (list.length > limit) lines.push(`+${list.length - limit} more`);
+    return lines;
   };
 
   const rawPlays = (plays) => Array.isArray(plays) ? plays : [];
@@ -1459,12 +1658,17 @@ const PlayerCore = (() => {
     const titlePolicy = typeof card.title === "string" && card.title.trim()
       ? card.title.trim()
       : legacyTitlePolicy;
+    // A trim cut from a full session carries that session's whole-match summary
+    // verbatim, so it reads like its source ("Ezreal · 12/9/11"). Trims of a
+    // replay keep the replay's clip title. The export names trims
+    // `<source stem>_trim_<start>_<end>`, which is the only source record.
+    const trimmedFromSession = kind === "trim" && /^session_.*_trim_/.test(String(clip && clip.name || ""));
     const usesClipTitle = titlePolicy === "clip" || (titlePolicy === "osu_session_summary" && kind !== "session");
     const usesSummaryTitle = Boolean(
       cardSummaryLabel
       && (
         titlePolicy === "summary"
-        || (titlePolicy === "summary_for_full_session" && kind === "session")
+        || (titlePolicy === "summary_for_full_session" && (kind === "session" || trimmedFromSession))
         || (titlePolicy === "osu_session_summary" && kind === "session")
       ),
     );
@@ -1831,7 +2035,7 @@ const PlayerCore = (() => {
     const kinds = pluginDataV1.kinds && typeof pluginDataV1.kinds === "object" ? pluginDataV1.kinds : {};
     const out = [];
     for (const m of pluginDataV1.markers) {
-      if (!m || !Number.isFinite(Number(m.t_s))) continue;
+      if (!Number.isFinite(markerTimeS(m))) continue;
       const kindId = String(m.kind || "info");
       const kindDef = ownObjectValue(kinds, kindId) || {};
       const category = typeof kindDef.category === "string" && ownObjectValue(DEFAULT_MARKER_CATEGORIES, kindDef.category)
@@ -1845,7 +2049,7 @@ const PlayerCore = (() => {
         || kindId;
       out.push({
         id: String(m.id || ""),
-        t_s: Number(m.t_s),
+        t_s: m.t_s,
         kind: kindId,
         category,
         label,
@@ -2407,10 +2611,9 @@ const PlayerCore = (() => {
     const seen = new Set();
     const out = [];
     for (const bookmark of Array.isArray(bookmarks) ? bookmarks : []) {
-      // Guard the object first: Number(null) is 0, which would plant a phantom
-      // bookmark at the very start of the clip.
-      if (!bookmark || typeof bookmark !== "object") continue;
-      const t_s = Number(bookmark.t_s);
+      // Only a real number is a time: Number(null) and Number("") are 0, which
+      // would plant a phantom bookmark at the very start of the clip.
+      const t_s = markerTimeS(bookmark);
       if (!Number.isFinite(t_s) || t_s < 0 || seen.has(t_s)) continue;
       seen.add(t_s);
       out.push({ t_s, kind: BOOKMARK_KIND });
@@ -2722,6 +2925,22 @@ const PlayerCore = (() => {
     if (/_trim_/.test(n)) return "trim";
     if (/^session_/.test(n)) return "session";
     return "replay";
+  };
+
+  // Space and Enter activate whatever has focus (button, link, menu item, select,
+  // text field); the global playback shortcuts must not swallow them. Seek and
+  // letter keys are unaffected so they keep working after clicking a control.
+  const FOCUS_ACTIVATION_TAGS = new Set(["BUTTON", "A", "SUMMARY", "INPUT", "SELECT", "TEXTAREA", "OPTION"]);
+  const FOCUS_ACTIVATION_ROLES = new Set([
+    "button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "checkbox", "radio", "switch", "option",
+  ]);
+  const keyDefersToFocusedControl = (code, target) => {
+    if (code !== "Space" && code !== "Enter") return false;
+    if (!target) return false;
+    if (target.isContentEditable) return true;
+    if (FOCUS_ACTIVATION_TAGS.has(String(target.tagName || "").toUpperCase())) return true;
+    const role = typeof target.getAttribute === "function" ? target.getAttribute("role") : target.role;
+    return FOCUS_ACTIVATION_ROLES.has(String(role || "").toLowerCase());
   };
 
   const keyIntent = (code, shiftKey) => {
@@ -3934,6 +4153,16 @@ const PlayerCore = (() => {
     editPoints,
     resolveTrim,
     quickTrimRange,
+    trimEntryRange,
+    trimEntryWithBound,
+    metadataDurationPlan,
+    markerTimeS,
+    clusterTimelineMarkers,
+    reviewClipMetaText,
+    exportSuccessText,
+    markerClusterRank,
+    markerTooltipText,
+    markerClusterTooltipLines,
     trimPlaybackStopTime,
     trimDrag,
     slideTrim,
@@ -3988,6 +4217,7 @@ const PlayerCore = (() => {
     formatClipTitle,
     clipKind,
     keyIntent,
+    keyDefersToFocusedControl,
     hotkeyFromKeyEvent,
     hotkeyFromMouseEvent,
     displayBounds,

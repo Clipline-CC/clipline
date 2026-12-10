@@ -37,6 +37,10 @@ function cloudClipCard(entry) {
   const el = document.createElement("article");
   el.className = "card cloud-card";
   el.title = entry.title;
+  el.tabIndex = -1;
+  el.setAttribute("role", "button");
+  el.dataset.cardKey = `cloud:${entry.remote_clip_id || entry.title}`;
+  el.setAttribute("aria-label", `${entry.title}, cloud clip`);
 
   const thumb = document.createElement("div");
   thumb.className = "card-thumb";
@@ -52,7 +56,7 @@ function cloudClipCard(entry) {
   play.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'; // static markup, safe
 
   const kindChip = document.createElement("span");
-  kindChip.className = "card-kind session";
+  kindChip.className = "card-kind cloud";
   kindChip.title = "Cloud clip";
   kindChip.innerHTML =
     '<svg viewBox="0 0 24 24"><path d="M7.2 18h10.2a4.1 4.1 0 0 0 .4-8.2A6.2 6.2 0 0 0 5.9 8.1 5 5 0 0 0 7.2 18z"/></svg>';
@@ -119,8 +123,8 @@ function clipPreviewTicks(clip, markers) {
     && clip.plugin_summary
     && Array.isArray(clip.plugin_summary.ticks)
     ? clip.plugin_summary.ticks
-      .filter((t) => t && Number.isFinite(Number(t.t_s)))
-      .map((t) => ({ t_s: Number(t.t_s), category: t.category || "info", pluginMarker: true }))
+      .filter((t) => Number.isFinite(PlayerCore.markerTimeS(t)))
+      .map((t) => ({ t_s: t.t_s, category: t.category || "info", pluginMarker: true }))
     : [];
   if (!summaryTicks.length) return markers;
   return markers.length ? [...markers, ...summaryTicks] : summaryTicks;
@@ -140,7 +144,7 @@ function insertThumbMedia(thumb, media) {
     media.src = "";
     return;
   }
-  const firstOverlay = thumb.querySelector(".card-play, .card-kind, .card-dur, .card-markers, .card-del");
+  const firstOverlay = thumb.querySelector(".card-play, .card-kind, .card-dur, .card-markers");
   thumb.insertBefore(media, firstOverlay || null);
 }
 
@@ -346,6 +350,38 @@ function observePoster(path, thumb) {
   posterObserver.observe(thumb);
 }
 
+function clipCardFallbackTitle(clip) {
+  const when = new Date(clip.modified_unix * 1000);
+  return formatClipTitle(when.getMonth(), when.getDate(), when.getHours(), when.getMinutes());
+}
+
+function clipCardDuration(clip) {
+  return Number.isFinite(clip.duration_s)
+    ? clip.duration_s
+    : (clip.markers ? clip.markers.duration_s : NaN);
+}
+
+// One title rule for every surface that names a clip (card, delete dialog).
+function resolveClipCardTitle(clip, {
+  kind = clipKind(clip),
+  cardPreview = null,
+  duration = clipCardDuration(clip),
+} = {}) {
+  const fallbackTitle = clipCardFallbackTitle(clip);
+  const preview = cardPreview || clipGalleryCardPreview(clip, kind, fallbackTitle);
+  return GalleryCardCore.cardTitle({
+    customTitle: clip.title,
+    nameStem: PresentationCore.clipNameStem(clip.name),
+    previewTitle: preview.title,
+    titleSource: preview.titleSource,
+    fallbackTitle,
+    kind,
+    durationS: duration,
+    playerSummary: clip.markers && clip.markers.player_summary,
+    pluginSummary: clip.plugin_summary,
+  });
+}
+
 function clipCard(c) {
   const el = document.createElement("article");
   const selected = selectedClipPaths.has(GalleryWindowCore.clipPathKey(c.path));
@@ -353,26 +389,37 @@ function clipCard(c) {
     + (currentClip && currentClip.path === c.path ? " active" : "")
     + (selected ? " selected" : "");
   el.dataset.clipPath = c.path;
-  el.title = clipDisplayTitle(c) || c.name;
+  el.dataset.cardKey = GalleryWindowCore.clipPathKey(c.path);
+  // Focusable like a group card: one roving tab stop for the grid, arrow keys
+  // between cards, Enter/Space opens (see onGalleryGridKeydown).
+  el.tabIndex = -1;
+  el.setAttribute("role", "button");
   const cloudRecord = clipCloudRecord(c);
   const uploadBusy = cloudRecord
     && ["queued", "uploading", "processing", "retrying"].includes(cloudRecord.upload_status);
 
   const kind = clipKind(c);
-  const when = new Date(c.modified_unix * 1000);
   const markers = clipMarkers(c);
   const presentation = pluginPresentationForClip(c);
-  const duration = Number.isFinite(c.duration_s)
-    ? c.duration_s
-    : (c.markers ? c.markers.duration_s : NaN);
-  const fallbackTitle = formatClipTitle(
-    when.getMonth(), when.getDate(), when.getHours(), when.getMinutes());
+  const duration = clipCardDuration(c);
+  const fallbackTitle = clipCardFallbackTitle(c);
   const cardPreview = clipGalleryCardPreview(c, kind, fallbackTitle);
-  const cardTitleUsesSummary = cardPreview.titleSource === "summary";
-  const cardTitle = cardPreview.title || fallbackTitle;
+  const titleInfo = resolveClipCardTitle(c, { kind, cardPreview, duration });
+  const cardTitleUsesSummary = cardPreview.titleSource === "summary" && titleInfo.source !== "custom";
+  const cardTitle = titleInfo.title;
+  el.title = cardTitle;
+  el.setAttribute("aria-label", GalleryCardCore.ariaLabel({
+    title: cardTitle,
+    kindLabel: CLIP_KIND_LABELS[kind],
+    duration: Number.isFinite(duration) ? fmtDur(duration) : "",
+    time: GalleryCardCore.leadLabel(c.modified_unix, titleInfo.source),
+    favorite: !!c.favorite,
+  }));
+  if (selectMode && gallerySource === "local") el.setAttribute("aria-pressed", String(selected));
 
-  // Thumbnail: gradient placeholder + lazily-loaded poster, with the kind chip,
-  // a hover delete, a play glyph, the duration, and marker ticks layered on.
+  // Thumbnail: gradient placeholder + lazily-loaded poster, with the kind chip
+  // (Replay/Trim only; Session is the default and stays unlabeled), a favorite
+  // star, a play glyph, the duration, and marker ticks layered on.
   const thumb = document.createElement("div");
   thumb.className = "card-thumb";
   thumb.style.cssText = thumbGradient(c);
@@ -393,17 +440,12 @@ function clipCard(c) {
   kindLabel.textContent = CARD_KIND_LABELS[kind];
   kindChip.appendChild(kindLabel);
 
-  const del = document.createElement("button");
-  del.className = "card-del";
-  del.title = "Delete clip";
-  // Static markup, no clip data — innerHTML is safe here.
-  del.innerHTML =
-    '<svg viewBox="0 0 24 24"><path d="M9 3v1H4v2h16V4h-5V3H9zM6 8v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8H6zm3 2h2v9H9v-9zm4 0h2v9h-2v-9z"/></svg>';
-
-  // Favorite star sits left of the trash so it can be toggled without opening
-  // the clip; filled when favorited, outline otherwise.
+  // Favorite star toggles without opening the clip; filled when favorited,
+  // outline otherwise. Delete is deliberately not a hover control: it lives in
+  // the context menu, the bulk bar, Review, and the Delete key.
   const fav = document.createElement("button");
   fav.type = "button";
+  fav.tabIndex = -1; // the card owns the tab stop; the context menu offers Favorite
   fav.className = "card-fav-toggle" + (c.favorite ? " on" : "");
   fav.title = c.favorite ? "Remove from favorites" : "Add to favorites";
   fav.setAttribute("aria-pressed", String(!!c.favorite));
@@ -415,7 +457,8 @@ function clipCard(c) {
     toggleClipFavorite(c);
   });
 
-  thumb.append(play, kindChip, fav, del);
+  thumb.append(play, fav);
+  if (kind !== "session") thumb.appendChild(kindChip);
   if (Number.isFinite(duration)) {
     const dur = document.createElement("span");
     dur.className = "card-dur";
@@ -484,14 +527,22 @@ function clipCard(c) {
   const info = document.createElement("div");
   info.className = "card-sub";
   const digest = markerDigest(markers, presentation);
-  const infoParts = libraryItemMeta(duration, c.size_mb, c.modified_unix);
+  // Line 2 opens with the time so truncation only ever eats the tail.
+  const infoParts = [];
+  if (Number.isFinite(duration)) infoParts.push(fmtDur(duration));
+  if (Number.isFinite(Number(c.size_mb))) infoParts.push(fmtMegabytes(Number(c.size_mb)));
   if (c.game && c.game.queue && c.game.queue.label) infoParts.push(c.game.queue.label);
   if (cardPreview.facets && cardPreview.facets.length) {
     for (const facet of cardPreview.facets.slice(0, 2)) infoParts.push(facet.valueLabel);
   }
+  if (titleInfo.source === "champion") infoParts.push(GalleryCardCore.csPerMin(c.markers.player_summary));
   if (cardPreview.summary && c.plugin_summary) infoParts.push(cardPreview.summary);
   else if (!cardPreview.summary && digest) infoParts.push(digest);
-  info.textContent = infoParts.join(" · ");
+  info.textContent = GalleryCardCore.metaLine({
+    time: GalleryCardCore.leadLabel(c.modified_unix, titleInfo.source),
+    title: cardTitle,
+    parts: infoParts,
+  });
 
   meta.append(nameRow, info);
   if (cardPreview.summary && !cardTitleUsesSummary) {
@@ -513,10 +564,6 @@ function clipCard(c) {
     else openClip(c);
   });
   el.addEventListener("contextmenu", (ev) => showClipContextMenu(ev, c));
-  del.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    deleteClip(c.path);
-  });
 
   return el;
 }

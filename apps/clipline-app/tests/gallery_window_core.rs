@@ -41,6 +41,20 @@ fn eval(context: &mut Context, expression: &str) -> String {
 }
 
 #[test]
+fn library_count_counts_group_members_instead_of_group_cards() {
+    let mut context = context();
+    assert_eq!(
+        eval(
+            &mut context,
+            "String(GalleryWindowCore.countLocalClips(
+                [{kind: 'session'}, {kind: 'replay'}, {kind: 'trim'}],
+                [{members: [{kind: 'session'}, {kind: 'replay'}]}]))",
+        ),
+        "5"
+    );
+}
+
+#[test]
 fn classic_script_explicitly_exports_the_module_global() {
     let mut context = context();
     assert_eq!(
@@ -290,5 +304,66 @@ fn a_windows_blocked_ffmpeg_is_its_own_poster_state() {
             ]))"#,
         ),
         "[[true,false],[true,false],[false,true],[false,false],[false,false]]"
+    );
+}
+
+#[test]
+fn selection_is_pruned_to_the_clips_that_still_match() {
+    let mut ctx = context();
+    assert_eq!(
+        eval(
+            &mut ctx,
+            r#"
+            (() => {
+              const key = GalleryWindowCore.clipPathKey;
+              const selection = new Map([
+                [key('C:/clips/a.mp4'), 'C:/clips/a.mp4'],
+                [key('C:/clips/b.mp4'), 'C:/clips/b.mp4'],
+              ]);
+              // a.mp4 still matches (path spelled differently); b.mp4 was filtered out.
+              const removed = GalleryWindowCore.pruneSelection(selection, [{ path: 'c:/CLIPS/a.mp4' }, { path: 'C:/clips/z.mp4' }]);
+              return [removed, selection.size, selection.has(key('C:/clips/a.mp4'))].join(',');
+            })()
+            "#
+        ),
+        "1,1,true"
+    );
+    assert_eq!(eval(&mut ctx, "GalleryWindowCore.pruneSelection(new Map(), [])"), "0");
+    assert_eq!(eval(&mut ctx, "GalleryWindowCore.pruneSelection(null, [])"), "0");
+}
+
+// The header counts clips (a group's members count individually) while the page
+// window slices gallery cards (a group is one card). The visible pagination label
+// therefore states only the page, and the range is named with its unit.
+#[test]
+fn page_label_shows_only_the_page_and_names_the_unit_of_the_range() {
+    let mut ctx = context();
+    let local = "GalleryWindowCore.pageLabel(GalleryWindowCore.pageInfo({ page: 0, pageSize: 60 }, 115), 'card')";
+    assert_eq!(eval(&mut ctx, &format!("{local}.text")), "Page 1 of 2");
+    assert_eq!(
+        eval(&mut ctx, &format!("{local}.detail")),
+        "Showing cards 1\u{2013}60 of 115 \u{b7} a group is one card"
+    );
+    let last = "GalleryWindowCore.pageLabel(GalleryWindowCore.pageInfo({ page: 1, pageSize: 60 }, 115), 'card')";
+    assert_eq!(eval(&mut ctx, &format!("{last}.text")), "Page 2 of 2");
+    assert_eq!(
+        eval(&mut ctx, &format!("{last}.detail")),
+        "Showing cards 61\u{2013}115 of 115 \u{b7} a group is one card"
+    );
+    // Cloud entries are plain clips, one per card: no group caveat.
+    let cloud = "GalleryWindowCore.pageLabel(GalleryWindowCore.pageInfo({ page: 0, pageSize: 60 }, 130), 'clip')";
+    assert_eq!(eval(&mut ctx, &format!("{cloud}.text")), "Page 1 of 3");
+    assert_eq!(
+        eval(&mut ctx, &format!("{cloud}.detail")),
+        "Showing clips 1\u{2013}60 of 130"
+    );
+    // A single card or clip reads in the singular; no pages means no label.
+    assert_eq!(
+        eval(&mut ctx, "GalleryWindowCore.pageLabel(GalleryWindowCore.pageInfo({ page: 0, pageSize: 1 }, 2), 'clip').detail"),
+        "Showing clip 1 of 2"
+    );
+    assert_eq!(
+        eval(&mut ctx, "JSON.stringify(GalleryWindowCore.pageLabel(GalleryWindowCore.pageInfo({ page: 0, pageSize: 60 }, 0), 'card'))"),
+        r#"{"text":"","detail":""}"#
     );
 }

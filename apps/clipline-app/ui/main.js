@@ -5,7 +5,7 @@ $('win-min').addEventListener('click', async () => {
   try {
     await invoke('minimize_main_window');
   } catch (e) {
-    $('error').textContent = e;
+    setError(e, { message: "Clipline couldn’t minimize the window." });
   }
 });
 $('win-max').addEventListener('click', () => appWindow.toggleMaximize());
@@ -33,16 +33,16 @@ function requestRefresh() {
     const work = captureForegroundWork();
     if (!work) return;
     refresh().catch((error) => {
-      if (isForegroundWorkCurrent(work)) $("error").textContent = String(error);
+      if (isForegroundWorkCurrent(work)) setError(String(error));
     });
   }, 40);
 }
 
 listen("saved", (e) => {
-  $("error").textContent = "";
+  clearError();
   const s = e.payload;
   const savedKind = s.full_session ? "session" : "replay";
-  setNotice(`saved ${fmtDur(s.seconds)} ${savedKind}`, { transient: true });
+  setNotice(`Saved ${fmtDur(s.seconds)} ${savedKind}`, { transient: true });
   requestRefresh();
 });
 
@@ -55,7 +55,7 @@ listen("bookmark-added", (e) => {
   // Guard the object first: `Number(null)` is 0, which would read as 0:00.
   const session_t_s = e.payload ? e.payload.session_t_s : null;
   const at = typeof session_t_s === "number" && Number.isFinite(session_t_s);
-  setNotice(at ? `bookmarked at ${fmtDur(session_t_s)}` : "bookmarked", {
+  setNotice(at ? `Bookmarked at ${fmtDur(session_t_s)}` : "Bookmarked", {
     transient: true,
   });
 });
@@ -100,7 +100,7 @@ listen("image-cache-updated", () => {
   handleImageCacheUpdated();
 });
 
-listen("error", (e) => { $("error").textContent = e.payload; });
+listen("error", (e) => { setError(e.payload); });
 
 listen("mic-test", (e) => {
   if (!micTestRunning) return;
@@ -145,17 +145,15 @@ function applyPluginStatusSnapshot(snapshot) {
   pluginStatusState = result.state;
   const diag = pluginStatusState.diagnostic || "";
   if (result.cleared) {
-    if ($("error") && $("error").dataset.pluginDiagnostic === "true") {
-      $("error").textContent = "";
-      delete $("error").dataset.pluginDiagnostic;
-    }
+    clearError("plugin-diagnostic");
   } else if (
     diag
     && (pluginStatusState.breaker_tripped || pluginStatusState.worker_missing_or_blocked)
-    && $("error")
   ) {
-    $("error").textContent = diag;
-    $("error").dataset.pluginDiagnostic = "true";
+    setError(diag, {
+      message: "Game event tracking is unavailable. Recording can continue.",
+      source: "plugin-diagnostic",
+    });
   }
 }
 
@@ -273,7 +271,7 @@ async function answerSteamGamePrompt(add) {
     $("steam-game-prompt-error").textContent = failure;
     $("steam-game-prompt-error").hidden = false;
   } else {
-    $("error").textContent = failure;
+    setError(failure);
   }
 }
 
@@ -423,15 +421,15 @@ listen("cloud-upload-progress", (e) => {
   if (progress.account_key !== cloudAccountKey()) return;
   const update = upsertCloudProgress(progress);
   if (progress.error) {
-    $("error").textContent = progress.error;
+    setError(progress.error);
   } else if (progress.upload_status === "uploading") {
     const total = Number(progress.file_size_bytes) || 0;
     const done = Number(progress.received_size_bytes) || 0;
     setDeckStatus(total > 0
-      ? `cloud upload ${Math.round((done / total) * 100)}%`
-      : "cloud upload in progress", { accountKey: progress.account_key });
+      ? `Cloud upload ${Math.round((done / total) * 100)}%`
+      : "Cloud upload in progress", { accountKey: progress.account_key });
   } else if (progress.upload_status === "processing") {
-    setDeckStatus("cloud upload processing", { accountKey: progress.account_key });
+    setDeckStatus("Cloud upload processing", { accountKey: progress.account_key });
   }
   if (update.renderRequired) renderClips();
 });
@@ -483,6 +481,11 @@ $("gallery-select-toggle").addEventListener("click", () => {
 $("bulk-select-all").addEventListener("click", selectAllVisible);
 $("bulk-clear").addEventListener("click", clearSelection);
 $("bulk-delete").addEventListener("click", bulkDeleteSelected);
+$("bulk-favorite").addEventListener("click", bulkToggleFavorite);
+$("bulk-group").addEventListener("click", () => openGalleryGroupPicker(bulkSelectedClips()));
+$("bulk-upload").addEventListener("click", openBulkUploadDialog);
+$("bulk-upload-confirm").addEventListener("click", submitBulkUpload);
+$("bulk-upload-cancel").addEventListener("click", () => $("bulk-upload-dialog").close());
 $("group-picker-select").addEventListener("change", syncGroupPickerMode);
 $("group-picker-confirm").addEventListener("click", submitGroupPicker);
 $("group-picker-cancel").addEventListener("click", closeGroupPicker);
@@ -507,17 +510,14 @@ $("ffmpeg-runtime-install").addEventListener("click", () => {
 });
 $("ffmpeg-runtime-cancel").addEventListener("click", () => {
   void cancelFfmpegRuntimeInstall().catch((error) => {
-    $("error").textContent = String(error);
+    setError(String(error));
   });
 });
 $("gallery-sort").addEventListener("change", (ev) => { gallerySort = ev.target.value; renderClips(); });
 $("gallery-group").addEventListener("change", (ev) => { galleryGroup = ev.target.value; renderClips(); });
 $("gallery-filter").addEventListener("click", (ev) => {
   const chip = ev.target.closest(".g-chip");
-  if (!chip) return;
-  galleryFilter = chip.dataset.filter;
-  for (const c of $("gallery-filter").querySelectorAll(".g-chip")) c.classList.toggle("on", c === chip);
-  renderClips();
+  if (chip) setGalleryQuickFilter(chip.dataset.filter);
 });
 $("rail-status").addEventListener("click", toggleSessionRecording);
 $("rail-game").addEventListener("click", toggleRecording);
@@ -706,6 +706,12 @@ $("clip-menu-upload").addEventListener("click", () => {
   else if (cloudRecordUploaded(record)) openCloudClipUrl(record);
   else openUploadDialog(clip);
 });
+$("clip-menu-add-to-group").addEventListener("click", () => {
+  const clip = clipContextTarget;
+  hideClipContextMenu();
+  if (clip) openGalleryGroupPicker([clip]);
+});
+$("clip-context-menu").addEventListener("keydown", onClipContextMenuKeydown);
 $("clip-menu-rename").addEventListener("click", () => {
   const clip = clipContextTarget;
   hideClipContextMenu();
@@ -739,7 +745,7 @@ window.addEventListener("resize", () => {
 });
 $("settings-save").addEventListener("click", async () => {
   $("settings-status").textContent = "";
-  $("error").textContent = "";
+  clearError();
   if (!syncSettingsDraftFromForm().hotkey) {
     setHotkeyStatus("Save Replay needs at least one keybind.", "error");
     $("settings-status").textContent = "Save Replay needs at least one keybind.";
@@ -754,7 +760,7 @@ $("settings-save").addEventListener("click", async () => {
     $("settings-status").textContent = "saved";
     await refresh();
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   }
 });
 
@@ -813,17 +819,14 @@ video.addEventListener("ratechange", () => {
 video.addEventListener("volumechange", syncVolume);
 video.addEventListener("loadeddata", finishGroupPlaybackBridge);
 video.addEventListener("loadedmetadata", () => {
-  $("stage-note").textContent = `${video.videoWidth}x${video.videoHeight} · ${fmtDur(video.duration)}`;
+  setStageNote(`${video.videoWidth}x${video.videoHeight} · ${fmtDur(video.duration)}`, { tech: true });
   updateStageFrame();
   if (currentClip) {
     const group = activeGroup();
     $("pmeta").textContent = group
       ? groupReviewMeta(group, video.duration)
-      : `${fmtDur(video.duration)} · ${fmtMegabytes(currentClip.size_mb)} · ${PlayerCore.clipFileLabel(currentClip)}`;
-    if (video.duration !== timelineViewDuration) {
-      setTrim(0, video.duration, { paint: false });
-      applyView({ start: zoomStart, span: zoomSpan });
-    }
+      : reviewClipMeta(currentClip, video.duration);
+    reconcileTimelineToMediaDuration();
   }
 });
 $("play-toggle").addEventListener("click", togglePlay);
@@ -875,6 +878,52 @@ $("open-folder").addEventListener("click", openFolder);
 $("copy-clip").addEventListener("click", (event) => activeGroup()
   ? copyOpenGroup(event)
   : copyClipToClipboard(event));
+$("review-more-toggle").addEventListener("click", () => {
+  if (reviewMoreMenuOpen()) closeReviewMoreMenu({ restoreFocus: true });
+  else openReviewMoreMenu({ focus: null });
+});
+$("review-more-toggle").addEventListener("keydown", (ev) => {
+  if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  // Open or already open (Enter/Space leave focus on the toggle): Down enters
+  // at the first item, Up at the last.
+  const which = ev.key === "ArrowDown" ? "first" : "last";
+  if (reviewMoreMenuOpen()) focusReviewMoreMenuItem(which);
+  else openReviewMoreMenu({ focus: which });
+});
+$("review-more-menu").addEventListener("keydown", onReviewMoreMenuKeydown);
+// Every item acts and then gets out of the way; focus returns to the "…" button
+// so a dialog the action opens hands focus back somewhere that still exists.
+// Capture phase: the menu must close (and focus move to the "…" button) BEFORE
+// the item's own handler runs, so a modal it opens (Delete's confirm) records
+// a still-visible element to return focus to rather than the hidden item.
+$("review-more-menu").addEventListener("click", (ev) => {
+  if (ev.target.closest("[role=menuitem]")) closeReviewMoreMenu({ restoreFocus: true });
+}, true);
+document.addEventListener("pointerdown", (ev) => {
+  if (reviewMoreMenuOpen() && !ev.target.closest("#review-more")) closeReviewMoreMenu({ keepFocus: true });
+});
+$("copy-original").addEventListener("click", () => activeGroup()
+  ? copyOpenGroup({ shiftKey: true })
+  : copyClipToClipboard(null, currentClip, true));
+$("keys-open").addEventListener("click", () => $("keys-dialog").showModal());
+$("marker-cluster-menu").addEventListener("keydown", onMarkerClusterMenuKeydown);
+$("marker-cluster-menu").addEventListener("click", (ev) => {
+  const item = ev.target.closest("[role=menuitem]");
+  if (!item) return;
+  const time = Number(item.dataset.markerTime);
+  // Only a keyboard pick (Enter or Space: a click with no pointer detail) hands
+  // focus back to the stack; after a mouse or touch pick it would pop its tooltip.
+  closeMarkerClusterMenu({ restoreFocus: ev.detail === 0 });
+  seekTo(time - MARKER_LEAD_S);
+  video.play().catch(() => syncPlayState());
+});
+document.addEventListener("pointerdown", (ev) => {
+  if (markerClusterMenuOpen() && !ev.target.closest("#marker-cluster-menu, .marker-cluster")) {
+    closeMarkerClusterMenu();
+  }
+});
 $("rename-clip").addEventListener("click", () => beginClipRename());
 $("clip-title-edit").addEventListener("submit", saveClipRename);
 $("rename-cancel").addEventListener("click", cancelClipRename);
@@ -954,14 +1003,14 @@ $("storage-quota-folder").addEventListener("click", async () => {
   try {
     await invoke("open_media_folder");
   } catch (error) {
-    $("error").textContent = String(error);
+    setError(String(error));
   }
 });
 $("storage-quota-settings").addEventListener("click", () => {
   $("storage-quota-dialog").close();
-  toggleSettings(true);
-  activateSettingsTab($("settings-tab-storage"), { focus: true });
+  openStorageSettings();
 });
+$("gallery-storage-policy").addEventListener("click", openStorageSettings);
 $("storage-quota-recheck").addEventListener("click", async () => {
   const button = $("storage-quota-recheck");
   button.disabled = true;
@@ -969,7 +1018,7 @@ $("storage-quota-recheck").addEventListener("click", async () => {
     await invoke("recheck_storage_quota", { announce: true });
     requestRefresh();
   } catch (error) {
-    $("error").textContent = String(error);
+    setError(String(error));
   } finally {
     button.disabled = false;
   }
@@ -1040,6 +1089,7 @@ function activateSettingsTab(tab, { focus = false } = {}) {
   document.querySelectorAll(".settings-section").forEach((section) => {
     section.hidden = section.dataset.section !== tab.dataset.tab;
   });
+  document.querySelector("#settings-page .settings-body").scrollTop = 0;
   renderVisibleSettingsSection();
   if (focus) tab.focus();
 }
@@ -1108,6 +1158,15 @@ document.addEventListener("keydown", (ev) => {
   if (!$("first-run-setup").hidden) return;
   if (document.querySelector("dialog[open]")) return; // a dialog owns the keyboard
   if (ev.code === "Escape") {
+    // Escape inside the inline rename (input or its Save/Cancel) cancels the
+    // rename only; it must not also leave Trim or close the clip.
+    if (ev.target && ev.target.closest && ev.target.closest("#clip-title-edit")) {
+      ev.preventDefault();
+      cancelClipRename();
+      if (!$("clip-title-edit").hidden) return; // a save is in flight: stay put
+      if (!$("rename-clip").hidden) $("rename-clip").focus();
+      return;
+    }
     if (!$("clip-context-menu").hidden) {
       ev.preventDefault();
       hideClipContextMenu();
@@ -1118,7 +1177,24 @@ document.addEventListener("keydown", (ev) => {
       hideRegionMenu();
       return;
     }
+    if (reviewMoreMenuOpen()) {
+      ev.preventDefault();
+      closeReviewMoreMenu({ restoreFocus: true });
+      return;
+    }
+    if (markerClusterMenuOpen()) {
+      ev.preventDefault();
+      // A hovered list never held focus: leave it where the user had it.
+      closeMarkerClusterMenu({ restoreFocus: $("marker-cluster-menu").contains(document.activeElement) });
+      return;
+    }
   }
+  // An open context menu (gallery card or review rail) owns the keyboard: no
+  // player shortcuts behind it. Escape was handled above.
+  if (!$("clip-context-menu").hidden) return;
+  // Space/Enter on a focused menu item activates it; they are not player shortcuts there.
+  if (reviewMoreMenuOpen() && $("review-more-menu").contains(ev.target)) return;
+  if (markerClusterMenuOpen() && $("marker-cluster-menu").contains(ev.target)) return;
   if (ev.code === "Escape" && settingsOpen) {
     ev.preventDefault();
     requestSettingsClose();
@@ -1138,6 +1214,8 @@ document.addEventListener("keydown", (ev) => {
   }
   const tag = ev.target && ev.target.tagName;
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  // Space/Enter on any other focused control (button, link, menu item) activates it natively.
+  if (keyDefersToFocusedControl(ev.code, ev.target)) return;
   // "?" opens the shortcuts guide from anywhere in the player (clip or not).
   if (ev.code === "Slash" && ev.shiftKey) {
     ev.preventDefault();
@@ -1174,13 +1252,13 @@ document.addEventListener("keydown", (ev) => {
     case "seek-to-end": seekTo(clipDuration()); break;
     case "set-in":
       if (activeGroup()) break;
-      if (!simpleTrimMode) setSimpleTrimMode(true);
-      setTrim(reviewPlayheadTime(), trimEnd);
+      if (!simpleTrimMode) setSimpleTrimMode(true, { framing: "playhead", bound: "in" });
+      else setTrim(reviewPlayheadTime(), trimEnd);
       break;
     case "set-out":
       if (activeGroup()) break;
-      if (!simpleTrimMode) setSimpleTrimMode(true);
-      setTrim(trimStart, reviewPlayheadTime());
+      if (!simpleTrimMode) setSimpleTrimMode(true, { framing: "playhead", bound: "out" });
+      else setTrim(trimStart, reviewPlayheadTime());
       break;
     case "next-marker": jumpMarker(1); break;
     case "prev-marker": jumpMarker(-1); break;
@@ -1196,7 +1274,11 @@ document.addEventListener("keydown", (ev) => {
       if (timelineZoomEnabled()) zoomToSelection();
       break;
     case "toggle-fullscreen": toggleReviewFullscreen(); break;
-    case "close": closeReview(); break;
+    // Esc steps back one level: out of Trim mode first (the in/out stay), then out of the clip.
+    case "close":
+      if (simpleTrimMode) setSimpleTrimMode(false);
+      else closeReview();
+      break;
   }
 });
 
@@ -1223,7 +1305,7 @@ async function restartAsAdministrator() {
   button.disabled = true;
   cancel.disabled = true;
   button.textContent = "Waiting for Windows...";
-  $("error").textContent = "";
+  clearError();
   try {
     const restarted = await invoke("restart_as_administrator");
     if (!restarted) {
@@ -1235,7 +1317,7 @@ async function restartAsAdministrator() {
     button.disabled = false;
     cancel.disabled = false;
     button.textContent = "Restart as Administrator";
-    $("error").textContent = String(error);
+    setError(String(error));
     if (!dialog.open) {
       const processInstanceId = String(
         (activeDetectedGame && activeDetectedGame.process_instance_id) || "",
@@ -1278,7 +1360,7 @@ function startForegroundBootWork() {
       }
     })
     .catch((e) => {
-      if (isForegroundWorkCurrent(lifecycleWork)) $("error").textContent = e;
+      if (isForegroundWorkCurrent(lifecycleWork)) setError(e);
     })
     .finally(() => {
       if (foregroundBootPromise !== pending) return;
@@ -1331,7 +1413,7 @@ async function reportFrontendReady() {
     const response = await invoke("frontend_ready");
     const warnings = response && response.warnings;
     if (Array.isArray(warnings) && warnings.length) {
-      $("error").textContent = warnings.join(" ");
+      setError(warnings.join(" "));
     }
     applyWindowLifecycleSnapshot(response && response.window_lifecycle);
     applyBuildInfo(response && response.build);

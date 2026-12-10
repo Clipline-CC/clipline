@@ -2,6 +2,7 @@
 
 mod credential_store;
 mod error_mode;
+pub(crate) mod recycle_bin;
 pub(crate) mod registry;
 mod webview_memory;
 

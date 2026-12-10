@@ -179,9 +179,11 @@ function groupReviewMeta(group, currentDuration = NaN) {
   return parts.filter(Boolean).join(" · ");
 }
 
-function visibleLocalGroups(groups = localGroups()) {
-  return groups.filter((group) =>
-    filterGalleryClips(group.members, { groupName: group.name }).items.length);
+function matchingLocalGroups(groups = localGroups()) {
+  return groups.map((group) => ({
+    group,
+    members: filterGalleryClips(group.members, { groupName: group.name }).items,
+  })).filter(({ members }) => members.length);
 }
 
 function groupPosterMosaic(group) {
@@ -208,7 +210,8 @@ function groupPosterMosaic(group) {
 function groupCard(group) {
   const card = document.createElement("article");
   card.className = "card group-card";
-  card.tabIndex = 0;
+  card.tabIndex = -1;
+  card.dataset.cardKey = `group:${groupNameKey(group.name)}`;
   card.setAttribute("role", "button");
   card.setAttribute("aria-label", `Open group ${group.name}`);
   const art = document.createElement("div");
@@ -235,11 +238,6 @@ function groupCard(group) {
     if (!selectMode) openGroupView(group.name);
   };
   card.addEventListener("click", open);
-  card.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    open();
-  });
   return card;
 }
 
@@ -253,9 +251,11 @@ function syncGroupPickerMode() {
 
 var groupPickerTarget = null;
 var groupPickerExport = null;
+// Whole clips chosen in the Library ("Add to group"); null while the picker
+// serves Review's trim export.
+var groupPickerClips = null;
 
-function openGroupPicker() {
-  if (!currentClip) return;
+function fillGroupPickerOptions() {
   const groups = localGroups();
   const select = $("group-picker-select");
   select.replaceChildren();
@@ -271,20 +271,84 @@ function openGroupPicker() {
   select.appendChild(create);
   select.value = groups.length ? groups[0].name : "";
   $("group-picker-name").value = "";
+  return groups;
+}
+
+function openGroupPicker() {
+  if (!currentClip) return;
+  groupPickerClips = null;
+  $("group-picker-title").textContent = "Add clip to group";
+  $("group-picker-confirm").textContent = "Add clip";
+  const groups = fillGroupPickerOptions();
   groupPickerTarget = { clip: currentClip, start: trimStart, end: trimEnd, reviewSourceGeneration };
   if (!groupPickerExport) $("group-picker-status").textContent = "";
   $("group-picker-confirm").disabled = !!groupPickerExport;
   syncGroupPickerMode();
   if (!$("group-picker-dialog").open) $("group-picker-dialog").showModal();
-  if (groups.length) select.focus();
+  if (groups.length) $("group-picker-select").focus();
+}
+
+// Library "Add to group": moves whole, ungrouped clips into a group. Clips that
+// already belong to a group (or are generated compilations) are left out.
+function openGalleryGroupPicker(clips) {
+  const eligible = (clips || []).filter((clip) =>
+    clip && clip.path && !clip.group && !clip.source_group && clipKind(clip) !== "compilation");
+  if (!eligible.length || $("group-picker-dialog").open) return;
+  groupPickerTarget = null;
+  groupPickerClips = eligible;
+  $("group-picker-title").textContent = eligible.length === 1
+    ? "Add clip to group"
+    : `Add ${eligible.length} clips to group`;
+  $("group-picker-confirm").textContent = "Add to group";
+  const groups = fillGroupPickerOptions();
+  $("group-picker-status").textContent = "Clips move into the group and show under it in the Library.";
+  $("group-picker-confirm").disabled = false;
+  syncGroupPickerMode();
+  $("group-picker-dialog").showModal();
+  if (groups.length) $("group-picker-select").focus();
+}
+
+async function submitGalleryGroupPicker() {
+  const clips = groupPickerClips;
+  if (!clips || $("group-picker-confirm").disabled) return;
+  const creating = $("group-picker-select").value === "";
+  const name = (creating ? $("group-picker-name").value : $("group-picker-select").value).trim();
+  if (!name) {
+    $("group-picker-status").textContent = "Group name is required.";
+    $("group-picker-name").focus();
+    return;
+  }
+  $("group-picker-confirm").disabled = true;
+  $("group-picker-status").textContent = "Adding…";
+  try {
+    await invoke("add_to_group", { name, paths: clips.map((clip) => clip.path) });
+    forgetGroupCompilations(name);
+    invalidateLocalClipsRefresh();
+    closeGroupPicker();
+    if (selectMode || selectedClipPaths.size) exitSelectMode();
+  } catch (error) {
+    $("group-picker-confirm").disabled = false;
+    $("group-picker-status").textContent = String(error);
+    return;
+  }
+  // The dialog is closed and the clips are in the group: a failed refresh is an
+  // app-level error, not something to write into the closed dialog.
+  try {
+    await refresh();
+  } catch (error) {
+    setError(String(error));
+  }
+  setNotice(`Added ${plural(clips.length, "clip")} to ${name}`, { transient: true });
 }
 
 function closeGroupPicker() {
   groupPickerTarget = null;
+  groupPickerClips = null;
   if ($("group-picker-dialog").open) $("group-picker-dialog").close();
 }
 
 async function submitGroupPicker() {
+  if (groupPickerClips) return submitGalleryGroupPicker();
   if ($("group-picker-confirm").disabled) return;
   const target = groupPickerTarget;
   if (groupPickerExport || !$("group-picker-dialog").open) return;
@@ -313,7 +377,12 @@ async function submitGroupPicker() {
     } else if (exported) {
       closeGroupPicker();
     } else {
-      $("group-picker-status").textContent = $("error").textContent || "Could not add clip to group.";
+      // The raw detail, not the toast's generic "couldn't complete" line; the
+      // dialog now owns the message, so retire the toast copy behind it.
+      $("group-picker-status").textContent = $("error-detail").textContent
+        || $("error").textContent
+        || "Could not add clip to group.";
+      clearError();
     }
   } finally {
     groupPickerExport = null;
@@ -328,9 +397,12 @@ function syncGroupReviewChrome() {
   $("clip-export-row").hidden = active;
   $("open-folder").title = active ? "Show current group clip in Explorer" : "Show this clip in Explorer";
   $("copy-clip").title = active
-    ? "Copy group compilation to clipboard"
-    : "Copy shareable clip to clipboard (Shift+click copies the original)";
-  $("delete-clip").title = active ? "Delete group and all clips" : "Delete source clip from disk";
+    ? "Copy the group compilation, ready to paste into a chat"
+    : "Copy a shareable version of this clip, ready to paste into a chat";
+  $("copy-original").title = active
+    ? "Copy the group compilation file as it is"
+    : "Copy the recorded file as it is, without preparing a shareable version";
+  $("delete-clip").title = active ? "Move the group and all its clips to the Recycle Bin" : "Move this clip to the Recycle Bin";
   if (active) simpleTrimMode = false;
 }
 
@@ -438,7 +510,7 @@ function advanceGroupPlayback() {
   if (!group || !currentClip) return;
   const index = group.members.findIndex((clip) => PlayerCore.sameClipPath(clip.path, currentClip.path));
   if (index < 0 || index + 1 >= group.members.length) {
-    setDeckStatus("group playback finished", { transient: true });
+    setDeckStatus("Group playback finished", { transient: true });
     return;
   }
   openGroupMember(group.members[index + 1]);
@@ -466,7 +538,7 @@ async function moveGroupClip(clip, direction) {
 async function reorderGroupMembers(group, orderedPaths) {
   if (groupReorderPending || !group) return;
   groupReorderPending = true;
-  setDeckStatus("reordering group…");
+  setDeckStatus("Reordering group…");
   try {
     const updates = await invoke("reorder_group", { name: group.name, orderedPaths });
     forgetGroupCompilations(group.name);
@@ -475,10 +547,10 @@ async function reorderGroupMembers(group, orderedPaths) {
     renderGroupClipRail();
     syncGroupReviewHeader();
     preloadNextGroupMember();
-    setDeckStatus("group order updated", { transient: true });
+    setDeckStatus("Group order updated", { transient: true });
   } catch (error) {
     setDeckStatus("");
-    $("error").textContent = String(error);
+    setError(String(error));
   } finally {
     groupReorderPending = false;
   }
@@ -501,7 +573,7 @@ async function createOpenGroupCompilation() {
   const key = groupNameKey(name);
   if (groupCompilationInflight.has(key)) return groupCompilationInflight.get(key);
   const pending = (async () => {
-    setDeckStatus("exporting compilation…");
+    setDeckStatus("Creating compilation…");
     await afterNextPaint();
     try {
       const group = activeGroup();
@@ -516,11 +588,11 @@ async function createOpenGroupCompilation() {
       ];
       renderClips();
       await refreshStorage();
-      setDeckStatus("group compilation ready", { transient: true });
+      setDeckStatus("Group compilation ready", { transient: true });
       return exportedClip;
     } catch (error) {
       setDeckStatus("");
-      $("error").textContent = String(error);
+      setError(String(error));
       return null;
     }
   })();
@@ -533,10 +605,10 @@ async function createOpenGroupCompilation() {
 }
 
 async function copyOpenGroup(event) {
-  $("copy-clip").disabled = true;
+  setReviewCopyDisabled(true);
   const exportedClip = groupCompilationClip() || await createOpenGroupCompilation();
   if (exportedClip) await copyClipToClipboard(event, exportedClip);
-  $("copy-clip").disabled = false;
+  setReviewCopyDisabled(false);
 }
 
 async function uploadOpenGroup() {
@@ -550,21 +622,22 @@ async function deleteOpenGroup() {
   const group = activeGroup();
   if (!group) return;
   const count = group.members.length;
+  const generated = clipsCache.filter((clip) =>
+    groupNameKey(clip.source_group) === groupNameKey(group.name));
+  const clips = [...group.members, ...generated];
   if (!(await confirmDeleteDialog(
     `Delete group “${group.name}”?`,
-    `This deletes all ${count} clip${count === 1 ? "" : "s"} in the group.`,
+    {
+      detail: `This removes all ${plural(count, "clip")} in the group.`,
+      favoriteCount: clips.filter((clip) => clip.favorite).length,
+    },
   ))) return;
   try {
-    const generated = clipsCache.filter((clip) =>
-      groupNameKey(clip.source_group) === groupNameKey(group.name));
-    const paths = [...group.members, ...generated].map((clip) => clip.path);
+    const paths = clips.map((clip) => clip.path);
     const report = await invoke("delete_clips", { paths });
-    await applyDeletion(report.deleted);
-    const notice = deletionNotice(report.deleted.length);
-    if (notice) setNotice(notice, { transient: true });
-    $("error").textContent = formatDeletionFailures(report.failed);
+    await completeDeletion(report);
   } catch (error) {
-    $("error").textContent = String(error);
+    setError(String(error));
   }
 }
 
@@ -591,10 +664,10 @@ async function removeClipFromGroup(clip) {
       syncGroupReviewHeader();
       preloadNextGroupMember();
     }
-    setNotice("removed clip from group", { transient: true });
+    setNotice("Removed clip from group", { transient: true });
     await refreshStorage();
   } catch (error) {
-    $("error").textContent = String(error);
+    setError(String(error));
   }
 }
 
@@ -707,16 +780,17 @@ function invalidateLocalClipsRefresh() {
 }
 
 function applyLocalLibraryWarnings(warnings) {
-  const error = $("error");
-  if (localLibraryWarning && error.textContent === localLibraryWarning) {
-    error.textContent = "";
-  }
   const normalized = Array.isArray(warnings)
     ? warnings.map((warning) => String(warning || "").trim()).filter(Boolean)
     : [];
-  localLibraryWarning = normalized.join(" ");
+  const localLibraryWarning = normalized.join(" ");
   if (localLibraryWarning) {
-    error.textContent = localLibraryWarning;
+    setError(localLibraryWarning, {
+      message: "Some clips couldn’t be loaded from your Library.",
+      source: "local-library",
+    });
+  } else {
+    clearError("local-library");
   }
 }
 

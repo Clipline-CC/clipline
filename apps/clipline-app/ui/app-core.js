@@ -77,6 +77,7 @@ var {
   formatClipTitle,
   clipKind,
   keyIntent,
+  keyDefersToFocusedControl,
   hotkeyFromKeyEvent,
   hotkeyFromMouseEvent,
   displayMapLayout,
@@ -114,11 +115,11 @@ var cloudClipsLoading = false;
 var cloudClipsError = "";
 var cloudClipsRequestGate = CloudCore.createRequestGate();
 var localClipsRequestGate = CloudCore.createRequestGate();
-var localLibraryWarning = "";
 var railProfileAvatarKey = "";
 var railProfileAvatarRequest = 0;
 var railCaptureTargetIconKey = "";
-var galleryFilter = "all";
+// Kind chip + the Favorites / Has markers toggles (see GallerySearchCore).
+var galleryFilters = GallerySearchCore.initialQuickFilters();
 var gallerySearchToken = null;
 var gallerySearchPresentKey = "";
 var gallerySearchMenuIndex = 0;
@@ -213,6 +214,8 @@ var reviewAudioVolume = 1;
 var reviewAudioDriftTimer = 0;
 var renamePending = false;
 var DECK_STATUS_TOAST_MS = 3200;
+// A created clip's next steps outlast an ordinary toast: they need time to be read and used.
+var EXPORT_RESULT_MS = 20000;
 var deckStatusToastTimer = 0;
 var deckStatusAccountKey = "";
 var deckStatusActionHandler = null;
@@ -247,22 +250,41 @@ var MIC_MONITOR_MAX_LATENCY_S = 0.25;
 // moment so its lead-up plays rather than dropping the viewer right on it.
 var MARKER_LEAD_S = 1;
 
-function setDeckStatus(message, { transient = false, accountKey = "" } = {}) {
+function setDeckStatus(message, { transient = false, accountKey = "", durationMs = DECK_STATUS_TOAST_MS } = {}) {
   window.clearTimeout(deckStatusToastTimer);
   deckStatusToastTimer = 0;
   deckStatusAccountKey = accountKey;
   setDeckStatusAction("", null);
+  setDeckResultActions([]);
   $("deck-status").textContent = message;
+  $("deck-status").removeAttribute("title");
   if (!transient || !message) return;
 
   deckStatusToastTimer = window.setTimeout(() => {
     if ($("deck-status").textContent === message) {
       $("deck-status").textContent = "";
+      $("deck-status").removeAttribute("title");
       deckStatusAccountKey = "";
       setDeckStatusAction("", null);
+      setDeckResultActions([]);
     }
     deckStatusToastTimer = 0;
-  }, DECK_STATUS_TOAST_MS);
+  }, durationMs);
+}
+
+// Several next steps for the thing the deck just announced (a new clip): Copy to
+// share, Show in folder, Upload. They stay until the status clears.
+function setDeckResultActions(actions) {
+  const box = $("deck-result-actions");
+  box.replaceChildren(...actions.map(({ label, run }) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "deck-status-action";
+    button.textContent = label;
+    button.addEventListener("click", run);
+    return button;
+  }));
+  box.hidden = actions.length === 0;
 }
 
 function setDeckStatusAction(label, handler) {
@@ -294,12 +316,12 @@ function setNotice(message, { transient = false } = {}) {
 }
 
 function clearCloudDownloadNotice() {
-  if ($("notice")?.textContent === "downloading cloud clip…") setNotice("");
+  if ($("notice")?.textContent === "Downloading cloud clip…") setNotice("");
 }
 
 function showPostRefreshFeedback(feedback) {
   if (feedback.accountKey && feedback.accountKey !== cloudAccountKey()) return;
-  if (feedback.error) $("error").textContent = feedback.error;
+  if (feedback.error) setError(feedback.error);
   if (feedback.notice) setNotice(feedback.notice, { transient: true });
 }
 
@@ -495,7 +517,7 @@ function queueAudioSelectionSave(clip, ids) {
       const message = String(error);
       audioSelectionSaveErrors.set(pathKey, message);
       if (currentClip && PlayerCore.sameClipPath(currentClip.path, path)) {
-        $("error").textContent = message;
+        setError(message);
       }
     }
   });
@@ -606,14 +628,6 @@ function renderUploadAudioTracks(clip = uploadDialogClip) {
   }, { rowState: PlayerCore.reviewAudioTrackRowState });
 }
 
-function audioSelectionLabel(clip = currentClip) {
-  const tracks = clipAudioTracks(clip);
-  if (!tracks.length) return "";
-  const selected = PlayerCore.reviewAudioTrackSelectedRowCount(tracks, [...selectedAudioTrackIds]);
-  if (selected === tracks.length) return "audio: all tracks";
-  if (selected === 0) return "audio: muted";
-  return `audio: ${selected}/${tracks.length} tracks`;
-}
 
 function videoAspect() {
   return video.videoWidth > 0 && video.videoHeight > 0
@@ -671,19 +685,24 @@ async function refreshStorage(work = captureForegroundWork()) {
   const s = await invoke("storage_status");
   if (!isForegroundWorkCurrent(work)) return false;
   const quotaGb = s.quota_bytes == null ? 0 : Number(s.quota_bytes) / (1024 * 1024 * 1024);
-  $("rail-clips-count").textContent = compactCount(s.clip_count);
-  $("rail-library-status").title = `${plural(s.clip_count, "clip")} in library`;
   $("gallery-storage-used").textContent =
     fmtLibraryStorageUsage(s.total_bytes, quotaGb);
+  const usedFraction = quotaGb > 0 ? Number(s.total_bytes) / Number(s.quota_bytes) : 0;
+  $("gallery-storage-used").dataset.quotaLevel =
+    usedFraction >= 0.95 ? "critical" : usedFraction >= 0.85 ? "near" : "";
+  const policy = $("gallery-storage-policy");
+  policy.hidden = !(quotaGb > 0 && currentSettings?.auto_delete_when_over_quota);
+  if (!policy.hidden) {
+    const quota = `${quotaGb} GB`;
+    policy.textContent = `Auto-delete at ${quota}`;
+    policy.title = `Auto-delete removes oldest sessions at ${quota}. Open Storage settings.`;
+    policy.setAttribute("aria-label", policy.title);
+  }
   if (storageQuotaBlocked) {
     updateStorageQuotaUsage(s);
     await invoke("recheck_storage_quota", { announce: false });
   }
   return true;
-}
-
-function compactCount(count) {
-  return count > 99 ? "99+" : String(count);
 }
 
 function plural(count, singular) {
@@ -699,20 +718,16 @@ async function refreshMemoryUsage() {
   try {
     const s = await invoke("memory_status");
     if (!isForegroundWorkCurrent(work) || document.hidden) return;
-    // Compact for the 64px rail; the "RAM" caption is a CSS ::before label.
-    // Headline is Clipline's own process so a regression here is visible; the
-    // webview runtime and any ffmpeg child are real but not ours to allocate,
-    // and blending them hides a ring regression inside Edge's noise.
     $("memory-usage").textContent = fmtBytes(s.process_private_working_set_bytes);
     const children = $("memory-children");
     if (children) {
       const bytes = s.children_private_working_set_bytes;
-      children.textContent = bytes > 0 ? `+${fmtBytes(bytes)} child` : "";
+      children.textContent = bytes > 0 ? `+${fmtBytes(bytes)} in child processes` : "";
       children.hidden = !(bytes > 0);
     }
   } catch (_) {
     if (!isForegroundWorkCurrent(work) || document.hidden) return;
-    $("memory-usage").textContent = "-- MB";
+    $("memory-usage").textContent = "Unavailable";
     const children = $("memory-children");
     if (children) {
       children.textContent = "";

@@ -20,31 +20,25 @@
     </div>
   </div>
   <div class="app rail">
-    <div id="app-status" class="app-status">
-      <div id="notice"></div>
-      <div id="error"></div>
-      <div id="poster-runtime-warning" class="poster-runtime-warning" role="alert" hidden>
-        <span id="poster-runtime-warning-text">Thumbnails need Clipline's optional FFmpeg component.</span>
-        <button id="poster-runtime-install" type="button">Install FFmpeg</button>
-      </div>
-    </div>
     <aside class="sidebar">
       <div class="sidebar-top">
         <h1 class="brand">
           <img class="logo-mark" src="assets/clipline-icon.svg" alt="" aria-hidden="true" />
           <span>Clip<b>line</b></span>
         </h1>
-        <div id="memory-usage" class="memory-usage">Using -- RAM</div>
-        <div id="memory-children" class="memory-children" hidden></div>
         <div id="rail-hotkey" class="rail-hotkey" title="Save Replay: F6">F6</div>
-        <button id="rail-game" class="rail-game stopped" type="button"
-          title="Start Desktop replay buffer" aria-label="Start Desktop replay buffer" aria-pressed="false">
-          <span class="placeholder source-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="12" rx="1.5"/><path d="M9 20h6M10.5 16.5 10 20M13.5 16.5 14 20"/></svg></span>
-        </button>
+        <div class="rail-buffer">
+          <button id="rail-game" class="rail-game stopped" type="button"
+            title="Start replay buffer" aria-label="Replay buffer off" aria-pressed="false">
+            <span class="placeholder source-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="12" rx="1.5"/><path d="M9 20h6M10.5 16.5 10 20M13.5 16.5 14 20"/></svg></span>
+          </button>
+          <span id="rail-buffer-state" role="status" data-state="off" title="Replay buffer off"><span class="sr-only">Replay buffer: </span><span id="rail-buffer-label">Off</span></span>
+          <span id="rail-buffer-length" hidden></span>
+        </div>
       </div>
 
       <div class="sidebar-rail">
-        <button id="rail-status" title="Start recording" aria-pressed="false">
+        <button id="rail-status" title="Start full-session recording" aria-label="Full-session recording" aria-pressed="false">
           <span class="rail-status-dot"><span id="rail-dot" class="dot"></span></span>
           <span id="rail-status-text" class="rail-label">Record</span>
         </button>
@@ -84,6 +78,7 @@
             <div class="gallery-stats">
               <span id="gallery-count" class="gallery-count"></span>
               <span id="gallery-storage-used" class="gallery-storage-used"></span>
+              <button id="gallery-storage-policy" type="button" hidden></button>
             </div>
           </div>
           <nav id="gallery-source-tabs" class="gallery-source-tabs" aria-label="Library source" hidden>
@@ -95,45 +90,53 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
             <div class="gallery-search-field" id="gallery-search-field">
               <div id="gallery-search-tokens" class="gallery-search-tokens" hidden></div>
-              <input id="gallery-search" type="text" placeholder="Search clips, champions…" spellcheck="false" autocomplete="off" />
+              <input id="gallery-search" type="text" placeholder="Search clips and games…" aria-label="Search clips" spellcheck="false" autocomplete="off" />
             </div>
             <div id="gallery-search-menu" class="gallery-search-menu" hidden role="listbox"></div>
           </div>
-          <select id="gallery-group" class="gallery-select" title="Group clips by">
-            <option value="smart">Group: Recent</option>
-            <option value="day">Group: Day</option>
-            <option value="game">Group: Game</option>
-            <option value="session">Group: Session</option>
-            <option value="none">No grouping</option>
-          </select>
-          <select id="gallery-sort" class="gallery-select" title="Sort clips">
-            <option value="new">Newest</option>
-            <option value="old">Oldest</option>
-            <option value="big">Largest</option>
-            <option value="marks">Most markers</option>
-          </select>
         </header>
         <div id="gallery-filter" class="gallery-filter">
           <div class="gallery-filter-row">
-            <div class="gallery-filter-chips">
-              <button class="g-chip on" data-filter="all" type="button">All</button>
-              <button class="g-chip" data-filter="replay" type="button"><span class="g-dot" style="background:var(--accent)"></span>Replays</button>
-              <button class="g-chip" data-filter="session" type="button"><span class="g-dot" style="background:var(--session)"></span>Sessions</button>
-              <button class="g-chip" data-filter="trim" type="button"><span class="g-dot" style="background:var(--ok)"></span>Trims</button>
-              <button class="g-chip" data-filter="favorite" type="button"><span class="g-dot" style="background:var(--favorite)"></span>Favorites</button>
-              <span class="g-sep"></span>
-              <button class="g-chip" data-filter="group" type="button">Groups</button>
-              <button class="g-chip" data-filter="marked" type="button">Has markers</button>
+            <div class="gallery-filter-chips" role="group" aria-label="Filter clips">
+              <button class="g-chip on" data-filter="all" type="button" aria-pressed="true">All</button>
+              <button class="g-chip" data-filter="replay" type="button" aria-pressed="false"><span class="g-dot" style="background:var(--accent)"></span>Replays</button>
+              <button class="g-chip" data-filter="session" type="button" aria-pressed="false"><span class="g-dot" style="background:var(--session)"></span>Sessions</button>
+              <button class="g-chip" data-filter="trim" type="button" aria-pressed="false"><span class="g-dot" style="background:var(--ok)"></span>Trims</button>
+              <button class="g-chip" data-filter="group" type="button" aria-pressed="false">Groups</button>
+              <span class="g-sep" aria-hidden="true"></span>
+              <button class="g-chip" data-filter="favorite" type="button" aria-pressed="false"><span class="g-dot" style="background:var(--favorite)"></span>Favorites</button>
+              <button class="g-chip" data-filter="marked" type="button" aria-pressed="false">Has markers</button>
             </div>
             <div class="gallery-filter-actions">
+              <label class="gallery-select-field"><span>Arrange by</span>
+                <select id="gallery-group" class="gallery-select" title="Arrange clips by">
+                  <option value="smart">Recent</option>
+                  <option value="day">Day</option>
+                  <option value="game">Game</option>
+                  <option value="session">Session</option>
+                  <option value="none">Nothing</option>
+                </select>
+              </label>
+              <label class="gallery-select-field"><span>Sort</span>
+                <select id="gallery-sort" class="gallery-select" title="Sort clips">
+                  <option value="new">Newest</option>
+                  <option value="old">Oldest</option>
+                  <option value="big">Largest</option>
+                  <option value="marks">Most markers</option>
+                </select>
+              </label>
               <button id="gallery-select-toggle" class="gallery-select-toggle" type="button" hidden>Select multiple</button>
             </div>
           </div>
-          <div id="gallery-bulk-bar" class="gallery-bulk-bar" hidden>
-            <span id="bulk-count" class="bulk-count"></span>
+          <div id="gallery-bulk-bar" class="gallery-bulk-bar" role="toolbar" aria-label="Selected clips" hidden>
+            <span id="bulk-count" class="bulk-count" aria-live="polite"></span>
             <button id="bulk-select-all" type="button">Select page</button>
             <button id="bulk-clear" type="button">Clear</button>
-            <span class="g-sep"></span>
+            <span class="g-sep" aria-hidden="true"></span>
+            <button id="bulk-favorite" type="button">Favorite</button>
+            <button id="bulk-group" type="button">Add to group</button>
+            <button id="bulk-upload" type="button" hidden>Upload</button>
+            <span class="g-sep" aria-hidden="true"></span>
             <button id="bulk-delete" class="danger-text" type="button">Delete</button>
           </div>
         </div>
@@ -176,21 +179,27 @@
             </aside>
           </div>
           <div class="review-actions">
-            <button id="favorite-clip" class="icon-button" title="Add to favorites" aria-pressed="false">
+            <button id="favorite-clip" class="icon-button" title="Add to favorites" aria-label="Favorite" aria-pressed="false">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2.6l3 5.9 6.5 1-4.8 4.5 1.1 6.5L12 17.3 6.2 20.6l1.1-6.5L2.5 9.6l6.5-1z"/></svg>
             </button>
-            <button id="upload-clip" class="icon-button" title="Upload to Clipline Cloud" disabled hidden>
+            <button id="upload-clip" class="icon-button" title="Upload to Clipline Cloud" aria-label="Upload to Clipline Cloud" disabled hidden>
               <svg viewBox="0 0 24 24"><path d="M12 3 6.5 8.5 8 10l3-3v10h2V7l3 3 1.5-1.5L12 3zM5 19h14v2H5v-2z"/></svg>
             </button>
-            <button id="open-folder" class="icon-button" title="Show this clip in Explorer">
-              <svg viewBox="0 0 24 24"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>
-            </button>
-            <button id="copy-clip" class="icon-button" title="Copy shareable clip to clipboard (Shift+click copies the original)">
+            <button id="copy-clip" class="share-button" type="button" title="Copy a shareable version of this clip, ready to paste into a chat">
               <svg viewBox="0 0 24 24"><path d="M9 2h6a2 2 0 0 1 2 2h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2a2 2 0 0 1 2-2zm0 3v2h6V5H9zM5 6v14h14V6h-2v3H7V6H5z"/></svg>
+              <span>Copy to share</span>
             </button>
-            <button id="delete-clip" class="icon-button danger" title="Delete source clip from disk">
-              <svg viewBox="0 0 24 24"><path d="M9 3v1H4v2h16V4h-5V3H9zM6 8v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8H6zm3 2h2v9H9v-9zm4 0h2v9h-2v-9z"/></svg>
-            </button>
+            <div id="review-more" class="review-more">
+              <button id="review-more-toggle" class="icon-button" type="button" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded="false" aria-controls="review-more-menu">
+                <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+              </button>
+              <div id="review-more-menu" class="context-menu review-more-menu" role="menu" aria-label="More clip actions" hidden>
+                <button id="open-folder" type="button" role="menuitem" title="Show this clip in Explorer">Show in folder</button>
+                <button id="copy-original" type="button" role="menuitem" title="Copy the recorded file as it is, without preparing a shareable version">Copy original file</button>
+                <div class="context-menu-sep" role="separator"></div>
+                <button id="delete-clip" type="button" role="menuitem" class="danger-text" title="Move this clip to the Recycle Bin">Delete…</button>
+              </div>
+            </div>
           </div>
         </header>
 
@@ -203,13 +212,12 @@
               <div id="stage-overlay" class="stage-overlay">
                 <div class="transport">
                   <div class="cluster">
-                    <button id="prev-marker" title="Previous marker (Shift+M)">
+                    <button id="prev-marker" title="Previous marker (Shift+M)" aria-label="Previous marker">
                       <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zM18 6l-8.5 6L18 18z"/></svg>
                     </button>
-                    <button id="next-marker" title="Next marker (M)">
+                    <button id="next-marker" title="Next marker (M)" aria-label="Next marker">
                       <svg viewBox="0 0 24 24"><path d="M16 6h2v12h-2zM6 6l8.5 6L6 18z"/></svg>
                     </button>
-                    <span id="marker-count" class="hint">no markers</span>
                   </div>
                   <div class="cluster middle">
                     <button id="seek-back" title="Back 5 s (Left)">
@@ -278,6 +286,8 @@
               <div id="marker-layer"></div>
             </div>
             <div id="ruler" class="ruler"></div>
+            <div id="marker-tooltip" class="marker-tooltip" role="presentation" aria-hidden="true" hidden></div>
+            <div id="marker-cluster-menu" class="marker-cluster-menu" role="menu" aria-label="Markers at this time" hidden></div>
           </div>
 
           <div class="timeline-footer-row">
@@ -310,25 +320,29 @@
 
             <span id="deck-status" class="deck-status"></span>
             <button id="deck-status-action" class="deck-status-action" type="button" hidden></button>
+            <span id="deck-result-actions" class="deck-result-actions" role="group" aria-label="Next steps for the new clip" hidden></span>
 
+            <button id="keys-open" class="footer-icon-button" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" aria-haspopup="dialog">
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M6.5 9.5h.01M10 9.5h.01M14 9.5h.01M17.5 9.5h.01M6.5 13.5h.01M17.5 13.5h.01M9.5 14.5h5"/></svg>
+            </button>
             <div id="trim-action-panel" class="trim-action-panel">
-              <button id="trim-mode-toggle" type="button" title="Clip" aria-label="Clip" aria-pressed="false">
-                <span id="trim-mode-label">Clip</span>
+              <button id="trim-mode-toggle" type="button" title="Trim this clip (I / O)" aria-label="Trim" aria-pressed="false">
+                <span id="trim-mode-label">Trim</span>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm0 12c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zM19 3l-6 6 2 2 7-7V3h-3z"/></svg>
               </button>
             </div>
           </div>
 
           <div id="clip-export-row" class="export-row">
-            <button id="export-clip" class="primary clip-button" title="Export the selected range as a new clip">
+            <button id="export-clip" class="primary clip-button" title="Save the selected range as a new clip">
               <svg viewBox="0 0 24 24"><path d="M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm0 12c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm6-7.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5.5.22.5.5-.22.5-.5.5zM19 3l-6 6 2 2 7-7V3h-3z"/></svg>
-              <span>Clip</span>
+              <span>Create clip</span>
             </button>
             <button id="add-to-group" class="clip-button" type="button" title="Export the selected range into a group">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h12v10H4zM8 9h12v10H8zM13 11v2h-2v2h2v2h2v-2h2v-2h-2v-2z"/></svg>
               <span>Add to group</span>
             </button>
-            <span class="trim-readout"><span id="trim-summary"></span> <span class="hint">· snaps to keyframes</span></span>
+            <span class="trim-readout"><span id="trim-summary"></span> <span class="hint">· the start may shift slightly</span></span>
           </div>
         </div>
       </div>
@@ -344,10 +358,7 @@
           <button id="settings-tab-capture" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-capture" data-tab="capture" tabindex="-1">Capture</button>
           <button id="settings-tab-recording" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-recording" data-tab="recording" tabindex="-1">Recording</button>
           <button id="settings-tab-games" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-games" data-tab="games" tabindex="-1">Games</button>
-          <button id="settings-tab-storage" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-storage" data-tab="storage" tabindex="-1">Storage</button>
-          <button id="settings-tab-cloud" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-cloud" data-tab="cloud" tabindex="-1">Cloud</button>
-          <button id="settings-tab-hotkeys" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-hotkeys" data-tab="hotkeys" tabindex="-1">Hotkeys</button>
-          <button id="settings-tab-misc" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-misc" data-tab="misc" tabindex="-1">Misc</button>
+          <button id="settings-tab-storage" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-storage" data-tab="storage" tabindex="-1">Storage &amp; cloud</button>
           <button id="settings-tab-support" class="tab" role="tab" aria-selected="false" aria-controls="settings-panel-support" data-tab="support" tabindex="-1">Support</button>
         </nav>
 
@@ -365,7 +376,7 @@
             </div>
             <div class="setting-row" data-settings-key="close_to_tray">
               <div class="setting-info">
-                <strong>Close to Tray</strong>
+                <strong>Close to tray</strong>
                 <span>Keep recording in the tray when the window is closed.</span>
               </div>
               <label class="check-line">
@@ -375,7 +386,7 @@
             </div>
             <div class="setting-row" data-settings-key="minimize_to_tray">
               <div class="setting-info">
-                <strong>Minimize to Tray</strong>
+                <strong>Minimize to tray</strong>
                 <span>Hide the window in the tray instead of the taskbar when minimized.</span>
               </div>
               <label class="check-line">
@@ -422,17 +433,24 @@
                 <span>Show the window after an update installs</span>
               </label>
             </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <strong>First-time setup</strong>
+                <span>Run through Clipline's initial setup again.</span>
+              </div>
+              <button id="play-first-run-wizard" type="button">Play first-time wizard</button>
+            </div>
           </div>
 
           <div class="settings-section" id="settings-panel-capture" data-section="capture" role="tabpanel" aria-labelledby="settings-tab-capture" hidden>
             <div class="setting-row" data-settings-key="capture_mode capture_display_id capture_region window_title">
               <div class="setting-info">
                 <strong>Capture target</strong>
-                <span>Full displays follow resolution changes and include overlapping windows. Choose SET REGION for a rectangle. Used when no custom game is active.</span>
+                <span>Full displays follow resolution changes and include overlapping windows. Choose “Set region” to capture a rectangle. Used when no custom game is active.</span>
               </div>
               <select id="set-capture">
-                <option value="primary_monitor">loading displays...</option>
-                <option value="display_region">SET REGION</option>
+                <option value="primary_monitor">Loading displays...</option>
+                <option value="display_region">Set region</option>
               </select>
             </div>
             <div class="setting-row" data-settings-key="capture_backend">
@@ -541,6 +559,46 @@
                 </div>
               </div>
             </div>
+            <h2 class="settings-group-title">Hotkeys</h2>
+            <div class="setting-row" data-settings-key="hotkey hotkey_secondary">
+              <div class="setting-info">
+                <strong>Save replay</strong>
+                <span>Global shortcuts - use an F-key, a mouse button, or Ctrl/Alt/Shift plus a keyboard key. Either keybind saves.</span>
+              </div>
+              <div class="hotkey-recorder">
+                <div class="hotkey-recorder-row">
+                  <input id="set-hotkey" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="hotkey-status" />
+                  <input id="set-hotkey-2" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="hotkey-status" />
+                </div>
+                <span id="hotkey-status" class="hint">Click a field, then press F1-F11/F13-F24, middle mouse, Mouse4, Mouse5, or a modified keyboard key. Esc clears the keybind.</span>
+              </div>
+            </div>
+            <div class="setting-row" data-settings-key="recording_hotkey recording_hotkey_secondary">
+              <div class="setting-info">
+                <strong>Start / Stop recording</strong>
+                <span>Optional global shortcuts for starting or finalizing a full-session recording. Either keybind toggles recording; the replay buffer stays on when recording stops.</span>
+              </div>
+              <div class="hotkey-recorder">
+                <div class="hotkey-recorder-row">
+                  <input id="set-recording-hotkey" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="recording-hotkey-status" />
+                  <input id="set-recording-hotkey-2" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="recording-hotkey-status" />
+                </div>
+                <span id="recording-hotkey-status" class="hint">Click a field, then press F1-F11/F13-F24, middle mouse, Mouse4, Mouse5, or a modified keyboard key. Esc clears the keybind.</span>
+              </div>
+            </div>
+            <div class="setting-row" data-settings-key="bookmark_hotkey bookmark_hotkey_secondary">
+              <div class="setting-info">
+                <strong>Drop bookmark</strong>
+                <span>Marks the current moment on the recording timeline so you can find it again while reviewing. Bookmarks appear on the review timeline of the session or replay that covers them.</span>
+              </div>
+              <div class="hotkey-recorder">
+                <div class="hotkey-recorder-row">
+                  <input id="set-bookmark-hotkey" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="bookmark-hotkey-status" />
+                  <input id="set-bookmark-hotkey-2" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="bookmark-hotkey-status" />
+                </div>
+                <span id="bookmark-hotkey-status" class="hint">Click a field, then press F1-F11/F13-F24, middle mouse, Mouse4, Mouse5, or a modified keyboard key. Esc clears the keybind.</span>
+              </div>
+            </div>
           </div>
 
           <div class="settings-section" id="settings-panel-games" data-section="games" role="tabpanel" aria-labelledby="settings-tab-games" hidden>
@@ -583,7 +641,7 @@
                 <span>Enable game-specific capture behavior and recording modes.</span>
               </div>
               <div id="supported-games" class="supported-games">
-                <div class="hint">loading supported games...</div>
+                <div class="hint">Loading supported games...</div>
               </div>
               <div id="cs2-orphaned-cfg-banner" class="dev-plugin-approval" hidden>
                 <span id="cs2-orphaned-cfg-text"></span>
@@ -868,9 +926,7 @@
                 </label>
               </div>
             </div>
-          </div>
-
-          <div class="settings-section" id="settings-panel-cloud" data-section="cloud" role="tabpanel" aria-labelledby="settings-tab-cloud" hidden>
+            <h2 class="settings-group-title" id="settings-group-cloud" tabindex="-1">Cloud</h2>
             <div class="setting-row" data-settings-key="cloud.credential_target cloud.connected_user_id">
               <div class="setting-info">
                 <strong>Connection</strong>
@@ -903,7 +959,7 @@
               </div>
               <select id="cloud-default-visibility">
                 <option value="private">Private</option>
-                <option value="unlisted">Unlisted</option>
+                <option value="unlisted" selected>Unlisted</option>
                 <option value="public">Public</option>
               </select>
             </div>
@@ -916,68 +972,6 @@
                 <input id="cloud-delete-local-after-upload" type="checkbox" />
                 <span>Delete local files after successful upload</span>
               </label>
-            </div>
-            <div class="setting-row" data-settings-key="cloud.auto_upload_rules">
-              <div class="setting-info">
-                <strong>Automatic uploads</strong>
-                <span>Manual uploads are available now; rules will be configured in a later release.</span>
-              </div>
-              <label class="check-line">
-                <input id="cloud-auto-upload-rules" type="checkbox" disabled />
-                <span>Auto-upload rules disabled</span>
-              </label>
-            </div>
-          </div>
-
-          <div class="settings-section" id="settings-panel-hotkeys" data-section="hotkeys" role="tabpanel" aria-labelledby="settings-tab-hotkeys" hidden>
-            <div class="setting-row" data-settings-key="hotkey hotkey_secondary">
-              <div class="setting-info">
-                <strong>Save Replay</strong>
-                <span>Global shortcuts - use an F-key, a mouse button, or Ctrl/Alt/Shift plus a keyboard key. Either keybind saves.</span>
-              </div>
-              <div class="hotkey-recorder">
-                <div class="hotkey-recorder-row">
-                  <input id="set-hotkey" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="hotkey-status" />
-                  <input id="set-hotkey-2" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="hotkey-status" />
-                </div>
-                <span id="hotkey-status" class="hint">Click a field, then press F1-F11/F13-F24, middle mouse, Mouse4, Mouse5, or a modified keyboard key. Esc clears the keybind.</span>
-              </div>
-            </div>
-            <div class="setting-row" data-settings-key="recording_hotkey recording_hotkey_secondary">
-              <div class="setting-info">
-                <strong>Start / Stop recording</strong>
-                <span>Optional global shortcuts for starting or finalizing a full-session recording. Either keybind toggles recording; the replay buffer stays on when recording stops.</span>
-              </div>
-              <div class="hotkey-recorder">
-                <div class="hotkey-recorder-row">
-                  <input id="set-recording-hotkey" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="recording-hotkey-status" />
-                  <input id="set-recording-hotkey-2" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="recording-hotkey-status" />
-                </div>
-                <span id="recording-hotkey-status" class="hint">Click a field, then press F1-F11/F13-F24, middle mouse, Mouse4, Mouse5, or a modified keyboard key. Esc clears the keybind.</span>
-              </div>
-            </div>
-            <div class="setting-row" data-settings-key="bookmark_hotkey bookmark_hotkey_secondary">
-              <div class="setting-info">
-                <strong>Drop bookmark</strong>
-                <span>Marks the current moment on the recording timeline so you can find it again while reviewing. Bookmarks appear on the review timeline of the session or replay that covers them.</span>
-              </div>
-              <div class="hotkey-recorder">
-                <div class="hotkey-recorder-row">
-                  <input id="set-bookmark-hotkey" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="bookmark-hotkey-status" />
-                  <input id="set-bookmark-hotkey-2" spellcheck="false" readonly inputmode="none" placeholder="Not set" aria-describedby="bookmark-hotkey-status" />
-                </div>
-                <span id="bookmark-hotkey-status" class="hint">Click a field, then press F1-F11/F13-F24, middle mouse, Mouse4, Mouse5, or a modified keyboard key. Esc clears the keybind.</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="settings-section" id="settings-panel-misc" data-section="misc" role="tabpanel" aria-labelledby="settings-tab-misc" hidden>
-            <div class="setting-row">
-              <div class="setting-info">
-                <strong>First-time setup</strong>
-                <span>Run through Clipline's initial setup again.</span>
-              </div>
-              <button id="play-first-run-wizard" type="button">Play first-time wizard</button>
             </div>
           </div>
 
@@ -1010,6 +1004,11 @@
               <button id="support-open-logs" type="button">Open Diagnostics Folder</button>
             </div>
             <span id="support-diagnostics-location" class="hint">Diagnostics folder: loading...</span>
+            <div class="support-memory hint">
+              <span>Clipline memory</span>
+              <span id="memory-usage" class="memory-usage">—</span>
+              <span id="memory-children" class="memory-children" hidden></span>
+            </div>
             <span id="support-upload-availability" class="hint" hidden></span>
             <div id="support-preparing" class="support-preparing" tabindex="-1" hidden>
               <span>Preparing the sanitized diagnostic package...</span>
@@ -1040,12 +1039,36 @@
         <footer class="settings-actions">
           <button id="settings-save" type="button" class="primary">Save Settings</button>
           <button id="settings-close" type="button">Close</button>
-          <span id="settings-discard-warning" class="settings-discard-warning" hidden>Careful--your changes aren't saved.</span>
+          <span id="settings-discard-warning" class="settings-discard-warning" hidden>Careful — your changes aren't saved.</span>
           <span id="settings-status" class="hint"></span>
         </footer>
         </div>
       </section>
     </main>
+    <div id="app-status" class="app-status">
+      <div id="notice" role="status"></div>
+      <div id="recycle-toast" class="recycle-toast" hidden>
+        <span id="recycle-message" role="status"></span>
+        <button id="recycle-undo" type="button">Undo</button>
+      </div>
+      <div id="error-toast" class="error-toast" hidden>
+        <div class="error-toast-row">
+          <span id="error" role="alert"></span>
+          <button id="error-action" type="button" hidden></button>
+          <button id="error-dismiss" type="button" aria-label="Dismiss error">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
+          </button>
+        </div>
+        <details id="error-details">
+          <summary>Details</summary>
+          <div id="error-detail"></div>
+        </details>
+      </div>
+      <div id="poster-runtime-warning" class="poster-runtime-warning" role="alert" hidden>
+        <span id="poster-runtime-warning-text">Thumbnails need Clipline's optional FFmpeg component.</span>
+        <button id="poster-runtime-install" type="button">Install FFmpeg</button>
+      </div>
+    </div>
   </div>
 
   <section id="first-run-setup" class="first-run-setup" role="dialog" aria-modal="true" aria-label="Clipline setup" hidden>
@@ -1283,15 +1306,20 @@
     </div>
   </dialog>
 
-  <dialog id="confirm-dialog">
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title"
+    aria-describedby="confirm-detail confirm-recycle-hint confirm-favorite">
     <div class="confirm-body">
       <strong id="confirm-title">Delete this clip?</strong>
-      <span id="confirm-detail"></span>
-      <span class="hint">The file and its markers are removed from disk.</span>
+      <div class="confirm-clip">
+        <div id="confirm-thumb" aria-hidden="true"></div>
+        <span id="confirm-detail"></span>
+      </div>
+      <span id="confirm-recycle-hint" class="hint">Clip files and markers go to the Recycle Bin.</span>
+      <span id="confirm-favorite" class="hint warn" hidden></span>
     </div>
     <div class="confirm-actions">
-      <button id="confirm-accept" class="danger">Delete</button>
-      <button id="confirm-cancel">Cancel</button>
+      <button id="confirm-cancel" type="button" autofocus>Cancel</button>
+      <button id="confirm-accept" type="button" class="danger">Delete</button>
     </div>
   </dialog>
 
@@ -1312,7 +1340,7 @@
     <div class="confirm-body">
       <strong>Close Clipline?</strong>
       <span>Recording and hotkeys will stop until you reopen the app.</span>
-      <span class="hint">Enable Close to Tray to keep Clipline running when you close the window.</span>
+      <span class="hint">Enable “Close to tray” to keep Clipline running when you close the window.</span>
     </div>
     <div class="confirm-actions">
       <button id="quit-accept" class="danger">Close App</button>
@@ -1377,7 +1405,7 @@
 
   <dialog id="group-picker-dialog">
     <div class="confirm-body upload-body">
-      <strong>Add clip to group</strong>
+      <strong id="group-picker-title">Add clip to group</strong>
       <label for="group-picker-select">Group</label>
       <select id="group-picker-select"></select>
       <div id="group-picker-new" class="group-picker-new" hidden>
@@ -1392,6 +1420,23 @@
     </div>
   </dialog>
 
+  <dialog id="bulk-upload-dialog" aria-labelledby="bulk-upload-title">
+    <div class="confirm-body upload-body">
+      <strong id="bulk-upload-title">Upload clips</strong>
+      <span id="bulk-upload-detail" class="hint"></span>
+      <label for="bulk-upload-visibility">Visibility</label>
+      <select id="bulk-upload-visibility">
+        <option value="private">Private</option>
+        <option value="unlisted" selected>Unlisted</option>
+        <option value="public">Public</option>
+      </select>
+    </div>
+    <div class="confirm-actions">
+      <button id="bulk-upload-confirm" class="primary" type="button">Upload</button>
+      <button id="bulk-upload-cancel" type="button" autofocus>Cancel</button>
+    </div>
+  </dialog>
+
   <dialog id="upload-dialog">
     <div class="confirm-body upload-body">
       <strong>Upload clip</strong>
@@ -1402,7 +1447,7 @@
       <label for="upload-visibility">Visibility</label>
       <select id="upload-visibility">
         <option value="private">Private</option>
-        <option value="unlisted">Unlisted</option>
+        <option value="unlisted" selected>Unlisted</option>
         <option value="public">Public</option>
       </select>
       <div id="upload-audio-section" class="upload-audio-section" hidden>
@@ -1478,20 +1523,20 @@
     </div>
   </dialog>
 
-  <dialog id="keys-dialog" class="keys-dialog">
+  <dialog id="keys-dialog" class="keys-dialog" aria-labelledby="keys-title">
     <header class="keys-head">
-      <strong>Keyboard shortcuts</strong>
+      <h2 id="keys-title">Keyboard shortcuts</h2>
       <button id="keys-close" title="Close">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6 18 18M18 6 6 18"/></svg>
       </button>
     </header>
     <div class="keys-grid">
       <section>
-        <h4>Playback</h4>
+        <h3>Playback</h3>
         <dl>
           <div><dt><kbd>Space</kbd> <kbd>K</kbd></dt><dd>Play / pause</dd></div>
           <div><dt><kbd>J</kbd> <kbd>L</kbd></dt><dd>Step 10 frames</dd></div>
-          <div><dt><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>Back / forward 5s (<kbd>&#8679;</kbd> 1s)</dd></div>
+          <div><dt><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>Back / forward 5 seconds</dd></div>
           <div><dt><kbd>&#8679;</kbd>+<kbd>&larr;</kbd>/<kbd>&rarr;</kbd></dt><dd>Nudge 1 second</dd></div>
           <div><dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>Nudge 0.1 second</dd></div>
           <div><dt><kbd>&uarr;</kbd> <kbd>&darr;</kbd></dt><dd>Previous / next edit point</dd></div>
@@ -1499,7 +1544,7 @@
         </dl>
       </section>
       <section>
-        <h4>Trim &amp; markers</h4>
+        <h3>Trim &amp; markers</h3>
         <dl>
           <div><dt><kbd>I</kbd> <kbd>O</kbd></dt><dd>Set trim in / out</dd></div>
           <div><dt><kbd>M</kbd> / <kbd>&#8679;</kbd>+<kbd>M</kbd></dt><dd>Next / previous marker</dd></div>
@@ -1508,7 +1553,7 @@
         </dl>
       </section>
       <section>
-        <h4>Zoom &amp; view</h4>
+        <h3>Zoom &amp; view</h3>
         <dl>
           <div><dt><kbd>+</kbd> <kbd>&minus;</kbd></dt><dd>Zoom in / out</dd></div>
           <div><dt><kbd>\</kbd></dt><dd>Fit trim selection</dd></div>
@@ -1517,29 +1562,33 @@
         </dl>
       </section>
       <section>
-        <h4>General</h4>
+        <h3>General</h3>
         <dl>
           <div><dt><kbd>F</kbd></dt><dd>Enter / exit full screen</dd></div>
-          <div><dt><kbd>Esc</kbd></dt><dd>Close clip</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Done trimming, then close the clip</dd></div>
         </dl>
       </section>
     </div>
   </dialog>
 
-  <div id="clip-context-menu" class="context-menu" hidden>
-    <button id="clip-menu-select" type="button">Select</button>
-    <button id="clip-menu-play" type="button">Play</button>
-    <button id="clip-menu-open-cloud-page" type="button">Open cloud page</button>
-    <button id="clip-menu-copy-cloud-link" type="button">Copy cloud link</button>
-    <button id="clip-menu-export-play" type="button">Export play as clip</button>
-    <button id="clip-menu-upload" type="button">Upload</button>
-    <button id="clip-menu-rename" type="button">Rename</button>
-    <button id="clip-menu-rename-file" type="button">Rename file</button>
-    <button id="clip-menu-favorite" type="button">Add to favorites</button>
-    <button id="clip-menu-copy" type="button">Copy to clipboard</button>
-    <button id="clip-menu-copy-shareable" type="button">Copy shareable clip</button>
-    <button id="clip-menu-remove-group" type="button">Remove from group</button>
-    <button id="clip-menu-delete" type="button" class="danger-text">Delete</button>
+  <div id="clip-context-menu" class="context-menu" role="menu" aria-label="Clip actions" hidden>
+    <button id="clip-menu-select" type="button" role="menuitem">Select</button>
+    <button id="clip-menu-play" type="button" role="menuitem">Play</button>
+    <div class="context-menu-sep" role="separator" hidden></div>
+    <button id="clip-menu-open-cloud-page" type="button" role="menuitem">Open cloud page</button>
+    <button id="clip-menu-copy-cloud-link" type="button" role="menuitem">Copy cloud link</button>
+    <button id="clip-menu-export-play" type="button" role="menuitem">Export play as clip</button>
+    <button id="clip-menu-copy-shareable" type="button" role="menuitem">Copy to share</button>
+    <button id="clip-menu-copy" type="button" role="menuitem">Copy original file</button>
+    <button id="clip-menu-upload" type="button" role="menuitem">Upload</button>
+    <div class="context-menu-sep" role="separator" hidden></div>
+    <button id="clip-menu-favorite" type="button" role="menuitem">Add to favorites</button>
+    <button id="clip-menu-add-to-group" type="button" role="menuitem">Add to group…</button>
+    <button id="clip-menu-rename" type="button" role="menuitem">Rename title</button>
+    <button id="clip-menu-rename-file" type="button" role="menuitem">Rename file…</button>
+    <button id="clip-menu-remove-group" type="button" role="menuitem">Remove from group</button>
+    <div class="context-menu-sep" role="separator" hidden></div>
+    <button id="clip-menu-delete" type="button" role="menuitem" class="danger-text">Delete</button>
   </div>
 
   <script src="presentation-core.js"></script>
@@ -1547,10 +1596,14 @@
   <script src="cloud-core.js"></script>
   <script src="gallery-window-core.js"></script>
   <script src="gallery-search-core.js"></script>
+  <script src="gallery-card-core.js"></script>
+  <script src="gallery-date-core.js"></script>
+  <script src="gallery-nav-core.js"></script>
   <script src="window-lifecycle-core.js"></script>
   <script src="support-core.js"></script>
   <script src="window-picker-core.js"></script>
   <script src="app-core.js"></script>
+  <script src="feedback.js"></script>
   <script src="settings.js"></script>
   <script src="settings-capture.js"></script>
   <script src="settings-ffmpeg-games.js"></script>

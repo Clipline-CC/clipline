@@ -6,6 +6,7 @@
 // iterate the cards and match `dataset.clipPath` in JS instead.
 function applySelectionToCard(card, on) {
   card.classList.toggle("selected", on);
+  if (selectMode && gallerySource === "local") card.setAttribute("aria-pressed", String(on));
 }
 
 function findClipCard(path) {
@@ -76,6 +77,11 @@ function syncSelectionControls() {
   }
   const grid = $("gallery-grid");
   if (grid) grid.classList.toggle("select-mode", selectMode && gallerySource === "local");
+  const selecting = selectMode && gallerySource === "local";
+  for (const card of document.querySelectorAll("#gallery-grid .card[data-clip-path]")) {
+    if (selecting) card.setAttribute("aria-pressed", String(card.classList.contains("selected")));
+    else card.removeAttribute("aria-pressed");
+  }
   syncBulkBar();
 }
 
@@ -86,8 +92,99 @@ function syncBulkBar() {
   const visible = (selectMode || count > 0) && gallerySource === "local";
   bar.hidden = !visible;
   $("bulk-count").textContent = `${count} selected`;
-  const del = $("bulk-delete");
-  if (del) del.disabled = count === 0;
+  const selected = bulkSelectedClips();
+  const allFavorite = selected.length > 0 && selected.every((clip) => clip.favorite);
+  $("bulk-favorite").textContent = allFavorite ? "Unfavorite" : "Favorite";
+  // Upload only exists while Clipline Cloud is connected; clips already
+  // uploaded are skipped, so it needs at least one that is not.
+  const upload = $("bulk-upload");
+  upload.hidden = !cloudConnected();
+  upload.disabled = !bulkUploadableClips(selected).length;
+  $("bulk-group").disabled = !selected.some((clip) => !clip.group && !clip.source_group);
+  for (const id of ["bulk-favorite", "bulk-delete"]) $(id).disabled = count === 0;
+}
+
+function bulkSelectedClips() {
+  return clipsCache.filter((clip) => selectedClipPaths.has(GalleryWindowCore.clipPathKey(clip.path)));
+}
+
+function bulkUploadableClips(clips) {
+  return clips.filter((clip) => !cloudRecordUploaded(clipCloudRecord(clip)));
+}
+
+// Favorite everything selected, or clear it when every selected clip already is one.
+var bulkFavoriteRunning = false;
+
+async function bulkToggleFavorite() {
+  if (bulkFavoriteRunning) return;
+  const clips = bulkSelectedClips();
+  if (!clips.length) return;
+  bulkFavoriteRunning = true;
+  $("bulk-favorite").disabled = true;
+  const favorite = !clips.every((clip) => clip.favorite);
+  const failures = [];
+  try {
+    for (const clip of clips) {
+      if (Boolean(clip.favorite) === favorite) continue;
+      try {
+        const result = await invoke("set_clip_favorite", { path: clip.path, favorite });
+        const latest = clipsCache.find((candidate) => PlayerCore.sameClipPath(candidate.path, clip.path));
+        if (latest) replaceClipInCache(clip.path, { ...latest, favorite: !!result.favorite });
+      } catch (e) {
+        failures.push(`${clip.name || clip.path}: ${String(e)}`);
+      }
+    }
+  } finally {
+    bulkFavoriteRunning = false;
+  }
+  renderClips();
+  if (failures.length) {
+    // Keep each clip's real error as the Details.
+    setError(failures.join("\n"), {
+      message: `Clipline couldn’t update ${plural(failures.length, "clip")}.`,
+    });
+  } else {
+    setNotice(favorite ? "Added to favorites" : "Removed from favorites", { transient: true });
+  }
+}
+
+function openBulkUploadDialog() {
+  const clips = bulkUploadableClips(bulkSelectedClips());
+  if (!clips.length || $("bulk-upload-dialog").open) return;
+  if (!cloudConnected()) {
+    setError("Connect Clipline Cloud before uploading.");
+    return;
+  }
+  $("bulk-upload-title").textContent = `Upload ${plural(clips.length, "clip")}?`;
+  $("bulk-upload-detail").textContent = clips.length === 1
+    ? "Uploads with its current title."
+    : "Each clip uploads with its current title, one after another.";
+  $("bulk-upload-visibility").value = cloudSettings().default_visibility || DEFAULT_UPLOAD_VISIBILITY;
+  $("bulk-upload-dialog").showModal();
+}
+
+async function submitBulkUpload() {
+  const clips = bulkUploadableClips(bulkSelectedClips());
+  const visibility = $("bulk-upload-visibility").value;
+  // The whole batch goes to the account the user confirmed it for.
+  const expectedAccount = cloudAccountIdentity();
+  const accountKey = CloudCore.accountKey(expectedAccount);
+  $("bulk-upload-dialog").close();
+  exitSelectMode();
+  for (const [index, clip] of clips.entries()) {
+    if (accountKey !== cloudAccountKey()) {
+      const left = clips.length - index;
+      setNotice(`The Cloud account changed, so ${plural(left, "clip")} ${left === 1 ? "wasn’t" : "weren’t"} uploaded.`);
+      return;
+    }
+    // No audio selection: the backend applies the one saved in Review and
+    // uploads an untouched clip as it is, without remuxing it.
+    await uploadClipToCloud(clip, {
+      visibility,
+      title: clipUploadDefaultTitle(clip),
+      expectedAccount,
+    });
+  }
 }
 
 /* ---- gallery: filter / sort / group ---- */
@@ -117,6 +214,8 @@ function syncGallerySearchFacets() {
     }
   }
   renderGallerySearchToken();
+  const input = $("gallery-search");
+  if (input) input.placeholder = GallerySearchCore.searchPlaceholder();
 }
 
 function renderGallerySearchToken() {
@@ -410,12 +509,11 @@ function filterGalleryClips(clips, { groupName = "" } = {}) {
   const items = [];
   let maxModifiedUnix = 0;
   for (const c of clips) {
-    if (galleryFilter === "group" && !groupName) continue;
-    const kind = clipKind(c);
-    if ((galleryFilter === "replay" || galleryFilter === "session" || galleryFilter === "trim")
-      && kind !== galleryFilter) continue;
-    if (galleryFilter === "favorite" && !c.favorite) continue;
-    if (galleryFilter === "marked" && !galleryClipMarkerCount(c)) continue;
+    if (!GallerySearchCore.clipPassesQuickFilters(c, galleryFilters, {
+      inGroup: Boolean(groupName),
+      kindOf: clipKind,
+      markerCount: galleryClipMarkerCount,
+    })) continue;
     if (typeof gallerySearchToken !== "undefined" && gallerySearchToken && gallerySearchToken.value) {
       if (!GallerySearchCore.clipMatchesFacet(c, gallerySearchToken)) continue;
     }
@@ -484,22 +582,11 @@ function galleryGameGroups(clips) {
   return bucketGroups(clips, label, label);
 }
 
-// Relative-date buckets (Photos-style); only non-empty buckets are returned.
+// Calendar buckets (Today, Yesterday, This week, Last week, then per month and
+// year); only non-empty buckets are returned. Clips keep the incoming gallery
+// sort order inside a bucket; the buckets themselves always read newest-first.
 function gallerySmartGroups(clips) {
-  const sod = new Date();
-  sod.setHours(0, 0, 0, 0);
-  const todayStart = sod.getTime() / 1000;
-  const defs = [
-    { label: "Today", test: (t) => t >= todayStart },
-    { label: "Yesterday", test: (t) => t >= todayStart - 86400 && t < todayStart },
-    { label: "Earlier this week", test: (t) => t >= todayStart - 7 * 86400 && t < todayStart - 86400 },
-    { label: "Earlier", test: () => true },
-  ];
-  const out = defs.map((d) => ({ label: d.label, test: d.test, clips: [] }));
-  // Clips keep the incoming gallery-sort order; only the buckets themselves
-  // carry a fixed Today → Earlier reading order.
-  for (const c of clips) out.find((o) => o.test(c.modified_unix)).clips.push(c);
-  return out.filter((g) => g.clips.length).map(({ label, clips }) => ({ label, clips }));
+  return GalleryDateCore.buckets(clips);
 }
 
 function galleryGroups(clips) {
@@ -535,7 +622,9 @@ function groupedGalleryIdentity(
   ]);
 }
 
-function syncGalleryPagination(info) {
+// `unit` names what the window slices: "card" locally (a group is one card, so
+// the range can differ from the clip count in the header), "clip" for Cloud.
+function syncGalleryPagination(info, unit = "card") {
   const pagination = $("gallery-pagination");
   if (!pagination) return;
   const page = info || {
@@ -551,9 +640,14 @@ function syncGalleryPagination(info) {
   pagination.hidden = page.pageCount <= 1;
   $("gallery-page-prev").disabled = !page.hasPrevious;
   $("gallery-page-next").disabled = !page.hasNext;
-  $("gallery-page-label").textContent = page.pageCount
-    ? `${page.start + 1}\u2013${page.end} of ${page.total} \u00b7 page ${page.page + 1} of ${page.pageCount}`
-    : "";
+  const label = GalleryWindowCore.pageLabel(page, unit);
+  const labelEl = $("gallery-page-label");
+  labelEl.textContent = label.text;
+  labelEl.title = label.detail;
+  pagination.setAttribute(
+    "aria-label",
+    label.detail ? `Library pages. ${label.detail}` : "Library pages",
+  );
 }
 
 function changeGalleryPage(delta) {
@@ -584,6 +678,7 @@ function releaseGalleryRoot(root) {
 }
 
 function beginBoundedGalleryRender() {
+  galleryFocusRestoreKey = focusedGalleryCardKey();
   if (posterObserver) posterObserver.disconnect();
   if (posterEvictionObserver) posterEvictionObserver.disconnect();
   posterRenderGeneration += 1;
@@ -592,6 +687,56 @@ function beginBoundedGalleryRender() {
   releaseGalleryRoot($("gallery-grid"));
   releaseGalleryRoot($("cloud-gallery-grid"));
   posterObserver = createGalleryPosterObserver();
+}
+
+// Empty and no-match messages share one shape: a sentence plus, when there is
+// something to do about it, a single recovery button.
+function galleryEmptyState(message, { action = "", id = "", onAction = null } = {}) {
+  const empty = document.createElement("div");
+  empty.className = "gallery-empty";
+  empty.setAttribute("role", "status");
+  const text = document.createElement("p");
+  text.className = "gallery-empty-text";
+  text.textContent = message;
+  empty.appendChild(text);
+  if (action && onAction) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "gallery-empty-action";
+    if (id) button.id = id;
+    button.textContent = action;
+    button.addEventListener("click", onAction);
+    empty.appendChild(button);
+  }
+  return empty;
+}
+
+function syncGalleryFilterChips() {
+  for (const chip of document.querySelectorAll("#gallery-filter .g-chip")) {
+    const key = chip.dataset.filter;
+    const on = key === galleryFilters.kind || galleryFilters[key] === true;
+    chip.classList.toggle("on", on);
+    chip.setAttribute("aria-pressed", String(on));
+  }
+}
+
+function setGalleryQuickFilter(chip) {
+  galleryFilters = GallerySearchCore.applyQuickChip(galleryFilters, chip);
+  syncGalleryFilterChips();
+  renderClips();
+}
+
+// Resets every narrowing control: kind chip, toggles, facet token and free text.
+function clearGalleryFilters() {
+  galleryFilters = GallerySearchCore.initialQuickFilters();
+  gallerySearchToken = null;
+  gallerySearch = "";
+  const input = $("gallery-search");
+  if (input) input.value = "";
+  hideGallerySearchMenu();
+  syncGalleryFilterChips();
+  renderGallerySearchToken();
+  renderClips();
 }
 
 function renderClips() {
@@ -603,6 +748,13 @@ function renderClips() {
   }
   syncUploadClipButton();
   syncReviewLocalActions();
+  const allLibraryGroups = localGroups();
+  const topLevelClips = topLevelLocalClips(clipsCache, allLibraryGroups);
+  const totalClips = GalleryWindowCore.countLocalClips(topLevelClips, allLibraryGroups);
+  $("rail-clips-count").textContent = totalClips < 1000
+    ? String(totalClips)
+    : totalClips.toLocaleString(undefined, { notation: "compact", maximumFractionDigits: 1 });
+  $("rail-library-status").title = `${plural(totalClips, "clip")} in library`;
   // Keep the home in sync: empty library shows the capture preview, otherwise
   // the gallery. (Editor/settings arbitration lives in updateViews.)
   updateViews();
@@ -629,11 +781,13 @@ function renderClips() {
   syncGallerySearchFacets();
   beginBoundedGalleryRender();
   pruneLocalPosterCache(clipsCache);
-  const allLibraryGroups = localGroups();
-  const topLevelClips = topLevelLocalClips(clipsCache, allLibraryGroups);
   const filteredResult = filterGalleryClips(topLevelClips);
   const filtered = filteredResult.items;
-  const libraryGroups = visibleLocalGroups(allLibraryGroups);
+  // A filter or search change can hide selected clips; bulk actions only ever
+  // act on what the gallery still shows.
+  if (GalleryWindowCore.pruneSelection(selectedClipPaths, filtered)) syncBulkBar();
+  const matchingGroups = matchingLocalGroups(allLibraryGroups);
+  const libraryGroups = matchingGroups.map(({ group }) => group);
   const items = [...filtered, ...libraryGroups];
   const sorted = sortGalleryClips(items);
   const groups = galleryGroups(sorted);
@@ -643,7 +797,7 @@ function renderClips() {
   const lastItems = lastGroup && lastGroup.clips || [];
   const tokenId = GallerySearchCore.tokenIdentity(gallerySearchToken);
   const identity = groupedGalleryIdentity(
-    `local|${galleryFilter}|${tokenId}|${gallerySort}|${galleryGroup}|${gallerySearch}|${libraryGroups.map((group) => `${group.name}:${group.members.map((clip) => clip.group.order).join(",")}`).join("|")}`,
+    `local|${JSON.stringify(galleryFilters)}|${tokenId}|${gallerySort}|${galleryGroup}|${gallerySearch}|${libraryGroups.map((group) => `${group.name}:${group.members.map((clip) => clip.group.order).join(",")}`).join("|")}`,
     items.length,
     firstItems[0],
     lastItems[lastItems.length - 1],
@@ -655,11 +809,15 @@ function renderClips() {
   });
   const page = GalleryWindowCore.windowGroups(groups, galleryPageState);
   syncGalleryPagination(page);
-  const visibleItems = filtered.length + libraryGroups.length;
-  const totalItems = topLevelClips.length + allLibraryGroups.length;
-  $("gallery-count").textContent = galleryFilter === "group"
+  const visibleClips = GalleryWindowCore.countLocalClips(filtered, matchingGroups);
+  // The header counts clips (group members individually); the pagination bar
+  // counts cards. The tooltip names the unit so the two never read as a conflict.
+  $("gallery-count").textContent = galleryFilters.kind === "group"
     ? `${libraryGroups.length} of ${allLibraryGroups.length} group${allLibraryGroups.length === 1 ? "" : "s"}`
-    : totalItems ? `${visibleItems} of ${totalItems}` : "";
+    : totalClips ? `${visibleClips} of ${totalClips}` : "";
+  $("gallery-count").title = galleryFilters.kind === "group" || !totalClips
+    ? ""
+    : `Showing ${plural(visibleClips, "clip")} of ${totalClips}`;
   if (!clipsCache.length) {
     const empty = document.createElement("div");
     empty.className = "gallery-empty";
@@ -668,10 +826,16 @@ function renderClips() {
     return;
   }
   if (!filtered.length && !libraryGroups.length) {
-    const empty = document.createElement("div");
-    empty.className = "gallery-empty";
-    empty.textContent = "No clips match those filters.";
-    root.appendChild(empty);
+    const names = GallerySearchCore.describeQuickFilters(galleryFilters, {
+      search: gallerySearch,
+      token: gallerySearchToken && gallerySearchToken.value
+        ? GallerySearchCore.chipText(gallerySearchToken.id || gallerySearchToken.key, gallerySearchToken.value)
+        : "",
+    });
+    root.appendChild(galleryEmptyState(
+      names.length ? `No clips match ${names.join(" + ")}.` : "No clips match.",
+      { action: "Clear filters", id: "gallery-clear-filters", onAction: clearGalleryFilters },
+    ));
     return;
   }
   for (const group of page.groups) {
@@ -688,6 +852,7 @@ function renderClips() {
     }
     for (const c of group.items) root.appendChild(c.members ? groupCard(c) : clipCard(c));
   }
+  finishGalleryRender(root);
 }
 
 function renderCloudClips() {
@@ -723,9 +888,12 @@ function renderCloudClips() {
     total: filtered.length,
   });
   const page = GalleryWindowCore.windowItems(filtered, galleryPageState);
-  syncGalleryPagination(page);
+  syncGalleryPagination(page, "clip");
   $("gallery-count").textContent = entries.length
     ? `${filtered.length} of ${entries.length}`
+    : "";
+  $("gallery-count").title = entries.length
+    ? `Showing ${plural(filtered.length, "clip")} of ${entries.length}`
     : "";
   if (cloudClipsLoading && !entries.length) {
     const empty = document.createElement("div");
@@ -742,23 +910,155 @@ function renderCloudClips() {
     if (!entries.length) return;
   }
   if (!entries.length) {
-    const empty = document.createElement("div");
-    empty.className = "gallery-empty";
-    empty.textContent = cloudConnected() ? "No cloud clips yet." : "Not connected to Clipline Cloud.";
-    root.appendChild(empty);
+    root.appendChild(cloudConnected()
+      ? galleryEmptyState("No cloud clips yet.")
+      : galleryEmptyState("Not connected to Clipline Cloud.", {
+        action: "Open Cloud settings",
+        id: "gallery-open-cloud-settings",
+        onAction: openCloudSettings,
+      }));
     return;
   }
   if (!filtered.length) {
-    const empty = document.createElement("div");
-    empty.className = "gallery-empty";
-    empty.textContent = "No cloud clips match that search.";
-    root.appendChild(empty);
+    root.appendChild(galleryEmptyState(
+      `No cloud clips match \u201c${$("gallery-search").value.trim()}\u201d.`,
+      { action: "Clear search", id: "gallery-clear-filters", onAction: clearGalleryFilters },
+    ));
     return;
   }
   for (const entry of page.items) {
     const localClip = cloudLocalClipForEntry(entry);
     root.appendChild(localClip ? clipCard(localClip) : cloudClipCard(entry));
   }
+  finishGalleryRender(root);
+}
+
+/* ---- gallery: keyboard navigation ---- */
+// One roving tab stop for the whole card grid: Tab enters and leaves the grid in
+// a single stop, arrow keys move between cards using their on-screen geometry
+// (GalleryNavCore), Enter/Space opens, Delete confirms a delete, and the
+// context-menu key opens the card menu.
+var galleryFocusRestoreKey = "";
+var clipContextKeyboardOrigin = false;
+var clipContextReturnFocus = null;
+
+function galleryCards(root) {
+  return [...root.querySelectorAll(".card")];
+}
+
+function focusedGalleryCardKey() {
+  const active = document.activeElement;
+  const card = active && active.classList && active.classList.contains("card")
+    ? active
+    : null;
+  return card && card.closest("#gallery-grid, #cloud-gallery-grid") ? card.dataset.cardKey || "" : "";
+}
+
+function setGalleryRovingCard(card) {
+  for (const other of galleryCards(card.parentElement)) other.tabIndex = other === card ? 0 : -1;
+}
+
+function findGalleryCard(root, key) {
+  return galleryCards(root).find((card) => card.dataset.cardKey === key) || null;
+}
+
+function focusGalleryCard(card, { scroll = true } = {}) {
+  if (!card) return false;
+  setGalleryRovingCard(card);
+  card.focus({ preventScroll: !scroll });
+  if (scroll && typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "nearest" });
+  return true;
+}
+
+// Called after every render: re-establish the tab stop and give focus back to
+// the card the user was on (a favorite toggle or Undo re-renders the grid).
+function finishGalleryRender(root) {
+  const cards = galleryCards(root);
+  const restoreKey = galleryFocusRestoreKey;
+  galleryFocusRestoreKey = "";
+  if (!cards.length) return;
+  const restored = restoreKey ? findGalleryCard(root, restoreKey) : null;
+  if (restored) {
+    focusGalleryCard(restored, { scroll: false });
+    return;
+  }
+  setGalleryRovingCard(cards.find((card) => card.classList.contains("active")) || cards[0]);
+}
+
+function openGalleryCardMenu(card) {
+  const box = card.getBoundingClientRect();
+  clipContextKeyboardOrigin = true;
+  card.dispatchEvent(new MouseEvent("contextmenu", {
+    bubbles: true,
+    cancelable: true,
+    clientX: box.left + Math.min(box.width / 2, 120),
+    clientY: box.top + Math.min(box.height / 2, 90),
+  }));
+  clipContextKeyboardOrigin = false;
+}
+
+// Delete on a focused card goes through the same confirm dialog as every other
+// delete path. Afterwards focus stays on the grid: the next card if this one
+// went to the Recycle Bin, the same card if the user cancelled.
+async function deleteFocusedGalleryCard(card) {
+  if (gallerySource !== "local" || !card.dataset.clipPath) return;
+  const root = card.parentElement;
+  const cards = galleryCards(root);
+  const index = cards.indexOf(card);
+  // Nearest-first, so deleting a whole selection (both neighbours gone too)
+  // still lands on the closest card left instead of dropping focus to the body.
+  const fallbackKeys = GalleryNavCore.nearestOrder(cards.length, index)
+    .map((slot) => cards[slot].dataset.cardKey);
+  const bulk = selectedClipPaths.has(GalleryWindowCore.clipPathKey(card.dataset.clipPath));
+  await (bulk ? bulkDeleteSelected() : deleteClip(card.dataset.clipPath));
+  if (document.activeElement && document.activeElement !== document.body
+    && !document.activeElement.closest("#gallery-grid, #cloud-gallery-grid")) return;
+  const next = [card.dataset.cardKey, ...fallbackKeys]
+    .map((key) => findGalleryCard(root, key))
+    .find(Boolean) || galleryCards(root)[0];
+  focusGalleryCard(next);
+}
+
+function onGalleryGridKeydown(ev) {
+  const card = ev.target;
+  if (!card || !card.classList || !card.classList.contains("card")) return;
+  if (ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey)) {
+    ev.preventDefault();
+    openGalleryCardMenu(card);
+    return;
+  }
+  if (ev.altKey || ev.metaKey) return;
+  if (ev.key === "Enter" || ev.key === " ") {
+    ev.preventDefault();
+    card.click();
+    return;
+  }
+  if (ev.key === "Delete") {
+    ev.preventDefault();
+    void deleteFocusedGalleryCard(card);
+    return;
+  }
+  if (!GalleryNavCore.isNavigationKey(ev.key)) return;
+  ev.preventDefault();
+  const cards = galleryCards(card.parentElement);
+  const rects = cards.map((item) => {
+    const box = item.getBoundingClientRect();
+    return { left: box.left, top: box.top, width: box.width, height: box.height };
+  });
+  const next = GalleryNavCore.move(rects, cards.indexOf(card), ev.key, { ctrl: ev.ctrlKey });
+  if (cards[next] && cards[next] !== card) focusGalleryCard(cards[next]);
+}
+
+function onGalleryGridFocusin(ev) {
+  if (ev.target && ev.target.classList && ev.target.classList.contains("card")) {
+    setGalleryRovingCard(ev.target);
+  }
+}
+
+for (const id of ["gallery-grid", "cloud-gallery-grid"]) {
+  const grid = $(id);
+  grid.addEventListener("keydown", onGalleryGridKeydown);
+  grid.addEventListener("focusin", onGalleryGridFocusin);
 }
 
 function clearHeavyGalleryDom() {
@@ -804,13 +1104,12 @@ function showClipContextMenu(ev, clip) {
   upload.disabled = busy || (uploaded ? !record.remote_clip_id : !cloudConnected());
   $("clip-menu-rename").hidden = false;
   $("clip-menu-rename-file").hidden = false;
+  $("clip-menu-add-to-group").hidden = Boolean(clip.group || clip.source_group);
   const favorite = $("clip-menu-favorite");
   favorite.hidden = false;
   favorite.textContent = clip.favorite ? "Remove from favorites" : "Add to favorites";
   $("clip-menu-delete").hidden = false;
-  const menu = $("clip-context-menu");
-  menu.hidden = false;
-  positionContextMenu(menu, ev.clientX, ev.clientY);
+  presentClipContextMenu(ev);
 }
 
 function showGroupClipContextMenu(ev, clip) {
@@ -831,13 +1130,12 @@ function showGroupClipContextMenu(ev, clip) {
     "clip-menu-rename-file",
     "clip-menu-copy",
     "clip-menu-copy-shareable",
+    "clip-menu-add-to-group",
   ]) $(id).hidden = true;
   $("clip-menu-favorite").hidden = true;
   $("clip-menu-remove-group").hidden = false;
   $("clip-menu-delete").hidden = false;
-  const menu = $("clip-context-menu");
-  menu.hidden = false;
-  positionContextMenu(menu, ev.clientX, ev.clientY);
+  presentClipContextMenu(ev);
 }
 
 function showCloudClipContextMenu(ev, entry) {
@@ -862,10 +1160,9 @@ function showCloudClipContextMenu(ev, entry) {
   $("clip-menu-rename").hidden = true;
   $("clip-menu-rename-file").hidden = true;
   $("clip-menu-favorite").hidden = true;
+  $("clip-menu-add-to-group").hidden = true;
   $("clip-menu-delete").hidden = true;
-  const menu = $("clip-context-menu");
-  menu.hidden = false;
-  positionContextMenu(menu, ev.clientX, ev.clientY);
+  presentClipContextMenu(ev);
 }
 
 function showGamePlayContextMenu(ev, play) {
@@ -890,15 +1187,72 @@ function showGamePlayContextMenu(ev, play) {
   $("clip-menu-rename").hidden = true;
   $("clip-menu-rename-file").hidden = true;
   $("clip-menu-favorite").hidden = true;
+  $("clip-menu-add-to-group").hidden = true;
   $("clip-menu-delete").hidden = true;
+  presentClipContextMenu(ev);
+}
+
+// Shows the menu with only the separators that sit between visible groups, and
+// moves focus into it when it was opened from the keyboard.
+function presentClipContextMenu(ev) {
   const menu = $("clip-context-menu");
+  clipContextReturnFocus = clipContextKeyboardOrigin ? document.activeElement : null;
   menu.hidden = false;
+  syncContextMenuSeparators(menu);
   positionContextMenu(menu, ev.clientX, ev.clientY);
+  if (clipContextKeyboardOrigin) {
+    const first = clipContextMenuItems()[0];
+    if (first) first.focus();
+  }
+}
+
+function syncContextMenuSeparators(menu) {
+  let pending = null;
+  let seenItem = false;
+  for (const child of menu.children) {
+    if (child.classList.contains("context-menu-sep")) {
+      child.hidden = true;
+      pending = child;
+    } else if (!child.hidden) {
+      if (pending && seenItem) pending.hidden = false;
+      pending = null;
+      seenItem = true;
+    }
+  }
+}
+
+function clipContextMenuItems() {
+  return [...document.querySelectorAll("#clip-context-menu button")]
+    .filter((item) => !item.hidden && !item.disabled);
+}
+
+function onClipContextMenuKeydown(ev) {
+  const items = clipContextMenuItems();
+  const index = items.indexOf(document.activeElement);
+  let next = -1;
+  if (ev.key === "ArrowDown") next = (index + 1) % items.length;
+  else if (ev.key === "ArrowUp") next = (index <= 0 ? items.length : index) - 1;
+  else if (ev.key === "Home") next = 0;
+  else if (ev.key === "End") next = items.length - 1;
+  else if (ev.key === "Tab") {
+    ev.preventDefault();
+    ev.stopPropagation();
+    hideClipContextMenu();
+    return;
+  } else return;
+  // The menu owns these keys: never let them reach the player shortcuts behind it.
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (items[next]) items[next].focus();
 }
 
 function hideClipContextMenu() {
   const menu = $("clip-context-menu");
+  const restore = clipContextReturnFocus;
+  clipContextReturnFocus = null;
+  const hadFocus = menu && !menu.hidden && menu.contains(document.activeElement);
   if (menu) menu.hidden = true;
+  if (hadFocus && restore && restore.isConnected) restore.focus();
   clipContextTarget = null;
   cloudContextTarget = null;
   gamePlayContextTarget = null;
@@ -908,18 +1262,15 @@ function clipContextRecord() {
   return clipContextTarget ? clipCloudRecord(clipContextTarget) : null;
 }
 async function bulkDeleteSelected() {
-  const paths = [...selectedClipPaths.values()];
-  if (!paths.length) return;
-  if (!(await confirmBulkDelete(paths.length))) return;
+  const clips = bulkSelectedClips();
+  if (!clips.length || !(await confirmBulkDelete(clips))) return;
+  const paths = clips.map((clip) => clip.path);
   try {
     const report = await invoke("delete_clips", { paths });
-    await applyDeletion(report.deleted);
-    const notice = deletionNotice(report.deleted.length);
-    if (notice) setNotice(notice, { transient: true });
-    $("error").textContent = formatDeletionFailures(report.failed);
+    await completeDeletion(report);
     if (report.deleted.length > 0) exitSelectMode();
     else clearSelection();
   } catch (e) {
-    $("error").textContent = String(e);
+    setError(String(e));
   }
 }

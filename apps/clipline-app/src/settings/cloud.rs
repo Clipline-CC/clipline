@@ -8,11 +8,45 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 fn default_cloud_visibility() -> String {
+    "unlisted".to_string()
+}
+
+fn default_record_visibility() -> String {
     "private".to_string()
 }
 
 fn default_upload_status() -> String {
     "not_uploaded".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_and_older_cloud_settings_default_to_unlisted() {
+        assert_eq!(CloudSettings::default().default_visibility, "unlisted");
+        let settings: CloudSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.default_visibility, "unlisted");
+    }
+
+    #[test]
+    fn saved_upload_visibility_survives_normalization() {
+        for visibility in ["private", "public", "unlisted"] {
+            let mut settings: CloudSettings =
+                serde_json::from_value(serde_json::json!({ "default_visibility": visibility }))
+                    .unwrap();
+            settings.normalize();
+            assert_eq!(settings.default_visibility, visibility);
+        }
+    }
+
+    #[test]
+    fn older_upload_records_without_visibility_stay_private() {
+        let record: CloudUploadRecord =
+            serde_json::from_str(r#"{"local_clip_id":"clip","path":"clip.mp4"}"#).unwrap();
+        assert_eq!(record.visibility, "private");
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -23,7 +57,7 @@ pub struct CloudUploadRecord {
     pub remote_clip_id: Option<String>,
     #[serde(default)]
     pub remote_url: Option<String>,
-    #[serde(default = "default_cloud_visibility")]
+    #[serde(default = "default_record_visibility")]
     pub visibility: String,
     #[serde(default = "default_upload_status")]
     pub upload_status: String,

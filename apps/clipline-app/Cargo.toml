@@ -48,6 +48,11 @@ webview2-com = "0.38"
 # Must match the windows-core that webview2-com-sys 0.38 resolves (0.61), or
 # `Interface::cast` is called against a different COM type system.
 windows-core = "0.61"
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+] }
 rfd = "0.15"
 png = "0.17"
 base64 = "0.22"

@@ -2196,8 +2196,9 @@ fn clips_dir_resolved_with_probe(
     }
 
     /// Records a probe window through the real service thread, resizing it
-    /// from 1280x720 to 800x600 1.5 s in: the full sessions it published and
-    /// every MP4 or recording left in the media folder.
+    /// from 1280x720 to 800x600 3.5 s in and stopping once the restarted run
+    /// has recorded at the new size: the full sessions it published and every
+    /// MP4 or recording left in the media folder.
     fn record_through_startup_resize(
         mode: super::RecordingMode,
         early_command: Option<super::Cmd>,
@@ -2248,9 +2249,28 @@ fn clips_dir_resolved_with_probe(
             cmd_tx.send(command).unwrap();
         }
         wait_until(3500);
+        let runs_before = seen.runs;
         window.resize(800, 600);
-        // Settle (1 s), restart, and record a little at the new size.
-        wait_until(8000);
+        // Settle (1 s), restart, and record a little at the new size. Follow
+        // the restart itself, not the clock: under load it can take seconds.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            match events.recv_timeout(Duration::from_millis(200)) {
+                Ok(super::Event::Status { recording: true, segments, .. })
+                    if seen.runs > runs_before && segments >= 2 =>
+                {
+                    break
+                }
+                Ok(event) => {
+                    seen.take(event);
+                }
+                Err(_) => assert!(
+                    Instant::now() < deadline,
+                    "never recorded at the new size: {:?}",
+                    seen.errors
+                ),
+            }
+        }
         cmd_tx.send(super::Cmd::Stop { announce: true }).unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -2292,6 +2312,8 @@ fn clips_dir_resolved_with_probe(
     struct SeenEvents {
         published: Vec<PathBuf>,
         errors: Vec<String>,
+        /// Recorder runs begun; a startup restart begins another.
+        runs: usize,
     }
 
     impl SeenEvents {
@@ -2302,6 +2324,7 @@ fn clips_dir_resolved_with_probe(
                     self.published.push(PathBuf::from(path))
                 }
                 super::Event::Error { message } => self.errors.push(message),
+                super::Event::MediaRootResolved { .. } => self.runs += 1,
                 super::Event::Status { recording, .. } => return recording,
                 _ => {}
             }
@@ -2378,6 +2401,33 @@ fn clips_dir_resolved_with_probe(
         assert_eq!(run.published.len(), 1, "only the session the user stopped: {:?}", run.published);
         let (width, _) = avc1_dimensions(&run.published[0]);
         assert!(width > 800, "that session was recorded before the resize");
+    }
+
+    #[test]
+    fn a_startup_restart_does_not_wait_for_the_library_lock_to_clean_its_folder() {
+        let media = TestDir::new("clipline-service", "startup-discard-cleanup");
+        let session_dir = media.path().join(local_session_label(false));
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let recording = session_dir.join("session_1.mp4.recording");
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        {
+            // A Library operation holding the clip lock for a while.
+            let _library = crate::gc::lock_clip_mutations();
+            let (path, root) = (recording.clone(), media.path().to_path_buf());
+            std::thread::spawn(move || {
+                cleanup_discarded_startup_session(&path, &root);
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the restart went on without waiting for the lock");
+            assert!(session_dir.is_dir(), "cleanup waits for the lock, off the recorder thread");
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session_dir.exists() {
+            assert!(Instant::now() < deadline, "the emptied folder is removed once the lock frees");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn walk_files(dir: &Path) -> Vec<PathBuf> {

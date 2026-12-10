@@ -6,6 +6,21 @@ var renameFilePending = false;
 var galleryScrollTopBeforeReview = 0;
 var parkedReviewPlayback = null;
 
+// The header names a clip the way its card does (a CS2 replay is "Mirage", not its
+// file name), and shows the file name only when it adds something the title doesn't.
+function reviewClipTitle(clip) {
+  return resolveClipCardTitle(clip).title || clip.name;
+}
+
+function reviewClipMeta(clip, duration = 0) {
+  return PlayerCore.reviewClipMetaText({
+    title: reviewClipTitle(clip),
+    fileName: PlayerCore.clipFileLabel(clip),
+    sizeLabel: fmtMegabytes(clip.size_mb),
+    durationS: duration,
+  });
+}
+
 // Sync the review-header upload button to the current clip's cloud state:
 // hidden when signed out unless this clip is already uploaded; a link icon
 // once uploaded.
@@ -24,6 +39,7 @@ function syncUploadClipButton() {
     btn.title = shareable
       ? "Copy group cloud link"
       : uploaded ? "Open group cloud page — no public share link" : "Upload group compilation to Clipline Cloud";
+    btn.setAttribute("aria-label", btn.title);
     btn.classList.toggle("uploaded", uploaded);
     btn.classList.toggle("busy", Boolean(busy));
     btn.innerHTML = shareable
@@ -44,6 +60,7 @@ function syncUploadClipButton() {
     btn.title = shareable
       ? "Copy cloud link"
       : uploaded ? "Open cloud page — no public share link" : "Cloud page unavailable";
+    btn.setAttribute("aria-label", btn.title);
     btn.classList.toggle("uploaded", uploaded);
     btn.classList.remove("busy");
     btn.disabled = !uploaded;
@@ -60,6 +77,7 @@ function syncUploadClipButton() {
   btn.title = shareable
     ? "Copy cloud link"
     : uploaded ? "Open cloud page — no public share link" : "Upload to Clipline Cloud";
+  btn.setAttribute("aria-label", btn.title);
   btn.classList.toggle("uploaded", uploaded);
   btn.classList.toggle("busy", !!busy);
   btn.disabled = !clip || busy || (!uploaded && !cloudConnected());
@@ -74,13 +92,76 @@ function syncReviewLocalActions() {
   const cloudOnly = isCloudOnlyReviewClip();
   const group = Boolean(activeGroup());
   $("rename-clip").hidden = cloudOnly || group;
-  for (const id of ["favorite-clip", "open-folder", "copy-clip", "delete-clip"]) {
+  for (const id of ["favorite-clip", "copy-clip", "review-more"]) {
     const el = $(id);
     if (el) el.hidden = cloudOnly;
   }
+  if (cloudOnly) closeReviewMoreMenu();
   syncFavoriteButton();
   if (cloudOnly || group) setClipTitleEditing(false);
   syncGroupReviewChrome();
+}
+
+/* ---- "More actions" menu: the rarely used and the destructive, away from Copy to share ---- */
+
+function reviewMoreMenuItems() {
+  return [...document.querySelectorAll("#review-more-menu [role=menuitem]")]
+    .filter((item) => !item.hidden && !item.disabled);
+}
+
+function reviewMoreMenuOpen() {
+  return !$("review-more-menu").hidden;
+}
+
+// `focus`: "first" | "last" moves into the menu; null leaves focus on the toggle.
+function openReviewMoreMenu({ focus = "first" } = {}) {
+  const menu = $("review-more-menu");
+  menu.hidden = false;
+  $("review-more-toggle").setAttribute("aria-expanded", "true");
+  focusReviewMoreMenuItem(focus);
+}
+
+function focusReviewMoreMenuItem(which) {
+  const items = reviewMoreMenuItems();
+  if (which === "first") items[0]?.focus();
+  else if (which === "last") items[items.length - 1]?.focus();
+}
+
+// Everything the review chrome floats over the player: gone when the clip is
+// left or swapped, so a stale "open" menu can never swallow the next Escape.
+function closeReviewTransientMenus() {
+  closeReviewMoreMenu();
+  closeMarkerClusterMenu();
+  hideMarkerTooltip();
+}
+
+// `keepFocus` is for pointer dismissals: a click elsewhere (the video) must not
+// drag focus back to the toggle, or the next Space would reopen the menu
+// instead of playing.
+function closeReviewMoreMenu({ restoreFocus = false, keepFocus = false } = {}) {
+  const menu = $("review-more-menu");
+  if (menu.hidden) return;
+  const hadFocus = menu.contains(document.activeElement);
+  menu.hidden = true;
+  $("review-more-toggle").setAttribute("aria-expanded", "false");
+  if (!keepFocus && (restoreFocus || hadFocus)) $("review-more-toggle").focus();
+}
+
+function onReviewMoreMenuKeydown(ev) {
+  const items = reviewMoreMenuItems();
+  const index = items.indexOf(document.activeElement);
+  let next = -1;
+  if (ev.key === "ArrowDown") next = (index + 1) % items.length;
+  else if (ev.key === "ArrowUp") next = (index <= 0 ? items.length : index) - 1;
+  else if (ev.key === "Home") next = 0;
+  else if (ev.key === "End") next = items.length - 1;
+  else if (ev.key === "Tab") {
+    closeReviewMoreMenu();
+    return;
+  } else return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  items[next]?.focus();
 }
 
 function syncFavoriteButton() {
@@ -112,6 +193,8 @@ function setClipTitleEditing(editing) {
 
 function beginClipRename(clip = currentClip) {
   if (!clip) return;
+  // A group review has no single title to rename (the pencil is hidden there).
+  if (activeGroup()) return;
   if (isCloudOnlyReviewClip(clip)) return;
   if (!currentClip || currentClip.path !== clip.path) openClip(clip);
   setClipTitleEditing(true);
@@ -144,10 +227,8 @@ function applyRenamedClip(oldClip, result, updateReview) {
   replaceCloudRecordPath(result && result.old_path || oldClip.path, renamed.path);
   if (updateReview) {
     currentClip = renamed;
-    $("pname").textContent = clipDisplayTitle(renamed) || renamed.name;
-    const shownDuration = clipDuration();
-    $("pmeta").textContent =
-      `${shownDuration > 0 ? `${fmtDur(shownDuration)} · ` : ""}${fmtMegabytes(renamed.size_mb)} · ${PlayerCore.clipFileLabel(renamed)}`;
+    $("pname").textContent = reviewClipTitle(renamed);
+    $("pmeta").textContent = reviewClipMeta(renamed, clipDuration());
   }
   return renamed;
 }
@@ -213,7 +294,7 @@ function handleReviewAudioSidecarFailure(report) {
   clearReviewAudioDriftTimer();
   currentReviewAudioTrackIds = PlayerCore.directPlaybackAudioTrackIds(clipAudioTracks(currentClip));
   currentReviewAudioKey = audioSelectionKey(currentClip, currentReviewAudioTrackIds);
-  restoreAudibleAudioSelection(`audio playback failed: ${report.detail}`);
+  restoreAudibleAudioSelection(`Audio playback failed: ${report.detail}`);
 }
 
 // A selection took effect: muted, direct, or a prepared set promoted after it
@@ -221,7 +302,8 @@ function handleReviewAudioSidecarFailure(report) {
 function handleReviewAudioSelectionApplied(report) {
   currentReviewAudioTrackIds = [...report.trackIds];
   currentReviewAudioKey = report.selectionKey;
-  if (currentClip) setDeckStatus(audioSelectionLabel(currentClip), { transient: true });
+  // The Audio tracks control already says "1/2 selected"; only retire the "switching" notice.
+  if ($("deck-status").textContent === "Switching audio tracks…") setDeckStatus("");
   refreshReviewAudioDriftTimer();
 }
 
@@ -250,7 +332,7 @@ onReviewAudioReport = (command) => {
   if (command.kind !== "selectionApplied" && !reviewAudioReportMatchesSource(command)) return;
   if (command.kind === "selectionApplied") handleReviewAudioSelectionApplied(command);
   else if (command.kind === "requestFailed") {
-    restoreAudibleAudioSelection(`audio preview failed: ${command.detail}`);
+    restoreAudibleAudioSelection(`Audio preview failed: ${command.detail}`);
     refreshReviewAudioDriftTimer();
   } else if (command.kind === "ffmpegMissing") {
     handleReviewAudioFfmpegMissing(command);
@@ -273,9 +355,14 @@ function refreshReviewAudioDriftTimer() {
   }
 }
 
+function setReviewCopyDisabled(disabled) {
+  $("copy-clip").disabled = disabled;
+  $("copy-original").disabled = disabled;
+}
+
 function resetReviewClipActionButtons() {
   $("export-clip").disabled = false;
-  $("copy-clip").disabled = false;
+  setReviewCopyDisabled(false);
 }
 
 function assignReviewVideoSource(path, options = {}) {
@@ -329,6 +416,15 @@ function assignReviewVideoSource(path, options = {}) {
   return assignment;
 }
 
+// Status text on the picture. `tech` is reference info (resolution, length) that only
+// shows on hover/focus; anything else (loading, load errors) always shows.
+function setStageNote(text, { tech = false } = {}) {
+  const note = $("stage-note");
+  if (tech) note.setAttribute("data-kind", "tech");
+  else note.removeAttribute?.("data-kind");
+  note.textContent = text;
+}
+
 function reportReviewSourceError(assignment) {
   if (assignment.sourceGeneration !== reviewSourceGeneration) return;
   const error = video.error;
@@ -336,7 +432,7 @@ function reportReviewSourceError(assignment) {
   clearReviewSourceMetadataHandler();
   clearReviewAudioSidecars("direct");
   dispatchReviewAudioOutput({ type: "sourceChanged", clipPath: null, sourceGeneration: null });
-  $("stage-note").textContent = `load error ${error ? error.code : "?"}`;
+  setStageNote(`Couldn’t load this clip (error ${error ? error.code : "?"})`);
 }
 
 function clearReviewSourceErrorHandler() {
@@ -448,7 +544,7 @@ function requestSelectedAudioPreview() {
     kind,
   });
   const request = reviewAudioOutputState.request;
-  if (request && request.selectionKey === selectionKey) setDeckStatus("switching audio tracks...");
+  if (request && request.selectionKey === selectionKey) setDeckStatus("Switching audio tracks…");
   refreshReviewAudioDriftTimer();
 }
 
@@ -474,6 +570,7 @@ function reviewAsyncWorkStillCurrent(
 
 function suspendReviewPlayback({ renderGallery = true } = {}) {
   reviewOpenGeneration += 1;
+  closeReviewTransientMenus();
   clearCloudDownloadNotice();
   closeGroupPicker();
   resetGroupRailPosters();
@@ -487,6 +584,7 @@ function suspendReviewPlayback({ renderGallery = true } = {}) {
   currentClip = null;
   activeGroupName = "";
   clearGroupPlaybackPreload();
+  forgetRememberedTrim();
   currentReviewMediaPath = null;
   currentReviewAudioKey = null;
   currentReviewAudioTrackIds = [];
@@ -523,7 +621,7 @@ async function saveClipRename(ev) {
   const oldPath = oldClip.path;
   const nextName = $("rename-input").value.trim();
   if (!nextName) {
-    $("error").textContent = "Clip name cannot be empty.";
+    setError("Clip name cannot be empty.");
     $("rename-input").focus();
     return;
   }
@@ -534,8 +632,8 @@ async function saveClipRename(ev) {
   const rate = video.playbackRate;
   renamePending = true;
   setClipRenameControlsDisabled(true);
-  $("error").textContent = "";
-  setDeckStatus("renaming clip...");
+  clearError();
+  setDeckStatus("Renaming clip…");
   let expectedSourceGeneration = reviewSourceGeneration;
   const workIsCurrent = () => reviewAsyncWorkStillCurrent(lifecycleWork, oldPath, expectedSourceGeneration);
   await afterNextPaint();
@@ -559,12 +657,12 @@ async function saveClipRename(ev) {
     if (updateReview) setClipTitleEditing(false);
     if (isForegroundWorkCurrent(lifecycleWork)) renderClips();
     if (!updateReview) return;
-    setDeckStatus("clip renamed", { transient: true });
-    setNotice("clip renamed", { transient: true });
+    setDeckStatus("Clip renamed", { transient: true });
+    setNotice("Clip renamed", { transient: true });
     if (mediaReleased) restoreVideoAfterRename(renamed.path, resumeTime, shouldResume, rate, trimRange);
   } catch (e) {
     if (!workIsCurrent()) return;
-    $("error").textContent = String(e);
+    setError(String(e));
     if (mediaReleased) {
       setClipRenameControlsDisabled(false);
       restoreVideoAfterRename(oldPath, resumeTime, shouldResume, rate, trimRange);
@@ -647,8 +745,8 @@ async function submitRenameFileDialog() {
     closeRenameFileDialog(true);
     if (!isForegroundWorkCurrent(lifecycleWork) || (isCurrent && !restoreIsCurrent)) return;
     renderClips();
-    setDeckStatus("file renamed", { transient: true });
-    setNotice("file renamed", { transient: true });
+    setDeckStatus("File renamed", { transient: true });
+    setNotice("File renamed", { transient: true });
     if (restoreIsCurrent && renamed.path !== oldPath) {
       setReviewVideoSource(renamed.path, { resumeTime, shouldResume, rate, trimRange });
       currentReviewAudioKey = null;
@@ -669,6 +767,7 @@ async function submitRenameFileDialog() {
 
 function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
   reviewOpenGeneration += 1;
+  closeReviewTransientMenus();
   clearCloudDownloadNotice();
   closeGroupPicker();
   if (settingsOpen) {
@@ -697,18 +796,19 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
   currentClip = clip;
   currentReviewAudioKey = null;
   simpleTrimMode = false;
+  forgetRememberedTrim();
   resetSelectedAudioTracks(clip);
   currentReviewAudioTrackIds = PlayerCore.directPlaybackAudioTrackIds(clipAudioTracks(clip));
   currentReviewAudioKey = audioSelectionKey(clip, currentReviewAudioTrackIds);
-  $("error").textContent = "";
+  clearError();
   setDeckStatus("");
-  $("stage-note").textContent = "loading…";
+  setStageNote("Loading…");
   setClipTitleEditing(false);
   const group = activeGroup();
-  $("pname").textContent = group ? group.name : clipDisplayTitle(clip) || clip.name;
+  $("pname").textContent = group ? group.name : reviewClipTitle(clip);
   $("pmeta").textContent = group
     ? groupReviewMeta(group)
-    : `${fmtMegabytes(clip.size_mb)} · ${PlayerCore.clipFileLabel(clip)}`;
+    : reviewClipMeta(clip);
   syncReviewLocalActions();
   syncUploadClipButton();
   updateViews();
@@ -757,6 +857,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
 
 function closeReview() {
   reviewOpenGeneration += 1;
+  closeReviewTransientMenus();
   parkedReviewPlayback = null;
   clearCloudDownloadNotice();
   closeGroupPicker();
@@ -772,6 +873,7 @@ function closeReview() {
   activeGroupName = "";
   clearGroupPlaybackPreload();
   simpleTrimMode = false;
+  forgetRememberedTrim();
   currentReviewMediaPath = null;
   currentReviewAudioKey = null;
   currentReviewAudioTrackIds = [];

@@ -82,7 +82,7 @@ var CloudCore = (() => {
   const reconcileUploadProgress = (
     current = {},
     progress = {},
-    defaultVisibility = "private",
+    defaultVisibility = "unlisted",
     nowUnix = 0,
   ) => {
     const record = {
@@ -90,7 +90,7 @@ var CloudCore = (() => {
       path: String(progressValue(current, progress, "path", "") || ""),
       remote_clip_id: progressValue(current, progress, "remote_clip_id", null),
       remote_url: progressValue(current, progress, "remote_url", null),
-      visibility: String(current.visibility || defaultVisibility || "private"),
+      visibility: String(current.visibility || defaultVisibility || "unlisted"),
       upload_status: String(progressValue(
         current,
         progress,

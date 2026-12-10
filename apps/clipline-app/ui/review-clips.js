@@ -3,7 +3,6 @@
 
 async function exportRangeAsClip(startS, endS, {
   button = null,
-  label = "",
   title = "",
   includeMarkers = true,
   group = "",
@@ -14,9 +13,9 @@ async function exportRangeAsClip(startS, endS, {
   if (!lifecycleWork) return;
   const sourceGeneration = reviewSourceGeneration;
   const workIsCurrent = () => reviewAsyncWorkStillCurrent(lifecycleWork, sourceClip.path, sourceGeneration);
-  $("error").textContent = "";
+  clearError();
   if (button) button.disabled = true;
-  setDeckStatus("exporting…");
+  setDeckStatus("Creating clip…");
   await afterNextPaint();
   try {
     await flushAudioSelectionSave(sourceClip.path);
@@ -47,12 +46,13 @@ async function exportRangeAsClip(startS, endS, {
     else invalidateLocalClipsRefresh();
     clipsCache = [exportedClip, ...clipsCache.filter((clip) => !PlayerCore.sameClipPath(clip.path, exportedClip.path))];
     if (workIsCurrent()) {
-      const exportedLabel = label ? `${label} ${exported.name}` : exported.name;
-      setDeckStatus(`exported ${exportedLabel} · keyframe-aligned ${fmtTenths(exported.aligned_start_s)} – ${fmtTenths(exported.aligned_end_s)}`, { transient: true });
       if (exportedClip.group) {
+        setDeckStatus(PlayerCore.exportSuccessText(exported.duration_s, exportedClip.group.name), {
+          transient: true,
+        });
         setDeckStatusAction("Open group", () => openGroupView(exportedClip.group.name));
       } else {
-        setDeckStatusAction("Open clip", () => openClip(exportedClip));
+        showExportResult(exportedClip);
       }
     }
     if (isForegroundWorkCurrent(lifecycleWork)) {
@@ -63,12 +63,26 @@ async function exportRangeAsClip(startS, endS, {
   } catch (e) {
     if (workIsCurrent()) {
       setDeckStatus("");
-      $("error").textContent = e;
+      setError(e);
     }
     return null;
   } finally {
     if (button && workIsCurrent()) button.disabled = false;
   }
+}
+
+// "Clip created · 12.4 s" and what people do next with it; the file name is only a tooltip.
+function showExportResult(exportedClip) {
+  setDeckStatus(PlayerCore.exportSuccessText(exportedClip.duration_s), {
+    transient: true,
+    durationMs: EXPORT_RESULT_MS,
+  });
+  $("deck-status").title = exportedClip.name;
+  setDeckResultActions([
+    { label: "Copy to share", run: () => copyClipToClipboard(null, exportedClip) },
+    { label: "Show in folder", run: () => revealClipInFolder(exportedClip) },
+    ...(cloudConnected() ? [{ label: "Upload", run: () => openUploadDialog(exportedClip) }] : []),
+  ]);
 }
 
 async function exportTrim() {
@@ -83,7 +97,6 @@ async function exportPlayClip() {
   exportPlayInFlight = true;
   try {
     await exportRangeAsClip(target.range.start, target.range.end, {
-      label: "play",
       title: target.title,
       includeMarkers: false,
     });
@@ -95,26 +108,55 @@ async function exportPlayClip() {
 const DEFAULT_DELETE_CONFIRM_TITLE = $("confirm-title").textContent;
 
 // In-app modal — the native browser prompt renders "tauri.localhost says".
-function confirmDelete(name) {
-  return confirmDeleteDialog("Delete this clip?", name);
+function confirmBulkDelete(clips) {
+  const count = clips.length;
+  return confirmDeleteDialog(`Delete ${plural(count, "clip")}?`, {
+    clip: count === 1 ? clips[0] : null,
+    favoriteCount: clips.filter((clip) => clip.favorite).length,
+  });
 }
 
-function confirmBulkDelete(count) {
-  return confirmDeleteDialog(`Delete ${count} clips?`, "This cannot be undone.");
-}
-
-function confirmDeleteDialog(title, detail) {
+function confirmDeleteDialog(title, { detail = "", clip = null, favoriteCount = 0, permanentReason = "" } = {}) {
   const dlg = $("confirm-dialog");
   if (dlg.open) return Promise.resolve(false);
   return new Promise((resolve) => {
     const titleEl = $("confirm-title");
+    const thumbnail = $("confirm-thumb");
+    const favorite = $("confirm-favorite");
+    const accept = $("confirm-accept");
+    const hint = $("confirm-recycle-hint");
+    const originalHint = hint.textContent;
     titleEl.textContent = title;
+    if (permanentReason) {
+      accept.textContent = "Delete permanently";
+      hint.textContent = `${permanentReason} This permanently deletes the clip files and markers.`;
+    }
+    if (clip) {
+      detail = resolveClipCardTitle(clip).title;
+      const poster = document.createElement("div");
+      poster.className = "card-thumb";
+      poster.style.cssText = thumbGradient(clip);
+      thumbnail.append(poster);
+      void loadCardPoster(clip.path, poster);
+    }
     $("confirm-detail").textContent = detail;
+    favorite.textContent = favoriteCount > 1
+      ? `This includes ${favoriteCount} favorite clips.`
+      : favoriteCount === 1 ? "This includes a favorite clip." : "";
+    favorite.hidden = favoriteCount === 0;
+    let finished = false;
     const finish = (ok) => {
+      if (finished) return;
+      finished = true;
       dlg.removeEventListener("close", onClose);
       dlg.removeEventListener("click", onBackdrop);
+      $("confirm-cancel").onclick = null;
+      accept.onclick = null;
       if (dlg.open) dlg.close();
       titleEl.textContent = DEFAULT_DELETE_CONFIRM_TITLE;
+      accept.textContent = "Delete";
+      hint.textContent = originalHint;
+      thumbnail.replaceChildren();
       resolve(ok);
     };
     const onClose = () => {
@@ -126,7 +168,7 @@ function confirmDeleteDialog(title, detail) {
     dlg.addEventListener("close", onClose);
     dlg.addEventListener("click", onBackdrop);
     $("confirm-cancel").onclick = () => finish(false);
-    $("confirm-accept").onclick = () => finish(true);
+    accept.onclick = () => finish(true);
     dlg.showModal();
   });
 }
@@ -135,9 +177,94 @@ function formatDeletionFailures(failed) {
   return (failed || []).map(([p, m]) => `${p.split(/[\\/]/).pop()}: ${m}`).join("; ");
 }
 
-function deletionNotice(count) {
-  if (count <= 0) return "";
-  return count === 1 ? "deleted 1 clip" : `deleted ${count} clips`;
+let recycleUndoTimer = 0;
+
+function showRecycleUndo(token) {
+  const toast = $("recycle-toast");
+  const message = $("recycle-message");
+  const button = $("recycle-undo");
+  window.clearTimeout(recycleUndoTimer);
+  const hide = () => {
+    toast.hidden = true;
+    message.textContent = "";
+    button.onclick = null;
+  };
+  toast.hidden = false;
+  message.textContent = "Moved to Recycle Bin";
+  recycleUndoTimer = window.setTimeout(hide, 8000);
+  button.onclick = async () => {
+    window.clearTimeout(recycleUndoTimer);
+    hide();
+    try {
+      const { restored_clips, failures } = await invoke("undo_delete", { token });
+      const refreshError = await refresh().then(() => null, (error) => error);
+      if (failures.length) {
+        const message = restored_clips
+          ? `Restored ${plural(restored_clips, "clip")}. Some files couldn’t be restored.`
+          : "Clipline couldn’t restore the clips. Check the details for each file.";
+        setError(failures.join("\n"), { message });
+      } else if (refreshError) {
+        setError(refreshError, { message: "Your clips were restored. Clipline couldn’t refresh the Library." });
+      } else {
+        setNotice("Restored from Recycle Bin", { transient: true });
+      }
+    } catch (error) {
+      setError(error, { message: "Clipline couldn’t undo this delete. Check the Recycle Bin." });
+    }
+  };
+}
+
+async function completeDeletion(report, { permanent = false } = {}) {
+  clearError();
+  const offer = report.requires_permanent_delete;
+  const affected = offer?.clips.map(([path]) =>
+    clipsCache.find((clip) => PlayerCore.sameClipPath(clip.path, path)));
+  let refreshError;
+  try {
+    await applyDeletion(report.deleted);
+  } catch (error) {
+    refreshError = error;
+  }
+  if (report.undo_token) showRecycleUndo(report.undo_token);
+  const failures = formatDeletionFailures(report.failed);
+  const details = [failures, refreshError].filter(Boolean).join("\n");
+  if (offer) {
+    setError(details, {
+      message: `Windows couldn’t recycle ${plural(offer.clips.length, "clip")}.`,
+      action: { label: "Delete permanently", run: () => confirmPermanentDeletion(offer, affected) },
+    });
+  } else if (failures) {
+    setError(failures, { message: permanent
+      ? "Some files couldn’t be deleted permanently."
+      : "Some files couldn’t be moved to the Recycle Bin." });
+  } else if (refreshError) {
+    setError(refreshError, { message: "The files were removed. Clipline couldn’t refresh the Library." });
+  } else if (permanent && report.deleted.length) {
+    setNotice(`Permanently deleted ${plural(report.deleted.length, "clip")}`, { transient: true });
+  }
+}
+
+async function confirmPermanentDeletion({ token, clips }, affected) {
+  const reasons = {
+    too_large: "A file is too large for the Recycle Bin.",
+    drive_unavailable: "The Recycle Bin is disabled or unavailable on this drive.",
+    path_too_long: "A file path is too long for the Recycle Bin.",
+    unsupported_filesystem: "This drive doesn’t support safe recycling in Clipline.",
+    declined: "Windows declined recycling. The Recycle Bin may be disabled or a file may be too large.",
+  };
+  const permanentReason = [...new Set(clips.map(([, reason]) => reasons[reason] || reasons.declined))].join(" ");
+  if (!(await confirmDeleteDialog("Delete permanently?", {
+    detail: plural(clips.length, "clip"),
+    clip: affected.length === 1 ? affected[0] : null,
+    favoriteCount: affected.filter((clip) => clip?.favorite).length,
+    permanentReason,
+  }))) return;
+  try {
+    const report = await invoke("delete_clips_permanently", { token });
+    await completeDeletion(report, { permanent: true });
+  } catch (error) {
+    setError(error, { message: "Clipline couldn’t complete the permanent delete." });
+  }
 }
 
 async function applyDeletion(removedPaths) {
@@ -301,15 +428,15 @@ async function installPendingUpdate() {
 async function deleteClip(path = currentClip && currentClip.path) {
   if (currentClip && currentClip.path === path && isCloudOnlyReviewClip(currentClip)) return;
   if (!path) return;
-  const name = path.split(/[\\/]/).pop();
-  if (!(await confirmDelete(name))) return;
+  const clip = clipsCache.find((candidate) => PlayerCore.sameClipPath(candidate.path, path));
+  if (!clip) return;
+  if (!(await confirmDeleteDialog("Delete this clip?", {
+    clip, favoriteCount: Number(Boolean(clip.favorite)),
+  }))) return;
   try {
-    await invoke("delete_clip", { path });
-    await applyDeletion([path]);
-    setNotice("clip deleted", { transient: true });
-    $("error").textContent = "";
+    await completeDeletion(await invoke("delete_clip", { path }));
   } catch (e) {
-    $("error").textContent = e;
+    setError(e, { message: "Clipline couldn’t move this clip to the Recycle Bin." });
   }
 }
 
@@ -334,25 +461,28 @@ async function toggleClipFavorite(clip) {
     if (PlayerCore.sameClipPath(currentClip?.path, clip.path)) currentClip = updated;
     syncFavoriteButton();
     renderClips();
-    setNotice(result.favorite ? "added to favorites" : "removed from favorites", {
+    setNotice(result.favorite ? "Added to favorites" : "Removed from favorites", {
       transient: true,
     });
-    $("error").textContent = "";
+    clearError();
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   } finally {
     clipFavoritesInFlight.delete(pathKey);
   }
 }
 
-async function openFolder() {
-  if (!currentClip) return;
-  if (isCloudOnlyReviewClip(currentClip)) return;
+async function revealClipInFolder(clip) {
+  if (!clip || isCloudOnlyReviewClip(clip)) return;
   try {
-    await invoke("reveal_clip", { path: currentClip.path });
+    await invoke("reveal_clip", { path: clip.path });
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   }
+}
+
+function openFolder() {
+  return revealClipInFolder(currentClip);
 }
 
 var latestReviewClipCopy = null;
@@ -373,13 +503,13 @@ async function copyClipToClipboard(event, clip = currentClip, originalOverride =
   const audioTrackIds = reviewingClip
     ? selectedAudioTrackIdsForClip(clip)
     : defaultAudioTrackIds(clip);
-  if (reviewingClip) $("copy-clip").disabled = true;
-  $("error").textContent = "";
+  if (reviewingClip) setReviewCopyDisabled(true);
+  clearError();
   if (original) {
     if (reviewingClip) setDeckStatus("");
   } else {
-    if (reviewingClip) setDeckStatus("preparing shareable clip...");
-    else setNotice("preparing shareable clip...");
+    if (reviewingClip) setDeckStatus("Preparing shareable clip…");
+    else setNotice("Preparing shareable clip…");
   }
   try {
     await flushAudioSelectionSave(clip.path);
@@ -395,7 +525,7 @@ async function copyClipToClipboard(event, clip = currentClip, originalOverride =
       },
     });
     if (!workIsCurrent()) return;
-    const message = original ? "original clip copied" : "shareable clip copied";
+    const message = original ? "Original file copied" : "Shareable clip copied";
     if (reviewingClip) {
       setDeckStatus(message, { transient: true });
     }
@@ -416,10 +546,10 @@ async function copyClipToClipboard(event, clip = currentClip, originalOverride =
     } else {
       if (reviewingClip) setDeckStatus("");
       setNotice("");
-      $("error").textContent = error;
+      setError(error);
     }
   } finally {
-    if (reviewingClip && workIsCurrent()) $("copy-clip").disabled = false;
+    if (reviewingClip && workIsCurrent()) setReviewCopyDisabled(false);
   }
 }
 
@@ -432,7 +562,7 @@ async function chooseMediaFolder() {
       $("settings-status").textContent = "folder selected - save to apply";
     }
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   }
 }
 
@@ -445,6 +575,6 @@ async function chooseReplayCacheFolder() {
       $("settings-status").textContent = "replay cache folder selected - save to apply";
     }
   } catch (e) {
-    $("error").textContent = e;
+    setError(e);
   }
 }

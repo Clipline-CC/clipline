@@ -87,6 +87,8 @@ mod plugin_assets;
 mod plugin_connectors;
 #[cfg(windows)]
 mod plugin_driver;
+#[cfg(any(windows, test))]
+mod recycle;
 #[cfg(windows)]
 mod poster;
 #[cfg(windows)]

@@ -13,6 +13,23 @@ fn context() -> Context {
 }
 
 #[test]
+fn new_upload_progress_defaults_to_unlisted_and_preserves_explicit_visibility() {
+    let mut context = context();
+    assert_eq!(
+        eval(
+            &mut context,
+            "JSON.stringify([\
+                CloudCore.reconcileUploadProgress().record.visibility,\
+                CloudCore.reconcileUploadProgress({}, {}, '').record.visibility,\
+                CloudCore.reconcileUploadProgress({ visibility: 'private' }).record.visibility,\
+                CloudCore.reconcileUploadProgress({}, {}, 'public').record.visibility\
+            ])"
+        ),
+        r#"["unlisted","unlisted","private","public"]"#
+    );
+}
+
+#[test]
 fn queued_upload_progress_from_another_account_is_ignored() {
     let mut context = context();
     let main =

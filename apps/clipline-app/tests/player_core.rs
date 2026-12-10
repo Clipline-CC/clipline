@@ -884,6 +884,7 @@ fn clip_rename_does_not_release_a_new_source_and_restores_the_original_trim() {
       var isCloudOnlyReviewClip = () => false, $ = () => ({ value: 'new title' });
       var captureForegroundWork = () => 1, isForegroundWorkCurrent = (work) => work === 1;
       var setDeckStatus = () => {}, setNotice = () => {}, renderClips = () => {};
+      var clearError = () => {}, setError = () => {};
       var afterNextPaint = () => Promise.resolve();
       var invoke = () => {
         invokes++;
@@ -938,6 +939,7 @@ fn review_title_rename_refreshes_foreground_gallery_after_leaving_review() {
       };
       var setDeckStatus = (message) => effects.push(['deck', message]);
       var setNotice = (message) => effects.push(['notice', message]);
+      var clearError = () => {};
       var renderClips = () => effects.push(['gallery', clipsCache[0].title]);
       var replaceClipInCache = (path, renamed) => {
         clipsCache = clipsCache.map((clip) => PlayerCore.sameClipPath(clip.path, path) ? renamed : clip);
@@ -992,6 +994,7 @@ fn superseded_review_copy_cannot_clear_the_newer_copy_feedback() {
       var isCloudOnlyReviewClip = () => false;
       var captureForegroundWork = () => 1, isForegroundWorkCurrent = (work) => work === 1;
       var setDeckStatus = (value) => { status = value; }, setNotice = (value) => { notice = value; };
+      var clearError = () => {};
       var selectedAudioTrackIdsForClip = () => [], clipAudioTracks = () => [];
       var flushAudioSelectionSave = async () => {};
       var invoke = () => new Promise((resolve, reject) => copies.push({ resolve, reject }));
@@ -1005,13 +1008,13 @@ fn superseded_review_copy_cannot_clear_the_newer_copy_feedback() {
     ctx.run_jobs().unwrap();
     assert_eq!(
         eval_json(&mut ctx, "[status, $('copy-clip').disabled]"),
-        r#"["preparing shareable clip...",true]"#
+        r#"["Preparing shareable clip…",true]"#
     );
     eval(&mut ctx, "copies[1].resolve();");
     ctx.run_jobs().unwrap();
     assert_eq!(
         eval_json(&mut ctx, "[status, notice, $('copy-clip').disabled]"),
-        r#"["shareable clip copied","shareable clip copied",false]"#
+        r#"["Shareable clip copied","Shareable clip copied",false]"#
     );
 }
 
@@ -1022,8 +1025,8 @@ fn finished_export_refreshes_the_foreground_library_after_leaving_review() {
         .unwrap();
     ctx.eval(Source::from_bytes(r#"
       var currentClip, lifecycle, clipsCache, resolveExport, result, effects;
-      var button = {}, error = {};
-      var $ = () => error;
+      var button = {}, clearError = () => {};
+      var $ = () => ({});
       var captureForegroundWork = () => WindowLifecycleCore.captureWork(lifecycle);
       var isForegroundWorkCurrent = (work) => WindowLifecycleCore.isWorkCurrent(lifecycle, work);
       var setDeckStatus = (message) => effects.push(['deck', message]);
@@ -1124,14 +1127,14 @@ fn cloud_review_download_cannot_replace_a_newer_open_request() {
     ctx.eval(Source::from_bytes(r#"
       var reviewOpenGeneration = 0;
       var clipsCache = [], downloads = [], opened = [], notices = [], rejects = [];
-      var errorDisplay = { textContent: "" };
-      var $ = () => errorDisplay;
+      var elements = {}, $ = (id) => elements[id] ??= { textContent: "", hidden: true };
+      var window = { setTimeout: () => 1, clearTimeout: () => {} };
       var captureForegroundWork = () => 1;
       var isForegroundWorkCurrent = () => true;
       var cloudAccountKey = () => "account";
       var setNotice = (message) => notices.push(message);
       var clearCloudDownloadNotice = () => {
-        if (notices.at(-1) === "downloading cloud clip…") setNotice("");
+        if (notices.at(-1) === "Downloading cloud clip…") setNotice("");
       };
       var openClip = (clip) => { reviewOpenGeneration++; opened.push(clip.path); };
       var invoke = () => new Promise((resolve, reject) => {
@@ -1139,7 +1142,9 @@ fn cloud_review_download_cannot_replace_a_newer_open_request() {
         rejects.push(reject);
       });
     "#)).unwrap();
-    ctx.eval(Source::from_bytes(include_str!("../ui/cloud.js"))).unwrap();
+    for source in [include_str!("../ui/feedback.js"), include_str!("../ui/cloud.js")] {
+        ctx.eval(Source::from_bytes(source)).unwrap();
+    }
     eval(&mut ctx, r#"
       cloudLocalClipForEntry = () => null;
       cloudClipAssetRequest = () => ({});
@@ -1152,7 +1157,7 @@ fn cloud_review_download_cannot_replace_a_newer_open_request() {
     eval(&mut ctx, r#"downloads[0]({ path: "first.mp4" });"#);
     ctx.run_jobs().unwrap();
     assert_eq!(eval_json(&mut ctx, "opened"), r#"["second.mp4"]"#);
-    assert_eq!(eval_json(&mut ctx, "notices[0]"), r#""downloading cloud clip…""#);
+    assert_eq!(eval_json(&mut ctx, "notices[0]"), r#""Downloading cloud clip…""#);
     eval(&mut ctx, r#"
       openCloudEntryInApp({ remote_clip_id: "third" });
       openClip({ path: "local.mp4" });
@@ -1166,8 +1171,8 @@ fn cloud_review_download_cannot_replace_a_newer_open_request() {
     "#);
     ctx.run_jobs().unwrap();
     assert_eq!(
-        eval_json(&mut ctx, "[errorDisplay.textContent, notices.at(-1)]"),
-        r#"["Could not play cloud clip: network unavailable",""]"#
+        eval_json(&mut ctx, r#"[$("error").textContent, $("error-detail").textContent, notices.at(-1)]"#),
+        r#"["Clipline couldn’t play this cloud clip.","network unavailable",""]"#
     );
 }
 
@@ -1765,6 +1770,10 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
     ctx.eval(Source::from_bytes(&main[start..end])).unwrap();
     ctx.eval(Source::from_bytes(r#"
       var keyIntent = PlayerCore.keyIntent;
+      var keyDefersToFocusedControl = PlayerCore.keyDefersToFocusedControl;
+      var reviewMoreMenuOpen = () => false, markerClusterMenuOpen = () => false;
+      var simpleTrimMode = false;
+      var setSimpleTrimMode = (on) => { simpleTrimMode = on; };
       var selectMode = false;
       var selectedClipPaths = new Map();
       var hideClipContextMenu = () => { fields['clip-context-menu'].hidden = true; };
@@ -1802,6 +1811,36 @@ fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
         ctx.eval(Source::from_bytes("key('Escape'); key('Escape');")).unwrap();
         assert_eq!(eval(&mut ctx, "currentClip === null"), "true", "a second Escape closes review");
     }
+    // Space/Enter on a focused button must activate it natively, not toggle playback;
+    // coarse seek keys still work from a focused button.
+    ctx.eval(Source::from_bytes(r#"
+      currentClip = {duration_s: 60};
+      var buttonKey = code => {
+        const event = {code, target: {tagName: 'BUTTON', getAttribute: () => null}, preventDefault() { this.prevented = true; }};
+        document.listeners.keydown.listener(event);
+        return event;
+      };
+      var toggles = 0;
+      togglePlay = () => { toggles += 1; };
+      lastSeek = 0;
+    "#)).unwrap();
+    assert_eq!(eval(&mut ctx, "buttonKey('Space').prevented === undefined && toggles === 0"), "true", "Space on a button stays native");
+    assert_eq!(eval(&mut ctx, "buttonKey('Enter').prevented === undefined && toggles === 0"), "true", "Enter on a button stays native");
+    ctx.eval(Source::from_bytes("buttonKey('ArrowRight');")).unwrap();
+    assert_eq!(eval(&mut ctx, "lastSeek"), "5", "seek keys still work with a button focused");
+    ctx.eval(Source::from_bytes("document.listeners.keydown.listener({code: 'Space', target: {tagName: 'DIV', getAttribute: () => null}, preventDefault() {}});")).unwrap();
+    assert_eq!(eval(&mut ctx, "toggles"), "1", "Space elsewhere still toggles playback");
+    ctx.eval(Source::from_bytes("currentClip = null;")).unwrap();
+    // Escape steps back one level: Trim mode ends first (the range is kept by
+    // setSimpleTrimMode), and only the next Escape closes the clip.
+    ctx.eval(Source::from_bytes(
+        "panel = fields['audio-track-panel']; panel.open = false; currentClip = {duration_s:60}; simpleTrimMode = true; key('Escape');",
+    ))
+    .unwrap();
+    assert_eq!(eval(&mut ctx, "simpleTrimMode"), "false", "first Escape leaves Trim mode");
+    assert_eq!(eval(&mut ctx, "currentClip !== null"), "true", "first Escape keeps the clip open");
+    ctx.eval(Source::from_bytes("key('Escape');")).unwrap();
+    assert_eq!(eval(&mut ctx, "currentClip === null"), "true", "second Escape closes the clip");
     assert_eq!(eval_json(&mut ctx, r#"
       (() => {
         currentClip = {};
@@ -1869,6 +1908,41 @@ fn bookmark_markers_drop_unusable_offsets_and_duplicates() {
     assert_eq!(
         eval_json(&mut ctx, "PlayerCore.bookmarkMarkers(undefined)"),
         "[]"
+    );
+}
+
+#[test]
+fn markers_without_a_real_numeric_time_never_become_phantoms_at_zero() {
+    let mut ctx = player_core_context();
+    // `Number(null)` and `Number("")` are 0: those markers must be dropped, not planted at 0 s.
+    assert_eq!(
+        eval_json(
+            &mut ctx,
+            "PlayerCore.bookmarkMarkers([{ t_s: null }, { t_s: '' }, { t_s: '4' }, { t_s: 2 }]).map(m => m.t_s)"
+        ),
+        "[2]"
+    );
+    assert_eq!(
+        eval_json(
+            &mut ctx,
+            "PlayerCore.pluginReviewMarkers({ markers: [{ id: 'a', t_s: null }, { id: 'b', t_s: '' }, { id: 'c', t_s: '7' }, { id: 'd', t_s: 5 }] }).map(m => m.id + '@' + m.t_s)"
+        ),
+        r#"["d@5"]"#
+    );
+    assert_eq!(
+        eval_json(
+            &mut ctx,
+            "PlayerCore.clusterTimelineMarkers([{ t_s: null }, { t_s: '' }, { t_s: 10 }], { view: { start: 0, span: 60 }, widthPx: 600 }).map(c => c.t_s)"
+        ),
+        "[10]"
+    );
+    // A null-timed marker next to the playhead is not an anchor for a new trim.
+    assert_eq!(
+        eval_json(
+            &mut ctx,
+            "PlayerCore.trimEntryRange({ duration: 120, playhead: 1, markers: [{ t_s: null }, { t_s: '' }] }).source"
+        ),
+        r#""playhead""#
     );
 }
 
@@ -3182,6 +3256,20 @@ fn same_frame_wheel_events_multiply_their_individually_limited_zoom() {
         eval_json(&mut ctx, "[zoomStart,zoomSpan,frames.size,viewBuilds]"),
         "[40,20,0,2]",
         "two 2.0 zoom factors combine to 4.0 in one view update",
+    );
+    ctx.eval(Source::from_bytes(r##"
+        var menuWheelPrevented = false;
+        onTimelineWheel({
+          deltaX: 0, deltaY: -1, deltaMode: 2, clientX: 400,
+          target: { closest: (selector) => selector === "#marker-cluster-menu" ? {} : null },
+          preventDefault() { menuWheelPrevented = true; },
+        });
+        advance(16);
+    "##)).unwrap();
+    assert_eq!(
+        eval_json(&mut ctx, "[zoomStart,zoomSpan,frames.size,menuWheelPrevented]"),
+        "[40,20,0,false]",
+        "the marker menu scrolls its own list instead of zooming the timeline",
     );
 }
 
@@ -7454,4 +7542,386 @@ fn m4_image_proxy_url_mask_sink_propagation_and_catalog_mode_rules() {
         v["localLeagueProxyUrl"],
         "http://clipline-img.localhost/img?scope=league&mode=fetch&url=https%3A%2F%2Fddragon.leagueoflegends.com%2Fcdn%2F16.13.1%2Fimg%2Fchampion%2FAhri.png"
     );
+}
+
+#[test]
+fn trim_entry_range_wraps_the_nearest_marker_and_never_defaults_to_the_whole_clip() {
+    let mut ctx = player_core_context();
+    fn range(ctx: &mut Context, args: &str) -> String {
+        eval_json(ctx, &format!("PlayerCore.trimEntryRange({args})"))
+    }
+
+    // A marker inside reach: 8 s before, 4 s after.
+    assert_eq!(
+        range(&mut ctx, "{duration: 120, playhead: 52, markers: [{t_s: 50}, {t_s: 90}]}"),
+        r#"{"start":42,"end":54,"source":"marker"}"#
+    );
+    // The active (selected) marker wins over the nearer one.
+    assert_eq!(
+        range(&mut ctx, "{duration: 120, playhead: 52, markers: [{t_s: 50}, {t_s: 90}], activeMarkerS: 90}"),
+        r#"{"start":82,"end":94,"source":"marker"}"#
+    );
+    // Near the start the window slides instead of shrinking.
+    assert_eq!(
+        range(&mut ctx, "{duration: 30, playhead: 0, markers: [{t_s: 1.5}]}"),
+        r#"{"start":0,"end":12,"source":"marker"}"#
+    );
+    // Near the end the window slides back.
+    assert_eq!(
+        range(&mut ctx, "{duration: 30, playhead: 29, markers: [{t_s: 28.4}]}"),
+        r#"{"start":18,"end":30,"source":"marker"}"#
+    );
+    // A 30 s clip is never offered whole.
+    assert_eq!(
+        range(&mut ctx, "{duration: 30, playhead: 20, markers: [{t_s: 20}, {t_s: 20}]}"),
+        r#"{"start":12,"end":24,"source":"marker"}"#
+    );
+    // No marker within reach: the playhead, 10 s either side.
+    assert_eq!(
+        range(&mut ctx, "{duration: 900, playhead: 400, markers: [{t_s: 20}]}"),
+        r#"{"start":390,"end":410,"source":"playhead"}"#
+    );
+    assert_eq!(
+        range(&mut ctx, "{duration: 900, playhead: 3, markers: []}"),
+        r#"{"start":0,"end":20,"source":"playhead"}"#
+    );
+    assert_eq!(
+        range(&mut ctx, "{duration: 900, playhead: 898, markers: null}"),
+        r#"{"start":880,"end":900,"source":"playhead"}"#
+    );
+    // Clips shorter than the window are the whole clip; nothing to trim from.
+    assert_eq!(
+        range(&mut ctx, "{duration: 6, playhead: 3, markers: [{t_s: 3}]}"),
+        r#"{"start":0,"end":6,"source":"marker"}"#
+    );
+    assert_eq!(
+        range(&mut ctx, "{duration: 0, playhead: 0, markers: []}"),
+        r#"{"start":0,"end":0,"source":"playhead"}"#
+    );
+    // Junk input degrades to the playhead rule rather than NaN.
+    assert_eq!(
+        range(&mut ctx, "{duration: 100, playhead: NaN, markers: [{t_s: NaN}, null, {}]}"),
+        r#"{"start":0,"end":20,"source":"playhead"}"#
+    );
+}
+
+#[test]
+fn trim_entry_range_keeps_a_range_the_user_already_made() {
+    let mut ctx = player_core_context();
+    fn range(ctx: &mut Context, args: &str) -> String {
+        eval_json(ctx, &format!("PlayerCore.trimEntryRange({args})"))
+    }
+    assert_eq!(
+        range(&mut ctx, "{duration: 120, playhead: 5, markers: [{t_s: 5}], remembered: {start: 61.5, end: 70}}"),
+        r#"{"start":61.5,"end":70,"source":"remembered"}"#
+    );
+    // A remembered range is re-clamped if the duration shrank under it.
+    assert_eq!(
+        range(&mut ctx, "{duration: 65, playhead: 5, markers: [], remembered: {start: 61.5, end: 70}}"),
+        r#"{"start":61.5,"end":65,"source":"remembered"}"#
+    );
+    // An unusable one is ignored.
+    assert_eq!(
+        range(&mut ctx, "{duration: 120, playhead: 50, markers: [], remembered: {start: 40, end: 40}}"),
+        r#"{"start":40,"end":60,"source":"playhead"}"#
+    );
+    assert_eq!(
+        range(&mut ctx, "{duration: 120, playhead: 50, markers: [], remembered: {start: NaN, end: 9}}"),
+        r#"{"start":40,"end":60,"source":"playhead"}"#
+    );
+}
+
+#[test]
+fn trim_entry_range_keeps_minimum_length_ranges_at_the_clip_end_and_through_float_rounding() {
+    let mut ctx = player_core_context();
+    fn range(ctx: &mut Context, args: &str) -> String {
+        eval_json(ctx, &format!("PlayerCore.trimEntryRange({args})"))
+    }
+    // The smallest legal range flush with the end of the clip (29.9 is not < 29.9).
+    assert_eq!(
+        range(&mut ctx, "{duration: 30, playhead: 5, markers: [], remembered: {start: 29.9, end: 30}}"),
+        r#"{"start":29.9,"end":30,"source":"remembered"}"#
+    );
+    // 1.2 - 1.1 is 0.0999999999999999 in floats; it is still a 0.1 s range.
+    assert_eq!(
+        range(&mut ctx, "{duration: 30, playhead: 5, markers: [], remembered: {start: 1.1, end: 1.2}}"),
+        r#"{"start":1.1,"end":1.2,"source":"remembered"}"#
+    );
+    // Genuinely too short, or starting at/after the end, is still ignored.
+    assert_eq!(
+        range(&mut ctx, "{duration: 30, playhead: 5, markers: [], remembered: {start: 1, end: 1.05}}"),
+        r#"{"start":0,"end":20,"source":"playhead"}"#
+    );
+    assert_eq!(
+        range(&mut ctx, "{duration: 30, playhead: 5, markers: [], remembered: {start: 30, end: 31}}"),
+        r#"{"start":0,"end":20,"source":"playhead"}"#
+    );
+    // Non-finite durations are not a clip.
+    assert_eq!(
+        range(&mut ctx, "{duration: Infinity, playhead: 5, markers: []}"),
+        r#"{"start":0,"end":0,"source":"playhead"}"#
+    );
+}
+
+#[test]
+fn trim_entry_with_bound_frames_from_the_playhead_then_applies_the_bound() {
+    let mut ctx = player_core_context();
+    fn entry(ctx: &mut Context, args: &str) -> String {
+        eval_json(ctx, &format!("PlayerCore.trimEntryWithBound({args})"))
+    }
+    // A remembered range far from the playhead must not be restored: I at 80 s
+    // starts a window at the playhead, not a 0.1 s sliver at the clip end of an
+    // off-screen range.
+    assert_eq!(
+        entry(&mut ctx, "{bound: 'in', duration: 120, playhead: 80, remembered: {start: 10, end: 20}}"),
+        r#"{"start":80,"end":90,"source":"playhead"}"#
+    );
+    assert_eq!(
+        entry(&mut ctx, "{bound: 'out', duration: 120, playhead: 80, remembered: {start: 10, end: 20}}"),
+        r#"{"start":70,"end":80,"source":"playhead"}"#
+    );
+    // Inside the remembered range the user's selection is kept and only the bound moves.
+    assert_eq!(
+        entry(&mut ctx, "{bound: 'in', duration: 120, playhead: 15, remembered: {start: 10, end: 20}}"),
+        r#"{"start":15,"end":20,"source":"remembered"}"#
+    );
+    assert_eq!(
+        entry(&mut ctx, "{bound: 'out', duration: 120, playhead: 15, remembered: {start: 10, end: 20}}"),
+        r#"{"start":10,"end":15,"source":"remembered"}"#
+    );
+    // No memory: the playhead window with the bound applied, clamped to the clip.
+    assert_eq!(
+        entry(&mut ctx, "{bound: 'in', duration: 120, playhead: 119, remembered: null}"),
+        r#"{"start":119,"end":120,"source":"playhead"}"#
+    );
+    assert_eq!(
+        entry(&mut ctx, "{bound: 'out', duration: 120, playhead: 2}"),
+        r#"{"start":0,"end":2,"source":"playhead"}"#
+    );
+}
+
+#[test]
+fn metadata_duration_plan_never_wipes_a_trim_range_the_user_is_working_on() {
+    let mut ctx = player_core_context();
+    fn plan(ctx: &mut Context, args: &str) -> String {
+        eval_json(ctx, &format!("PlayerCore.metadataDurationPlan({args})"))
+    }
+    // Not trimming: the whole clip is the range, as before.
+    assert_eq!(plan(&mut ctx, "{trimActive: false, viewDuration: 30, duration: 30.02}"), r#""reset""#);
+    // The same duration (or no usable one) reuses the initial build.
+    assert_eq!(plan(&mut ctx, "{trimActive: false, viewDuration: 30, duration: 30}"), r#""keep""#);
+    assert_eq!(plan(&mut ctx, "{trimActive: true, viewDuration: 30, duration: NaN}"), r#""keep""#);
+    // Trim with a framed view whose container duration differs: keep the range, clamp it.
+    assert_eq!(plan(&mut ctx, "{trimActive: true, viewDuration: 30, duration: 29.97}"), r#""reclamp""#);
+    // Trim entered before any duration was known: frame it now.
+    assert_eq!(plan(&mut ctx, "{trimActive: true, viewDuration: 0, duration: 30}"), r#""reframe""#);
+    assert_eq!(plan(&mut ctx, "{trimActive: true, viewDuration: null, duration: 30}"), r#""reframe""#);
+}
+
+#[test]
+fn marker_clusters_group_markers_that_would_overlap_on_the_timeline() {
+    let mut ctx = player_core_context();
+    fn clusters(ctx: &mut Context, markers: &str, view: &str) -> String {
+        eval_json(
+            ctx,
+            &format!(
+                "PlayerCore.clusterTimelineMarkers({markers}, {{view: {view}, widthPx: 600, minGapPx: 18}}).map((c) => [c.t_s, c.count, c.markers.map((m) => m.id), c.top.id, +c.leftPercent.toFixed(2)])"
+            ),
+        )
+    }
+
+    // Two markers at the same instant always share a cluster; the notable one leads.
+    assert_eq!(
+        clusters(
+            &mut ctx,
+            "[{id:'k', t_s: 20, kind: 'kill', category:'kill', pluginMarker: true}, {id:'3k', t_s: 20, kind: 'multikill', category:'spree', pluginMarker: true}]",
+            "{start: 0, span: 30}"
+        ),
+        r#"[[20,2,["k","3k"],"3k",66.67]]"#
+    );
+    // 30 s over 600 px is 20 px/s: markers 0.5 s (10 px) apart merge, 1 s (20 px) apart do not.
+    assert_eq!(
+        clusters(
+            &mut ctx,
+            "[{id:'a', t_s: 5, kind:'ChampionKill'}, {id:'b', t_s: 5.5, kind:'ChampionKill'}, {id:'c', t_s: 6.5, kind:'ChampionKill'}]",
+            "{start: 0, span: 30}"
+        ),
+        r#"[[5,2,["a","b"],"a",16.67],[6.5,1,["c"],"c",21.67]]"#
+    );
+    // Zooming in separates them again.
+    assert_eq!(
+        clusters(
+            &mut ctx,
+            "[{id:'a', t_s: 5, kind:'ChampionKill'}, {id:'b', t_s: 5.5, kind:'ChampionKill'}]",
+            "{start: 4, span: 3}"
+        ),
+        r#"[[5,1,["a"],"a",33.33],[5.5,1,["b"],"b",50]]"#
+    );
+    // Markers outside the visible window are left out entirely.
+    assert_eq!(
+        clusters(
+            &mut ctx,
+            "[{id:'a', t_s: 1, kind:'ChampionKill'}, {id:'b', t_s: 25, kind:'ChampionKill'}]",
+            "{start: 10, span: 10}"
+        ),
+        "[]"
+    );
+    // Input order does not matter, and nothing is dropped.
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "PlayerCore.clusterTimelineMarkers([{id:'b', t_s: 9}, {id:'a', t_s: 2}, {id:'c', t_s: 2}], {view: {start:0, span:30}, widthPx: 600, minGapPx: 18}).flatMap((c) => c.markers.map((m) => m.id)).join('')"
+        ),
+        "acb"
+    );
+    // Without a measured width only identical instants merge.
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "PlayerCore.clusterTimelineMarkers([{id:'a', t_s: 2}, {id:'b', t_s: 2}, {id:'c', t_s: 2.2}], {view: {start:0, span:30}, widthPx: 0}).map((c) => c.count).join(',')"
+        ),
+        "2,1"
+    );
+}
+
+#[test]
+fn marker_tooltip_text_names_the_event_and_when_it_happened() {
+    let mut ctx = player_core_context();
+    assert_eq!(
+        eval(&mut ctx, "PlayerCore.markerTooltipText({t_s: 20, kind: 'multikill', pluginMarker: true, label: '3K Multikill'}, null)"),
+        "3K Multikill · 0:20"
+    );
+    assert_eq!(
+        eval(&mut ctx, "PlayerCore.markerTooltipText({t_s: 74.6, kind: 'kill', pluginMarker: true, label: 'Kill', victim: 'bot_alpha'}, null)"),
+        "Kill → bot_alpha · 1:15"
+    );
+    assert_eq!(
+        eval(&mut ctx, "PlayerCore.markerTooltipText({t_s: 11.2, kind: 'Bookmark'}, null)"),
+        "Bookmark · 0:11"
+    );
+    assert_eq!(
+        eval(&mut ctx, "PlayerCore.markerTooltipText({t_s: 3, kind: 'ChampionKill', actor: 'Ahri', victim: 'Zed'}, null)"),
+        "Champion Kill → Zed · 0:03"
+    );
+    assert_eq!(
+        eval(&mut ctx, "PlayerCore.markerClusterTooltipLines([{t_s: 20, kind: 'kill', pluginMarker: true, label: 'Kill'}, {t_s: 20, kind: 'multikill', pluginMarker: true, label: '3K Multikill'}], null, 1).join('|')"),
+        "Kill · 0:20|+1 more"
+    );
+}
+
+#[test]
+fn review_header_meta_shows_the_file_name_only_when_the_title_is_not_it() {
+    let mut ctx = player_core_context();
+    let mut meta = |args: &str| eval(&mut ctx, &format!("PlayerCore.reviewClipMetaText({args})"));
+    // The title is the file name: say it once, in the title.
+    assert_eq!(
+        meta("{title: 'cs2_replay_mirage', fileName: 'cs2_replay_mirage.mp4', sizeLabel: '28.0 MB', durationS: 30}"),
+        "0:30 · 28.0 MB"
+    );
+    assert_eq!(
+        meta("{title: 'CS2_Replay_Mirage.MP4', fileName: 'cs2_replay_mirage.mp4', sizeLabel: '28.0 MB', durationS: 30}"),
+        "0:30 · 28.0 MB"
+    );
+    // A real title leaves the file name useful.
+    assert_eq!(
+        meta("{title: 'Mirage', fileName: 'cs2_replay_mirage.mp4', sizeLabel: '28.0 MB', durationS: 30}"),
+        "0:30 · 28.0 MB · cs2_replay_mirage.mp4"
+    );
+    // Duration is optional until the video reports it.
+    assert_eq!(
+        meta("{title: 'Mirage', fileName: 'a.mp4', sizeLabel: '1.0 MB'}"),
+        "1.0 MB · a.mp4"
+    );
+    assert_eq!(
+        meta("{title: 'a', fileName: 'a.mp4', sizeLabel: '1.0 MB', durationS: 0}"),
+        "1.0 MB"
+    );
+}
+
+#[test]
+fn export_success_text_is_plain_language_with_the_new_length() {
+    let mut ctx = player_core_context();
+    let mut text = |args: &str| eval(&mut ctx, &format!("PlayerCore.exportSuccessText({args})"));
+    assert_eq!(text("12.43"), "Clip created · 12.4 s");
+    assert_eq!(text("59.96"), "Clip created · 1:00");
+    assert_eq!(text("185"), "Clip created · 3:05");
+    assert_eq!(text("NaN"), "Clip created");
+    assert_eq!(text("12.4, 'Road to ace'"), "Added to “Road to ace” · 12.4 s");
+}
+
+#[test]
+fn space_and_enter_defer_to_the_focused_control() {
+    let mut ctx = player_core_context();
+    for (code, target, expected) in [
+        ("Space", "{tagName:'BUTTON'}", true),
+        ("Enter", "{tagName:'BUTTON'}", true),
+        ("Space", "{tagName:'A'}", true),
+        ("Space", "{tagName:'SUMMARY'}", true),
+        ("Space", "{tagName:'SELECT'}", true),
+        ("Space", "{tagName:'INPUT'}", true),
+        ("Space", "{tagName:'DIV', role:'menuitem'}", true),
+        ("Enter", "{tagName:'DIV', role:'tab'}", true),
+        ("Space", "{tagName:'DIV', isContentEditable:true}", true),
+        ("Space", "{tagName:'DIV'}", false),
+        ("Space", "{tagName:'VIDEO'}", false),
+        ("Space", "null", false),
+        ("ArrowRight", "{tagName:'BUTTON'}", false),
+        ("KeyK", "{tagName:'BUTTON'}", false),
+    ] {
+        assert_eq!(
+            eval(&mut ctx, &format!("PlayerCore.keyDefersToFocusedControl('{code}', {target})")),
+            expected.to_string(),
+            "{code} on {target}"
+        );
+    }
+}
+
+#[test]
+fn errors_raised_while_a_modal_dialog_is_open_are_shown_inside_it_and_do_not_expire_behind_the_scrim() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(r#"
+      var timers = [];
+      var window = { setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout: () => {} };
+      var elements = {};
+      var $ = (id) => elements[id] ??= { textContent: "", hidden: true, open: false, onclick: null, matches: () => false };
+      class El {
+        constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.className = ""; this.textContent = ""; this.attrs = {}; this.parent = null; }
+        append(...nodes) { for (const n of nodes) { n.parent = this; this.children.push(n); } }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener() {}
+        remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); }
+      }
+      var dialog = new El("dialog");
+      var openDialogs = [dialog];
+      var closeListener = null;
+      var collect = (node, out) => { for (const c of node.children) { if (c.className === "dialog-error") out.push(c); collect(c, out); } return out; };
+      var document = {
+        createElement: (tag) => new El(tag),
+        querySelectorAll: (sel) => sel === "dialog[open]" ? openDialogs : collect(dialog, []),
+        addEventListener: (type, fn) => { if (type === "close") closeListener = fn; },
+      };
+    "#)).unwrap();
+    ctx.eval(Source::from_bytes(include_str!("../ui/feedback.js"))).unwrap();
+    // A raw error while the dialog is open: message + raw Details inline in the dialog.
+    eval(&mut ctx, r#"setError("os error 5: access denied while writing cfg");"#);
+    assert_eq!(eval(&mut ctx, "collect(dialog, []).length"), "1");
+    assert_eq!(
+        eval(&mut ctx, "collect(dialog, [])[0].children.map((c) => c.tagName).join(',')"),
+        "DIV,DETAILS"
+    );
+    assert_eq!(
+        eval(&mut ctx, "collect(dialog, [])[0].children[1].children[1].textContent"),
+        "os error 5: access denied while writing cfg",
+        "the raw detail is kept"
+    );
+    // The expiry timer fires while the dialog is still open: the error stays.
+    eval(&mut ctx, "timers.splice(0).forEach((fn) => fn());");
+    assert_eq!(eval(&mut ctx, r#"$("error-toast").hidden"#), "false");
+    assert_eq!(eval(&mut ctx, "collect(dialog, []).length"), "1");
+    // The dialog closes: the inline copy goes, the toast gets a fresh lifetime, then expires.
+    eval(&mut ctx, "openDialogs = []; closeListener({ target: { tagName: 'DIALOG' } });");
+    assert_eq!(eval(&mut ctx, "collect(dialog, []).length"), "0");
+    assert_eq!(eval(&mut ctx, r#"$("error-toast").hidden"#), "false");
+    eval(&mut ctx, "timers.splice(0).forEach((fn) => fn());");
+    assert_eq!(eval(&mut ctx, r#"$("error-toast").hidden"#), "true");
 }

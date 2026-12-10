@@ -207,7 +207,7 @@ function syncSettingsFooterForTab(dirty = settingsHaveUnsavedChanges()) {
 
 function showSettingsDiscardWarning() {
   settingsDiscardWarningArmed = true;
-  $("settings-discard-warning").textContent = "Careful--your changes aren't saved.";
+  $("settings-discard-warning").textContent = "Careful — your changes aren't saved.";
   $("settings-discard-warning").hidden = false;
   $("settings-save").classList.add("settings-save-glow");
   const shell = $("settings-popup-shell");
@@ -347,6 +347,23 @@ function fillSettings(s) {
   applyTimelineEditorPreference();
   renderClips();
   resetSettingsBaselineFromForm();
+}
+
+function openSettingsTab(tabId, { scrollTo = null } = {}) {
+  toggleSettings(true);
+  const tab = $(tabId);
+  tab.click();
+  tab.focus();
+  if (scrollTo) $(scrollTo)?.scrollIntoView({ block: "start" });
+}
+
+function openStorageSettings() {
+  openSettingsTab("settings-tab-storage");
+}
+
+// Cloud lives under the Storage & cloud tab; land on its group, not the top of the tab.
+function openCloudSettings() {
+  openSettingsTab("settings-tab-storage", { scrollTo: "settings-group-cloud" });
 }
 
 function renderSettingsGameLists() {
@@ -581,6 +598,8 @@ function defaultGameSettings() {
   };
 }
 
+const DEFAULT_UPLOAD_VISIBILITY = "unlisted";
+
 function defaultCloudSettings() {
   return {
     host_url: "",
@@ -589,7 +608,7 @@ function defaultCloudSettings() {
     connected_username: null,
     connected_display_name: null,
     credential_target: null,
-    default_visibility: "private",
+    default_visibility: DEFAULT_UPLOAD_VISIBILITY,
     delete_local_after_upload: false,
     auto_upload_rules: false,
     uploads: {},
