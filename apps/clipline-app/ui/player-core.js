@@ -1658,12 +1658,17 @@ const PlayerCore = (() => {
     const titlePolicy = typeof card.title === "string" && card.title.trim()
       ? card.title.trim()
       : legacyTitlePolicy;
+    // A trim cut from a full session carries that session's whole-match summary
+    // verbatim, so it reads like its source ("Ezreal · 12/9/11"). Trims of a
+    // replay keep the replay's clip title. The export names trims
+    // `<source stem>_trim_<start>_<end>`, which is the only source record.
+    const trimmedFromSession = kind === "trim" && /^session_.*_trim_/.test(String(clip && clip.name || ""));
     const usesClipTitle = titlePolicy === "clip" || (titlePolicy === "osu_session_summary" && kind !== "session");
     const usesSummaryTitle = Boolean(
       cardSummaryLabel
       && (
         titlePolicy === "summary"
-        || (titlePolicy === "summary_for_full_session" && kind === "session")
+        || (titlePolicy === "summary_for_full_session" && (kind === "session" || trimmedFromSession))
         || (titlePolicy === "osu_session_summary" && kind === "session")
       ),
     );

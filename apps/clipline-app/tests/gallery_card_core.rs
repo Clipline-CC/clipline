@@ -274,3 +274,114 @@ fn a_clip_stamped_after_today_is_labelled_by_its_own_date_not_today() {
     // Later today (clock skew within the day) is still Today.
     assert_eq!(eval(&mut ctx, "GalleryCardCore.dayLabel(unix(at(2026, 11, 9, 23, 59)), now)"), "Today");
 }
+
+/// Realistic legacy League library: a full session and a trim cut from it. The
+/// trim sidecar carries the whole-match `player_summary` and no title (titles are
+/// only ever written when the user types one). Runs the real chain a card uses:
+/// `PlayerCore.resolveGalleryCard` -> `GalleryCardCore.cardTitle` -> `metaLine`.
+fn league_card_context() -> Context {
+    let mut context = Context::default();
+    for name in ["presentation-core.js", "player-core.js", "gallery-card-core.js"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui").join(name);
+        let source = fs::read_to_string(path).unwrap_or_else(|error| panic!("read {name}: {error}"));
+        context
+            .eval(Source::from_bytes(&source))
+            .unwrap_or_else(|error| panic!("{name} evaluates without DOM or Tauri globals: {error}"));
+    }
+    eval(
+        &mut context,
+        r#"
+        var presentation = { gallery: {
+            summary: "player_summary_kda",
+            full_session_title: "summary",
+            card: { title: "summary_for_full_session", title_format: {
+                type: "player_summary_stats", separator: " | ",
+                stats: [{ type: "kda" }, { type: "cs_per_min", label: "CS/min" }] } } } };
+        var summary = { champion_name: "Ezreal", kills: 12, deaths: 9, assists: 11, creep_score: 190, game_time_s: 1691 };
+        // Dec 1, 2026 1:27 AM local; "now" is Dec 9, so line 2 shows a dated label.
+        var stamp = Math.floor(new Date(2026, 11, 1, 1, 27).getTime() / 1000);
+        var now = new Date(2026, 11, 9, 12, 0).getTime();
+        var fallbackFor = (clip) => {
+            const d = new Date(clip.modified_unix * 1000);
+            return PresentationCore.formatClipTitle(d.getMonth(), d.getDate(), d.getHours(), d.getMinutes());
+        };
+        // One card's title + line 2, resolved the way library-cards.js does.
+        var card = (clip, extra = {}) => {
+            const kind = PlayerCore.clipKind(clip);
+            const fallback = fallbackFor(clip);
+            const preview = PlayerCore.resolveGalleryCard(clip, kind, fallback, presentation);
+            const info = GalleryCardCore.cardTitle({
+                customTitle: clip.title,
+                nameStem: PresentationCore.clipNameStem(clip.name),
+                previewTitle: preview.title,
+                titleSource: preview.titleSource,
+                fallbackTitle: fallback,
+                kind,
+                playerSummary: clip.markers && clip.markers.player_summary,
+            });
+            const parts = ["0:22"];
+            if (info.source === "champion") parts.push(GalleryCardCore.csPerMin(clip.markers.player_summary));
+            return {
+                title: info.title,
+                source: info.source,
+                line2: GalleryCardCore.metaLine({
+                    time: GalleryCardCore.leadLabel(clip.modified_unix, info.source, now),
+                    title: info.title,
+                    parts,
+                }),
+                line3: preview.summary && info.source !== "champion" && info.source !== "custom" ? preview.summary : "",
+            };
+        };
+        var sessionClip = { name: "session_1796103879.mp4", title: null, kind: "session", modified_unix: stamp, markers: { player_summary: summary } };
+        var trimClip = { name: "session_1796103879_trim_330007_352010.mp4", title: null, kind: "trim", modified_unix: stamp, markers: { player_summary: summary } };
+        var replayTrim = { name: "clip_1794469421_trim_019000_030000.mp4", title: null, kind: "trim", modified_unix: stamp, markers: { player_summary: summary } };
+        "ok"
+        "#,
+    );
+    context
+}
+
+#[test]
+fn a_league_trim_reads_like_its_source_session_without_repeating_the_time() {
+    let mut ctx = league_card_context();
+    let session = eval(&mut ctx, "JSON.stringify(card(sessionClip))");
+    let trim = eval(&mut ctx, "JSON.stringify(card(trimClip))");
+    assert_eq!(
+        session,
+        r#"{"title":"Ezreal · 12/9/11","source":"champion","line2":"Dec 1, 1:27 AM · 0:22 · 6.7 CS/min","line3":""}"#
+    );
+    // Same title and same single summary, no third line, and no date stamp.
+    assert_eq!(trim, session);
+}
+
+#[test]
+fn a_league_trim_of_a_replay_keeps_its_date_title_and_drops_the_repeated_time() {
+    let mut ctx = league_card_context();
+    assert_eq!(
+        eval(&mut ctx, "JSON.stringify(card(replayTrim))"),
+        // Title is the date; line 2 must not say "Dec 1, 1:27 AM" again.
+        r#"{"title":"Dec 1 · 1:27 AM","source":"date","line2":"0:22","line3":"Ezreal | 12/9/11"}"#
+    );
+}
+
+#[test]
+fn a_renamed_league_trim_keeps_the_users_title() {
+    let mut ctx = league_card_context();
+    assert_eq!(
+        eval(&mut ctx, "JSON.stringify(card({ ...trimClip, title: 'Pentakill' }))"),
+        r#"{"title":"Pentakill","source":"custom","line2":"Dec 1, 1:27 AM · 0:22","line3":""}"#
+    );
+}
+
+#[test]
+fn a_clip_whose_resolved_title_is_the_date_fallback_counts_as_date_titled() {
+    let mut ctx = context();
+    // A trim's resolved preview title is the date fallback, not its file stem.
+    assert_eq!(
+        title(
+            &mut ctx,
+            "{ kind: 'trim', nameStem: 'session_1_trim_1_2', previewTitle: 'Dec 1 · 1:27 AM', titleSource: 'clip', fallbackTitle: 'Dec 1 · 1:27 AM' }"
+        ),
+        "Dec 1 · 1:27 AM|date"
+    );
+}

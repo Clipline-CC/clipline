@@ -115,7 +115,9 @@ var GalleryCardCore = (() => {
     // No custom or plugin title: an untouched filename is not a title, so read the date.
     const stem = text(nameStem);
     const fallback = text(fallbackTitle);
-    if (preview && preview !== stem) return { title: preview, source: "preview" };
+    // A preview that already is the date fallback (a trim's resolved title) is a
+    // date title, so line 2 does not repeat the time it says.
+    if (preview && preview !== stem && preview !== fallback) return { title: preview, source: "preview" };
     return { title: fallback || preview || stem, source: "date" };
   };
 
