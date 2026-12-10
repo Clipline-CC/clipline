@@ -1332,7 +1332,8 @@ fn active_replay_buffer_status_identifies_the_selected_encoder() {
         "the frontend must retain the backend's active encoder label and clear it when recording stops"
     );
     assert!(
-        update_status.contains("bufferState.title = state === \"live\" ? activeEncoderLabel : \"\";")
+        update_status.contains("bufferState.title = state === \"live\" && activeEncoderLabel")
+            && update_status.contains("· ${activeEncoderLabel}`")
             && update_status.contains("? \"Stop replay buffer\""),
         "live buffer state retains the encoder and the button tooltip describes its action"
     );
@@ -5182,6 +5183,32 @@ fn rail_gives_replay_buffer_its_own_text_status() {
     let html = index_html();
     assert!(html.contains("id=\"rail-buffer-state\" role=\"status\""));
     assert!(html.contains("id=\"rail-buffer-length\""));
+}
+
+#[test]
+fn rail_buffer_label_fits_the_rail_and_keeps_its_full_meaning() {
+    let html = index_html();
+    let css = styles_css();
+    let js = read_ui_js("settings-capture.js");
+    // The rail is 64px wide (~59px for text at 11px Segoe UI): "Buffer live"
+    // measured 57px and "Waiting for game" wrapped to two lines. Visible
+    // labels are one short word; the live region still announces the full
+    // phrase through a visually hidden prefix, and the tooltip spells it out.
+    let state = &html[html.find("id=\"rail-buffer-state\"").unwrap()..];
+    let state = &state[..state.find("id=\"rail-buffer-length\"").unwrap()];
+    assert!(state.contains("<span class=\"sr-only\">Replay buffer: </span>"));
+    assert!(state.contains("id=\"rail-buffer-label\""));
+    assert!(js.contains(
+        "const shortLabel = { blocked: \"Disk full\", live: \"Live\", waiting: \"Waiting\", off: \"Off\" }[state];"
+    ));
+    assert!(js.contains("$(\"rail-buffer-label\")") && js.contains("bufferState.title = "));
+    assert_eq!(
+        css_decl_value(css_rule_body(&css, "#rail-buffer-state {"), "white-space"),
+        Some("nowrap")
+    );
+    let sr_only = css_rule_body(&css, ".sr-only");
+    assert_eq!(css_decl_value(sr_only, "position"), Some("absolute"));
+    assert!(sr_only.contains("clip-path: inset(50%)"));
 }
 
 #[test]

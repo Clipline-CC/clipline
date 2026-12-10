@@ -547,13 +547,24 @@ function updateCaptureStatus() {
   const game = $("rail-game");
   const state = storageQuotaBlocked ? "blocked"
     : recordingActive ? "live" : recorderWaitingForGame ? "waiting" : "off";
-  const label = { blocked: "Disk full", live: "Buffer live", waiting: "Waiting for game", off: "Off" }[state];
+  // The rail fits one short word; the full phrase goes to the tooltip, the
+  // button's aria-label, and the status region's visually hidden prefix.
+  const shortLabel = { blocked: "Disk full", live: "Live", waiting: "Waiting", off: "Off" }[state];
+  const fullLabel = {
+    blocked: "Replay buffer stopped: disk full",
+    live: "Replay buffer live",
+    waiting: "Replay buffer waiting for a game",
+    off: "Replay buffer off",
+  }[state];
   const duration = Number(currentSettings?.replay_window_s);
   const length = state === "live" && duration > 0 ? `${duration} s` : "";
   const bufferState = $("rail-buffer-state");
-  if (bufferState.textContent !== label) bufferState.textContent = label;
+  const bufferLabel = $("rail-buffer-label");
+  if (bufferLabel.textContent !== shortLabel) bufferLabel.textContent = shortLabel;
   bufferState.dataset.state = state;
-  bufferState.title = state === "live" ? activeEncoderLabel : "";
+  bufferState.title = state === "live" && activeEncoderLabel
+    ? `${fullLabel}${length ? ` · ${length}` : ""} · ${activeEncoderLabel}`
+    : fullLabel;
   $("rail-buffer-length").textContent = length;
   $("rail-buffer-length").hidden = !length;
   game.classList.toggle("active", state === "live");
@@ -561,7 +572,7 @@ function updateCaptureStatus() {
   game.classList.toggle("waiting", state === "waiting");
   game.classList.toggle("blocked", state === "blocked");
   game.setAttribute("aria-pressed", String(recordingRequested));
-  game.setAttribute("aria-label", `Replay buffer: ${label}${length ? `, ${duration} seconds` : ""}`);
+  game.setAttribute("aria-label", `${fullLabel}${length ? `, ${duration} seconds` : ""}`);
   game.title = storageQuotaBlocked
     ? "Manage storage quota"
     : state === "waiting" ? "Stop waiting for a game"
