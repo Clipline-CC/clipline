@@ -1344,6 +1344,8 @@ const ZOOM_SENSITIVITY = 0.0015;
 // Scroll over the timeline to zoom, keeping the clip moment under the cursor
 // pinned. Scroll up (deltaY < 0) zooms in, down zooms back out.
 function onTimelineWheel(ev) {
+  // The marker menu scrolls its own list; zooming would close it.
+  if (ev.target?.closest?.("#marker-cluster-menu")) return;
   const dur = clipDuration();
   if (!currentClip || !(dur > 0)) return;
   if (!timelineZoomEnabled()) return;

@@ -3257,6 +3257,20 @@ fn same_frame_wheel_events_multiply_their_individually_limited_zoom() {
         "[40,20,0,2]",
         "two 2.0 zoom factors combine to 4.0 in one view update",
     );
+    ctx.eval(Source::from_bytes(r##"
+        var menuWheelPrevented = false;
+        onTimelineWheel({
+          deltaX: 0, deltaY: -1, deltaMode: 2, clientX: 400,
+          target: { closest: (selector) => selector === "#marker-cluster-menu" ? {} : null },
+          preventDefault() { menuWheelPrevented = true; },
+        });
+        advance(16);
+    "##)).unwrap();
+    assert_eq!(
+        eval_json(&mut ctx, "[zoomStart,zoomSpan,frames.size,menuWheelPrevented]"),
+        "[40,20,0,false]",
+        "the marker menu scrolls its own list instead of zooming the timeline",
+    );
 }
 
 #[test]
