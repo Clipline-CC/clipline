@@ -245,10 +245,12 @@ fn open_verified(path: &Path) -> io::Result<(File, Handle)> {
         ));
     }
     log_discovery::verified_path(path)?;
+    // The handle must still name the confirmed location: a parent swapped
+    // for a junction while opening redirects the handle elsewhere.
     #[cfg(windows)]
     if !crate::plugin_assets::paths_equal_windows(
         &crate::windows::final_path_from_handle(&file)?,
-        path,
+        &unaliased_path(path)?,
     ) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -264,6 +266,39 @@ fn open_verified(path: &Path) -> io::Result<(File, Handle)> {
         ));
     }
     Ok((file, identity))
+}
+
+/// The confirmed path as the kernel reports an opened handle's path, without
+/// following any link inside it. 8.3 short names are expanded, and only the
+/// drive root is resolved, so a `subst` or mapped drive maps to its target.
+/// Re-resolving the whole path instead would follow a parent directory an
+/// attacker swapped for a junction, agreeing with the redirected handle.
+#[cfg(windows)]
+pub(super) fn unaliased_path(path: &Path) -> io::Result<PathBuf> {
+    use std::path::Component;
+
+    let long = crate::windows::long_path_name(path)?;
+    let mut parts = long.components();
+    let mut root = PathBuf::new();
+    for part in parts.by_ref() {
+        root.push(part);
+        if part == Component::RootDir {
+            break;
+        }
+    }
+    let mut real = std::fs::canonicalize(&root)?;
+    for part in parts {
+        match part {
+            Component::Normal(name) => real.push(name),
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Choose an absolute log path",
+                ))
+            }
+        }
+    }
+    Ok(real)
 }
 
 pub(super) struct TailPoller {

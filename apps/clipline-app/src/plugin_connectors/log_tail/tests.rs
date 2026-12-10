@@ -186,3 +186,68 @@ fn discovered_nested_fixed_and_rotating_sources_open_and_follow_new_filenames() 
     assert!(rot_poller.poll(&mut batch).unwrap());
     assert!(batch.take().unwrap().0.contains("rot-02"));
 }
+
+/// A path the user confirmed can name the log through an alias, such as an
+/// 8.3 short name in a profile folder. The opened file still lives there.
+#[cfg(windows)]
+#[test]
+fn tail_opens_a_log_confirmed_through_a_short_name_alias() {
+    let dir = clipline_test_utils::TestDir::new("clipline-log-tail", "short-name-alias");
+    let long_dir = dir.path().join("Riot Games Long Folder");
+    fs::create_dir(&long_dir).unwrap();
+    fs::write(long_dir.join("ShooterGame.log"), "LogMatch: ready
+").unwrap();
+    let short_dir = crate::windows::short_path_name(&long_dir).unwrap();
+    if short_dir == long_dir {
+        eprintln!("skipping: this volume has no 8.3 short names");
+        return;
+    }
+    let reader = TailReader::open(&short_dir.join("ShooterGame.log"), 64);
+    assert!(reader.is_ok(), "{:?}", reader.err());
+}
+
+/// Unaliasing the confirmed path must not follow a link inside it: if a
+/// parent were swapped for a junction mid-open, the redirected handle has to
+/// disagree with the path, not match it.
+#[cfg(windows)]
+#[test]
+fn unaliasing_a_confirmed_path_keeps_a_junction_under_its_own_name() {
+    let dir = clipline_test_utils::TestDir::new("clipline-log-tail", "unalias-junction");
+    let target = dir.path().join("elsewhere");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("game.log"), "LogMatch: ready
+").unwrap();
+    let junction = dir.path().join("Confirmed Folder");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+
+    let confirmed = junction.join("game.log");
+    let unaliased = super::unaliased_path(&confirmed).unwrap();
+    let redirected = fs::canonicalize(&confirmed).unwrap();
+    assert!(!crate::plugin_assets::paths_equal_windows(&unaliased, &redirected));
+    assert!(unaliased.ends_with("Confirmed Folder/game.log"));
+    assert!(TailReader::open(&confirmed, 64).is_err());
+}
+
+/// Game libraries can nest a log past `MAX_PATH`; unaliasing it must not
+/// depend on the process opting into long Win32 paths.
+#[cfg(windows)]
+#[test]
+fn tail_opens_a_confirmed_log_whose_path_exceeds_max_path() {
+    let dir = clipline_test_utils::TestDir::new("clipline-log-tail", "long-path");
+    let mut deep = dir.path().to_path_buf();
+    while deep.as_os_str().len() < 300 {
+        deep.push("a-deeply-nested-steam-library-folder");
+    }
+    fs::create_dir_all(&deep).unwrap();
+    let log = deep.join("game.log");
+    fs::write(&log, "LogMatch: ready\n").unwrap();
+    assert!(log.as_os_str().len() > 260);
+    let reader = TailReader::open(&log, 64);
+    assert!(reader.is_ok(), "{:?}", reader.err());
+}
