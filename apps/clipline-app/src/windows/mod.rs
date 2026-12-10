@@ -573,6 +573,48 @@ pub(crate) fn final_path_from_handle(file: &std::fs::File) -> std::io::Result<Pa
     )))
 }
 
+/// Expand any 8.3 short names in an existing path. Windows substitutes only
+/// directory-entry names, never a link's target, so the result names the
+/// same components as the input (a junction stays under its own name).
+pub(crate) fn long_path_name(path: &Path) -> std::io::Result<PathBuf> {
+    use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+    // SAFETY: `path_name_with` hands valid NUL-terminated input and an output
+    // buffer of the stated length.
+    path_name_with(path, |input, output, len| unsafe { GetLongPathNameW(input, output, len) })
+}
+
+/// The 8.3 short form of an existing path (unchanged on volumes without short
+/// names). Tests use it to build aliased paths.
+#[cfg(test)]
+pub(crate) fn short_path_name(path: &Path) -> std::io::Result<PathBuf> {
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    // SAFETY: as in `long_path_name`.
+    path_name_with(path, |input, output, len| unsafe { GetShortPathNameW(input, output, len) })
+}
+
+/// Drive a `Get{Long,Short}PathNameW`-shaped call: it returns the written
+/// length without the NUL, or the needed length with it when the buffer is
+/// too small, or 0 on failure.
+fn path_name_with(
+    path: &Path,
+    call: impl Fn(*const u16, *mut u16, u32) -> u32,
+) -> std::io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+
+    let input: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut buf = vec![0u16; 260];
+    loop {
+        let len = call(input.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) as usize;
+        if len == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if len < buf.len() {
+            return Ok(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])));
+        }
+        buf.resize(len, 0);
+    }
+}
+
 fn last_error(context: String) -> String {
     let code = unsafe { GetLastError() };
     format!("{context}: Windows error {code}")
@@ -581,6 +623,20 @@ fn last_error(context: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_path_name_expands_a_short_name_alias() {
+        let program_files = Path::new(r"C:\Program Files");
+        if !program_files.is_dir() {
+            return;
+        }
+        let short = short_path_name(program_files).unwrap();
+        if short == program_files {
+            eprintln!("skipping: Program Files has no 8.3 short name here");
+            return;
+        }
+        assert_eq!(long_path_name(&short).unwrap(), program_files);
+    }
 
     #[test]
     fn bh10_file_copy_replaces_text_in_private_window_station() {

@@ -192,22 +192,44 @@ fn discovered_nested_fixed_and_rotating_sources_open_and_follow_new_filenames() 
 #[cfg(windows)]
 #[test]
 fn tail_opens_a_log_confirmed_through_a_short_name_alias() {
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
-
     let dir = clipline_test_utils::TestDir::new("clipline-log-tail", "short-name-alias");
     let long_dir = dir.path().join("Riot Games Long Folder");
     fs::create_dir(&long_dir).unwrap();
-    fs::write(long_dir.join("ShooterGame.log"), "LogMatch: ready\n").unwrap();
-    let wide: Vec<u16> = long_dir.as_os_str().encode_wide().chain([0]).collect();
-    let mut short = vec![0u16; 1024];
-    // SAFETY: both buffers are valid; the output length is the buffer's.
-    let len = unsafe { GetShortPathNameW(wide.as_ptr(), short.as_mut_ptr(), short.len() as u32) };
-    let short_dir = PathBuf::from(std::ffi::OsString::from_wide(&short[..len as usize]));
-    if len == 0 || short_dir == long_dir {
+    fs::write(long_dir.join("ShooterGame.log"), "LogMatch: ready
+").unwrap();
+    let short_dir = crate::windows::short_path_name(&long_dir).unwrap();
+    if short_dir == long_dir {
         eprintln!("skipping: this volume has no 8.3 short names");
         return;
     }
     let reader = TailReader::open(&short_dir.join("ShooterGame.log"), 64);
     assert!(reader.is_ok(), "{:?}", reader.err());
+}
+
+/// Unaliasing the confirmed path must not follow a link inside it: if a
+/// parent were swapped for a junction mid-open, the redirected handle has to
+/// disagree with the path, not match it.
+#[cfg(windows)]
+#[test]
+fn unaliasing_a_confirmed_path_keeps_a_junction_under_its_own_name() {
+    let dir = clipline_test_utils::TestDir::new("clipline-log-tail", "unalias-junction");
+    let target = dir.path().join("elsewhere");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("game.log"), "LogMatch: ready
+").unwrap();
+    let junction = dir.path().join("Confirmed Folder");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+
+    let confirmed = junction.join("game.log");
+    let unaliased = super::unaliased_path(&confirmed).unwrap();
+    let redirected = fs::canonicalize(&confirmed).unwrap();
+    assert!(!crate::plugin_assets::paths_equal_windows(&unaliased, &redirected));
+    assert!(unaliased.ends_with("Confirmed Folder/game.log"));
+    assert!(TailReader::open(&confirmed, 64).is_err());
 }
