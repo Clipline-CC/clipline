@@ -11438,6 +11438,44 @@ fn review_overflow_menu_keys_and_focus_hand_off_cleanly() {
 }
 
 #[test]
+fn a_marker_stack_plays_on_click_and_lists_its_events_on_hover() {
+    let timeline = read_ui_js("review-timeline.js");
+    let play = js_function_body(&timeline, "playTimelineMarker");
+    assert!(
+        !play.contains("openMarkerClusterMenu")
+            && play.contains("seekTo(Number(button.dataset.markerTime) - MARKER_LEAD_S)"),
+        "clicking a stack plays from its first event, like a single marker"
+    );
+    let bind = js_function_body(&timeline, "bindMarkerTooltips");
+    assert!(
+        bind.contains("hoverMarkerStack(marker)") && bind.contains("ev.pointerType !== \"touch\""),
+        "hovering a stack lists its events"
+    );
+    assert!(
+        bind.contains("ev.key !== \"ArrowDown\" && ev.key !== \"ArrowUp\"")
+            && bind.contains("openMarkerClusterMenu(marker);"),
+        "Down or Up on a focused stack opens the list from the keyboard"
+    );
+    let hover = js_function_body(&timeline, "hoverMarkerStack");
+    assert!(
+        hover.contains("openMarkerClusterMenu(marker, { focus: false })")
+            && hover.contains("MARKER_MENU_HOVER_OPEN_MS"),
+        "a hovered list doesn't steal focus or flash while the pointer passes"
+    );
+    assert!(
+        js_function_body(&timeline, "bindMarkerMenuHover").contains("\"pointerenter\", cancelMarkerMenuHover")
+            && js_function_body(&timeline, "leaveMarkerStack").contains("MARKER_MENU_HOVER_CLOSE_MS"),
+        "the list waits for the pointer to travel from the stack to it"
+    );
+    assert!(js_function_body(&timeline, "openMarkerClusterMenu")
+        .contains("if (focus) menu.querySelector(\"button\")?.focus();"));
+    assert!(
+        main_js().contains("closeMarkerClusterMenu({ restoreFocus: !markerMenuOpenedByHover })"),
+        "picking from a hovered list doesn't pop the stack's tooltip"
+    );
+}
+
+#[test]
 fn open_context_menus_and_cluster_menus_own_the_keyboard() {
     let main = main_js();
     let gallery = read_ui_js("library-gallery.js");

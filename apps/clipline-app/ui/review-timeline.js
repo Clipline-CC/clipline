@@ -823,18 +823,95 @@ function placeOverTimeline(el, marker) {
   el.style.left = `${left}px`;
 }
 
+// Hovering a stack lists its events, so picking one is hover + one click.
+// Passing over a stack doesn't flash its list, and the list waits for the
+// pointer to travel from the stack up to it.
+const MARKER_MENU_HOVER_OPEN_MS = 120;
+const MARKER_MENU_HOVER_CLOSE_MS = 250;
+var markerMenuHoverTimer = 0;
+var markerMenuOpenedByHover = false;
+
+function scheduleMarkerMenuHover(action, delayMs) {
+  clearTimeout(markerMenuHoverTimer);
+  markerMenuHoverTimer = setTimeout(() => {
+    markerMenuHoverTimer = 0;
+    action();
+  }, delayMs);
+}
+
+function cancelMarkerMenuHover() {
+  if (!markerMenuHoverTimer) return;
+  clearTimeout(markerMenuHoverTimer);
+  markerMenuHoverTimer = 0;
+}
+
+function hoverMarkerStack(marker) {
+  if (markerClusterMenuTarget === marker) {
+    cancelMarkerMenuHover();
+    return;
+  }
+  // A menu opened from the keyboard stays until the keyboard closes it.
+  if (markerClusterMenuOpen() && !markerMenuOpenedByHover) return;
+  scheduleMarkerMenuHover(() => {
+    if (dragging || !marker.isConnected) return;
+    closeMarkerClusterMenu();
+    openMarkerClusterMenu(marker, { focus: false });
+    markerMenuOpenedByHover = true;
+  }, MARKER_MENU_HOVER_OPEN_MS);
+}
+
+function leaveMarkerStack(next) {
+  if (next?.closest?.("#marker-cluster-menu")) return;
+  if (!markerClusterMenuOpen()) {
+    cancelMarkerMenuHover();
+    return;
+  }
+  if (!markerMenuOpenedByHover) return;
+  scheduleMarkerMenuHover(() => closeMarkerClusterMenu(), MARKER_MENU_HOVER_CLOSE_MS);
+}
+
+function bindMarkerMenuHover(menu) {
+  if (menu.dataset.hoverBound) return;
+  menu.dataset.hoverBound = "1";
+  menu.addEventListener("pointerenter", cancelMarkerMenuHover);
+  menu.addEventListener("pointerleave", (ev) => {
+    if (ev.relatedTarget?.closest?.(".marker-cluster") === markerClusterMenuTarget) return;
+    if (markerMenuOpenedByHover) {
+      scheduleMarkerMenuHover(() => closeMarkerClusterMenu(), MARKER_MENU_HOVER_CLOSE_MS);
+    }
+  });
+}
+
 function bindMarkerTooltips(layer) {
   if (layer.dataset.tooltipBound) return;
   layer.dataset.tooltipBound = "1";
+  bindMarkerMenuHover($("marker-cluster-menu"));
   layer.addEventListener("pointerover", (ev) => {
     const marker = ev.target.closest(".marker");
-    if (marker) showMarkerTooltip(marker);
+    if (!marker) return;
+    // A stack lists its events instead of a tooltip (touch has no hover).
+    if (marker.classList.contains("marker-cluster") && ev.pointerType !== "touch") {
+      hoverMarkerStack(marker);
+      return;
+    }
+    leaveMarkerStack(marker);
+    showMarkerTooltip(marker);
   });
   layer.addEventListener("pointerout", (ev) => {
     const marker = ev.target.closest(".marker");
-    if (marker && marker === markerTooltipTarget && ev.relatedTarget?.closest?.(".marker") !== marker) {
-      hideMarkerTooltip();
-    }
+    if (!marker || ev.relatedTarget?.closest?.(".marker") === marker) return;
+    if (marker.classList.contains("marker-cluster")) leaveMarkerStack(ev.relatedTarget);
+    if (marker === markerTooltipTarget) hideMarkerTooltip();
+  });
+  layer.addEventListener("keydown", (ev) => {
+    // Enter plays a focused stack like any marker; Down or Up lists its events.
+    const marker = ev.target.closest(".marker-cluster");
+    if (!marker || (ev.key !== "ArrowDown" && ev.key !== "ArrowUp")) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    cancelMarkerMenuHover();
+    closeMarkerClusterMenu();
+    openMarkerClusterMenu(marker);
   });
   layer.addEventListener("focusin", (ev) => {
     const marker = ev.target.closest(".marker");
@@ -851,7 +928,7 @@ function markerClusterMenuOpen() {
   return !$("marker-cluster-menu").hidden;
 }
 
-function openMarkerClusterMenu(button) {
+function openMarkerClusterMenu(button, { focus = true } = {}) {
   const cluster = markerClusters.get(button);
   if (!cluster) return;
   const menu = $("marker-cluster-menu");
@@ -872,13 +949,16 @@ function openMarkerClusterMenu(button) {
   markerClusterMenuTarget = button;
   button.setAttribute("aria-expanded", "true");
   placeOverTimeline(menu, button);
-  menu.querySelector("button")?.focus();
+  markerMenuOpenedByHover = false;
+  if (focus) menu.querySelector("button")?.focus();
 }
 
 function closeMarkerClusterMenu({ restoreFocus = false } = {}) {
   const menu = $("marker-cluster-menu");
+  cancelMarkerMenuHover();
   if (menu.hidden) return;
   const owner = markerClusterMenuTarget;
+  markerMenuOpenedByHover = false;
   menu.hidden = true;
   menu.replaceChildren();
   markerClusterMenuTarget = null;
@@ -905,12 +985,8 @@ function onMarkerClusterMenuKeydown(ev) {
 }
 
 function playTimelineMarker(button) {
-  // Overlapping markers open a list so each one stays reachable.
-  if (button.classList.contains("marker-cluster")) {
-    if (markerClusterMenuTarget === button) closeMarkerClusterMenu({ restoreFocus: true });
-    else openMarkerClusterMenu(button);
-    return;
-  }
+  // A stack plays from its first event, like a single marker; hovering it (or
+  // Down on the keyboard) lists each event.
   seekTo(Number(button.dataset.markerTime) - MARKER_LEAD_S);
   video.play().catch(() => syncPlayState());
 }

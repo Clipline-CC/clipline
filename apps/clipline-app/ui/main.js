@@ -913,7 +913,8 @@ $("marker-cluster-menu").addEventListener("click", (ev) => {
   const item = ev.target.closest("[role=menuitem]");
   if (!item) return;
   const time = Number(item.dataset.markerTime);
-  closeMarkerClusterMenu({ restoreFocus: true });
+  // A list opened by hover hands nothing back: focus would pop the stack's tooltip.
+  closeMarkerClusterMenu({ restoreFocus: !markerMenuOpenedByHover });
   seekTo(time - MARKER_LEAD_S);
   video.play().catch(() => syncPlayState());
 });
