@@ -3423,7 +3423,12 @@ fn timeline_batches_input_and_builds_layers_off_dom() {
     assert_eq!(open.matches("applyView(").count(), 1);
     let metadata = main.split("video.addEventListener(\"loadedmetadata\",").nth(1).unwrap()
         .split("$(\"play-toggle\")").next().unwrap();
-    assert!(metadata.contains("video.duration !== timelineViewDuration"), "matching duration metadata reuses the initial timeline build");
+    assert!(metadata.contains("reconcileTimelineToMediaDuration();"), "metadata reconciles the timeline instead of resetting Trim");
+    let reconcile = js_function_body(&timeline, "reconcileTimelineToMediaDuration");
+    assert!(
+        reconcile.contains("PlayerCore.metadataDurationPlan(") && reconcile.contains("viewDuration: timelineViewDuration"),
+        "matching duration metadata reuses the initial timeline build, and Trim keeps its range"
+    );
     let rails = read_ui_js("library-rails.js");
     for name in ["syncGameEventRail", "syncGamePlayRail"] {
         let sync = js_function_body(&rails, name);

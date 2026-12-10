@@ -7687,6 +7687,24 @@ fn trim_entry_with_bound_frames_from_the_playhead_then_applies_the_bound() {
 }
 
 #[test]
+fn metadata_duration_plan_never_wipes_a_trim_range_the_user_is_working_on() {
+    let mut ctx = player_core_context();
+    fn plan(ctx: &mut Context, args: &str) -> String {
+        eval_json(ctx, &format!("PlayerCore.metadataDurationPlan({args})"))
+    }
+    // Not trimming: the whole clip is the range, as before.
+    assert_eq!(plan(&mut ctx, "{trimActive: false, viewDuration: 30, duration: 30.02}"), r#""reset""#);
+    // The same duration (or no usable one) reuses the initial build.
+    assert_eq!(plan(&mut ctx, "{trimActive: false, viewDuration: 30, duration: 30}"), r#""keep""#);
+    assert_eq!(plan(&mut ctx, "{trimActive: true, viewDuration: 30, duration: NaN}"), r#""keep""#);
+    // Trim with a framed view whose container duration differs: keep the range, clamp it.
+    assert_eq!(plan(&mut ctx, "{trimActive: true, viewDuration: 30, duration: 29.97}"), r#""reclamp""#);
+    // Trim entered before any duration was known: frame it now.
+    assert_eq!(plan(&mut ctx, "{trimActive: true, viewDuration: 0, duration: 30}"), r#""reframe""#);
+    assert_eq!(plan(&mut ctx, "{trimActive: true, viewDuration: null, duration: 30}"), r#""reframe""#);
+}
+
+#[test]
 fn marker_clusters_group_markers_that_would_overlap_on_the_timeline() {
     let mut ctx = player_core_context();
     fn clusters(ctx: &mut Context, markers: &str, view: &str) -> String {

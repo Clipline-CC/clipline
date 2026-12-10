@@ -714,6 +714,22 @@ const PlayerCore = (() => {
     return resolveTrim(start, Math.max(time, start + MIN_TRIM_GAP_S), duration);
   };
 
+  // What the timeline does when the media's real duration arrives. The sidecar
+  // duration and the container's often differ by a frame or two, and Trim can be
+  // entered before metadata exists, so a changed duration must not wipe a Trim
+  // range the user is already working on:
+  //  - "keep":    nothing changed (or no usable duration yet)
+  //  - "reset":   not trimming; the range is simply the whole clip
+  //  - "reclamp": trimming with a framed view; clamp the range to the new length
+  //  - "reframe": trimming before any duration was known; frame it now
+  const metadataDurationPlan = ({ trimActive = false, viewDuration = null, duration } = {}) => {
+    const dur = Number(duration);
+    if (!Number.isFinite(dur) || !(dur > 0)) return "keep";
+    if (viewDuration === dur) return "keep";
+    if (!trimActive) return "reset";
+    return Number(viewDuration) > 0 ? "reclamp" : "reframe";
+  };
+
   // Entering Trim from the I/O keys: frame from the playhead (a remembered range
   // only counts while the playhead sits inside it, so I at 15 s inside a kept
   // 10-20 s still trims 15-20), then apply the bound at the playhead. The
@@ -4134,6 +4150,7 @@ const PlayerCore = (() => {
     quickTrimRange,
     trimEntryRange,
     trimEntryWithBound,
+    metadataDurationPlan,
     markerTimeS,
     clusterTimelineMarkers,
     reviewClipMetaText,

@@ -210,6 +210,24 @@ function setSimpleTrimMode(active, { framing = "marker", bound = null } = {}) {
   applyTimelineEditorPreference();
 }
 
+// The media reported its real duration: bring the Trim range and view in line
+// without discarding a range the user is already working on.
+function reconcileTimelineToMediaDuration() {
+  const plan = PlayerCore.metadataDurationPlan({
+    trimActive: simpleTrimMode,
+    viewDuration: timelineViewDuration,
+    duration: video.duration,
+  });
+  if (plan === "keep") return;
+  if (plan === "reframe") {
+    setSimpleTrimMode(true);
+    return;
+  }
+  if (plan === "reset") setTrim(0, video.duration, { paint: false });
+  else setTrim(trimStart, trimEnd, { paint: false });
+  applyView({ start: zoomStart, span: zoomSpan });
+}
+
 // The slice of the clip the timeline currently shows. Normalized every read so
 // a stale zoom from a previous clip (or a shrunk duration) can never escape the
 // bounds — when not zoomed this is just [0, duration].

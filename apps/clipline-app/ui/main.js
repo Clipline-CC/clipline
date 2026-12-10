@@ -826,10 +826,7 @@ video.addEventListener("loadedmetadata", () => {
     $("pmeta").textContent = group
       ? groupReviewMeta(group, video.duration)
       : reviewClipMeta(currentClip, video.duration);
-    if (video.duration !== timelineViewDuration) {
-      setTrim(0, video.duration, { paint: false });
-      applyView({ start: zoomStart, span: zoomSpan });
-    }
+    reconcileTimelineToMediaDuration();
   }
 });
 $("play-toggle").addEventListener("click", togglePlay);
