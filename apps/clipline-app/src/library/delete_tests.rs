@@ -15,6 +15,7 @@ fn quota_gc_can_delete_the_last_clip_without_removing_the_pending_undo_folder() 
             token: "pending-undo-quota".into(),
             expires: Instant::now() + UNDO_LIFETIME,
             clips: Vec::new(),
+            session_meta: Vec::new(),
             root: root.clone(),
             folders: HashSet::from([session.clone()]),
         });
@@ -251,8 +252,9 @@ fn permanent_delete_rejects_a_replacement_at_the_confirmed_path() {
         root: root.to_owned(),
         files: vec![(path, clip.clone(), identity)],
     };
+    let bin = DirectoryBin(root.join("bin"), None);
     let _guard = crate::gc::lock_clip_mutations();
-    let report = delete_confirmed_files_unlocked(root, pending).unwrap();
+    let report = delete_confirmed_files_unlocked(root, pending, &bin).unwrap();
     assert!(report.deleted.is_empty());
     assert!(report.failed[0].1.contains("clip changed"));
     assert_eq!(std::fs::read(&clip).unwrap(), b"replacement");
@@ -320,6 +322,156 @@ fn a_compilation_that_cannot_be_recycled_does_not_block_its_group_member() {
     assert_eq!(batch.refused[0].1, compilation.canonicalize().unwrap());
     assert!(!member.exists());
     assert!(compilation.exists());
+}
+
+#[test]
+fn recycling_a_folders_last_clip_recycles_its_game_attribution_with_it() {
+    let dir = TestDir::new("clipline-library", "recycle-session-meta");
+    let root = dir.path().canonicalize().unwrap();
+    let clip = dir.write("2026-12-09 13-10/clip.mp4", 8).canonicalize().unwrap();
+    let meta = dir.write("2026-12-09 13-10/clipline-session.json", 7);
+    let busy_clip = dir.write("2026-12-09 13-11/a.mp4", 8).canonicalize().unwrap();
+    let busy_meta = dir.write("2026-12-09 13-11/clipline-session.json", 7);
+    dir.write("2026-12-09 13-11/b.mp4", 8);
+    let bin = DirectoryBin(root.join("bin"), None);
+    std::fs::create_dir(&bin.0).unwrap();
+    let _guard = crate::gc::lock_clip_mutations();
+    let mut report = DeletedClipsReport::default();
+    let batch = recycle_clips_unlocked(
+        &root,
+        vec![
+            (clip.display().to_string(), clip.clone()),
+            (busy_clip.display().to_string(), busy_clip.clone()),
+        ],
+        &bin,
+        &mut report,
+    )
+    .unwrap();
+    let folders = HashSet::from([
+        clip.parent().unwrap().to_owned(),
+        busy_clip.parent().unwrap().to_owned(),
+    ]);
+    let session_meta = recycle_emptied_session_meta_unlocked(&bin, &root, &folders);
+    assert!(!meta.exists(), "the emptied folder's attribution went to the Recycle Bin");
+    assert!(busy_meta.is_file(), "a folder still holding clips keeps its attribution");
+    assert_eq!(session_meta.len(), 1);
+
+    // Undo puts the attribution back with the clip.
+    let restored: Vec<_> = batch
+        .clips
+        .iter()
+        .map(|bundle| restore_clip(&bin, bundle.clip_files()))
+        .collect();
+    assert!(restored.iter().all(|clip| clip.media_restored));
+    let failures = restore_session_meta(&bin, &session_meta, &folders);
+    assert!(failures.is_empty(), "{failures:?}");
+    assert!(clip.is_file() && meta.is_file());
+}
+
+#[test]
+fn undo_keeps_attribution_a_save_wrote_during_the_undo_window() {
+    let dir = TestDir::new("clipline-library", "recycle-session-meta-fresh");
+    let root = dir.path().canonicalize().unwrap();
+    let meta = dir.write("2026-12-09 13-10/clipline-session.json", 7);
+    let folder = meta.parent().unwrap().canonicalize().unwrap();
+    let bin = DirectoryBin(root.join("bin"), None);
+    std::fs::create_dir(&bin.0).unwrap();
+    let folders = HashSet::from([folder.clone()]);
+    let session_meta = recycle_emptied_session_meta_unlocked(&bin, &root, &folders);
+    assert_eq!(session_meta.len(), 1);
+    std::fs::write(&meta, b"fresh").unwrap();
+    assert!(restore_session_meta(&bin, &session_meta, &folders).is_empty());
+    assert_eq!(std::fs::read(&meta).unwrap(), b"fresh");
+    assert!(
+        restore_session_meta(&bin, &session_meta, &HashSet::new()).is_empty(),
+        "nothing is restored into a folder whose clips stayed in the Recycle Bin"
+    );
+}
+
+/// A group member Windows refused to recycle, with its group's compilation.
+fn refused_group_member(dir: &TestDir) -> (PathBuf, PathBuf, PathBuf, PendingPermanentDeletion) {
+    let root = dir.path().canonicalize().unwrap();
+    let member = dir.write("member.mp4", 8).canonicalize().unwrap();
+    let compilation = dir.write("highlights-compilation.mp4", 32).canonicalize().unwrap();
+    write_clip_metadata(
+        &member,
+        &ClipMetadata {
+            group: Some(ClipGroup { name: "Highlights".into(), order: 0 }),
+            ..ClipMetadata::default()
+        },
+    )
+    .unwrap();
+    write_clip_metadata(
+        &compilation,
+        &ClipMetadata {
+            kind: Some("compilation".into()),
+            source_group: Some("Highlights".into()),
+            ..ClipMetadata::default()
+        },
+    )
+    .unwrap();
+    let pending = PendingPermanentDeletion {
+        token: "confirm".into(),
+        expires: Instant::now() + PERMANENT_CONFIRMATION_LIFETIME,
+        root: root.clone(),
+        files: vec![(
+            member.display().to_string(),
+            member.clone(),
+            file_identity(&member).unwrap(),
+        )],
+    };
+    (root, member, compilation, pending)
+}
+
+#[test]
+fn permanently_deleting_a_group_member_recycles_its_compilation_instead() {
+    let dir = TestDir::new("clipline-library", "permanent-group-member");
+    let (root, member, compilation, pending) = refused_group_member(&dir);
+    let bin = DirectoryBin(root.join("bin"), None);
+    std::fs::create_dir(&bin.0).unwrap();
+    let _guard = crate::gc::lock_clip_mutations();
+    let report = delete_confirmed_files_unlocked(&root, pending, &bin).unwrap();
+    assert_eq!(report.deleted, [member.display().to_string()]);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(!member.exists() && !compilation.exists());
+    assert!(
+        bin.0.join("highlights-compilation.mp4").is_file(),
+        "only the confirmed clip is deleted for good; its compilation stays restorable"
+    );
+}
+
+#[test]
+fn a_compilation_the_bin_refuses_is_kept_when_its_member_is_deleted_permanently() {
+    let dir = TestDir::new("clipline-library", "permanent-group-refused-compilation");
+    let (root, member, compilation, pending) = refused_group_member(&dir);
+    let bin = DirectoryBin(root.join("bin"), Some(compilation.clone()));
+    std::fs::create_dir(&bin.0).unwrap();
+    let _guard = crate::gc::lock_clip_mutations();
+    let report = delete_confirmed_files_unlocked(&root, pending, &bin).unwrap();
+    assert_eq!(report.deleted, [member.display().to_string()]);
+    assert!(!member.exists());
+    assert!(compilation.is_file(), "never deleted without its own confirmation");
+    assert!(report.failed[0].1.contains("compilation"), "{:?}", report.failed);
+}
+
+#[test]
+fn a_member_that_cannot_be_deleted_leaves_its_compilation_alone() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let dir = TestDir::new("clipline-library", "permanent-group-locked-member");
+    let (root, member, compilation, pending) = refused_group_member(&dir);
+    let _member_read = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&member)
+        .unwrap();
+    let bin = DirectoryBin(root.join("bin"), None);
+    std::fs::create_dir(&bin.0).unwrap();
+    let _guard = crate::gc::lock_clip_mutations();
+    let report = delete_confirmed_files_unlocked(&root, pending, &bin).unwrap();
+    assert!(report.deleted.is_empty());
+    assert!(member.is_file() && compilation.is_file());
 }
 
 #[test]

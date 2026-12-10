@@ -474,7 +474,7 @@ fn preflight_group_compilations_unlocked(paths: &[PathBuf]) -> Result<(), String
     Ok(())
 }
 
-fn group_compilation_paths_unrecovered(root: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
+pub(super) fn group_compilation_paths_unrecovered(root: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
     let (_, compilations) = scan_group(root, name)?;
     Ok(compilations)
 }

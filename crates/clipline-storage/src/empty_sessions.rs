@@ -71,6 +71,34 @@ fn cleanup_session_dir(
     })
 }
 
+/// Hand a session folder's metadata to `take` once the folder no longer holds
+/// media, the state in which [`remove_emptied_session_dir_after_clip`] would
+/// unlink it. Runs under the session lock, so no save can land meanwhile.
+/// Callers that recycle a folder's last clip move the metadata aside with it,
+/// so the game attribution it holds stays restorable alongside the clip.
+pub fn take_emptied_session_meta<T>(
+    session_dir: &Path,
+    media_root: &Path,
+    take: impl FnOnce(&Path) -> T,
+) -> io::Result<Option<T>> {
+    let Ok(root) = media_root.canonicalize() else {
+        return Ok(None);
+    };
+    let _guard = crate::lock_session_mutations();
+    let is_session = session_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_session_dir_name);
+    if !is_session || !is_direct_session_child(session_dir, &root)? {
+        return Ok(None);
+    }
+    if collect_disposable_leftovers(session_dir)?.is_none() {
+        return Ok(None);
+    }
+    let session_meta = session_dir.join(SESSION_META_FILE);
+    Ok(is_regular_file(&session_meta).then(|| take(&session_meta)))
+}
+
 /// Same protocol with an injected `remove_dir`, so tests can simulate
 /// mid-cleanup races (a save landing between inventory and removal).
 #[cfg(test)]
@@ -378,6 +406,35 @@ mod tests {
         assert!(notes.exists());
         assert!(notes.parent().unwrap().exists());
         assert!(dir.path().exists());
+    }
+
+    #[test]
+    fn hands_over_session_metadata_only_once_the_folder_holds_no_media() {
+        let dir = TestDir::new("clipline-storage", "take-emptied-meta");
+        let emptied = dir.write("2026-06-12 19-15/clipline-session.json", 12);
+        dir.write("2026-06-12 19-15/clip_1781306146.poster.jpg", 4);
+        let busy = dir.write("2026-06-12 19-16/clipline-session.json", 12);
+        write_owned(&dir, "2026-06-12 19-16/keep.mp4", 10);
+        let not_a_session = dir.write("Imports/clipline-session.json", 12);
+        let bare = dir.write("2026-06-12 19-17/clip.poster.jpg", 4);
+
+        let take = |meta: &Path| {
+            let moved = meta.with_extension("taken");
+            std::fs::rename(meta, &moved).unwrap();
+            moved
+        };
+        let taken = take_emptied_session_meta(emptied.parent().unwrap(), dir.path(), take).unwrap();
+        assert_eq!(taken, Some(emptied.with_extension("taken")));
+        for kept in [&busy, &not_a_session] {
+            let result = take_emptied_session_meta(kept.parent().unwrap(), dir.path(), take);
+            assert_eq!(result.unwrap(), None, "{kept:?}");
+            assert!(kept.is_file());
+        }
+        assert_eq!(
+            take_emptied_session_meta(bare.parent().unwrap(), dir.path(), take).unwrap(),
+            None,
+            "no metadata to hand over"
+        );
     }
 
     #[test]

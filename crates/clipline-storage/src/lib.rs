@@ -11,6 +11,7 @@ mod sessions;
 
 pub use empty_sessions::{
     remove_emptied_session_dir, remove_emptied_session_dir_after_clip, sweep_emptied_session_dirs,
+    take_emptied_session_meta,
 };
 pub use files::{
     CLIP_OWNERSHIP_MARKER_SUFFIX, CLIP_SIDECAR_SUFFIXES, FAVORITE_MARKER_SUFFIX, MARKERS_SUFFIX,

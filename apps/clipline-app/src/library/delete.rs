@@ -14,6 +14,8 @@ struct PendingDeletion {
     token: String,
     expires: Instant,
     clips: Vec<RecycledBundle<RecycleEntry>>,
+    /// Session metadata recycled with a folder's last clip.
+    session_meta: RecycledFiles<RecycleEntry>,
     root: PathBuf,
     folders: HashSet<PathBuf>,
 }
@@ -282,6 +284,53 @@ fn recycle_clips_unlocked<B: RecycleBin>(
     })
 }
 
+/// A folder's game attribution lives in one session file beside its clips.
+/// Once the folder's last clip is in the Recycle Bin, recycle that file too:
+/// the emptied folder is removed later, and the attribution must stay
+/// restorable with the clip rather than be unlinked with the folder.
+fn recycle_emptied_session_meta_unlocked<B: RecycleBin>(
+    bin: &B,
+    root: &Path,
+    folders: &HashSet<PathBuf>,
+) -> RecycledFiles<B::Entry> {
+    let mut recycled = Vec::new();
+    for folder in folders {
+        let result = clipline_storage::take_emptied_session_meta(folder, root, |meta| {
+            recycle_files(bin, vec![meta.to_owned()])
+        });
+        match result {
+            Ok(None) => {}
+            Ok(Some(Ok(files))) => recycled.extend(files),
+            Ok(Some(Err(error))) => {
+                tracing::warn!(event = "session_meta_recycle_failed", session_dir = ?folder, error = %error);
+            }
+            Err(error) => {
+                tracing::warn!(event = "session_meta_recycle_failed", session_dir = ?folder, error = %error);
+            }
+        }
+    }
+    recycled
+}
+
+/// Put recycled session metadata back beside the clips Undo restored. A save
+/// during the Undo window may have written fresh metadata; that one is kept.
+fn restore_session_meta<B: RecycleBin>(
+    bin: &B,
+    files: &[(PathBuf, B::Entry)],
+    restored_folders: &HashSet<PathBuf>,
+) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(path, _)| path.parent().is_some_and(|folder| restored_folders.contains(folder)))
+        .filter(|(path, _)| std::fs::symlink_metadata(path).is_err())
+        .filter_map(|(path, entry)| {
+            bin.restore(path, entry)
+                .err()
+                .map(|error| format!("{}: {error}", path.display()))
+        })
+        .collect()
+}
+
 fn offer_permanent_deletion_unlocked(
     root: &Path,
     refused: Vec<(String, PathBuf, RecycleUnavailable)>,
@@ -348,6 +397,7 @@ pub async fn delete_clips(
                 .filter_map(|(path, _)| path.parent())
                 .map(Path::to_owned)
                 .collect();
+            let session_meta = recycle_emptied_session_meta_unlocked(&bin, &canonical, &folders);
             let token = uuid::Uuid::new_v4().to_string();
             report.undo_token = Some(token.clone());
             let replaced = PENDING_DELETION
@@ -357,6 +407,7 @@ pub async fn delete_clips(
                     token,
                     expires: Instant::now() + UNDO_LIFETIME,
                     clips,
+                    session_meta,
                     root: canonical,
                     folders,
                 });
@@ -403,15 +454,17 @@ pub async fn delete_clips_permanently(
         }
         let pending = state.take().expect("validated delete confirmation");
         drop(state);
-        delete_confirmed_files_unlocked(&root, pending)
+        let bin = ShellRecycleBin::new()?;
+        delete_confirmed_files_unlocked(&root, pending, &bin)
     })
     .await
     .map_err(|error| format!("permanent delete task: {error}"))?
 }
 
-fn delete_confirmed_files_unlocked(
+fn delete_confirmed_files_unlocked<B: RecycleBin>(
     root: &Path,
     pending: PendingPermanentDeletion,
+    bin: &B,
 ) -> Result<DeletedClipsReport, String> {
     let mut report = DeletedClipsReport::default();
     groups::recover_group_order_transaction_unlocked(&pending.root)?;
@@ -424,22 +477,57 @@ fn delete_confirmed_files_unlocked(
             if let Some(error) = crate::cloud_upload::active_upload_source_error(&target) {
                 return Err(error);
             }
-            if let Some(group) = read_clip_metadata(&target).and_then(|metadata| metadata.group) {
-                groups::remove_group_compilations_unlocked(&pending.root, &group.name)?;
-            }
-            remove_confirmed_clip_unlocked(&target, &pending.root)
+            let group = read_clip_metadata(&target).and_then(|metadata| metadata.group);
+            let cleanup_failure = remove_confirmed_clip_unlocked(&target, &pending.root)?;
+            Ok((cleanup_failure, group))
         })();
         match result {
-            Ok(cleanup_failure) => {
+            Ok((cleanup_failure, group)) => {
                 report.deleted.push(path.clone());
                 if let Some(error) = cleanup_failure {
-                    report.failed.push((path, error));
+                    report.failed.push((path.clone(), error));
+                }
+                if let Some(group) = group {
+                    for error in recycle_stale_compilations_unlocked(bin, &pending.root, &group.name)
+                    {
+                        report.failed.push((path.clone(), error));
+                    }
                 }
             }
             Err(error) => report.failed.push((path, error)),
         }
     }
     Ok(report)
+}
+
+/// The user confirmed deleting a member for good, not its group's compilations:
+/// they no longer match the group, so recycle them where they stay restorable.
+/// One the Recycle Bin refuses is kept as it is.
+fn recycle_stale_compilations_unlocked<B: RecycleBin>(
+    bin: &B,
+    root: &Path,
+    group: &str,
+) -> Vec<String> {
+    let compilations = match groups::group_compilation_paths_unrecovered(root, group) {
+        Ok(compilations) => compilations,
+        Err(error) => return vec![format!("Could not check the group's compilation. {error}")],
+    };
+    compilations
+        .into_iter()
+        .filter_map(|compilation| {
+            let mut paths = Vec::new();
+            append_recycle_paths(&compilation, &mut paths)
+                .map_err(RecycleError::Failed)
+                .and_then(|()| recycle_files(bin, paths))
+                .err()
+                .map(|error| {
+                    format!(
+                        "The group's compilation {} no longer matches the group and was kept: {error}",
+                        compilation.display()
+                    )
+                })
+        })
+        .collect()
 }
 
 fn remove_confirmed_clip_unlocked(target: &Path, root: &Path) -> Result<Option<String>, String> {
@@ -516,11 +604,19 @@ pub async fn undo_delete(token: String) -> Result<UndoDeleteReport, String> {
         };
         let bin = ShellRecycleBin::new()?;
         let mut report = UndoDeleteReport::default();
+        let mut restored_folders = HashSet::new();
         for clip in &pending.clips {
             let restored = restore_clip(&bin, clip.clip_files());
             report.restored_clips += usize::from(restored.media_restored);
             report.failures.extend(restored.failures);
+            if restored.media_restored {
+                let media = clip.clip_files().last().map(|(path, _)| path);
+                restored_folders.extend(media.and_then(|path| path.parent()).map(Path::to_owned));
+            }
         }
+        report
+            .failures
+            .extend(restore_session_meta(&bin, &pending.session_meta, &restored_folders));
         if report.failures.is_empty() {
             let completed = state.take().expect("validated pending deletion");
             drop(state);
