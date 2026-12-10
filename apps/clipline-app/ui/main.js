@@ -880,20 +880,27 @@ $("copy-clip").addEventListener("click", (event) => activeGroup()
   : copyClipToClipboard(event));
 $("review-more-toggle").addEventListener("click", () => {
   if (reviewMoreMenuOpen()) closeReviewMoreMenu({ restoreFocus: true });
-  else openReviewMoreMenu({ focusFirst: false });
+  else openReviewMoreMenu({ focus: null });
 });
 $("review-more-toggle").addEventListener("keydown", (ev) => {
   if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
   ev.preventDefault();
   ev.stopPropagation();
-  if (!reviewMoreMenuOpen()) openReviewMoreMenu();
+  // Open or already open (Enter/Space leave focus on the toggle): Down enters
+  // at the first item, Up at the last.
+  const which = ev.key === "ArrowDown" ? "first" : "last";
+  if (reviewMoreMenuOpen()) focusReviewMoreMenuItem(which);
+  else openReviewMoreMenu({ focus: which });
 });
 $("review-more-menu").addEventListener("keydown", onReviewMoreMenuKeydown);
 // Every item acts and then gets out of the way; focus returns to the "…" button
 // so a dialog the action opens hands focus back somewhere that still exists.
+// Capture phase: the menu must close (and focus move to the "…" button) BEFORE
+// the item's own handler runs, so a modal it opens (Delete's confirm) records
+// a still-visible element to return focus to rather than the hidden item.
 $("review-more-menu").addEventListener("click", (ev) => {
   if (ev.target.closest("[role=menuitem]")) closeReviewMoreMenu({ restoreFocus: true });
-});
+}, true);
 document.addEventListener("pointerdown", (ev) => {
   if (reviewMoreMenuOpen() && !ev.target.closest("#review-more")) closeReviewMoreMenu();
 });
@@ -1170,6 +1177,9 @@ document.addEventListener("keydown", (ev) => {
       return;
     }
   }
+  // An open context menu (gallery card or review rail) owns the keyboard: no
+  // player shortcuts behind it. Escape was handled above.
+  if (!$("clip-context-menu").hidden) return;
   // Space/Enter on a focused menu item activates it; they are not player shortcuts there.
   if (reviewMoreMenuOpen() && $("review-more-menu").contains(ev.target)) return;
   if (markerClusterMenuOpen() && $("marker-cluster-menu").contains(ev.target)) return;

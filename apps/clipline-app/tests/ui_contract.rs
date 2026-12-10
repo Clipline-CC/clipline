@@ -11315,8 +11315,7 @@ fn review_overflow_menu_is_an_accessible_disclosure_that_hides_with_the_attribut
     );
     assert!(
         html.contains("id=\"review-more-menu\" class=\"context-menu review-more-menu\" role=\"menu\"")
-            && css.contains(".review-more-menu[hidden]")
-            || css.contains(".context-menu[hidden]"),
+            && (css.contains(".review-more-menu[hidden]") || css.contains(".context-menu[hidden]")),
         "the overflow menu must not be defeated by its own display rule"
     );
     assert!(
@@ -11337,12 +11336,79 @@ fn review_overflow_menu_is_an_accessible_disclosure_that_hides_with_the_attribut
             && main.contains("closeReviewMoreMenu({ restoreFocus: true })"),
         "outside clicks dismiss the menu and keyboard dismissal returns focus to the toggle"
     );
-    let open_clip = js_function_body(&player, "openClip");
-    let close_review = js_function_body(&player, "closeReview");
+    let transient = js_function_body(&player, "closeReviewTransientMenus");
+    for close in ["closeReviewMoreMenu();", "closeMarkerClusterMenu();", "hideMarkerTooltip();"] {
+        assert!(transient.contains(close), "transient review menus all close together: {close}");
+    }
+    for name in ["openClip", "closeReview", "suspendReviewPlayback"] {
+        assert!(
+            js_function_body(&player, name).contains("closeReviewTransientMenus();"),
+            "{name} must not leave an open overflow/cluster menu or tooltip behind to swallow the next Escape"
+        );
+    }
+}
+
+#[test]
+fn review_overflow_menu_keys_and_focus_hand_off_cleanly() {
+    let main = main_js();
+    let player = review_js();
+    // Down/Up on the toggle enter an already-open menu at the first/last item.
+    let toggle_keys = main
+        .split("$(\"review-more-toggle\").addEventListener(\"keydown\"")
+        .nth(1)
+        .and_then(|rest| rest.split("$(\"review-more-menu\").addEventListener(\"keydown\"").next())
+        .expect("toggle keydown handler");
     assert!(
-        open_clip.contains("closeReviewMoreMenu();") && close_review.contains("closeReviewMoreMenu();"),
-        "an open overflow menu must not survive a clip change or closing review"
+        toggle_keys.contains("if (reviewMoreMenuOpen()) focusReviewMoreMenuItem(which);")
+            && toggle_keys.contains("ev.key === \"ArrowDown\" ? \"first\" : \"last\""),
+        "ArrowDown/ArrowUp on the toggle must not be swallowed while the menu is open"
     );
+    assert!(js_function_body(&player, "focusReviewMoreMenuItem").contains("items[items.length - 1]?.focus()"));
+    // The menu closes in the capture phase, before an item's handler opens a modal.
+    assert!(
+        main.contains("if (ev.target.closest(\"[role=menuitem]\")) closeReviewMoreMenu({ restoreFocus: true });
+}, true);"),
+        "close the overflow menu before the item runs so Delete's confirm returns focus to the toggle"
+    );
+}
+
+#[test]
+fn open_context_menus_and_cluster_menus_own_the_keyboard() {
+    let main = main_js();
+    let gallery = read_ui_js("library-gallery.js");
+    let keys = js_function_body(&gallery, "onClipContextMenuKeydown");
+    assert!(
+        keys.matches("ev.stopPropagation();").count() >= 2,
+        "context menu keys (including Tab) must not reach the player shortcuts behind it"
+    );
+    let stop = main.find("if (!$(\"clip-context-menu\").hidden) return;").expect("guard in the review key handler");
+    let escape = main.find("hideClipContextMenu();
+      return;").expect("escape closes the context menu");
+    assert!(escape < stop, "Escape still closes the open context menu before the guard");
+    let timeline = read_ui_js("review-timeline.js");
+    let cluster = js_function_body(&timeline, "onMarkerClusterMenuKeydown");
+    assert!(
+        cluster.contains("ev.key === \"Tab\"") && cluster.contains("closeMarkerClusterMenu({ restoreFocus: true })"),
+        "Tab closes the cluster menu"
+    );
+}
+
+#[test]
+fn marker_cluster_menu_scrolls_and_truncates_instead_of_outgrowing_the_window() {
+    let css = styles_css();
+    let menu = css_rule_body(&css, ".marker-cluster-menu {
+  display: grid;");
+    assert!(menu.contains("max-height: min(260px, 50vh)") && menu.contains("overflow-y: auto"));
+    let item = css_rule_body(&css, ".marker-cluster-menu button");
+    assert!(item.contains("text-overflow: ellipsis") && item.contains("overflow: hidden"));
+    let timeline = read_ui_js("review-timeline.js");
+    let place = js_function_body(&timeline, "placeOverTimeline");
+    assert!(
+        place.find("el.style.left = \"0px\"").expect("reset") < place.find("el.offsetWidth").expect("measure"),
+        "reset `left` before measuring so a tooltip near the right edge is not shrink-wrapped"
+    );
+    let open = js_function_body(&timeline, "openMarkerClusterMenu");
+    assert!(open.contains("item.title = text") && open.contains("aria-label"), "truncated rows keep the full text");
 }
 
 #[test]

@@ -1191,10 +1191,13 @@ function onClipContextMenuKeydown(ev) {
   else if (ev.key === "End") next = items.length - 1;
   else if (ev.key === "Tab") {
     ev.preventDefault();
+    ev.stopPropagation();
     hideClipContextMenu();
     return;
   } else return;
+  // The menu owns these keys: never let them reach the player shortcuts behind it.
   ev.preventDefault();
+  ev.stopPropagation();
   if (items[next]) items[next].focus();
 }
 

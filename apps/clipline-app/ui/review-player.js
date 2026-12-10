@@ -113,11 +113,26 @@ function reviewMoreMenuOpen() {
   return !$("review-more-menu").hidden;
 }
 
-function openReviewMoreMenu({ focusFirst = true } = {}) {
+// `focus`: "first" | "last" moves into the menu; null leaves focus on the toggle.
+function openReviewMoreMenu({ focus = "first" } = {}) {
   const menu = $("review-more-menu");
   menu.hidden = false;
   $("review-more-toggle").setAttribute("aria-expanded", "true");
-  if (focusFirst) reviewMoreMenuItems()[0]?.focus();
+  focusReviewMoreMenuItem(focus);
+}
+
+function focusReviewMoreMenuItem(which) {
+  const items = reviewMoreMenuItems();
+  if (which === "first") items[0]?.focus();
+  else if (which === "last") items[items.length - 1]?.focus();
+}
+
+// Everything the review chrome floats over the player: gone when the clip is
+// left or swapped, so a stale "open" menu can never swallow the next Escape.
+function closeReviewTransientMenus() {
+  closeReviewMoreMenu();
+  closeMarkerClusterMenu();
+  hideMarkerTooltip();
 }
 
 function closeReviewMoreMenu({ restoreFocus = false } = {}) {
@@ -550,6 +565,7 @@ function reviewAsyncWorkStillCurrent(
 
 function suspendReviewPlayback({ renderGallery = true } = {}) {
   reviewOpenGeneration += 1;
+  closeReviewTransientMenus();
   clearCloudDownloadNotice();
   closeGroupPicker();
   resetGroupRailPosters();
@@ -746,7 +762,7 @@ async function submitRenameFileDialog() {
 
 function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
   reviewOpenGeneration += 1;
-  closeReviewMoreMenu();
+  closeReviewTransientMenus();
   clearCloudDownloadNotice();
   closeGroupPicker();
   if (settingsOpen) {
@@ -836,7 +852,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
 
 function closeReview() {
   reviewOpenGeneration += 1;
-  closeReviewMoreMenu();
+  closeReviewTransientMenus();
   parkedReviewPlayback = null;
   clearCloudDownloadNotice();
   closeGroupPicker();

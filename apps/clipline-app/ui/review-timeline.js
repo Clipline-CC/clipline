@@ -814,6 +814,9 @@ function hideMarkerTooltip() {
 function placeOverTimeline(el, marker) {
   const stack = document.querySelector(".timeline-stack").getBoundingClientRect();
   const box = marker.getBoundingClientRect();
+  // Measure at the natural position: a stale `left` near the right edge would
+  // shrink-wrap the box before offsetWidth is read.
+  el.style.left = "0px";
   const half = el.offsetWidth / 2;
   const centre = box.left + box.width / 2 - stack.left;
   const left = Math.max(half, Math.min(stack.width - half, centre));
@@ -859,7 +862,10 @@ function openMarkerClusterMenu(button) {
     item.type = "button";
     item.setAttribute("role", "menuitem");
     item.dataset.markerTime = marker.t_s;
-    item.textContent = PlayerCore.markerTooltipText(marker, presentation);
+    const text = PlayerCore.markerTooltipText(marker, presentation);
+    item.textContent = text;
+    item.title = text; // the row truncates with an ellipsis; the full line stays reachable
+    item.setAttribute("aria-label", text);
     return item;
   }));
   menu.hidden = false;
@@ -888,7 +894,11 @@ function onMarkerClusterMenuKeydown(ev) {
   else if (ev.key === "ArrowUp" || ev.key === "ArrowLeft") next = (index <= 0 ? items.length : index) - 1;
   else if (ev.key === "Home") next = 0;
   else if (ev.key === "End") next = items.length - 1;
-  else return;
+  else if (ev.key === "Tab") {
+    // Leave the menu: focus returns to the marker and Tab carries on from there.
+    closeMarkerClusterMenu({ restoreFocus: true });
+    return;
+  } else return;
   ev.preventDefault();
   ev.stopPropagation();
   items[next]?.focus();

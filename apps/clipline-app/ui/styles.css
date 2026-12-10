@@ -5156,7 +5156,12 @@ button.primary.settings-save-glow::after {
 }
 .marker-cluster-menu {
   display: grid;
+  grid-auto-rows: 28px;
   min-width: 170px;
+  /* A dense cluster scrolls inside the menu instead of outgrowing a small window. */
+  max-height: min(260px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 5px;
 }
 .marker-tooltip[hidden],
@@ -5171,6 +5176,10 @@ button.primary.settings-save-glow::after {
   font-size: 12px;
   text-align: left;
   white-space: nowrap;
+  /* Long labels end in an ellipsis; the full text is the button's title. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .marker-cluster-menu button:hover,
 .marker-cluster-menu button:focus-visible { background: var(--panel-2); }
