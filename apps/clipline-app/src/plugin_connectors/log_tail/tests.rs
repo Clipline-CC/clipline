@@ -233,3 +233,21 @@ fn unaliasing_a_confirmed_path_keeps_a_junction_under_its_own_name() {
     assert!(unaliased.ends_with("Confirmed Folder/game.log"));
     assert!(TailReader::open(&confirmed, 64).is_err());
 }
+
+/// Game libraries can nest a log past `MAX_PATH`; unaliasing it must not
+/// depend on the process opting into long Win32 paths.
+#[cfg(windows)]
+#[test]
+fn tail_opens_a_confirmed_log_whose_path_exceeds_max_path() {
+    let dir = clipline_test_utils::TestDir::new("clipline-log-tail", "long-path");
+    let mut deep = dir.path().to_path_buf();
+    while deep.as_os_str().len() < 300 {
+        deep.push("a-deeply-nested-steam-library-folder");
+    }
+    fs::create_dir_all(&deep).unwrap();
+    let log = deep.join("game.log");
+    fs::write(&log, "LogMatch: ready\n").unwrap();
+    assert!(log.as_os_str().len() > 260);
+    let reader = TailReader::open(&log, 64);
+    assert!(reader.is_ok(), "{:?}", reader.err());
+}

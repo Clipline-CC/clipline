@@ -578,9 +578,55 @@ pub(crate) fn final_path_from_handle(file: &std::fs::File) -> std::io::Result<Pa
 /// same components as the input (a junction stays under its own name).
 pub(crate) fn long_path_name(path: &Path) -> std::io::Result<PathBuf> {
     use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+    let path = extended_length_path(path)?;
     // SAFETY: `path_name_with` hands valid NUL-terminated input and an output
     // buffer of the stated length.
-    path_name_with(path, |input, output, len| unsafe { GetLongPathNameW(input, output, len) })
+    path_name_with(&path, |input, output, len| unsafe { GetLongPathNameW(input, output, len) })
+}
+
+/// Rewrite an absolute path in `\\?\` form so Win32 calls accept it past
+/// `MAX_PATH` without the long-path opt-in. That form skips normalization, so
+/// the path is rebuilt from its components with `\` separators; `..` is
+/// refused rather than passed through literally.
+fn extended_length_path(path: &Path) -> std::io::Result<PathBuf> {
+    use std::path::{Component, Prefix};
+
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "Choose an absolute path");
+    let mut parts = path.components();
+    let mut out = std::ffi::OsString::new();
+    match parts.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(drive) => out.push(format!(r"\\?\{}:", drive as char)),
+            Prefix::UNC(server, share) => {
+                out.push(r"\\?\UNC\");
+                out.push(server);
+                out.push(r"\");
+                out.push(share);
+            }
+            Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(..) => out.push(prefix.as_os_str()),
+            _ => return Err(invalid()),
+        },
+        _ => return Err(invalid()),
+    }
+    if parts.next() != Some(Component::RootDir) {
+        return Err(invalid());
+    }
+    let mut named = false;
+    for part in parts {
+        match part {
+            Component::Normal(name) => {
+                out.push(r"\");
+                out.push(name);
+                named = true;
+            }
+            Component::CurDir => {}
+            _ => return Err(invalid()),
+        }
+    }
+    if !named {
+        out.push(r"\");
+    }
+    Ok(PathBuf::from(out))
 }
 
 /// The 8.3 short form of an existing path (unchanged on volumes without short
@@ -635,7 +681,33 @@ mod tests {
             eprintln!("skipping: Program Files has no 8.3 short name here");
             return;
         }
-        assert_eq!(long_path_name(&short).unwrap(), program_files);
+        assert_eq!(
+            long_path_name(&short).unwrap(),
+            Path::new(r"\\?\C:\Program Files")
+        );
+    }
+
+    #[test]
+    fn extended_length_paths_are_rebuilt_from_components() {
+        let cases = [
+            (r"C:\Games\log.txt", r"\\?\C:\Games\log.txt"),
+            ("C:/Games/./sub/log.txt", r"\\?\C:\Games\sub\log.txt"),
+            (r"C:\", r"\\?\C:\"),
+            (r"\\server\share\logs\a.log", r"\\?\UNC\server\share\logs\a.log"),
+            (r"\\server\share", r"\\?\UNC\server\share\"),
+            (r"\\?\D:\x\y.log", r"\\?\D:\x\y.log"),
+            (r"\\?\UNC\server\share\z", r"\\?\UNC\server\share\z"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                extended_length_path(Path::new(input)).unwrap(),
+                Path::new(expected),
+                "{input}"
+            );
+        }
+        for rejected in [r"Games\log.txt", r"C:Games", r"\Games", r"C:\Games\..\x", r"\\.\pipe\x"] {
+            assert!(extended_length_path(Path::new(rejected)).is_err(), "{rejected}");
+        }
     }
 
     #[test]
