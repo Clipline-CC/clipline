@@ -186,3 +186,28 @@ fn discovered_nested_fixed_and_rotating_sources_open_and_follow_new_filenames() 
     assert!(rot_poller.poll(&mut batch).unwrap());
     assert!(batch.take().unwrap().0.contains("rot-02"));
 }
+
+/// A path the user confirmed can name the log through an alias, such as an
+/// 8.3 short name in a profile folder. The opened file still lives there.
+#[cfg(windows)]
+#[test]
+fn tail_opens_a_log_confirmed_through_a_short_name_alias() {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let dir = clipline_test_utils::TestDir::new("clipline-log-tail", "short-name-alias");
+    let long_dir = dir.path().join("Riot Games Long Folder");
+    fs::create_dir(&long_dir).unwrap();
+    fs::write(long_dir.join("ShooterGame.log"), "LogMatch: ready\n").unwrap();
+    let wide: Vec<u16> = long_dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut short = vec![0u16; 1024];
+    // SAFETY: both buffers are valid; the output length is the buffer's.
+    let len = unsafe { GetShortPathNameW(wide.as_ptr(), short.as_mut_ptr(), short.len() as u32) };
+    let short_dir = PathBuf::from(std::ffi::OsString::from_wide(&short[..len as usize]));
+    if len == 0 || short_dir == long_dir {
+        eprintln!("skipping: this volume has no 8.3 short names");
+        return;
+    }
+    let reader = TailReader::open(&short_dir.join("ShooterGame.log"), 64);
+    assert!(reader.is_ok(), "{:?}", reader.err());
+}

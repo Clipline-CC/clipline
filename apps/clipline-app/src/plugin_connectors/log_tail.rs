@@ -245,10 +245,14 @@ fn open_verified(path: &Path) -> io::Result<(File, Handle)> {
         ));
     }
     log_discovery::verified_path(path)?;
+    // The confirmed path can name the log through an alias (an 8.3 short
+    // name, a `subst` or mapped drive), so compare real paths. The leaf was
+    // opened without following links and no component is a link, so the two
+    // differ only if the file at the path was swapped meanwhile.
     #[cfg(windows)]
     if !crate::plugin_assets::paths_equal_windows(
         &crate::windows::final_path_from_handle(&file)?,
-        path,
+        &std::fs::canonicalize(path)?,
     ) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
