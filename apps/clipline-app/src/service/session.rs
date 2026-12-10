@@ -349,7 +349,7 @@ pub(super) fn discard_full_session_recording(
     match delete_with_retry(path) {
         Ok(()) => {
             let _ = remove_clip_ownership_marker(path);
-            cleanup_discarded_session(path, clips_dir);
+            cleanup_discarded_startup_session(path, clips_dir);
         }
         Err(error) => {
             // Keep the ownership marker: next launch's recovery deletes an
@@ -393,6 +393,21 @@ fn delete_with_retry(path: &Path) -> std::io::Result<()> {
 pub(super) fn remove_discarded_clip(path: &Path) {
     let _ = std::fs::remove_file(path);
     let _ = remove_clip_ownership_marker(path);
+}
+
+/// Folder cleanup takes the library-wide clip lock, which a Library operation
+/// (quota GC, an export) can hold for seconds. A startup restart must not wait
+/// on it while the game is already running, so clean up in the background:
+/// the removal tolerates a save landing in the folder meanwhile, and launch
+/// recovery sweeps any folder left behind if the app exits first.
+pub(super) fn cleanup_discarded_startup_session(path: &Path, media_root: &Path) {
+    let (path, media_root) = (path.to_path_buf(), media_root.to_path_buf());
+    if let Err(error) = std::thread::Builder::new()
+        .name("clipline-startup-cleanup".into())
+        .spawn(move || cleanup_discarded_session(&path, &media_root))
+    {
+        tracing::warn!(event = "startup_session_cleanup_spawn_failed", %error);
+    }
 }
 
 pub(super) fn cleanup_discarded_session(path: &Path, media_root: &Path) {
