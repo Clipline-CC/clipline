@@ -190,6 +190,8 @@ function setClipTitleEditing(editing) {
 
 function beginClipRename(clip = currentClip) {
   if (!clip) return;
+  // A group review has no single title to rename (the pencil is hidden there).
+  if (activeGroup()) return;
   if (isCloudOnlyReviewClip(clip)) return;
   if (!currentClip || currentClip.path !== clip.path) openClip(clip);
   setClipTitleEditing(true);

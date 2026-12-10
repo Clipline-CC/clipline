@@ -11604,3 +11604,49 @@ fn compact_review_layout_keeps_the_picture_large_at_the_minimum_window() {
     assert!(compact.contains(".transport button { width: 30px; height: 30px; padding: 6px; }"));
     assert!(compact.contains("#rate-select { width: 64px;"));
 }
+
+#[test]
+fn every_id_styled_modal_shares_the_dialog_chrome_and_scrim() {
+    let html = index_html();
+    let css = styles_css();
+    // Dialogs styled by class carry a `class=`; the rest must be in the shared
+    // `#id, ... { width; border; background }` and `::backdrop` lists, or the
+    // browser draws a raw UA dialog with a black backdrop.
+    let mut checked = 0;
+    for chunk in html.split("<dialog id=\"").skip(1) {
+        let id = chunk.split('"').next().unwrap();
+        let tag = chunk.split('>').next().unwrap();
+        if tag.contains("class=") {
+            continue;
+        }
+        checked += 1;
+        assert!(css.contains(&format!("#{id},
+")) || css.contains(&format!("#{id} {{")), "#{id} needs the shared dialog chrome");
+        assert!(css.contains(&format!("#{id}::backdrop")), "#{id} needs the shared dialog scrim");
+    }
+    assert!(checked >= 10, "the dialog scan found the id-styled dialogs");
+    assert!(css.contains("#bulk-upload-dialog,
+"), "the bulk upload dialog is in the shared chrome list");
+}
+
+#[test]
+fn danger_text_hovers_keep_readable_text_on_their_tint() {
+    let css = styles_css();
+    for selector in [".context-menu button.danger-text:hover", ".gallery-bulk-bar button.danger-text:hover"] {
+        let body = css_rule_body(&css, selector);
+        assert!(body.contains("color: var(--text)"), "{selector} must not stay red on its red tint");
+    }
+}
+
+#[test]
+fn flex_and_grid_display_rules_do_not_defeat_the_hidden_attribute() {
+    let css = styles_css();
+    assert!(css.contains(".inline-icon-button[hidden] { display: none; }"));
+    assert!(css.contains(".region-box[hidden] { display: none; }"));
+    let player = review_js();
+    assert!(
+        js_function_body(&player, "beginClipRename").contains("if (activeGroup()) return;"),
+        "a group review has no single title to rename"
+    );
+    assert!(!css.contains("#marker-count"), "the dead #marker-count rule is gone");
+}

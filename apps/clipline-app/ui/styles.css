@@ -3276,6 +3276,7 @@ button.primary.settings-save-glow::after {
   font-size: 11px;
 }
 
+.region-box[hidden] { display: none; }
 .region-box {
   position: absolute;
   display: grid;
@@ -3359,6 +3360,7 @@ button.primary.settings-save-glow::after {
 .context-menu button.danger-text { color: var(--rec); }
 .context-menu button.danger-text:hover {
   background: color-mix(in srgb, var(--rec) 14%, transparent);
+  color: var(--text);
 }
 
 .settings-actions {
@@ -3649,6 +3651,7 @@ button.primary.settings-save-glow::after {
 }
 .gallery-bulk-bar button.danger-text:hover {
   background: color-mix(in srgb, var(--rec) 15%, transparent);
+  color: var(--text);
 }
 
 .gallery-grid,
@@ -4028,6 +4031,7 @@ button.primary.settings-save-glow::after {
   color: var(--muted);
 }
 .inline-icon-button:hover { background: var(--panel-2); color: var(--text); }
+.inline-icon-button[hidden] { display: none; }
 .inline-icon-button svg {
   display: block;
   width: 100%;
@@ -4121,6 +4125,7 @@ button.primary.settings-save-glow::after {
 #steam-game-prompt-dialog,
 #cursor-overlay-prompt-dialog,
 #upload-dialog,
+#bulk-upload-dialog,
 #group-picker-dialog,
 #storage-quota-dialog,
 #rename-file-dialog,
@@ -4140,6 +4145,7 @@ button.primary.settings-save-glow::after {
 #steam-game-prompt-dialog::backdrop,
 #cursor-overlay-prompt-dialog::backdrop,
 #upload-dialog::backdrop,
+#bulk-upload-dialog::backdrop,
 #group-picker-dialog::backdrop,
 #storage-quota-dialog::backdrop,
 #rename-file-dialog::backdrop,
@@ -5493,8 +5499,6 @@ button.primary.settings-save-glow::after {
 #mute-toggle .i-muted { display: none; }
 #mute-toggle.muted .i-vol { display: none; }
 #mute-toggle.muted .i-muted { display: block; }
-
-#marker-count { white-space: nowrap; margin-left: 4px; font-family: var(--font-mono); font-size: 11px; color: rgba(var(--bright2-rgb), 0.75); }
 
 #time-readout {
   margin-left: 8px;
