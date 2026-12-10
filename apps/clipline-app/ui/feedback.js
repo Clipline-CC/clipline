@@ -128,6 +128,74 @@ function setError(raw, { message, action, source = "app" } = {}) {
   if (dialog) showDialogError(dialog, { message: explanation.message, detail, action });
 }
 
+// The toast stack overlays the content cell. Pick where it floats from the
+// active view's measured edges (viewport px): above the gallery's pagination
+// bar, or under the review header so it never sits on the transport or
+// timeline. With the settings popup open it uses the bottom gutter.
+const APP_STATUS_GAP_PX = 8;
+const APP_STATUS_EDGE_PX = 12;
+function appStatusPlacement({ mainTop, mainBottom, settingsOpen = false, reviewHeadBottom = null, paginationTop = null }) {
+  if (settingsOpen) return { anchor: "bottom", offset: APP_STATUS_EDGE_PX };
+  if (Number.isFinite(reviewHeadBottom)) {
+    return { anchor: "top", offset: Math.max(APP_STATUS_EDGE_PX, reviewHeadBottom - mainTop + APP_STATUS_GAP_PX) };
+  }
+  if (Number.isFinite(paginationTop)) {
+    return { anchor: "bottom", offset: Math.max(APP_STATUS_EDGE_PX, mainBottom - paginationTop + APP_STATUS_GAP_PX) };
+  }
+  return { anchor: "bottom", offset: APP_STATUS_EDGE_PX };
+}
+
+function placeAppStatus() {
+  const status = document.getElementById("app-status");
+  const main = document.querySelector("main.review");
+  if (!status || !main) return;
+  const shown = (el) => !!el && !el.hidden && el.getClientRects().length > 0;
+  const review = document.getElementById("review-viewer");
+  const head = review && review.querySelector(".review-head");
+  const pagination = document.getElementById("gallery-pagination");
+  const rect = main.getBoundingClientRect();
+  const place = appStatusPlacement({
+    mainTop: rect.top,
+    mainBottom: rect.bottom,
+    settingsOpen: shown(document.getElementById("settings-page")),
+    reviewHeadBottom: shown(review) && head ? head.getBoundingClientRect().bottom : null,
+    paginationTop: shown(pagination) ? pagination.getBoundingClientRect().top : null,
+  });
+  if (status.dataset.anchor !== place.anchor) status.dataset.anchor = place.anchor;
+  const offset = `${Math.round(place.offset)}px`;
+  if (status.style.getPropertyValue("--app-status-offset") !== offset) {
+    status.style.setProperty("--app-status-offset", offset);
+  }
+}
+
+// Re-place on view switches (hidden toggles), on layout changes of the edges
+// it anchors to, and whenever a toast appears.
+if (typeof document !== "undefined" && typeof MutationObserver === "function") {
+  const watch = () => {
+    let queued = false;
+    const schedule = () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; placeAppStatus(); });
+    };
+    const views = ["gallery-view", "review-viewer", "settings-page", "gallery-pagination"]
+      .map((id) => document.getElementById(id)).filter(Boolean);
+    const hidden = new MutationObserver(schedule);
+    views.forEach((el) => hidden.observe(el, { attributes: true, attributeFilter: ["hidden"] }));
+    const status = document.getElementById("app-status");
+    if (status) new MutationObserver(schedule).observe(status, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["hidden"] });
+    if (typeof ResizeObserver === "function") {
+      const resize = new ResizeObserver(schedule);
+      const head = document.querySelector("#review-viewer .review-head");
+      [document.querySelector("main.review"), head, document.getElementById("gallery-pagination")]
+        .filter(Boolean).forEach((el) => resize.observe(el));
+    }
+    schedule();
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", watch, { once: true });
+  else watch();
+}
+
 // When the dialog that held an error closes, drop the inline copy and give the
 // page toast a full lifetime, so Details can still be opened afterwards.
 if (typeof document !== "undefined" && typeof document.addEventListener === "function") {

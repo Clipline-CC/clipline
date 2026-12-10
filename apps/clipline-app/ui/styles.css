@@ -1542,19 +1542,30 @@ body.window-unfocused .rail-game.active::before {
 .rail-game .placeholder svg { width: 23px; height: 23px; fill: currentColor; }
 .rail-game .source-icon svg { width: 27px; height: 27px; fill: none; }
 
-/* Give feedback its own row so it never covers either view's controls. */
+/* Feedback floats over the content cell instead of taking a grid row, so a
+   toast never pushes the view around. placeAppStatus() (feedback.js) sets the
+   anchor and offset: above the gallery's pagination bar, or under the review
+   header so it stays off the transport and timeline. Above the settings
+   popup (z-index 30) so save results stay visible. */
 .app-status {
-  grid-area: 2 / 2;
+  grid-area: 1 / 2;
+  align-self: end;
   justify-self: center;
+  z-index: 40;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 6px;
   max-width: min(calc(100% - 24px), 560px);
+  margin-bottom: var(--app-status-offset, 12px);
+  pointer-events: none;
 }
-.app-status:has(> :not([hidden], #notice:empty)) {
-  padding: 6px 0 8px;
+.app-status[data-anchor="top"] {
+  align-self: start;
+  margin-top: var(--app-status-offset, 12px);
+  margin-bottom: 0;
 }
+.app-status > * { pointer-events: auto; }
 .app-status #notice,
 .recycle-toast,
 .error-toast {

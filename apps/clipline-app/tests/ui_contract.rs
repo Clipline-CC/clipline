@@ -11797,3 +11797,43 @@ fn changed_setting_highlight_is_evenly_inset_and_paint_only() {
         assert_eq!(css_decl_value(row, property), None, "{property} would relayout the row");
     }
 }
+
+#[test]
+fn app_status_floats_over_content_clear_of_each_views_controls() {
+    use boa_engine::{Context, Source};
+
+    // Toasts used to take their own grid row, so every message pushed the
+    // whole view up. They now overlay the content cell and JS picks an anchor
+    // that keeps them off the active view's controls.
+    let css = styles_css();
+    let status = css_rule_body(&css, ".app-status {");
+    assert_eq!(css_decl_value(status, "grid-area"), Some("1 / 2"));
+    assert_eq!(css_decl_value(status, "pointer-events"), Some("none"));
+    assert!(css_rule_body(&css, ".app-status > *").contains("pointer-events: auto"));
+    assert!(css_rule_body(&css, ".app-status[data-anchor=\"top\"]").contains("align-self: start"));
+
+    let mut ctx = Context::default();
+    ctx.eval(Source::from_bytes(read_ui_js("feedback.js").as_bytes()))
+        .expect("eval feedback.js");
+    let out = ctx
+        .eval(Source::from_bytes(
+            br#"JSON.stringify([
+                // Gallery: sit 8px above the pagination bar.
+                appStatusPlacement({ mainTop: 32, mainBottom: 760, paginationTop: 716 }),
+                // Review: tuck under the header, off the transport and timeline.
+                appStatusPlacement({ mainTop: 32, mainBottom: 760, reviewHeadBottom: 100, paginationTop: 716 }),
+                // Settings popup open: bottom gutter, whatever is behind it.
+                appStatusPlacement({ mainTop: 32, mainBottom: 760, settingsOpen: true, reviewHeadBottom: 100 }),
+                // Nothing measurable (empty library, first paint).
+                appStatusPlacement({ mainTop: 32, mainBottom: 760 }),
+            ])"#,
+        ))
+        .expect("eval placement")
+        .as_string()
+        .expect("json string")
+        .to_std_string_escaped();
+    assert_eq!(
+        out,
+        r#"[{"anchor":"bottom","offset":52},{"anchor":"top","offset":76},{"anchor":"bottom","offset":12},{"anchor":"bottom","offset":12}]"#
+    );
+}
