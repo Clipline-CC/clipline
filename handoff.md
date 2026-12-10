@@ -4,6 +4,16 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-09) — UI critique fixes, post-Slice-4 review rounds (`feat/ui-critique-fixes`)
+
+Neon reviewed the branch after Slice 4; two fix rounds and two follow-ups landed. Nothing is pushed or PR'd yet.
+
+- **Rust/delete round:** a Recycle Bin refusal now becomes an explicit **Delete permanently**; **Undo** restores the mp4 first; `add_to_group` is junction-safe; GC and Undo folder protection; unlisted defaults.
+- **UI round:** date-bucket ranks, Trim/metadata framing, a `t_s` guard on marker ticks, menus own their keys and clean up with the clip (and stay inside the window), bulk selection is scoped to the matches and pruned when filters hide it, and dialog errors show inline in the dialog (the bulk upload dialog is styled; Escape cancels an inline rename; pointer dismissals keep focus).
+- **Count units:** the header counts **clips** (group members individually, `GalleryWindowCore.countLocalClips`; same number as the rail), the page window counts **cards** (a group is one). The pagination bar now reads only "Page N of M"; `GalleryWindowCore.pageLabel(info, unit)` puts the range and its unit ("Showing cards 1–60 of 115 · a group is one card"; Cloud says "clips") in the tooltip and the nav's `aria-label`. The header count's tooltip names clips.
+- **Session trims:** a trim of a League session fell back to the date title because `summary_for_full_session` only matched `kind === "session"`. Trims named `session_*_trim_*` now title like their source ("Ezreal · 12/9/11"; trims of replays keep the replay's clip title). A preview that equals the date fallback now counts as `date` in `GalleryCardCore.cardTitle`, so line 2 no longer repeats the time. No date-stamp title is ever written to a sidecar (`title` is only set by a user rename), so no source-side change was needed; user-renamed titles still win.
+- **Known environment-only test failures on this dev machine** (not code regressions): the clipboard test `bh10_file_copy…` fails with access denied (also fails on `develop`), and two WGC live-frame tests need the primary monitor. Everything else in `cargo test --workspace --no-fail-fast` is green; clean-cache clippy is clean.
+
 ## Checkpoint (2026-12-09) — UI critique fixes, Slice 4 (Settings, first-run, type floor)
 
 - **Settings shell:** fixed height (`min(720px, 100%)` of the page) so the tab bar and footer never move; body scrolls and resets on tab change. Nine tabs became six — **General** (+ first-time wizard), **Capture** (+ Hotkeys), **Recording**, **Games**, **Storage & cloud**, **Support**. `openCloudSettings()` opens Storage & cloud and scrolls to `#settings-group-cloud`; plugin-declared Games tabs live in their own dialog and are unaffected.
