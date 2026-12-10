@@ -11746,3 +11746,27 @@ fn search_focus_ring_wraps_the_whole_field() {
     let field = css_rule_body(&css, ".gallery-search-field:has(input:focus-visible)");
     assert_eq!(css_decl_value(field, "outline"), Some("2px solid var(--accent)"));
 }
+
+#[test]
+fn changed_setting_highlight_is_evenly_inset_and_paint_only() {
+    let css = styles_css();
+    // Rows with vertical-only padding paint the highlight on a pseudo-element
+    // that extends past the text by the same 16px as the vertical padding.
+    let pseudo = css_rule_body(&css, ".setting-row::before");
+    assert_eq!(css_decl_value(pseudo, "inset"), Some("0 -16px -1px"));
+    assert_eq!(css_decl_value(pseudo, "opacity"), Some("0"));
+    assert_eq!(
+        css_decl_value(css_rule_body(&css, ".setting-row.compact::before"), "inset-inline"),
+        Some("-12px")
+    );
+    assert_eq!(
+        css_decl_value(css_rule_body(&css, ".setting-row.setting-changed::before"), "opacity"),
+        Some("1")
+    );
+    // Toggling the changed state must not change geometry (see the perf guard
+    // in glows_and_meters_avoid_per_frame_layout_and_paint).
+    let row = css_rule_body(&css, ".setting-row.setting-changed");
+    for property in ["padding", "padding-inline", "margin", "margin-inline", "inset"] {
+        assert_eq!(css_decl_value(row, property), None, "{property} would relayout the row");
+    }
+}

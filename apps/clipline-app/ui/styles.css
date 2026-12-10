@@ -2325,6 +2325,42 @@ button.primary.settings-save-glow::after {
   background: rgba(var(--accent-rgb), 0.08);
   box-shadow: 0 0 0 1px rgba(var(--ok-rgb), 0.24);
 }
+/* These rows have vertical padding only, so painting the highlight on the row
+   itself left it flush against the text on the left. It lives on a
+   pseudo-element that extends past the row as far as the vertical padding,
+   so the inset is even on all four sides. The pseudo is always laid out and
+   only its opacity toggles: marking a row changed stays paint-only. */
+.setting-row,
+.advanced-box,
+.games-panel {
+  position: relative;
+  isolation: isolate;
+}
+.setting-row::before,
+.advanced-box::before,
+.games-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0 -16px -1px;
+  z-index: -1;
+  border-radius: 8px;
+  background: rgba(var(--accent-rgb), 0.08);
+  box-shadow: 0 0 0 1px rgba(var(--ok-rgb), 0.24);
+  opacity: 0;
+  pointer-events: none;
+}
+.setting-row.compact::before { inset-inline: -12px; }
+.setting-row.setting-changed,
+.advanced-box.setting-changed,
+.games-panel.setting-changed {
+  border-color: transparent;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.setting-row.setting-changed::before,
+.advanced-box.setting-changed::before,
+.games-panel.setting-changed::before { opacity: 1; }
 
 .setting-info { display: grid; gap: 3px; min-width: 0; }
 .setting-info strong { font-size: 13.5px; font-weight: 600; }
