@@ -11289,8 +11289,8 @@ fn bulk_bar_offers_organize_actions_with_delete_last() {
     let bulk_upload = js_function_body(&gallery, "submitBulkUpload");
     assert!(bulk_upload.contains("uploadClipToCloud(clip,"));
     assert!(
-        bulk_upload.contains("audioTrackIds: clipAudioTracks(clip).length ? defaultAudioTrackIds(clip) : null"),
-        "bulk uploads keep each clip's saved Review audio selection"
+        !bulk_upload.contains("audioTrackIds"),
+        "bulk uploads leave the audio selection to the backend: the saved Review choice, or the untouched file"
     );
     assert!(
         bulk_upload.contains("const expectedAccount = cloudAccountIdentity();")
@@ -11441,9 +11441,12 @@ fn review_overflow_menu_keys_and_focus_hand_off_cleanly() {
 fn a_marker_stack_plays_on_click_and_lists_its_events_on_hover() {
     let timeline = read_ui_js("review-timeline.js");
     let play = js_function_body(&timeline, "playTimelineMarker");
+    let touch_branch_end = play.find("return;
+  }
+  seekTo(").expect("touch branch returns before playing");
     assert!(
-        !play.contains("openMarkerClusterMenu")
-            && play.contains("seekTo(Number(button.dataset.markerTime) - MARKER_LEAD_S)"),
+        play[touch_branch_end..].contains("seekTo(Number(button.dataset.markerTime) - MARKER_LEAD_S)")
+            && !play[touch_branch_end..].contains("openMarkerClusterMenu"),
         "clicking a stack plays from its first event, like a single marker"
     );
     let bind = js_function_body(&timeline, "bindMarkerTooltips");
@@ -11469,9 +11472,23 @@ fn a_marker_stack_plays_on_click_and_lists_its_events_on_hover() {
     );
     assert!(js_function_body(&timeline, "openMarkerClusterMenu")
         .contains("if (focus) menu.querySelector(\"button\")?.focus();"));
+    let main = main_js();
     assert!(
-        main_js().contains("closeMarkerClusterMenu({ restoreFocus: !markerMenuOpenedByHover })"),
-        "picking from a hovered list doesn't pop the stack's tooltip"
+        main.contains("closeMarkerClusterMenu({ restoreFocus: ev.detail === 0 })"),
+        "only a keyboard pick hands focus back to the stack"
+    );
+    assert!(
+        main.contains("closeMarkerClusterMenu({ restoreFocus: $(\"marker-cluster-menu\").contains(document.activeElement) })"),
+        "Escape on a hovered list leaves focus where the user had it"
+    );
+    assert!(
+        play.contains("ev?.pointerType === \"touch\" && button.classList.contains(\"marker-cluster\")")
+            && play.contains("openMarkerClusterMenu(button, { focus: false })"),
+        "touch has no hover, so a tap on a stack lists its events"
+    );
+    assert!(
+        js_function_body(&timeline, "bindTimelineButtons").contains("activate(button, ev);"),
+        "activation knows which pointer clicked"
     );
 }
 

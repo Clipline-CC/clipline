@@ -177,11 +177,11 @@ async function submitBulkUpload() {
       setNotice(`The Cloud account changed, so ${plural(left, "clip")} ${left === 1 ? "wasn’t" : "weren’t"} uploaded.`);
       return;
     }
+    // No audio selection: the backend applies the one saved in Review and
+    // uploads an untouched clip as it is, without remuxing it.
     await uploadClipToCloud(clip, {
       visibility,
       title: clipUploadDefaultTitle(clip),
-      // Each clip keeps the audio tracks chosen for it in Review.
-      audioTrackIds: clipAudioTracks(clip).length ? defaultAudioTrackIds(clip) : null,
       expectedAccount,
     });
   }
