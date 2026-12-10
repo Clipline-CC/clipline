@@ -11730,3 +11730,19 @@ fn pointer_dismissal_and_rename_escape_do_not_steal_focus_or_close_the_clip() {
         "Escape inside the inline rename cancels the rename before anything else handles it"
     );
 }
+
+#[test]
+fn search_focus_ring_wraps_the_whole_field() {
+    let css = styles_css();
+    // The visible control is the bordered field (icon + tokens + input), so the
+    // keyboard ring must outline it rather than the borderless inner input.
+    assert_eq!(
+        css_decl_value(
+            css_rule_body(&css, ".gallery-search-field input:focus-visible"),
+            "outline"
+        ),
+        Some("none")
+    );
+    let field = css_rule_body(&css, ".gallery-search-field:has(input:focus-visible)");
+    assert_eq!(css_decl_value(field, "outline"), Some("2px solid var(--accent)"));
+}
