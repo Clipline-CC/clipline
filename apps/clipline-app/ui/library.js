@@ -326,12 +326,19 @@ async function submitGalleryGroupPicker() {
     invalidateLocalClipsRefresh();
     closeGroupPicker();
     if (selectMode || selectedClipPaths.size) exitSelectMode();
-    await refresh();
-    setNotice(`Added ${plural(clips.length, "clip")} to ${name}`, { transient: true });
   } catch (error) {
     $("group-picker-confirm").disabled = false;
     $("group-picker-status").textContent = String(error);
+    return;
   }
+  // The dialog is closed and the clips are in the group: a failed refresh is an
+  // app-level error, not something to write into the closed dialog.
+  try {
+    await refresh();
+  } catch (error) {
+    setError(String(error));
+  }
+  setNotice(`Added ${plural(clips.length, "clip")} to ${name}`, { transient: true });
 }
 
 function closeGroupPicker() {
@@ -370,7 +377,12 @@ async function submitGroupPicker() {
     } else if (exported) {
       closeGroupPicker();
     } else {
-      $("group-picker-status").textContent = $("error").textContent || "Could not add clip to group.";
+      // The raw detail, not the toast's generic "couldn't complete" line; the
+      // dialog now owns the message, so retire the toast copy behind it.
+      $("group-picker-status").textContent = $("error-detail").textContent
+        || $("error").textContent
+        || "Could not add clip to group.";
+      clearError();
     }
   } finally {
     groupPickerExport = null;

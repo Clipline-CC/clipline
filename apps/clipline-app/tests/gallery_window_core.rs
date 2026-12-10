@@ -306,3 +306,28 @@ fn a_windows_blocked_ffmpeg_is_its_own_poster_state() {
         "[[true,false],[true,false],[false,true],[false,false],[false,false]]"
     );
 }
+
+#[test]
+fn selection_is_pruned_to_the_clips_that_still_match() {
+    let mut ctx = context();
+    assert_eq!(
+        eval(
+            &mut ctx,
+            r#"
+            (() => {
+              const key = GalleryWindowCore.clipPathKey;
+              const selection = new Map([
+                [key('C:/clips/a.mp4'), 'C:/clips/a.mp4'],
+                [key('C:/clips/b.mp4'), 'C:/clips/b.mp4'],
+              ]);
+              // a.mp4 still matches (path spelled differently); b.mp4 was filtered out.
+              const removed = GalleryWindowCore.pruneSelection(selection, [{ path: 'c:/CLIPS/a.mp4' }, { path: 'C:/clips/z.mp4' }]);
+              return [removed, selection.size, selection.has(key('C:/clips/a.mp4'))].join(',');
+            })()
+            "#
+        ),
+        "1,1,true"
+    );
+    assert_eq!(eval(&mut ctx, "GalleryWindowCore.pruneSelection(new Map(), [])"), "0");
+    assert_eq!(eval(&mut ctx, "GalleryWindowCore.pruneSelection(null, [])"), "0");
+}

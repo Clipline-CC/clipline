@@ -31,8 +31,58 @@ function explainError(detail) {
   return { message: "Clipline couldn’t complete the action." };
 }
 
+// The toast lives in the page, which a modal <dialog> covers (top layer + inert),
+// so an error raised while one is open would sit invisible behind the scrim and
+// expire unread. Mirror it inside the dialog instead, with the same message,
+// raw Details and action, and keep it until the dialog closes or the error clears.
+function openModalDialog() {
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return null;
+  const open = [...document.querySelectorAll("dialog[open]")];
+  return open.length ? open[open.length - 1] : null;
+}
+
+function removeDialogErrors() {
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+  for (const el of document.querySelectorAll(".dialog-error")) el.remove();
+}
+
+function showDialogError(dialog, { message, detail, action }) {
+  removeDialogErrors();
+  const box = document.createElement("div");
+  box.className = "dialog-error";
+  box.setAttribute("role", "alert");
+  const row = document.createElement("div");
+  row.className = "dialog-error-row";
+  const text = document.createElement("span");
+  text.textContent = message;
+  row.append(text);
+  if (action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = action.label;
+    button.addEventListener("click", () => {
+      clearError();
+      action.run();
+    });
+    row.append(button);
+  }
+  box.append(row);
+  if (detail && detail !== message) {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "Details";
+    const raw = document.createElement("div");
+    raw.className = "dialog-error-detail";
+    raw.textContent = detail;
+    details.append(summary, raw);
+    box.append(details);
+  }
+  dialog.append(box);
+}
+
 function clearError(source) {
   if (!visibleErrorSource || (source && visibleErrorSource !== source)) return;
+  removeDialogErrors();
   window.clearTimeout(errorToastTimer);
   visibleErrorSource = "";
   $("error-toast").hidden = true;
@@ -42,7 +92,8 @@ function clearError(source) {
 }
 
 function expireErrorToast() {
-  if ($("error-toast").matches(":hover, :focus-within")) {
+  // A dialog-held error stays until the dialog closes (see the close listener).
+  if ($("error-toast").matches(":hover, :focus-within") || openModalDialog()) {
     errorToastTimer = window.setTimeout(expireErrorToast, ERROR_TOAST_MS);
     return;
   }
@@ -73,4 +124,18 @@ function setError(raw, { message, action, source = "app" } = {}) {
   $("error-toast").hidden = false;
   $("error").textContent = explanation.message;
   errorToastTimer = window.setTimeout(expireErrorToast, ERROR_TOAST_MS);
+  const dialog = openModalDialog();
+  if (dialog) showDialogError(dialog, { message: explanation.message, detail, action });
+}
+
+// When the dialog that held an error closes, drop the inline copy and give the
+// page toast a full lifetime, so Details can still be opened afterwards.
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  document.addEventListener("close", (event) => {
+    if (!event.target || event.target.tagName !== "DIALOG") return;
+    removeDialogErrors();
+    if (!visibleErrorSource) return;
+    window.clearTimeout(errorToastTimer);
+    errorToastTimer = window.setTimeout(expireErrorToast, ERROR_TOAST_MS);
+  }, true);
 }

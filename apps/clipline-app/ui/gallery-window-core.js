@@ -179,6 +179,25 @@ var GalleryWindowCore = (() => {
     return `exact:${text}`;
   };
 
+  // Drop selected clips that no longer match what the gallery shows (a filter or
+  // search changed), so "N selected" and bulk actions only ever touch clips the
+  // user can see. `selection` maps clipPathKey -> path; returns how many left.
+  const pruneSelection = (selection, matchingClips) => {
+    if (!selection || typeof selection.keys !== "function" || !selection.size) return 0;
+    const keep = new Set();
+    for (const clip of Array.isArray(matchingClips) ? matchingClips : []) {
+      if (clip) keep.add(clipPathKey(clip.path));
+    }
+    let removed = 0;
+    for (const key of [...selection.keys()]) {
+      if (!keep.has(key)) {
+        selection.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  };
+
   const posterRuntimeUnavailable = (error) => {
     const detail = error && typeof error === "object" && "message" in error
       ? error.message
@@ -216,6 +235,7 @@ var GalleryWindowCore = (() => {
     cacheGet,
     cacheSet,
     clipPathKey,
+    pruneSelection,
     posterRuntimeUnavailable,
     posterRuntimeBlocked,
   });

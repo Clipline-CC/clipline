@@ -4196,6 +4196,26 @@ button.primary.settings-save-glow::after {
   gap: 5px;
   padding: 18px 18px 12px;
 }
+/* An error raised while a modal dialog is open (see feedback.js), shown inside
+   it because the page toast sits behind the scrim. Sticky so a scrolling
+   dialog keeps it in view. */
+.dialog-error {
+  position: sticky;
+  bottom: 0;
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 18px;
+  border-top: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.dialog-error-row { display: flex; align-items: center; gap: 10px; }
+.dialog-error-row span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dialog-error details { color: var(--muted); font-size: 12px; }
+.dialog-error summary { width: fit-content; cursor: pointer; }
+.dialog-error-detail { margin-top: 4px; overflow-wrap: anywhere; user-select: text; }
 .update-dialog-drag {
   cursor: move;
   user-select: none;

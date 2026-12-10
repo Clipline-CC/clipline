@@ -7861,3 +7861,53 @@ fn space_and_enter_defer_to_the_focused_control() {
         );
     }
 }
+
+#[test]
+fn errors_raised_while_a_modal_dialog_is_open_are_shown_inside_it_and_do_not_expire_behind_the_scrim() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(r#"
+      var timers = [];
+      var window = { setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout: () => {} };
+      var elements = {};
+      var $ = (id) => elements[id] ??= { textContent: "", hidden: true, open: false, onclick: null, matches: () => false };
+      class El {
+        constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.className = ""; this.textContent = ""; this.attrs = {}; this.parent = null; }
+        append(...nodes) { for (const n of nodes) { n.parent = this; this.children.push(n); } }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener() {}
+        remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); }
+      }
+      var dialog = new El("dialog");
+      var openDialogs = [dialog];
+      var closeListener = null;
+      var collect = (node, out) => { for (const c of node.children) { if (c.className === "dialog-error") out.push(c); collect(c, out); } return out; };
+      var document = {
+        createElement: (tag) => new El(tag),
+        querySelectorAll: (sel) => sel === "dialog[open]" ? openDialogs : collect(dialog, []),
+        addEventListener: (type, fn) => { if (type === "close") closeListener = fn; },
+      };
+    "#)).unwrap();
+    ctx.eval(Source::from_bytes(include_str!("../ui/feedback.js"))).unwrap();
+    // A raw error while the dialog is open: message + raw Details inline in the dialog.
+    eval(&mut ctx, r#"setError("os error 5: access denied while writing cfg");"#);
+    assert_eq!(eval(&mut ctx, "collect(dialog, []).length"), "1");
+    assert_eq!(
+        eval(&mut ctx, "collect(dialog, [])[0].children.map((c) => c.tagName).join(',')"),
+        "DIV,DETAILS"
+    );
+    assert_eq!(
+        eval(&mut ctx, "collect(dialog, [])[0].children[1].children[1].textContent"),
+        "os error 5: access denied while writing cfg",
+        "the raw detail is kept"
+    );
+    // The expiry timer fires while the dialog is still open: the error stays.
+    eval(&mut ctx, "timers.splice(0).forEach((fn) => fn());");
+    assert_eq!(eval(&mut ctx, r#"$("error-toast").hidden"#), "false");
+    assert_eq!(eval(&mut ctx, "collect(dialog, []).length"), "1");
+    // The dialog closes: the inline copy goes, the toast gets a fresh lifetime, then expires.
+    eval(&mut ctx, "openDialogs = []; closeListener({ target: { tagName: 'DIALOG' } });");
+    assert_eq!(eval(&mut ctx, "collect(dialog, []).length"), "0");
+    assert_eq!(eval(&mut ctx, r#"$("error-toast").hidden"#), "false");
+    eval(&mut ctx, "timers.splice(0).forEach((fn) => fn());");
+    assert_eq!(eval(&mut ctx, r#"$("error-toast").hidden"#), "true");
+}

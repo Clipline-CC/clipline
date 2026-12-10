@@ -11650,3 +11650,43 @@ fn flex_and_grid_display_rules_do_not_defeat_the_hidden_attribute() {
     );
     assert!(!css.contains("#marker-count"), "the dead #marker-count rule is gone");
 }
+
+#[test]
+fn bulk_selection_tracks_filters_and_favorite_runs_once_with_real_errors() {
+    let gallery = read_ui_js("library-gallery.js");
+    let render = js_function_body(&gallery, "renderClips");
+    assert!(
+        render.contains("GalleryWindowCore.pruneSelection(selectedClipPaths, filtered)"),
+        "a filter/search change must drop selected clips the gallery no longer shows"
+    );
+    let favorite = js_function_body(&gallery, "bulkToggleFavorite");
+    assert!(
+        favorite.contains("if (bulkFavoriteRunning) return;")
+            && favorite.contains("$(\"bulk-favorite\").disabled = true;")
+            && favorite.contains("failures.push(`${clip.name || clip.path}: ${String(e)}`)")
+            && favorite.contains("setError(failures.join("),
+        "bulk favorite is single-flight and keeps each clip's raw error as Details"
+    );
+    let delete_focus = js_function_body(&gallery, "deleteFocusedGalleryCard");
+    assert!(
+        delete_focus.contains("GalleryNavCore.nearestOrder(cards.length, index)")
+            && delete_focus.contains("|| galleryCards(root)[0]"),
+        "focus falls back to the nearest remaining card, never the body"
+    );
+    assert!(
+        gallery.contains("search: gallerySearch,"),
+        "the empty state describes the committed search, not an uncommitted draft"
+    );
+    let library = read_ui_js("library.js");
+    let submit = js_function_body(&library, "submitGalleryGroupPicker");
+    let add = submit.find("invoke(\"add_to_group\"").expect("add_to_group");
+    let refresh = submit.find("await refresh()").expect("refresh");
+    assert!(
+        submit[refresh..].contains("setError(String(error))") && !submit[add..refresh].contains("await refresh"),
+        "a refresh failure after the dialog closed is an app error, not a write into the closed dialog"
+    );
+    assert!(
+        library.contains("$(\"error-detail\").textContent\n        || $(\"error\").textContent"),
+        "the group picker shows the raw detail, not the generic toast line"
+    );
+}

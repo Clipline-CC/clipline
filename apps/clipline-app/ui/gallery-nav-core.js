@@ -56,5 +56,21 @@ var GalleryNavCore = (() => {
     return best;
   };
 
-  return Object.freeze({ isNavigationKey, columnCount, move });
+  // Where focus should go when the card at `index` is deleted: that slot, then
+  // outward alternating after/before it (index, +1, -1, +2, -2, ...). The caller
+  // takes the first one still in the grid, so deleting a whole selection never
+  // strands focus on the body just because both neighbours went too.
+  const nearestOrder = (count, index) => {
+    const total = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+    if (!total) return [];
+    const from = Math.min(total - 1, Math.max(0, Number.isFinite(index) ? Math.trunc(index) : 0));
+    const order = [from];
+    for (let step = 1; order.length < total; step += 1) {
+      if (from + step < total) order.push(from + step);
+      if (from - step >= 0) order.push(from - step);
+    }
+    return order;
+  };
+
+  return Object.freeze({ isNavigationKey, columnCount, move, nearestOrder });
 })();

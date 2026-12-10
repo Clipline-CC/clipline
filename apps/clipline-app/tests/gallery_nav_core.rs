@@ -130,3 +130,13 @@ fn rows_tolerate_subpixel_layout_jitter() {
     assert_eq!(eval(&mut ctx, "GalleryNavCore.columnCount(jitter)"), "2");
     assert_eq!(eval(&mut ctx, "GalleryNavCore.move(jitter, 1, 'ArrowDown')"), "3");
 }
+
+#[test]
+fn focus_fallback_order_walks_outward_from_the_deleted_card() {
+    let mut ctx = context();
+    assert_eq!(eval(&mut ctx, "GalleryNavCore.nearestOrder(5, 2).join(',')"), "2,3,1,4,0");
+    assert_eq!(eval(&mut ctx, "GalleryNavCore.nearestOrder(4, 0).join(',')"), "0,1,2,3");
+    assert_eq!(eval(&mut ctx, "GalleryNavCore.nearestOrder(4, 3).join(',')"), "3,2,1,0");
+    assert_eq!(eval(&mut ctx, "GalleryNavCore.nearestOrder(3, 99).join(',')"), "2,1,0");
+    assert_eq!(eval(&mut ctx, "GalleryNavCore.nearestOrder(0, 0).length"), "0");
+}

@@ -113,24 +113,36 @@ function bulkUploadableClips(clips) {
 }
 
 // Favorite everything selected, or clear it when every selected clip already is one.
+var bulkFavoriteRunning = false;
+
 async function bulkToggleFavorite() {
+  if (bulkFavoriteRunning) return;
   const clips = bulkSelectedClips();
   if (!clips.length) return;
+  bulkFavoriteRunning = true;
+  $("bulk-favorite").disabled = true;
   const favorite = !clips.every((clip) => clip.favorite);
-  let failed = 0;
-  for (const clip of clips) {
-    if (Boolean(clip.favorite) === favorite) continue;
-    try {
-      const result = await invoke("set_clip_favorite", { path: clip.path, favorite });
-      const latest = clipsCache.find((candidate) => PlayerCore.sameClipPath(candidate.path, clip.path));
-      if (latest) replaceClipInCache(clip.path, { ...latest, favorite: !!result.favorite });
-    } catch (e) {
-      failed += 1;
+  const failures = [];
+  try {
+    for (const clip of clips) {
+      if (Boolean(clip.favorite) === favorite) continue;
+      try {
+        const result = await invoke("set_clip_favorite", { path: clip.path, favorite });
+        const latest = clipsCache.find((candidate) => PlayerCore.sameClipPath(candidate.path, clip.path));
+        if (latest) replaceClipInCache(clip.path, { ...latest, favorite: !!result.favorite });
+      } catch (e) {
+        failures.push(`${clip.name || clip.path}: ${String(e)}`);
+      }
     }
+  } finally {
+    bulkFavoriteRunning = false;
   }
   renderClips();
-  if (failed) {
-    setError(`${failed} favorite changes failed`, { message: `Clipline couldn’t update ${plural(failed, "clip")}.` });
+  if (failures.length) {
+    // Keep each clip's real error as the Details.
+    setError(failures.join("\n"), {
+      message: `Clipline couldn’t update ${plural(failures.length, "clip")}.`,
+    });
   } else {
     setNotice(favorite ? "Added to favorites" : "Removed from favorites", { transient: true });
   }
@@ -750,6 +762,9 @@ function renderClips() {
   pruneLocalPosterCache(clipsCache);
   const filteredResult = filterGalleryClips(topLevelClips);
   const filtered = filteredResult.items;
+  // A filter or search change can hide selected clips; bulk actions only ever
+  // act on what the gallery still shows.
+  if (GalleryWindowCore.pruneSelection(selectedClipPaths, filtered)) syncBulkBar();
   const matchingGroups = matchingLocalGroups(allLibraryGroups);
   const libraryGroups = matchingGroups.map(({ group }) => group);
   const items = [...filtered, ...libraryGroups];
@@ -786,7 +801,7 @@ function renderClips() {
   }
   if (!filtered.length && !libraryGroups.length) {
     const names = GallerySearchCore.describeQuickFilters(galleryFilters, {
-      search: $("gallery-search").value,
+      search: gallerySearch,
       token: gallerySearchToken && gallerySearchToken.value
         ? GallerySearchCore.chipText(gallerySearchToken.id || gallerySearchToken.key, gallerySearchToken.value)
         : "",
@@ -961,16 +976,17 @@ async function deleteFocusedGalleryCard(card) {
   const root = card.parentElement;
   const cards = galleryCards(root);
   const index = cards.indexOf(card);
-  const fallbackKeys = [cards[index + 1], cards[index - 1]]
-    .filter(Boolean)
-    .map((neighbor) => neighbor.dataset.cardKey);
+  // Nearest-first, so deleting a whole selection (both neighbours gone too)
+  // still lands on the closest card left instead of dropping focus to the body.
+  const fallbackKeys = GalleryNavCore.nearestOrder(cards.length, index)
+    .map((slot) => cards[slot].dataset.cardKey);
   const bulk = selectedClipPaths.has(GalleryWindowCore.clipPathKey(card.dataset.clipPath));
   await (bulk ? bulkDeleteSelected() : deleteClip(card.dataset.clipPath));
   if (document.activeElement && document.activeElement !== document.body
     && !document.activeElement.closest("#gallery-grid, #cloud-gallery-grid")) return;
   const next = [card.dataset.cardKey, ...fallbackKeys]
     .map((key) => findGalleryCard(root, key))
-    .find(Boolean);
+    .find(Boolean) || galleryCards(root)[0];
   focusGalleryCard(next);
 }
 
