@@ -902,7 +902,7 @@ $("review-more-menu").addEventListener("click", (ev) => {
   if (ev.target.closest("[role=menuitem]")) closeReviewMoreMenu({ restoreFocus: true });
 }, true);
 document.addEventListener("pointerdown", (ev) => {
-  if (reviewMoreMenuOpen() && !ev.target.closest("#review-more")) closeReviewMoreMenu();
+  if (reviewMoreMenuOpen() && !ev.target.closest("#review-more")) closeReviewMoreMenu({ keepFocus: true });
 });
 $("copy-original").addEventListener("click", () => activeGroup()
   ? copyOpenGroup({ shiftKey: true })
@@ -1156,6 +1156,15 @@ document.addEventListener("keydown", (ev) => {
   if (!$("first-run-setup").hidden) return;
   if (document.querySelector("dialog[open]")) return; // a dialog owns the keyboard
   if (ev.code === "Escape") {
+    // Escape inside the inline rename (input or its Save/Cancel) cancels the
+    // rename only; it must not also leave Trim or close the clip.
+    if (ev.target && ev.target.closest && ev.target.closest("#clip-title-edit")) {
+      ev.preventDefault();
+      cancelClipRename();
+      if (!$("clip-title-edit").hidden) return; // a save is in flight: stay put
+      if (!$("rename-clip").hidden) $("rename-clip").focus();
+      return;
+    }
     if (!$("clip-context-menu").hidden) {
       ev.preventDefault();
       hideClipContextMenu();

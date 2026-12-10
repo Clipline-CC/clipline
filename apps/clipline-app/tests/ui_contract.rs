@@ -11332,7 +11332,7 @@ fn review_overflow_menu_is_an_accessible_disclosure_that_hides_with_the_attribut
         assert!(player.contains(required), "review-player.js must define {required}");
     }
     assert!(
-        main.contains("if (reviewMoreMenuOpen() && !ev.target.closest(\"#review-more\")) closeReviewMoreMenu();")
+        main.contains("if (reviewMoreMenuOpen() && !ev.target.closest(\"#review-more\")) closeReviewMoreMenu({ keepFocus: true });")
             && main.contains("closeReviewMoreMenu({ restoreFocus: true })"),
         "outside clicks dismiss the menu and keyboard dismissal returns focus to the toggle"
     );
@@ -11688,5 +11688,26 @@ fn bulk_selection_tracks_filters_and_favorite_runs_once_with_real_errors() {
     assert!(
         library.contains("$(\"error-detail\").textContent\n        || $(\"error\").textContent"),
         "the group picker shows the raw detail, not the generic toast line"
+    );
+}
+
+#[test]
+fn pointer_dismissal_and_rename_escape_do_not_steal_focus_or_close_the_clip() {
+    let main = main_js();
+    let player = review_js();
+    assert!(
+        main.contains("closeReviewMoreMenu({ keepFocus: true })")
+            && js_function_body(&player, "closeReviewMoreMenu").contains("!keepFocus &&"),
+        "clicking the video dismisses the overflow menu without returning focus to the toggle"
+    );
+    let escape = main
+        .split("if (ev.code === \"Escape\") {")
+        .nth(1)
+        .expect("escape block in the review key handler");
+    let rename = escape.find("closest(\"#clip-title-edit\")").expect("rename guard");
+    let context = escape.find("$(\"clip-context-menu\").hidden").expect("context menu guard");
+    assert!(
+        rename < context && escape[rename..context].contains("cancelClipRename();"),
+        "Escape inside the inline rename cancels the rename before anything else handles it"
     );
 }

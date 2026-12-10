@@ -135,13 +135,16 @@ function closeReviewTransientMenus() {
   hideMarkerTooltip();
 }
 
-function closeReviewMoreMenu({ restoreFocus = false } = {}) {
+// `keepFocus` is for pointer dismissals: a click elsewhere (the video) must not
+// drag focus back to the toggle, or the next Space would reopen the menu
+// instead of playing.
+function closeReviewMoreMenu({ restoreFocus = false, keepFocus = false } = {}) {
   const menu = $("review-more-menu");
   if (menu.hidden) return;
   const hadFocus = menu.contains(document.activeElement);
   menu.hidden = true;
   $("review-more-toggle").setAttribute("aria-expanded", "false");
-  if (restoreFocus || hadFocus) $("review-more-toggle").focus();
+  if (!keepFocus && (restoreFocus || hadFocus)) $("review-more-toggle").focus();
 }
 
 function onReviewMoreMenuKeydown(ev) {
