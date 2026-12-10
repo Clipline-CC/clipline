@@ -4,6 +4,30 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-10): Nightly `1.0.18` Published (`nightly-v1.0.18`); `1.0.17` failed
+
+- **Nightly `1.0.17` never published.** Its release `checks` job ([run 48485779818](https://github.com/Clipline-CC/clipline/actions/runs/48485779818)) failed seven log-tail tests with "Log file resolved outside the confirmed path". On the Blacksmith runner the temp path is an alias, and `open_verified` compared the handle's final path with the raw confirmed path. Sign and publish never ran, and the leftover build was cancelled. The `nightly-v1.0.17` tag stays at `5e46c5bc` and was not reused.
+- **Fix (PR #369):** `log_tail::unaliased_path` expands 8.3 short names with `GetLongPathNameW`, which substitutes entry names only and never link targets. It resolves only the drive root, so `subst` and mapped drives map to their targets. Two Devin findings were fixed in the same PR:
+  - Re-canonicalizing the whole path at open time would follow a parent directory swapped for a junction mid-open, so the full path is no longer re-resolved.
+  - `GetLongPathNameW` rejects paths past `MAX_PATH` without the long-path opt-in, so `windows::long_path_name` first rebuilds the path in `\\?\` form from its components.
+  - Tests cover the junction, a path past `MAX_PATH`, the 8.3 expansion, and the `\\?\` rebuild. A `subst` drive was checked locally with a temporary probe.
+- **Published Nightly `1.0.18`:**
+  - **Release commit:** `61aa5b1406494ffe8075d093d8ba3928251d4a75` on `develop` (PR #369)
+  - **Immutable tag:** `nightly-v1.0.18`
+  - **Rolling release:** https://github.com/Clipline-CC/clipline/releases/tag/nightly (published `2026-12-10T07:05:39Z`, prerelease, `targetCommitish` = the release commit)
+  - **Workflow:** **Nightly Release** ([run 48490548322](https://github.com/Clipline-CC/clipline/actions/runs/48490548322)) passed `checks`, `build`, `sign` (after `release-signing` approval), and `publish`, including `Verify public release bytes`.
+  - **Assets (exactly 7):**
+    - `Clipline_1.0.18_x64-setup.exe` (13,230,409 B) and its `.sig`
+    - `Clipline_1.0.18_x64-standalone-setup.exe` (384,394,455 B) and its `.sig`
+    - `latest.json` and `latest-standalone.json` (`1.0.18`, signed)
+    - `release-notes-1.0.18.md`
+  - **Content since `1.0.16`:**
+    - Flexible plugin platform P1a–P3.0 (PRs #362–#366)
+    - UI critique fixes (PR #367)
+    - The log-tail alias fix
+  - **WebView2:** the pin stays at `158.0.4370.61`, reviewed `2026-12-10`, next review due `2027-01-09`.
+- **Next Stable note (unchanged):** reconcile `main` (`17b2c14d`, one commit ahead of `develop`) before fast-forwarding it.
+
 ## Checkpoint (2026-12-09) — UI critique fixes, post-Slice-4 review rounds (`feat/ui-critique-fixes`)
 
 Neon reviewed the branch after Slice 4; two fix rounds and two follow-ups landed. Nothing is pushed or PR'd yet.
