@@ -7650,6 +7650,43 @@ fn trim_entry_range_keeps_minimum_length_ranges_at_the_clip_end_and_through_floa
 }
 
 #[test]
+fn trim_entry_with_bound_frames_from_the_playhead_then_applies_the_bound() {
+    let mut ctx = player_core_context();
+    fn entry(ctx: &mut Context, args: &str) -> String {
+        eval_json(ctx, &format!("PlayerCore.trimEntryWithBound({args})"))
+    }
+    // A remembered range far from the playhead must not be restored: I at 80 s
+    // starts a window at the playhead, not a 0.1 s sliver at the clip end of an
+    // off-screen range.
+    assert_eq!(
+        entry(&mut ctx, "{bound: 'in', duration: 120, playhead: 80, remembered: {start: 10, end: 20}}"),
+        r#"{"start":80,"end":90,"source":"playhead"}"#
+    );
+    assert_eq!(
+        entry(&mut ctx, "{bound: 'out', duration: 120, playhead: 80, remembered: {start: 10, end: 20}}"),
+        r#"{"start":70,"end":80,"source":"playhead"}"#
+    );
+    // Inside the remembered range the user's selection is kept and only the bound moves.
+    assert_eq!(
+        entry(&mut ctx, "{bound: 'in', duration: 120, playhead: 15, remembered: {start: 10, end: 20}}"),
+        r#"{"start":15,"end":20,"source":"remembered"}"#
+    );
+    assert_eq!(
+        entry(&mut ctx, "{bound: 'out', duration: 120, playhead: 15, remembered: {start: 10, end: 20}}"),
+        r#"{"start":10,"end":15,"source":"remembered"}"#
+    );
+    // No memory: the playhead window with the bound applied, clamped to the clip.
+    assert_eq!(
+        entry(&mut ctx, "{bound: 'in', duration: 120, playhead: 119, remembered: null}"),
+        r#"{"start":119,"end":120,"source":"playhead"}"#
+    );
+    assert_eq!(
+        entry(&mut ctx, "{bound: 'out', duration: 120, playhead: 2}"),
+        r#"{"start":0,"end":2,"source":"playhead"}"#
+    );
+}
+
+#[test]
 fn marker_clusters_group_markers_that_would_overlap_on_the_timeline() {
     let mut ctx = player_core_context();
     fn clusters(ctx: &mut Context, markers: &str, view: &str) -> String {

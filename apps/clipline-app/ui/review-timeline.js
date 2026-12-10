@@ -166,7 +166,9 @@ function forgetRememberedTrim() {
 }
 
 // `framing: "playhead"` skips marker framing (I/O keys start from where you are).
-function setSimpleTrimMode(active, { framing = "marker" } = {}) {
+// `bound: "in" | "out"` is the I/O key that opened Trim: that edge is set at the
+// playhead before the view zooms, so the window never lands away from it.
+function setSimpleTrimMode(active, { framing = "marker", bound = null } = {}) {
   endDrag({ resume: false });
   if (activeGroup()) {
     simpleTrimMode = false;
@@ -181,13 +183,21 @@ function setSimpleTrimMode(active, { framing = "marker" } = {}) {
   }
   if (simpleTrimMode && currentClip) {
     const dur = clipDuration();
-    const range = PlayerCore.trimEntryRange({
-      duration: dur,
-      playhead: reviewPlayheadTime(),
-      markers: framing === "marker" ? timelineMarkerData().timelineMarkers : [],
-      activeMarkerS: selectedGameEventTime,
-      remembered: rememberedTrim,
-    });
+    const markerFraming = framing === "marker";
+    const range = bound
+      ? PlayerCore.trimEntryWithBound({
+        bound,
+        duration: dur,
+        playhead: reviewPlayheadTime(),
+        remembered: rememberedTrim,
+      })
+      : PlayerCore.trimEntryRange({
+        duration: dur,
+        playhead: reviewPlayheadTime(),
+        markers: markerFraming ? timelineMarkerData().timelineMarkers : [],
+        activeMarkerS: markerFraming ? selectedGameEventTime : null,
+        remembered: rememberedTrim,
+      });
     setTrim(range.start, range.end);
     if (dur > 0) {
       noteViewActivity();

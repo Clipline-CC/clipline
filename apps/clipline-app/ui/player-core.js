@@ -714,6 +714,28 @@ const PlayerCore = (() => {
     return resolveTrim(start, Math.max(time, start + MIN_TRIM_GAP_S), duration);
   };
 
+  // Entering Trim from the I/O keys: frame from the playhead (a remembered range
+  // only counts while the playhead sits inside it, so I at 15 s inside a kept
+  // 10-20 s still trims 15-20), then apply the bound at the playhead. The
+  // result always contains the playhead edge, so the view can zoom to it.
+  const trimEntryWithBound = ({ bound, duration, playhead, remembered = null } = {}) => {
+    const dur = Number(duration);
+    if (!Number.isFinite(dur) || !(dur > 0)) return { start: 0, end: 0, source: "playhead" };
+    const here = Number.isFinite(Number(playhead)) ? clampTime(Number(playhead), dur) : 0;
+    const rStart = remembered ? Number(remembered.start) : NaN;
+    const rEnd = remembered ? Number(remembered.end) : NaN;
+    const inside = Number.isFinite(rStart) && Number.isFinite(rEnd)
+      && here >= rStart - TRIM_RANGE_EPSILON_S && here <= rEnd + TRIM_RANGE_EPSILON_S;
+    const base = trimEntryRange({
+      duration: dur,
+      playhead: here,
+      markers: [],
+      remembered: inside ? remembered : null,
+    });
+    const next = trimDrag(bound === "out" ? "out" : "in", here, base.start, base.end, dur);
+    return { ...next, source: base.source };
+  };
+
   // Slide the whole selection so its start lands at newStart, preserving its
   // length and clamping so it never runs past either end of the clip.
   const slideTrim = (start, end, newStart, duration) => {
@@ -4111,6 +4133,7 @@ const PlayerCore = (() => {
     resolveTrim,
     quickTrimRange,
     trimEntryRange,
+    trimEntryWithBound,
     markerTimeS,
     clusterTimelineMarkers,
     reviewClipMetaText,

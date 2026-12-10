@@ -2134,7 +2134,7 @@ fn review_player_owns_all_controls() {
         "general settings must expose and persist tray close/minimize/preview/update behavior"
     );
     assert!(
-        main_js().contains("function setSimpleTrimMode(active, { framing = \"marker\" } = {})")
+        main_js().contains("function setSimpleTrimMode(active, { framing = \"marker\", bound = null } = {})")
             && main_js().contains("function applyTimelineEditorPreference(")
             && main_js().contains("PlayerCore.trimEntryRange(")
             && styles_css().contains("#trim-mode-toggle.active"),
@@ -11348,7 +11348,8 @@ fn trim_mode_frames_the_marker_and_escape_leaves_it_before_closing_the_clip() {
 
     assert!(
         enter.contains("PlayerCore.trimEntryRange({")
-            && enter.contains("activeMarkerS: selectedGameEventTime")
+            && enter.contains("activeMarkerS: markerFraming ? selectedGameEventTime : null")
+            && enter.contains("PlayerCore.trimEntryWithBound({")
             && enter.contains("remembered: rememberedTrim")
             && enter.contains("rememberedTrim = "),
         "entering Trim frames the active marker or playhead and leaving remembers the range"
@@ -11358,8 +11359,9 @@ fn trim_mode_frames_the_marker_and_escape_leaves_it_before_closing_the_clip() {
         "the first Escape only leaves Trim mode; the next one closes the clip"
     );
     assert!(
-        main.contains("setSimpleTrimMode(true, { framing: \"playhead\" })"),
-        "the I/O keys frame the playhead, not the nearest marker"
+        main.contains("setSimpleTrimMode(true, { framing: \"playhead\", bound: \"in\" })")
+            && main.contains("setSimpleTrimMode(true, { framing: \"playhead\", bound: \"out\" })"),
+        "the I/O keys frame the playhead and apply their bound before zooming, not the nearest marker"
     );
     let review = review_js();
     for forgotten_in in ["openClip", "closeReview", "suspendReviewPlayback"] {

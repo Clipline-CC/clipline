@@ -1233,13 +1233,13 @@ document.addEventListener("keydown", (ev) => {
     case "seek-to-end": seekTo(clipDuration()); break;
     case "set-in":
       if (activeGroup()) break;
-      if (!simpleTrimMode) setSimpleTrimMode(true, { framing: "playhead" });
-      setTrim(reviewPlayheadTime(), trimEnd);
+      if (!simpleTrimMode) setSimpleTrimMode(true, { framing: "playhead", bound: "in" });
+      else setTrim(reviewPlayheadTime(), trimEnd);
       break;
     case "set-out":
       if (activeGroup()) break;
-      if (!simpleTrimMode) setSimpleTrimMode(true, { framing: "playhead" });
-      setTrim(trimStart, reviewPlayheadTime());
+      if (!simpleTrimMode) setSimpleTrimMode(true, { framing: "playhead", bound: "out" });
+      else setTrim(trimStart, reviewPlayheadTime());
       break;
     case "next-marker": jumpMarker(1); break;
     case "prev-marker": jumpMarker(-1); break;
