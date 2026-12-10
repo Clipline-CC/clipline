@@ -25,6 +25,32 @@ pub struct UploadClipCommandRequest {
     pub description: Option<String>,
     #[serde(default, rename = "audioTrackIds")]
     pub audio_track_ids: Option<Vec<String>>,
+    /// The account the user confirmed this upload for. An account switch
+    /// mid-batch must not send the rest of the batch to the new account.
+    #[serde(rename = "expectedAccount")]
+    pub expected_account: ExpectedCloudAccount,
+}
+
+/// The account identity `CloudCore.accountKey` is built from.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ExpectedCloudAccount {
+    #[serde(default)]
+    pub host_url: String,
+    #[serde(default)]
+    pub connected_user_id: Option<String>,
+    #[serde(default)]
+    pub credential_target: Option<String>,
+}
+
+impl ExpectedCloudAccount {
+    pub(crate) fn matches(&self, cloud: &CloudSettings) -> bool {
+        let same = |expected: &Option<String>, current: &Option<String>| {
+            expected.as_deref().unwrap_or_default() == current.as_deref().unwrap_or_default()
+        };
+        self.host_url == cloud.host_url
+            && same(&self.connected_user_id, &cloud.connected_user_id)
+            && same(&self.credential_target, &cloud.credential_target)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -183,6 +209,33 @@ pub(crate) enum MissingRemoteSyncAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upload_names_the_account_it_was_confirmed_for() {
+        let request: UploadClipCommandRequest = serde_json::from_value(serde_json::json!({
+            "path": "clip.mp4",
+            "expectedAccount": {
+                "host_url": "https://clips.example",
+                "connected_user_id": "alice",
+                "credential_target": "clipline/alice",
+            },
+        }))
+        .unwrap();
+        let account = |user: Option<&str>, target: Option<&str>| CloudSettings {
+            host_url: "https://clips.example".into(),
+            connected_user_id: user.map(Into::into),
+            credential_target: target.map(Into::into),
+            ..CloudSettings::default()
+        };
+        assert!(request.expected_account.matches(&account(Some("alice"), Some("clipline/alice"))));
+        assert!(!request.expected_account.matches(&account(Some("bob"), Some("clipline/bob"))));
+        assert!(!request.expected_account.matches(&account(None, None)));
+        assert!(
+            serde_json::from_value::<UploadClipCommandRequest>(serde_json::json!({ "path": "clip.mp4" }))
+                .is_err(),
+            "an upload without its confirmed account is refused"
+        );
+    }
 
     #[test]
     fn upload_progress_omits_absent_share_url() {

@@ -295,6 +295,16 @@ function cloudAccountKey() {
   return CloudCore.accountKey(cloudSettings());
 }
 
+/** The connected account, as an upload names the account it was confirmed for. */
+function cloudAccountIdentity() {
+  const cloud = cloudSettings();
+  return {
+    host_url: cloud.host_url || "",
+    connected_user_id: cloud.connected_user_id || null,
+    credential_target: cloud.credential_target || null,
+  };
+}
+
 function resetCloudClipsCache() {
   if (deckStatusAccountKey && deckStatusAccountKey !== cloudAccountKey()) setDeckStatus("");
   cloudClipsRequestGate.invalidate();
@@ -778,7 +788,10 @@ async function uploadClipToCloud(clip, request = {}) {
     syncUploadClipButton();
     return;
   }
-  const accountKey = cloudAccountKey();
+  // A batch confirmed for one account never continues on another.
+  const expectedAccount = request.expectedAccount || cloudAccountIdentity();
+  const accountKey = CloudCore.accountKey(expectedAccount);
+  if (accountKey !== cloudAccountKey()) return;
   setDeckStatus("Uploading to cloud…", { accountKey });
   setNotice("Cloud upload started", { transient: true });
   clearError();
@@ -792,6 +805,7 @@ async function uploadClipToCloud(clip, request = {}) {
         title: request.title || clipUploadDefaultTitle(clip),
         description: request.description || null,
         audioTrackIds: request.audioTrackIds || null,
+        expectedAccount,
       },
     });
     if (accountKey !== cloudAccountKey()) return;

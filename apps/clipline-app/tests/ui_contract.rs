@@ -11286,7 +11286,26 @@ fn bulk_bar_offers_organize_actions_with_delete_last() {
     let sync = js_function_body(&gallery, "syncBulkBar");
     assert!(sync.contains("upload.hidden = !cloudConnected()"), "Upload only while Cloud is connected");
     assert!(js_function_body(&gallery, "bulkToggleFavorite").contains("invoke(\"set_clip_favorite\""));
-    assert!(js_function_body(&gallery, "submitBulkUpload").contains("uploadClipToCloud(clip,"));
+    let bulk_upload = js_function_body(&gallery, "submitBulkUpload");
+    assert!(bulk_upload.contains("uploadClipToCloud(clip,"));
+    assert!(
+        bulk_upload.contains("audioTrackIds: clipAudioTracks(clip).length ? defaultAudioTrackIds(clip) : null"),
+        "bulk uploads keep each clip's saved Review audio selection"
+    );
+    assert!(
+        bulk_upload.contains("const expectedAccount = cloudAccountIdentity();")
+            && bulk_upload.contains("if (accountKey !== cloudAccountKey())")
+            && bulk_upload.contains("expectedAccount,"),
+        "a bulk upload stays bound to the account it was confirmed for"
+    );
+    let cloud = read_ui_js("cloud.js");
+    let upload = js_function_body(&cloud, "uploadClipToCloud");
+    assert!(
+        upload.contains("const expectedAccount = request.expectedAccount || cloudAccountIdentity();")
+            && upload.contains("if (accountKey !== cloudAccountKey()) return;\n  setDeckStatus")
+            && upload.contains("expectedAccount,\n      },"),
+        "every upload names the account it was confirmed for"
+    );
     let library = read_ui_js("library.js");
     assert!(js_function_body(&library, "submitGalleryGroupPicker").contains("invoke(\"add_to_group\""));
     assert!(js_function_body(&library, "submitGroupPicker").contains("if (groupPickerClips) return submitGalleryGroupPicker()"));

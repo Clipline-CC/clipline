@@ -42,6 +42,7 @@ pub async fn upload_clip_to_cloud<R: Runtime>(
 ) -> Result<CloudUploadResult, String> {
     let lookup_app = app.clone();
     let requested_path = request.path.clone();
+    let expected_account = request.expected_account.clone();
     let (target, media_root, cloud, command, meta, markers) =
         tauri::async_runtime::spawn_blocking(move || {
             let state = lookup_app.state::<RuntimeState>();
@@ -52,6 +53,12 @@ pub async fn upload_clip_to_cloud<R: Runtime>(
             let command = UploadCommandGuard::acquire(&cloud, &target)?;
             // An earlier command may have finished between the snapshot and acquisition.
             let cloud = state.with_cloud_account(&cloud, || state.settings().cloud)?;
+            if !expected_account.matches(&cloud) {
+                return Err(
+                    "the Cloud account changed after this upload was confirmed; the clip was not uploaded"
+                        .into(),
+                );
+            }
             let meta =
                 std::fs::metadata(&target).map_err(|e| format!("read clip metadata: {e}"))?;
             if meta.len() == 0 {
@@ -65,7 +72,7 @@ pub async fn upload_clip_to_cloud<R: Runtime>(
     let payload = upload_payload_for_audio_selection_from_path(
         &target,
         markers.as_ref(),
-        request.audio_track_ids.as_deref(),
+        upload_audio_track_ids(request.audio_track_ids.as_deref(), markers.as_ref()),
     )
     .await?;
     let id_path = target.clone();

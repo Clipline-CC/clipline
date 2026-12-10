@@ -166,10 +166,24 @@ function openBulkUploadDialog() {
 async function submitBulkUpload() {
   const clips = bulkUploadableClips(bulkSelectedClips());
   const visibility = $("bulk-upload-visibility").value;
+  // The whole batch goes to the account the user confirmed it for.
+  const expectedAccount = cloudAccountIdentity();
+  const accountKey = CloudCore.accountKey(expectedAccount);
   $("bulk-upload-dialog").close();
   exitSelectMode();
-  for (const clip of clips) {
-    await uploadClipToCloud(clip, { visibility, title: clipUploadDefaultTitle(clip) });
+  for (const [index, clip] of clips.entries()) {
+    if (accountKey !== cloudAccountKey()) {
+      const left = clips.length - index;
+      setNotice(`The Cloud account changed, so ${plural(left, "clip")} ${left === 1 ? "wasn’t" : "weren’t"} uploaded.`);
+      return;
+    }
+    await uploadClipToCloud(clip, {
+      visibility,
+      title: clipUploadDefaultTitle(clip),
+      // Each clip keeps the audio tracks chosen for it in Review.
+      audioTrackIds: clipAudioTracks(clip).length ? defaultAudioTrackIds(clip) : null,
+      expectedAccount,
+    });
   }
 }
 
