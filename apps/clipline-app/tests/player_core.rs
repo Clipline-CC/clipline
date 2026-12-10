@@ -1912,6 +1912,41 @@ fn bookmark_markers_drop_unusable_offsets_and_duplicates() {
 }
 
 #[test]
+fn markers_without_a_real_numeric_time_never_become_phantoms_at_zero() {
+    let mut ctx = player_core_context();
+    // `Number(null)` and `Number("")` are 0: those markers must be dropped, not planted at 0 s.
+    assert_eq!(
+        eval_json(
+            &mut ctx,
+            "PlayerCore.bookmarkMarkers([{ t_s: null }, { t_s: '' }, { t_s: '4' }, { t_s: 2 }]).map(m => m.t_s)"
+        ),
+        "[2]"
+    );
+    assert_eq!(
+        eval_json(
+            &mut ctx,
+            "PlayerCore.pluginReviewMarkers({ markers: [{ id: 'a', t_s: null }, { id: 'b', t_s: '' }, { id: 'c', t_s: '7' }, { id: 'd', t_s: 5 }] }).map(m => m.id + '@' + m.t_s)"
+        ),
+        r#"["d@5"]"#
+    );
+    assert_eq!(
+        eval_json(
+            &mut ctx,
+            "PlayerCore.clusterTimelineMarkers([{ t_s: null }, { t_s: '' }, { t_s: 10 }], { view: { start: 0, span: 60 }, widthPx: 600 }).map(c => c.t_s)"
+        ),
+        "[10]"
+    );
+    // A null-timed marker next to the playhead is not an anchor for a new trim.
+    assert_eq!(
+        eval_json(
+            &mut ctx,
+            "PlayerCore.trimEntryRange({ duration: 120, playhead: 1, markers: [{ t_s: null }, { t_s: '' }] }).source"
+        ),
+        r#""playhead""#
+    );
+}
+
+#[test]
 fn review_marker_filters_honor_profile_declared_categories() {
     // A future supported game (CS2-shaped) whose kind names player-core has no
     // built-in knowledge of: its profile's marker_kinds categories alone must

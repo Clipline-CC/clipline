@@ -123,8 +123,8 @@ function clipPreviewTicks(clip, markers) {
     && clip.plugin_summary
     && Array.isArray(clip.plugin_summary.ticks)
     ? clip.plugin_summary.ticks
-      .filter((t) => t && Number.isFinite(Number(t.t_s)))
-      .map((t) => ({ t_s: Number(t.t_s), category: t.category || "info", pluginMarker: true }))
+      .filter((t) => Number.isFinite(PlayerCore.markerTimeS(t)))
+      .map((t) => ({ t_s: t.t_s, category: t.category || "info", pluginMarker: true }))
     : [];
   if (!summaryTicks.length) return markers;
   return markers.length ? [...markers, ...summaryTicks] : summaryTicks;

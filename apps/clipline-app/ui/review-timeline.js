@@ -670,11 +670,13 @@ function renderMarkers() {
       marker.setAttribute("aria-label", `${cluster.count} events at ${fmtDur(cluster.t_s)}: ${tooltipLines.join(", ")}`);
     } else {
       // A bookmark has no actor or victim to describe — only when it happened.
+      // Format the cluster's time: a marker with a malformed `t_s` must not throw here.
+      const at = `${cluster.t_s.toFixed(1)}s`;
       marker.setAttribute("aria-label", PlayerCore.isBookmarkMarker(m)
-        ? `Bookmark @ ${m.t_s.toFixed(1)}s`
+        ? `Bookmark @ ${at}`
         : m.pluginMarker
-          ? `${m.label || m.kind}${m.actor ? " — " + m.actor : ""}${m.victim ? " → " + m.victim : ""} @ ${m.t_s.toFixed(1)}s`
-          : `${m.kind}${m.subtype ? ` (${m.subtype})` : ""} — ${m.actor}${m.victim ? " → " + m.victim : ""} @ ${m.t_s.toFixed(1)}s`);
+          ? `${m.label || m.kind}${m.actor ? " — " + m.actor : ""}${m.victim ? " → " + m.victim : ""} @ ${at}`
+          : `${m.kind}${m.subtype ? ` (${m.subtype})` : ""} — ${m.actor}${m.victim ? " → " + m.victim : ""} @ ${at}`);
     }
 
     const glyph = document.createElement("span");

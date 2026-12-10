@@ -5,6 +5,11 @@ const PlayerCore = (() => {
   const MIN_TRIM_GAP_S = 0.1;
   // Float slack when comparing trim spans against MIN_TRIM_GAP_S (1.2 - 1.1 < 0.1).
   const TRIM_RANGE_EPSILON_S = 1e-6;
+
+  // A marker's time only when it really is a finite number. `Number(null)` and
+  // `Number("")` are 0, which would plant a phantom marker at the clip start.
+  const markerTimeS = (marker) =>
+    marker && typeof marker.t_s === "number" && Number.isFinite(marker.t_s) ? marker.t_s : NaN;
   const MARKER_EPSILON_S = 0.05;
   const OVERLAY_HIDE_MS = 2000;
   // The most you can zoom the edit timeline in: the visible window never shrinks
@@ -680,7 +685,7 @@ const PlayerCore = (() => {
     if (anchor === null) {
       let best = Infinity;
       for (const marker of Array.isArray(markers) ? markers : []) {
-        const t = marker ? Number(marker.t_s) : NaN;
+        const t = markerTimeS(marker);
         if (!Number.isFinite(t)) continue;
         const distance = Math.abs(t - here);
         if (distance <= TRIM_NEAR_MARKER_S && distance < best) {
@@ -764,8 +769,8 @@ const PlayerCore = (() => {
     if (!span) return [];
     const pxPerSecond = widthPx > 0 ? widthPx / span : 0;
     const visible = (Array.isArray(markers) ? markers : [])
-      .filter((m) => m && Number.isFinite(Number(m.t_s)))
-      .map((marker, index) => ({ marker, index, t: Number(marker.t_s) }))
+      .filter((m) => Number.isFinite(markerTimeS(m)))
+      .map((marker, index) => ({ marker, index, t: markerTimeS(marker) }))
       .filter(({ t }) => {
         const percent = percentForView(t, start, span);
         return percent >= -2 && percent <= 102;
@@ -1987,7 +1992,7 @@ const PlayerCore = (() => {
     const kinds = pluginDataV1.kinds && typeof pluginDataV1.kinds === "object" ? pluginDataV1.kinds : {};
     const out = [];
     for (const m of pluginDataV1.markers) {
-      if (!m || !Number.isFinite(Number(m.t_s))) continue;
+      if (!Number.isFinite(markerTimeS(m))) continue;
       const kindId = String(m.kind || "info");
       const kindDef = ownObjectValue(kinds, kindId) || {};
       const category = typeof kindDef.category === "string" && ownObjectValue(DEFAULT_MARKER_CATEGORIES, kindDef.category)
@@ -2001,7 +2006,7 @@ const PlayerCore = (() => {
         || kindId;
       out.push({
         id: String(m.id || ""),
-        t_s: Number(m.t_s),
+        t_s: m.t_s,
         kind: kindId,
         category,
         label,
@@ -2563,10 +2568,9 @@ const PlayerCore = (() => {
     const seen = new Set();
     const out = [];
     for (const bookmark of Array.isArray(bookmarks) ? bookmarks : []) {
-      // Guard the object first: Number(null) is 0, which would plant a phantom
-      // bookmark at the very start of the clip.
-      if (!bookmark || typeof bookmark !== "object") continue;
-      const t_s = Number(bookmark.t_s);
+      // Only a real number is a time: Number(null) and Number("") are 0, which
+      // would plant a phantom bookmark at the very start of the clip.
+      const t_s = markerTimeS(bookmark);
       if (!Number.isFinite(t_s) || t_s < 0 || seen.has(t_s)) continue;
       seen.add(t_s);
       out.push({ t_s, kind: BOOKMARK_KIND });
@@ -4107,6 +4111,7 @@ const PlayerCore = (() => {
     resolveTrim,
     quickTrimRange,
     trimEntryRange,
+    markerTimeS,
     clusterTimelineMarkers,
     reviewClipMetaText,
     exportSuccessText,
