@@ -331,3 +331,39 @@ fn selection_is_pruned_to_the_clips_that_still_match() {
     assert_eq!(eval(&mut ctx, "GalleryWindowCore.pruneSelection(new Map(), [])"), "0");
     assert_eq!(eval(&mut ctx, "GalleryWindowCore.pruneSelection(null, [])"), "0");
 }
+
+// The header counts clips (a group's members count individually) while the page
+// window slices gallery cards (a group is one card). The visible pagination label
+// therefore states only the page, and the range is named with its unit.
+#[test]
+fn page_label_shows_only_the_page_and_names_the_unit_of_the_range() {
+    let mut ctx = context();
+    let local = "GalleryWindowCore.pageLabel(GalleryWindowCore.pageInfo({ page: 0, pageSize: 60 }, 115), 'card')";
+    assert_eq!(eval(&mut ctx, &format!("{local}.text")), "Page 1 of 2");
+    assert_eq!(
+        eval(&mut ctx, &format!("{local}.detail")),
+        "Showing cards 1\u{2013}60 of 115 \u{b7} a group is one card"
+    );
+    let last = "GalleryWindowCore.pageLabel(GalleryWindowCore.pageInfo({ page: 1, pageSize: 60 }, 115), 'card')";
+    assert_eq!(eval(&mut ctx, &format!("{last}.text")), "Page 2 of 2");
+    assert_eq!(
+        eval(&mut ctx, &format!("{last}.detail")),
+        "Showing cards 61\u{2013}115 of 115 \u{b7} a group is one card"
+    );
+    // Cloud entries are plain clips, one per card: no group caveat.
+    let cloud = "GalleryWindowCore.pageLabel(GalleryWindowCore.pageInfo({ page: 0, pageSize: 60 }, 130), 'clip')";
+    assert_eq!(eval(&mut ctx, &format!("{cloud}.text")), "Page 1 of 3");
+    assert_eq!(
+        eval(&mut ctx, &format!("{cloud}.detail")),
+        "Showing clips 1\u{2013}60 of 130"
+    );
+    // A single card or clip reads in the singular; no pages means no label.
+    assert_eq!(
+        eval(&mut ctx, "GalleryWindowCore.pageLabel(GalleryWindowCore.pageInfo({ page: 0, pageSize: 1 }, 2), 'clip').detail"),
+        "Showing clip 1 of 2"
+    );
+    assert_eq!(
+        eval(&mut ctx, "JSON.stringify(GalleryWindowCore.pageLabel(GalleryWindowCore.pageInfo({ page: 0, pageSize: 60 }, 0), 'card'))"),
+        r#"{"text":"","detail":""}"#
+    );
+}

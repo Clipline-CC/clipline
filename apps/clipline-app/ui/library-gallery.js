@@ -608,7 +608,9 @@ function groupedGalleryIdentity(
   ]);
 }
 
-function syncGalleryPagination(info) {
+// `unit` names what the window slices: "card" locally (a group is one card, so
+// the range can differ from the clip count in the header), "clip" for Cloud.
+function syncGalleryPagination(info, unit = "card") {
   const pagination = $("gallery-pagination");
   if (!pagination) return;
   const page = info || {
@@ -624,9 +626,14 @@ function syncGalleryPagination(info) {
   pagination.hidden = page.pageCount <= 1;
   $("gallery-page-prev").disabled = !page.hasPrevious;
   $("gallery-page-next").disabled = !page.hasNext;
-  $("gallery-page-label").textContent = page.pageCount
-    ? `${page.start + 1}\u2013${page.end} of ${page.total} \u00b7 page ${page.page + 1} of ${page.pageCount}`
-    : "";
+  const label = GalleryWindowCore.pageLabel(page, unit);
+  const labelEl = $("gallery-page-label");
+  labelEl.textContent = label.text;
+  labelEl.title = label.detail;
+  pagination.setAttribute(
+    "aria-label",
+    label.detail ? `Library pages. ${label.detail}` : "Library pages",
+  );
 }
 
 function changeGalleryPage(delta) {
@@ -789,9 +796,14 @@ function renderClips() {
   const page = GalleryWindowCore.windowGroups(groups, galleryPageState);
   syncGalleryPagination(page);
   const visibleClips = GalleryWindowCore.countLocalClips(filtered, matchingGroups);
+  // The header counts clips (group members individually); the pagination bar
+  // counts cards. The tooltip names the unit so the two never read as a conflict.
   $("gallery-count").textContent = galleryFilters.kind === "group"
     ? `${libraryGroups.length} of ${allLibraryGroups.length} group${allLibraryGroups.length === 1 ? "" : "s"}`
     : totalClips ? `${visibleClips} of ${totalClips}` : "";
+  $("gallery-count").title = galleryFilters.kind === "group" || !totalClips
+    ? ""
+    : `Showing ${plural(visibleClips, "clip")} of ${totalClips}`;
   if (!clipsCache.length) {
     const empty = document.createElement("div");
     empty.className = "gallery-empty";
@@ -862,9 +874,12 @@ function renderCloudClips() {
     total: filtered.length,
   });
   const page = GalleryWindowCore.windowItems(filtered, galleryPageState);
-  syncGalleryPagination(page);
+  syncGalleryPagination(page, "clip");
   $("gallery-count").textContent = entries.length
     ? `${filtered.length} of ${entries.length}`
+    : "";
+  $("gallery-count").title = entries.length
+    ? `Showing ${plural(filtered.length, "clip")} of ${entries.length}`
     : "";
   if (cloudClipsLoading && !entries.length) {
     const empty = document.createElement("div");

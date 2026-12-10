@@ -220,11 +220,28 @@ var GalleryWindowCore = (() => {
       .startsWith("windows blocked ffmpeg");
   };
 
+  // The pagination label counts gallery cards (a group is one card), while the
+  // header counts clips. So the visible text states only the page, and the range
+  // lives in `detail` (tooltip / accessible name) with its unit spelled out.
+  // `unit` is "card" for the local gallery and "clip" for cloud entries.
+  const pageLabel = (info, unit = "card") => {
+    if (!info || !info.pageCount) return { text: "", detail: "" };
+    const first = info.start + 1;
+    const range = first === info.end ? String(first) : `${first}–${info.end}`;
+    const noun = first === info.end ? unit : `${unit}s`;
+    const note = unit === "card" ? " · a group is one card" : "";
+    return {
+      text: `Page ${info.page + 1} of ${info.pageCount}`,
+      detail: `Showing ${noun} ${range} of ${info.total}${note}`,
+    };
+  };
+
   const countLocalClips = (ungrouped, groups) =>
     ungrouped.length + groups.reduce((count, group) => count + group.members.length, 0);
 
   return Object.freeze({
     countLocalClips,
+    pageLabel,
     DEFAULT_PAGE_SIZE,
     initialState,
     updateState,

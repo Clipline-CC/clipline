@@ -5250,6 +5250,25 @@ fn gallery_renders_one_bounded_page_for_local_and_cloud_sources() {
             && cloud.contains("for (const entry of page.items)"),
         "cloud rendering must only create cards from the current page"
     );
+    // One unit per number: the header counts clips, the page window counts cards
+    // (a group is one card). The pagination bar shows only "Page N of M"; the
+    // range and its unit live in the tooltip / accessible name, and the header
+    // count's tooltip names clips, so the two never read as a disagreement.
+    let pagination = js_function_body(&library, "syncGalleryPagination");
+    assert!(
+        pagination.contains("GalleryWindowCore.pageLabel(page, unit)")
+            && pagination.contains("labelEl.title = label.detail")
+            && pagination.contains("pagination.setAttribute(")
+            && !pagination.contains("page.start + 1"),
+        "pagination must show only the page and name the range's unit in its tooltip and aria-label"
+    );
+    assert!(
+        local.contains("syncGalleryPagination(page);")
+            && cloud.contains("syncGalleryPagination(page, \"clip\");")
+            && local.contains("$(\"gallery-count\").title")
+            && cloud.contains("$(\"gallery-count\").title"),
+        "local pages are cards, cloud pages are clips, and both header counts name their unit"
+    );
     assert!(
         library.contains("GalleryWindowCore.updateState(galleryPageState")
             && library.contains("function groupedGalleryIdentity(")
