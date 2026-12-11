@@ -1484,3 +1484,66 @@ fn authenticode_signing_has_one_pinned_timestamped_and_verified_entry_point() {
     assert!(ci.contains(r".\scripts\tests\test-authenticode-verify.ps1"));
     assert!(!ci.contains("environment: release-signing") && !ci.contains("id-token"));
 }
+
+#[test]
+fn ffmpeg_upstream_record_pins_the_unmodified_btbn_build() {
+    let root = workspace_root();
+    let read_json = |name: &str| -> serde_json::Value {
+        serde_json::from_str(
+            &fs::read_to_string(root.join("apps/clipline-app").join(name))
+                .unwrap_or_else(|e| panic!("read {name}: {e}")),
+        )
+        .unwrap_or_else(|e| panic!("parse {name}: {e}"))
+    };
+    let upstream = read_json("ffmpeg-upstream.json");
+    let manifest = read_json("ffmpeg-runtime.json");
+
+    assert_eq!(upstream["schema_version"].as_u64(), Some(1));
+    assert_eq!(upstream["provider"], "BtbN/FFmpeg-Builds");
+    let tag = upstream["release_tag"].as_str().expect("upstream release tag");
+    let url = upstream["archive_url"].as_str().expect("upstream archive URL");
+    assert!(url.starts_with(&format!(
+        "https://github.com/BtbN/FFmpeg-Builds/releases/download/{tag}/"
+    )));
+    assert!(upstream["archive_name"]
+        .as_str()
+        .is_some_and(|name| name.ends_with("win64-lgpl-shared-8.1.zip") && url.ends_with(name)));
+    assert_eq!(upstream["builds_repository"], "https://github.com/BtbN/FFmpeg-Builds");
+    assert_eq!(upstream["ffmpeg_repository"], "https://github.com/FFmpeg/FFmpeg");
+    let is_full_sha = |value: &serde_json::Value| {
+        value.as_str().is_some_and(|sha| {
+            sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    };
+    assert!(is_full_sha(&upstream["builds_commit"]), "pin the FFmpeg-Builds revision");
+    assert!(is_full_sha(&upstream["ffmpeg_commit"]), "pin the FFmpeg source revision");
+    let ffmpeg_commit = upstream["ffmpeg_commit"].as_str().unwrap();
+    assert!(manifest["ffmpeg_source_url"]
+        .as_str()
+        .is_some_and(|source| source.ends_with(&ffmpeg_commit[..10])));
+    let files = upstream["files"].as_array().expect("upstream files");
+    assert_eq!(files.len(), 9);
+    for name in ["LICENSE.txt", "ffmpeg.exe"] {
+        assert!(files.iter().any(|file| file["staged_name"] == name));
+    }
+
+    // Until the switch to the re-signed runtime, the managed manifest is this
+    // upstream build byte-for-byte, so every shared field must agree.
+    if manifest["provider"] == upstream["provider"] {
+        for field in [
+            "release_tag",
+            "published_at",
+            "archive_name",
+            "archive_url",
+            "archive_sha256",
+            "archive_size",
+            "archive_root",
+            "version_line",
+            "required_configuration",
+            "forbidden_configuration",
+        ] {
+            assert_eq!(upstream[field], manifest[field], "upstream {field}");
+        }
+        assert_eq!(upstream["files"], manifest["allowed_files"]);
+    }
+}
