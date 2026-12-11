@@ -126,6 +126,9 @@ foreach ($file in $manifestFiles) {
   }
 }
 
+# Tauri can inherit a PowerShell 7 module path while launching Windows PowerShell 5.
+# Load the matching inbox module rather than relying on module discovery.
+Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1"
 # Verify the publisher and timestamp of every executable and library before probing FFmpeg.
 $signer = Join-Path $PSScriptRoot 'sign-authenticode.ps1'
 foreach ($entry in $resourceEntries) {

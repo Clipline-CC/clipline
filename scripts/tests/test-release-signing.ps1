@@ -3,13 +3,55 @@ param([string]$SignatureVerifier)
 $ErrorActionPreference = 'Stop'
 $workspace = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $workflow = Get-Content -LiteralPath "$workspace/.github/workflows/_sign-release.yml" -Raw
-$scripts = @([regex]::Matches($workflow, '(?m)^        run: \|\r?\n((?:          .*\r?\n|\r?\n)+)') | ForEach-Object {
-    [scriptblock]::Create([regex]::Replace($_.Groups[1].Value, '(?m)^          ', ''))
-})
-if ($scripts.Count -ne 2) { throw 'Expected validation and signing scripts.' }
+# Exercise the exact key-bearing step independently, without Azure credentials.
+$step = ($workflow -split '(?m)^      - name: ' | Where-Object { $_.StartsWith('Sign updater artifacts') })
+if (!$step) { throw 'Missing updater signing step.' }
+$run = [regex]::Match($step, '(?m)^        run: \|\r?\n((?:          .*\r?\n|\r?\n)+)')
+if (!$run.Success) { throw 'Missing updater signing commands.' }
+$sign = [scriptblock]::Create([regex]::Replace($run.Groups[1].Value, '(?m)^          ', ''))
+$cli = & "$workspace/scripts/install-pinned-tauri-cli.ps1" | ConvertFrom-Json
+$env:RELEASE_SIGNER = Join-Path $cli.cargo_tauri_directory 'cargo-tauri.exe'
 $version = (Get-Content "$workspace/apps/clipline-app/tauri.conf.json" -Raw | ConvertFrom-Json).version
 $commit = git -C $workspace rev-parse HEAD
 $root = Join-Path $workspace "target/signing-test-$([Guid]::NewGuid().ToString('N'))"
+
+# Exercise Tauri's callback with a local stand-in for the Azure process. No
+# production bypass switch, certificate or signing identity is needed.
+$fixture = Join-Path $root 'callback'
+New-Item -ItemType Directory -Path "$fixture/scripts", "$fixture/unsigned", "$fixture/target/release" | Out-Null
+Copy-Item "$workspace/scripts/sign-bundle-file.ps1" "$fixture/scripts/"
+Set-Content "$fixture/scripts/sign-authenticode.ps1" 'param($Path) Add-Content -LiteralPath $Path -Value "signed"'
+$hook = "$fixture/scripts/sign-bundle-file.ps1"
+$app = "$fixture/clipline-app.exe"
+$env:CLIPLINE_BUNDLE_VARIANT = 'regular'
+Set-Content "$fixture/unsigned/regular.exe" 'app __TAURI_BUNDLE_TYPE_VAR_UNK'
+Set-Content $app 'other __TAURI_BUNDLE_TYPE_VAR_NSS'
+$rejected = $false
+try { & $hook $app } catch { $rejected = $_.Exception.Message -like 'Wrong unsigned input*' }
+if (!$rejected) { throw 'Callback signed the wrong app variant.' }
+Set-Content $app 'app __TAURI_BUNDLE_TYPE_VAR_NSS'
+& $hook $app
+$receipt = (Get-Content "$fixture/target/release/regular-regular.exe.sha256" -Raw).Trim()
+if ($receipt -ne (Get-FileHash $app).Hash -or !(Select-String -Path $app -Pattern 'signed')) {
+    throw 'Callback must record the signed app after the NSIS marker patch.'
+}
+Set-Content "$fixture/NSISdl.dll" 'plugin'
+Set-Content "$fixture/nsExec.dll" 'unexpected plugin'
+$rejected = $false
+try { & $hook "$fixture/NSISdl.dll" } catch { $rejected = $_.Exception.Message -like 'Unexpected NSIS*' }
+if (!$rejected) { throw 'Callback accepted the wrong nsExec plugin.' }
+
+$plugins = New-Item -ItemType Directory "$fixture/target/.tauri/NSIS/Plugins/x86-unicode" -Force
+Set-Content "$fixture/System.dll" 'plugin'
+& $hook "$fixture/System.dll"
+if (!(Select-String -Path "$plugins/System.dll" -Pattern 'signed')) {
+    throw 'makensis would load the unsigned plugin.'
+}
+New-Item -ItemType Directory "$fixture/wv2" | Out-Null
+Set-Content "$fixture/wv2/vendor.dll" 'pinned'
+$rejected = $false
+try { & $hook "$fixture/wv2/vendor.dll" } catch { $rejected = $_.Exception.Message -like '*pinned runtime*' }
+if (!$rejected) { throw 'Callback accepted a pinned runtime for signing.' }
 
 foreach ($channel in @('nightly', 'stable')) {
     $directory = Join-Path $root $channel
@@ -21,29 +63,25 @@ foreach ($channel in @('nightly', 'stable')) {
     $env:GITHUB_REF_NAME = if ($channel -eq 'nightly') { "nightly-v$version" } else { "v$version" }
     $env:GITHUB_REPOSITORY = 'Clipline-CC/clipline'
     $env:RUNNER_TEMP = "$directory/temp"
-    $env:GITHUB_ENV = "$directory/environment.txt"
-    & "$workspace/scripts/prepare-nightly-assets.ps1" -Tag $env:GITHUB_REF_NAME -Commit $commit `
-        -Channel $channel -Unsigned -ReleaseDirectory ([IO.Path]::GetRelativePath($workspace, "$directory/dist")) `
-        -NotesPath "$directory/notes.md"
+    $env:RELEASE_VERSION = $version
     Push-Location $directory
     try {
-        & $scripts[0]
-        $env:RELEASE_SIGNER = (Get-Content $env:GITHUB_ENV | Where-Object { $_.StartsWith('RELEASE_SIGNER=') }).Substring(15)
         $key = "$directory/throwaway.key"
         & $env:RELEASE_SIGNER signer generate --ci -p '' -w $key *> $null
         if ($LASTEXITCODE -ne 0) { throw 'Throwaway key generation failed.' }
         $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content -LiteralPath $key -Raw).Trim()
         $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''
-        $manifestPath = 'dist/latest.json'
-        $original = Get-Content -LiteralPath $manifestPath -Raw
-        $invalid = $original | ConvertFrom-Json
-        $invalid.platforms.'windows-x86_64'.signature = 'unexpected'
-        $invalid | ConvertTo-Json -Depth 6 | Set-Content $manifestPath
+        $stale = "dist/Clipline_${version}_x64-setup.exe.sig"
+        Set-Content $stale 'stale'
         $rejected = $false
-        try { & $scripts[0] } catch { $rejected = $true }
-        if (-not $rejected) { throw 'Signing accepted an already-signed manifest.' }
-        Set-Content $manifestPath $original
-        & $scripts[1] *> $null
+        try { & $sign *> $null } catch { $rejected = $_.Exception.Message -like '*unexpected*' }
+        if (!$rejected) { throw 'Updater signing accepted an unexpected sidecar.' }
+        Remove-Item -LiteralPath $stale
+        & $sign *> $null
+        & "$workspace/scripts/prepare-nightly-assets.ps1" -Tag $env:GITHUB_REF_NAME -Commit $commit `
+            -Channel $channel -ReleaseDirectory ([IO.Path]::GetRelativePath($workspace, "$directory/dist")) `
+            -NotesPath "$directory/notes.md"
+        if (@(Get-ChildItem dist -File).Count -ne 7) { throw 'Expected seven assets.' }
         $publicText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((Get-Content "$key.pub" -Raw).Trim()))
         $publicKey = @($publicText -split '\r?\n' | Where-Object { $_ -and -not $_.StartsWith('untrusted comment:') })[0]
         foreach ($manifestName in @('latest.json', 'latest-standalone.json')) {
@@ -61,4 +99,4 @@ foreach ($channel in @('nightly', 'stable')) {
         Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
     }
 }
-Write-Host 'Nightly and Stable artifact-only signing checks passed with throwaway keys.'
+Write-Host 'Nightly and Stable updater signing checks passed with throwaway keys.'

@@ -1,8 +1,11 @@
-name: Sign verified release artifacts
+name: Bundle and sign Windows release
 
 on:
   workflow_call:
     inputs:
+      unsigned_id:
+        required: true
+        type: string
       channel:
         required: true
         type: string
@@ -19,47 +22,83 @@ jobs:
   sign:
     runs-on: windows-latest
     environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
     env:
       RELEASE_CHANNEL: ${{ inputs.channel }}
     steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # An empty ID would make download-artifact fetch every artifact from the run.
+      - name: Require the build job's artifact ID
+        shell: pwsh
+        env:
+          UNSIGNED_ID: ${{ inputs.unsigned_id }}
+        run: |
+          if ($env:UNSIGNED_ID -notmatch '^[1-9][0-9]*$') { throw 'Missing or invalid build artifact ID.' }
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: clipline-${{ inputs.channel }}-unsigned-${{ github.sha }}
-          path: dist
+          artifact-ids: ${{ inputs.unsigned_id }}
+          merge-multiple: true
+          path: unsigned
 
-      - name: Validate unsigned release and install pinned signer
+      - name: Verify runtime inputs and install pinned Tauri CLI
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:RELEASE_CHANNEL -cnotin @('nightly', 'stable')) { throw 'Invalid release channel.' }
-          $prefix = if ($env:RELEASE_CHANNEL -eq 'nightly') { 'nightly-v' } else { 'v' }
-          if ($env:GITHUB_REF_NAME -cnotmatch "^${prefix}(\d+\.\d+\.\d+)$") { throw 'Invalid release tag.' }
-          $version = $Matches[1]
-          $names = @("Clipline_${version}_x64-setup.exe", "Clipline_${version}_x64-standalone-setup.exe")
-          $expected = @($names) + @('latest.json', 'latest-standalone.json', "release-notes-$version.md")
-          $actual = @(Get-ChildItem -LiteralPath dist -Force -Recurse)
-          if ($actual.Count -ne 5 -or @($actual | Where-Object { $_.PSIsContainer -or $_.Length -eq 0 }).Count -ne 0 -or
-              @(Compare-Object $expected @($actual.Name)).Count -ne 0) { throw 'Unexpected unsigned release assets.' }
-          $assetTag = if ($env:RELEASE_CHANNEL -eq 'nightly') { 'nightly' } else { $env:GITHUB_REF_NAME }
-          for ($i = 0; $i -lt 2; $i++) {
-            $manifestName = @('latest.json', 'latest-standalone.json')[$i]
-            $manifest = Get-Content -LiteralPath "dist/$manifestName" -Raw | ConvertFrom-Json
-            $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$assetTag/$($names[$i])"
-            if ($manifest.version -cne $version -or $manifest.platforms.'windows-x86_64'.url -cne $url -or
-                $manifest.platforms.'windows-x86_64'.signature -cne '') { throw 'Unsigned manifest mismatch.' }
-          }
-          $archive = Join-Path $env:RUNNER_TEMP 'cargo-tauri.zip'
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.11.2/cargo-tauri-x86_64-pc-windows-msvc.zip' -OutFile $archive
-          if ((Get-Item -LiteralPath $archive).Length -ne 7414116 -or
-              (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne
-              'b6844470bcbf1da6e5dbf01990ae317d4d7969171628bb8badbdbff2e3d06d23') { throw 'Pinned signer mismatch.' }
-          $destination = Join-Path $env:RUNNER_TEMP 'signer'
-          Expand-Archive -LiteralPath $archive -DestinationPath $destination
-          $signer = @(Get-ChildItem -LiteralPath $destination -Recurse -Filter cargo-tauri.exe -File)
-          if ($signer.Count -ne 1) { throw 'Expected one pinned signer.' }
-          "RELEASE_SIGNER=$($signer[0].FullName)" >> $env:GITHUB_ENV
+          .\scripts\prepare-release-bundle.ps1 -Channel $env:RELEASE_CHANNEL
+          $cli = .\scripts\install-pinned-tauri-cli.ps1 | ConvertFrom-Json
+          "RELEASE_SIGNER=$($cli.cargo_tauri_directory)/cargo-tauri.exe" >> $env:GITHUB_ENV
 
-      - name: Sign installers and fill updater signatures
+      - name: Authenticate for regular bundle
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Bundle and sign regular installer
+        shell: pwsh
+        env:
+          ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+        run: .\scripts\build-release-bundle.ps1 -Variant regular
+
+      - name: Log out after regular bundle
+        if: always()
+        shell: pwsh
+        run: az logout
+
+      - name: Authenticate for standalone bundle
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Bundle and sign standalone installer
+        shell: pwsh
+        env:
+          ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+        run: .\scripts\build-release-bundle.ps1 -Variant standalone
+
+      - name: Log out after standalone bundle
+        if: always()
+        shell: pwsh
+        run: az logout
+
+      - name: Verify Authenticode signatures and extracted payloads
+        shell: pwsh
+        run: .\scripts\verify-release-bundle.ps1
+
+      - name: Sign updater artifacts
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -67,17 +106,24 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) { throw 'Protected signing key is missing.' }
-          foreach ($manifestName in @('latest.json', 'latest-standalone.json')) {
-            $path = "dist/$manifestName"
-            $manifest = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
-            $installer = "dist/$([Uri]::UnescapeDataString(([Uri]$manifest.platforms.'windows-x86_64'.url).Segments[-1]))"
+          $base = "Clipline_$($env:RELEASE_VERSION)_x64"
+          $names = @("$base-setup.exe", "$base-standalone-setup.exe")
+          $actual = @(Get-ChildItem -LiteralPath dist -Force)
+          if ($actual.Count -ne 2 -or @($actual | Where-Object { $_.PSIsContainer -or !$_.Length }).Count -or
+              (Compare-Object $names @($actual.Name) -CaseSensitive)) { throw 'Unexpected updater inputs.' }
+          foreach ($name in $names) {
+            $installer = "dist/$name"
             & $env:RELEASE_SIGNER signer sign -p "$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD" $installer
-            if ($LASTEXITCODE -ne 0) { throw 'Installer signing failed.' }
-            $manifest.platforms.'windows-x86_64'.signature = (Get-Content -LiteralPath "$installer.sig" -Raw).Trim()
-            if ([string]::IsNullOrWhiteSpace($manifest.platforms.'windows-x86_64'.signature)) { throw 'Empty updater signature.' }
-            $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $path -Encoding utf8NoBOM
+            if ($LASTEXITCODE -ne 0) { throw 'Updater signing failed.' }
+            if (!(Get-Content "$installer.sig" -Raw).Trim()) { throw 'Empty updater signature.' }
           }
-          if (@(Get-ChildItem -LiteralPath dist -File).Count -ne 7) { throw 'Expected seven signed assets.' }
+
+      - name: Prepare seven release assets
+        shell: pwsh
+        run: |
+          .\scripts\prepare-nightly-assets.ps1 -Channel $env:RELEASE_CHANNEL `
+            -Tag $env:GITHUB_REF_NAME -Commit $env:GITHUB_SHA `
+            -Repository $env:GITHUB_REPOSITORY -NotesPath unsigned/notes.md
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -86,3 +132,25 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  verify-install:
+    needs: sign
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        variant: [regular, standalone]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: clipline-${{ inputs.channel }}-${{ github.sha }}
+          path: dist
+
+      - name: Check installed application, worker and uninstaller
+        shell: pwsh
+        run: .\scripts\verify-release-install.ps1 -Variant ${{ matrix.variant }}
