@@ -1,6 +1,7 @@
 # Authenticode signing for Clipline and its FFmpeg runtime
 
-Base: `develop` at `8f4ad911` (1.0.18).
+Base: `develop` at `8f4ad911` (1.0.18). Revised after independent reviews
+by GPT-6.2 Astra and Claude Fable 5.2; their findings are folded in below.
 
 ## Why
 
@@ -31,146 +32,244 @@ uninstaller, and the eight FFmpeg executables/DLLs.
   is RSA-timestamped by `timestamp.acs.microsoft.com`, and `signtool verify /pa`
   passes. The workflow, tags, branch, and temporary tag rule were removed.
 
-## Constraints that shape the design
+## Facts the design depends on
 
-- Authenticode must be applied **before** NSIS packs the app exe, the sidecar
-  and the uninstaller, so it has to run inside Tauri bundling
-  (`bundle.windows.signCommand`), not afterwards on the finished installer.
-- Today the build job is unprivileged (`tauri.unsigned.conf.json`) and only
-  `_sign-release.yml` (protected `release-signing`) holds keys. Keep that
-  property: compiling dependency code must not run with signing access.
-- Tauri updater signatures (`.sig`) cover the final installer bytes, so they
-  must be produced after Authenticode. `prepare-nightly-assets.ps1` builds the
-  updater manifests from installer bytes, so it has to move after Authenticode too.
-- The managed FFmpeg verifier pins every file's SHA-256, `manifest_sha256` and
-  `archive_url` in `PROVENANCE.json`. Re-signed files have new hashes, so the
-  manifest must change. Every existing install then fails verification and
-  shows Install/Repair (it is never "blocked", because a block is only detected
-  on a tree that has already passed verification).
-- FFmpeg stays a separate LGPL process and its files remain user-replaceable
-  through `CLIPLINE_FFMPEG`. Re-signing doesn't modify the library code. When
-  we redistribute the files we must also host the matching source.
+Checked against the code and the `tauri-cli-v2.11.2` / `tauri-bundler` source.
+
+- **Authenticode happens inside Tauri bundling.** NSIS packs the app exe, the
+  sidecar and NSIS plugin DLLs, and generates `uninstall.exe` at install time
+  through `!uninstfinalize`. Only `bundle.windows.signCommand` can sign all of
+  these (`nsis/mod.rs:300-305`).
+- **Tauri signs every unsigned `.exe`/`.dll` resource in place**
+  (`nsis/mod.rs:791-792`, `sign.rs:266-284`) and skips files that are already
+  signed. That's fine for the Microsoft-signed WebView2 runtime, but unsigned
+  FFmpeg resources would get new bytes that no longer match
+  `ffmpeg-runtime.json`. `beforeBundleCommand` (`verify-ffmpeg-resource.ps1`)
+  runs before that signing (`tauri-cli bundle.rs:189-199`), so it wouldn't catch it.
+  **So the signed FFmpeg runtime must exist and be pinned before the release
+  pipeline signs anything** (Tasks 2–3 come before Task 4).
+- **Regular and standalone are different executables.** The WebView2 install
+  mode is compiled in (`src/app/commands.rs:126-129`) and picks the updater
+  endpoint (`src/app/updates.rs:33`). Both variants need their own
+  `--no-bundle` build, and both builds write the same
+  `target/release/clipline-app.exe` and NSIS output path.
+- **`tauri bundle` signs updater artifacts itself** whenever
+  `createUpdaterArtifacts` is on (`tauri.conf.json:48`) and the key is
+  present. The signing config must turn it off, so the updater key stays in
+  its own step.
+- **`prepare-nightly-assets.ps1` needs the `.sig` files first**
+  (`:66-73`, `:102-104`). The order is: Authenticode → Tauri updater `signer
+  sign` → `prepare-nightly-assets.ps1` without `-Unsigned`.
+- **A reusable workflow can't exceed its caller's permissions.** The callers
+  are `contents: read`, so their `sign:` job must grant `id-token: write`.
+- **Managed FFmpeg in the wild is a single known tree.** Every on-demand
+  install since `0e61a731` has `release_tag` `autobuild-2026-06-30-13-34`, the
+  same eight file hashes, and the same `manifest_sha256` (the manifest is
+  byte-identical from `0e61a731` to `8f4ad911`). Older manifests were only ever
+  bundled, never downloaded.
+- **Ensure refuses whenever any discovered candidate is blocked**
+  (`src/ffmpeg_install.rs:174-175`, `status.rs:74-75`), not only the managed
+  tree. A blocked `CLIPLINE_FFMPEG` or PATH binary would therefore also stop a
+  managed repair.
+- **Publishing a managed tree is an atomic rename** (`verify.rs:183-204`), so
+  there are no half-installed trees. The rename can still fail while an FFmpeg
+  child holds the DLLs open.
 
 ## Decisions (confirmed by Dain 2026-12-11)
 
-1. **Split build from bundle.** The unprivileged job runs
-   `cargo tauri build --no-bundle` and uploads the binaries plus staged
-   resources. The protected job checks out the same SHA and runs
-   `cargo tauri bundle` with a signing config, so only the pinned Tauri CLI,
-   NSIS and the signer ever see the Azure token. If the spike (Task 1) shows
-   `tauri bundle` can't reproduce the current installers, fall back to running
-   the whole build job under `release-signing`.
+1. **Split build from bundle.** The unprivileged job compiles both variants
+   with `--no-bundle`. The protected job checks out the same SHA and runs
+   `cargo tauri bundle` with a signing config. This widens the protected job's
+   trust boundary from "pinned signer only" to the pinned Tauri CLI, NSIS, the
+   signing script and the repo's bundle config at the tagged commit. It's still
+   no dependency build scripts and no compiler. The Azure login is held only for
+   the bundling steps. If the spike (Task 1) shows `tauri bundle` can't
+   reproduce today's installers, fall back to building under `release-signing`.
 2. **Signed FFmpeg lives in this repo** as a prerelease with `--latest=false`
-   on an immutable `ffmpeg-runtime-<n>` tag. This needs a permanent
-   `ffmpeg-runtime-*` tag rule on `release-signing`, and Dain still approves
-   each run.
-3. **Existing FFmpeg installs auto-repair.** If a previously installed managed
-   tree no longer verifies only because it matches a superseded runtime,
-   Clipline downloads the signed one in the background once per launch, using
-   the existing install progress UI. If that fails, the user sees the normal
-   Install button.
+   on immutable `ffmpeg-runtime-<n>` tags. That needs a permanent
+   `ffmpeg-runtime-*` tag rule on `release-signing` and a tag ruleset limiting
+   who can create such tags. Dain approves each run, and the release is never deleted.
+3. **Existing FFmpeg installs are replaced in the background.** Until then the
+   superseded tree keeps working, so users without Smart App Control lose
+   nothing while the download runs.
 
 ## Tasks
 
-- [ ] **Task 1: bundle spike (throwaway branch, no signing).** On a Windows
-  runner: `cargo tauri build --no-bundle` then `cargo tauri bundle` for regular
-  and standalone with the plugin-host config. Diff the NSIS payloads (7-Zip
-  extracts NSIS) against today's `cargo tauri build` output: same file set and
-  same binaries. With a dummy `signCommand` that logs `%1`, record exactly
-  which files Tauri 2.11.2 passes to it. It must include `clipline-app.exe`, the
-  `clipline-plugin-host` sidecar, `uninstall.exe`, and the setup exe. Check
-  whether it also passes resources: Microsoft-signed WebView2 files must not
-  be re-signed, and FFmpeg resources will already be signed. Record findings
-  here before Task 3.
+- [ ] **Task 1: bundle spike (throwaway branch, dummy signer, no Azure).**
+  On a Windows runner, check each of these and record the result here before
+  Task 3:
+  - Build regular and standalone each with `--no-bundle`. Stash each exe under
+    a variant name, swap it back into `target/release/`, and run
+    `cargo tauri bundle` for it.
+  - 7-Zip-extract both installers and diff them against today's
+    `cargo tauri build` output: same file set and same binaries.
+  - With a dummy `signCommand` (object form `{cmd, args}`, with `%1` as its
+    own argument and paths relative to `apps/clipline-app`, no single quotes),
+    log every file Tauri passes to it. Expect `clipline-app.exe`, the sidecar,
+    the NSIS plugin DLLs, the uninstaller and the setup exe. Expect resources
+    only when they're unsigned.
+  - Silent-install each installer and confirm `uninstall.exe` went through the
+    dummy signer.
+  - Confirm `createUpdaterArtifacts: false` stops Tauri asking for the updater
+    key.
+  - Measure how long one bundle takes, then check that an OIDC `az` session
+    still issues Artifact Signing tokens after that long. If it doesn't,
+    re-login between variants.
 - [ ] **Task 2: one signing entry point.** `scripts/sign-authenticode.ps1 -Path <file>`:
-  pinned `signtool` plus the Artifact Signing dlib client (exact NuGet version
-  and SHA-256 pinned, like `install-pinned-tauri-cli.ps1`). It writes
-  `metadata.json` from the environment variables, authenticates with the Azure
-  CLI credential left by `azure/login`, uses SHA-256 file digest and RFC 3161
-  timestamping, then verifies the file: `Get-AuthenticodeSignature` is `Valid`,
-  the signer subject equals the expected subject, and a timestamp is present.
-  Without a successful verification it fails. Tauri's `signCommand` and the
-  FFmpeg workflow both call this script, so there's a single signing path.
-  Failing contract test first in `repository_security.rs`: the script pins the
-  dlib hash, timestamps, and verifies the expected subject.
-- [ ] **Task 3: release pipeline.** Contract tests first in
-  `repository_security.rs` and `scripts/tests/test-release-signing.ps1`:
-  - Build jobs never reference `release-signing`, `id-token: write`, or Azure.
-  - Only `_sign-release.yml` holds `id-token: write`, pins
-    `azure/login` by SHA, and runs `tauri bundle` with the signing config.
-  - Updater signatures come after Authenticode.
-  - Nightly and Stable both still publish exactly seven assets.
+  - Pinned `signtool`, plus the Artifact Signing dlib client. Pin the exact
+    NuGet version and SHA-256, as `install-pinned-tauri-cli.ps1` does.
+  - Writes `metadata.json` from the environment variables and authenticates
+    with the Azure CLI credential.
+  - Uses a SHA-256 digest and RFC 3161 timestamping.
+  - Then verifies the file: `Get-AuthenticodeSignature` is `Valid`, the
+    subject is exact, and a timestamp is present. If any check fails, the
+    script fails.
 
-  Then implement:
-  - Build job: `--no-bundle`, upload binaries plus staged FFmpeg/WebView2/sidecar
-    inputs as the unsigned artifact.
-  - Sign job: checkout, download, `azure/login`, bundle both variants with
-    `tauri.signed.conf.json` (`signCommand` → Task 2 script), verify the
-    Authenticode signature on both installers and on each extracted payload PE.
-    Then run `prepare-nightly-assets.ps1` (moved here), the Tauri updater
-    signatures, and upload. Publish stays unchanged.
-- [ ] **Task 4: signed FFmpeg runtime workflow.**
-  `.github/workflows/ffmpeg-runtime.yml`, which runs on `ffmpeg-runtime-*`
-  tags in `release-signing`:
-  1. Read the `upstream` block (Task 5), download the BtbN archive, and verify
-     its archive hash and each allowlisted file's hash.
-  2. Sign the eight PE files with the Task 2 script.
-  3. Repack a zip with the same `archive_root` layout containing only the
-     allowlisted files.
-  4. Fetch the FFmpeg source tarball for the pinned commit and the
-     FFmpeg-Builds revision used.
-  5. Publish a prerelease (`--latest=false`) with the zip, the source,
-     `SHA256SUMS`, and a job summary holding the new manifest fragment.
-  6. Re-download from the public URL and re-verify, as the release workflows
-     already do.
-- [ ] **Task 5: manifest switch.**
-  - Failing tests first:
-    - `FfmpegRuntimeManifest` gains an optional `upstream` audit block (BtbN
-      archive URL/SHA-256/size, per-file upstream hashes) and a `supersedes`
-      list of prior `release_tag`/`manifest_sha256` pairs.
-    - Parsing stays schema 1 and unknown-field tolerant.
-    - The `ffmpeg_release_staging_is_pinned_allowlisted_and_attributed`
-      contract follows the new provider.
-  - `verify-ffmpeg-resource.ps1` additionally requires every staged PE to carry
-    a `Valid` signature with the expected subject (Windows), so a standalone
-    build can't ship unsigned FFmpeg.
-  - Repoint `provider`, `release_tag`, `archive_*`, and `source_offer_url` to
-    the Task 4 release and update the file hashes.
-- [ ] **Task 6: existing installs auto-repair.** Failing tests first, neutral:
-  - A managed tree whose `PROVENANCE.json` matches a `supersedes` entry
-    classifies as `SupersededManaged`.
-  - Startup schedules exactly one background ensure for it.
-  - Ensure still refuses while blocked.
-  - A failed auto-repair degrades to the normal Install affordance without
-    retry loops.
+  Tauri's `signCommand` and the FFmpeg workflow both call this script.
+  Failing contract test first in `repository_security.rs`: the dlib is
+  hash-pinned, signing is timestamped, and the expected subject is checked.
+- [ ] **Task 3: signed FFmpeg runtime.** These are separate commits, run in
+  this order:
+  1. **Upstream block.** Failing tests first:
+     - `FfmpegRuntimeManifest` gains an optional `upstream` audit block: the
+       BtbN archive URL/SHA-256/size and the per-file upstream hashes.
+     - It also gains a `supersedes` list. Each entry holds a `release_tag`, a
+       `manifest_sha256` and per-file hashes, seeded with the single in-the-wild
+       tree above.
+     - Parsing stays schema 1 and unknown-field tolerant.
 
-  Then wire it into `app/setup.rs` using the existing install controller and
+     Commit `upstream` with the current BtbN values. Behaviour is unchanged.
+  2. **Workflow** `.github/workflows/ffmpeg-runtime.yml`, triggered by
+     `ffmpeg-runtime-*` tags. The tagged commit must be contained in `develop`
+     (the same ancestry check the release workflows use).
+     - The `sign` job (in `release-signing`, `id-token: write`):
+       1. Verify the BtbN archive and each allowlisted file against `upstream`.
+       2. Log in, sign the eight PE files with the Task 2 script, then log out.
+       3. Repack the zip with the same `archive_root` layout, containing only
+          the allowlisted files plus `LICENSE.txt` and a "re-signed, otherwise
+          unmodified" notice.
+       4. Collect the LGPL sources:
+          - the FFmpeg source tarball for the pinned commit
+          - a mirrored snapshot of the FFmpeg-Builds revision
+          - the sources, or exact pinned upstream URLs, of the third-party
+            libraries statically linked into the DLLs (the build is LGPLv3 via
+            `--enable-version3`)
+     - The `publish` job (`contents: write`, no Azure access):
+       1. Create the prerelease with `--latest=false`, containing the zip, the
+          sources and `SHA256SUMS`.
+       2. Re-download from the public URLs and re-verify.
+       3. Print the new manifest fragment in the job summary.
+     - Contract test: the workflow includes the ancestry check, publishes a
+       prerelease with `--latest=false`, splits the jobs, and never deletes the
+       release.
+  3. **Tag rules.** Dain adds the environment tag rule and the tag ruleset.
+     Then: tag `ffmpeg-runtime-1` → approve → run.
+  4. **Pin commit.** Point `provider`, `release_tag`, `archive_*` and
+     `source_offer_url` at the release, and update the file hashes. Also
+     update:
+     - the BtbN-specific assertions at `repository_security.rs:598-601`
+     - `THIRD-PARTY-NOTICES.md` and `ffmpeg/README.md` (the contract tests
+       assert both)
+     - `verify-ffmpeg-resource.ps1`, which also requires every staged PE to be
+       `Valid` with the expected subject
+
+  Open licensing question for Dain: LGPLv3 asks for "Installation
+  Information" when a product refuses modified libraries. The managed verifier
+  does refuse them, and `CLIPLINE_FFMPEG` is the escape hatch. Document that
+  hatch in the notice.
+- [ ] **Task 4: release pipeline (after Task 3 ships).**
+  - Rewrite these contract tests first, on purpose:
+    - `repository_security.rs:209-250`. The signer may now check out the
+      tagged SHA (with `persist-credentials: false`) and run `cargo tauri bundle`.
+      It still never runs `cargo tauri build` or `cargo install`, and the build
+      half before `\n  sign:` never references `release-signing`,
+      `id-token`, Azure or `TAURI_SIGNING_*`.
+    - The `:252-300` pin comments, with `azure/login` pinned by SHA plus
+      `# v3.1.0`.
+    - The `:1050` benchmark "identical release work" contract.
+    - `scripts/tests/test-release-signing.ps1`, which today expects exactly
+      two `run:` blocks.
+  - **Build job:**
+    - Compile regular and standalone with `--no-bundle`.
+    - Upload as the unsigned artifact:
+      - both exes under variant names
+      - the staged sidecar
+      - the staged FFmpeg and WebView2 resources
+      - the generated release notes file
+  - **Sign job,** in order:
+    1. Check out the tagged SHA and download the artifact.
+    2. Run `verify-webview2-runtime.ps1` and `verify-ffmpeg-resource.ps1`
+       before logging in.
+    3. `azure/login`.
+    4. For each variant: swap its exe in, then run `cargo tauri bundle` with
+       `tauri.signed.conf.json` (`signCommand` → Task 2,
+       `createUpdaterArtifacts: false`).
+    5. `az logout`.
+    6. Verify the Authenticode signature on both installers and on every
+       extracted payload PE.
+    7. Re-hash the extracted FFmpeg payload against `ffmpeg-runtime.json`
+       (`verify-ffmpeg-resource.ps1 -ResourceDirectory`), so Tauri can't
+       silently re-sign it.
+    8. Assert each installer carries the right variant.
+    9. Tauri updater `signer sign`, in its own step, with the key scoped to
+       that step.
+    10. Run `prepare-nightly-assets.ps1` without `-Unsigned`, then upload. It
+        must still produce seven assets.
+  - **New unprivileged `verify-install` job** (before publish): silent-install
+    both installers, then check that `uninstall.exe`, the app and the sidecar
+    have valid signatures with the expected subject.
+  - Publish is unchanged.
+- [ ] **Task 5: replace superseded FFmpeg installs.** Failing neutral tests
+  first:
+  - A managed tree that verifies against a `supersedes` entry classifies as
+    `SupersededManaged`. It's still allowed to run, so posters and export keep
+    working.
+  - Startup schedules one background ensure, and only when the managed tree is
+    the candidate discovery would actually use. An override, a PATH binary or
+    the standalone bundle winning discovery means no download.
+  - `RefuseBlocked` applies only when the block is on the **current** managed
+    tree. A block on a superseded managed tree triggers replacement, because the
+    new bytes are signed. Blocks on overrides or PATH binaries don't stop a
+    managed replace.
+  - Replacement waits while an FFmpeg child is running. If the rename still
+    fails, it retries next launch, with at most 3 attempts per superseded
+    `manifest_sha256` (persisted). After that the user sees the normal Install
+    button with no download loop.
+
+  Then wire it into `app/setup.rs` through the existing controller and
   progress events. UI contract test: the FFmpeg row shows "Updating FFmpeg"
-  during an auto-repair, and its `[hidden]` rules stay explicit.
-- [ ] **Task 7: docs.** `docs/release-updates.md`: the approval gate now
-  covers Authenticode and updater signing, how to cut an `ffmpeg-runtime-*`
-  release, and what to do if Azure validation lapses. Also record the
-  immutable-ID OIDC subject, `ddoc.md` (distribution/security), and
-  `handoff.md`.
-- [ ] **Task 8: acceptance on Smart App Control.**
-  1. Fresh Windows 11 VM with SAC **On** (a clean install starts in
+  during replacement, and its `[hidden]` rules stay explicit.
+- [ ] **Task 6: docs.**
+  - `docs/release-updates.md`:
+    - the approval gate now covers Authenticode and updater signing
+    - how to cut an `ffmpeg-runtime-*` release
+    - the immutable-ID OIDC subject, and what to do if Azure identity
+      validation lapses
+    - a channel-switching note: an older Stable that predates the signed
+      runtime will reinstall the unsigned one
+  - `ddoc.md` (distribution and security) and `handoff.md`.
+- [ ] **Task 7: acceptance on Smart App Control.**
+  1. Use a fresh Windows 11 VM with SAC **On** (a clean install starts in
      Evaluation; switch it to On).
-  2. Install the signed regular Nightly, install FFmpeg, and check that posters,
-     Copy Clip export, and an FFmpeg-encoder recording work with no Bad Image
+  2. Install the signed regular Nightly and install FFmpeg. Posters, Copy Clip
+     export and an FFmpeg-encoder recording must all work, with no Bad Image
      dialog and no CodeIntegrity 3077/3033 events.
   3. Repeat with the standalone installer.
-  4. Upgrade from 1.0.18 with the old unsigned FFmpeg installed and check that
-     auto-repair replaces it.
-  5. Ask the two reporting users to confirm on their machines.
+  4. Upgrade from 1.0.18 with the old unsigned FFmpeg installed and confirm it
+     keeps working until it's replaced.
+  5. On a SAC VM where the old tree is blocked, confirm it's replaced rather
+     than refused.
+  6. Ask the two reporting users to confirm.
 
 ## Commits
 
 - `docs(plan): sign Clipline and its FFmpeg runtime with Artifact Signing`
 - `build(release): add one pinned Authenticode signing script`
-- `ci(release): bundle and sign installers in the protected job`
+- `feat(ffmpeg): record the upstream build and superseded runtimes`
 - `ci(ffmpeg): publish a re-signed LGPL FFmpeg runtime`
-- `feat(ffmpeg): pin the signed runtime and record its upstream`
-- `feat(ffmpeg): auto-repair a superseded managed runtime`
+- `feat(ffmpeg): pin the signed runtime`
+- `ci(release): bundle and sign installers in the protected job`
+- `feat(ffmpeg): replace a superseded managed runtime in the background`
 - `docs: record Authenticode signing in release docs, ddoc and handoff`
 
 ## Out of scope
