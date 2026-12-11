@@ -15,6 +15,7 @@ use clipline_capture::{Codec, EncoderApi, EncoderBackend, EncoderCapability};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(windows)]
 pub(crate) fn candidate_allowed(path: &Path) -> bool {
     let Some(dir) = path.parent() else {
         return false;
@@ -33,8 +34,18 @@ pub(crate) fn candidate_allowed(path: &Path) -> bool {
     let Ok((manifest, hash)) = crate::ffmpeg_install::committed_manifest() else {
         return false;
     };
-    path.file_name().is_some_and(|name| name == "ffmpeg.exe")
-        && record_candidate_verification(dir, verify_managed_ffmpeg_runtime(dir, manifest, hash))
+    if path.file_name().is_none_or(|name| name != "ffmpeg.exe") {
+        return false;
+    }
+    let managed = managed_ffmpeg_dir_from_local_app_data(
+        std::env::var_os("LOCALAPPDATA").as_deref().map(Path::new),
+    );
+    let checked = if managed.as_deref() == Some(dir) {
+        verify_installed_runtime(dir, manifest, hash)
+    } else {
+        verify_managed_ffmpeg_runtime(dir, manifest, hash)
+    };
+    record_candidate_verification(dir, checked)
 }
 
 fn same_directory(left: &Path, right: &Path) -> bool {
@@ -125,6 +136,7 @@ pub enum FfmpegRequirementReason {
 #[serde(rename_all = "snake_case")]
 pub enum FfmpegDiscoveryKind {
     ManagedVerified,
+    SupersededManaged,
     ExternalUnmanaged,
     Missing,
 }
@@ -184,7 +196,7 @@ pub enum EnsureAction {
 }
 
 pub fn ensure_action(kind: FfmpegDiscoveryKind, blocked: bool) -> EnsureAction {
-    if blocked {
+    if blocked && kind == FfmpegDiscoveryKind::ManagedVerified {
         EnsureAction::RefuseBlocked
     } else if ensure_ffmpeg_runtime_is_noop(kind) {
         EnsureAction::AlreadyReady
@@ -293,6 +305,7 @@ pub struct FfmpegProvenance {
 /// Successful managed-runtime verification result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedRuntimeInfo {
+    pub superseded: bool,
     pub dir: PathBuf,
     pub ffmpeg_exe: PathBuf,
     pub release_tag: String,
@@ -541,42 +554,30 @@ pub fn verify_managed_ffmpeg_runtime(
     manifest: &FfmpegRuntimeManifest,
     manifest_sha256: &str,
 ) -> Result<ManagedRuntimeInfo, ManagedRuntimeVerifyError> {
-    let meta = fs::metadata(dir).map_err(|_| ManagedRuntimeVerifyError::NotDirectory {
-        path: dir.to_path_buf(),
-    })?;
-    if !meta.is_dir() {
+    verify_runtime(dir, manifest, manifest_sha256, false)
+}
+
+/// Only the managed install location can keep running a previously pinned release.
+/// Staging and external discovery must still match the current manifest exactly.
+pub(crate) fn verify_installed_runtime(
+    dir: &Path,
+    manifest: &FfmpegRuntimeManifest,
+    manifest_sha256: &str,
+) -> ManagedVerification {
+    verify_runtime(dir, manifest, manifest_sha256, true)
+}
+
+fn verify_runtime(
+    dir: &Path,
+    manifest: &FfmpegRuntimeManifest,
+    manifest_sha256: &str,
+    allow_previous: bool,
+) -> ManagedVerification {
+    if !dir.is_dir() {
         return Err(ManagedRuntimeVerifyError::NotDirectory {
-            path: dir.to_path_buf(),
+            path: dir.to_owned(),
         });
     }
-
-    let mut expected_names = std::collections::BTreeSet::new();
-    expected_names.insert("PROVENANCE.json".to_string());
-    for file in &manifest.allowed_files {
-        expected_names.insert(file.staged_name.clone());
-    }
-
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.eq_ignore_ascii_case("README.md") {
-            continue;
-        }
-        if !expected_names.contains(&name) {
-            return Err(ManagedRuntimeVerifyError::UnexpectedFile { name });
-        }
-    }
-
-    for file in &manifest.allowed_files {
-        let path = dir.join(&file.staged_name);
-        if !path.is_file() {
-            return Err(ManagedRuntimeVerifyError::MissingFile {
-                name: file.staged_name.clone(),
-            });
-        }
-        verify_regular_file(&path, &file.staged_name, file.size, &file.sha256)?;
-    }
-
     let provenance_path = dir.join("PROVENANCE.json");
     if !provenance_path.is_file() {
         return Err(ManagedRuntimeVerifyError::MissingProvenance);
@@ -596,6 +597,59 @@ pub fn verify_managed_ffmpeg_runtime(
         });
     }
 
+    let previous = manifest.supersedes.iter().find(|entry| {
+        allow_previous
+            && entry.release_tag == provenance.release_tag
+            && entry.manifest_sha256 == provenance.manifest_sha256
+    });
+    let files = if let Some(entry) = previous {
+        entry.files.clone()
+    } else {
+        verify_current_provenance(manifest, manifest_sha256, &provenance)?;
+        manifest
+            .allowed_files
+            .iter()
+            .map(|file| ProvenanceFile {
+                name: file.staged_name.clone(),
+                size: file.size,
+                sha256: file.sha256.clone(),
+            })
+            .collect()
+    };
+    if files != provenance.files || !files.iter().any(|file| file.name == "ffmpeg.exe") {
+        return Err(ManagedRuntimeVerifyError::InvalidProvenance {
+            message: "files do not match the pinned release".into(),
+        });
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !entry.file_type()?.is_file()
+            || !(name.eq_ignore_ascii_case("README.md")
+                || name == "PROVENANCE.json"
+                || files.iter().any(|file| file.name == name))
+        {
+            return Err(ManagedRuntimeVerifyError::UnexpectedFile { name });
+        }
+    }
+    for file in files {
+        verify_regular_file(&dir.join(&file.name), &file.name, file.size, &file.sha256)?;
+    }
+    Ok(ManagedRuntimeInfo {
+        superseded: previous.is_some(),
+        dir: dir.to_owned(),
+        ffmpeg_exe: dir.join("ffmpeg.exe"),
+        release_tag: provenance.release_tag,
+        archive_sha256: provenance.archive_sha256.to_ascii_lowercase(),
+        manifest_sha256: provenance.manifest_sha256.to_ascii_lowercase(),
+    })
+}
+
+fn verify_current_provenance(
+    manifest: &FfmpegRuntimeManifest,
+    manifest_sha256: &str,
+    provenance: &FfmpegProvenance,
+) -> Result<(), ManagedRuntimeVerifyError> {
     assert_exact("provider", &manifest.provider, &provenance.provider)?;
     assert_exact(
         "release_tag",
@@ -643,50 +697,38 @@ pub fn verify_managed_ffmpeg_runtime(
         &provenance.ffmpeg_version,
     )?;
 
-    if provenance.files.len() != manifest.allowed_files.len() {
-        return Err(ManagedRuntimeVerifyError::InvalidProvenance {
-            message: format!(
-                "files count mismatch: expected {}, got {}",
-                manifest.allowed_files.len(),
-                provenance.files.len()
-            ),
-        });
-    }
-    for (index, expected) in manifest.allowed_files.iter().enumerate() {
-        let actual = &provenance.files[index];
-        assert_exact(
-            &format!("files[{index}].name"),
-            &expected.staged_name,
-            &actual.name,
-        )?;
-        if actual.size != expected.size {
-            return Err(ManagedRuntimeVerifyError::SizeMismatch {
-                name: format!("provenance files[{index}]"),
-                expected: expected.size,
-                actual: actual.size,
-            });
+    Ok(())
+}
+
+/// A working higher-priority candidate wins. If none ran, an old managed
+/// install can still be repaired even when another candidate was blocked first.
+pub(crate) fn startup_update_needed(info: &ManagedRuntimeInfo, discovery: &Discovery) -> bool {
+    info.superseded
+        && match discovery {
+            Discovery::Found(path) => path == &info.ffmpeg_exe,
+            Discovery::Missing | Discovery::Blocked { .. } => true,
         }
-        assert_exact(
-            &format!("files[{index}].sha256"),
-            &expected.sha256.to_ascii_lowercase(),
-            &actual.sha256.to_ascii_lowercase(),
-        )?;
-    }
+}
 
-    let ffmpeg_exe = dir.join("ffmpeg.exe");
-    if !ffmpeg_exe.is_file() {
-        return Err(ManagedRuntimeVerifyError::MissingFile {
-            name: "ffmpeg.exe".into(),
-        });
+/// Atomic creation makes each attempt durable before network work begins.
+/// A crash costs at most one attempt and never resets a previous failure.
+pub(crate) fn reserve_update_attempt(local: &Path, hash: &str) -> io::Result<bool> {
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid FFmpeg digest",
+        ));
     }
-
-    Ok(ManagedRuntimeInfo {
-        dir: dir.to_path_buf(),
-        ffmpeg_exe,
-        release_tag: manifest.release_tag.clone(),
-        archive_sha256: manifest.archive_sha256.to_ascii_lowercase(),
-        manifest_sha256: manifest_sha256.to_ascii_lowercase(),
-    })
+    let dir = local.join("Clipline/ffmpeg-upgrades");
+    fs::create_dir_all(&dir)?;
+    for attempt in 1..=3 {
+        match File::create_new(dir.join(format!("{hash}.{attempt}"))) {
+            Ok(_) => return Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
 }
 
 /// True when a damaged/stale managed tree should be repaired (re-downloaded)
@@ -709,7 +751,11 @@ pub fn ffmpeg_runtime_status(
 ) -> FfmpegRuntimeStatus {
     if let Some(info) = managed {
         return FfmpegRuntimeStatus {
-            kind: FfmpegDiscoveryKind::ManagedVerified,
+            kind: if info.superseded {
+                FfmpegDiscoveryKind::SupersededManaged
+            } else {
+                FfmpegDiscoveryKind::ManagedVerified
+            },
             locate_path: Some(info.ffmpeg_exe.clone()),
             managed: Some(info),
         };
@@ -746,405 +792,5 @@ pub fn install_affordance_copy(reason: FfmpegRequirementReason) -> &'static str 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn mft_h264() -> EncoderCapability {
-        EncoderCapability {
-            api: EncoderApi::Mft,
-            backend: EncoderBackend::Amf,
-            codecs: vec![Codec::H264],
-        }
-    }
-
-    fn ffmpeg_nvenc() -> EncoderCapability {
-        EncoderCapability {
-            api: EncoderApi::Ffmpeg,
-            backend: EncoderBackend::Nvenc,
-            codecs: vec![Codec::H264],
-        }
-    }
-
-    fn svt_av1() -> EncoderCapability {
-        EncoderCapability {
-            api: EncoderApi::Ffmpeg,
-            backend: EncoderBackend::SvtAv1,
-            codecs: vec![Codec::Av1],
-        }
-    }
-
-    #[test]
-    fn mft_capability_allows_recording_without_ffmpeg() {
-        assert!(recording_without_ffmpeg_possible(&[mft_h264()]));
-        assert!(!recording_without_ffmpeg_possible(&[
-            ffmpeg_nvenc(),
-            svt_av1()
-        ]));
-        assert!(!recording_without_ffmpeg_possible(&[]));
-        assert!(!recording_without_ffmpeg_possible(&[EncoderCapability {
-            api: EncoderApi::Mft,
-            backend: EncoderBackend::Amf,
-            codecs: vec![],
-        }]));
-    }
-
-    #[test]
-    fn required_reasons_always_include_poster_sidecar_and_share_export() {
-        let reasons = ffmpeg_required_for(&[mft_h264()]);
-        assert!(reasons.contains(&FfmpegRequirementReason::Poster));
-        assert!(reasons.contains(&FfmpegRequirementReason::AudioSidecarExtract));
-        assert!(reasons.contains(&FfmpegRequirementReason::ShareableClipboardExport));
-        assert!(!reasons.contains(&FfmpegRequirementReason::SvtAv1));
-        assert!(!reasons.contains(&FfmpegRequirementReason::FfmpegBackendEncoder));
-    }
-
-    #[test]
-    fn ffmpeg_capabilities_add_backend_and_svt_reasons() {
-        let reasons = ffmpeg_required_for(&[mft_h264(), ffmpeg_nvenc(), svt_av1()]);
-        assert!(reasons.contains(&FfmpegRequirementReason::FfmpegBackendEncoder));
-        assert!(reasons.contains(&FfmpegRequirementReason::SvtAv1));
-        assert!(reasons.contains(&FfmpegRequirementReason::ShareableClipboardExport));
-    }
-
-    #[test]
-    fn ensure_noop_only_for_managed_verified() {
-        assert!(ensure_ffmpeg_runtime_is_noop(
-            FfmpegDiscoveryKind::ManagedVerified
-        ));
-        assert!(!ensure_ffmpeg_runtime_is_noop(
-            FfmpegDiscoveryKind::ExternalUnmanaged
-        ));
-        assert!(!ensure_ffmpeg_runtime_is_noop(FfmpegDiscoveryKind::Missing));
-    }
-
-    #[test]
-    fn ensure_never_downloads_while_windows_blocks_ffmpeg() {
-        for kind in [
-            FfmpegDiscoveryKind::ManagedVerified,
-            FfmpegDiscoveryKind::ExternalUnmanaged,
-            FfmpegDiscoveryKind::Missing,
-        ] {
-            assert_eq!(ensure_action(kind, true), EnsureAction::RefuseBlocked);
-        }
-        assert_eq!(
-            ensure_action(FfmpegDiscoveryKind::ManagedVerified, false),
-            EnsureAction::AlreadyReady
-        );
-        assert_eq!(
-            ensure_action(FfmpegDiscoveryKind::ExternalUnmanaged, false),
-            EnsureAction::Install
-        );
-        assert_eq!(
-            ensure_action(FfmpegDiscoveryKind::Missing, false),
-            EnsureAction::Install
-        );
-    }
-
-    #[test]
-    fn blocked_dto_carries_symbol_code_and_message() {
-        let block =
-            clipline_capture::app_control::block_from_exit_code(Some(0xC0E9_0002_u32 as i32))
-                .unwrap();
-        let dto = FfmpegBlockedDto::from(&block);
-        assert_eq!(dto.symbol, "STATUS_SYSTEM_INTEGRITY_POLICY_VIOLATION");
-        assert_eq!(dto.code, "0xC0E90002");
-        assert!(dto.message.starts_with("Windows blocked FFmpeg"));
-        let json = serde_json::to_value(&dto).unwrap();
-        assert_eq!(json["code"], "0xC0E90002");
-    }
-
-    #[test]
-    fn classify_discovery_prefers_managed_over_locate() {
-        assert_eq!(
-            classify_ffmpeg_discovery(true, true),
-            FfmpegDiscoveryKind::ManagedVerified
-        );
-        assert_eq!(
-            classify_ffmpeg_discovery(false, true),
-            FfmpegDiscoveryKind::ExternalUnmanaged
-        );
-        assert_eq!(
-            classify_ffmpeg_discovery(false, false),
-            FfmpegDiscoveryKind::Missing
-        );
-    }
-
-    #[test]
-    fn shareable_clipboard_affordance_mentions_install() {
-        let copy = install_affordance_copy(FfmpegRequirementReason::ShareableClipboardExport);
-        assert!(copy.to_ascii_lowercase().contains("install"));
-        assert!(copy.to_ascii_lowercase().contains("ffmpeg"));
-        assert!(copy.to_ascii_lowercase().contains("shareable"));
-    }
-
-    #[test]
-    fn signed_manifest_remembers_the_original_managed_install() {
-        let manifest = parse_ffmpeg_runtime_manifest(include_str!("../ffmpeg-runtime.json")).unwrap();
-        let original = manifest
-            .supersedes
-            .iter()
-            .find(|entry| entry.release_tag == "autobuild-2026-06-30-13-34")
-            .expect("previously shipped managed FFmpeg");
-        assert_eq!(
-            original.manifest_sha256,
-            "b01a3e59cda09a871240a99080435865fc78fef5abeef914844d6cb57a9e51ca"
-        );
-        let upstream: serde_json::Value =
-            serde_json::from_str(include_str!("../ffmpeg-upstream.json")).unwrap();
-        let files = upstream["files"].as_array().unwrap();
-        assert_eq!(original.files.len(), files.len());
-        for (prior, file) in original.files.iter().zip(files) {
-            assert_eq!(prior.name, file["staged_name"]);
-            assert_eq!(prior.size, file["size"]);
-            assert_eq!(prior.sha256, file["sha256"]);
-        }
-    }
-
-    #[test]
-    fn schema_one_accepts_unknown_fields_and_missing_supersedes() {
-        let mut json: serde_json::Value =
-            serde_json::from_str(include_str!("../ffmpeg-runtime.json")).unwrap();
-        json.as_object_mut().unwrap().remove("supersedes");
-        json["future_field"] = true.into();
-        let manifest = parse_ffmpeg_runtime_manifest(&json.to_string()).unwrap();
-        assert!(manifest.supersedes.is_empty());
-    }
-
-    fn tiny_manifest(files: Vec<FfmpegAllowedFile>) -> FfmpegRuntimeManifest {
-        FfmpegRuntimeManifest {
-            schema_version: 1,
-            provider: "test-provider".into(),
-            release_tag: "test-tag".into(),
-            published_at: "2026-01-01T00:00:00Z".into(),
-            archive_name: "ffmpeg-test.zip".into(),
-            archive_url: "https://example.test/ffmpeg-test.zip".into(),
-            archive_sha256: "aa".repeat(32),
-            archive_size: 128,
-            archive_root: "ffmpeg-test-root".into(),
-            version_line: "ffmpeg version test".into(),
-            source_offer_url: "https://example.test/source".into(),
-            ffmpeg_source_url: "https://example.test/ffmpeg".into(),
-            allowed_files: files,
-            supersedes: Vec::new(),
-        }
-    }
-
-    fn write_bytes(dir: &std::path::Path, name: &str, bytes: &[u8]) -> String {
-        let path = dir.join(name);
-        std::fs::write(&path, bytes).unwrap();
-        hex_sha256(bytes)
-    }
-
-    fn write_provenance(
-        dir: &std::path::Path,
-        manifest: &FfmpegRuntimeManifest,
-        manifest_sha256: &str,
-        files: &[(String, u64, String)],
-    ) {
-        let provenance = serde_json::json!({
-            "schema_version": 1,
-            "provider": manifest.provider,
-            "release_tag": manifest.release_tag,
-            "published_at": manifest.published_at,
-            "archive_name": manifest.archive_name,
-            "archive_url": manifest.archive_url,
-            "archive_sha256": manifest.archive_sha256,
-            "manifest_sha256": manifest_sha256,
-            "ffmpeg_version": manifest.version_line,
-            "source_offer_url": manifest.source_offer_url,
-            "ffmpeg_source_url": manifest.ffmpeg_source_url,
-            "files": files.iter().map(|(name, size, sha)| serde_json::json!({
-                "name": name,
-                "size": size,
-                "sha256": sha,
-            })).collect::<Vec<_>>(),
-        });
-        std::fs::write(
-            dir.join("PROVENANCE.json"),
-            serde_json::to_string_pretty(&provenance).unwrap() + "\n",
-        )
-        .unwrap();
-    }
-
-    fn happy_tree() -> (clipline_test_utils::TestDir, FfmpegRuntimeManifest, String) {
-        let dir = clipline_test_utils::TestDir::new("clipline-ffmpeg", "managed-ok");
-        let exe_bytes = b"ffmpeg-bytes";
-        let dll_bytes = b"avcodec-bytes";
-        let exe_hash = write_bytes(dir.path(), "ffmpeg.exe", exe_bytes);
-        let dll_hash = write_bytes(dir.path(), "avcodec-62.dll", dll_bytes);
-        let manifest = tiny_manifest(vec![
-            FfmpegAllowedFile {
-                archive_path: "bin/ffmpeg.exe".into(),
-                staged_name: "ffmpeg.exe".into(),
-                size: exe_bytes.len() as u64,
-                sha256: exe_hash.clone(),
-            },
-            FfmpegAllowedFile {
-                archive_path: "bin/avcodec-62.dll".into(),
-                staged_name: "avcodec-62.dll".into(),
-                size: dll_bytes.len() as u64,
-                sha256: dll_hash.clone(),
-            },
-        ]);
-        let manifest_sha256 = hex_sha256(b"committed-manifest-bytes");
-        write_provenance(
-            dir.path(),
-            &manifest,
-            &manifest_sha256,
-            &[
-                ("ffmpeg.exe".into(), exe_bytes.len() as u64, exe_hash),
-                ("avcodec-62.dll".into(), dll_bytes.len() as u64, dll_hash),
-            ],
-        );
-        (dir, manifest, manifest_sha256)
-    }
-
-    #[test]
-    fn verify_accepts_happy_managed_tree() {
-        let (dir, manifest, manifest_sha256) = happy_tree();
-        let info = verify_managed_ffmpeg_runtime(dir.path(), &manifest, &manifest_sha256)
-            .expect("happy tree should verify");
-        assert_eq!(info.release_tag, "test-tag");
-        assert_eq!(info.ffmpeg_exe, dir.path().join("ffmpeg.exe"));
-        assert!(!managed_runtime_needs_repair(&Ok(info)));
-    }
-
-    #[test]
-    fn an_override_cannot_exempt_an_alias_of_the_managed_executable() {
-        let (managed, _, _) = happy_tree();
-        let external = clipline_test_utils::TestDir::new("clipline-ffmpeg", "external-override");
-        let exe = managed.path().join("ffmpeg.exe");
-        assert!(override_points_at_managed_runtime(&exe, managed.path(), managed.path()));
-        let alias = external.path().join("override.exe");
-        match std::os::windows::fs::symlink_file(&exe, &alias) {
-            Ok(()) => {
-                assert!(override_points_at_managed_runtime(&alias, external.path(), managed.path()));
-                fs::remove_file(alias).unwrap();
-            }
-            Err(error)
-                if error.raw_os_error()
-                    == Some(windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD as i32) => {}
-            Err(error) => panic!("create executable alias: {error}"),
-        }
-    }
-
-    #[test]
-    fn discovery_observes_a_failed_managed_check_only_for_that_call() {
-        let (dir, manifest, hash) = happy_tree();
-        let exe = dir.path().join("ffmpeg.exe");
-        fs::write(exe, b"bad").unwrap();
-        let (discovery, verification) = discover_with_managed_check(Some(dir.path()), || {
-            assert!(!record_candidate_verification(
-                dir.path(),
-                verify_managed_ffmpeg_runtime(dir.path(), &manifest, &hash)
-            ));
-            Discovery::Missing
-        });
-        assert_eq!(discovery, Discovery::Missing);
-        assert!(matches!(
-            verification,
-            Some(Err(ManagedRuntimeVerifyError::SizeMismatch { .. }))
-        ));
-        let (_, verification) =
-            discover_with_managed_check(Some(dir.path()), || Discovery::Missing);
-        assert!(verification.is_none());
-    }
-
-    #[test]
-    fn verify_rejects_tampered_allowlisted_dll() {
-        let (dir, manifest, manifest_sha256) = happy_tree();
-        std::fs::write(dir.path().join("avcodec-62.dll"), b"tampered-dll-bytes").unwrap();
-        let err = verify_managed_ffmpeg_runtime(dir.path(), &manifest, &manifest_sha256)
-            .expect_err("tampered DLL must fail");
-        assert!(matches!(
-            err,
-            ManagedRuntimeVerifyError::HashMismatch { .. }
-                | ManagedRuntimeVerifyError::SizeMismatch { .. }
-        ));
-        assert!(managed_runtime_needs_repair(&Err(err)));
-    }
-
-    #[test]
-    fn verification_detects_a_single_byte_change_with_original_size_and_mtime() {
-        let (dir, manifest, hash) = happy_tree();
-        let path = dir.path().join("ffmpeg.exe");
-        let modified = fs::metadata(&path).unwrap().modified().unwrap();
-        verify_managed_ffmpeg_runtime(dir.path(), &manifest, &hash).unwrap();
-
-        fs::write(&path, b"Ffmpeg-bytes").unwrap();
-        File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(modified)
-            .unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
-        assert!(matches!(
-            verify_managed_ffmpeg_runtime(dir.path(), &manifest, &hash),
-            Err(ManagedRuntimeVerifyError::HashMismatch { .. })
-        ));
-    }
-
-    #[test]
-    fn verify_rejects_missing_or_stale_provenance() {
-        let (dir, manifest, manifest_sha256) = happy_tree();
-        std::fs::remove_file(dir.path().join("PROVENANCE.json")).unwrap();
-        assert!(matches!(
-            verify_managed_ffmpeg_runtime(dir.path(), &manifest, &manifest_sha256),
-            Err(ManagedRuntimeVerifyError::MissingProvenance)
-        ));
-
-        let (dir, manifest, _) = happy_tree();
-        write_provenance(
-            dir.path(),
-            &manifest,
-            "bb".repeat(32).as_str(),
-            &[
-                ("ffmpeg.exe".into(), 12, hex_sha256(b"ffmpeg-bytes")),
-                ("avcodec-62.dll".into(), 13, hex_sha256(b"avcodec-bytes")),
-            ],
-        );
-        let err = verify_managed_ffmpeg_runtime(dir.path(), &manifest, &"aa".repeat(32))
-            .expect_err("stale provenance must fail");
-        assert!(matches!(
-            err,
-            ManagedRuntimeVerifyError::ProvenanceMismatch { field, .. } if field == "manifest_sha256"
-        ));
-    }
-
-    #[test]
-    fn runtime_status_reports_override_or_path_as_external() {
-        let (dir, manifest, manifest_sha256) = happy_tree();
-        let managed = ffmpeg_runtime_status(
-            verify_managed_ffmpeg_runtime(dir.path(), &manifest, &manifest_sha256).ok(),
-            Some(Path::new("C:/tools/ffmpeg.exe")),
-        );
-        assert_eq!(managed.kind, FfmpegDiscoveryKind::ManagedVerified);
-        assert!(ensure_ffmpeg_runtime_is_noop(managed.kind));
-
-        // Damaged managed tree + locate hit => external, not managed.
-        std::fs::write(dir.path().join("avcodec-62.dll"), b"nope").unwrap();
-        let external = ffmpeg_runtime_status(
-            verify_managed_ffmpeg_runtime(dir.path(), &manifest, &manifest_sha256).ok(),
-            Some(Path::new("C:/tools/ffmpeg.exe")),
-        );
-        assert_eq!(external.kind, FfmpegDiscoveryKind::ExternalUnmanaged);
-        assert!(!ensure_ffmpeg_runtime_is_noop(external.kind));
-        assert!(managed_runtime_needs_repair(
-            &verify_managed_ffmpeg_runtime(dir.path(), &manifest, &manifest_sha256)
-        ));
-
-        let missing = ffmpeg_runtime_status(None, None);
-        assert_eq!(missing.kind, FfmpegDiscoveryKind::Missing);
-    }
-
-    #[test]
-    fn managed_dir_uses_local_app_data_clipline_ffmpeg() {
-        let root = Path::new("C:/Users/test/AppData/Local");
-        assert_eq!(
-            managed_ffmpeg_dir_from_local_app_data(Some(root)),
-            Some(root.join("Clipline").join("ffmpeg"))
-        );
-        assert_eq!(managed_ffmpeg_dir_from_local_app_data(None), None);
-    }
-}
+#[path = "ffmpeg_runtime/tests.rs"]
+mod tests;

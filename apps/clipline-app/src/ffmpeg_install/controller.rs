@@ -1,12 +1,12 @@
 //! Single-flight install controller: queryable across UI destroy/recreate.
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::FfmpegInstallState;
+use super::{FfmpegInstallSnapshot, FfmpegInstallState};
 #[derive(Debug, Default)]
 struct InstallInner {
     state: FfmpegInstallState,
-    job_active: bool,
+    active: Option<FfmpegInstallSnapshot>,
 }
 
 /// Process-global install controller: queryable across UI destroy/recreate.
@@ -45,7 +45,7 @@ impl FfmpegInstallController {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if guard.job_active && !matches!(guard.state, FfmpegInstallState::Publishing) {
+        if guard.active.is_some() && !matches!(guard.state, FfmpegInstallState::Publishing) {
             self.cancel.store(true, Ordering::Release);
         }
         guard.state.clone()
@@ -62,33 +62,38 @@ impl FfmpegInstallController {
             .inner
             .lock()
             .map_err(|_| "ffmpeg install state lock poisoned".to_string())?;
-        if !guard.job_active || self.cancel.load(Ordering::Acquire) {
+        if guard.active.is_none() || self.cancel.load(Ordering::Acquire) {
             return Ok(false);
         }
         guard.state = FfmpegInstallState::Publishing;
         Ok(true)
     }
 
+    pub(super) fn progress(&self) -> Option<FfmpegInstallSnapshot> {
+        let guard = self.inner.lock().ok()?;
+        let mut snap = guard.active.clone()?;
+        snap.state = guard.state.clone();
+        Some(snap)
+    }
+
     /// Returns true when this caller should start the job; false when coalesced.
-    pub fn try_begin_job(&self) -> Result<bool, String> {
+    pub(super) fn try_begin_job(
+        &self,
+        snapshot: &FfmpegInstallSnapshot,
+        reserve: impl FnOnce() -> Result<bool, String>,
+    ) -> Result<bool, String> {
         let mut guard = self
             .inner
             .lock()
             .map_err(|_| "ffmpeg install state lock poisoned".to_string())?;
-        if guard.job_active {
+        if guard.active.is_some() {
             return Ok(false);
         }
-        match &guard.state {
-            FfmpegInstallState::Checking
-            | FfmpegInstallState::Downloading { .. }
-            | FfmpegInstallState::Verifying
-            | FfmpegInstallState::Publishing => return Ok(false),
-            FfmpegInstallState::Ready
-            | FfmpegInstallState::Idle
-            | FfmpegInstallState::Failed { .. }
-            | FfmpegInstallState::Cancelled => {}
+        // Discard a stale inspection if another job finished or was cancelled.
+        if guard.state != snapshot.state || !reserve()? {
+            return Ok(false);
         }
-        guard.job_active = true;
+        guard.active = Some(snapshot.clone());
         guard.state = FfmpegInstallState::Checking;
         self.cancel.store(false, Ordering::Release);
         Ok(true)
@@ -96,7 +101,7 @@ impl FfmpegInstallController {
 
     pub fn end_job(&self, state: FfmpegInstallState) {
         if let Ok(mut guard) = self.inner.lock() {
-            guard.job_active = false;
+            guard.active = None;
             guard.state = state;
         }
     }

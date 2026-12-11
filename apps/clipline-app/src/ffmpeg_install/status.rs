@@ -11,9 +11,10 @@ use super::{
 use clipline_capture::ffmpeg::Discovery;
 
 use crate::ffmpeg_runtime::{
-    FfmpegBlockedDto, FfmpegDiscoveryKind, FfmpegRuntimeManifest, FfmpegRuntimeStatus,
-    ManagedRuntimeInfo, ManagedRuntimeVerifyError, discover_with_managed_check,
-    ffmpeg_runtime_status, parse_ffmpeg_runtime_manifest, verify_managed_ffmpeg_runtime,
+    FfmpegBlockedDto, FfmpegDiscoveryKind, FfmpegProvenance, FfmpegRuntimeManifest,
+    FfmpegRuntimeStatus, ManagedRuntimeInfo, ManagedRuntimeVerifyError,
+    discover_with_managed_check, ffmpeg_runtime_status, parse_ffmpeg_runtime_manifest,
+    startup_update_needed, verify_installed_runtime,
 };
 
 pub fn committed_manifest()
@@ -61,11 +62,41 @@ pub(super) fn installed_snapshot(
         locate_path: Some(info.ffmpeg_exe.clone()),
         managed: Some(info),
     };
-    let blocked = discovery.blocked().as_ref().map(FfmpegBlockedDto::from);
+    let blocked = managed_block(status.managed.as_ref(), discovery);
     build_install_snapshot(FfmpegInstallState::Ready, &status, blocked)
 }
 
-pub(super) fn status_snapshot_for_state(state: FfmpegInstallState) -> Result<FfmpegInstallSnapshot, String> {
+fn managed_block(
+    managed: Option<&ManagedRuntimeInfo>,
+    discovery: &Discovery,
+) -> Option<FfmpegBlockedDto> {
+    match discovery {
+        Discovery::Blocked { path, block } if path == &managed?.ffmpeg_exe => Some(block.into()),
+        _ => None,
+    }
+}
+
+/// Cheap startup filter only. Discovery still has to verify every file before
+/// we trust the receipt or decide to replace this runtime.
+pub(super) fn may_need_update(local: &std::path::Path) -> bool {
+    use std::io::Read;
+    let Ok((manifest, _)) = committed_manifest() else {
+        return false;
+    };
+    let Ok(file) = std::fs::File::open(managed_root(local).join("PROVENANCE.json")) else {
+        return false;
+    };
+    serde_json::from_reader::<_, FfmpegProvenance>(file.take(65536)).is_ok_and(|receipt| {
+        manifest
+            .supersedes
+            .iter()
+            .any(|old| old.manifest_sha256 == receipt.manifest_sha256)
+    })
+}
+
+pub(super) fn inspect_runtime(
+    state: FfmpegInstallState,
+) -> Result<(FfmpegInstallSnapshot, bool), String> {
     let local = local_app_data_dir().ok();
     let managed = local.as_ref().map(|path| managed_root(path));
     let (manifest, manifest_sha256) = committed_manifest().map_err(|e| e.to_string())?;
@@ -73,20 +104,25 @@ pub(super) fn status_snapshot_for_state(state: FfmpegInstallState) -> Result<Ffm
     // refuse to load them. Only actually running FFmpeg tells the two apart.
     let (discovery, checked) =
         discover_with_managed_check(managed.as_deref(), clipline_capture::ffmpeg::discover);
-    let blocked = discovery.blocked().as_ref().map(FfmpegBlockedDto::from);
     // A higher-priority runnable candidate can win before discovery gets to
     // the managed tree. Status still needs to distinguish Install from Ready.
     let managed = managed.as_deref().and_then(|dir| {
         checked
-            .unwrap_or_else(|| verify_managed_ffmpeg_runtime(dir, manifest, manifest_sha256))
+            .unwrap_or_else(|| verify_installed_runtime(dir, manifest, manifest_sha256))
             .ok()
     });
+    let update = managed
+        .as_ref()
+        .is_some_and(|info| startup_update_needed(info, &discovery));
+    let blocked = managed_block(managed.as_ref(), &discovery);
     let status = ffmpeg_runtime_status(managed, discovery.into_path().as_deref());
-    Ok(build_install_snapshot(state, &status, blocked))
+    Ok((build_install_snapshot(state, &status, blocked), update))
 }
 
-pub(super) async fn status_snapshot_async(state: FfmpegInstallState) -> Result<FfmpegInstallSnapshot, String> {
-    tauri::async_runtime::spawn_blocking(move || status_snapshot_for_state(state))
+pub(super) async fn status_snapshot_async(
+    state: FfmpegInstallState,
+) -> Result<FfmpegInstallSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || inspect_runtime(state).map(|(snap, _)| snap))
         .await
         .map_err(|e| format!("ffmpeg status worker join: {e}"))?
 }

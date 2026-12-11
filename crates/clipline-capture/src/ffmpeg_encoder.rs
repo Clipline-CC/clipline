@@ -12,7 +12,7 @@
 
 use std::collections::VecDeque;
 use std::io::Write;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use clipline_mp4::{VideoCodecParams, VideoTrackConfig};
 
 use crate::app_control::AppControlBlock;
-use crate::ffmpeg::{ChildWait, encoder_name, wait_for_child};
+use crate::ffmpeg::{ChildWait, VerifiedChild, encoder_name, wait_for_child};
 use crate::probe::{Codec, EncoderBackend};
 use crate::traits::{EncodeError, EncodedPacket, Encoder, Frame, FrameData};
 
@@ -48,14 +48,14 @@ use crate::windows::nv12::{CpuReadbackConverter, CropRect, ReadbackRing, VideoCo
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 /// The process-side machinery, shared by every constructor.
 pub(crate) struct Spawned {
-    pub(crate) child: Child,
+    pub(crate) child: VerifiedChild,
     pub(crate) stdin: ChildStdin,
     pub(crate) rx: Receiver<ReaderMsg>,
     pub(crate) reader: JoinHandle<()>,
     pub(crate) codec_params: Arc<Mutex<Option<VideoCodecParams>>>,
 }
 pub struct FfmpegVideoEncoder {
-    child: Child,
+    child: VerifiedChild,
     stdin: Option<ChildStdin>,
     rx: Receiver<ReaderMsg>,
     reader: Option<JoinHandle<()>>,

@@ -9,7 +9,7 @@ use zip::ZipArchive;
 
 use super::download::{managed_root, staging_root, staging_tree_path};
 use crate::ffmpeg_runtime::{
-    verify_managed_ffmpeg_runtime, FfmpegAllowedFile, FfmpegRuntimeManifest, ManagedRuntimeInfo,
+    FfmpegAllowedFile, FfmpegRuntimeManifest, ManagedRuntimeInfo, verify_managed_ffmpeg_runtime,
 };
 
 fn hex_sha256_reader(mut reader: impl io::Read) -> io::Result<String> {
@@ -181,6 +181,14 @@ pub fn write_managed_provenance(
 
 /// Atomically replace `dest` with `tree_dir` (backup+rename).
 pub fn publish_managed_runtime_atomic(tree_dir: &Path, dest: &Path) -> Result<(), String> {
+    swap_runtime(tree_dir, dest, |from, to| fs::rename(from, to))
+}
+
+fn swap_runtime(
+    tree_dir: &Path,
+    dest: &Path,
+    rename: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create managed parent: {e}"))?;
     }
@@ -191,17 +199,29 @@ pub fn publish_managed_runtime_atomic(tree_dir: &Path, dest: &Path) -> Result<()
             .map(|d| d.as_millis())
             .unwrap_or(0)
     ));
-    if dest.exists() {
-        fs::rename(dest, &backup).map_err(|e| format!("backup existing managed runtime: {e}"))?;
+    let had_previous = dest.exists();
+    if had_previous {
+        rename(dest, &backup).map_err(|e| format!("backup existing managed runtime: {e}"))?;
     }
-    match fs::rename(tree_dir, dest) {
+    match rename(tree_dir, dest) {
         Ok(()) => {
-            let _ = fs::remove_dir_all(&backup);
+            if had_previous {
+                let _ = fs::remove_dir_all(&backup);
+            }
             Ok(())
         }
         Err(error) => {
-            if backup.exists() && !dest.exists() {
-                let _ = fs::rename(&backup, dest);
+            if had_previous {
+                if dest.exists() {
+                    return Err(format!(
+                        "publish managed runtime: {error}. Previous files kept in {}",
+                        backup.display()
+                    ));
+                }
+                rename(&backup, dest).map_err(|restore| format!(
+                    "publish managed runtime: {error}. Restore failed: {restore}. Previous files kept in {}",
+                    backup.display()
+                ))?;
             }
             Err(format!("publish managed runtime: {error}"))
         }
@@ -256,9 +276,50 @@ pub fn install_managed_runtime_from_archive(
         return Err("ffmpeg install cancelled".into());
     }
     let dest = managed_root(local_app_data);
-    before_publish()?;
-    publish_managed_runtime_atomic(&tree, &dest)?;
+    clipline_capture::ffmpeg::publish_when_idle(cancelled, || {
+        before_publish()?;
+        publish_managed_runtime_atomic(&tree, &dest)
+    })?;
     info.dir = dest.clone();
     info.ffmpeg_exe = dest.join("ffmpeg.exe");
     Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_publish_restores_previous_runtime() {
+        let root = clipline_test_utils::TestDir::new("clipline-ffmpeg", "restore");
+        let dest = managed_root(root.path());
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("old"), b"previous").unwrap();
+        assert!(publish_managed_runtime_atomic(&root.path().join("missing"), &dest).is_err());
+        assert_eq!(fs::read(dest.join("old")).unwrap(), b"previous");
+    }
+
+    #[test]
+    fn failed_publish_and_restore_preserves_previous_bytes_and_reports_backup() {
+        let root = clipline_test_utils::TestDir::new("clipline-ffmpeg", "failed-restore");
+        let dest = managed_root(root.path());
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("old"), b"previous").unwrap();
+        let err = swap_runtime(&root.path().join("new"), &dest, |from, to| {
+            if from == dest {
+                fs::rename(from, to)
+            } else {
+                Err(io::Error::other("locked"))
+            }
+        })
+        .unwrap_err();
+        let backup = fs::read_dir(dest.parent().unwrap())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(err.contains(&backup.display().to_string()));
+        assert_eq!(fs::read(backup.join("old")).unwrap(), b"previous");
+    }
 }

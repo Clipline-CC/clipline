@@ -545,6 +545,7 @@ pub fn run() {
                         tracing::warn!(event = "ffmpeg_staging_startup_sweep_failed", error = %e);
                     }
                 }
+                crate::ffmpeg_install::schedule_managed_upgrade(startup_app);
             });
 
             Ok(())

@@ -50,7 +50,7 @@ use crate::probe::{Codec, EncoderBackend};
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         crate::ffmpeg::suppress_console(&mut command);
-        let mut child = command.spawn().expect("spawn stalled helper");
+        let mut child = crate::ffmpeg::spawn_verified(&mut command).expect("spawn stalled helper");
         let stdin = child.stdin.take().expect("helper stdin");
         let stdout = child.stdout.take().expect("helper stdout");
         let codec_params = Arc::new(Mutex::new(None));

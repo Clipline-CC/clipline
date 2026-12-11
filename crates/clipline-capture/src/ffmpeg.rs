@@ -16,6 +16,9 @@ use std::time::Duration;
 #[cfg(any(test, not(windows)))]
 use std::time::Instant;
 
+mod runtime_use;
+pub use runtime_use::{VerifiedChild, publish_when_idle};
+
 use crate::app_control::AppControlBlock;
 use crate::probe::{Codec, EncoderApi, EncoderBackend, EncoderCapability};
 
@@ -297,11 +300,13 @@ fn candidate_allowed(path: &Path) -> bool {
 /// If Windows Application Control refuses the executable, the returned error
 /// carries a typed [`AppControlBlock`]; recover it with
 /// [`crate::app_control::block_from_io_error`].
-pub fn spawn_verified(command: &mut Command) -> io::Result<Child> {
+pub fn spawn_verified(command: &mut Command) -> io::Result<VerifiedChild> {
+    let lease = runtime_use::acquire();
     if !candidate_allowed(Path::new(command.get_program())) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "FFmpeg runtime failed integrity verification"));
     }
-    command.spawn().map_err(classify_spawn_error)
+    let child = command.spawn().map_err(classify_spawn_error)?;
+    Ok(VerifiedChild { child, _lease: lease })
 }
 
 fn classify_spawn_error(error: io::Error) -> io::Error {

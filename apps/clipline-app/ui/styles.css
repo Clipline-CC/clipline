@@ -2424,6 +2424,9 @@ button.primary.settings-save-glow::after {
   min-width: 0;
 }
 
+#ffmpeg-runtime-install[hidden],
+#ffmpeg-runtime-cancel[hidden],
+#ffmpeg-runtime-progress[hidden] { display: none; }
 .ffmpeg-runtime-control progress { width: 100%; }
 .ffmpeg-runtime-actions {
   display: flex;
