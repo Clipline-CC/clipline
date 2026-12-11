@@ -1017,6 +1017,49 @@ fn review_title_rename_refreshes_foreground_gallery_after_leaving_review() {
 }
 
 #[test]
+fn original_copy_ignores_a_failed_audio_preference_save() {
+    let mut ctx = player_core_context();
+    eval(&mut ctx, r#"
+      var currentClip = {path:"clip.mp4"}, copies = [], errors = [];
+      var isCloudOnlyReviewClip = () => false, captureForegroundWork = () => 1;
+      var $ = () => ({}), isForegroundWorkCurrent = () => true;
+      var clearError = () => {}, setDeckStatus = () => {};
+      var setError = e => errors.push(e), setNotice = () => {};
+      var selectedAudioTrackIdsForClip = () => [], clipAudioTracks = () => [];
+      var flushAudioSelectionSave = async () => { throw Error("disk full"); };
+      var invoke = async (cmd, args) => copies.push(args.request.original);
+    "#);
+    for source in [include_str!("../ui/review-player.js"), include_str!("../ui/review-clips.js")] {
+        ctx.eval(Source::from_bytes(source)).unwrap();
+    }
+    eval(&mut ctx, "copyClipToClipboard(null, currentClip, true);");
+    ctx.run_jobs().unwrap();
+    assert_eq!(eval_json(&mut ctx, "[copies,errors]"), "[[true],[]]");
+}
+
+#[test]
+fn upload_only_requires_a_saved_selection_when_tracks_are_implicit() {
+    let mut ctx = Context::default();
+    let cloud = include_str!("../ui/cloud.js");
+    ctx.eval(Source::from_bytes(&cloud[cloud.find("async function uploadClipToCloud(").unwrap()..])).unwrap();
+    eval(&mut ctx, r#"
+      var calls = [], failures = [], clip = {path:"clip.mp4"};
+      var cloudConnected = () => true, cloudAccountIdentity = () => ({});
+      var cloudAccountKey = () => "active", CloudCore = {accountKey: cloudAccountKey};
+      var setDeckStatus = () => {}, setNotice = () => {}, clearError = () => {}, renderClips = () => {};
+      var setError = e => failures.push(e), cloudSettings = () => ({default_visibility:"private"});
+      var flushAudioSelectionSave = async () => { throw Error("disk full"); };
+      var invoke = (cmd, args) => new Promise(() => calls.push(args.request.audioTrackIds));
+      uploadClipToCloud(clip, {title:"implicit"});
+      uploadClipToCloud(clip, {title:"silent", audioTrackIds:[]});
+      uploadClipToCloud(clip, {title:"output", audioTrackIds:["output"]});
+    "#);
+    ctx.run_jobs().unwrap();
+    assert_eq!(eval_json(&mut ctx, "calls"), r#"[[],["output"]]"#);
+    assert_eq!(eval_json(&mut ctx, "failures"), r#"["Error: disk full"]"#);
+}
+
+#[test]
 fn superseded_review_copy_cannot_clear_the_newer_copy_feedback() {
     let mut ctx = player_core_context();
     ctx.eval(Source::from_bytes(r#"

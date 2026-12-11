@@ -796,7 +796,7 @@ async function uploadClipToCloud(clip, request = {}) {
   setNotice("Cloud upload started", { transient: true });
   clearError();
   try {
-    await flushAudioSelectionSave(clip.path);
+    if (!Array.isArray(request.audioTrackIds)) await flushAudioSelectionSave(clip.path);
     if (accountKey !== cloudAccountKey()) return;
     const result = await invoke("upload_clip_to_cloud", {
       request: {
