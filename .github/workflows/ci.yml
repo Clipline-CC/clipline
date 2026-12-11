@@ -149,6 +149,12 @@ jobs:
             shell: pwsh
             run: .\scripts\tests\test-authenticode-verify.ps1
 
+          - name: Test FFmpeg runtime packaging
+            if: runner.os == 'Windows'
+            timeout-minutes: 5
+            shell: pwsh
+            run: .\scripts\tests\test-ffmpeg-runtime-package.ps1
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
