@@ -143,6 +143,12 @@ jobs:
             shell: pwsh
             run: .\scripts\tests\test-release-signing.ps1
 
+          - name: Test Authenticode verifier
+            if: runner.os == 'Windows'
+            timeout-minutes: 5
+            shell: pwsh
+            run: .\scripts\tests\test-authenticode-verify.ps1
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
