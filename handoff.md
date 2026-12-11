@@ -4,6 +4,29 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-11) Signed Nightly 1.0.20 published
+
+- [Nightly 1.0.20](https://github.com/Clipline-CC/clipline/releases/tag/nightly) went live
+  at 23:27 UTC. Both `nightly-v1.0.20` and the rolling `nightly` tag pointed to
+  `62d3c4c870adc4f4318ca5c3e01c0e65e8e33867` (PR #381) at publication.
+- PR #380 protects clips in fallback folders, rechecks reconnected drives, preserves
+  compilations on failed ungroup, checks CS2 configuration against the confirmed preview,
+  and keeps failed audio preference saves from silently changing exports.
+- [Release run 48893512459](https://github.com/Clipline-CC/clipline/actions/runs/48893512459)
+  passed. The unsigned archive digest and pinned WebView2 and FFmpeg files matched.
+  Dain approved signing. Both clean Windows installs passed, including the application,
+  plugin worker and uninstaller. The workflow verified the published bytes.
+- Independently downloaded all seven assets and matched their SHA-256 digests. Both
+  installers had valid timestamped Authenticode signatures. Both feeds selected the
+  correct variant. Each updater signature verified with the committed public key and
+  failed after a one-byte change in memory.
+- H.264/Opus and AV1 played through the end in an isolated host with the standalone
+  WebView2 159.0.4402.55 runtime and app probes. HEVC stayed disabled. Review due
+  2027-01-10. Smart App Control On and an in-place Stable upgrade still need testing.
+- GitHub returned HTTP 403 for optional release-note generation. The workflow used
+  the generic fallback text. An existing Windows MFT event pump shutdown assertion
+  failed once locally, then passed 20 isolated runs, full workspace reruns and CI.
+
 ## Checkpoint (2026-12-11) Signed Nightly 1.0.19 published
 
 - [Nightly 1.0.19](https://github.com/Clipline-CC/clipline/releases/tag/nightly) went live
