@@ -228,12 +228,19 @@ jobs:
           CLIPLINE_BUG_REPORT_ENDPOINT: https://support.dain.cafe/api/v1/reports
           CLIPLINE_DEFAULT_UPDATE_CHANNEL: nightly
         run: |
-          # Release command: cargo tauri build --config tauri.plugin-host.conf.json
+          # Release command: cargo tauri build --no-bundle --config tauri.plugin-host.conf.json
           ..\..\scripts\benchmark-windows-nightly.ps1 `
             -Action Measure `
             -Name regular-tauri-build `
             -Executable cargo `
-            -CommandArguments @('tauri', 'build', '--config', 'tauri.plugin-host.conf.json') `
+            -CommandArguments @('tauri', 'build', '--no-bundle', '--config', 'tauri.plugin-host.conf.json') `
+            -WorkingDirectory (Get-Location).Path `
+            -MonitorProcess makensis
+          ..\..\scripts\benchmark-windows-nightly.ps1 `
+            -Action Measure `
+            -Name regular-tauri-bundle `
+            -Executable cargo `
+            -CommandArguments @('tauri', 'bundle', '--config', 'tauri.plugin-host.conf.json') `
             -WorkingDirectory (Get-Location).Path `
             -MonitorProcess makensis
           if ($env:BENCHMARK_CACHE_STRATEGY -eq 'sccache') {
@@ -273,12 +280,19 @@ jobs:
           CLIPLINE_BUG_REPORT_ENDPOINT: https://support.dain.cafe/api/v1/reports
           CLIPLINE_DEFAULT_UPDATE_CHANNEL: nightly
         run: |
-          # Release command: cargo tauri build --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json
+          # Release command: cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json
           ..\..\scripts\benchmark-windows-nightly.ps1 `
             -Action Measure `
             -Name standalone-tauri-build `
             -Executable cargo `
-            -CommandArguments @('tauri', 'build', '--config', 'tauri.plugin-host.conf.json', '--config', 'tauri.standalone.conf.json') `
+            -CommandArguments @('tauri', 'build', '--no-bundle', '--config', 'tauri.plugin-host.conf.json', '--config', 'tauri.standalone.conf.json') `
+            -WorkingDirectory (Get-Location).Path `
+            -MonitorProcess makensis
+          ..\..\scripts\benchmark-windows-nightly.ps1 `
+            -Action Measure `
+            -Name standalone-tauri-bundle `
+            -Executable cargo `
+            -CommandArguments @('tauri', 'bundle', '--config', 'tauri.plugin-host.conf.json', '--config', 'tauri.standalone.conf.json') `
             -WorkingDirectory (Get-Location).Path `
             -MonitorProcess makensis
           if ($env:BENCHMARK_CACHE_STRATEGY -eq 'sccache') {

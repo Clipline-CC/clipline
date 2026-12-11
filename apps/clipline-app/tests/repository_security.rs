@@ -206,7 +206,7 @@ fn capture_diagnostics_and_snapshot_names_match_production_behavior() {
 }
 
 #[test]
-fn updater_keys_are_confined_to_artifact_only_protected_signing() {
+fn release_builds_cannot_sign_and_publish_requires_a_verified_install() {
     let root = workspace_root();
     let benchmark = fs::read_to_string(root.join(".github/workflows/windows-nightly-benchmark.yml")).unwrap();
     let workload = fs::read_to_string(root.join(".github/workflows/_windows-nightly-benchmark-job.yml")).unwrap();
@@ -216,7 +216,14 @@ fn updater_keys_are_confined_to_artifact_only_protected_signing() {
     for channel in ["nightly", "stable"] {
         let workflow = fs::read_to_string(root.join(format!(".github/workflows/{channel}.yml"))).unwrap();
         let build = workflow.split_once("\n  sign:").expect("separate signing job").0;
-        assert!(!build.contains("TAURI_SIGNING_PRIVATE_KEY"));
+        for forbidden in ["TAURI_SIGNING_", "release-signing", "id-token", "azure/", "ARTIFACT_SIGNING_"] {
+            assert!(!build.contains(forbidden), "{channel} build has {forbidden}");
+        }
+        assert_eq!(build.matches("cargo tauri build --no-bundle").count(), 2);
+        for input in ["regular.exe", "standalone.exe", "notes.md", "worker.exe", "ffmpeg", "archive_name"] {
+            assert!(build.contains(input), "missing unsigned input {input}");
+        }
+        assert!(workflow.contains("needs: [checks, build, sign]"));
         assert!(build.contains("tauri.unsigned.conf.json"));
         assert!(workflow.contains("uses: ./.github/workflows/_sign-release.yml"));
         let sign = workflow
@@ -226,6 +233,7 @@ fn updater_keys_are_confined_to_artifact_only_protected_signing() {
             .split_once("\n  publish:")
             .unwrap()
             .0;
+        assert!(sign.contains("id-token: write"));
         assert!(!sign.contains("secrets: inherit"));
         for secret in ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"] {
             assert!(
@@ -234,18 +242,64 @@ fn updater_keys_are_confined_to_artifact_only_protected_signing() {
             );
         }
     }
-    let signer = fs::read_to_string(root.join(".github/workflows/_sign-release.yml")).unwrap();
-    let call = signer.split_once("\njobs:").unwrap().0;
-    for secret in ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"] {
-        assert!(call.contains(&format!("{secret}:\n        required: false")));
+}
+
+#[test]
+fn protected_bundling_scopes_credentials_and_verifies_before_updater_signing() {
+    let root = workspace_root();
+    let workflow = fs::read_to_string(root.join(".github/workflows/_sign-release.yml")).unwrap();
+    let (sign, install) = workflow.split_once("\n  verify-install:").unwrap();
+    assert!(sign.contains("environment: release-signing"));
+    assert!(sign.contains("id-token: write"));
+    assert!(sign.contains("ref: ${{ github.sha }}"));
+    assert!(sign.contains("persist-credentials: false"));
+    assert!(!sign.contains("cargo install") && !sign.contains("cargo tauri build"));
+    assert!(sign.contains("install-pinned-tauri-cli.ps1"));
+    let login = "azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0";
+    assert_eq!(sign.matches(login).count(), 2);
+    let mut tail = sign;
+    for marker in [
+        "prepare-release-bundle.ps1", login, "-Variant regular", "az logout",
+        login, "-Variant standalone", "az logout", "verify-release-bundle.ps1",
+        "TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.", "signer sign", "prepare-nightly-assets.ps1",
+        "actions/upload-artifact@",
+    ] {
+        tail = tail.split_once(marker).unwrap_or_else(|| panic!("missing or misplaced {marker}")).1;
     }
-    assert!(signer.contains("signer sign -p \"$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD\" $installer"));
-    assert!(signer.contains("environment: release-signing"));
-    assert!(signer.contains("runs-on: windows-latest"));
-    assert!(!signer.contains("actions/checkout@"));
-    assert!(!signer.contains("cargo install"));
-    assert!(!signer.contains("cargo tauri build"));
-    assert!(signer.contains("b6844470bcbf1da6e5dbf01990ae317d4d7969171628bb8badbdbff2e3d06d23"));
+    for step in sign.split("\n      - ") {
+        if step.contains("secrets.TAURI_") {
+            assert!(step.contains("signer sign") && !step.contains("bundle.ps1"));
+        }
+    }
+    assert!(!sign.contains("-Unsigned"));
+    assert!(install.contains("needs: sign"));
+    assert!(install.contains("verify-release-install.ps1"));
+    for forbidden in ["release-signing", "id-token: write", "secrets.", "azure/"] {
+        assert!(!install.contains(forbidden));
+    }
+}
+
+#[test]
+fn installer_verification_checks_extracted_and_installed_files() {
+    let root = workspace_root();
+    let prepare = fs::read_to_string(root.join("scripts/prepare-release-bundle.ps1")).unwrap();
+    for guard in [
+        "verify-webview2-runtime.ps1", "-RequirePayload", "verify-ffmpeg-resource.ps1",
+        "createUpdaterArtifacts = $false", "sign-bundle-file.ps1", "'%1'",
+    ] {
+        assert!(prepare.contains(guard), "missing preflight {guard}");
+    }
+    let verify = fs::read_to_string(root.join("scripts/verify-release-bundle.ps1")).unwrap();
+    for guard in [
+        "7z.exe", "verify-ffmpeg-resource.ps1", "-ResourceDirectory", "Get-AuthenticodeSignature",
+        "Get-FileHash", "-VerifyOnly", "clipline-app.exe", "clipline-plugin-host.exe",
+    ] {
+        assert!(verify.contains(guard), "missing extraction check {guard}");
+    }
+    let smoke = fs::read_to_string(root.join("scripts/verify-release-install.ps1")).unwrap();
+    for guard in ["'/S'", "uninstall.exe", "clipline-app.exe", "clipline-plugin-host.exe", "-VerifyOnly"] {
+        assert!(smoke.contains(guard), "missing install check {guard}");
+    }
 }
 
 #[test]
@@ -946,7 +1000,7 @@ fn nightly_tags_publish_both_verified_updater_variants_transactionally() {
         "scripts\\stage-plugin-host.ps1",
         "scripts\\verify-plugin-host.ps1",
         "scripts\\stage-ffmpeg-resource.ps1",
-        "cargo tauri build --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json",
+        "cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json",
         "scripts\\prepare-nightly-assets.ps1",
         "uses: ./.github/workflows/_sign-release.yml",
         "nightly-staging-",
@@ -970,17 +1024,17 @@ fn nightly_tags_publish_both_verified_updater_variants_transactionally() {
     );
 
     let regular_build = workflow
-        .find("cargo tauri build --config tauri.plugin-host.conf.json --config tauri.unsigned.conf.json\n")
+        .find("cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.unsigned.conf.json\n")
         .expect("regular Tauri build");
     let ffmpeg_stage = workflow
         .find("scripts\\stage-ffmpeg-resource.ps1")
         .expect("standalone FFmpeg stage");
     let standalone_build = workflow
-        .find("cargo tauri build --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json")
+        .find("cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json")
         .expect("standalone Tauri build");
     assert!(
         regular_build < ffmpeg_stage && ffmpeg_stage < standalone_build,
-        "standalone-only FFmpeg must be staged after preserving the regular installer"
+        "stage FFmpeg after saving the regular executable"
     );
     let worker_stage = workflow.find("scripts\\stage-plugin-host.ps1").expect("plugin worker stage");
     let worker_verify = workflow.find("scripts\\verify-plugin-host.ps1").expect("plugin worker verify");
@@ -1021,7 +1075,7 @@ fn windows_ci_stages_and_verifies_the_plugin_worker_sidecar() {
 }
 
 #[test]
-fn windows_nightly_benchmark_keeps_release_work_identical_and_reviewable() {
+fn windows_nightly_benchmark_splits_compilation_and_bundling_without_release_credentials() {
     let root = workspace_root();
     let dispatcher =
         fs::read_to_string(root.join(".github/workflows/windows-nightly-benchmark.yml"))
@@ -1056,8 +1110,8 @@ fn windows_nightly_benchmark_keeps_release_work_identical_and_reviewable() {
         "cargo test --workspace",
         "cargo clippy --workspace --all-targets -- -D warnings",
         "cargo install tauri-cli --version 2.11.2 --locked",
-        "cargo tauri build --config tauri.plugin-host.conf.json\n",
-        "cargo tauri build --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json\n",
+        "cargo tauri build --no-bundle --config tauri.plugin-host.conf.json\n",
+        "cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json\n",
         "scripts\\verify-webview2-runtime.ps1",
         "scripts\\stage-webview2-runtime.ps1",
         "scripts\\stage-ffmpeg-resource.ps1",
@@ -1069,8 +1123,8 @@ fn windows_nightly_benchmark_keeps_release_work_identical_and_reviewable() {
         "compression = 'zlib'",
         "scripts\\stage-plugin-host.ps1",
         "scripts\\verify-plugin-host.ps1",
-        "@('tauri', 'build', '--config', 'tauri.plugin-host.conf.json')",
-        "@('tauri', 'build', '--config', 'tauri.plugin-host.conf.json', '--config', 'tauri.standalone.conf.json')",
+        "@('tauri', 'build', '--no-bundle', '--config', 'tauri.plugin-host.conf.json')",
+        "@('tauri', 'build', '--no-bundle', '--config', 'tauri.plugin-host.conf.json', '--config', 'tauri.standalone.conf.json')",
         "'--config',\n              'tauri.plugin-host.conf.json',",
         "payloads_identical",
         "compression-level: 0",
@@ -1081,6 +1135,8 @@ fn windows_nightly_benchmark_keeps_release_work_identical_and_reviewable() {
         );
     }
 
+    assert!(!workload.contains("id-token") && !workload.contains("azure/"));
+    assert_eq!(workload.matches("@('tauri', 'bundle',").count(), 2);
     assert!(harness.contains("Win32_Processor"));
     assert!(harness.contains("Get-PhysicalDisk"));
     assert!(harness.contains("makensis"));
@@ -1125,11 +1181,11 @@ fn nightly_release_notes_fallback_clears_native_exit_code() {
     );
 
     let notes_step = workflow
-        .find("Generate release notes and updater manifests")
+        .find("Generate release notes")
         .expect("release notes step");
     let prepare = workflow[notes_step..]
-        .find("scripts\\prepare-nightly-assets.ps1")
-        .expect("prepare assets after release notes")
+        .find("Upload unsigned bundle inputs")
+        .expect("upload inputs after release notes")
         + notes_step;
     let notes_block = &workflow[notes_step..prepare];
     assert!(
@@ -1142,7 +1198,7 @@ fn nightly_release_notes_fallback_clears_native_exit_code() {
     );
     assert!(
         notes_block.contains("$global:LASTEXITCODE = 0"),
-        "optional generate-notes failures must clear the native exit status before prepare-nightly-assets.ps1"
+        "optional generate-notes failures must clear the native exit status before uploading inputs"
     );
 
     assert!(
@@ -1209,7 +1265,7 @@ fn stable_tags_publish_both_verified_updater_variants_transactionally() {
         "scripts\\stage-plugin-host.ps1",
         "scripts\\verify-plugin-host.ps1",
         "scripts\\stage-ffmpeg-resource.ps1",
-        "cargo tauri build --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json",
+        "cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json",
         "scripts\\prepare-nightly-assets.ps1",
         "-Channel Stable",
         "uses: ./.github/workflows/_sign-release.yml",
@@ -1239,17 +1295,17 @@ fn stable_tags_publish_both_verified_updater_variants_transactionally() {
     );
 
     let regular_build = workflow
-        .find("cargo tauri build --config tauri.plugin-host.conf.json --config tauri.unsigned.conf.json\n")
+        .find("cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.unsigned.conf.json\n")
         .expect("regular Tauri build");
     let ffmpeg_stage = workflow
         .find("scripts\\stage-ffmpeg-resource.ps1")
         .expect("standalone FFmpeg stage");
     let standalone_build = workflow
-        .find("cargo tauri build --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json")
+        .find("cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json")
         .expect("standalone Tauri build");
     assert!(
         regular_build < ffmpeg_stage && ffmpeg_stage < standalone_build,
-        "standalone-only FFmpeg must be staged after preserving the regular installer"
+        "stage FFmpeg after saving the regular executable"
     );
     let worker_stage = workflow.find("scripts\\stage-plugin-host.ps1").expect("plugin worker stage");
     let worker_verify = workflow.find("scripts\\verify-plugin-host.ps1").expect("plugin worker verify");
@@ -1293,11 +1349,11 @@ fn stable_release_notes_fallback_clears_native_exit_code() {
     );
 
     let notes_step = workflow
-        .find("Generate release notes and updater manifests")
+        .find("Generate release notes")
         .expect("release notes step");
     let prepare = workflow[notes_step..]
-        .find("scripts\\prepare-nightly-assets.ps1")
-        .expect("prepare assets after release notes")
+        .find("Upload unsigned bundle inputs")
+        .expect("upload inputs after release notes")
         + notes_step;
     let notes_block = &workflow[notes_step..prepare];
     assert!(
@@ -1310,7 +1366,7 @@ fn stable_release_notes_fallback_clears_native_exit_code() {
     );
     assert!(
         notes_block.contains("$global:LASTEXITCODE = 0"),
-        "optional generate-notes failures must clear the native exit status before prepare-nightly-assets.ps1"
+        "optional generate-notes failures must clear the native exit status before uploading inputs"
     );
 
     assert!(

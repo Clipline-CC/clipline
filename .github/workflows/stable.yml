@@ -125,23 +125,20 @@ jobs:
           .\scripts\stage-plugin-host.ps1
           .\scripts\verify-plugin-host.ps1
 
-      - name: Build and preserve regular installer
+      - name: Compile regular executable
         if: steps.release_state.outputs.already_published != 'true'
         working-directory: apps/clipline-app
         env:
           CLIPLINE_BUG_REPORT_ENDPOINT: https://support.dain.cafe/api/v1/reports
           CLIPLINE_DEFAULT_UPDATE_CHANNEL: stable
-        run: cargo tauri build --config tauri.plugin-host.conf.json --config tauri.unsigned.conf.json
+        run: cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.unsigned.conf.json
 
-      - name: Preserve regular updater assets
+      - name: Preserve regular executable
         if: steps.release_state.outputs.already_published != 'true'
         shell: pwsh
         run: |
-          $version = (Get-Content apps/clipline-app/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $name = "Clipline_${version}_x64-setup.exe"
-          $source = Join-Path target/release/bundle/nsis $name
-          New-Item -ItemType Directory -Path dist | Out-Null
-          Copy-Item -LiteralPath $source -Destination (Join-Path dist $name)
+          New-Item -ItemType Directory -Path unsigned | Out-Null
+          Copy-Item target/release/clipline-app.exe unsigned/regular.exe
 
       - name: Stage standalone runtimes
         if: steps.release_state.outputs.already_published != 'true'
@@ -156,24 +153,26 @@ jobs:
           .\scripts\stage-ffmpeg-resource.ps1 -ArchivePath $archive
           .\scripts\verify-ffmpeg-resource.ps1
 
-      - name: Build standalone installer
+      - name: Compile standalone executable
         if: steps.release_state.outputs.already_published != 'true'
         working-directory: apps/clipline-app
         env:
           CLIPLINE_BUG_REPORT_ENDPOINT: https://support.dain.cafe/api/v1/reports
           CLIPLINE_DEFAULT_UPDATE_CHANNEL: stable
-        run: cargo tauri build --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json --config tauri.unsigned.conf.json
+        run: cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json --config tauri.unsigned.conf.json
 
-      - name: Preserve standalone installer
+      - name: Preserve standalone executable and runtime inputs
         if: steps.release_state.outputs.already_published != 'true'
         shell: pwsh
         run: |
-          $version = (Get-Content apps/clipline-app/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $source = "target/release/bundle/nsis/Clipline_${version}_x64-setup.exe"
-          $standalone = "dist/Clipline_${version}_x64-standalone-setup.exe"
-          Copy-Item -LiteralPath $source -Destination $standalone
+          Copy-Item target/release/clipline-app.exe unsigned/standalone.exe
+          Copy-Item apps/clipline-app/bin/clipline-plugin-host-x86_64-pc-windows-msvc.exe unsigned/worker.exe
+          Copy-Item apps/clipline-app/ffmpeg unsigned/ffmpeg -Recurse
+          # Re-check the original CAB hash in the protected job before extraction.
+          $wv2 = Get-Content apps/clipline-app/webview2-fixed-runtime.json -Raw | ConvertFrom-Json
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/clipline-webview2-inputs/$($wv2.archive_name)" -Destination unsigned/
 
-      - name: Generate release notes and updater manifests
+      - name: Generate release notes
         if: steps.release_state.outputs.already_published != 'true'
         shell: pwsh
         env:
@@ -199,29 +198,16 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($notes)) {
             $notes = "Automated Stable build from the latest main changes."
           }
-          # Optional generate-notes is best-effort under contents:read. Clear the native
-          # status so a successful prepare-nightly-assets.ps1 is not poisoned by gh.
+          # A failed optional generate-notes request must not fail this step.
           $global:LASTEXITCODE = 0
-          [System.IO.File]::WriteAllText(
-            (Join-Path $env:RUNNER_TEMP 'stable-notes.md'),
-            "$notes`n",
-            [System.Text.UTF8Encoding]::new($false)
-          )
-          .\scripts\prepare-nightly-assets.ps1 `
-            -Tag $env:GITHUB_REF_NAME `
-            -Commit $env:GITHUB_SHA `
-            -Channel Stable `
-            -Repository $env:GITHUB_REPOSITORY `
-            -ReleaseDirectory dist `
-            -Unsigned `
-            -NotesPath (Join-Path $env:RUNNER_TEMP 'stable-notes.md')
+          Set-Content unsigned/notes.md -Value $notes -Encoding utf8NoBOM
 
-      - name: Upload verified release transaction
+      - name: Upload unsigned bundle inputs
         if: steps.release_state.outputs.already_published != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: clipline-stable-unsigned-${{ github.sha }}
-          path: dist/*
+          path: unsigned/*
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -229,6 +215,9 @@ jobs:
   sign:
     needs: [checks, build]
     if: needs.build.outputs.already_published != 'true'
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/_sign-release.yml
     with:
       channel: stable
