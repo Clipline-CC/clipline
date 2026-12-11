@@ -35,6 +35,7 @@ pub(crate) struct Cs2GsiStatus {
 pub(crate) struct Cs2InstallPlanView {
     pub(crate) cfg_path: PathBuf,
     pub(crate) existing: ExistingCfg,
+    pub(crate) expected_sha256: Option<String>,
     pub(crate) port: u16,
 }
 
@@ -68,7 +69,7 @@ impl CfgRollback {
             } if sha256 == self.written_sha256 => match &self.previous {
                 None => std::fs::remove_file(&self.path)
                     .map_err(|e| format!("could not remove {}: {e}", self.path.display())),
-                Some(bytes) => write_cfg_atomically(&self.path, bytes)
+                Some(bytes) => write_cfg_atomically(&self.path, bytes, Some(&self.written_sha256))
                     .map_err(|e| format!("could not restore {}: {e}", self.path.display())),
             },
             _ => Ok(()),
@@ -113,10 +114,13 @@ fn same_location(left: &Path, right: &Path) -> bool {
 fn write_endpoint_cfg(
     dir: &Cs2CfgDir,
     endpoint: &Cs2GsiSettings,
-    installed: Option<&InstalledCs2Cfg>,
+    expected_sha256: Option<&str>,
     cs2_running: bool,
 ) -> Result<(crate::cs2_config::InstallOutcome, CfgRollback), String> {
-    let plan = plan_install(dir, installed)?;
+    let plan = plan_install(dir, endpoint.installed_cfg.as_ref())?;
+    if plan.expected_sha256.as_deref() != expected_sha256 {
+        return Err("The CS2 cfg changed after preview. Review it again before installing.".into());
+    }
     let previous = if plan.existing == ExistingCfg::None {
         None
     } else {
@@ -127,6 +131,9 @@ fn write_endpoint_cfg(
             )
         })?)
     };
+    if previous.as_deref().map(crate::owned_file::sha256_hex).as_deref() != expected_sha256 {
+        return Err("The CS2 cfg changed during backup. Review it again.".into());
+    }
     let outcome = apply_install(
         &plan,
         Confirmation::Confirmed,
@@ -230,11 +237,12 @@ pub(crate) fn plan_with(
             "Counter-Strike 2 was not found in your Steam libraries. Choose its folder.".to_string()
         })?,
     };
-    let InstallPlan { cfg_path, existing } =
+    let InstallPlan { cfg_path, existing, expected_sha256 } =
         plan_install(&dir, current.and_then(|c| c.installed_cfg.as_ref()))?;
     Ok(Cs2InstallPlanView {
         cfg_path,
         existing,
+        expected_sha256,
         port: current.map_or(DEFAULT_GSI_PORT, |c| c.port),
     })
 }
@@ -245,6 +253,7 @@ pub(crate) fn plan_with(
 pub(crate) fn install_with(
     current: Option<&Cs2GsiSettings>,
     cfg_path: &Path,
+    expected_sha256: Option<&str>,
     confirmation: Confirmation,
     port_free: impl Fn(u16) -> bool,
     free_port: impl FnOnce() -> Result<u16, String>,
@@ -259,7 +268,7 @@ pub(crate) fn install_with(
     }
     let dir = cfg_dir_for(cfg_path)?;
     let (outcome, rollback) =
-        write_endpoint_cfg(&dir, &endpoint, endpoint.installed_cfg.as_ref(), cs2_running)?;
+        write_endpoint_cfg(&dir, &endpoint, expected_sha256, cs2_running)?;
     // One installed cfg at a time; an unchanged cfg in another library is
     // retired only after the new settings are saved.
     let retire = endpoint
@@ -304,7 +313,7 @@ pub(crate) fn rebind_with(
             CfgStatus::Current => {
                 let dir = cfg_dir_for(&installed.path)?;
                 let (outcome, rollback) =
-                    write_endpoint_cfg(&dir, &endpoint, Some(&installed), cs2_running)?;
+                    write_endpoint_cfg(&dir, &endpoint, Some(&installed.sha256), cs2_running)?;
                 txn.result.installed = true;
                 txn.result.restart_cs2 = outcome.restart_cs2;
                 txn.result.cfg_path = Some(outcome.installed.path.clone());
@@ -373,6 +382,7 @@ pub(crate) fn cs2_gsi_plan_install(
 pub(crate) fn cs2_gsi_install(
     state: State<'_, RuntimeState>,
     cfg_path: String,
+    expected_sha256: Option<String>,
     confirmed: bool,
 ) -> Result<Cs2InstallResult, String> {
     let confirmation = if confirmed {
@@ -386,6 +396,7 @@ pub(crate) fn cs2_gsi_install(
         install_with(
             current,
             Path::new(&cfg_path),
+            expected_sha256.as_deref(),
             confirmation,
             |port| gsi_host.is_port_available(port),
             crate::cs2_gsi::free_loopback_port,

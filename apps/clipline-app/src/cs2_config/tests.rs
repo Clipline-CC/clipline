@@ -142,6 +142,7 @@ fn confirmed_install_writes_atomically_records_the_hash_and_reports_a_running_ga
     );
     assert_eq!(status(&outcome.installed), CfgStatus::Current);
 
+    let plan = plan_install(&cfg_dir, Some(&outcome.installed)).unwrap();
     let quiet = apply_install(&plan, Confirmation::Confirmed, 27894, &token(), false)
         .unwrap()
         .unwrap();
@@ -149,6 +150,27 @@ fn confirmed_install_writes_atomically_records_the_hash_and_reports_a_running_ga
     assert!(std::fs::read_to_string(cfg_dir.cfg_file())
         .unwrap()
         .contains("127.0.0.1:27894"));
+}
+
+#[test]
+fn install_preserves_a_cfg_created_after_preview() {
+    let dir = TestDir::new("clipline-cs2-config", "appeared");
+    let cfg = Cs2CfgDir::from_user_path(&fake_cs2_install(&dir)).unwrap();
+    let plan = plan_install(&cfg, None).unwrap();
+    std::fs::write(cfg.cfg_file(), b"user cfg").unwrap();
+    assert!(apply_install(&plan, Confirmation::Confirmed, 27893, &token(), false).is_err());
+    assert_eq!(std::fs::read(cfg.cfg_file()).unwrap(), b"user cfg");
+}
+
+#[test]
+fn install_preserves_edits_even_when_both_versions_are_foreign() {
+    let dir = TestDir::new("clipline-cs2-config", "edited");
+    let cfg = Cs2CfgDir::from_user_path(&fake_cs2_install(&dir)).unwrap();
+    std::fs::write(cfg.cfg_file(), b"old cfg").unwrap();
+    let plan = plan_install(&cfg, None).unwrap();
+    std::fs::write(cfg.cfg_file(), b"new cfg").unwrap();
+    assert!(apply_install(&plan, Confirmation::Confirmed, 27893, &token(), false).is_err());
+    assert_eq!(std::fs::read(cfg.cfg_file()).unwrap(), b"new cfg");
 }
 
 #[test]

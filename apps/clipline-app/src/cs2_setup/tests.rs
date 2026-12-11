@@ -26,9 +26,11 @@ fn install(
     current: Option<&Cs2GsiSettings>,
     path: &Path,
 ) -> (Cs2GsiSettings, CfgTransaction) {
+    let preview = plan_install(&cfg_dir_for(path).unwrap(), None).unwrap();
     let (next, txn) = install_with(
         current,
         path,
+        preview.expected_sha256.as_deref(),
         Confirmation::Confirmed,
         free,
         no_free_port,
@@ -36,6 +38,25 @@ fn install(
     )
     .unwrap();
     (next.expect("settings persisted"), txn)
+}
+
+#[test]
+fn confirmation_cannot_replace_a_new_file_by_replanning() {
+    let dir = TestDir::new("clipline-cs2-setup", "stale-preview");
+    let root = fake_cs2_install(&dir, "CS2");
+    let preview = plan_with(None, Some(&root), &[]).unwrap();
+    std::fs::write(&preview.cfg_path, b"added during confirmation").unwrap();
+    let result = install_with(
+        None,
+        &preview.cfg_path,
+        preview.expected_sha256.as_deref(),
+        Confirmation::Confirmed,
+        free,
+        no_free_port,
+        false,
+    );
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&preview.cfg_path).unwrap(), b"added during confirmation");
 }
 
 #[test]
@@ -55,6 +76,7 @@ fn declining_writes_nothing_and_persists_nothing() {
     let (next, txn) = install_with(
         None,
         &cfg_path(&root),
+        None,
         Confirmation::Declined,
         free,
         no_free_port,
@@ -76,6 +98,7 @@ fn confirmed_install_records_the_cfg_and_reports_restart_when_cs2_runs() {
     let (next, txn) = install_with(
         None,
         &cfg_path(&root),
+        None,
         Confirmation::Confirmed,
         free,
         no_free_port,
@@ -102,6 +125,7 @@ fn a_busy_port_on_install_moves_to_a_free_port_before_the_cfg_is_written() {
     let (next, txn) = install_with(
         None,
         &cfg_path(&root),
+        None,
         Confirmation::Confirmed,
         |port| port != DEFAULT_GSI_PORT,
         || Ok(41000),

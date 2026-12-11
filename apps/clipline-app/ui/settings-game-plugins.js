@@ -269,6 +269,7 @@ async function runCs2GsiInstall(folder) {
   const confirmed = await confirmCs2GsiInstall(plan);
   const result = await invoke("cs2_gsi_install", {
     cfgPath: plan.cfg_path,
+    expectedSha256: plan.expected_sha256,
     confirmed,
   });
   if (!confirmed) return false;
