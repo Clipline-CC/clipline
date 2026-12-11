@@ -82,6 +82,7 @@ pub use self::config::{
 pub(crate) use self::encoders::ffmpeg_capabilities_cached;
 pub use self::encoders::refresh_ffmpeg_encoder_capabilities;
 pub use self::replay::DEFAULT_DISK_QUOTA_BYTES;
+pub(crate) use self::replay::quota_block_after_recheck;
 pub(crate) use self::session::emit_saved_clip_public;
 
 pub enum Cmd {

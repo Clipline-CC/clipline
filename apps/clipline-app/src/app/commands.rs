@@ -56,17 +56,11 @@ pub(crate) async fn recheck_storage_quota<R: Runtime>(
         let storage_settings = app.state::<crate::library::StorageSettings>();
         let _save_guard = settings_txn::lock_settings_save()?;
         let settings = state.settings();
-        let media_dir = storage_settings.media_dir();
-        let auto_delete = service::auto_delete_allowed(
-            settings.auto_delete_when_over_quota,
-            std::path::Path::new(&settings.media_dir),
-            &media_dir,
-        );
         state.recheck_storage_quota(
             app.clone(),
-            &media_dir,
+            &settings.media_dir_path()?,
             storage_settings.quota_bytes(),
-            auto_delete,
+            settings.auto_delete_when_over_quota,
             announce,
         )
     })
