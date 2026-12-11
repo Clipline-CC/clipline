@@ -18,6 +18,7 @@ use download::download_ffmpeg_archive;
 pub use download::{has_sufficient_free_space, managed_root, staging_root};
 pub use status::committed_manifest;
 use status::{installed_snapshot, status_snapshot_async};
+pub(crate) use verify::recover_interrupted_upgrade;
 pub use verify::{
     assert_archive_size, install_managed_runtime_from_archive, verify_archive_sha256,
 };

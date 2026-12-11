@@ -79,12 +79,20 @@ pub(super) fn acquire() -> Lease<'static> {
     USAGE.acquire()
 }
 
-/// Run a short filesystem swap between child lifetimes. Do not spawn in this closure.
+/// Swap between child lifetimes. The supplied bounded, integrity-checked probe
+/// runs under the existing exclusive lock. Normal launch APIs would deadlock.
 pub fn publish_when_idle(
     cancelled: &dyn Fn() -> bool,
-    publish: impl FnOnce() -> Result<(), String>,
+    publish: impl FnOnce(&dyn Fn(&std::path::Path) -> bool) -> Result<(), String>,
 ) -> Result<(), String> {
-    USAGE.when_idle(cancelled, publish)
+    USAGE.when_idle(cancelled, || {
+        publish(&|path| {
+            matches!(
+                super::candidate_while_locked(path),
+                super::CandidateRun::Runs
+            )
+        })
+    })
 }
 
 #[cfg(test)]

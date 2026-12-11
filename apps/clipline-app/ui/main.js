@@ -176,12 +176,18 @@ listen("dev-plugin-state-changed", (event) => {
 listen("ffmpeg-install", (event) => {
   const snapshot = event.payload;
   applyFfmpegInstallSnapshot(snapshot);
-  if (snapshot?.state?.phase === "ready" && !snapshot.blocked && !ffmpegRuntimeInstallPromise) {
+  if (snapshot?.state?.phase === "ready" && !snapshot.blocked) {
     const retry = ffmpegRuntimeRetry;
-    ffmpegRuntimeRetry = null;
-    if (retry) Promise.resolve().then(retry).catch((error) => setError(String(error)));
-    if (retry !== retryUnavailablePosters && !$("poster-runtime-warning").hidden) retryUnavailablePosters();
-  } else if (["failed", "cancelled"].includes(snapshot?.state?.phase) || snapshot?.blocked) {
+    // An outstanding manual command handles its own retry when it returns.
+    if (retry && !ffmpegRuntimeInstallPromise) {
+      ffmpegRuntimeRetry = null;
+      Promise.resolve().then(retry).catch((error) => setError(String(error)));
+    }
+    if (retry !== retryUnavailablePosters && (localPosterInflight.size || !$("poster-runtime-warning").hidden)) {
+      retryUnavailablePosters();
+    }
+  } else if (["failed", "cancelled"].includes(snapshot?.state?.phase)
+      || (snapshot?.discovery === "managed_verified" && snapshot.blocked)) {
     ffmpegRuntimeRetry = null;
   }
 });
