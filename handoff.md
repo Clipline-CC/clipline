@@ -4,6 +4,27 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-11) Signed Nightly 1.0.19 published
+
+- [Nightly 1.0.19](https://github.com/Clipline-CC/clipline/releases/tag/nightly) went live
+  at 21:53 UTC. Both `nightly-v1.0.19` and the rolling `nightly` tag pointed to
+  `167037d8e0843b4af55c719099a6a8459486bf4b` (PR #378) at publication.
+- [Release run 48877968838, attempt 2](https://github.com/Clipline-CC/clipline/actions/runs/48877968838/attempts/2)
+  reused the successful checks and unsigned build after the first attempt was cancelled
+  before signing. Dain approved the retry on the same tag. Authenticode signing, Tauri
+  updater signing, both clean Windows install checks and public byte verification passed.
+  Each install check verified the app, plugin worker and uninstaller.
+- All seven public downloads matched their SHA-256 digests. Both updater manifests pointed
+  to the correct 1.0.19 variants. Each embedded signature verified the downloaded installer
+  against the committed public key and rejected a one-byte change. The public installers,
+  extracted apps and workers, and all eight standalone FFmpeg binaries passed signature checks.
+- The standalone WebView2 159.0.4402.55 runtime played H.264/Opus through the end in an
+  isolated host. The app's probes enabled H.264 and AV1 on the test machine. HEVC stayed
+  disabled even though the sample played. WebView2 review is due 2027-01-10.
+- GitHub denied the read-only build's release-note generation request (HTTP 403).
+  The release page notes the pending Smart App Control test. The workflow-generated
+  Markdown asset and updater feeds retain the generic fallback text.
+
 ## Checkpoint (2026-12-11) Windows signing and managed FFmpeg migration
 
 - [FFmpeg runtime 1](https://github.com/Clipline-CC/clipline/releases/tag/ffmpeg-runtime-1)
