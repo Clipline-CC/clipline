@@ -1547,3 +1547,70 @@ fn ffmpeg_upstream_record_pins_the_unmodified_btbn_build() {
         assert_eq!(upstream["files"], manifest["allowed_files"]);
     }
 }
+
+#[test]
+fn ffmpeg_runtime_releases_are_signed_in_isolation_and_published_immutably() {
+    let root = workspace_root();
+    let workflow = fs::read_to_string(root.join(".github/workflows/ffmpeg-runtime.yml"))
+        .expect("FFmpeg runtime release workflow");
+    let (head, jobs) = workflow.split_once("\njobs:").expect("jobs");
+    let (sign, publish) = jobs.split_once("\n  publish:").expect("separate publish job");
+
+    // Only reviewed ffmpeg-runtime tags on develop reach the signing identity.
+    assert!(head.contains("tags:\n      - \"ffmpeg-runtime-*\""));
+    assert!(!head.contains("workflow_dispatch") && !head.contains("pull_request"));
+    assert!(head.contains("permissions:\n  contents: read"));
+    assert!(sign.contains("environment: release-signing"));
+    assert!(sign.contains("id-token: write"));
+    assert!(sign.contains("git merge-base --is-ancestor $env:GITHUB_SHA origin/develop"));
+    assert!(sign.contains("'^ffmpeg-runtime-[1-9][0-9]*$'"));
+
+    // Azure is held only around signing, through the one pinned entry point.
+    let login = sign.find("uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0");
+    let prepare = sign.find("-Phase Prepare");
+    let signing = sign.find(r".\scripts\sign-authenticode.ps1 @files");
+    let logout = sign.find("az logout");
+    let package = sign.find("-Phase Package");
+    assert!(
+        prepare < login && login < signing && signing < logout && logout < package,
+        "prepare, login, sign, logout, package must run in that order"
+    );
+    assert!(prepare.is_some() && package.is_some());
+    assert!(!sign.contains("contents: write") && !sign.contains("secrets."));
+
+    // Publishing has repository write access but never the signing identity.
+    assert!(publish.contains("contents: write"));
+    for forbidden in ["environment:", "id-token", "azure/", "secrets."] {
+        assert!(!publish.contains(forbidden), "publish must not use {forbidden}");
+    }
+    for flag in ["--verify-tag", "--prerelease", "--latest=false"] {
+        assert!(publish.contains(flag), "runtime releases need {flag}");
+    }
+    assert!(publish.contains("sha256sum --check --strict SHA256SUMS"));
+    assert!(publish.contains("releases/download/$GITHUB_REF_NAME/$name"));
+    assert!(!workflow.contains("release delete") && !workflow.contains("--clobber"));
+
+    // Packaging verifies signatures and upstream bytes and ships the LGPL source.
+    let package_script = fs::read_to_string(root.join("scripts/package-ffmpeg-runtime.ps1")).unwrap();
+    for required in [
+        "ffmpeg-upstream.json",
+        "& $signer -VerifyOnly $staged",
+        "Assert-PinnedFile $staged",
+        "codeload.github.com/FFmpeg/FFmpeg/tar.gz/",
+        "codeload.github.com/BtbN/FFmpeg-Builds/tar.gz/",
+        "SOURCES.md",
+        "NOTICE.md",
+        "CLIPLINE_FFMPEG",
+        "SHA256SUMS",
+    ] {
+        assert!(package_script.contains(required), "packaging must include {required}");
+    }
+
+    // Linux `sha256sum --check` in the publish job reads CRLF as part of each
+    // filename, so the Windows sign job must write LF checksum lines.
+    assert!(package_script.contains(r#"(($sums -join "`n") + "`n")"#));
+    assert!(!package_script.contains("Set-Content -LiteralPath (Join-Path $release 'SHA256SUMS')"));
+
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    assert!(ci.contains(r".\scripts\tests\test-ffmpeg-runtime-package.ps1"));
+}

@@ -1,0 +1,141 @@
+name: FFmpeg Runtime Release
+
+# Re-signs the pinned upstream LGPL FFmpeg build (apps/clipline-app/ffmpeg-upstream.json) and
+# publishes it as an immutable prerelease that apps/clipline-app/ffmpeg-runtime.json can pin.
+# Clipline's Smart App Control fix depends on these releases: never delete one.
+
+on:
+  push:
+    tags:
+      - "ffmpeg-runtime-*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clipline-ffmpeg-runtime
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    runs-on: windows-latest
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate tag and develop ancestry
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF_NAME -cnotmatch '^ffmpeg-runtime-[1-9][0-9]*$') {
+            throw "FFmpeg runtime tags must look like ffmpeg-runtime-<n>."
+          }
+          git fetch --no-tags origin develop:refs/remotes/origin/develop
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/develop
+          if ($LASTEXITCODE -ne 0) {
+            throw "FFmpeg runtime tags must point at a commit contained in develop."
+          }
+
+      - name: Stage the pinned upstream build
+        shell: pwsh
+        run: |
+          .\scripts\package-ffmpeg-runtime.ps1 -Phase Prepare -Tag $env:GITHUB_REF_NAME `
+            -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ffmpeg-runtime')
+
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign the executables and DLLs
+        shell: pwsh
+        env:
+          ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @(Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'ffmpeg-runtime/sign-list.txt'))
+          .\scripts\sign-authenticode.ps1 @files
+
+      - name: Log out of Azure
+        if: always()
+        shell: pwsh
+        run: |
+          az logout 2>$null
+          exit 0
+
+      - name: Verify signatures and package the release
+        shell: pwsh
+        run: |
+          .\scripts\package-ffmpeg-runtime.ps1 -Phase Package -Tag $env:GITHUB_REF_NAME `
+            -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ffmpeg-runtime') `
+            -Repository $env:GITHUB_REPOSITORY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ffmpeg-runtime-${{ github.sha }}
+          path: ${{ runner.temp }}/ffmpeg-runtime/release/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish:
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ffmpeg-runtime-${{ github.sha }}
+          path: release
+
+      - name: Verify the packaged files
+        working-directory: release
+        run: sha256sum --check --strict SHA256SUMS
+
+      - name: Publish the immutable prerelease
+        working-directory: release
+        run: |
+          gh release create "$GITHUB_REF_NAME" ./* \
+            --verify-tag \
+            --prerelease \
+            --latest=false \
+            --title "Clipline FFmpeg runtime ($GITHUB_REF_NAME)" \
+            --notes-file NOTICE.md
+
+      - name: Re-download from the public URLs and verify
+        run: |
+          set -euo pipefail
+          mkdir public
+          while read -r sum name; do
+            curl --fail --location --silent --show-error --retry 5 \
+              --output "public/$name" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$name"
+            echo "$sum  public/$name" | sha256sum --check --strict
+          done < release/SHA256SUMS
+          published=$(gh release view "$GITHUB_REF_NAME" --json isPrerelease,isDraft,publishedAt \
+            --jq 'select(.isPrerelease and (.isDraft | not)) | .publishedAt')
+          test -n "$published"
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name || true)
+          test "$latest" != "$GITHUB_REF_NAME"
+          {
+            echo "## Pin this runtime in apps/clipline-app/ffmpeg-runtime.json"
+            echo
+            echo "published_at: \`$published\`"
+            echo
+            echo '```json'
+            cat release/manifest-fragment.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
