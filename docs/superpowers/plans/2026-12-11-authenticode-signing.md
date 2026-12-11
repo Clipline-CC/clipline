@@ -115,6 +115,45 @@ Checked against the code and the `tauri-cli-v2.11.2` / `tauri-bundler` source.
   - Measure how long one bundle takes, then check that an OIDC `az` session
     still issues Artifact Signing tokens after that long. If it doesn't,
     re-login between variants.
+
+  **Findings (2026-12-11, runs 48733208624 and 48736473567).** The split works.
+  - **Payloads match.** Split and today's installers have the same file set
+    (regular 9, standalone 278) with identical bytes, except for the
+    `clipline-app.exe` link stamp.
+  - **The exe difference is only a relink.** Two identical `--no-bundle` builds
+    differed in 24 bytes from offset 272: the PE `TimeDateStamp` and the CodeView
+    debug record, written whenever the linker reruns. `tauri bundle` and a full
+    `tauri build` leave the exe byte-identical (0 differing bytes). Neither
+    patches the bundle-type marker; it stays `__TAURI_BUNDLE_TYPE_VAR_UNK`,
+    as today. Consequence: the exe isn't reproducible across links, so release
+    checks must compare against the build artifact's exe, never a rebuild.
+  - **Files passed to `signCommand`, per variant, in order:**
+    1. the sidecar (`clipline-plugin-host-x86_64-pc-windows-msvc.exe`)
+    2. `clipline-app.exe`
+    3. every unsigned PE resource (all eight FFmpeg files in standalone)
+    4. the NSIS plugins `NSISdl.dll`, `StartMenu.dll`, `System.dll`,
+       `nsDialogs.dll` and `nsis_tauri_utils.dll`
+    5. the uninstaller, as `nstXXXX.tmp` from `!uninstfinalize`
+    6. the setup exe
+
+    The 7-Zip extract also shows `nsExec.dll` under `$PLUGINSDIR` in standalone,
+    and that DLL was not passed. The post-sign check must flag any unsigned
+    payload PE so it gets resolved in Task 4. Microsoft-signed WebView2 files are
+    skipped.
+  - **The uninstaller is covered.** Silent installs put an `uninstall.exe`
+    byte-identical to the logged `nstXXXX.tmp`, and the installed app and
+    sidecar match their logged hashes too.
+  - **The `signCommand` path must be absolute.** The uninstaller call runs with
+    cwd `target\release\nsis\x64`; every other call runs from
+    `apps/clipline-app`. Absolute forward-slash paths in the `{cmd, args}`
+    form worked everywhere, so the workflow writes `tauri.signed.conf.json` at
+    runtime with absolute paths.
+  - **`createUpdaterArtifacts` must be off.** With it on and no key, `tauri
+    bundle` fails at the end ("A public key has been found, but no private key").
+  - **Timing.** The regular bundle takes 15 s, the standalone bundle 395 s
+    (LZMA over a 385 MB installer). Its first and last signatures are about 6½
+    minutes apart. The OIDC lifetime wasn't tested (no Azure in the spike), so
+    Task 4 runs `azure/login` immediately before each variant's bundle.
 - [ ] **Task 2: one signing entry point.** `scripts/sign-authenticode.ps1 -Path <file>`:
   - Pinned `signtool`, plus the Artifact Signing dlib client. Pin the exact
     NuGet version and SHA-256, as `install-pinned-tauri-cli.ps1` does.
@@ -200,10 +239,10 @@ Checked against the code and the `tauri-cli-v2.11.2` / `tauri-bundler` source.
     1. Check out the tagged SHA and download the artifact.
     2. Run `verify-webview2-runtime.ps1` and `verify-ffmpeg-resource.ps1`
        before logging in.
-    3. `azure/login`.
-    4. For each variant: swap its exe in, then run `cargo tauri bundle` with
-       `tauri.signed.conf.json` (`signCommand` → Task 2,
-       `createUpdaterArtifacts: false`).
+    3. Write `tauri.signed.conf.json` with absolute paths (`signCommand` →
+       Task 2, `createUpdaterArtifacts: false`).
+    4. For each variant: swap its exe in, run `azure/login`, then run
+       `cargo tauri bundle` with `tauri.signed.conf.json`.
     5. `az logout`.
     6. Verify the Authenticode signature on both installers and on every
        extracted payload PE.
