@@ -3,6 +3,9 @@ name: Bundle and sign Windows release
 on:
   workflow_call:
     inputs:
+      unsigned_id:
+        required: true
+        type: string
       channel:
         required: true
         type: string
@@ -30,9 +33,18 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      # An empty ID would make download-artifact fetch every artifact from the run.
+      - name: Require the build job's artifact ID
+        shell: pwsh
+        env:
+          UNSIGNED_ID: ${{ inputs.unsigned_id }}
+        run: |
+          if ($env:UNSIGNED_ID -notmatch '^[1-9][0-9]*$') { throw 'Missing or invalid build artifact ID.' }
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: clipline-${{ inputs.channel }}-unsigned-${{ github.sha }}
+          artifact-ids: ${{ inputs.unsigned_id }}
+          merge-multiple: true
           path: unsigned
 
       - name: Verify runtime inputs and install pinned Tauri CLI

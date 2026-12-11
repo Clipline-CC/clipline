@@ -245,6 +245,23 @@ fn release_builds_cannot_sign_and_publish_requires_a_verified_install() {
 }
 
 #[test]
+fn only_a_clean_github_build_supplies_authenticode_inputs() {
+    let workflows = workspace_root().join(".github/workflows");
+    for channel in ["nightly", "stable"] {
+        let workflow = fs::read_to_string(workflows.join(format!("{channel}.yml"))).unwrap();
+        let (_, jobs) = workflow.split_once("\n  build:").unwrap();
+        let (build, rest) = jobs.split_once("\n  sign:").unwrap();
+        assert!(build.contains("runs-on: windows-latest"));
+        assert!(!build.contains("rust-cache@") && !build.contains("actions/cache@"));
+        assert!(build.contains("steps.unsigned.outputs.artifact-id"));
+        assert!(rest.contains("unsigned_id: ${{ needs.build.outputs.unsigned_id }}"));
+    }
+    let sign = fs::read_to_string(workflows.join("_sign-release.yml")).unwrap();
+    assert!(sign.contains("artifact-ids: ${{ inputs.unsigned_id }}"));
+    assert!(sign.contains("merge-multiple: true"));
+}
+
+#[test]
 fn protected_bundling_scopes_credentials_and_verifies_before_updater_signing() {
     let root = workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/_sign-release.yml")).unwrap();
