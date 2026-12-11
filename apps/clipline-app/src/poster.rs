@@ -64,7 +64,26 @@ pub fn ensure_poster(clip: &Path, seek_s: f64) -> Result<PathBuf, String> {
 /// runtime and spawn a child Windows refuses. Reuse the verdict for a while
 /// instead. Allowing FFmpeg takes effect within one interval.
 const BLOCKED_RECHECK_INTERVAL: Duration = Duration::from_secs(60);
-static POSTER_FFMPEG_BLOCKED: Mutex<Option<(Instant, AppControlBlock)>> = Mutex::new(None);
+#[derive(Default)]
+struct PosterBlocks {
+    generation: u64,
+    recent: Option<(Instant, AppControlBlock)>,
+}
+
+static POSTER_FFMPEG_BLOCKED: Mutex<PosterBlocks> = Mutex::new(PosterBlocks {
+    generation: 0,
+    recent: None,
+});
+
+fn invalidate_blocks(latch: &Mutex<PosterBlocks>) {
+    let mut state = latch.lock().unwrap_or_else(|error| error.into_inner());
+    state.generation = state.generation.wrapping_add(1);
+    state.recent = None;
+}
+
+pub(crate) fn runtime_replaced() {
+    invalidate_blocks(&POSTER_FFMPEG_BLOCKED);
+}
 
 /// Why one poster extraction failed. A refusal by Windows Application Control
 /// stays typed so it can pause later spawns.
@@ -103,27 +122,34 @@ impl std::fmt::Display for PosterFailure {
 /// a refusal from discovery or from the poster child itself starts it. The
 /// latch is not held while the child runs, so extractions stay concurrent.
 fn extract_unless_recently_blocked(
-    latch: &Mutex<Option<(Instant, AppControlBlock)>>,
+    latch: &Mutex<PosterBlocks>,
     now: Instant,
     cache: &OnceLock<PathBuf>,
     discover: impl FnOnce() -> Discovery,
     generate: impl FnOnce(&Path) -> Result<(), PosterFailure>,
 ) -> Result<(), PosterFailure> {
     let lock = || latch.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((seen, block)) = *lock() {
-        if now.saturating_duration_since(seen) < BLOCKED_RECHECK_INTERVAL {
-            return Err(PosterFailure::Blocked(block));
+    let generation = {
+        let state = lock();
+        if let Some((seen, block)) = state.recent {
+            if now.saturating_duration_since(seen) < BLOCKED_RECHECK_INTERVAL {
+                return Err(PosterFailure::Blocked(block));
+            }
         }
-    }
+        state.generation
+    };
     let result = cached_successful_path(cache, || {
         discover().require("ffmpeg is not available for poster extraction")
     })
     .map_err(PosterFailure::from)
     .and_then(|ffmpeg| generate(&ffmpeg));
-    match &result {
-        Err(PosterFailure::Blocked(block)) => *lock() = Some((now, *block)),
-        Ok(()) => *lock() = None,
-        Err(PosterFailure::Failed(_)) => {}
+    let mut state = lock();
+    if state.generation == generation {
+        match &result {
+            Err(PosterFailure::Blocked(block)) => state.recent = Some((now, *block)),
+            Ok(()) => state.recent = None,
+            Err(PosterFailure::Failed(_)) => {}
+        }
     }
     result
 }
@@ -529,7 +555,7 @@ mod tests {
     fn a_runtime_blocked_at_discovery_is_rechecked_at_most_once_per_window() {
         let block = smart_app_control_block();
         let ffmpeg = PathBuf::from(r"C:\ffmpeg\ffmpeg.exe");
-        let latch = Mutex::new(None);
+        let latch = Mutex::new(PosterBlocks::default());
         let cache = OnceLock::new();
         let discoveries = Cell::new(0);
         let spawns = Cell::new(0);
@@ -572,13 +598,13 @@ mod tests {
         assert_eq!(later, Ok(()));
         assert_eq!(discoveries.get(), 2, "the block is rechecked after the window");
         assert_eq!(spawns.get(), 1);
-        assert!(latch.lock().unwrap().is_none(), "an allowed runtime clears the latch");
+        assert!(latch.lock().unwrap().recent.is_none(), "an allowed runtime clears the latch");
     }
 
     #[test]
     fn a_blocked_poster_child_pauses_later_spawns_even_with_a_cached_path() {
         let block = smart_app_control_block();
-        let latch = Mutex::new(None);
+        let latch = Mutex::new(PosterBlocks::default());
         let cache = OnceLock::from(PathBuf::from(r"C:\ffmpeg\ffmpeg.exe"));
         let spawns = Cell::new(0);
         let refused = |_: &Path| {
@@ -612,10 +638,24 @@ mod tests {
     }
 
     #[test]
+    fn a_pre_upgrade_refusal_cannot_latch_after_publication() {
+        let latch = Mutex::new(PosterBlocks::default());
+        let cache = OnceLock::new();
+        let block = smart_app_control_block();
+        let start = Instant::now();
+        let _ = extract_unless_recently_blocked(&latch, start, &cache, || {
+            invalidate_blocks(&latch);
+            Discovery::Blocked { path: "old.exe".into(), block }
+        }, |_| panic!("blocked"));
+        extract_unless_recently_blocked(&latch, start, &cache,
+            || Discovery::Found("new.exe".into()), |_| Ok(())).unwrap();
+    }
+
+    #[test]
     fn a_recent_block_stops_a_cached_path_from_spawning() {
         let block = smart_app_control_block();
         let start = Instant::now();
-        let latch = Mutex::new(Some((start, block)));
+        let latch = Mutex::new(PosterBlocks { generation: 0, recent: Some((start, block)) });
         let cache = OnceLock::from(PathBuf::from(r"C:\ffmpeg\ffmpeg.exe"));
 
         let result = extract_unless_recently_blocked(
@@ -631,14 +671,14 @@ mod tests {
 
     #[test]
     fn ordinary_poster_failures_do_not_pause_spawns() {
-        let latch = Mutex::new(None);
+        let latch = Mutex::new(PosterBlocks::default());
         let cache = OnceLock::from(PathBuf::from(r"C:\ffmpeg\ffmpeg.exe"));
         let failed = |_: &Path| Err(PosterFailure::Failed("ffmpeg poster failed: bad clip".into()));
         let start = Instant::now();
 
         let _ = extract_unless_recently_blocked(&latch, start, &cache, || Discovery::Missing, failed);
 
-        assert!(latch.lock().unwrap().is_none(), "only an App Control refusal pauses spawns");
+        assert!(latch.lock().unwrap().recent.is_none(), "only an App Control refusal pauses spawns");
     }
 
     #[test]

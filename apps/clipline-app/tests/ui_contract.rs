@@ -6405,6 +6405,18 @@ fn ffmpeg_install_is_reachable_from_settings_and_blocked_library_actions() {
 }
 
 #[test]
+fn signed_ffmpeg_upgrade_shows_progress_and_keeps_manual_repair_available() {
+    let js = settings_js();
+    let css = styles_css();
+    assert!(js.contains("Updating FFmpeg"));
+    assert!(js.contains("superseded_managed"));
+    for id in ["ffmpeg-runtime-install", "ffmpeg-runtime-cancel", "ffmpeg-runtime-progress"] {
+        assert!(css.contains(&format!("#{id}[hidden]")));
+    }
+    assert!(!index_html().contains("aren't code-signed"));
+}
+
+#[test]
 fn windows_blocked_ffmpeg_explains_itself_without_offering_a_reinstall() {
     let html = index_html();
     let css = styles_css();
@@ -6419,7 +6431,7 @@ fn windows_blocked_ffmpeg_explains_itself_without_offering_a_reinstall() {
         "id=\"ffmpeg-runtime-blocked\"",
         "id=\"ffmpeg-runtime-blocked-code\"",
         "id=\"poster-runtime-warning-text\"",
-        "aren't code-signed",
+        "Windows blocked FFmpeg",
         "Smart App Control",
         "App &amp; browser control",
         "CodeIntegrity",

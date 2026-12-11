@@ -83,7 +83,7 @@ When the user asks for a new Nightly, carry out this entire sequence:
    Ubuntu and Windows CI passes. Do not tag a feature branch or a commit that is not yet contained
    in remote `develop`.
 7. Create and push the immutable `nightly-v<version>` tag at that exact release commit.
-8. Watch the **Nightly Release** GitHub Action, review the unsigned artifacts, and approve its
+8. Watch the **Nightly Release** GitHub Action, review the unsigned inputs, and have Dain approve its
    `release-signing` environment gate. Do not manually replace the rolling `nightly` tag or
    upload assets while the action is running.
 9. Confirm `gh release view nightly` targets the release commit and exposes exactly seven assets.
@@ -110,12 +110,18 @@ git push origin "nightly-v$version"
 
 `.github/workflows/nightly.yml` rejects tags whose version does not exactly match Cargo,
 Cargo.lock, and Tauri, tags outside `develop`, and version regressions. It runs workspace tests and
-Clippy, bakes the Nightly update-channel default into both installers
-(`CLIPLINE_DEFAULT_UPDATE_CHANNEL=nightly`), builds and preserves the regular installer, downloads
-and verifies the hash-pinned WebView2 and FFmpeg inputs, and builds the standalone
-installer with updater artifacts disabled. A separate GitHub-hosted, artifact-only job in the
-`release-signing` environment uses the hash-pinned Tauri signer to sign both installers and fill
-their updater manifests, after the environment reviewer approves. All seven assets are uploaded to a draft staging
+Clippy and compiles each variant with `CLIPLINE_DEFAULT_UPDATE_CHANNEL=nightly` on a fresh
+GitHub-hosted Windows runner. Review the tag, commit, workflow changes, build results and the
+unsigned bundle inputs before approving `release-signing`. That approval covers both Windows
+Authenticode and Tauri updater signing for both variants.
+
+`_sign-release.yml` checks out the tagged commit and fetches the build artifact by ID. It checks
+runtime inputs against the committed pins and uses the pinned Tauri CLI to bundle the installers.
+Azure Artifact Signing timestamps and signs the app, plugin host, NSIS components, uninstaller
+and setup during bundling. Each variant gets its own OIDC login. After logout and verification
+of both signed bundles and their extracted files, the updater signer signs the final setup bytes.
+Separate unprivileged Windows jobs install each variant and verify the installed app, worker
+and uninstaller before publication. All seven assets are uploaded to a draft staging
 release before the action replaces the rolling `nightly` release. The published assets are then
 downloaded again and compared byte-for-byte with the staged build.
 
@@ -138,12 +144,40 @@ above with `-RequirePayload`, which also checks `msedgewebview2.exe`'s file
 version against the manifest. Before publication,
 play an H.264/Opus clip through its end in the standalone build and confirm the
 HEVC/AV1 capability probes still enable only codecs that the runtime can play.
-When bumping FFmpeg, select a retained immutable LGPL-shared release, review
-its license and configuration, then rotate every version, URL, archive/file
-size, and hash in `apps/clipline-app/ffmpeg-runtime.json` together. Run the
-staging script against the exact archive and review the logged provenance.
-Never use BtbN's floating `latest` asset. `apps/clipline-app/ffmpeg/` is a
-build staging directory and its binaries are intentionally git-ignored.
+
+### Azure identity and approval
+
+The Entra federated credential for `clipline-signing` must match the GitHub OIDC subject
+`repo:Clipline-CC@318008469/clipline@1265421354:environment:release-signing` exactly, including
+both numeric IDs. The name-only subject fails with `AADSTS700213`. Keep the Certificate Profile
+Signer role scoped to the `Clipline` Public Trust profile in account `clipline`. The protected
+environment supplies `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
+`ARTIFACT_SIGNING_ENDPOINT`, `ARTIFACT_SIGNING_ACCOUNT` and `ARTIFACT_SIGNING_PROFILE`.
+
+Check Identity Validation in the Azure portal and renew during the 60 days before expiration.
+If it lapses, pause releases and submit a new validation. Once approved, confirm that the profile
+uses the new validation and that the expected signer subject still matches the verification
+scripts. Follow [Microsoft's renewal guidance](https://learn.microsoft.com/azure/artifact-signing/how-to-renew-identity-validation)
+if the profile needs to be reissued. Retry the protected job only after verifying the configuration.
+Any required code change needs a new release commit and tag.
+
+### Publish a signed FFmpeg runtime
+
+1. Review the retained LGPL-shared build, source, license and configuration. Pin its exact URLs,
+   sizes, archive and file digests in `apps/clipline-app/ffmpeg-upstream.json` through a PR to
+   `develop`. Never use BtbN's floating `latest` asset.
+2. After checks and merge, create the next unused `ffmpeg-runtime-<n>` tag at the reviewed
+   `origin/develop` commit, starting at 1. Push only that tag. Have Dain review and approve
+   the **FFmpeg Runtime Release** run in `release-signing`. This job only needs Azure signing.
+3. Wait for `ffmpeg-runtime.yml` to verify the upstream archive, sign and verify all eight PE
+   files, publish a non-latest prerelease and verify its public downloads against `SHA256SUMS`.
+   Keep the tag and assets permanently. Installed versions still fetch those URLs.
+4. In a second PR, apply the run summary's `manifest-fragment.json` and `published_at` to
+   `apps/clipline-app/ffmpeg-runtime.json`. Preserve the previous release tag, SHA-256 of the
+   exact shipped manifest bytes and staged file names, sizes and hashes under `supersedes`.
+   Stage the signed archive with `scripts/stage-ffmpeg-resource.ps1` and run
+   `scripts/verify-ffmpeg-resource.ps1`. Review the resulting provenance and update the pin tests.
+   The staged `apps/clipline-app/ffmpeg/` binaries stay out of Git.
 
 **Regular installer** no longer embeds `ffmpeg/` (slim-core on-demand runtime).
 Do **not** stage FFmpeg before a regular `cargo tauri build` if you are measuring
@@ -220,6 +254,10 @@ to Stable, Nightly installers and local dev builds to Nightly), and a saved choi
 legacy settings files written before the channel existed stay on Nightly. `STABLE_CHANNEL_ENABLED`
 in `apps/clipline-app/src/updates.rs` is the compile-time gate for that option.
 
+**Switching back to an older Stable** can reinstall the unsigned FFmpeg runtime. A build
+that predates the signed pin only recognizes its own runtime and downloads that version on
+Install / Repair. Return to a signed build to upgrade the old managed copy.
+
 Each stable ships the same two installer variants as Nightly. Manifest installer URLs point at
 the versioned release (`/releases/download/v<version>/...`), not at `/releases/latest/download/`
 for the binaries, so a cached manifest cannot fetch a newer release's differently named setup.
@@ -241,7 +279,7 @@ When the user asks for a new Stable, carry out this entire sequence:
    Windows CI passes, then fast-forward `main` again. Do not tag a commit that is not yet
    contained in remote `main`.
 6. Create and push the immutable `v<version>` tag at that exact `main` commit.
-7. Watch the **Stable Release** GitHub Action, review the unsigned artifacts, and approve its
+7. Watch the **Stable Release** GitHub Action, review the unsigned inputs, and have Dain approve its
    `release-signing` environment gate. Do not upload assets while the action is running.
 8. Confirm `gh release view v<version>` is a published non-prerelease targeting the release commit,
    is GitHub's latest release, and exposes exactly seven assets. Confirm

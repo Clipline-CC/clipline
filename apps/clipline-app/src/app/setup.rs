@@ -339,6 +339,9 @@ pub fn run() {
                 log_diagnostic(format!("recording recovery: {warning}"));
             }
             app.state::<StartupWarnings>().extend(recovery_warnings);
+            if let Err(error) = crate::ffmpeg_install::recover_interrupted_upgrade() {
+                log_diagnostic(format!("FFmpeg upgrade recovery: {error}"));
+            }
             configure_bundled_ffmpeg(app);
             {
                 let plugin_app = app.handle().clone();
@@ -545,6 +548,7 @@ pub fn run() {
                         tracing::warn!(event = "ffmpeg_staging_startup_sweep_failed", error = %e);
                     }
                 }
+                crate::ffmpeg_install::schedule_managed_upgrade(startup_app);
             });
 
             Ok(())

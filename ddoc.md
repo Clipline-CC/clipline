@@ -153,12 +153,19 @@ selection while the packaged Windows icon remains the fixed product mark.
 - Ship/build FFmpeg **without `--enable-gpl`/`--enable-nonfree`**. Default H.264 recording uses Media Foundation and does not require FFmpeg. Posters, SVT-AV1/FFmpeg backends, audio sidecar extract, and shareable clipboard export request the managed runtime on demand. Keep source offer + attribution for LGPL 2.1 §6; never link libavcodec into Clipline.
 - Note that **codec patents are independent of license**: H.264/H.265 carry patent-pool obligations (HEVC's Access Advance pool alone covers 27,000+ patents, with a 25% rate increase for licensees joining after June 30, 2026 — deadline extended from the original Jan 2026). Prefer **AV1 + Opus** as the default: royalty-free by design under AOMedia/IETF terms, though not entirely pool-free — Sisvel runs an AV1 pool aimed at consumer hardware, and Dolby has asserted AV1 patents outside AOM's framework (Dolby v. Snap, 2026); exposure for software distribution is low but nonzero. H.264 remains available for edit compatibility.
 
+Both installers use the same signed LGPL runtime. Standalone bundles it. Regular downloads
+it on demand from an immutable `ffmpeg-runtime-<n>` prerelease. Clipline verifies the installed
+file set against the pinned manifest before launch. Explicitly superseded managed copies remain
+usable during migration. Startup replaces one only if no other candidate wins discovery, waits
+for running FFmpeg children before the swap, and stops after three automatic attempts per old
+manifest. Install / Repair remains available for a manual retry.
+
 **Installer/update:** Tauri signed updater with two GitHub channels. Nightly pulls from the rolling
 `nightly` prerelease; an immutable `nightly-v<version>` tag on `develop` triggers that Windows
 action. Stable pulls from GitHub `/releases/latest`; an immutable `v<version>` tag on `main`
 triggers the matching action. Both test, build regular and standalone NSIS variants, verify pinned
 runtime inputs, publish through a complete draft asset set, and redownload the public assets for
-byte comparison. Settings → Updates chooses the channel; new installs default to Nightly.
+byte comparison. Settings → Updates chooses the channel; fresh installations default to their package channel.
 
 ### 5. The Game Event Marker System (Differentiating Feature)
 
@@ -260,6 +267,12 @@ Riot's Vanguard FAQ confirms in-game/LCU APIs "should continue to function" and 
 - Document clearly for users that Clipline uses no kernel driver, no injection, and no memory reading — and sign all binaries to reduce AV false-positives (the OBS hook DLL is routinely flagged because injection mimics malware).
 
 ### 9. Security & Privacy Stance
+- **Windows distribution.** A protected GitHub environment gates Azure Artifact Signing for the
+  app, worker, NSIS components, setup and uninstaller. FFmpeg is signed in its own protected
+  release. The Tauri updater authenticates the final installer bytes separately. Each release
+  checks the extracted payloads and both installed variants before publication. Windows policy
+  can still deny a signed runtime. A block on current managed bytes gets diagnostic guidance,
+  while a block on superseded bytes can be repaired by installing the signed replacement.
 - **No telemetry.** Bounded first-party debug logs are always written locally so failures remain
   diagnosable, but nothing is exported automatically. A user may prepare, inspect, and explicitly
   confirm a sanitized private report from Settings > Support. Reports go only to the official

@@ -174,7 +174,22 @@ listen("dev-plugin-state-changed", (event) => {
 });
 
 listen("ffmpeg-install", (event) => {
-  applyFfmpegInstallSnapshot(event.payload);
+  const snapshot = event.payload;
+  applyFfmpegInstallSnapshot(snapshot);
+  if (snapshot?.state?.phase === "ready" && !snapshot.blocked) {
+    const retry = ffmpegRuntimeRetry;
+    // An outstanding manual command handles its own retry when it returns.
+    if (retry && !ffmpegRuntimeInstallPromise) {
+      ffmpegRuntimeRetry = null;
+      Promise.resolve().then(retry).catch((error) => setError(String(error)));
+    }
+    if (retry !== retryUnavailablePosters && (localPosterInflight.size || !$("poster-runtime-warning").hidden)) {
+      retryUnavailablePosters();
+    }
+  } else if (["failed", "cancelled"].includes(snapshot?.state?.phase)
+      || (snapshot?.discovery === "managed_verified" && snapshot.blocked)) {
+    ffmpegRuntimeRetry = null;
+  }
 });
 
 // Settings writes run one at a time. A full Save sends the whole custom

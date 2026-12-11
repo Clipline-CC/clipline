@@ -193,6 +193,8 @@ function clearPosterRuntimeWarning() {
 }
 
 function retryUnavailablePosters() {
+  // Requests launched against the previous runtime cannot repopulate failures.
+  localPosterInflight.clear();
   for (const [key, value] of [...posterCache.entries()]) {
     if (
       value === POSTER_UNAVAILABLE
@@ -229,6 +231,7 @@ function loadCardPoster(path, thumb) {
   if (!pending || !isForegroundWorkCurrent(pending.lifecycleWork)) {
     const promise = invoke("clip_poster", { path })
       .then((posterPath) => {
+        if (localPosterInflight.get(key)?.promise !== promise) return;
         if (!isForegroundWorkCurrent(lifecycleWork) || !localClipPaths(clipsCache).has(key)) return;
         if (!posterPath) {
           markPosterUnavailable(path);
@@ -239,6 +242,7 @@ function loadCardPoster(path, thumb) {
         return url;
       })
       .catch((error) => {
+        if (localPosterInflight.get(key)?.promise !== promise) return;
         if (!isForegroundWorkCurrent(lifecycleWork) || !localClipPaths(clipsCache).has(key)) return;
         markPosterUnavailable(path);
         if (GalleryWindowCore.posterRuntimeBlocked(error)) {

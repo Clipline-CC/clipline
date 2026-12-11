@@ -9,7 +9,8 @@ use zip::ZipArchive;
 
 use super::download::{managed_root, staging_root, staging_tree_path};
 use crate::ffmpeg_runtime::{
-    verify_managed_ffmpeg_runtime, FfmpegAllowedFile, FfmpegRuntimeManifest, ManagedRuntimeInfo,
+    FfmpegAllowedFile, FfmpegRuntimeManifest, ManagedRuntimeInfo, verify_installed_runtime,
+    verify_managed_ffmpeg_runtime,
 };
 
 fn hex_sha256_reader(mut reader: impl io::Read) -> io::Result<String> {
@@ -179,33 +180,123 @@ pub fn write_managed_provenance(
     .map_err(|e| format!("write PROVENANCE.json: {e}"))
 }
 
-/// Atomically replace `dest` with `tree_dir` (backup+rename).
-pub fn publish_managed_runtime_atomic(tree_dir: &Path, dest: &Path) -> Result<(), String> {
+fn upgrade_backup(dest: &Path) -> std::path::PathBuf {
+    dest.with_file_name(".ffmpeg-upgrade-previous")
+}
+
+/// Setup runs after the single-instance check, before any recording or WebView.
+pub(crate) fn recover_interrupted_upgrade() -> Result<(), String> {
+    let dest = managed_root(&super::local_app_data_dir()?);
+    if !upgrade_backup(&dest).exists() {
+        return Ok(());
+    }
+    let (manifest, digest) = super::committed_manifest().map_err(|e| e.to_string())?;
+    let verified = |dir: &Path| {
+        dir.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            && verify_installed_runtime(dir, manifest, digest).is_ok()
+    };
+    clipline_capture::ffmpeg::publish_when_idle(&|| false, |runs| {
+        recover_swap(&dest, verified, |dir| runs(&dir.join("ffmpeg.exe")))
+    })
+}
+
+/// Vacate the well-known recovery slot atomically. If cleanup is interrupted,
+/// the next update never encounters a partly deleted backup. Unknown files are
+/// retained for inspection, outside both discovery and the staging sweep.
+fn retire_tree(path: &Path, disposable: bool) -> Result<(), String> {
+    let retired = path.with_file_name(format!(".ffmpeg-retired-{}", uuid::Uuid::new_v4()));
+    fs::rename(path, &retired).map_err(|e| format!("retire {}: {e}", path.display()))?;
+    if disposable {
+        let _ = fs::remove_dir_all(&retired);
+    } else {
+        tracing::warn!(event = "ffmpeg_recovery_retained_tree", path = %retired.display());
+    }
+    Ok(())
+}
+
+fn recover_swap(
+    dest: &Path,
+    verified: impl Fn(&Path) -> bool,
+    runs: impl Fn(&Path) -> bool,
+) -> Result<(), String> {
+    let backup = upgrade_backup(dest);
+    if !backup.try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    let backup_ok = verified(&backup);
+    let present = dest.try_exists().map_err(|e| e.to_string())?;
+    let installed_ok = present && verified(dest);
+    if installed_ok && (!backup_ok || runs(dest)) {
+        // Never restore an invalid backup, even if policy blocks the installed
+        // copy. Manual repair must still be able to use the recovery slot.
+        return retire_tree(&backup, backup_ok);
+    }
+    if !backup_ok {
+        return Err(format!("Unverified FFmpeg backup at {}", backup.display()));
+    }
+    if present {
+        retire_tree(dest, false)?;
+    }
+    fs::rename(&backup, dest).map_err(|e| format!("restore {}: {e}", backup.display()))
+}
+
+/// Keep a discoverable backup across a crash and test the installed path under
+/// the same lock. A fresh install can still report an OS block in Settings.
+fn swap_runtime(
+    tree_dir: &Path,
+    dest: &Path,
+    backup: &Path,
+    accepted: impl FnOnce() -> bool,
+    rename: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create managed parent: {e}"))?;
     }
-    let backup = dest.with_file_name(format!(
-        ".ffmpeg-previous-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    ));
-    if dest.exists() {
-        fs::rename(dest, &backup).map_err(|e| format!("backup existing managed runtime: {e}"))?;
+    let had_previous = dest.try_exists().map_err(|e| e.to_string())?;
+    if had_previous {
+        if backup.try_exists().map_err(|e| e.to_string())? {
+            return Err(format!(
+                "FFmpeg backup already exists at {}",
+                backup.display()
+            ));
+        }
+        rename(dest, backup).map_err(|e| format!("backup existing managed runtime: {e}"))?;
     }
-    match fs::rename(tree_dir, dest) {
+    let failure = match rename(tree_dir, dest) {
+        Ok(()) if had_previous && !accepted() => {
+            rename(dest, tree_dir).map_err(|e| {
+                format!(
+                    "Cannot move rejected FFmpeg: {e}. Previous files kept in {}",
+                    backup.display()
+                )
+            })?;
+            "Windows could not run the replacement FFmpeg".to_owned()
+        }
         Ok(()) => {
-            let _ = fs::remove_dir_all(&backup);
-            Ok(())
-        }
-        Err(error) => {
-            if backup.exists() && !dest.exists() {
-                let _ = fs::rename(&backup, dest);
+            if had_previous {
+                if let Err(error) = retire_tree(backup, true) {
+                    tracing::warn!(event = "ffmpeg_backup_cleanup_failed", %error);
+                }
             }
-            Err(format!("publish managed runtime: {error}"))
+            return Ok(());
         }
+        Err(error) => format!("publish managed runtime: {error}"),
+    };
+    if had_previous {
+        if dest.exists() {
+            return Err(format!(
+                "{failure}. Previous files kept in {}",
+                backup.display()
+            ));
+        }
+        rename(backup, dest).map_err(|restore| {
+            format!(
+                "{failure}. Restore failed: {restore}. Previous files kept in {}",
+                backup.display()
+            )
+        })?;
     }
+    Err(failure)
 }
 
 pub fn verify_archive_sha256(archive_path: &Path, expected: &str) -> Result<String, String> {
@@ -256,9 +347,182 @@ pub fn install_managed_runtime_from_archive(
         return Err("ffmpeg install cancelled".into());
     }
     let dest = managed_root(local_app_data);
-    before_publish()?;
-    publish_managed_runtime_atomic(&tree, &dest)?;
+    clipline_capture::ffmpeg::publish_when_idle(cancelled, |runs| {
+        before_publish()?;
+        let upgrading = verify_installed_runtime(&dest, manifest, manifest_sha256)
+            .is_ok_and(|info| info.superseded);
+        let exe = dest.join("ffmpeg.exe");
+        let protect = upgrading && runs(&exe);
+        let backup = if upgrading {
+            upgrade_backup(&dest)
+        } else {
+            dest.with_file_name(format!(".ffmpeg-previous-{}", uuid::Uuid::new_v4()))
+        };
+        swap_runtime(
+            &tree,
+            &dest,
+            &backup,
+            || !protect || runs(&exe),
+            |from, to| fs::rename(from, to),
+        )?;
+        crate::poster::runtime_replaced();
+        Ok(())
+    })?;
     info.dir = dest.clone();
     info.ffmpeg_exe = dest.join("ffmpeg.exe");
     Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejected_new_executable_rolls_back_before_releasing_the_old_copy() {
+        let root = clipline_test_utils::TestDir::new("clipline-ffmpeg", "reject-upgrade");
+        let dest = managed_root(root.path());
+        let tree = root.path().join("new");
+        fs::create_dir_all(&dest).unwrap();
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(dest.join("old"), b"previous").unwrap();
+        let result = swap_runtime(
+            &tree,
+            &dest,
+            &upgrade_backup(&dest),
+            || {
+                assert!(!dest.join("old").exists());
+                false
+            },
+            |from, to| fs::rename(from, to),
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(dest.join("old")).unwrap(), b"previous");
+        assert!(!upgrade_backup(&dest).exists());
+    }
+
+    #[test]
+    fn interrupted_rename_recovers_only_a_verified_backup() {
+        let root = clipline_test_utils::TestDir::new("clipline-ffmpeg", "recovery");
+        let dest = managed_root(root.path());
+        let backup = upgrade_backup(&dest);
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("old"), b"previous").unwrap();
+        assert!(recover_swap(&dest, |_| false, |_| false).is_err());
+        assert!(!dest.exists());
+        recover_swap(&dest, |dir| dir.join("old").is_file(), |_| false).unwrap();
+        assert_eq!(fs::read(dest.join("old")).unwrap(), b"previous");
+        recover_swap(&dest, |_| panic!("already recovered"), |_| false).unwrap();
+    }
+
+    #[test]
+    fn invalid_replacement_is_preserved_without_running_it_and_backup_restored() {
+        let root = clipline_test_utils::TestDir::new("clipline-ffmpeg", "recover-invalid");
+        let dest = managed_root(root.path());
+        let backup = upgrade_backup(&dest);
+        fs::create_dir_all(&backup).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(backup.join("old"), b"previous").unwrap();
+        fs::write(dest.join("unknown"), b"damaged").unwrap();
+        let occupied = staging_tree_path(&staging_root(root.path()));
+        fs::create_dir_all(&occupied).unwrap();
+        fs::write(occupied.join("other"), b"untouched").unwrap();
+        recover_swap(
+            &dest,
+            |dir| dir.join("old").is_file(),
+            |_| panic!("must not run invalid replacement"),
+        )
+        .unwrap();
+        assert_eq!(fs::read(dest.join("old")).unwrap(), b"previous");
+        assert_eq!(fs::read(occupied.join("other")).unwrap(), b"untouched");
+        assert!(fs::read_dir(dest.parent().unwrap()).unwrap().any(|entry| {
+            fs::read(entry.unwrap().path().join("unknown")).is_ok_and(|bytes| bytes == b"damaged")
+        }));
+    }
+
+    #[test]
+    fn partial_cleanup_does_not_occupy_the_next_upgrade_slot() {
+        let root = clipline_test_utils::TestDir::new("clipline-ffmpeg", "recover-partial");
+        let dest = managed_root(root.path());
+        let backup = upgrade_backup(&dest);
+        let tree = root.path().join("new");
+        for dir in [&dest, &backup, &tree] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(dest.join("old"), b"previous").unwrap();
+        fs::write(backup.join("leftover"), b"partial").unwrap();
+        fs::write(tree.join("new"), b"current").unwrap();
+        recover_swap(&dest, |dir| dir.join("old").is_file(), |_| true).unwrap();
+        assert!(!backup.exists());
+        swap_runtime(
+            &tree,
+            &dest,
+            &backup,
+            || true,
+            |from, to| fs::rename(from, to),
+        )
+        .unwrap();
+        assert_eq!(fs::read(dest.join("new")).unwrap(), b"current");
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn recovery_keeps_a_successful_replacement() {
+        let root = clipline_test_utils::TestDir::new("clipline-ffmpeg", "committed");
+        let dest = managed_root(root.path());
+        fs::create_dir_all(upgrade_backup(&dest)).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("new"), b"current").unwrap();
+        recover_swap(&dest, |_| true, |dir| dir.join("new").is_file()).unwrap();
+        assert!(!upgrade_backup(&dest).exists());
+        assert_eq!(fs::read(dest.join("new")).unwrap(), b"current");
+    }
+
+    #[test]
+    fn failed_publish_restores_previous_runtime() {
+        let root = clipline_test_utils::TestDir::new("clipline-ffmpeg", "restore");
+        let dest = managed_root(root.path());
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("old"), b"previous").unwrap();
+        assert!(
+            swap_runtime(
+                &root.path().join("missing"),
+                &dest,
+                &upgrade_backup(&dest),
+                || true,
+                |from, to| fs::rename(from, to)
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(dest.join("old")).unwrap(), b"previous");
+    }
+
+    #[test]
+    fn failed_publish_and_restore_preserves_previous_bytes_and_reports_backup() {
+        let root = clipline_test_utils::TestDir::new("clipline-ffmpeg", "failed-restore");
+        let dest = managed_root(root.path());
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("old"), b"previous").unwrap();
+        let err = swap_runtime(
+            &root.path().join("new"),
+            &dest,
+            &upgrade_backup(&dest),
+            || true,
+            |from, to| {
+                if from == dest {
+                    fs::rename(from, to)
+                } else {
+                    Err(io::Error::other("locked"))
+                }
+            },
+        )
+        .unwrap_err();
+        let backup = fs::read_dir(dest.parent().unwrap())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(err.contains(&backup.display().to_string()));
+        assert_eq!(fs::read(backup.join("old")).unwrap(), b"previous");
+    }
 }

@@ -759,8 +759,8 @@
                   <button id="ffmpeg-runtime-cancel" type="button" hidden>Cancel</button>
                 </div>
                 <div id="ffmpeg-runtime-blocked" class="ffmpeg-runtime-blocked" role="note" hidden>
-                  <p>Windows blocked FFmpeg (Smart App Control or an App Control policy) because its files aren't code-signed. Until Windows allows it, Clipline can't make thumbnails, shareable Copy Clip exports, or multi-track audio previews, or record with FFmpeg encoders. Reinstalling FFmpeg won't change this.</p>
-                  <p>To see which one is responsible, open Windows Security &gt; App &amp; browser control &gt; Smart App Control. If Smart App Control is off, an App Control policy is blocking it: Event Viewer &gt; Applications and Services Logs &gt; Microsoft &gt; Windows &gt; CodeIntegrity &gt; Operational lists the block (event 3077 or 3033).</p>
+                  <p>Windows blocked FFmpeg. Smart App Control or another App Control policy may be responsible. Until Windows allows it, Clipline can't make thumbnails, shareable Copy Clip exports, or multi-track audio previews, or record with FFmpeg encoders. Reinstalling FFmpeg won't change this.</p>
+                  <p>Check Windows Security &gt; App &amp; browser control &gt; Smart App Control. For details, look for event 3077 or 3033 in Event Viewer &gt; Applications and Services Logs &gt; Microsoft &gt; Windows &gt; CodeIntegrity &gt; Operational.</p>
                   <p id="ffmpeg-runtime-blocked-code" class="ffmpeg-runtime-blocked-code"></p>
                 </div>
               </div>

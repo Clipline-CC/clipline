@@ -14,13 +14,14 @@ mod status;
 mod verify;
 
 pub use controller::FfmpegInstallController;
+use download::download_ffmpeg_archive;
 pub use download::{has_sufficient_free_space, managed_root, staging_root};
 pub use status::committed_manifest;
+use status::{installed_snapshot, status_snapshot_async};
+pub(crate) use verify::recover_interrupted_upgrade;
 pub use verify::{
     assert_archive_size, install_managed_runtime_from_archive, verify_archive_sha256,
 };
-use download::download_ffmpeg_archive;
-use status::{installed_snapshot, status_snapshot_async};
 
 use std::fs;
 use std::io;
@@ -31,8 +32,8 @@ use serde::Serialize;
 use tauri::{Emitter, Manager};
 
 use crate::ffmpeg_runtime::{
-    ensure_action, free_space_required_bytes, EnsureAction, FfmpegBlockedDto,
-    FfmpegDiscoveryKind, ManagedRuntimeInfo,
+    EnsureAction, FfmpegBlockedDto, FfmpegDiscoveryKind, ManagedRuntimeInfo, ensure_action,
+    free_space_required_bytes,
 };
 
 pub const FFMPEG_RUNTIME_MANIFEST_JSON: &str = include_str!("../ffmpeg-runtime.json");
@@ -65,8 +66,7 @@ pub struct FfmpegInstallSnapshot {
     pub discovery: FfmpegDiscoveryKind,
     pub managed: Option<ManagedRuntimeInfoDto>,
     pub locate_path: Option<String>,
-    /// Set when Windows Application Control refuses to load FFmpeg. The UI
-    /// explains it and offers no Install / Repair, since redownloading can't help.
+    /// Only a block on the current managed bytes makes redownloading pointless.
     pub blocked: Option<FfmpegBlockedDto>,
 }
 
@@ -122,23 +122,15 @@ pub(crate) fn sweep_staging_if_idle(staging: &Path) -> io::Result<()> {
     sweep_abandoned_staging(staging).map(|_| ())
 }
 
-fn install_progress_snapshot(state: FfmpegInstallState) -> FfmpegInstallSnapshot {
-    FfmpegInstallSnapshot {
-        state,
-        discovery: FfmpegDiscoveryKind::Missing,
-        managed: None,
-        locate_path: None,
-        blocked: None,
-    }
-}
-
 fn emit_install_progress(
     app: &tauri::AppHandle,
     controller: &FfmpegInstallController,
     state: FfmpegInstallState,
 ) {
-    controller.set_state(state.clone());
-    let _ = app.emit(FFMPEG_INSTALL_EVENT, install_progress_snapshot(state));
+    controller.set_state(state);
+    if let Some(progress) = controller.progress() {
+        let _ = app.emit(FFMPEG_INSTALL_EVENT, progress);
+    }
 }
 
 fn local_app_data_dir() -> Result<PathBuf, String> {
@@ -151,15 +143,20 @@ fn local_app_data_dir() -> Result<PathBuf, String> {
 pub async fn ffmpeg_runtime_status(
     controller: tauri::State<'_, FfmpegInstallController>,
 ) -> Result<FfmpegInstallSnapshot, String> {
-    status_snapshot_async(controller.snapshot_state()).await
+    if let Some(progress) = controller.progress() {
+        return Ok(progress);
+    }
+    let snap = status_snapshot_async(controller.snapshot_state()).await?;
+    Ok(controller.progress().unwrap_or(snap))
 }
 
 #[tauri::command]
-pub fn cancel_ffmpeg_runtime_install(
+pub async fn cancel_ffmpeg_runtime_install(
     app: tauri::AppHandle,
     controller: tauri::State<'_, FfmpegInstallController>,
 ) -> Result<FfmpegInstallSnapshot, String> {
-    let snap = install_progress_snapshot(controller.request_cancel());
+    controller.request_cancel();
+    let snap = ffmpeg_runtime_status(controller).await?;
     let _ = app.emit(FFMPEG_INSTALL_EVENT, snap.clone());
     Ok(snap)
 }
@@ -169,8 +166,43 @@ pub async fn ensure_ffmpeg_runtime(
     app: tauri::AppHandle,
     controller: tauri::State<'_, FfmpegInstallController>,
 ) -> Result<FfmpegInstallSnapshot, String> {
-    let local = local_app_data_dir()?;
+    if let Some(progress) = controller.progress() {
+        return Ok(progress);
+    }
     let status = status_snapshot_async(controller.snapshot_state()).await?;
+    install_if_needed(app, &controller, status, false).await
+}
+
+/// Called once on the startup blocking pool, including tray-only launches.
+pub(crate) fn schedule_managed_upgrade(app: tauri::AppHandle) {
+    let Ok(local) = local_app_data_dir() else {
+        return;
+    };
+    if !status::may_need_update(&local) {
+        return;
+    }
+    let controller = app.state::<FfmpegInstallController>();
+    if controller.progress().is_some() {
+        return;
+    }
+    let Ok((snapshot, true)) = status::inspect_runtime(controller.snapshot_state()) else {
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        let controller = app.state::<FfmpegInstallController>();
+        if let Err(error) = install_if_needed(app.clone(), &controller, snapshot, true).await {
+            tracing::warn!(event = "ffmpeg_managed_upgrade_failed", %error);
+        }
+    });
+}
+
+async fn install_if_needed(
+    app: tauri::AppHandle,
+    controller: &FfmpegInstallController,
+    status: FfmpegInstallSnapshot,
+    automatic: bool,
+) -> Result<FfmpegInstallSnapshot, String> {
+    let local = local_app_data_dir()?;
     match ensure_action(status.discovery, status.blocked.is_some()) {
         EnsureAction::RefuseBlocked => {
             // Windows refuses to load these exact bytes. A redownload would
@@ -179,7 +211,6 @@ pub async fn ensure_ffmpeg_runtime(
             return Ok(status);
         }
         EnsureAction::AlreadyReady => {
-            controller.end_job(FfmpegInstallState::Ready);
             let mut snap = status;
             snap.state = FfmpegInstallState::Ready;
             let _ = app.emit(FFMPEG_INSTALL_EVENT, snap.clone());
@@ -189,9 +220,23 @@ pub async fn ensure_ffmpeg_runtime(
     }
 
     let (manifest, manifest_sha256) = committed_manifest().map_err(|e| e.to_string())?;
-    if !controller.try_begin_job()? {
+    if !controller.try_begin_job(&status, || {
+        if !automatic {
+            return Ok(true);
+        }
+        let info = status
+            .managed
+            .as_ref()
+            .ok_or("missing previous FFmpeg receipt")?;
+        crate::ffmpeg_runtime::reserve_update_attempt(&local, &info.manifest_sha256)
+            .map_err(|e| format!("record FFmpeg update attempt: {e}"))
+    })? {
+        if let Some(progress) = controller.progress() {
+            return Ok(progress);
+        }
         return status_snapshot_async(controller.snapshot_state()).await;
     }
+    emit_install_progress(&app, controller, FfmpegInstallState::Checking);
 
     let app2 = app.clone();
     // Run install job on blocking pool so we can use sync zip/fs.
@@ -259,10 +304,7 @@ pub async fn ensure_ffmpeg_runtime(
                     if !controller.begin_publishing()? {
                         return Err("ffmpeg install cancelled".into());
                     }
-                    let _ = app.emit(
-                        FFMPEG_INSTALL_EVENT,
-                        install_progress_snapshot(FfmpegInstallState::Publishing),
-                    );
+                    emit_install_progress(&app, &controller, FfmpegInstallState::Publishing);
                     Ok(())
                 },
             );
@@ -350,8 +392,53 @@ mod tests {
         zip.finish().unwrap();
     }
 
+    fn missing_snapshot() -> FfmpegInstallSnapshot {
+        FfmpegInstallSnapshot {
+            state: FfmpegInstallState::Idle,
+            discovery: FfmpegDiscoveryKind::Missing,
+            managed: None,
+            locate_path: None,
+            blocked: None,
+        }
+    }
+
+    #[test]
+    fn an_unrelated_block_does_not_label_managed_files_blocked() {
+        let discovery = clipline_capture::ffmpeg::Discovery::Blocked {
+            path: PathBuf::from("external/ffmpeg.exe"),
+            block: clipline_capture::app_control::block_from_exit_code(Some(
+                0xC0E9_0002_u32 as i32,
+            ))
+            .unwrap(),
+        };
+        assert!(
+            installed_snapshot(installed_runtime(), &discovery)
+                .blocked
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn exhausted_auto_budget_allows_manual_retry_and_coalescing_preserves_upgrade_progress() {
+        let controller = FfmpegInstallController::default();
+        let mut snap = missing_snapshot();
+        snap.discovery = FfmpegDiscoveryKind::SupersededManaged;
+        assert!(!controller.try_begin_job(&snap, || Ok(false)).unwrap());
+        assert!(controller.try_begin_job(&snap, || Ok(true)).unwrap());
+        assert!(
+            !controller
+                .try_begin_job(&snap, || panic!("coalescing must not reserve"))
+                .unwrap()
+        );
+        controller.set_state(FfmpegInstallState::Verifying);
+        let active = controller.progress().unwrap();
+        assert_eq!(active.discovery, FfmpegDiscoveryKind::SupersededManaged);
+        assert_eq!(active.state, FfmpegInstallState::Verifying);
+    }
+
     fn installed_runtime() -> ManagedRuntimeInfo {
         ManagedRuntimeInfo {
+            superseded: false,
             dir: PathBuf::from(r"C:\Users\u\AppData\Local\Clipline\ffmpeg"),
             ffmpeg_exe: PathBuf::from(r"C:\Users\u\AppData\Local\Clipline\ffmpeg\ffmpeg.exe"),
             release_tag: "test-tag".into(),
@@ -434,20 +521,41 @@ mod tests {
     #[test]
     fn single_flight_coalesces_concurrent_begin() {
         let controller = FfmpegInstallController::default();
-        assert!(controller.try_begin_job().unwrap());
-        assert!(!controller.try_begin_job().unwrap());
+        assert!(
+            controller
+                .try_begin_job(&missing_snapshot(), || Ok(true))
+                .unwrap()
+        );
+        assert!(
+            !controller
+                .try_begin_job(&missing_snapshot(), || Ok(true))
+                .unwrap()
+        );
         assert!(matches!(
             controller.snapshot_state(),
             FfmpegInstallState::Checking
         ));
         controller.end_job(FfmpegInstallState::Ready);
-        assert!(controller.try_begin_job().unwrap());
+        assert!(
+            !controller
+                .try_begin_job(&missing_snapshot(), || panic!("stale inspection"))
+                .unwrap()
+        );
+        let fresh = FfmpegInstallSnapshot {
+            state: controller.snapshot_state(),
+            ..missing_snapshot()
+        };
+        assert!(controller.try_begin_job(&fresh, || Ok(true)).unwrap());
     }
 
     #[test]
     fn cancel_requests_worker_shutdown_without_publishing_a_terminal_state_early() {
         let controller = FfmpegInstallController::default();
-        assert!(controller.try_begin_job().unwrap());
+        assert!(
+            controller
+                .try_begin_job(&missing_snapshot(), || Ok(true))
+                .unwrap()
+        );
         let state = controller.request_cancel();
         assert_eq!(state, FfmpegInstallState::Checking);
         assert!(controller.is_cancelled());
@@ -459,7 +567,11 @@ mod tests {
         assert_eq!(controller.request_cancel(), FfmpegInstallState::Idle);
         assert!(!controller.is_cancelled());
 
-        assert!(controller.try_begin_job().unwrap());
+        assert!(
+            controller
+                .try_begin_job(&missing_snapshot(), || Ok(true))
+                .unwrap()
+        );
         assert!(controller.begin_publishing().unwrap());
         assert_eq!(controller.request_cancel(), FfmpegInstallState::Publishing);
         assert!(!controller.is_cancelled());
@@ -468,7 +580,11 @@ mod tests {
     #[test]
     fn cancellation_wins_before_the_publish_boundary() {
         let controller = FfmpegInstallController::default();
-        assert!(controller.try_begin_job().unwrap());
+        assert!(
+            controller
+                .try_begin_job(&missing_snapshot(), || Ok(true))
+                .unwrap()
+        );
         controller.set_state(FfmpegInstallState::Verifying);
         controller.request_cancel();
 

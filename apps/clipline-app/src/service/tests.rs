@@ -255,6 +255,7 @@ fn clips_dir_resolved_with_probe(
     #[test]
     fn ffmpeg_capability_identity_prefers_managed_over_external() {
         let managed = crate::ffmpeg_runtime::ManagedRuntimeInfo {
+            superseded: false,
             dir: std::path::PathBuf::from("C:/managed"),
             ffmpeg_exe: std::path::PathBuf::from("C:/managed/ffmpeg.exe"),
             release_tag: "tag".into(),

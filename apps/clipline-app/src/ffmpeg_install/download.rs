@@ -7,10 +7,8 @@ use std::path::{Path, PathBuf};
 use tauri::Emitter;
 
 use super::verify::verify_archive_sha256;
-use super::{
-    FFMPEG_INSTALL_EVENT, FfmpegInstallController, FfmpegInstallSnapshot, FfmpegInstallState,
-};
-use crate::ffmpeg_runtime::{FfmpegDiscoveryKind, FfmpegRuntimeManifest};
+use super::{FFMPEG_INSTALL_EVENT, FfmpegInstallController, FfmpegInstallState};
+use crate::ffmpeg_runtime::FfmpegRuntimeManifest;
 
 pub fn staging_root(local_app_data: &Path) -> PathBuf {
     local_app_data.join("Clipline").join("ffmpeg-staging")
@@ -154,16 +152,9 @@ pub(super) fn download_ffmpeg_archive(
             total: manifest.archive_size,
         });
         if written == manifest.archive_size || written.is_multiple_of(512 * 1024) {
-            let _ = app.emit(
-                FFMPEG_INSTALL_EVENT,
-                FfmpegInstallSnapshot {
-                    state: controller.snapshot_state(),
-                    discovery: FfmpegDiscoveryKind::Missing,
-                    managed: None,
-                    locate_path: None,
-                    blocked: None,
-                },
-            );
+            if let Some(progress) = controller.progress() {
+                let _ = app.emit(FFMPEG_INSTALL_EVENT, progress);
+            }
         }
     }
     if written != manifest.archive_size {

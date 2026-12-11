@@ -16,6 +16,9 @@ use std::time::Duration;
 #[cfg(any(test, not(windows)))]
 use std::time::Instant;
 
+mod runtime_use;
+pub use runtime_use::{VerifiedChild, publish_when_idle};
+
 use crate::app_control::AppControlBlock;
 use crate::probe::{Codec, EncoderApi, EncoderBackend, EncoderCapability};
 
@@ -275,7 +278,7 @@ fn discover_from(
 /// Find a runnable `ffmpeg`, telling a block by Windows Application Control
 /// apart from a runtime that simply isn't there.
 pub fn discover() -> Discovery {
-    // run_candidate() reaches spawn_verified(), which checks each candidate
+    // run_candidate() reaches spawn_checked(), which checks each candidate
     // immediately before executing it. Avoid hashing the same runtime twice.
     discover_from(search_paths(), run_candidate)
 }
@@ -297,7 +300,14 @@ fn candidate_allowed(path: &Path) -> bool {
 /// If Windows Application Control refuses the executable, the returned error
 /// carries a typed [`AppControlBlock`]; recover it with
 /// [`crate::app_control::block_from_io_error`].
-pub fn spawn_verified(command: &mut Command) -> io::Result<Child> {
+pub fn spawn_verified(command: &mut Command) -> io::Result<VerifiedChild> {
+    let lease = runtime_use::acquire();
+    let child = spawn_checked(command)?;
+    Ok(VerifiedChild { child, _lease: lease })
+}
+
+// Caller holds a child lease or the exclusive publication lock.
+fn spawn_checked(command: &mut Command) -> io::Result<Child> {
     if !candidate_allowed(Path::new(command.get_program())) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "FFmpeg runtime failed integrity verification"));
     }
@@ -401,11 +411,16 @@ fn run_bounded_with_timeout(
     timeout: Duration,
     max_stdout_bytes: usize,
 ) -> ProbeRun {
+    let _lease = runtime_use::acquire();
+    probe_while_locked(cmd, timeout, max_stdout_bytes)
+}
+
+fn probe_while_locked(cmd: &mut Command, timeout: Duration, max_stdout_bytes: usize) -> ProbeRun {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     suppress_console(cmd);
-    let mut child = match spawn_verified(cmd) {
+    let mut child = match spawn_checked(cmd) {
         Ok(child) => child,
         Err(error) => {
             return match crate::app_control::block_from_io_error(&error) {
@@ -448,9 +463,14 @@ fn run_bounded_with_timeout(
 }
 
 fn run_candidate(path: &Path) -> CandidateRun {
+    let _lease = runtime_use::acquire();
+    candidate_while_locked(path)
+}
+
+fn candidate_while_locked(path: &Path) -> CandidateRun {
     let mut cmd = Command::new(path);
     cmd.args(["-hide_banner", "-version"]);
-    match run_bounded(cmd) {
+    match probe_while_locked(&mut cmd, PROBE_TIMEOUT, MAX_PROBE_STDOUT_BYTES) {
         ProbeRun::Exited(output) if output.status.success() => CandidateRun::Runs,
         ProbeRun::Blocked(block) => CandidateRun::Blocked(block),
         ProbeRun::Exited(_) | ProbeRun::Failed => CandidateRun::Unusable,
