@@ -528,8 +528,11 @@ pub(crate) fn remove_from_group_file(root: &Path, path: &Path) -> Result<(), Str
     recover_group_order_transaction_unlocked(root)?;
     let mut metadata = read_clip_metadata_checked(path)?.unwrap_or_default();
     let group = metadata.group.take().ok_or("clip is not in a group")?;
-    remove_group_compilations_unlocked(root, &group.name)?;
-    write_clip_metadata(path, &metadata)
+    let compilations = group_compilation_paths_unrecovered(root, &group.name)?;
+    preflight_group_compilations_unlocked(&compilations)?;
+    write_clip_metadata(path, &metadata)?;
+    cleanup_group_compilations_unlocked(root, &compilations);
+    Ok(())
 }
 
 /// Moves whole, ungrouped clips into a group (membership is sidecar metadata, so
@@ -1016,6 +1019,34 @@ mod tests {
             assert_eq!(std::fs::read(clip_metadata_path(&clip)).unwrap(), b"{");
         }
         #[test]
+    fn failed_ungroup_preserves_membership_and_compilation() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = clipline_test_utils::TestDir::new("clipline-groups", "locked-ungroup");
+        let clip = dir.path().join("clip.mp4");
+        let compilation = dir.path().join("highlights-compilation.mp4");
+        std::fs::write(&clip, b"clip").unwrap();
+        std::fs::write(&compilation, b"compiled").unwrap();
+        let member = ClipMetadata {
+            group: Some(ClipGroup { name: "Highlights".into(), order: 2 }),
+            ..Default::default()
+        };
+        write_clip_metadata(&clip, &member).unwrap();
+        write_clip_metadata(&compilation, &ClipMetadata {
+            kind: Some("compilation".into()),
+            source_group: Some("Highlights".into()),
+            ..Default::default()
+        }).unwrap();
+        let _locked = std::fs::OpenOptions::new().read(true).share_mode(1)
+            .open(clip_metadata_path(&clip)).unwrap();
+
+        assert!(remove_from_group_file(dir.path(), &clip).is_err());
+        assert_eq!(read_clip_metadata(&clip).unwrap().group, member.group);
+        assert_eq!(std::fs::read(&compilation).unwrap(), b"compiled");
+        assert!(clip_metadata_path(&compilation).is_file());
+    }
+
+    #[test]
     fn removing_a_member_clears_its_group_metadata_and_compilations() {
         let dir = clipline_test_utils::TestDir::new("clipline-groups", "ungroup");
         let clip = dir.path().join("clip.mp4");
