@@ -200,6 +200,20 @@ pub(crate) fn recover_interrupted_upgrade() -> Result<(), String> {
     })
 }
 
+/// Vacate the well-known recovery slot atomically. If cleanup is interrupted,
+/// the next update never encounters a partly deleted backup. Unknown files are
+/// retained for inspection, outside both discovery and the staging sweep.
+fn retire_tree(path: &Path, disposable: bool) -> Result<(), String> {
+    let retired = path.with_file_name(format!(".ffmpeg-retired-{}", uuid::Uuid::new_v4()));
+    fs::rename(path, &retired).map_err(|e| format!("retire {}: {e}", path.display()))?;
+    if disposable {
+        let _ = fs::remove_dir_all(&retired);
+    } else {
+        tracing::warn!(event = "ffmpeg_recovery_retained_tree", path = %retired.display());
+    }
+    Ok(())
+}
+
 fn recover_swap(
     dest: &Path,
     verified: impl Fn(&Path) -> bool,
@@ -209,24 +223,19 @@ fn recover_swap(
     if !backup.try_exists().map_err(|e| e.to_string())? {
         return Ok(());
     }
-    if !verified(&backup) {
+    let backup_ok = verified(&backup);
+    let present = dest.try_exists().map_err(|e| e.to_string())?;
+    let installed_ok = present && verified(dest);
+    if installed_ok && (!backup_ok || runs(dest)) {
+        // Never restore an invalid backup, even if policy blocks the installed
+        // copy. Manual repair must still be able to use the recovery slot.
+        return retire_tree(&backup, backup_ok);
+    }
+    if !backup_ok {
         return Err(format!("Unverified FFmpeg backup at {}", backup.display()));
     }
-    if dest.try_exists().map_err(|e| e.to_string())? {
-        if !verified(dest) {
-            return Err(format!(
-                "Unverified FFmpeg destination. Backup kept at {}",
-                backup.display()
-            ));
-        }
-        if runs(dest) {
-            return fs::remove_dir_all(backup).map_err(|e| format!("clean previous FFmpeg: {e}"));
-        }
-        // Preserve both copies if another interruption occurs during recovery.
-        let staging = dest.with_file_name("ffmpeg-staging");
-        fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-        fs::rename(dest, staging_tree_path(&staging))
-            .map_err(|e| format!("retire rejected FFmpeg: {e}"))?;
+    if present {
+        retire_tree(dest, false)?;
     }
     fs::rename(&backup, dest).map_err(|e| format!("restore {}: {e}", backup.display()))
 }
@@ -265,7 +274,9 @@ fn swap_runtime(
         }
         Ok(()) => {
             if had_previous {
-                let _ = fs::remove_dir_all(backup);
+                if let Err(error) = retire_tree(backup, true) {
+                    tracing::warn!(event = "ffmpeg_backup_cleanup_failed", %error);
+                }
             }
             return Ok(());
         }
@@ -401,6 +412,57 @@ mod tests {
         recover_swap(&dest, |dir| dir.join("old").is_file(), |_| false).unwrap();
         assert_eq!(fs::read(dest.join("old")).unwrap(), b"previous");
         recover_swap(&dest, |_| panic!("already recovered"), |_| false).unwrap();
+    }
+
+    #[test]
+    fn invalid_replacement_is_preserved_without_running_it_and_backup_restored() {
+        let root = clipline_test_utils::TestDir::new("clipline-ffmpeg", "recover-invalid");
+        let dest = managed_root(root.path());
+        let backup = upgrade_backup(&dest);
+        fs::create_dir_all(&backup).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(backup.join("old"), b"previous").unwrap();
+        fs::write(dest.join("unknown"), b"damaged").unwrap();
+        let occupied = staging_tree_path(&staging_root(root.path()));
+        fs::create_dir_all(&occupied).unwrap();
+        fs::write(occupied.join("other"), b"untouched").unwrap();
+        recover_swap(
+            &dest,
+            |dir| dir.join("old").is_file(),
+            |_| panic!("must not run invalid replacement"),
+        )
+        .unwrap();
+        assert_eq!(fs::read(dest.join("old")).unwrap(), b"previous");
+        assert_eq!(fs::read(occupied.join("other")).unwrap(), b"untouched");
+        assert!(fs::read_dir(dest.parent().unwrap()).unwrap().any(|entry| {
+            fs::read(entry.unwrap().path().join("unknown")).is_ok_and(|bytes| bytes == b"damaged")
+        }));
+    }
+
+    #[test]
+    fn partial_cleanup_does_not_occupy_the_next_upgrade_slot() {
+        let root = clipline_test_utils::TestDir::new("clipline-ffmpeg", "recover-partial");
+        let dest = managed_root(root.path());
+        let backup = upgrade_backup(&dest);
+        let tree = root.path().join("new");
+        for dir in [&dest, &backup, &tree] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(dest.join("old"), b"previous").unwrap();
+        fs::write(backup.join("leftover"), b"partial").unwrap();
+        fs::write(tree.join("new"), b"current").unwrap();
+        recover_swap(&dest, |dir| dir.join("old").is_file(), |_| true).unwrap();
+        assert!(!backup.exists());
+        swap_runtime(
+            &tree,
+            &dest,
+            &backup,
+            || true,
+            |from, to| fs::rename(from, to),
+        )
+        .unwrap();
+        assert_eq!(fs::read(dest.join("new")).unwrap(), b"current");
+        assert!(!backup.exists());
     }
 
     #[test]
