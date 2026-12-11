@@ -82,6 +82,7 @@ pub use self::config::{
 pub(crate) use self::encoders::ffmpeg_capabilities_cached;
 pub use self::encoders::refresh_ffmpeg_encoder_capabilities;
 pub use self::replay::DEFAULT_DISK_QUOTA_BYTES;
+pub(crate) use self::replay::quota_block_after_recheck;
 pub(crate) use self::session::emit_saved_clip_public;
 
 pub enum Cmd {
@@ -415,7 +416,7 @@ enum RunEnd {
 }
 
 fn run(
-    opts: ServiceOptions,
+    mut opts: ServiceOptions,
     cmd_rx: &Receiver<Cmd>,
     events: &Sender<Event>,
     can_restart: bool,
@@ -429,11 +430,13 @@ fn run(
         path: clips_dir.display().to_string(),
         fell_back,
     });
+    opts.auto_delete_when_over_quota =
+        auto_delete_allowed(opts.auto_delete_when_over_quota, &opts.media_dir, &clips_dir);
     if fell_back && announce_setup {
         warn_user(
             events,
             format!(
-                "media folder {:?} is unavailable; saving to {:?} instead",
+                "media folder {:?} is unavailable. Saving to {:?} with auto-delete off",
                 opts.media_dir, clips_dir
             ),
         );
@@ -1088,6 +1091,11 @@ fn send_recording_status(
         encoder: encoder_status.to_string(),
         capture_backend: capture_backend_status.to_string(),
     });
+}
+
+/// Automatic cleanup applies only to the library the user configured.
+pub(crate) fn auto_delete_allowed(enabled: bool, configured: &Path, active: &Path) -> bool {
+    enabled && configured == active
 }
 
 pub(crate) fn default_clips_dir() -> PathBuf {

@@ -123,6 +123,7 @@ pub(crate) enum ExistingCfg {
 pub(crate) struct InstallPlan {
     pub(crate) cfg_path: PathBuf,
     pub(crate) existing: ExistingCfg,
+    pub(crate) expected_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,20 +164,27 @@ pub(crate) fn plan_install(
 ) -> Result<InstallPlan, String> {
     let dir = Cs2CfgDir::from_user_path(dir.path())?;
     let cfg_path = dir.cfg_file();
-    let existing = match inspect(&cfg_path)? {
-        FileState::Absent => ExistingCfg::None,
+    let expected_sha256 = match inspect(&cfg_path)? {
+        FileState::Absent => None,
         FileState::NotRegular => {
             return Err(format!(
                 "{} exists but is not a regular file; remove it and try again",
                 cfg_path.display()
             ))
         }
-        FileState::Regular { sha256 } if is_recorded(installed, &cfg_path, sha256.as_deref()) => {
-            ExistingCfg::Ours
+        FileState::Regular { sha256: Some(hash) } => Some(hash),
+        FileState::Regular { sha256: None } => {
+            return Err("The CS2 cfg is too large to back up safely.".into());
         }
-        FileState::Regular { .. } => ExistingCfg::Modified,
     };
-    Ok(InstallPlan { cfg_path, existing })
+    let existing = if expected_sha256.is_none() {
+        ExistingCfg::None
+    } else if is_recorded(installed, &cfg_path, expected_sha256.as_deref()) {
+        ExistingCfg::Ours
+    } else {
+        ExistingCfg::Modified
+    };
+    Ok(InstallPlan { cfg_path, existing, expected_sha256 })
 }
 
 /// Write the cfg only on explicit confirmation; declining touches nothing.
@@ -199,15 +207,8 @@ pub(crate) fn apply_install(
     if dir.cfg_file() != plan.cfg_path {
         return Err("CS2 cfg path does not match the planned install".into());
     }
-    if matches!(inspect(&plan.cfg_path)?, FileState::NotRegular) {
-        return Err(format!(
-            "{} exists but is not a regular file; remove it and try again",
-            plan.cfg_path.display()
-        ));
-    }
-
     let bytes = render_cfg(port, token).into_bytes();
-    write_cfg_atomically(&plan.cfg_path, &bytes)
+    write_cfg_atomically(&plan.cfg_path, &bytes, plan.expected_sha256.as_deref())
         .map_err(|e| format!("could not write {}: {e}", plan.cfg_path.display()))?;
     Ok(Some(InstallOutcome {
         installed: InstalledCs2Cfg {
@@ -220,7 +221,11 @@ pub(crate) fn apply_install(
 
 /// Replace `target` with `bytes` via a sibling temp file in the same folder.
 /// CS2 only loads `gamestate_integration_*.cfg`, so the temp name never loads.
-pub(crate) fn write_cfg_atomically(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_cfg_atomically(
+    target: &Path,
+    bytes: &[u8],
+    expected_sha256: Option<&str>,
+) -> std::io::Result<()> {
     let dir = target
         .parent()
         .ok_or_else(|| std::io::Error::other("cfg path has no folder"))?;
@@ -236,7 +241,18 @@ pub(crate) fn write_cfg_atomically(target: &Path, bytes: &[u8]) -> std::io::Resu
             file.write_all(bytes)?;
             file.sync_all()
         })
-        .and_then(|()| crate::windows::replace_file(&tmp, target));
+        .and_then(|()| {
+            let Some(expected) = expected_sha256 else {
+                return crate::windows::recycle_bin::move_file_without_replacing(&tmp, target);
+            };
+            // Check the reviewed bytes after staging, including on rollback.
+            match inspect(target).map_err(std::io::Error::other)? {
+                FileState::Regular { sha256: Some(hash) } if hash == expected => {
+                    crate::windows::replace_file(&tmp, target)
+                }
+                _ => Err(std::io::Error::other("The CS2 cfg changed. Review it again.")),
+            }
+        });
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }

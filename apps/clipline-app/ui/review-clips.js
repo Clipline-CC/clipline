@@ -512,7 +512,7 @@ async function copyClipToClipboard(event, clip = currentClip, originalOverride =
     else setNotice("Preparing shareable clip…");
   }
   try {
-    await flushAudioSelectionSave(clip.path);
+    if (!original) await flushAudioSelectionSave(clip.path);
     await invoke("copy_clip_to_clipboard", {
       request: {
         path: clip.path,

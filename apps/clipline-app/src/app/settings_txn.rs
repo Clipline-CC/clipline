@@ -95,6 +95,11 @@ pub(crate) async fn save_settings<R: Runtime>(
         .map_err(|error| error.to_string())?
 }
 
+pub(super) fn lock_settings_save() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    static SETTINGS_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SETTINGS_SAVE_LOCK.lock().map_err(|_| "settings save lock poisoned".into())
+}
+
 fn save_settings_blocking<R: Runtime>(
     app: AppHandle<R>,
     mut settings: AppSettings,
@@ -108,10 +113,7 @@ fn save_settings_blocking<R: Runtime>(
     settings.games.normalize();
     validate_settings_for_save(&settings)?;
     let media_dir = settings.media_dir_path()?;
-    static SETTINGS_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _save_guard = SETTINGS_SAVE_LOCK
-        .lock()
-        .map_err(|_| "settings save lock poisoned")?;
+    let _save_guard = lock_settings_save()?;
     let mut old = state.settings();
     let old_media_dir = old.media_dir_path()?;
     media_folder_authorization.media.validate_change(&old_media_dir, &media_dir)?;

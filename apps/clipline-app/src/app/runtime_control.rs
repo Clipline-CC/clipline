@@ -10,9 +10,7 @@ use tauri_plugin_global_shortcut::Shortcut;
 
 use crate::games::DetectedGame;
 use crate::osu_enrichment::OsuTitleEvent;
-use crate::service::{Cmd, Event};
-#[cfg(test)]
-use crate::service;
+use crate::service::{self, Cmd, Event};
 use crate::settings::AppSettings;
 use crate::util::unix_now_i64;
 use super::*;
@@ -98,35 +96,13 @@ impl RuntimeState {
             }
             return Ok(false);
         }
-        let mut status = clipline_storage::storage_status(media_dir, quota_bytes)
-            .map_err(|error| format!("storage status for {media_dir:?}: {error}"))?;
-        let over_quota = |status: &clipline_storage::StorageStatus| {
-            quota_bytes.is_some_and(|quota| {
-                status.total_bytes > quota
-                    || required_bytes > quota.saturating_sub(status.total_bytes)
-            })
-        };
-        if over_quota(&status) && auto_delete {
-            if let Some(target) = quota_bytes.and_then(|quota| quota.checked_sub(required_bytes)) {
-                if let Err(error) =
-                    crate::gc::enforce_quota_with_clip_policy(media_dir, Some(target), None)
-                {
-                    tracing::warn!(
-                        event = "storage_quota_auto_delete_failed",
-                        path = ?media_dir,
-                        error = %error,
-                    );
-                }
-                status = clipline_storage::storage_status(media_dir, quota_bytes)
-                    .map_err(|error| format!("storage status for {media_dir:?}: {error}"))?;
-            }
-        }
-        if over_quota(&status) {
-            let event = Event::StorageQuotaFull {
-                total_bytes: status.total_bytes,
-                quota_bytes: quota_bytes.expect("quota checked above"),
-                required_bytes,
-            };
+        if let Some(event) = service::quota_block_after_recheck(
+            media_dir,
+            service::default_clips_dir,
+            quota_bytes,
+            required_bytes,
+            auto_delete,
+        )? {
             {
                 let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
                 if !Self::commit_quota_recheck(&mut inner, generation, Some(event.clone())) {

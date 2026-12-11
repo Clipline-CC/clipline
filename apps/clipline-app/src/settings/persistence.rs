@@ -60,7 +60,7 @@ impl AppSettings {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn load_from(path: &Path) -> Result<Self, String> {
         load_classified(path)
-            .map(|(settings, _)| settings)
+            .map(|loaded| loaded.settings)
             .map_err(|error| match error {
                 SettingsLoadError::Missing => "file not found".to_string(),
                 SettingsLoadError::Io(error) | SettingsLoadError::Invalid(error) => error,
@@ -74,25 +74,26 @@ impl AppSettings {
     pub(crate) fn load_for_startup_from(path: &Path) -> SettingsStartupLoad {
         let backup = backup_path(path);
         match load_classified(path) {
-            Ok((settings, _)) => SettingsStartupLoad {
-                settings,
-                warnings: Vec::new(),
+            Ok(loaded) => SettingsStartupLoad {
+                settings: loaded.settings,
+                warnings: loaded.warnings,
                 first_run: false,
                 recovered_from_backup: false,
             },
             Err(SettingsLoadError::Missing) => match load_classified(&backup) {
-                Ok((mut settings, _)) => {
+                Ok(LoadedSettings { mut settings, mut warnings, .. }) => {
                     // Backup recovery preserves preferences for inspection but
                     // invalidates local plugin approval so an older backup can
                     // never resurrect a disabled or removed local plugin.
                     clear_dev_plugin_approvals(&mut settings.games.dev_plugin);
+                    warnings.push(format!(
+                        "Settings were recovered from {} because {} was missing.",
+                        backup.display(),
+                        path.display()
+                    ));
                     SettingsStartupLoad {
                         settings,
-                        warnings: vec![format!(
-                            "Settings were recovered from {} because {} was missing.",
-                            backup.display(),
-                            path.display()
-                        )],
+                        warnings,
                         first_run: false,
                         recovered_from_backup: true,
                     }
@@ -111,7 +112,7 @@ impl AppSettings {
                 ),
             },
             Err(primary_error) => match load_classified(&backup) {
-                Ok((mut settings, _)) => {
+                Ok(LoadedSettings { mut settings, mut warnings, .. }) => {
                     clear_dev_plugin_approvals(&mut settings.games.dev_plugin);
                     let quarantine = quarantine_if_invalid(path, &primary_error);
                     let mut warning = format!(
@@ -121,9 +122,10 @@ impl AppSettings {
                         primary_error.describe()
                     );
                     append_quarantine_result(&mut warning, path, quarantine);
+                    warnings.push(warning);
                     SettingsStartupLoad {
                         settings,
-                        warnings: vec![warning],
+                        warnings,
                         first_run: false,
                         recovered_from_backup: true,
                     }
@@ -135,7 +137,7 @@ impl AppSettings {
         }
     }
 
-    fn load_from_json_bytes(bytes: &[u8]) -> Result<Self, SettingsLoadError> {
+    fn load_from_json_bytes(bytes: &[u8], warnings: &mut Vec<String>) -> Result<Self, SettingsLoadError> {
         let json = std::str::from_utf8(bytes)
             .map_err(|e| SettingsLoadError::Invalid(format!("settings are not UTF-8: {e}")))?;
         let value: Value = match serde_json::from_str(json) {
@@ -155,15 +157,30 @@ impl AppSettings {
         let object = value.as_object().ok_or_else(|| {
             SettingsLoadError::Invalid("settings file must be a JSON object".to_string())
         })?;
-        let settings = Self::load_from_object(object);
+        let settings = Self::load_with_repairs(object, warnings);
         settings.validate().map_err(|error| {
             SettingsLoadError::Invalid(format!("invalid settings values: {error}"))
         })?;
         Ok(settings)
     }
 
+    #[cfg(test)]
     pub(crate) fn load_from_object(object: &Map<String, Value>) -> Self {
+        Self::load_with_repairs(object, &mut Vec::new())
+    }
+
+    fn load_with_repairs(object: &Map<String, Value>, warnings: &mut Vec<String>) -> Self {
         let defaults = Self::default();
+        let media_dir = string_field(object, "media_dir")
+            .and_then(|raw| normalize_media_dir(&raw).ok());
+        let auto_delete = bool_field(object, "auto_delete_when_over_quota").unwrap_or(false);
+        // Consent to delete clips belongs to the configured library only.
+        if media_dir.is_none() && (object.contains_key("media_dir") || auto_delete) {
+            warnings.push(format!(
+                "The saved media folder is invalid or unsupported. Clipline is using {} with auto-delete off. Review the folder in Settings > Storage.",
+                defaults.media_dir
+            ));
+        }
         let output_resolution =
             deserialize_field(object, "output_resolution").unwrap_or(defaults.output_resolution);
         let legacy_bitrate_mbps = f64_field(object, "bitrate_mbps")
@@ -205,10 +222,8 @@ impl AppSettings {
             disk_quota_gb: f64_field(object, "disk_quota_gb")
                 .map(repair_disk_quota_gb)
                 .unwrap_or(defaults.disk_quota_gb),
-            auto_delete_when_over_quota: bool_field(object, "auto_delete_when_over_quota")
-                .unwrap_or(defaults.auto_delete_when_over_quota),
-            media_dir: string_field(object, "media_dir")
-                .and_then(|raw| normalize_media_dir(&raw).ok())
+            auto_delete_when_over_quota: auto_delete && media_dir.is_some(),
+            media_dir: media_dir
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| defaults.media_dir.clone()),
             replay_storage: deserialize_field(object, "replay_storage").unwrap_or_default(),
@@ -355,7 +370,7 @@ impl AppSettings {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let previous = match load_classified(path) {
-            Ok((_, bytes)) => Some(bytes),
+            Ok(loaded) => Some(loaded.bytes),
             Err(SettingsLoadError::Missing) => None,
             Err(error) => {
                 return Err(format!(
@@ -377,7 +392,13 @@ impl AppSettings {
     }
 }
 
-fn load_classified(path: &Path) -> Result<(AppSettings, Vec<u8>), SettingsLoadError> {
+struct LoadedSettings {
+    settings: AppSettings,
+    bytes: Vec<u8>,
+    warnings: Vec<String>,
+}
+
+fn load_classified(path: &Path) -> Result<LoadedSettings, SettingsLoadError> {
     let bytes = std::fs::read(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             SettingsLoadError::Missing
@@ -385,8 +406,9 @@ fn load_classified(path: &Path) -> Result<(AppSettings, Vec<u8>), SettingsLoadEr
             SettingsLoadError::Io(error.to_string())
         }
     })?;
-    let settings = AppSettings::load_from_json_bytes(&bytes)?;
-    Ok((settings, bytes))
+    let mut warnings = Vec::new();
+    let settings = AppSettings::load_from_json_bytes(&bytes, &mut warnings)?;
+    Ok(LoadedSettings { settings, bytes, warnings })
 }
 
 fn backup_path(path: &Path) -> PathBuf {
@@ -401,7 +423,7 @@ fn backup_path(path: &Path) -> PathBuf {
 /// offline re-approval.
 pub(crate) fn backup_installed_github_versions_from(settings_path: &Path) -> Vec<(String, String)> {
     let backup = backup_path(settings_path);
-    let Ok((settings, _)) = load_classified(&backup) else {
+    let Ok(LoadedSettings { settings, .. }) = load_classified(&backup) else {
         return Vec::new();
     };
     settings

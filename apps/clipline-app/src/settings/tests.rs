@@ -830,6 +830,55 @@ fn load_heals_invalid_media_folder_without_resetting_settings() {
 }
 
 #[test]
+fn rejected_media_root_disables_auto_delete_and_warns_at_startup() {
+    let dir = TestDir::new("clipline-settings", "network-upgrade");
+    let path = dir.path().join("settings.json");
+    let raw = serde_json::json!({
+        "media_dir": r"\\nas\share\clips",
+        "auto_delete_when_over_quota": true,
+        "disk_quota_gb": 6.0,
+        "hotkey": "Alt+F9"
+    });
+    std::fs::write(&path, raw.to_string()).unwrap();
+
+    let load = AppSettings::load_for_startup_from(&path);
+    let opts = load.settings.to_service_options(None).unwrap();
+    assert_eq!(opts.media_dir, PathBuf::from(default_media_dir()));
+    assert!(!opts.auto_delete_when_over_quota);
+    assert_eq!(load.settings.hotkey, "Alt+F9");
+    assert_eq!(load.settings.disk_quota_gb, 6.0);
+    assert!(load.warnings.iter().any(|w| w.contains("auto-delete")));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), raw.to_string());
+}
+
+#[test]
+fn rejected_backup_media_root_cannot_enable_cleanup_on_recovery() {
+    let dir = TestDir::new("clipline-settings", "network-backup");
+    std::fs::write(
+        dir.path().join("settings.json.bak"),
+        r#"{"media_dir":"relative","auto_delete_when_over_quota":true}"#,
+    ).unwrap();
+    let load = AppSettings::load_for_startup_from(&dir.path().join("settings.json"));
+    assert!(load.recovered_from_backup);
+    assert!(!load.settings.auto_delete_when_over_quota);
+    assert!(load.warnings.iter().any(|w| w.contains("auto-delete")));
+}
+
+#[test]
+fn valid_media_root_keeps_auto_delete_on_upgrade() {
+    let dir = TestDir::new("clipline-settings", "local-upgrade");
+    let path = dir.path().join("settings.json");
+    let raw = serde_json::json!({
+        "media_dir": dir.path(),
+        "auto_delete_when_over_quota": true
+    });
+    std::fs::write(&path, raw.to_string()).unwrap();
+    let load = AppSettings::load_for_startup_from(&path);
+    assert!(load.settings.auto_delete_when_over_quota);
+    assert!(load.warnings.is_empty());
+}
+
+#[test]
 fn legacy_bitrate_migration_uses_output_resolution() {
     let dir = TestDir::new("clipline-settings", "legacy-quality-resolution");
     let path = dir.path().join("settings.json");

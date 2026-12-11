@@ -28,6 +28,31 @@ pub(super) fn storage_quota_event_for_usage(
     })
 }
 
+pub(crate) fn quota_block_after_recheck(
+    configured: &Path,
+    fallback: impl FnOnce() -> PathBuf,
+    quota_bytes: Option<u64>,
+    required_bytes: u64,
+    auto_delete: bool,
+) -> Result<Option<Event>, String> {
+    // A stopped recorder's last active folder can be stale after a drive reconnects.
+    let (media_dir, _) = clips_dir_resolved(configured, fallback)?;
+    let inspect = || storage_status(&media_dir, quota_bytes)
+        .map_err(|error| format!("storage status for {media_dir:?}: {error}"));
+    let mut status = inspect()?;
+    if auto_delete_allowed(auto_delete, configured, &media_dir)
+        && quota_would_be_exceeded(status.total_bytes, quota_bytes, required_bytes)
+    {
+        if let Some(target) = quota_bytes.and_then(|quota| quota.checked_sub(required_bytes)) {
+            if let Err(error) = crate::gc::enforce_quota_with_clip_policy(&media_dir, Some(target), None) {
+                tracing::warn!(event = "storage_quota_auto_delete_failed", path = ?media_dir, error = %error);
+            }
+            status = inspect()?;
+        }
+    }
+    Ok(storage_quota_event_for_usage(status.total_bytes, quota_bytes, required_bytes))
+}
+
 pub(super) fn storage_status_or_warn(clips_dir: &Path, quota_bytes: Option<u64>) -> Option<StorageStatus> {
     match storage_status(clips_dir, quota_bytes) {
         Ok(status) => Some(status),

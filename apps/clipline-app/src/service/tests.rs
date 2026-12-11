@@ -26,6 +26,27 @@ fn clips_dir_resolved_with_probe(
     }
 
     #[test]
+    fn quota_recheck_leaves_a_full_fallback_intact_and_recovers_on_reconnect() {
+        let dir = clipline_test_utils::TestDir::new("clipline-service", "quota-reconnect");
+        let configured = dir.path().join("external");
+        let fallback = dir.path().join("local");
+        std::fs::write(&configured, b"unavailable").unwrap();
+        std::fs::create_dir(&fallback).unwrap();
+        let clip = fallback.join("clip_1784525638.mp4");
+        std::fs::write(&clip, [0u8; 20]).unwrap();
+        let recheck = || super::quota_block_after_recheck(
+            &configured, || fallback.clone(), Some(10), 1, true,
+        ).unwrap();
+
+        assert!(matches!(recheck(), Some(Event::StorageQuotaFull { .. })));
+        assert!(clip.exists());
+        std::fs::remove_file(&configured).unwrap();
+        std::fs::create_dir(&configured).unwrap();
+        assert!(recheck().is_none());
+        assert!(clip.exists());
+    }
+
+    #[test]
     fn unreadable_quota_status_skips_the_check_instead_of_stopping_recording() {
         let dir = clipline_test_utils::TestDir::new("clipline-service", "quota-inspection-error");
         let file = dir.path().join("not-a-media-directory");
@@ -1717,6 +1738,9 @@ fn clips_dir_resolved_with_probe(
         assert!(fell_back);
         assert_eq!(resolved, fallback);
         assert!(fallback.is_dir());
+        assert!(!super::auto_delete_allowed(true, &unusable, &resolved));
+        assert!(!super::auto_delete_allowed(false, &resolved, &resolved));
+        assert!(super::auto_delete_allowed(true, &resolved, &resolved));
     }
 
     #[test]

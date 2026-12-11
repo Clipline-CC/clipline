@@ -54,12 +54,13 @@ pub(crate) async fn recheck_storage_quota<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<RuntimeState>();
         let storage_settings = app.state::<crate::library::StorageSettings>();
-        let auto_delete = state.settings().auto_delete_when_over_quota;
+        let _save_guard = settings_txn::lock_settings_save()?;
+        let settings = state.settings();
         state.recheck_storage_quota(
             app.clone(),
-            &storage_settings.media_dir(),
+            &settings.media_dir_path()?,
             storage_settings.quota_bytes(),
-            auto_delete,
+            settings.auto_delete_when_over_quota,
             announce,
         )
     })

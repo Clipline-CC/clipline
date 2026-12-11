@@ -1356,7 +1356,6 @@ function releaseBackgroundUi() {
   localClipsRequestGate.invalidate();
   cloudClipsRequestGate.invalidate();
   cloudClipsLoading = false;
-  audioSelectionSaveErrors.clear();
   if (micTestRunning || micAudioContext) stopMicTestUi("stopped");
   releaseBackgroundSettingsUi();
   parkedReviewPlayback = null;

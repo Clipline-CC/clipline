@@ -8384,7 +8384,7 @@ fn startup_and_first_run_guard_asynchronous_ui_work() {
     assert!(js_function_body(&cloud, "loadCloudThumbnail").contains("makePosterImg(url,"));
     assert!(js_function_body(&main, "requestRefresh").contains("setTimeout("));
     assert!(js_function_body(&main, "syncMemoryPolling").contains("clearInterval("));
-    assert!(js_function_body(&main, "releaseBackgroundUi").contains("audioSelectionSaveErrors.clear()"));
+    assert!(!js_function_body(&main, "releaseBackgroundUi").contains("audioSelectionSaveErrors.clear()"));
     assert!(js_function_body(&read_ui_js("app-core.js"), "refreshMemoryUsage").contains("memoryUsageInFlight"));
     assert!(js_function_body(&review_js(), "renderVisibleSettingsSection").contains("loadSupportMetadata()"));
 }
@@ -8909,7 +8909,7 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
             if (cmd === "open_osu_api_setup_guide") return Promise.resolve();
             if (cmd === "cs2_gsi_status") return Promise.resolve({ ...cs2StatusFixture });
             if (cmd === "cs2_gsi_plan_install") {
-                return Promise.resolve({ cfg_path: "C:\\CS2\\cfg\\gamestate_integration_clipline.cfg", existing: "ours" });
+                return Promise.resolve({ cfg_path: "C:\\CS2\\cfg\\gamestate_integration_clipline.cfg", existing: "ours", expected_sha256: "reviewed" });
             }
             if (cmd === "cs2_gsi_install") {
                 return Promise.resolve({ installed: Boolean(args.confirmed), restart_cs2: true });
@@ -9010,6 +9010,7 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
             $("cs2-gsi-confirm-accept").dispatch("click");
             for (let i = 0; i < 6; i++) await Promise.resolve();
             const confirmedInstallArg = invokeLog.filter(([c]) => c === "cs2_gsi_install").pop()[1];
+            if (confirmedInstallArg.expectedSha256 !== "reviewed") throw new Error("missing cfg preview hash");
             const restartNoticeSet = cs2GsiNotice.includes("Restart Counter-Strike 2");
 
             step = "cs2-cancel";
