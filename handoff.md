@@ -4,6 +4,23 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-11) Windows signing and managed FFmpeg migration
+
+- [FFmpeg runtime 1](https://github.com/Clipline-CC/clipline/releases/tag/ffmpeg-runtime-1)
+  re-signs the pinned BtbN build. All eight PE signatures and public asset digests were checked.
+  Keep this prerelease available for both installer variants.
+- Nightly and Stable now compile on clean runners, bundle and sign in `release-signing`,
+  then install and verify each variant on separate Windows runners before publishing.
+  See [release operations](docs/release-updates.md) for approval, OIDC and renewal details.
+- The 1.0.18 managed runtime can run until replacement. Startup skips other winning candidates
+  and waits for FFmpeg processes before swapping. After three automatic attempts per older
+  manifest, use Settings > Optional FFmpeg component > Install / Repair. A temporary-directory
+  migration with the actual 1.0.18 and signed archives passed on Windows.
+- **Acceptance pending.** No clean Windows 11 VM with Smart App Control On is available.
+  Resume [task 7](docs/superpowers/plans/2026-12-11-authenticode-signing.md) for both installers,
+  the working and blocked upgrade paths, playback, posters, export and FFmpeg recording.
+  Signature checks alone do not establish compatibility with every Windows policy.
+
 ## Checkpoint (2026-12-10): Nightly `1.0.18` Published (`nightly-v1.0.18`); `1.0.17` failed
 
 - **Nightly `1.0.17` never published.** Its release `checks` job ([run 48485779818](https://github.com/Clipline-CC/clipline/actions/runs/48485779818)) failed seven log-tail tests with "Log file resolved outside the confirmed path". On the Blacksmith runner the temp path is an alias, and `open_verified` compared the handle's final path with the raw confirmed path. Sign and publish never ran, and the leftover build was cancelled. The `nightly-v1.0.17` tag stays at `5e46c5bc` and was not reused.
