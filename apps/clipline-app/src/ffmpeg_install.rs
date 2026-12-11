@@ -327,6 +327,7 @@ mod tests {
             source_offer_url: "https://example.test/source".into(),
             ffmpeg_source_url: "https://example.test/ffmpeg".into(),
             allowed_files: files,
+            supersedes: Vec::new(),
         }
     }
 
@@ -563,7 +564,7 @@ mod tests {
     #[test]
     fn committed_manifest_exposes_archive_size() {
         let (manifest, hash) = committed_manifest().expect("committed manifest");
-        assert_eq!(manifest.archive_size, 70103338);
+        assert_eq!(manifest.archive_size, 61132883);
         assert!(!manifest.archive_root.is_empty());
         assert_eq!(hash.len(), 64);
         assert!(

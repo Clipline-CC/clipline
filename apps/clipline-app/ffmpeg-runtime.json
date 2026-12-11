@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "provider": "BtbN/FFmpeg-Builds",
-  "release_tag": "autobuild-2026-06-30-13-34",
-  "published_at": "2026-06-30T13:35:42Z",
-  "archive_name": "ffmpeg-n8.1.2-21-gce3c09c101-win64-lgpl-shared-8.1.zip",
-  "archive_url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-06-30-13-34/ffmpeg-n8.1.2-21-gce3c09c101-win64-lgpl-shared-8.1.zip",
-  "archive_sha256": "27bcaf58b5140171dfe838a0b365d12c60607d71fc168424456410bad6a834da",
-  "archive_size": 70103338,
+  "provider": "Clipline-CC/clipline (re-signed BtbN/FFmpeg-Builds)",
+  "release_tag": "ffmpeg-runtime-1",
+  "published_at": "2026-12-11T19:56:47Z",
+  "archive_name": "clipline-ffmpeg-runtime-1-ffmpeg-n8.1.2-21-gce3c09c101-win64-lgpl-shared-8.1.zip",
+  "archive_url": "https://github.com/Clipline-CC/clipline/releases/download/ffmpeg-runtime-1/clipline-ffmpeg-runtime-1-ffmpeg-n8.1.2-21-gce3c09c101-win64-lgpl-shared-8.1.zip",
+  "archive_sha256": "42d96373b8f44e552c55dddf3b4b1b4786957659e12d9b989905e4c8b76c2b08",
+  "archive_size": 61132883,
   "archive_root": "ffmpeg-n8.1.2-21-gce3c09c101-win64-lgpl-shared-8.1",
   "version_line": "ffmpeg version n8.1.2-21-gce3c09c101-20260630 Copyright (c) 2000-2026 the FFmpeg developers",
   "required_configuration": [
@@ -26,8 +26,8 @@
     "--enable-libx264",
     "--enable-libx265"
   ],
-  "source_offer_url": "https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-06-30-13-34",
-  "ffmpeg_source_url": "https://github.com/FFmpeg/FFmpeg/commit/ce3c09c101",
+  "source_offer_url": "https://github.com/Clipline-CC/clipline/releases/tag/ffmpeg-runtime-1",
+  "ffmpeg_source_url": "https://github.com/FFmpeg/FFmpeg/commit/ce3c09c101c83add623774d414a9f9498caf5c25",
   "allowed_files": [
     {
       "archive_path": "LICENSE.txt",
@@ -38,50 +38,103 @@
     {
       "archive_path": "bin/ffmpeg.exe",
       "staged_name": "ffmpeg.exe",
-      "size": 542208,
-      "sha256": "abe4f6dc7ca6d807c9492e56f96db9030d7c5faba942254aa00d4474042048d4"
+      "size": 557808,
+      "sha256": "b8f4e6d441aff1eb7f3834a7f828db7350e1573358a4d019d513aa95f8c6acae"
     },
     {
       "archive_path": "bin/avcodec-62.dll",
       "staged_name": "avcodec-62.dll",
-      "size": 70369280,
-      "sha256": "cb6a577e64c1c52877bd831c266eb276578de1d88413174b5c888846608de5d0"
+      "size": 70384880,
+      "sha256": "680d556f6fa953e7cff1bc150ea1deddced94dd03126312152159e4ef95e9fdd"
     },
     {
       "archive_path": "bin/avdevice-62.dll",
       "staged_name": "avdevice-62.dll",
-      "size": 3698176,
-      "sha256": "353c3b75419d4da8e44fe463a0fe73fc1d19663c604619b9886183baaad2731a"
+      "size": 3713776,
+      "sha256": "f98c3abe90379182385f9b986766bf2f7f7bd953624dffe8a5a393f684a4f846"
     },
     {
       "archive_path": "bin/avfilter-11.dll",
       "staged_name": "avfilter-11.dll",
-      "size": 29532160,
-      "sha256": "e62a6cc728ed461f09cb1f4878e3fef0e497dbd524079a4dd44828479b90ab20"
+      "size": 29547768,
+      "sha256": "91676364443feb18eac46160b0c85f2dc498e6ecdda8ec9d3e240f7ccfd08946"
     },
     {
       "archive_path": "bin/avformat-62.dll",
       "staged_name": "avformat-62.dll",
-      "size": 21734912,
-      "sha256": "4a85e712c6ecfa1dba40b1eed97cf7d7aa231270de09ad0a5ff6ad6a504e21a6"
+      "size": 21750512,
+      "sha256": "84c4e1e54e80d2a1996587a4aca5244ac18735db3081aec6a12c95014bc032d5"
     },
     {
       "archive_path": "bin/avutil-60.dll",
       "staged_name": "avutil-60.dll",
-      "size": 2935808,
-      "sha256": "14799bb047d9db1338cadc53e7ffec56f3fbd506ae02c1286ca972fe94ce6566"
+      "size": 2951416,
+      "sha256": "3ff7f3585d96f4ebfaf09221389bc133662340f0e73f83482501ccb18511e58b"
     },
     {
       "archive_path": "bin/swresample-6.dll",
       "staged_name": "swresample-6.dll",
-      "size": 722944,
-      "sha256": "b920b9173f3d25917c8fe15b4127b068b037456d24a1560df22080df434720d3"
+      "size": 738544,
+      "sha256": "fcc5f060f8f510f9c8a319b15f428f36c8684466610b3d2d1ba46d0e93413ecc"
     },
     {
       "archive_path": "bin/swscale-9.dll",
       "staged_name": "swscale-9.dll",
-      "size": 12541952,
-      "sha256": "e128459c6aa1b0165d7c6eca51b45612051c20619cd8eb6e1cfa1e497206b53b"
+      "size": 12557560,
+      "sha256": "36b0a89d62a4cab1813217138d4dbbd1e248319a564fdaead7ec45030d9e29a6"
+    }
+  ],
+  "supersedes": [
+    {
+      "release_tag": "autobuild-2026-06-30-13-34",
+      "manifest_sha256": "b01a3e59cda09a871240a99080435865fc78fef5abeef914844d6cb57a9e51ca",
+      "files": [
+        {
+          "name": "LICENSE.txt",
+          "size": 7651,
+          "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768"
+        },
+        {
+          "name": "ffmpeg.exe",
+          "size": 542208,
+          "sha256": "abe4f6dc7ca6d807c9492e56f96db9030d7c5faba942254aa00d4474042048d4"
+        },
+        {
+          "name": "avcodec-62.dll",
+          "size": 70369280,
+          "sha256": "cb6a577e64c1c52877bd831c266eb276578de1d88413174b5c888846608de5d0"
+        },
+        {
+          "name": "avdevice-62.dll",
+          "size": 3698176,
+          "sha256": "353c3b75419d4da8e44fe463a0fe73fc1d19663c604619b9886183baaad2731a"
+        },
+        {
+          "name": "avfilter-11.dll",
+          "size": 29532160,
+          "sha256": "e62a6cc728ed461f09cb1f4878e3fef0e497dbd524079a4dd44828479b90ab20"
+        },
+        {
+          "name": "avformat-62.dll",
+          "size": 21734912,
+          "sha256": "4a85e712c6ecfa1dba40b1eed97cf7d7aa231270de09ad0a5ff6ad6a504e21a6"
+        },
+        {
+          "name": "avutil-60.dll",
+          "size": 2935808,
+          "sha256": "14799bb047d9db1338cadc53e7ffec56f3fbd506ae02c1286ca972fe94ce6566"
+        },
+        {
+          "name": "swresample-6.dll",
+          "size": 722944,
+          "sha256": "b920b9173f3d25917c8fe15b4127b068b037456d24a1560df22080df434720d3"
+        },
+        {
+          "name": "swscale-9.dll",
+          "size": 12541952,
+          "sha256": "e128459c6aa1b0165d7c6eca51b45612051c20619cd8eb6e1cfa1e497206b53b"
+        }
+      ]
     }
   ]
 }
