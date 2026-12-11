@@ -512,11 +512,11 @@ function queueAudioSelectionSave(clip, ids) {
       });
       audioSelectionSaveErrors.delete(pathKey);
     } catch (error) {
-      if (!isForegroundWorkCurrent(lifecycleWork)
-          || !localClipPaths(clipsCache).has(pathKey)) return;
+      // Export and sharing still depend on this write after the window hides.
       const message = String(error);
       audioSelectionSaveErrors.set(pathKey, message);
-      if (currentClip && PlayerCore.sameClipPath(currentClip.path, path)) {
+      if (isForegroundWorkCurrent(lifecycleWork) && localClipPaths(clipsCache).has(pathKey)
+          && currentClip && PlayerCore.sameClipPath(currentClip.path, path)) {
         setError(message);
       }
     }

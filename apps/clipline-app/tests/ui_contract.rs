@@ -8384,7 +8384,7 @@ fn startup_and_first_run_guard_asynchronous_ui_work() {
     assert!(js_function_body(&cloud, "loadCloudThumbnail").contains("makePosterImg(url,"));
     assert!(js_function_body(&main, "requestRefresh").contains("setTimeout("));
     assert!(js_function_body(&main, "syncMemoryPolling").contains("clearInterval("));
-    assert!(js_function_body(&main, "releaseBackgroundUi").contains("audioSelectionSaveErrors.clear()"));
+    assert!(!js_function_body(&main, "releaseBackgroundUi").contains("audioSelectionSaveErrors.clear()"));
     assert!(js_function_body(&read_ui_js("app-core.js"), "refreshMemoryUsage").contains("memoryUsageInFlight"));
     assert!(js_function_body(&review_js(), "renderVisibleSettingsSection").contains("loadSupportMetadata()"));
 }

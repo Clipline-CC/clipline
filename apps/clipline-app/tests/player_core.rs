@@ -24,6 +24,37 @@ fn player_core_context() -> Context {
 }
 
 #[test]
+fn backgrounded_audio_save_failure_blocks_export_until_a_successful_retry() {
+    let mut ctx = Context::default();
+    let app = include_str!("../ui/app-core.js");
+    let saves = &app[app.find("function queueAudioSelectionSave(").unwrap()
+        ..app.find("function resetSelectedAudioTracks(").unwrap()];
+    ctx.eval(Source::from_bytes(saves)).unwrap();
+    eval(&mut ctx, r#"
+        var pendingAudioSelectionSave = Promise.resolve(), audioSelectionSaveErrors = new Map();
+        var clip = {path:"a.mp4"}, currentClip = clip, clipsCache = [clip];
+        var GalleryWindowCore = {clipPathKey: path => path};
+        var isCloudOnlyReviewClip = () => false, setSavedAudioTrackIds = () => {};
+        var captureForegroundWork = () => 1, isForegroundWorkCurrent = () => false;
+        var localClipPaths = () => new Set(["a.mp4"]);
+        var errors = [], setError = message => errors.push(message);
+        var invoke = () => Promise.reject("disk full"), results = [];
+        function tryExport() {
+            queueAudioSelectionSave(clip, ["output"]);
+            flushAudioSelectionSave(clip.path).then(
+                () => results.push("export"), error => results.push(error.message));
+        }
+        tryExport();
+    "#);
+    ctx.run_jobs().unwrap();
+    assert_eq!(eval(&mut ctx, "results.join(',')"), "disk full");
+    assert_eq!(eval(&mut ctx, "errors.length"), "0");
+    eval(&mut ctx, "invoke = () => Promise.resolve(); tryExport();");
+    ctx.run_jobs().unwrap();
+    assert_eq!(eval(&mut ctx, "results.join(',')"), "disk full,export");
+}
+
+#[test]
 fn group_preload_arms_by_playback_time_and_only_disarms_on_a_backward_seek() {
     let mut ctx = player_core_context();
     assert_eq!(
