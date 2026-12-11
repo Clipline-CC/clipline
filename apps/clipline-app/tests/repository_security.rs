@@ -1419,3 +1419,68 @@ fn release_workflows_bake_matching_update_channel_defaults() {
         }
     }
 }
+
+#[test]
+fn authenticode_signing_has_one_pinned_timestamped_and_verified_entry_point() {
+    let root = workspace_root();
+    let script = fs::read_to_string(root.join("scripts/sign-authenticode.ps1"))
+        .expect("one Authenticode signing entry point");
+
+    // Tools come from nuget.org at reviewed versions, by package and file hash.
+    for pin in [
+        "'10.0.26100.4188'",
+        "180deb372659029864c10a0c04787833234d64aacd1d2c0661d2c00295d8e022",
+        "0e2896a643540cad3b7078c796c2135911d224f3e76a8284b71673d621220921",
+        "'1.0.128'",
+        "74bd7d27e6ce1051409c38d9b46bc8df0400ecd643d51ffbf2ac00869061e40b",
+        "2d4c1bbc87467b3ac25bbc49df58cc8b36a0f92b3e21aa98bbbad08a4d7c98ba",
+        "1d94ffa09144d9d6d9789d135a772e62356fb89e946af72a6e7f7c7aaebc070c",
+        "https://api.nuget.org/v3-flatcontainer/",
+    ] {
+        assert!(script.contains(pin), "signing tools must pin {pin}");
+    }
+
+    // SHA-256 file digest and an RFC 3161 SHA-256 timestamp, so signatures
+    // outlive Artifact Signing's short-lived certificates.
+    for flag in [
+        "'/fd', 'SHA256'",
+        "'/tr', 'http://timestamp.acs.microsoft.com'",
+        "'/td', 'SHA256'",
+        "'/dlib'",
+        "'/dmdf'",
+    ] {
+        assert!(script.contains(flag), "signtool must pass {flag}");
+    }
+
+    // Only the Azure CLI credential left by azure/login may authenticate.
+    for excluded in [
+        "EnvironmentCredential",
+        "WorkloadIdentityCredential",
+        "ManagedIdentityCredential",
+        "SharedTokenCacheCredential",
+        "VisualStudioCredential",
+        "VisualStudioCodeCredential",
+        "AzurePowerShellCredential",
+        "AzureDeveloperCliCredential",
+        "InteractiveBrowserCredential",
+    ] {
+        assert!(script.contains(&format!("'{excluded}'")), "must exclude {excluded}");
+    }
+    assert!(!script.contains("'AzureCliCredential'"));
+
+    // Every signed file is verified against the one reviewed publisher.
+    assert!(script.contains(
+        "$ExpectedSubject = 'CN=Dain Im, O=Dain Im, L=Fort Lee, S=nj, C=US'"
+    ));
+    assert!(script.contains("Get-AuthenticodeSignature"));
+    assert!(script.contains("-ne 'Valid'"));
+    assert!(script.contains("-cne $ExpectedSubject"));
+    assert!(script.contains("TimeStamperCertificate"));
+    assert!(script.contains("'verify', '/pa'"));
+    assert!(script.contains("[switch]$VerifyOnly"));
+
+    // The Windows CI job exercises the verifier without Azure access.
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    assert!(ci.contains(r".\scripts\tests\test-authenticode-verify.ps1"));
+    assert!(!ci.contains("environment: release-signing") && !ci.contains("id-token"));
+}
