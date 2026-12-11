@@ -1606,6 +1606,11 @@ fn ffmpeg_runtime_releases_are_signed_in_isolation_and_published_immutably() {
         assert!(package_script.contains(required), "packaging must include {required}");
     }
 
+    // Linux `sha256sum --check` in the publish job reads CRLF as part of each
+    // filename, so the Windows sign job must write LF checksum lines.
+    assert!(package_script.contains(r#"(($sums -join "`n") + "`n")"#));
+    assert!(!package_script.contains("Set-Content -LiteralPath (Join-Path $release 'SHA256SUMS')"));
+
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
     assert!(ci.contains(r".\scripts\tests\test-ffmpeg-runtime-package.ps1"));
 }

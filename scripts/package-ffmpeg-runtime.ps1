@@ -253,5 +253,10 @@ Copy-Item -LiteralPath (Join-Path $out 'manifest-fragment.json') -Destination (J
 $sums = Get-ChildItem -LiteralPath $release -File | Sort-Object Name | ForEach-Object {
     "$(Get-Sha256 $_.FullName)  $($_.Name)"
 }
-Set-Content -LiteralPath (Join-Path $release 'SHA256SUMS') -Value $sums -Encoding utf8NoBOM
+# The publish job checks this on Linux with `sha256sum --check`, which would read CRLF line
+# endings as part of each filename. Write LF explicitly.
+[IO.File]::WriteAllText(
+    (Join-Path $release 'SHA256SUMS'),
+    (($sums -join "`n") + "`n"),
+    [Text.UTF8Encoding]::new($false))
 Write-Host "Packaged $archiveName ($((Get-Item -LiteralPath $archive).Length) bytes) and $(@($sums).Count) release files."
