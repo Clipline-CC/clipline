@@ -1,0 +1,59 @@
+name: Generate release notes
+
+on:
+  workflow_call:
+    inputs:
+      channel:
+        required: true
+        type: string
+    outputs:
+      artifact_id:
+        value: ${{ jobs.generate.outputs.artifact_id }}
+
+# GitHub requires contents: write even though generate-notes saves no release.
+# Keep this job checkout-free. Only the generated Markdown goes to the build.
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Generate release notes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          if ($env:CHANNEL -eq 'nightly') {
+            $previous = 'nightly'
+            $fallback = 'Automated Nightly build from the latest develop changes.'
+          } elseif ($env:CHANNEL -eq 'stable') {
+            $fallback = 'Automated Stable build from the latest main changes.'
+            $previous = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>$null
+            if ($LASTEXITCODE -ne 0) { $previous = $null }
+          } else {
+            throw 'Unknown release channel.'
+          }
+
+          $fields = @('-f', "tag_name=$env:GITHUB_REF_NAME", '-f', "target_commitish=$env:GITHUB_SHA")
+          if ($previous) { $fields += @('-f', "previous_tag_name=$previous") }
+          $generated = gh api --method POST "repos/$env:GITHUB_REPOSITORY/releases/generate-notes" @fields
+          $notes = if ($LASTEXITCODE -eq 0) { ($generated | ConvertFrom-Json).body }
+          if ([string]::IsNullOrWhiteSpace($notes)) {
+            Write-Warning 'GitHub returned no release notes. Using the channel fallback.'
+            $notes = $fallback
+          }
+          $global:LASTEXITCODE = 0
+          Set-Content -LiteralPath notes.md -Value $notes -Encoding utf8NoBOM
+
+      - name: Upload release notes
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clipline-${{ inputs.channel }}-notes-${{ github.run_attempt }}
+          path: notes.md
+          if-no-files-found: error
+          retention-days: 14

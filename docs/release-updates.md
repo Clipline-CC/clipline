@@ -134,6 +134,13 @@ that routing even though the caller has no environment key: GitHub needs it to r
 callee's environment secrets after approval. Do not replace it with broad `secrets: inherit`.
 Keep the signer's password argument quoted so an unset password is passed as an empty argument.
 
+Nightly and Stable call `_release-notes.yml` in a separate job because GitHub's
+`generate-notes` endpoint requires `contents: write`. That job runs without checkout
+or signing credentials. The read-only build downloads the Markdown artifact by ID
+and copies only `notes.md` into the unsigned inputs. Review that copy before signing.
+When the API fails or returns blank notes, the job logs a warning and uses the
+channel's fallback text.
+
 The release must include both updater metadata assets (`latest.json`,
 `latest-standalone.json`). A WebView2 Fixed Version review is required for
 every standalone release and at least every 30 days. Compare the official

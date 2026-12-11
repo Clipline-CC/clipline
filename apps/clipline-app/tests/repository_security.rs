@@ -1172,51 +1172,50 @@ fn windows_nightly_benchmark_splits_compilation_and_bundling_without_release_cre
 }
 
 #[test]
-fn nightly_release_notes_fallback_clears_native_exit_code() {
+fn release_notes_write_access_is_separate_from_read_only_builds() {
+    let workflows = workspace_root().join(".github/workflows");
+    for channel in ["nightly", "stable"] {
+        let workflow = fs::read_to_string(workflows.join(format!("{channel}.yml"))).unwrap();
+        assert!(workflow.contains("permissions:\n  contents: read"));
+        let (before, rest) = workflow.split_once("\n  notes:").expect("dedicated notes job");
+        let (notes, rest) = rest.split_once("\n  build:").unwrap();
+        let build = rest.split_once("\n  sign:").unwrap().0;
+        assert!(!before.contains("contents: write"));
+        assert!(notes.contains("permissions:\n      contents: write"));
+        assert!(notes.contains("uses: ./.github/workflows/_release-notes.yml"));
+        assert!(notes.contains(&format!("channel: {channel}")));
+        assert!(!notes.contains("secrets:"));
+        for forbidden in ["contents: write", "gh release delete", "releases/generate-notes"] {
+            assert!(!build.contains(forbidden), "{channel} build contains {forbidden}");
+        }
+        assert!(build.contains("needs: notes"));
+        assert!(build.contains("artifact-ids: ${{ needs.notes.outputs.artifact_id }}"));
+        assert!(build.contains("unsigned/notes.md"));
+    }
+}
+
+#[test]
+fn release_notes_job_only_generates_markdown_and_has_a_channel_fallback() {
+    let notes = fs::read_to_string(workspace_root().join(".github/workflows/_release-notes.yml")).unwrap();
+    assert!(notes.contains("contents: write"));
+    for forbidden in ["checkout@", "secrets.", "id-token:", "download-artifact@", "gh release edit"] {
+        assert!(!notes.contains(forbidden), "notes job contains {forbidden}");
+    }
+    for required in [
+        "releases/generate-notes", "releases/latest", "previous_tag_name", "nightly",
+        "Automated Nightly build from the latest develop changes.",
+        "Automated Stable build from the latest main changes.",
+        "$global:LASTEXITCODE = 0", "path: notes.md", "artifact-id",
+    ] {
+        assert!(notes.contains(required), "missing notes contract {required}");
+    }
+}
+
+#[test]
+fn nightly_runbook_uses_a_parameterized_release_tag() {
     let root = workspace_root();
-    let workflow = fs::read_to_string(root.join(".github/workflows/nightly.yml"))
-        .expect("read active Nightly workflow");
     let runbook = fs::read_to_string(root.join("docs/release-updates.md"))
         .expect("read Nightly release runbook");
-
-    let jobs = workflow
-        .split_once("jobs:")
-        .expect("Nightly jobs")
-        .1;
-    let build_job = jobs
-        .split_once("\n  publish:")
-        .map(|(build, _)| build)
-        .unwrap_or(jobs);
-    assert!(
-        !build_job.contains("contents: write"),
-        "Nightly build job must stay read-only"
-    );
-    assert!(
-        workflow.contains("permissions:\n  contents: read")
-            || build_job.contains("contents: read"),
-        "Nightly build remains contents: read; do not grant write just for generate-notes"
-    );
-
-    let notes_step = workflow
-        .find("Generate release notes")
-        .expect("release notes step");
-    let prepare = workflow[notes_step..]
-        .find("Upload unsigned bundle inputs")
-        .expect("upload inputs after release notes")
-        + notes_step;
-    let notes_block = &workflow[notes_step..prepare];
-    assert!(
-        notes_block.contains("releases/generate-notes"),
-        "release notes step must attempt generate-notes"
-    );
-    assert!(
-        notes_block.contains("Automated Nightly build from the latest develop changes."),
-        "release notes step must keep the generate-notes fallback"
-    );
-    assert!(
-        notes_block.contains("$global:LASTEXITCODE = 0"),
-        "optional generate-notes failures must clear the native exit status before uploading inputs"
-    );
 
     assert!(
         !runbook.contains("nightly-v0.1.48"),
@@ -1340,51 +1339,10 @@ fn stable_tags_publish_both_verified_updater_variants_transactionally() {
 }
 
 #[test]
-fn stable_release_notes_fallback_clears_native_exit_code() {
+fn stable_runbook_uses_a_parameterized_release_tag() {
     let root = workspace_root();
-    let workflow = fs::read_to_string(root.join(".github/workflows/stable.yml"))
-        .expect("read active Stable workflow");
     let runbook = fs::read_to_string(root.join("docs/release-updates.md"))
         .expect("read release runbook");
-
-    let jobs = workflow.split_once("jobs:").expect("Stable jobs").1;
-    let build_job = jobs
-        .split_once("\n  publish:")
-        .map(|(build, _)| build)
-        .unwrap_or(jobs);
-    assert!(
-        !build_job.contains("contents: write"),
-        "Stable build job must stay read-only"
-    );
-    assert!(
-        !build_job.contains("gh release delete"),
-        "read-only Stable build must not delete GitHub releases"
-    );
-    assert!(
-        workflow.contains("permissions:\n  contents: read") || build_job.contains("contents: read"),
-        "Stable build remains contents: read; do not grant write just for generate-notes"
-    );
-
-    let notes_step = workflow
-        .find("Generate release notes")
-        .expect("release notes step");
-    let prepare = workflow[notes_step..]
-        .find("Upload unsigned bundle inputs")
-        .expect("upload inputs after release notes")
-        + notes_step;
-    let notes_block = &workflow[notes_step..prepare];
-    assert!(
-        notes_block.contains("releases/generate-notes"),
-        "release notes step must attempt generate-notes"
-    );
-    assert!(
-        notes_block.contains("Automated Stable build from the latest main changes."),
-        "release notes step must keep the generate-notes fallback"
-    );
-    assert!(
-        notes_block.contains("$global:LASTEXITCODE = 0"),
-        "optional generate-notes failures must clear the native exit status before uploading inputs"
-    );
 
     assert!(
         runbook.contains("v$version") && runbook.contains("STABLE_CHANNEL_ENABLED"),
