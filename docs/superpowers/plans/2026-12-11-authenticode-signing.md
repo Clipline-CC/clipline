@@ -169,20 +169,28 @@ Checked against the code and the `tauri-cli-v2.11.2` / `tauri-bundler` source.
   hash-pinned, signing is timestamped, and the expected subject is checked.
 - [ ] **Task 3: signed FFmpeg runtime.** These are separate commits, run in
   this order:
-  1. **Upstream block.** Failing tests first:
-     - `FfmpegRuntimeManifest` gains an optional `upstream` audit block: the
-       BtbN archive URL/SHA-256/size and the per-file upstream hashes.
-     - It also gains a `supersedes` list. Each entry holds a `release_tag`, a
-       `manifest_sha256` and per-file hashes, seeded with the single in-the-wild
-       tree above.
-     - Parsing stays schema 1 and unknown-field tolerant.
+  1. **Upstream record.** A separate file,
+     `apps/clipline-app/ffmpeg-upstream.json`, rather than a block inside
+     `ffmpeg-runtime.json`. Every managed install's `PROVENANCE.json` pins the
+     manifest's SHA-256, so any byte change to `ffmpeg-runtime.json` makes every
+     existing install fail verification and ask to re-download identical files.
+     The manifest must change only once, at the switch (step 4).
 
-     Commit `upstream` with the current BtbN values. Behaviour is unchanged.
+     The file records the BtbN release, the archive URL/SHA-256/size/root, the
+     version line, the configuration lists, and the per-file hashes. It also
+     records the full FFmpeg-Builds commit the autobuild tag points at
+     (`7a83528e…`) and the full FFmpeg commit (`ce3c09c1…`).
+
+     Failing contract test first: the record is a BtbN LGPL build with
+     40-hex revisions. While the manifest still names BtbN, every shared field
+     and file must equal the manifest. Runtime behaviour is unchanged. The
+     `supersedes` list moves to step 4, since it only means something once the
+     manifest changes.
   2. **Workflow** `.github/workflows/ffmpeg-runtime.yml`, triggered by
      `ffmpeg-runtime-*` tags. The tagged commit must be contained in `develop`
      (the same ancestry check the release workflows use).
      - The `sign` job (in `release-signing`, `id-token: write`):
-       1. Verify the BtbN archive and each allowlisted file against `upstream`.
+       1. Verify the BtbN archive and each file against `ffmpeg-upstream.json`.
        2. Log in, sign the eight PE files with the Task 2 script, then log out.
        3. Repack the zip with the same `archive_root` layout, containing only
           the allowlisted files plus `LICENSE.txt` and a "re-signed, otherwise
@@ -204,8 +212,11 @@ Checked against the code and the `tauri-cli-v2.11.2` / `tauri-bundler` source.
   3. **Tag rules.** Dain adds the environment tag rule and the tag ruleset.
      Then: tag `ffmpeg-runtime-1` → approve → run.
   4. **Pin commit.** Point `provider`, `release_tag`, `archive_*` and
-     `source_offer_url` at the release, and update the file hashes. Also
-     update:
+     `source_offer_url` at the release, and update the file hashes. Failing
+     tests first: `FfmpegRuntimeManifest` gains a `supersedes` list, still
+     schema 1 and unknown-field tolerant. Each entry holds a `release_tag`, a
+     `manifest_sha256` and per-file hashes, seeded with the single in-the-wild
+     tree. Task 5 uses it. Also update:
      - the BtbN-specific assertions at `repository_security.rs:598-601`
      - `THIRD-PARTY-NOTICES.md` and `ffmpeg/README.md` (the contract tests
        assert both)
@@ -304,7 +315,7 @@ Checked against the code and the `tauri-cli-v2.11.2` / `tauri-bundler` source.
 
 - `docs(plan): sign Clipline and its FFmpeg runtime with Artifact Signing`
 - `build(release): add one pinned Authenticode signing script`
-- `feat(ffmpeg): record the upstream build and superseded runtimes`
+- `feat(ffmpeg): record the upstream build Clipline re-signs`
 - `ci(ffmpeg): publish a re-signed LGPL FFmpeg runtime`
 - `feat(ffmpeg): pin the signed runtime`
 - `ci(release): bundle and sign installers in the protected job`
