@@ -1717,6 +1717,9 @@ fn clips_dir_resolved_with_probe(
         assert!(fell_back);
         assert_eq!(resolved, fallback);
         assert!(fallback.is_dir());
+        assert!(!super::auto_delete_allowed(true, &unusable, &resolved));
+        assert!(!super::auto_delete_allowed(false, &resolved, &resolved));
+        assert!(super::auto_delete_allowed(true, &resolved, &resolved));
     }
 
     #[test]
