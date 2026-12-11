@@ -595,11 +595,14 @@ fn ffmpeg_release_staging_is_pinned_allowlisted_and_attributed() {
     let archive_sha = manifest["archive_sha256"]
         .as_str()
         .expect("archive SHA-256");
-    assert!(release_tag.starts_with("autobuild-20") && !release_tag.contains("latest"));
+    let repo = "https://github.com/Clipline-CC/clipline/releases";
+    assert_eq!(manifest["provider"], "Clipline-CC/clipline (re-signed BtbN/FFmpeg-Builds)");
+    assert!(release_tag.strip_prefix("ffmpeg-runtime-").is_some_and(|n| {
+        !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
+    }));
     assert!(archive_name.ends_with("win64-lgpl-shared-8.1.zip"));
-    assert!(archive_url.starts_with("https://github.com/BtbN/FFmpeg-Builds/releases/download/"));
-    assert!(archive_url.contains(release_tag) && archive_url.ends_with(archive_name));
-    assert!(!archive_url.contains("/latest/"));
+    assert_eq!(archive_url, format!("{repo}/download/{release_tag}/{archive_name}"));
+    assert_eq!(manifest["source_offer_url"], format!("{repo}/tag/{release_tag}"));
     assert!(
         archive_sha.len() == 64 && archive_sha.chars().all(|ch| ch.is_ascii_hexdigit()),
         "FFmpeg archive requires an exact SHA-256"
@@ -695,6 +698,8 @@ fn ffmpeg_release_staging_is_pinned_allowlisted_and_attributed() {
         "forbidden_configuration",
         "manifest.schema_version",
         "Unexpected FFmpeg resource entries",
+        "sign-authenticode.ps1",
+        "-VerifyOnly",
     ] {
         assert!(
             verifier.contains(contract),
@@ -761,6 +766,10 @@ fn ffmpeg_release_staging_is_pinned_allowlisted_and_attributed() {
     assert!(readme.contains("LGPL") && readme.contains("replace"));
     let notices =
         fs::read_to_string(root.join("THIRD-PARTY-NOTICES.md")).expect("read third-party notices");
+    for notice in [&readme, &notices] {
+        assert!(notice.contains("CLIPLINE_FFMPEG"));
+        assert!(notice.contains(manifest["source_offer_url"].as_str().unwrap()));
+    }
     for provenance in [release_tag, "ce3c09c101", "PROVENANCE.json", "LGPL v3"] {
         assert!(
             notices.contains(provenance),
@@ -1518,33 +1527,29 @@ fn ffmpeg_upstream_record_pins_the_unmodified_btbn_build() {
     assert!(is_full_sha(&upstream["builds_commit"]), "pin the FFmpeg-Builds revision");
     assert!(is_full_sha(&upstream["ffmpeg_commit"]), "pin the FFmpeg source revision");
     let ffmpeg_commit = upstream["ffmpeg_commit"].as_str().unwrap();
-    assert!(manifest["ffmpeg_source_url"]
-        .as_str()
-        .is_some_and(|source| source.ends_with(&ffmpeg_commit[..10])));
+    assert_eq!(
+        manifest["ffmpeg_source_url"],
+        format!("https://github.com/FFmpeg/FFmpeg/commit/{ffmpeg_commit}")
+    );
     let files = upstream["files"].as_array().expect("upstream files");
     assert_eq!(files.len(), 9);
     for name in ["LICENSE.txt", "ffmpeg.exe"] {
         assert!(files.iter().any(|file| file["staged_name"] == name));
     }
 
-    // Until the switch to the re-signed runtime, the managed manifest is this
-    // upstream build byte-for-byte, so every shared field must agree.
-    if manifest["provider"] == upstream["provider"] {
-        for field in [
-            "release_tag",
-            "published_at",
-            "archive_name",
-            "archive_url",
-            "archive_sha256",
-            "archive_size",
-            "archive_root",
-            "version_line",
-            "required_configuration",
-            "forbidden_configuration",
-        ] {
-            assert_eq!(upstream[field], manifest[field], "upstream {field}");
+    for field in ["archive_root", "version_line", "required_configuration", "forbidden_configuration"] {
+        assert_eq!(upstream[field], manifest[field], "upstream {field}");
+    }
+    let signed = manifest["allowed_files"].as_array().unwrap();
+    assert_eq!(signed.len(), files.len());
+    for (original, staged) in files.iter().zip(signed) {
+        assert_eq!(original["archive_path"], staged["archive_path"]);
+        assert_eq!(original["staged_name"], staged["staged_name"]);
+        if original["staged_name"] == "LICENSE.txt" {
+            assert_eq!(original, staged);
+        } else {
+            assert_ne!(original["sha256"], staged["sha256"]);
         }
-        assert_eq!(upstream["files"], manifest["allowed_files"]);
     }
 }
 

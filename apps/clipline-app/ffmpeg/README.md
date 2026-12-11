@@ -1,5 +1,7 @@
-Release builds stage the pinned LGPLv3 FFmpeg runtime in this directory before
-running `cargo tauri build`.
+The standalone installer bundles the signed LGPLv3 runtime from
+[ffmpeg-runtime-1](https://github.com/Clipline-CC/clipline/releases/tag/ffmpeg-runtime-1).
+That release also includes FFmpeg source, build scripts and library source links.
+Clipline adds Authenticode signatures to BtbN's executable and seven DLLs.
 
 The actual binaries are ignored so they do not land in git. Use only
 `scripts/stage-ffmpeg-resource.ps1`; it verifies the immutable archive and
@@ -11,7 +13,8 @@ copies the reviewed allowlist here with `PROVENANCE.json`, preserving:
 
 `cargo tauri build --config tauri.standalone.conf.json` runs
 `scripts/verify-ffmpeg-resource.ps1` offline before bundling and fails if this
-directory is incomplete or differs from the manifest and provenance receipt.
+directory is incomplete, differs from the manifest or provenance receipt,
+or contains a binary without a valid timestamped Clipline signature.
 The regular slim installer neither stages nor verifies this bundled resource.
 
 FFmpeg remains a separate, independently replaceable process. Users may swap

@@ -126,6 +126,14 @@ foreach ($file in $manifestFiles) {
   }
 }
 
+# Verify the publisher and timestamp of every executable and library before probing FFmpeg.
+$signer = Join-Path $PSScriptRoot 'sign-authenticode.ps1'
+foreach ($entry in $resourceEntries) {
+  if ($entry.Extension -in @('.exe', '.dll')) {
+    & $signer -VerifyOnly $entry.FullName
+  }
+}
+
 $provenancePath = Join-Path $resourceRoot "PROVENANCE.json"
 $provenance = Get-Content -LiteralPath $provenancePath -Raw | ConvertFrom-Json
 if ([int]$provenance.schema_version -ne 1) {

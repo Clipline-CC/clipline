@@ -6,15 +6,18 @@ attribution requirements are reproduced here.
 
 ## FFmpeg (LGPL v3+, selected build)
 
-Clipline invokes a bundled **FFmpeg** executable as a separate process for
+Clipline invokes a managed or bundled **FFmpeg** executable as a separate process for
 gallery poster extraction and for its optional encoder tier (HEVC / AV1 /
 additional H.264 backends). For encoding, it pipes raw NV12 frames to
 `ffmpeg.exe` and reads back the encoded elementary stream; Clipline does not
 link the FFmpeg libraries into its own binary.
 
-- Clipline pins BtbN's retained `autobuild-2026-06-30-13-34` x64 shared
-  archive (`ffmpeg n8.1.2-21-gce3c09c101-20260630`). It enables
-  `--enable-version3` and is configured **without** `--enable-gpl` or
+- Clipline distributes the x64 shared build from BtbN's
+  `autobuild-2026-06-30-13-34` (`ffmpeg n8.1.2-21-gce3c09c101-20260630`).
+  Clipline adds Authenticode signatures to the executable and seven DLLs.
+  The [ffmpeg-runtime-1 release](https://github.com/Clipline-CC/clipline/releases/tag/ffmpeg-runtime-1)
+  includes the signed archive, FFmpeg source, build scripts and library source list.
+  This build enables `--enable-version3` and is configured **without** `--enable-gpl` or
   `--enable-nonfree`. It contains SVT-AV1 (BSD) and GPU vendor encoders, but
   not GPL components such as `libx264` or `libx265`.
 - FFmpeg is generally available under the GNU Lesser General Public License
@@ -27,9 +30,10 @@ link the FFmpeg libraries into its own binary.
   Clipline applies no FFmpeg patches. `PROVENANCE.json` beside the binaries
   records the archive URL/hash, version/configuration, source links, and the
   size and SHA-256 of every shipped runtime file.
-- The FFmpeg libraries are dynamically loaded (separate `.dll`s) and the
-  executable is independently replaceable, satisfying LGPL §6's requirement
-  that users can substitute a modified version of the library.
+- To use a modified build, put the compatible executable and its DLLs together
+  in a separate directory. Set `CLIPLINE_FFMPEG` to the absolute path of that
+  `ffmpeg.exe` and launch Clipline without administrator rights. Automatic
+  discovery and elevated launches require the pinned file hashes.
 
 > This software uses code of <a href="https://ffmpeg.org">FFmpeg</a> licensed
 > under the <a href="https://www.gnu.org/licenses/lgpl-3.0.html">LGPLv3</a>.

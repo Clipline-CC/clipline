@@ -253,6 +253,16 @@ pub struct FfmpegRuntimeManifest {
     pub source_offer_url: String,
     pub ffmpeg_source_url: String,
     pub allowed_files: Vec<FfmpegAllowedFile>,
+    #[serde(default)]
+    pub supersedes: Vec<SupersededRuntime>,
+}
+
+/// Identity and exact file hashes of a previously distributed managed runtime.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct SupersededRuntime {
+    pub release_tag: String,
+    pub manifest_sha256: String,
+    pub files: Vec<ProvenanceFile>,
 }
 
 /// Provenance file entry written beside the managed runtime.
@@ -867,6 +877,39 @@ mod tests {
         assert!(copy.to_ascii_lowercase().contains("shareable"));
     }
 
+    #[test]
+    fn signed_manifest_remembers_the_original_managed_install() {
+        let manifest = parse_ffmpeg_runtime_manifest(include_str!("../ffmpeg-runtime.json")).unwrap();
+        let original = manifest
+            .supersedes
+            .iter()
+            .find(|entry| entry.release_tag == "autobuild-2026-06-30-13-34")
+            .expect("previously shipped managed FFmpeg");
+        assert_eq!(
+            original.manifest_sha256,
+            "b01a3e59cda09a871240a99080435865fc78fef5abeef914844d6cb57a9e51ca"
+        );
+        let upstream: serde_json::Value =
+            serde_json::from_str(include_str!("../ffmpeg-upstream.json")).unwrap();
+        let files = upstream["files"].as_array().unwrap();
+        assert_eq!(original.files.len(), files.len());
+        for (prior, file) in original.files.iter().zip(files) {
+            assert_eq!(prior.name, file["staged_name"]);
+            assert_eq!(prior.size, file["size"]);
+            assert_eq!(prior.sha256, file["sha256"]);
+        }
+    }
+
+    #[test]
+    fn schema_one_accepts_unknown_fields_and_missing_supersedes() {
+        let mut json: serde_json::Value =
+            serde_json::from_str(include_str!("../ffmpeg-runtime.json")).unwrap();
+        json.as_object_mut().unwrap().remove("supersedes");
+        json["future_field"] = true.into();
+        let manifest = parse_ffmpeg_runtime_manifest(&json.to_string()).unwrap();
+        assert!(manifest.supersedes.is_empty());
+    }
+
     fn tiny_manifest(files: Vec<FfmpegAllowedFile>) -> FfmpegRuntimeManifest {
         FfmpegRuntimeManifest {
             schema_version: 1,
@@ -882,6 +925,7 @@ mod tests {
             source_offer_url: "https://example.test/source".into(),
             ffmpeg_source_url: "https://example.test/ffmpeg".into(),
             allowed_files: files,
+            supersedes: Vec::new(),
         }
     }
 

@@ -6343,7 +6343,7 @@ fn ffmpeg_install_commands_are_native_and_queryable() {
         );
     }
     assert!(
-        manifest.contains("\"archive_size\": 70103338"),
+        manifest.contains("\"archive_size\": 61132883"),
         "committed manifest must pin exact archive_size bytes"
     );
     assert!(
