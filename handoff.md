@@ -27,12 +27,22 @@
   media time, resetting after two seconds. Negative offsets preserve only the
   icons visible at a trim boundary and their remaining lifetimes. Refresh `ui/league-spells.js` from
   Data Dragon championFull spell filenames when updating the League manifest.
-- **Trim → Burn in combo → Create clip** uses the verified FFmpeg runner,
+- Local clips with inputs default to **Casts (beta)**. Review asks for
+  12-second blocks, prioritizes the playhead and remembers results until the
+  clip closes. Verified FFmpeg provides the bottom of the frame at 60 Hz.
+  The detector locates the HUD rail and measures the radial cooldown color
+  change on recently pressed slots. These are estimates. Recasts, charges,
+  HUD changes and slots without a clear cooldown can be missed. **Inputs**
+  keeps the original attempts available. **Off** disables burn-in as well.
+- **Trim → Burn in casts / Burn in inputs → Create clip** uses the verified FFmpeg runner,
   an APNG overlay and H.264 encoding with copied audio. Burn-in is limited to
   1,500 inputs and 64 unique tiles per source. Ordinary trims stay editable.
   For the two-track smoke test set `CLIPLINE_FFMPEG` to the bundled executable
   and run `cargo test -p clipline-app --bin clipline-app combo_video -- --ignored`.
-  Still needs a live Practice Tool check with fast repeats and slot swaps.
+  The Lucian Practice Tool session produced 43 estimated activations from
+  83 presses. Validate Riven and Thresh recasts and item swaps independently.
+  Run `node --test apps/clipline-app/tests/league_combo.test.cjs` for player
+  requests, seeks, stale results and burn-in selection.
 
 ## Checkpoint (2026-12-11) Stable and Nightly 1.1.0 published
 

@@ -227,6 +227,9 @@ function applyRenamedClip(oldClip, result, updateReview) {
   replaceCloudRecordPath(result && result.old_path || oldClip.path, renamed.path);
   if (updateReview) {
     currentClip = renamed;
+    if (typeof LeagueCombo !== "undefined" && oldClip.path !== renamed.path) {
+      LeagueCombo.update(renamed);
+    }
     $("pname").textContent = reviewClipTitle(renamed);
     $("pmeta").textContent = reviewClipMeta(renamed, clipDuration());
   }
@@ -795,7 +798,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
   clearOverlayIdleCheck();
   reviewSeekState = PlayerCore.createLogicalSeekState();
   currentClip = clip;
-  if (typeof LeagueCombo !== "undefined") LeagueCombo.open(clip);
+  if (typeof LeagueCombo !== "undefined") LeagueCombo.open(clip, 0);
   currentReviewAudioKey = null;
   simpleTrimMode = false;
   forgetRememberedTrim();
@@ -843,7 +846,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
         clip._pluginDetailLoaded = true;
         if (detail) {
           if (detail.markers) clip.markers = detail.markers;
-          if (typeof LeagueCombo !== "undefined") LeagueCombo.open(clip);
+          if (typeof LeagueCombo !== "undefined") LeagueCombo.update(clip);
           clip.plugin_data_v1 = detail.plugin_data_v1 || null;
           cachedReviewTimelineData = null;
           renderReviewSideRail(clip);

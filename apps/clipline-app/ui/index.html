@@ -211,7 +211,7 @@
           <div class="stage">
             <div id="stage-frame" class="stage-frame">
               <video id="video" playsinline></video>
-              <canvas id="combo-strip" width="576" height="96" hidden aria-label="League combo inputs"></canvas>
+              <canvas id="combo-strip" width="576" height="96" hidden aria-label="Estimated League casts"></canvas>
               <video id="group-preload-video" muted preload="none" playsinline hidden></video>
               <div id="stage-note" class="stage-note"></div>
               <div id="stage-overlay" class="stage-overlay">
@@ -323,9 +323,17 @@
               </div>
             </details>
 
-            <label id="combo-toggle" class="combo-option" hidden title="Show recorded League inputs during playback. These are presses and may include failed casts.">
-              <input type="checkbox" id="show-combo" checked>Combo
-            </label>
+            <div id="combo-toggle" class="combo-option" hidden>
+              <label for="combo-mode">Combo</label>
+              <select id="combo-mode" aria-describedby="combo-help combo-status"
+                      title="Use Casts to estimate ability use from visible cooldowns. Choose Inputs for all recorded presses, including failed attempts.">
+                <option value="casts" selected>Casts (beta)</option>
+                <option value="inputs">Inputs</option>
+                <option value="off">Off</option>
+              </select>
+              <span id="combo-help" class="sr-only">Casts (beta) uses visible cooldowns to estimate when abilities fired. Choose Inputs for all recorded presses, including failed attempts. Off hides the strip and disables burn-in.</span>
+              <span id="combo-status" role="status" aria-atomic="true"></span>
+            </div>
             <span id="deck-status" class="deck-status"></span>
             <button id="deck-status-action" class="deck-status-action" type="button" hidden></button>
             <span id="deck-result-actions" class="deck-result-actions" role="group" aria-label="Next steps for the new clip" hidden></span>
@@ -346,8 +354,8 @@
               <svg viewBox="0 0 24 24"><path d="M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm0 12c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm6-7.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5.5.22.5.5-.22.5-.5.5zM19 3l-6 6 2 2 7-7V3h-3z"/></svg>
               <span>Create clip</span>
             </button>
-            <label id="combo-burn-option" class="combo-option" hidden title="Re-encode the new clip with visible combo icons. The original stays unchanged.">
-              <input type="checkbox" id="burn-combo">Burn in combo
+            <label id="combo-burn-option" class="combo-option" hidden title="Permanently show the selected icons in the new clip. The original stays unchanged.">
+              <input type="checkbox" id="burn-combo"><span id="combo-burn-label">Burn in casts</span>
             </label>
             <button id="add-to-group" class="clip-button" type="button" title="Export the selected range into a group">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h12v10H4zM8 9h12v10H8zM13 11v2h-2v2h2v2h2v-2h2v-2h-2v-2z"/></svg>

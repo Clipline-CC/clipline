@@ -1507,6 +1507,24 @@ const PlayerCore = (() => {
     return inputs.slice(start, lo);
   };
 
+  const CAST_BLOCK_S = 12;
+  const comboCastBlock = time => Math.floor(Math.max(0, time) / CAST_BLOCK_S);
+
+  // Query only blocks that could contain a cooldown onset. Inputs are sorted
+  // by clip time and may include negative carry from a trim.
+  const comboCastWindow = (inputs, current, duration) =>
+    [current, current - 1, current + 1].filter(block => {
+      const start = block * CAST_BLOCK_S;
+      if (block < 0 || (duration > 0 && start >= duration)) return false;
+      let lo = 0, hi = inputs.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (inputs[mid].t_s < start - .6) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo < inputs.length && inputs[lo].t_s < start + CAST_BLOCK_S + .05;
+    });
+
   const comboTile = (input, summary, spells, options) => {
     const action = input.action;
     const item = action === "item";
@@ -4237,6 +4255,8 @@ const PlayerCore = (() => {
     withBookmarks,
     playerSummaryLabel,
     comboAt,
+    comboCastBlock,
+    comboCastWindow,
     comboTile,
     playerSummaryFields,
     resolveMetadataGroups,

@@ -24,6 +24,24 @@ fn player_core_context() -> Context {
 }
 
 #[test]
+fn cast_window_prioritizes_playhead_then_carry_then_prefetch() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval(&mut ctx, r#"
+        const inputs = [1, 13, 25].map(t_s => ({t_s}));
+        PlayerCore.comboCastWindow(inputs, PlayerCore.comboCastBlock(12), 36).join()
+    "#), "1,0,2");
+}
+
+#[test]
+fn cast_window_padding_includes_only_the_lower_boundary() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval(&mut ctx, r#"
+        [11.399, 11.4, 24.049, 24.05].map(t_s =>
+            PlayerCore.comboCastWindow([{t_s}], 1, 36).includes(1)).join()
+    "#), "false,true,true,false");
+}
+
+#[test]
 fn league_combo_scrubs_repeats_expires_and_limits_history() {
     let mut ctx = player_core_context();
     assert_eq!(eval(&mut ctx, r#"

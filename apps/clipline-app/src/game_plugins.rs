@@ -1360,7 +1360,7 @@ const LEAGUE_PROFILE_MANIFEST_JSON: &str = r#"{
             "type": "checkbox_group",
             "id": "league_combo_inputs",
             "label": "Combo strip",
-            "description": "Save ability, summoner spell, item and trinket inputs in local clips while League is focused. Clipline detects League bindings automatically. Presses can include failed casts. Chat filtering is best effort.",
+            "description": "Save ability, summoner spell, item and trinket inputs in local clips while League is focused. Clipline detects League bindings automatically. Casts (beta) estimates activations from visible cooldowns during playback. Inputs shows every press, including failed attempts. Chat filtering is best effort.",
             "items": [
               { "binding": "league.record_combo_inputs", "label": "Record combo inputs" }
             ]
