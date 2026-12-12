@@ -422,6 +422,98 @@ fn supercharge_confirmed_across_the_boundary_belongs_to_the_onset_block() {
     assert!(supercharge(1, &keys, 48, Some(90)).is_empty());
 }
 
+fn twitch_q(keys: &[LeagueInput], block: u32, start: usize, hidden: usize) -> Vec<LeagueInput> {
+    let mut scan = Detector::new(block, keys, Profile::Twitch);
+    let mut rgb = rail(57);
+    let (x, y) = Layout::from_top(57).center(-67, 35);
+    for frame in 0..start + 115 {
+        for row in y - 7..=y + 7 {
+            for col in x - 7..=x + 7 {
+                let color = if frame < start {
+                    [35, 160, 158]
+                } else if frame >= hidden || col <= x + 1 {
+                    [14, 30, 32]
+                } else {
+                    [55, 76, 78]
+                };
+                let at = (row * WIDTH + col) * 3;
+                rgb[at..at + 3].copy_from_slice(&color);
+            }
+        }
+        scan.observe(&rgb);
+    }
+    scan.finish().casts
+}
+
+#[test]
+fn ambush_uses_the_dim_frame_once_despite_repeated_attempts() {
+    let keys = [
+        press(0.1, Q),
+        press(0.16, Q),
+        press(0.32, Q),
+        press(0.85, Q),
+    ];
+    assert_eq!(twitch_q(&keys, 0, 12, 72), [press(0.2, Q)]);
+}
+
+#[test]
+fn ambush_requires_camouflage_after_dimming() {
+    assert!(twitch_q(&[press(0.1, Q)], 0, 12, usize::MAX).is_empty());
+}
+
+#[test]
+fn an_already_hidden_icon_cannot_turn_a_press_into_ambush() {
+    assert!(twitch_q(&[press(0.1, Q)], 0, 12, 12).is_empty());
+}
+
+#[test]
+fn a_late_press_during_the_fade_cannot_create_ambush() {
+    assert!(twitch_q(&[press(0.48, Q)], 0, 12, 72).is_empty());
+}
+
+#[test]
+fn ambush_confirmed_in_the_next_block_is_emitted_only_at_onset() {
+    let keys = [press(11.72, Q)];
+    assert_eq!(twitch_q(&keys, 0, 708, 768), [press(11.8, Q)]);
+    assert!(twitch_q(&keys, 1, 48, 108).is_empty());
+}
+
+fn obscured_ultimate(outer_counts: [usize; 2]) -> Vec<LeagueInput> {
+    let keys = [press(0.1, R)];
+    let mut scan = Detector::new(0, &keys, Profile::Standard);
+    let mut rgb = rail(57);
+    for _ in 0..12 {
+        scan.observe(&rgb);
+    }
+    let (x, y) = Layout::from_top(57).center(-1, 35);
+    for outer in outer_counts {
+        let mut remaining = [outer, 25];
+        for row in y - 7..=y + 7 {
+            for col in x - 7..=x + 7 {
+                let timer = row.abs_diff(y) <= 3 && col.abs_diff(x) <= 5;
+                let n = &mut remaining[usize::from(timer)];
+                if *n > 0 {
+                    *n -= 1;
+                    let at = (row * WIDTH + col) * 3;
+                    rgb[at..at + 3].copy_from_slice(&[8, 62, 112]);
+                }
+            }
+        }
+        scan.observe(&rgb);
+    }
+    scan.finish().casts
+}
+
+#[test]
+fn an_obscured_first_ultimate_frame_can_be_confirmed_by_a_strong_wipe() {
+    assert_eq!(obscured_ultimate([83, 92]), [press(0.2, R)]);
+}
+
+#[test]
+fn two_partial_ultimate_frames_do_not_confirm_each_other() {
+    assert!(obscured_ultimate([83, 83]).is_empty());
+}
+
 fn timer_wipe(radius: usize, duration: usize) -> Vec<LeagueInput> {
     let keys = [press(0.15, Q), press(0.16, Q), press(0.22, Q)];
     let mut detector = Detector::new(0, &keys, Profile::Standard);

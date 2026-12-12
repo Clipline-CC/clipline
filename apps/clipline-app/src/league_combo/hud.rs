@@ -49,6 +49,17 @@ pub(crate) enum Profile {
     Neeko,
     LeeSin,
     KaiSa,
+    Twitch,
+}
+
+impl Profile {
+    pub(crate) fn delayed_action(self) -> Option<LeagueAction> {
+        match self {
+            Self::KaiSa => Some(LeagueAction::E),
+            Self::Twitch => Some(LeagueAction::Q),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +174,30 @@ impl Layout {
         }
     }
 
+    // Twitch Q dims during the windup, then turns almost black in
+    // camouflage. The blue cooldown may be many seconds later.
+    fn ambush(self, rgb: &[u8]) -> (bool, bool) {
+        let (x, y) = self.center(-67, 35);
+        let radius = self.scaled(7) as usize;
+        let area = (2 * radius + 1).pow(2);
+        let mut dark = 0;
+        let mut teal = 0;
+        let mut blue = 0;
+        for row in y - radius..=y + radius {
+            for col in x - radius..=x + radius {
+                let [r, g, b] = pixel(rgb, col, row);
+                dark += usize::from(r < 40 && g < 55 && b < 62);
+                teal += usize::from(g > r + 38 && b > r + 32 && g > 75);
+                blue += usize::from(cooldown_blue(r, g, b));
+            }
+        }
+        if teal * 10 >= area || blue * 10 >= area {
+            return (false, false);
+        }
+        let coverage = 100 * dark / area;
+        ((48..80).contains(&coverage), coverage >= 85)
+    }
+
     fn activation(self, rgb: &[u8], index: usize, profile: Profile) -> u8 {
         let (dx, dy) = CENTERS[index];
         let (x, y) = self.center(dx, dy);
@@ -190,12 +225,7 @@ impl Layout {
                 }
                 // The blue radial cooldown wipe is brightest at its onset.
                 // Count a region, so text, key labels and compression are tolerable.
-                if r < 44
-                    && (32..=101).contains(&g)
-                    && (79..=151).contains(&b)
-                    && b >= r + 68
-                    && (25..=69).contains(&(b - g))
-                {
+                if cooldown_blue(r, g, b) {
                     blue += 1;
                     if row.abs_diff(y) <= timer_y && col.abs_diff(x) <= timer_x {
                         timer_blue += 1;
@@ -209,15 +239,26 @@ impl Layout {
         }
         let full = 100 * blue / area;
         // Short recasts can show a decimal timer over the wipe from frame one.
-        // Only accept evidence around the digits if half the slot is already
-        // blue. Keep the full score for spells without text and smaller slots.
-        // Round half down to a whole pixel for the odd-sized sample.
-        if index >= 4 || blue < area / 2 {
+        if index >= 4 || (blue < area / 2 && (index != 3 || full < 45)) {
             return full as u8;
         }
         let around = area - (2 * timer_x + 1) * (2 * timer_y + 1);
-        full.max(100 * (blue - timer_blue) / around) as u8
+        let masked = 100 * (blue - timer_blue) / around;
+        // Long ultimate timers can obscure slightly more than half the icon.
+        // A partial wipe may start a pair but cannot supply its required peak.
+        if blue < area / 2 {
+            return full.max(masked.min(55)) as u8;
+        }
+        full.max(masked) as u8
     }
+}
+
+fn cooldown_blue(r: i32, g: i32, b: i32) -> bool {
+    r < 44
+        && (32..=101).contains(&g)
+        && (79..=151).contains(&b)
+        && b >= r + 68
+        && (25..=69).contains(&(b - g))
 }
 
 fn pixel(rgb: &[u8], x: usize, y: usize) -> [i32; 3] {
@@ -268,12 +309,9 @@ impl Signal {
 
 // A new purple buff marks the start of Kai'Sa E. Other purple buffs
 // can share this row, so wait for the E cooldown before publishing it.
-pub(crate) const CHARGE_FRAMES: usize = FPS * 3 / 2;
-
 #[derive(Default)]
 struct Supercharge {
     buffs: [[Signal; 6]; 3],
-    pending: Option<LeagueInput>,
 }
 
 impl Supercharge {
@@ -307,22 +345,31 @@ impl Supercharge {
         }
         appeared
     }
+}
 
+pub(crate) const CONFIRM_FRAMES: usize = FPS * 3 / 2;
+
+#[derive(Default)]
+struct DelayedCast {
+    pending: Option<LeagueInput>,
+}
+
+impl DelayedCast {
     fn observe(
         &mut self,
         time: f64,
         onset: bool,
         input: Option<&LeagueInput>,
-        cooldown: bool,
+        confirmed: bool,
     ) -> Option<LeagueInput> {
         if self
             .pending
             .as_ref()
-            .is_some_and(|p| time - p.t_s > CHARGE_FRAMES as f64 / FPS as f64)
+            .is_some_and(|p| time - p.t_s > CONFIRM_FRAMES as f64 / FPS as f64)
         {
             self.pending = None;
         }
-        if cooldown {
+        if confirmed {
             return self.pending.take().filter(|p| time - p.t_s >= 0.35);
         }
         if onset && self.pending.is_none() {
@@ -346,6 +393,8 @@ pub(crate) struct Detector<'a> {
     signals: [Signal; SLOTS],
     iron_will: Signal,
     charge: Supercharge,
+    windup: Signal,
+    delayed: DelayedCast,
     latest: [Option<&'a LeagueInput>; SLOTS],
     used: [bool; SLOTS],
     result: Analysis,
@@ -368,6 +417,8 @@ impl<'a> Detector<'a> {
             signals: [Signal::default(); SLOTS],
             iron_will: Signal::default(),
             charge: Supercharge::default(),
+            windup: Signal::default(),
+            delayed: DelayedCast::default(),
             latest: [None; SLOTS],
             used,
             result: Analysis::default(),
@@ -383,7 +434,7 @@ impl<'a> Detector<'a> {
         let mut scores = [0; SLOTS];
         if let Some(geometry) = layout {
             for (i, score) in scores.iter_mut().enumerate() {
-                if self.used[i] {
+                if self.used[i] && !(self.profile == Profile::Twitch && i == 0) {
                     *score = geometry.activation(rgb, i, self.profile);
                 }
             }
@@ -397,6 +448,8 @@ impl<'a> Detector<'a> {
             self.signals = [Signal::default(); SLOTS];
             self.iron_will = Signal::default();
             self.charge = Supercharge::default();
+            self.windup = Signal::default();
+            self.delayed = DelayedCast::default();
             self.layout = layout;
         }
         let Some(layout) = layout else { return };
@@ -415,11 +468,24 @@ impl<'a> Detector<'a> {
         }
         self.collect_inputs(time + 1.0 / FPS as f64);
         for (i, score) in scores.into_iter().enumerate() {
-            let cooldown = self.signals[i].edge(i, score);
-            if i == 2 && self.profile == Profile::KaiSa && self.used[i] {
-                let onset = self.charge.onset(layout, rgb);
+            if !self.used[i] {
+                continue;
+            }
+            if Some(i) == self.profile.delayed_action().and_then(slot) {
+                let (onset, confirmed) = if self.profile == Profile::Twitch {
+                    let (dim, hidden) = layout.ambush(rgb);
+                    (
+                        self.windup.edge(i, if dim { 100 } else { 0 }),
+                        self.signals[i].edge(i, if hidden { 100 } else { 0 }),
+                    )
+                } else {
+                    (
+                        self.charge.onset(layout, rgb),
+                        self.signals[i].edge(i, score),
+                    )
+                };
                 let press = if onset { self.latest[i].take() } else { None };
-                if let Some(cast) = self.charge.observe(time, onset, press, cooldown) {
+                if let Some(cast) = self.delayed.observe(time, onset, press, confirmed) {
                     if cast.t_s >= self.start && cast.t_s < self.start + f64::from(BLOCK) {
                         self.result.casts.push(cast);
                     }
@@ -428,7 +494,7 @@ impl<'a> Detector<'a> {
             }
             let input = if i == 1 && first_w {
                 safeguard.or_else(|| self.latest[i].take())
-            } else if cooldown {
+            } else if self.signals[i].edge(i, score) {
                 self.latest[i].take()
             } else {
                 None
@@ -458,7 +524,7 @@ impl<'a> Detector<'a> {
     }
 
     pub fn finish(mut self) -> Analysis {
-        if self.profile == Profile::KaiSa {
+        if self.profile.delayed_action().is_some() {
             self.result.casts.sort_by(|a, b| a.t_s.total_cmp(&b.t_s));
         }
         self.result

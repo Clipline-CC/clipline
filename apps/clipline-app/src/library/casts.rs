@@ -2,7 +2,7 @@
 //! A seek and a burn-in always use the same block boundaries and pre-roll.
 use super::*;
 use crate::league_combo::hud::{
-    Analysis, Detector, Profile, BLOCK, CHARGE_FRAMES, FPS, FRAME_BYTES,
+    Analysis, Detector, Profile, BLOCK, CONFIRM_FRAMES, FPS, FRAME_BYTES,
 };
 use clipline_events::LeagueInput;
 
@@ -41,6 +41,7 @@ fn read_inputs(clip: &Path) -> Result<(Vec<LeagueInput>, Profile), String> {
         Some(name) if name.eq_ignore_ascii_case("Kai'Sa") || name.eq_ignore_ascii_case("KaiSa") => {
             Profile::KaiSa
         }
+        Some(name) if name.eq_ignore_ascii_case("Twitch") => Profile::Twitch,
         _ => Profile::Standard,
     };
     let inputs = markers.league_inputs;
@@ -253,13 +254,15 @@ fn decode_block(
         .map_err(|e| e.to_string())?;
     let mut command = Command::new(ffmpeg);
     suppress_console(&mut command);
-    // Only a late Kai'Sa E can need cooldown evidence past the block.
-    let extra = if profile == Profile::KaiSa
-        && relevant
+    // Allow the half-second press window plus delayed confirmation to
+    // cross a block boundary. The onset still owns the cast.
+    let extra = if profile.delayed_action().is_some_and(|action| {
+        let earliest = end - 0.5 - CONFIRM_FRAMES as f64 / FPS as f64;
+        relevant
             .iter()
-            .any(|i| i.action == clipline_events::LeagueAction::E && i.t_s >= end - 2.0)
-    {
-        CHARGE_FRAMES
+            .any(|i| i.action == action && i.t_s >= earliest)
+    }) {
+        CONFIRM_FRAMES
     } else {
         0
     };
