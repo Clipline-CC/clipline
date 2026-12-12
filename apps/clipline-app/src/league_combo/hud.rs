@@ -101,7 +101,7 @@ impl Layout {
             .count()
     }
 
-    fn find(rgb: &[u8]) -> Option<Self> {
+    fn find(rgb: &[u8], tracking: Option<Self>) -> Option<Self> {
         let mut best = 0;
         let mut found = None;
         for top in 6..=71 {
@@ -134,7 +134,11 @@ impl Layout {
             // One glowing ability can cover both of its neighbors. Require
             // three intact dividers plus both summoner boundaries to replace them.
             let supported = || {
-                gaps.iter().filter(|&&hits| hits >= 4).count() >= 3
+                let intact = gaps.iter().filter(|&&hits| hits >= 4).count();
+                // A level-up flash can cover a third divider mid-cast.
+                // Only retain the same scale under a strong, continuous rail.
+                let retain = tracking == Some(layout) && gold >= 32 && contrast >= 30;
+                (intact >= 3 || (retain && intact == 2))
                     && [30, 49].iter().all(|&dx| layout.divider(rgb, dx) >= 4)
             };
             // Prefer the true edge over a more golden neighboring row.
@@ -427,7 +431,7 @@ impl<'a> Detector<'a> {
 
     pub fn observe(&mut self, rgb: &[u8]) {
         let layout = if self.frame.is_multiple_of(15) || self.layout.is_none() {
-            Layout::find(rgb)
+            Layout::find(rgb, self.layout.filter(|_| self.delayed.pending.is_some()))
         } else {
             self.layout
         };

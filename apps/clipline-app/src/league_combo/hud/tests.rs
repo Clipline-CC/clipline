@@ -180,9 +180,26 @@ fn highlighted_spell_keeps_other_cooldowns_visible() {
 }
 
 #[test]
+fn a_level_up_flash_can_only_preserve_an_existing_layout() {
+    let layout = Layout::from_top(57);
+    let mut rgb = highlighted(57, &[30, 49]);
+    for dy in 29..=41 {
+        let (x, y) = layout.center(-12, dy);
+        let at = (y * WIDTH + x) * 3;
+        rgb[at..at + 3].fill(120);
+    }
+    rgb[60 * WIDTH * 3..61 * WIDTH * 3].fill(20);
+    assert!(Layout::find(&rgb, None).is_none());
+    assert!(Layout::find(&rgb, Some(Layout::from_top(56))).is_none());
+    assert_eq!(Layout::find(&rgb, Some(layout)), Some(layout));
+    rgb[60 * WIDTH * 3..61 * WIDTH * 3].fill(120);
+    assert!(Layout::find(&rgb, Some(layout)).is_none());
+}
+
+#[test]
 fn three_spell_gaps_alone_do_not_identify_a_hud() {
     for partial in [&[][..], &[30], &[50]] {
-        assert!(Layout::find(&highlighted(57, partial)).is_none());
+        assert!(Layout::find(&highlighted(57, partial), None).is_none());
     }
 }
 
@@ -193,9 +210,9 @@ fn a_tinted_rail_still_requires_dark_contrast_and_both_summoner_dividers() {
         let at = (57 * WIDTH + col) * 3;
         rgb[at..at + 3].copy_from_slice(&[90, 96, 59]);
     }
-    assert!(Layout::find(&rgb).is_none());
+    assert!(Layout::find(&rgb, None).is_none());
     rgb[60 * WIDTH * 3..61 * WIDTH * 3].fill(20);
-    assert_eq!(Layout::find(&rgb), Some(Layout::from_top(57)));
+    assert_eq!(Layout::find(&rgb, None), Some(Layout::from_top(57)));
 }
 
 #[test]
@@ -203,9 +220,9 @@ fn level_up_arrows_can_cover_half_the_rail_with_independent_dividers() {
     let mut rgb = highlighted(57, &[30, 49]);
     let row = 57 * WIDTH * 3;
     rgb[row..row + (WIDTH / 2 - 17) * 3].fill(120);
-    assert_eq!(Layout::find(&rgb), Some(Layout::from_top(57)));
+    assert_eq!(Layout::find(&rgb, None), Some(Layout::from_top(57)));
     rgb[row..row + WIDTH * 3].fill(120);
-    assert!(Layout::find(&rgb).is_none());
+    assert!(Layout::find(&rgb, None).is_none());
 }
 
 #[test]
@@ -219,7 +236,7 @@ fn bright_top_edge_beats_an_adjacent_row_with_more_gold() {
         }
     }
     rgb[60 * WIDTH * 3..61 * WIDTH * 3].fill(20);
-    assert_eq!(Layout::find(&rgb), Some(Layout::from_top(57)));
+    assert_eq!(Layout::find(&rgb, None), Some(Layout::from_top(57)));
 }
 
 fn clone_frames(profile: Profile, purple_frames: usize) -> Vec<LeagueInput> {
@@ -561,7 +578,7 @@ fn rail_color_without_spell_separators_is_insufficient() {
     for pixel in frame.as_chunks_mut::<3>().0 {
         pixel.copy_from_slice(&[100, 80, 30]);
     }
-    assert!(Layout::find(&frame).is_none());
+    assert!(Layout::find(&frame, None).is_none());
 }
 
 #[test]
