@@ -324,14 +324,11 @@
             </details>
 
             <div id="combo-toggle" class="combo-option" hidden>
-              <label for="combo-mode">Combo</label>
-              <select id="combo-mode" aria-describedby="combo-help combo-status"
-                      title="Use Casts to estimate ability use from visible cooldowns. Choose Inputs for all recorded presses, including failed attempts.">
-                <option value="casts" selected>Casts (beta)</option>
-                <option value="inputs">Inputs</option>
-                <option value="off">Off</option>
-              </select>
-              <span id="combo-help" class="sr-only">Casts (beta) uses visible cooldowns to estimate when abilities fired. Choose Inputs for all recorded presses, including failed attempts. Off hides the strip and disables burn-in.</span>
+              <label class="combo-option" title="Show estimated casts based on visible cooldowns">
+                <input type="checkbox" id="show-combo" checked aria-describedby="combo-help combo-status">
+                Combo
+              </label>
+              <span id="combo-help" class="sr-only">Show casts detected from cooldowns. Uncheck to hide the strip and disable burn-in.</span>
               <span id="combo-status" role="status" aria-atomic="true"></span>
             </div>
             <span id="deck-status" class="deck-status"></span>
@@ -355,7 +352,7 @@
               <span>Create clip</span>
             </button>
             <label id="combo-burn-option" class="combo-option" hidden title="Permanently show the selected icons in the new clip. The original stays unchanged.">
-              <input type="checkbox" id="burn-combo"><span id="combo-burn-label">Burn in casts</span>
+              <input type="checkbox" id="burn-combo"><span>Burn in combo</span>
             </label>
             <button id="add-to-group" class="clip-button" type="button" title="Export the selected range into a group">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h12v10H4zM8 9h12v10H8zM13 11v2h-2v2h2v2h2v-2h2v-2h-2v-2z"/></svg>

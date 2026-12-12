@@ -10,7 +10,6 @@ pub async fn export_clip<R: Runtime>(
     title: Option<String>,
     include_markers: Option<bool>,
     combo_tiles: Option<crate::combo_frames::Tiles>,
-    combo_casts: Option<bool>,
     group: Option<String>,
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<ExportedClipInfo, String> {
@@ -26,10 +25,7 @@ pub async fn export_clip<R: Runtime>(
             include_markers.unwrap_or(true),
             group,
             &scope_root,
-            combo_tiles.map(|tiles| ComboBurn {
-                tiles,
-                casts: combo_casts.unwrap_or(false),
-            }),
+            combo_tiles,
         )?;
         allow_local_clip_asset(&app, &scope_root, Path::new(&exported.path))?;
         if let (Some(markers), Some(cache)) = (
@@ -45,11 +41,6 @@ pub async fn export_clip<R: Runtime>(
     .map_err(|e| format!("export clip task: {e}"))?
 }
 
-pub(crate) struct ComboBurn {
-    pub tiles: crate::combo_frames::Tiles,
-    pub casts: bool,
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn export_clip_file(
     source: PathBuf,
@@ -59,7 +50,7 @@ pub(crate) fn export_clip_file(
     include_markers: bool,
     group: Option<String>,
     media_root: &Path,
-    combo: Option<ComboBurn>,
+    combo: Option<crate::combo_frames::Tiles>,
 ) -> Result<ExportedClipInfo, String> {
     let tmp = unique_temp_export_path(&source)?;
     let info = match trim_keyframe_aligned_file(&source, &tmp, start_s, end_s) {
@@ -78,15 +69,9 @@ pub(crate) fn export_clip_file(
             info.aligned_end_s,
             include_markers,
         )?;
-        if let Some(ComboBurn { tiles, casts }) = combo {
-            if casts {
-                let actions = casts::for_trim(&source, info.aligned_start_s, info.aligned_end_s)?;
-                combo_export::burn(&tmp, &actions, tiles)?;
-            } else if let Some(m) = &markers {
-                if !m.league_inputs.is_empty() {
-                    combo_export::burn(&tmp, &m.league_inputs, tiles)?;
-                }
-            }
+        if let Some(tiles) = combo {
+            let actions = casts::for_trim(&source, info.aligned_start_s, info.aligned_end_s)?;
+            combo_export::burn(&tmp, &actions, tiles)?;
             if let Some(m) = &mut markers {
                 m.league_inputs.clear();
             }
@@ -380,28 +365,10 @@ mod tests {
         std::fs::write(&source, &bytes).unwrap();
         let result = export_clip_file(
             source.clone(), 0., 0.5, None, true, None, dir.path(),
-            Some(ComboBurn { tiles: HashMap::new(), casts: true }),
+            Some(HashMap::new()),
         );
         assert!(result.err().unwrap().contains("No casts detected"));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        assert_eq!(std::fs::read(&source).unwrap(), bytes);
-    }
-
-    #[test]
-    fn missing_combo_tiles_roll_back_without_publishing_a_trim() {
-        let dir = TestDir::new("clipline-library", "bad-overlay");
-        let source = dir.path().join("input.mp4");
-        let bytes = video_only_mp4();
-        std::fs::write(&source, &bytes).unwrap();
-        let mut log = clipline_events::MarkerLog::new();
-        log.push_league_input(0.1, clipline_events::LeagueAction::Q);
-        write_marker_sidecar_atomically(&source, &log.clip_markers(0., 1.)).unwrap();
-        let result = export_clip_file(
-            source.clone(), 0., 0.5, None, true, None, dir.path(),
-            Some(ComboBurn { tiles: HashMap::new(), casts: false }),
-        );
-        assert!(result.err().unwrap().contains("Missing combo artwork"));
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
         assert_eq!(std::fs::read(&source).unwrap(), bytes);
     }
 

@@ -30,7 +30,7 @@ function defaultLeagueModeSettings() {
     record_replay: true,
     record_other: true,
     record_unknown: true,
-    record_combo_inputs: false,
+    record_combo_inputs: true,
     combo_overrides: {},
   };
 }

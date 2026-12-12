@@ -2,7 +2,7 @@
 const LeagueCombo = (() => {
   const size = 96;
   const strip = $("combo-strip");
-  const mode = $("combo-mode");
+  const show = $("show-combo");
   const status = $("combo-status");
   let analyzing = false;
   const burn = $("burn-combo");
@@ -76,7 +76,7 @@ const LeagueCombo = (() => {
       const result = await invoke("league_casts", {path: state.path, block});
       if (active?.cache !== state.cache) return;
       if (result?.calibrated !== true || !Array.isArray(result.casts)) {
-        state.cache.set(block, {casts: [], warning: "HUD unclear · try Inputs"});
+        state.cache.set(block, {casts: [], warning: "HUD unclear"});
         return;
       }
       const casts = [];
@@ -88,10 +88,10 @@ const LeagueCombo = (() => {
       state.cache.set(block, {casts: casts.sort((a, b) => a.t_s - b.t_s)});
     } catch {
       // Avoid leaking local paths or retrying a failed block on every frame.
-      if (active?.cache === state.cache) state.cache.set(block, {casts: [], warning: "Analysis failed · try Inputs"});
+      if (active?.cache === state.cache) state.cache.set(block, {casts: [], warning: "Analysis failed"});
     } finally {
       analyzing = false;
-      if (active && mode.value === "casts") {
+      if (active && show.checked) {
         syncWindow(active);
         paint(active.time);
       }
@@ -113,20 +113,17 @@ const LeagueCombo = (() => {
   function paint(time) {
     if (!active || !Number.isFinite(time)) return;
     active.time = time;
-    if (mode.value === "off") {
+    if (!show.checked) {
       strip.hidden = true;
       return;
     }
-    if (mode.value === "casts") {
-      const block = PlayerCore.comboCastBlock(time);
-      if (active.block !== block) {
-        active.block = block;
-        active.wanted = PlayerCore.comboCastWindow(active.inputs, block, active.duration);
-        syncWindow(active);
-      }
+    const block = PlayerCore.comboCastBlock(time);
+    if (active.block !== block) {
+      active.block = block;
+      active.wanted = PlayerCore.comboCastWindow(active.inputs, block, active.duration);
+      syncWindow(active);
     }
-    const source = mode.value === "inputs" ? active.inputs : active.casts;
-    const sequence = PlayerCore.comboAt(source, time);
+    const sequence = PlayerCore.comboAt(active.casts, time);
     strip.hidden = !sequence.length;
     if (strip.hidden) return;
     const age = time - sequence.at(-1).t_s;
@@ -147,14 +144,10 @@ const LeagueCombo = (() => {
   }
 
   function syncControls() {
-    const inputs = mode.value === "inputs";
-    burn.disabled = !active || mode.value === "off";
+    burn.disabled = !active || !show.checked;
     if (burn.disabled) burn.checked = false;
-    $("combo-burn-label").textContent = burn.disabled ? "Burn in combo" : inputs ? "Burn in inputs" : "Burn in casts";
-    $("combo-burn-option").title = burn.disabled ? "Choose Casts or Inputs to enable burn-in."
-      : inputs ? "Permanently show all recorded presses in the new clip, including failed attempts."
-      : "Recheck cooldowns and permanently show estimated casts in the new clip. This may take longer.";
-    strip.setAttribute("aria-label", inputs ? "Recorded League inputs" : "Estimated League casts");
+    $("combo-burn-option").title = burn.disabled ? "Enable Combo to burn it into a clip."
+      : "Permanently show detected casts in the new clip. The original stays unchanged.";
     message();
   }
 
@@ -165,7 +158,7 @@ const LeagueCombo = (() => {
     active = null;
     strip.hidden = true;
     if (!previous || !inputs.length) {
-      mode.value = "casts";
+      show.checked = true;
       burn.checked = false;
     }
     $("combo-toggle").hidden = $("combo-burn-option").hidden = !inputs.length;
@@ -223,7 +216,7 @@ const LeagueCombo = (() => {
     paint(time);
   }
 
-  // Detail hydration can arrive after the user has changed the dropdown.
+  // Detail hydration can arrive after the user has toggled the checkbox.
   function update(clip) {
     open(clip, reviewPlayheadTime(), true);
   }
@@ -231,10 +224,10 @@ const LeagueCombo = (() => {
   // Snapshot the correct clip before the first asynchronous export step.
   function selection(clip) {
     if (!active || clip !== currentClip || clip.cloud || clip.path !== active.path
-        || !burn.checked || burn.disabled || mode.value === "off") return null;
+        || !burn.checked || burn.disabled || !show.checked) return null;
     burn.checked = false;
     const {tiles} = active;
-    return {casts: mode.value === "casts", tiles: () => encodeTiles(tiles)};
+    return {tiles: () => encodeTiles(tiles)};
   }
 
   async function encodeTiles(tiles) {
@@ -250,17 +243,7 @@ const LeagueCombo = (() => {
     return result;
   }
 
-  // Keep arrow navigation native, but release focus after a mouse choice
-  // so the next I/O keystroke can set a trim boundary.
-  let pointerSelection = false;
-  mode.addEventListener("pointerdown", () => { pointerSelection = true; });
-  mode.addEventListener("keydown", () => { pointerSelection = false; });
-  mode.addEventListener("blur", () => { pointerSelection = false; });
-  mode.addEventListener("change", () => {
-    if (pointerSelection) {
-      pointerSelection = false;
-      mode.blur();
-    }
+  show.addEventListener("change", () => {
     if (!active) return;
     burn.checked = false;
     syncControls();

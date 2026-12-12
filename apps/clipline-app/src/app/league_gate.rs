@@ -308,7 +308,7 @@ mod tests {
             inner.league_gate = Some(LeagueGateVerdict::Allowed);
         }
         let mut changed = state.settings();
-        changed.league.record_combo_inputs = true;
+        changed.league.record_combo_inputs = false;
         changed
             .league
             .combo_overrides
@@ -316,7 +316,7 @@ mod tests {
         let prepared = state.prepare_settings_restart(changed).unwrap();
         let mut inner = state.0.lock().unwrap();
         let committed = RuntimeState::commit_prepared_restart_with(&mut inner, prepared, |opts| {
-            assert!(opts.record_combo_inputs);
+            assert!(!opts.record_combo_inputs);
             assert_eq!(opts.combo_overrides["q"], "M4");
             (mpsc::channel().0, ())
         })

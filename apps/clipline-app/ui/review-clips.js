@@ -27,10 +27,7 @@ async function exportRangeAsClip(startS, endS, {
       endS,
       includeMarkers,
     };
-    if (combo) {
-      request.comboTiles = await combo.tiles();
-      if (combo.casts) request.comboCasts = true;
-    }
+    if (combo) request.comboTiles = await combo.tiles();
     if (title) request.title = title;
     if (group) request.group = group;
     const exported = await invoke("export_clip", request);

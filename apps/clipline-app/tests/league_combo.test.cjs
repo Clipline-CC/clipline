@@ -28,7 +28,7 @@ function player() {
       addEventListener(name, fn) { listeners[name] = fn; },
       blur() { this.blurred = true; },
       fire(name) { listeners[name]?.(); },
-      change(value) { this.value = value; listeners.change(); },
+      change(checked) { this.checked = checked; listeners.change(); },
     };
     return el;
   }
@@ -56,7 +56,7 @@ function player() {
   };
   vm.runInNewContext(scripts, env);
   return {
-    $, requests, exports, mode: $("combo-mode"), burn: $("burn-combo"), core: env.core,
+    $, requests, exports, mode: $("show-combo"), burn: $("burn-combo"), core: env.core,
     visible: () => $("combo-strip").hidden ? [] : [...drawn],
     open(clip, t = 0) { time = t; env.currentClip = clip; env.combo.open(clip); },
     seek(t) { time = t; env.combo.paint(t); },
@@ -69,32 +69,30 @@ function player() {
   };
 }
 
-test("the native combo dropdown defaults to Casts and describes the fallback", () => {
+test("the combo checkbox enables cast detection without a raw inputs option", () => {
   const html = ui("index.html");
-  const select = html.match(/<select id="combo-mode"[^>]*>[\s\S]*?<\/select>/)?.[0] || "";
-  assert.match(select, /aria-describedby="combo-help combo-status"/);
-  assert.match(select, /value="casts" selected>Casts \(beta\)/);
-  assert.match(select, /value="inputs">Inputs/);
-  assert.match(select, /value="off">Off/);
+  assert.match(html, /<input type="checkbox" id="show-combo" checked/);
+  assert.doesNotMatch(html, /combo-mode|Burn in inputs|try Inputs/);
   assert.match(html, /id="combo-status" role="status"/);
 });
 
-test("pointer selection returns shortcuts to the player while keyboard selection retains focus", () => {
+test("re-enabling the checkbox reuses detected casts and never shows failed presses", async () => {
   const p = player();
-  p.open(local([press(1)]));
-  p.mode.fire("pointerdown");
-  p.mode.fire("keydown");
-  p.mode.change("inputs");
-  assert.ok(!p.mode.blurred);
-  p.mode.fire("pointerdown");
-  p.mode.change("casts");
-  assert.equal(p.mode.blurred, true);
+  p.open(local([press(1), press(1.1)]), 1.5);
+  await p.finish(0, [press(1.2)]);
+  p.mode.change(false);
+  assert.deepEqual(p.visible(), []);
+  p.update(local([press(1), press(1.1)]));
+  assert.equal(p.mode.checked, false);
+  p.mode.change(true);
+  assert.deepEqual(p.visible(), ["Q"]);
+  assert.equal(p.requests.length, 1);
 });
 
 test("only visible cooldown onsets draw in Casts, even during a seek", async () => {
   const p = player();
   p.open(local([press(1), press(1.1)]), 1.1);
-  assert.equal(p.mode.value, "casts");
+  assert.equal(p.mode.checked, true);
   assert.deepEqual(p.visible(), []);
   await p.finish(0, [press(1.3), press(1.4, "w")]);
   assert.deepEqual(p.visible(), []);
@@ -102,8 +100,8 @@ test("only visible cooldown onsets draw in Casts, even during a seek", async () 
   assert.deepEqual(p.visible(), ["Q"]);
   p.seek(1.2);
   assert.deepEqual(p.visible(), []);
-  p.mode.change("inputs");
-  assert.deepEqual(p.visible(), ["Q", "Q"]);
+  p.mode.change(false);
+  assert.deepEqual(p.visible(), []);
 });
 
 test("current, previous carry, then next run serially and reuse the open clip cache", async () => {
@@ -155,7 +153,7 @@ test("switching clips waits for the old request and discards its response", asyn
 });
 
 for (const failure of ["uncalibrated", "error"]) {
-  test(failure + " offers Inputs without exposing presses or retrying each frame", async () => {
+  test(failure + " reports a warning without exposing presses or retrying each frame", async () => {
     const p = player();
     p.open(local([press(1)]), 1.2);
     if (failure === "error") p.requests[0].reject(new Error("private path"));
@@ -164,10 +162,10 @@ for (const failure of ["uncalibrated", "error"]) {
     p.seek(1.3);
     assert.equal(p.requests.length, 1);
     assert.deepEqual(p.visible(), []);
-    assert.match(p.$("combo-status").textContent, /Inputs/);
+    assert.match(p.$("combo-status").textContent, /HUD unclear|Analysis failed/);
     assert.doesNotMatch(p.$("combo-status").textContent, /private path/);
-    p.mode.change("inputs");
-    assert.deepEqual(p.visible(), ["Q"]);
+    p.mode.change(false);
+    assert.deepEqual(p.visible(), []);
   });
 }
 
@@ -175,7 +173,7 @@ test("Off clears burn and stops prefetch when a request finishes", async () => {
   const p = player();
   p.open(local([press(1), press(13)]),1.3);
   p.burn.checked = true;
-  p.mode.change("off");
+  p.mode.change(false);
   await p.finish(0, [press(1.1)]);
   assert.equal(p.burn.disabled, true);
   assert.equal(p.burn.checked, false);
@@ -194,33 +192,26 @@ test("cloud clips never request analysis or opt into burn-in", async () => {
   assert.deepEqual(p.visible(), []);
 });
 
-test("Casts burn snapshots mode and every raw tile before async export", async () => {
+test("Combo burn snapshots every tile before async export", async () => {
   const p = player();
   p.open(local([press(1), {...press(2,"w"),binding:"M4"}]));
   p.burn.checked = true;
   const pending = p.export();
-  p.mode.change("inputs");
+  p.mode.change(false);
   p.open(local([press(1,"e")],"other.mp4"));
   await pending;
-  assert.equal(p.exports[0].comboCasts, true);
   assert.deepEqual(Object.keys(p.exports[0].comboTiles), ["q","w:M4"]);
-  assert.deepEqual(Object.keys(p.exports[0]).sort(), ["comboCasts","comboTiles","endS","includeMarkers","path","startS"]);
+  assert.deepEqual(Object.keys(p.exports[0]).sort(), ["comboTiles","endS","includeMarkers","path","startS"]);
 });
 
-test("Inputs burn is explicit and unrelated exports carry no combo fields", async () => {
+test("unrelated exports never receive combo artwork", async () => {
   const p = player();
   p.open(local([press(1)]));
-  p.mode.change("inputs");
   p.burn.checked = true;
   await p.export(null);
   assert.equal("comboTiles" in p.exports[0], false);
-  const pending = p.export();
-  p.mode.change("casts");
-  await pending;
-  assert.deepEqual(Object.keys(p.exports[1].comboTiles), ["q"]);
-  assert.equal("comboCasts" in p.exports[1], false);
+  assert.equal(p.burn.checked, true);
 });
-
 
 test("identical late marker details reuse pending analysis and preserve controls", async () => {
   const p = player();
@@ -229,12 +220,11 @@ test("identical late marker details reuse pending analysis and preserve controls
   await p.finish(0, [press(1.1)]);
   assert.equal(p.requests.length, 1);
   assert.deepEqual(p.visible(), ["Q"]);
-  p.mode.change("inputs");
   p.burn.checked = true;
   p.update(local([press(1), press(1.2)]));
-  assert.equal(p.mode.value, "inputs");
+  assert.equal(p.mode.checked, true);
   assert.equal(p.burn.checked, true);
-  assert.deepEqual(p.visible(), ["Q", "Q"]);
+  assert.deepEqual(p.visible(), []);
 });
 
 test("closing and reopening even the same path starts with a fresh Casts cache", async () => {
@@ -242,10 +232,10 @@ test("closing and reopening even the same path starts with a fresh Casts cache",
   const clip = local([press(1)]);
   p.open(clip, 1.4);
   await p.finish(0, [press(1.2)]);
-  p.mode.change("inputs");
+  p.mode.change(false);
   p.open(null);
   p.open(clip, 1.4);
-  assert.equal(p.mode.value, "casts");
+  assert.equal(p.mode.checked, true);
   assert.equal(p.requests.length, 2);
   assert.deepEqual(p.visible(), []);
 });
@@ -257,7 +247,7 @@ test("prefetch failure stays quiet until its block is visible", async () => {
   await tick();
   assert.equal(p.$("combo-status").textContent, "");
   p.seek(13.5);
-  assert.match(p.$("combo-status").textContent, /Inputs/);
+  assert.match(p.$("combo-status").textContent, /HUD unclear|Analysis failed/);
   p.seek(33);
   assert.equal(p.$("combo-status").textContent, "");
 });
@@ -274,9 +264,9 @@ test("a calibrated empty result never substitutes the recorded presses", async (
   p.open(local([press(1)]), 1.5);
   await p.finish(0);
   assert.deepEqual(p.visible(), []);
-  p.mode.change("inputs");
-  assert.deepEqual(p.visible(), ["Q"]);
-  p.mode.change("casts");
+  p.mode.change(false);
+  assert.deepEqual(p.visible(), []);
+  p.mode.change(true);
   assert.deepEqual(p.visible(), []);
   assert.equal(p.requests.length, 1);
 });

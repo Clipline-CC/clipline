@@ -86,17 +86,17 @@ mod tests {
 
     #[test]
     #[ignore = "requires bundled FFmpeg and a working H.264 encoder"]
-    fn combo_video_preserves_both_audio_tracks_and_only_lights_during_the_input() {
+    fn combo_video_preserves_audio_and_burns_only_detected_casts() {
         check_burn(false);
     }
 
     #[test]
     #[ignore = "requires bundled FFmpeg and a working H.264 encoder"]
-    fn combo_video_cast_burn_waits_for_the_wipe_and_suppresses_spam() {
+    fn combo_video_missing_artwork_rolls_back_the_trim() {
         check_burn(true);
     }
 
-    fn check_burn(casts: bool) {
+    fn check_burn(missing_art: bool) {
         let dir = TestDir::new("clipline-library", "combo-video");
         let input = dir.path().join("clip.mp4");
         let ffmpeg = clipline_capture::ffmpeg::locate().unwrap();
@@ -144,23 +144,28 @@ mod tests {
         );
         let mut log = clipline_events::MarkerLog::new();
         log.push_league_input(0.5, LeagueAction::Q);
-        if casts {
-            log.push_league_input(0.6, LeagueAction::Q);
-            log.push_league_input(0.7, LeagueAction::Q);
-        }
+        log.push_league_input(0.6, LeagueAction::Q);
+        log.push_league_input(0.7, LeagueAction::Q);
         write_marker_sidecar_atomically(&input, &log.clip_markers(0., 4.)).unwrap();
         let tiles = HashMap::from([("q".into(), STANDARD.encode(vec![255; 96 * 96 * 4]))]);
-        let export = export_clip_file(
-            input,
+        let original = std::fs::read(&input).unwrap();
+        let result = export_clip_file(
+            input.clone(),
             0.,
             4.,
             None,
             true,
             None,
             dir.path(),
-            Some(ComboBurn { tiles, casts }),
-        )
-        .unwrap();
+            Some(if missing_art { Tiles::new() } else { tiles }),
+        );
+        if missing_art {
+            assert!(result.err().unwrap().contains("Missing combo artwork"));
+            assert_eq!(std::fs::read(&input).unwrap(), original);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+            return;
+        }
+        let export = result.unwrap();
         assert!(export.markers.is_none_or(|m| m.league_inputs.is_empty()));
         let path = Path::new(&export.path);
         assert_eq!(
@@ -197,18 +202,16 @@ mod tests {
                 .position(|row| row[0] > 128)
                 .unwrap()
         };
-        let start = if casts { "0.8" } else { "0.5" };
-        let rise = if casts { "0.84" } else { "0.54" };
-        let fade = if casts { "2.66" } else { "2.36" };
+        let start = "0.8";
+        let rise = "0.84";
+        let fade = "2.66";
         let settled = probe("1.0");
         let arriving = probe(start);
         let halfway = probe(rise);
         let dimmed = probe(fade);
         let level = |pixels: &[u8]| pixels[32 * 64];
         assert!(level(&probe("0.2")) < 30);
-        if casts {
-            assert!(level(&probe("0.6")) < 30);
-        }
+        assert!(level(&probe("0.6")) < 30);
         assert!(
             edge(&arriving) > edge(&halfway),
             "icon should rise after entry"

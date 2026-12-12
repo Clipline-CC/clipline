@@ -227,7 +227,7 @@ impl Default for ServiceOptions {
             capture_source: CaptureSource::PrimaryMonitor,
             capture_backend: CaptureBackend::Auto,
             record_cursor_overlays: false,
-            record_combo_inputs: false,
+            record_combo_inputs: true,
             combo_overrides: Default::default(),
             active_game: None,
             media_dir: default_clips_dir(),

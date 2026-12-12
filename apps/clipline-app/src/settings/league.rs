@@ -11,10 +11,10 @@ fn record_default() -> bool {
     true
 }
 
-/// Categories default to recording. Gameplay inputs require explicit opt-in.
+/// Categories and combo recording default on unless explicitly disabled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeagueModeSettings {
-    #[serde(default)]
+    #[serde(default = "record_default")]
     pub record_combo_inputs: bool,
     /// Omitted actions follow League's bindings. Overrides never enable recording.
     #[serde(default)]
@@ -43,7 +43,7 @@ pub struct LeagueModeSettings {
 impl Default for LeagueModeSettings {
     fn default() -> Self {
         Self {
-            record_combo_inputs: false,
+            record_combo_inputs: true,
             combo_overrides: Default::default(),
             record_ranked_solo_duo: true,
             record_ranked_flex: true,
@@ -104,6 +104,13 @@ mod tests {
     use clipline_test_utils::TestDir;
 
     #[test]
+    fn partial_settings_enable_combo_recording_by_default() {
+        let league: LeagueModeSettings = serde_json::from_str("{}").unwrap();
+        assert!(league.record_combo_inputs);
+        assert!(LeagueModeSettings::default().record_combo_inputs);
+    }
+
+    #[test]
     fn legacy_combo_settings_use_automatic_bindings() {
         let league: LeagueModeSettings =
             serde_json::from_str(r#"{"record_combo_inputs":true}"#).unwrap();
@@ -117,6 +124,7 @@ mod tests {
         let dir = TestDir::new("clipline-settings", "league-combo-overrides");
         let path = dir.path().join("settings.json");
         let mut settings = AppSettings::default();
+        settings.league.record_combo_inputs = false;
         settings.league.combo_overrides = Overrides::from([
             ("q".into(), "Q, Ctrl+Shift+M4".into()),
             ("vision".into(), "off".into()),
