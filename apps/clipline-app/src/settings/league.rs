@@ -59,17 +59,24 @@ impl Default for LeagueModeSettings {
 }
 
 impl LeagueModeSettings {
+    /// Only category settings determine whether a queue verdict is still valid.
+    pub(crate) fn queue_policy(&self) -> [bool; 9] {
+        [
+            self.record_ranked_solo_duo,
+            self.record_ranked_flex,
+            self.record_normal,
+            self.record_aram,
+            self.record_arena,
+            self.record_custom,
+            self.record_replay,
+            self.record_other,
+            self.record_unknown,
+        ]
+    }
+
     /// A gate exists only when at least one category is switched off.
     pub fn has_gate(&self) -> bool {
-        !(self.record_ranked_solo_duo
-            && self.record_ranked_flex
-            && self.record_normal
-            && self.record_aram
-            && self.record_arena
-            && self.record_custom
-            && self.record_replay
-            && self.record_other
-            && self.record_unknown)
+        self.queue_policy().contains(&false)
     }
 
     /// Whether a detected game with this queue tag may be recorded
