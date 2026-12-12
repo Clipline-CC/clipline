@@ -3,6 +3,7 @@
 use clipline_events::{LeagueAction, LeagueInput, PlayerItem};
 use clipline_lol::bindings::{Bindings, Key, Modifiers, Slot};
 
+pub(crate) mod hud;
 #[cfg(windows)]
 mod worker;
 #[cfg(windows)]

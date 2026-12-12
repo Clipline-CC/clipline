@@ -44,7 +44,7 @@ pub struct LeagueInput {
 
 /// Carry exactly the strip visible at the cut. Negative offsets preserve its
 /// remaining lifetime through nested trims, even without a press in the range.
-pub(crate) fn trim_combo(inputs: &[LeagueInput], start: f64, end: f64) -> Vec<LeagueInput> {
+pub fn trim_combo(inputs: &[LeagueInput], start: f64, end: f64) -> Vec<LeagueInput> {
     if end <= start || !start.is_finite() || !end.is_finite() {
         return Vec::new();
     }

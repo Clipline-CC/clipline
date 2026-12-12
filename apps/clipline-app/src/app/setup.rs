@@ -320,6 +320,7 @@ pub fn run() {
             crate::library::rename_clip_file,
             crate::library::set_clip_favorite,
             crate::library::export_clip,
+            crate::library::league_casts,
             crate::library::groups::export_group,
             crate::library::groups::reorder_group,
             crate::library::groups::remove_from_group,

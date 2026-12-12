@@ -87,6 +87,16 @@ mod tests {
     #[test]
     #[ignore = "requires bundled FFmpeg and a working H.264 encoder"]
     fn combo_video_preserves_both_audio_tracks_and_only_lights_during_the_input() {
+        check_burn(false);
+    }
+
+    #[test]
+    #[ignore = "requires bundled FFmpeg and a working H.264 encoder"]
+    fn combo_video_cast_burn_waits_for_the_wipe_and_suppresses_spam() {
+        check_burn(true);
+    }
+
+    fn check_burn(casts: bool) {
         let dir = TestDir::new("clipline-library", "combo-video");
         let input = dir.path().join("clip.mp4");
         let ffmpeg = clipline_capture::ffmpeg::locate().unwrap();
@@ -111,7 +121,8 @@ mod tests {
                 "-f",
                 "lavfi",
                 "-i",
-                "color=black:s=640x360:r=30:d=4",
+                // Synthetic rail with a single blue wipe on Q at 0.8 s.
+                "color=black:s=960x540:r=30:d=4,drawbox=380:489:224:1:0xd8ac39:fill,drawbox=404:496:18:18:0x053e70:fill:enable='gte(t,0.8)'",
                 "-f",
                 "lavfi",
                 "-i",
@@ -133,10 +144,23 @@ mod tests {
         );
         let mut log = clipline_events::MarkerLog::new();
         log.push_league_input(0.5, LeagueAction::Q);
+        if casts {
+            log.push_league_input(0.6, LeagueAction::Q);
+            log.push_league_input(0.7, LeagueAction::Q);
+        }
         write_marker_sidecar_atomically(&input, &log.clip_markers(0., 4.)).unwrap();
         let tiles = HashMap::from([("q".into(), STANDARD.encode(vec![255; 96 * 96 * 4]))]);
-        let export =
-            export_clip_file(input, 0., 4., None, true, None, dir.path(), Some(tiles)).unwrap();
+        let export = export_clip_file(
+            input,
+            0.,
+            4.,
+            None,
+            true,
+            None,
+            dir.path(),
+            Some(ComboBurn { tiles, casts }),
+        )
+        .unwrap();
         assert!(export.markers.is_none_or(|m| m.league_inputs.is_empty()));
         let path = Path::new(&export.path);
         assert_eq!(
@@ -144,7 +168,14 @@ mod tests {
             2
         );
         let sample = dir.path().join("sample.raw");
-        for (time, bright) in [("0.2", false), ("0.6", true), ("2.4", true), ("2.6", false)] {
+        for (time, bright) in [
+            ("0.2", false),
+            ("0.6", !casts),
+            ("1.0", true),
+            ("2.4", true),
+            ("2.6", casts),
+            ("2.9", false),
+        ] {
             run(
                 &[
                     "-ss",
@@ -154,14 +185,15 @@ mod tests {
                     "-frames:v",
                     "1",
                     "-vf",
-                    "crop=8:8:24:324,format=gray",
+                    "crop=64:8:36:488,format=gray",
                     "-f",
                     "rawvideo",
                 ],
                 &sample,
             );
             let bytes = std::fs::read(&sample).unwrap();
-            assert_eq!(bytes.len(), 64);
+            assert_eq!(bytes.len(), 512);
+            assert!(bytes[60] < 64, "duplicate icon at {time}");
             assert_eq!(bytes[0] > 128, bright, "frame at {time}");
         }
     }
