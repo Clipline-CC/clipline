@@ -1,4 +1,4 @@
-// Bottom-left playback strip. All motion uses media time, including after a seek.
+// Playback strip. All motion uses media time, including after a seek.
 const LeagueCombo = (() => {
   const size = 96;
   const strip = $("combo-strip");
@@ -7,6 +7,14 @@ const LeagueCombo = (() => {
   let analyzing = false;
   const burn = $("burn-combo");
   let active = null;
+  let right = false, top = false;
+
+  function setCorner(corner) {
+    right = corner === "top_right" || corner === "bottom_right";
+    top = corner === "top_left" || corner === "top_right";
+    position();
+    if (active) paint(active.time);
+  }
 
   function position() {
     if (!active || !video.videoWidth || !video.videoHeight) return;
@@ -14,8 +22,11 @@ const LeagueCombo = (() => {
     const width = video.videoWidth * scale;
     const height = video.videoHeight * scale;
     strip.style.width = Math.min(width * .34, height * .72) + "px";
-    strip.style.left = ((video.clientWidth - width) / 2 + width * .012) + "px";
-    strip.style.bottom = ((video.clientHeight - height) / 2 + height * .035) + "px";
+    strip.dataset.edge = top ? "top" : "bottom";
+    strip.style[right ? "left" : "right"] = "";
+    strip.style[top ? "bottom" : "top"] = "";
+    strip.style[right ? "right" : "left"] = ((video.clientWidth - width) / 2 + width * .012) + "px";
+    strip.style[top ? "top" : "bottom"] = ((video.clientHeight - height) / 2 + height * .035) + "px";
   }
 
   function tileCanvas(tile, image) {
@@ -158,11 +169,12 @@ const LeagueCombo = (() => {
     const ctx = strip.getContext("2d");
     ctx.clearRect(0, 0, strip.width, strip.height);
     ctx.globalAlpha = Math.min(1, (2 - age) / .28);
+    const start = right ? (6 - sequence.length) * size : 0;
     sequence.forEach((input, i) => {
       const tile = active.tiles.get(input.token).canvas;
       const rise = 7 * (1 - Math.min(1, (time - input.t_s) / .14)) ** 2;
       const cut = i ? 0 : 17;
-      ctx.drawImage(tile, cut, 0, size - cut, size, i * size + cut, rise, size - cut, size);
+      ctx.drawImage(tile, cut, 0, size - cut, size, start + i * size + cut, rise, size - cut, size);
     });
   }
 
@@ -294,5 +306,5 @@ const LeagueCombo = (() => {
   });
   video.addEventListener("loadedmetadata", position);
   new ResizeObserver(position).observe(video);
-  return {open, update, paint, selection, progress};
+  return {open, update, paint, selection, progress, setCorner};
 })();

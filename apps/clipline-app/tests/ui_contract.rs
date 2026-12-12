@@ -8934,6 +8934,25 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
             replayBox.dispatch("change");
             const leagueReplayOff = leagueModeSettings.record_replay === false;
 
+            step = "league-combo";
+            if (document.querySelector('[data-league-mode-record="record_combo_inputs"]')) throw Error("combo on General");
+            $("game-plugin-settings-tabs").children[3].dispatch("click");
+            const recording = document.querySelector('[data-league-mode-record="record_combo_inputs"]');
+            const corner = document.querySelector('[data-combo-corner="top_right"]');
+            const budget = document.querySelector('[data-combo-decoders="3"]');
+            if (!recording.checked || !document.querySelector('[data-combo-corner="bottom_left"]').checked ||
+                !document.querySelector('[data-combo-decoders="1"]').checked) throw Error("combo defaults");
+            recording.checked = false;
+            recording.dispatch("change");
+            corner.checked = budget.checked = true;
+            corner.dispatch("change");
+            budget.dispatch("change");
+            $("game-plugin-settings-tabs").children[0].dispatch("click");
+            $("game-plugin-settings-tabs").children[3].dispatch("click");
+            if (!document.querySelector('[data-combo-corner="top_right"]').checked ||
+                !document.querySelector('[data-combo-decoders="3"]').checked ||
+                document.querySelector('[data-league-mode-record="record_combo_inputs"]').checked ||
+                settingsDraft.league.combo_decoders !== 3 || settingsDraft.league.record_replay) throw Error("combo draft");
             step = "league-match-events";
             // Click Match events tab via rendered tab button.
             $("game-plugin-settings-tabs").children[1].dispatch("click");
@@ -9120,7 +9139,7 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
         .to_std_string_escaped();
     assert_eq!(
         out,
-        r#"{"leagueTabIds":["general","match_events","timeline_markers"],"leagueReplayOff":true,"matchEventSections":["Your events","Team fights","Map events"],"subInputsDisabled":true,"osuTabIds":["general","osu_account","osu_plays"],"hasClearButton":false,"testCalledAfterFailedSave":false,"blankSecretSentAsNull":true,"bothDisabledInFlight":true,"osuStillPeppy":true,"cs2HasDetectedText":true,"visibleCs2Labels":["Use a different port","Reinstall","Choose CS2 folder...","Remove config"],"confirmPathShown":"C:\\CS2\\cfg\\gamestate_integration_clipline.cfg","confirmedInstall":true,"restartNoticeSet":true,"cancelledInstall":false,"browseCancelPlanned":false,"rebindNoticeOk":true,"enableOpenedCs2Setup":true,"tpTabIds":["general","options"],"tpConfig":{"show_banner":true,"level":"high","tag":"clutch"},"tpIndicatorsUpdated":true,"helpLinkInvoked":true}"#
+        r#"{"leagueTabIds":["general","match_events","timeline_markers","combo"],"leagueReplayOff":true,"matchEventSections":["Your events","Team fights","Map events"],"subInputsDisabled":true,"osuTabIds":["general","osu_account","osu_plays"],"hasClearButton":false,"testCalledAfterFailedSave":false,"blankSecretSentAsNull":true,"bothDisabledInFlight":true,"osuStillPeppy":true,"cs2HasDetectedText":true,"visibleCs2Labels":["Use a different port","Reinstall","Choose CS2 folder...","Remove config"],"confirmPathShown":"C:\\CS2\\cfg\\gamestate_integration_clipline.cfg","confirmedInstall":true,"restartNoticeSet":true,"cancelledInstall":false,"browseCancelPlanned":false,"rebindNoticeOk":true,"enableOpenedCs2Setup":true,"tpTabIds":["general","options"],"tpConfig":{"show_banner":true,"level":"high","tag":"clutch"},"tpIndicatorsUpdated":true,"helpLinkInvoked":true}"#
     );
 }
 

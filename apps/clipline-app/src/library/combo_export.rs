@@ -2,14 +2,20 @@
 //! verified FFmpeg runner, encoder probes and staging cleanup as group exports.
 use super::*;
 use crate::combo_frames::{write_overlay, Tiles};
+use crate::settings::league::ComboCorner;
 use clipline_events::LeagueInput;
 
-pub(super) fn burn(input: &Path, actions: &[LeagueInput], tiles: Tiles) -> Result<(), String> {
+pub(super) fn burn(
+    input: &Path,
+    actions: &[LeagueInput],
+    tiles: Tiles,
+    corner: ComboCorner,
+) -> Result<(), String> {
     let staging = compilation::CompilationTemps::create(input)?;
     let overlay = staging.0.join("combo.apng");
     let encoded = staging.0.join("render.mp4");
     let file = std::fs::File::create_new(&overlay).map_err(|e| e.to_string())?;
-    write_overlay(file, actions, tiles)?;
+    write_overlay(file, actions, tiles, corner.right())?;
     let ffmpeg = clipline_capture::ffmpeg::discover()
         .require("FFmpeg is required for combo burn-in")
         .map_err(|e| e.to_string())?;
@@ -24,7 +30,7 @@ pub(super) fn burn(input: &Path, actions: &[LeagueInput], tiles: Tiles) -> Resul
         encoders,
         "combo burn-in",
         || false,
-        |(encoder, backend)| render_args(input, &overlay, &encoded, encoder, *backend),
+        |(encoder, backend)| render_args(input, &overlay, &encoded, encoder, *backend, corner),
     )?;
     std::fs::rename(encoded, input).map_err(|e| format!("Save rendered trim: {e}"))
 }
@@ -35,8 +41,17 @@ fn render_args(
     output: &Path,
     encoder: &str,
     backend: EncoderBackend,
+    corner: ComboCorner,
 ) -> Vec<String> {
-    let filter = "[1:v][0:v]scale=w='min(rw*0.34,rh*0.72)':h=-2[strip];[0:v][strip]overlay=x=W*0.012:y=H*0.965-h[v]";
+    let x = if corner.right() {
+        "W*0.988-w"
+    } else {
+        "W*0.012"
+    };
+    let y = if corner.top() { "H*0.035" } else { "H*0.965-h" };
+    let filter = format!(
+        "[1:v][0:v]scale=w='min(rw*0.34,rh*0.72)':h=-2[strip];[0:v][strip]overlay=x={x}:y={y}[v]"
+    );
     let mut args = vec![
         "-hide_banner".into(),
         "-loglevel".into(),
@@ -50,7 +65,7 @@ fn render_args(
         "-i".into(),
         overlay.display().to_string(),
         "-filter_complex".into(),
-        filter.into(),
+        filter,
         "-map".into(),
         "[v]".into(),
         "-map".into(),
@@ -87,16 +102,23 @@ mod tests {
     #[test]
     #[ignore = "requires bundled FFmpeg and a working H.264 encoder"]
     fn combo_video_preserves_audio_and_burns_only_detected_casts() {
-        check_burn(false);
+        for corner in [
+            ComboCorner::BottomLeft,
+            ComboCorner::BottomRight,
+            ComboCorner::TopLeft,
+            ComboCorner::TopRight,
+        ] {
+            check_burn(false, corner);
+        }
     }
 
     #[test]
     #[ignore = "requires bundled FFmpeg and a working H.264 encoder"]
     fn combo_video_missing_artwork_rolls_back_the_trim() {
-        check_burn(true);
+        check_burn(true, ComboCorner::BottomLeft);
     }
 
-    fn check_burn(missing_art: bool) {
+    fn check_burn(missing_art: bool, corner: ComboCorner) {
         let dir = TestDir::new("clipline-library", "combo-video");
         let input = dir.path().join("clip.mp4");
         let ffmpeg = clipline_capture::ffmpeg::locate().unwrap();
@@ -157,7 +179,7 @@ mod tests {
             true,
             None,
             dir.path(),
-            Some(if missing_art { Tiles::new() } else { tiles }),
+            Some((if missing_art { Tiles::new() } else { tiles }, corner)),
         );
         if missing_art {
             assert!(result.err().unwrap().contains("Missing combo artwork"));
@@ -173,6 +195,12 @@ mod tests {
             2
         );
         let sample = dir.path().join("sample.raw");
+        let (x, inside, outside) = if corner.right() {
+            (888, 30, 5)
+        } else {
+            (36, 0, 60)
+        };
+        let y = if corner.top() { 12 } else { 456 };
         let probe = |time: &str| {
             run(
                 &[
@@ -183,7 +211,7 @@ mod tests {
                     "-frames:v",
                     "1",
                     "-vf",
-                    "crop=64:40:36:456,format=gray",
+                    &format!("crop=64:40:{x}:{y},format=gray"),
                     "-f",
                     "rawvideo",
                 ],
@@ -191,7 +219,7 @@ mod tests {
             );
             let bytes = std::fs::read(&sample).unwrap();
             assert_eq!(bytes.len(), 64 * 40);
-            assert!(bytes[32 * 64 + 60] < 64, "duplicate icon at {time}");
+            assert!(bytes[32 * 64 + outside] < 64, "duplicate icon at {time}");
             bytes
         };
         let edge = |pixels: &[u8]| {
@@ -199,7 +227,7 @@ mod tests {
                 .as_chunks::<64>()
                 .0
                 .iter()
-                .position(|row| row[0] > 128)
+                .position(|row| row[inside] > 128)
                 .unwrap()
         };
         let start = "0.8";
@@ -209,7 +237,7 @@ mod tests {
         let arriving = probe(start);
         let halfway = probe(rise);
         let dimmed = probe(fade);
-        let level = |pixels: &[u8]| pixels[32 * 64];
+        let level = |pixels: &[u8]| pixels[32 * 64 + inside];
         assert!(level(&probe("0.2")) < 30);
         assert!(level(&probe("0.6")) < 30);
         assert!(

@@ -1357,15 +1357,6 @@ const LEAGUE_PROFILE_MANIFEST_JSON: &str = r#"{
             ]
           },
           {
-            "type": "checkbox_group",
-            "id": "league_combo_inputs",
-            "label": "Combo strip",
-            "description": "Save ability, summoner spell, item and trinket inputs in local clips while League is focused. Clipline detects League bindings automatically. During playback, Combo uses visible cooldowns to estimate when abilities fired. Chat filtering is best effort.",
-            "items": [
-              { "binding": "league.record_combo_inputs", "label": "Record combo inputs" }
-            ]
-          },
-          {
             "type": "toggle",
             "id": "review_master",
             "binding": "review.enabled",
@@ -1437,6 +1428,21 @@ const LEAGUE_PROFILE_MANIFEST_JSON: &str = r#"{
                   { "binding": "review.timeline_markers.turrets", "label": "Structures" }
                 ]
               }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "combo",
+        "label": "Combo",
+        "controls": [
+          {
+            "type": "checkbox_group",
+            "id": "league_combo_inputs",
+            "label": "Combo strip",
+            "description": "Save ability, spell, item and trinket inputs locally while League is focused. Clipline detects bindings automatically and uses the HUD to estimate casts. Chat filtering is best effort.",
+            "items": [
+              { "binding": "league.record_combo_inputs", "label": "Record combo inputs" }
             ]
           }
         ]

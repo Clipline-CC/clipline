@@ -13,12 +13,12 @@ const press = (t_s, action = "q") => ({t_s, action});
 const local = (inputs, path = "local.mp4") => ({path, markers: {league_inputs: inputs}, duration_s: 120});
 
 function player() {
-  const elements = new Map(), requests = [], exports = [], drawn = [];
+  const elements = new Map(), requests = [], exports = [], drawn = [], positions = [];
   function element(id) {
     const listeners = {};
     const ctx = new Proxy({
-      clearRect() { drawn.length = 0; },
-      drawImage(canvas) { if (id === "combo-strip") drawn.push(canvas.badge); },
+      clearRect() { drawn.length = positions.length = 0; },
+      drawImage(canvas, ...args) { if (id === "combo-strip") { drawn.push(canvas.badge); positions.push(args[4]); } },
       fillText(text) { el.badge = text; },
       getImageData() { return {data: [42]}; },
     }, {get: (o, key) => o[key] ?? (() => {})});
@@ -56,7 +56,7 @@ function player() {
   };
   vm.runInNewContext(scripts, env);
   return {
-    $, requests, exports, mode: $("show-combo"), burn: $("burn-combo"), core: env.core,
+    $, requests, exports, positions, video: env.video, corner: value => env.combo.setCorner(value), mode: $("show-combo"), burn: $("burn-combo"), core: env.core,
     visible: () => $("combo-strip").hidden ? [] : [...drawn],
     open(clip, t = 0) { time = t; env.currentClip = clip; env.combo.open(clip); },
     seek(t) { time = t; env.combo.paint(t); },
@@ -69,6 +69,26 @@ function player() {
     export: (button = $("export-clip")) => env.exportRangeAsClip(0, 5, {button}),
   };
 }
+
+test("corners anchor visible icons inside letterboxing without reversing the sequence", () => {
+  const p = player();
+  Object.assign(p.video, {videoWidth: 1600, videoHeight: 900, clientWidth: 800, clientHeight: 600});
+  const clip = local([press(1), press(1.1, "w")]);
+  p.open({path: clip.path, has_combo: true}, 1.6);
+  p.update(clip, {0:{calibrated:true, casts:clip.markers.league_inputs}});
+  for (const corner of ["top_right", "bottom_right", "top_left", "bottom_left"]) {
+    p.corner(corner);
+    const right = corner.endsWith("right"), top = corner.startsWith("top");
+    const style = p.$("combo-strip").style;
+    assert.equal(style[right ? "right" : "left"], "9.6px");
+    assert.equal(style[right ? "left" : "right"], "");
+    assert.equal(style[top ? "top" : "bottom"], "90.75px");
+    assert.equal(style[top ? "bottom" : "top"], "");
+    assert.deepEqual(p.visible(), ["Q","W"]);
+    assert.deepEqual(p.positions, right ? [401,480] : [17,96]);
+  }
+  assert.equal(p.requests.length, 0);
+});
 
 test("a restored clip can seek between saved blocks without a decoder request", () => {
   const p = player();

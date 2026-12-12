@@ -14,6 +14,11 @@ pub async fn export_clip<R: Runtime>(
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<ExportedClipInfo, String> {
     let media_dir = settings.media_dir();
+    let combo = combo_tiles.map(|tiles| {
+        let runtime = app.state::<crate::app::RuntimeState>();
+        let inner = runtime.0.lock().unwrap_or_else(|e| e.into_inner());
+        (tiles, inner.settings.league.combo_corner)
+    });
     tauri::async_runtime::spawn_blocking(move || {
         let scope_root = clips_dir(&media_dir)?;
         let source = validate_clip_path_in_root(&scope_root, &path)?;
@@ -25,7 +30,7 @@ pub async fn export_clip<R: Runtime>(
             include_markers.unwrap_or(true),
             group,
             &scope_root,
-            combo_tiles,
+            combo,
         )?;
         allow_local_clip_asset(&app, &scope_root, Path::new(&exported.path))?;
         if let (Some(markers), Some(cache)) = (
@@ -50,7 +55,7 @@ pub(crate) fn export_clip_file(
     include_markers: bool,
     group: Option<String>,
     media_root: &Path,
-    combo: Option<crate::combo_frames::Tiles>,
+    combo: Option<(crate::combo_frames::Tiles, crate::settings::league::ComboCorner)>,
 ) -> Result<ExportedClipInfo, String> {
     let tmp = unique_temp_export_path(&source)?;
     let info = match trim_keyframe_aligned_file(&source, &tmp, start_s, end_s) {
@@ -69,9 +74,9 @@ pub(crate) fn export_clip_file(
             info.aligned_end_s,
             include_markers,
         )?;
-        if let Some(tiles) = combo {
+        if let Some((tiles, corner)) = combo {
             let actions = casts::for_trim(&source, info.aligned_start_s, info.aligned_end_s)?;
-            combo_export::burn(&tmp, &actions, tiles)?;
+            combo_export::burn(&tmp, &actions, tiles, corner)?;
             if let Some(m) = &mut markers {
                 m.league_inputs.clear();
             }
@@ -365,7 +370,7 @@ mod tests {
         std::fs::write(&source, &bytes).unwrap();
         let result = export_clip_file(
             source.clone(), 0., 0.5, None, true, None, dir.path(),
-            Some(HashMap::new()),
+            Some((HashMap::new(), Default::default())),
         );
         assert!(result.err().unwrap().contains("No casts detected"));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

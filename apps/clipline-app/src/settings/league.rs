@@ -11,11 +11,39 @@ fn record_default() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ComboCorner {
+    TopLeft,
+    TopRight,
+    #[default]
+    BottomLeft,
+    BottomRight,
+}
+
+impl ComboCorner {
+    pub(crate) fn right(self) -> bool {
+        matches!(self, Self::TopRight | Self::BottomRight)
+    }
+
+    pub(crate) fn top(self) -> bool {
+        matches!(self, Self::TopLeft | Self::TopRight)
+    }
+}
+
+fn single_decoder() -> u8 {
+    1
+}
+
 /// Categories and combo recording default on unless explicitly disabled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeagueModeSettings {
     #[serde(default = "record_default")]
     pub record_combo_inputs: bool,
+    #[serde(default)]
+    pub combo_corner: ComboCorner,
+    #[serde(default = "single_decoder")]
+    pub combo_decoders: u8,
     /// Omitted actions follow League's bindings. Overrides never enable recording.
     #[serde(default)]
     pub combo_overrides: clipline_lol::bindings::Overrides,
@@ -44,6 +72,8 @@ impl Default for LeagueModeSettings {
     fn default() -> Self {
         Self {
             record_combo_inputs: true,
+            combo_corner: ComboCorner::default(),
+            combo_decoders: single_decoder(),
             combo_overrides: Default::default(),
             record_ranked_solo_duo: true,
             record_ranked_flex: true,
@@ -106,6 +136,8 @@ mod tests {
     #[test]
     fn partial_settings_enable_combo_recording_by_default() {
         let league: LeagueModeSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(league.combo_corner, super::ComboCorner::BottomLeft);
+        assert_eq!(league.combo_decoders, 1);
         assert!(league.record_combo_inputs);
         assert!(LeagueModeSettings::default().record_combo_inputs);
     }
@@ -125,6 +157,8 @@ mod tests {
         let path = dir.path().join("settings.json");
         let mut settings = AppSettings::default();
         settings.league.record_combo_inputs = false;
+        settings.league.combo_corner = super::ComboCorner::TopRight;
+        settings.league.combo_decoders = 3;
         settings.league.combo_overrides = Overrides::from([
             ("q".into(), "Q, Ctrl+Shift+M4".into()),
             ("vision".into(), "off".into()),
@@ -137,6 +171,15 @@ mod tests {
         let options = loaded.to_service_options(None).unwrap();
         assert!(!options.record_combo_inputs);
         assert_eq!(options.combo_overrides, settings.league.combo_overrides);
+    }
+
+    #[test]
+    fn invalid_worker_budgets_are_rejected() {
+        for count in [0, 5, u8::MAX] {
+            let mut settings = AppSettings::default();
+            settings.league.combo_decoders = count;
+            assert!(settings.validate().is_err());
+        }
     }
 
     #[test]

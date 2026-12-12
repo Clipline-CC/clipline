@@ -620,12 +620,58 @@ function renderDeclarativeCheckboxGroup(plugin, control, settings) {
       section.appendChild(renderBoundCheckbox(plugin, item.binding, item.label, settings));
     }
   }
-  if (hasLeagueComboInputs(control)) section.appendChild(renderLeagueComboOverrides());
+  if (hasLeagueComboInputs(control)) {
+    section.append(
+      leagueComboChoices("Display corner", "combo_corner", [
+        ["top_left", "Top left"], ["top_right", "Top right"],
+        ["bottom_left", "Bottom left"], ["bottom_right", "Bottom right"],
+      ], "Applies to playback and clips exported with Burn in combo."),
+      leagueComboChoices("Background analysis", "combo_decoders", [
+        [1, "Low · 1"], [2, "Balanced · 2"], [3, "Fast · 3"], [4, "Max · 4"],
+      ], "More parallel decoders use more CPU. Analysis pauses during games and full-session recording."),
+      renderLeagueComboOverrides(),
+    );
+  }
   return section;
 }
 
 function hasLeagueComboInputs(control) {
   return Array.isArray(control?.items) && control.items.some((item) => item?.binding === "league.record_combo_inputs");
+}
+
+function leagueComboChoices(title, key, options, description) {
+  const group = document.createElement("fieldset");
+  group.className = "league-combo-choices " + key;
+  const legend = document.createElement("legend");
+  legend.textContent = title;
+  const controls = document.createElement("div");
+  const hint = document.createElement("div");
+  hint.className = "hint";
+  hint.textContent = description;
+  hint.id = "league-" + key + "-hint";
+  group.setAttribute("aria-describedby", hint.id);
+  const selected = leagueModeSettings?.[key] ?? defaultLeagueModeSettings()[key];
+  for (const [value, text] of options) {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = "league-" + key;
+    input.value = String(value);
+    input.checked = selected === value;
+    if (key === "combo_corner") input.dataset.comboCorner = String(value);
+    else input.dataset.comboDecoders = String(value);
+    input.addEventListener("change", () => {
+      if (!input.checked) return;
+      leagueModeSettings = { ...leagueModeSettings, [key]: value };
+      syncSettingsDraftFromForm();
+    });
+    const caption = document.createElement("span");
+    caption.textContent = text;
+    label.append(input, caption);
+    controls.appendChild(label);
+  }
+  group.append(legend, controls, hint);
+  return group;
 }
 
 function renderLeagueComboOverrides() {
@@ -1320,7 +1366,7 @@ function renderGamePlugins() {
     if (gamePluginSettingsTabDescriptors(plugin).some((tab) =>
       Array.isArray(tab.controls) && tab.controls.some(hasLeagueComboInputs)
     )) {
-      row.dataset.settingsKey += " league.record_combo_inputs league.combo_overrides";
+      row.dataset.settingsKey += " league.record_combo_inputs league.combo_overrides league.combo_corner league.combo_decoders";
     }
 
     const enabled = document.createElement("label");

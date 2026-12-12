@@ -190,6 +190,7 @@ pub(crate) fn write_overlay(
     out: impl Write,
     inputs: &[LeagueInput],
     tiles: Tiles,
+    right: bool,
 ) -> Result<(), String> {
     let frames = samples(inputs)?;
     if tiles.len() > 64 {
@@ -240,11 +241,23 @@ pub(crate) fn write_overlay(
         let canvas = &mut pixels[..width * SIZE * 4];
         canvas.fill(0);
         let visible = &inputs[frame.range.clone()];
+        // Align the visible sequence, not just its transparent six-slot canvas.
+        // A shrinking sequence still clears the old slots on the outside.
+        let patch_x = if right {
+            WIDTH - width
+        } else {
+            frame.skip * SIZE
+        };
+        let inset = if right {
+            width - (visible.len() - frame.skip) * SIZE
+        } else {
+            0
+        };
         let alpha = visible.last().map_or(0.0, |last| {
             ((HOLD_MS - (frame.at - at_ms(last))) as f64 / FADE_MS as f64).clamp(0., 1.)
         });
         for (index, &(key, tile)) in tiles[frame.range].iter().enumerate().skip(frame.skip) {
-            let offset = (index - frame.skip) * SIZE * 4;
+            let offset = (inset + (index - frame.skip) * SIZE) * 4;
             let cut = if index == 0 { 17 } else { 0 };
             let age = frame.at - at_ms(&visible[index]);
             let target = &mut canvas[offset..];
@@ -271,7 +284,7 @@ pub(crate) fn write_overlay(
             .set_frame_dimension(width as u32, SIZE as u32)
             .map_err(failed)?;
         writer
-            .set_frame_position((frame.skip * SIZE) as u32, 0)
+            .set_frame_position(patch_x as u32, 0)
             .map_err(failed)?;
         writer
             .set_frame_delay(frame.duration, 1000)
@@ -378,15 +391,34 @@ mod tests {
     fn bad_tiles_are_rejected_before_any_bytes_are_written() {
         let mut out = Vec::new();
         for encoded in ["bad".to_string(), "!".repeat(BYTES / 3 * 4)] {
-            assert!(
-                write_overlay(&mut out, &[q(0.)], HashMap::from([("q".into(), encoded)])).is_err()
-            );
+            assert!(write_overlay(
+                &mut out,
+                &[q(0.)],
+                HashMap::from([("q".into(), encoded)]),
+                false
+            )
+            .is_err());
         }
         assert!(out.is_empty());
     }
 
     // Sample the actual encoded overlay, using its APNG delays as FFmpeg does.
     fn sample(inputs: &[LeagueInput], times: &[u32]) -> Vec<[u8; 5]> {
+        sample_side(inputs, times, false)
+    }
+
+    #[test]
+    fn right_anchor_clears_old_icons_and_keeps_the_latest_at_the_edge() {
+        let p = sample_side(&[q(0.), q(0.4), q(2.4)], &[200, 600, 2600, 4450], true);
+        assert_eq!(p[0][0], 200);
+        assert_eq!(p[0][4], 0);
+        assert_eq!(p[1][4], 200);
+        assert_eq!(p[2][0], 200);
+        assert_eq!(p[2][4], 0);
+        assert_eq!(p[3], [0; 5]);
+    }
+
+    fn sample_side(inputs: &[LeagueInput], times: &[u32], right: bool) -> Vec<[u8; 5]> {
         let mut bytes = Vec::new();
         let mut tile = vec![255; BYTES];
         for pixel in tile.as_chunks_mut::<4>().0 {
@@ -396,6 +428,7 @@ mod tests {
             &mut bytes,
             inputs,
             HashMap::from([("q".into(), STANDARD.encode(tile))]),
+            right,
         )
         .unwrap();
         let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
@@ -419,8 +452,17 @@ mod tests {
                     assert_ne!(control.delay_num, 0);
                     end += u32::from(control.delay_num);
                 }
-                let alpha = |x: usize, y: usize| pixels[4 * (y * WIDTH + x) + 3];
-                assert_eq!(alpha(0, 30), 0, "leading chevron");
+                let alpha = |x: usize, y: usize| {
+                    let x = if right {
+                        WIDTH - (1 + x / SIZE) * SIZE + x % SIZE
+                    } else {
+                        x
+                    };
+                    pixels[4 * (y * WIDTH + x) + 3]
+                };
+                if !right {
+                    assert_eq!(alpha(0, 30), 0, "leading chevron");
+                }
                 [
                     alpha(20, 0),
                     alpha(20, 2),
@@ -465,6 +507,7 @@ mod tests {
             &mut bytes,
             &[q(0.), q(0.6)],
             HashMap::from([("q".into(), STANDARD.encode(vec![255; BYTES]))]),
+            false,
         )
         .unwrap();
         let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))

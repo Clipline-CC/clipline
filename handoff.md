@@ -28,8 +28,13 @@
   icons visible at a trim boundary and their remaining lifetimes. Refresh `ui/league-spells.js` from
   Data Dragon championFull spell filenames when updating the League manifest.
 - Saved recordings and library scans queue combo analysis, with priority
-  for the opened clip. One worker pauses between sections for active games
-  or full-session recording. The title bar reports completed candidate
+  for the opened clip. League → Combo holds input recording, key overrides,
+  display corner and local background analysis. Low (default) decodes one
+  section at a time. Balanced, Fast and Max run up to 2, 3 and 4 decoders
+  respectively and share a stream across pairs of adjacent missing sections.
+  Each detector still sees its own pre-roll. One coordinator saves results,
+  cancels interrupted work and resumes from completed sections on speed changes,
+  active games or full-session recording. The title bar reports completed candidate
   sections for the current clip. Closing to tray leaves the worker running.
 - Each combo job or trim discovers FFmpeg on the first cache miss. Every
   child still uses `spawn_verified`. Dev builds optimize SHA-256 because
@@ -39,7 +44,8 @@
   To compare cold analysis against a prepared recording on Windows, set
   `CLIPLINE_TEST_LEAGUE_VIDEO`, clear any FFmpeg override and run
   `cargo test -p clipline-app --bin clipline-app benchmark_local_combo -- --ignored --nocapture`
-  in isolation. This installs the app launch policy and leaves checkpoints intact.
+  in isolation. Set `CLIPLINE_TEST_DECODERS` to 1–4 to benchmark a preset.
+  This uses the app launch policy and temporary checkpoints.
 - Bump `VERSION` in `src/library/casts/store.rs` when detection changes.
   `%LOCALAPPDATA%/Clipline/combo-analysis` holds atomic checkpoints keyed
   by canonical clip path and fingerprinted by video metadata, champion
@@ -54,8 +60,9 @@
   Unchecking it hides the strip and disables burn-in. Raw attempts are never
   displayed or burned into video. Review prioritizes the playhead in 12-second
   blocks. Preview and export share a 64-block in-memory cache keyed by video
-  path, size and timestamps, block, detector profile and exact inputs. Two decoders at most
-  can analyze blocks at once. Verified FFmpeg provides the bottom of the frame at 60 Hz.
+  path, size and timestamps, block, detector profile and exact inputs. Preview and export share two foreground decoders.
+  The saved corner anchors the visible icons in playback and burn-in, with
+  chronological order preserved on both sides. Verified FFmpeg provides the bottom of the frame at 60 Hz.
   When spell highlights or level-up arrows obscure the rail, the detector
   checks the summoner dividers and panel contrast to locate the HUD.
   Paired cyan borders inside a glowing ability can replace missing dark

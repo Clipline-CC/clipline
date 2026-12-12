@@ -280,13 +280,21 @@ pub(crate) fn wait_for_frame_extraction(
     child: &mut Child,
     timeout: Duration,
 ) -> io::Result<FrameWait> {
+    wait_for_frame_extraction_until(child, timeout, || false)
+}
+
+pub(crate) fn wait_for_frame_extraction_until(
+    child: &mut Child,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<FrameWait> {
     let deadline = Instant::now()
         .checked_add(timeout)
         .unwrap_or_else(Instant::now);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(FrameWait::Exited(status)),
-            Ok(None) if Instant::now() < deadline => {
+            Ok(None) if !cancelled() && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(25));
             }
             Ok(None) => {

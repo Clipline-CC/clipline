@@ -5,6 +5,12 @@ use crate::league_combo::hud::{
     Analysis, Detector, Profile, BLOCK, CONFIRM_FRAMES, FPS, FRAME_BYTES,
 };
 use clipline_events::LeagueInput;
+use std::sync::atomic::AtomicBool;
+
+#[path = "casts/decode.rs"]
+mod decode;
+#[path = "casts/pool.rs"]
+mod pool;
 
 #[path = "casts/store.rs"]
 mod store;
@@ -168,7 +174,7 @@ fn block_inputs(inputs: &[LeagueInput], seek: f64, end: f64, profile: Profile) -
 // sidecar edit (for example, changing the audio mix) does not.
 const CACHE_BLOCKS: usize = 64;
 
-#[derive(PartialEq, serde::Serialize)]
+#[derive(Clone, PartialEq, serde::Serialize)]
 struct VideoStamp {
     size: u64,
     modified: std::time::SystemTime,
@@ -196,7 +202,7 @@ struct CachedBlock {
 #[derive(Default)]
 struct AnalysisCache {
     entries: Mutex<std::collections::VecDeque<CachedBlock>>,
-    decoders: [Mutex<()>; 2],
+    decoders: [Mutex<()>; 32],
 }
 
 impl AnalysisCache {
@@ -225,44 +231,84 @@ impl AnalysisCache {
     fn resolve(
         &self,
         path: &Path,
-        block: u32,
-        inputs: &[LeagueInput],
+        sections: &[Section<'_>],
         profile: Profile,
-        decode: impl FnOnce() -> Result<Analysis, String>,
-    ) -> Result<Analysis, String> {
-        // A cache hit never waits for another block to finish decoding.
-        if let Some(hit) = stamp(path).and_then(|v| self.lookup(path, block, inputs, profile, &v)) {
-            return Ok(hit);
+        decode: impl FnOnce(&[Section<'_>]) -> Result<Vec<Analysis>, String>,
+    ) -> Result<Vec<Analysis>, String> {
+        let lookup =
+            |s: &Section<'_>, v: &VideoStamp| self.lookup(path, s.block, s.inputs, profile, v);
+        if let Some(hits) = stamp(path).and_then(|v| {
+            sections
+                .iter()
+                .map(|s| lookup(s, &v))
+                .collect::<Option<Vec<_>>>()
+        }) {
+            return Ok(hits);
         }
-        // Adjacent blocks can decode concurrently. Preview and export requests
-        // for the same block serialize, then recheck before starting FFmpeg.
-        let _permit = self.decoders[block as usize % 2]
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if inputs.len() > 256 || inputs.iter().any(|i| i.binding.len() > 128) {
-            return decode();
-        }
+        // Always lock in stripe order, including pairs spanning the wraparound.
+        // A foreground miss joins in-flight work on the very same section.
+        let mut lanes: Vec<_> = sections
+            .iter()
+            .map(|s| s.block as usize % self.decoders.len())
+            .collect();
+        lanes.sort_unstable();
+        lanes.dedup();
+        let _permits: Vec<_> = lanes
+            .into_iter()
+            .map(|lane| {
+                self.decoders[lane]
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+            })
+            .collect();
         let Some(video) = stamp(path) else {
-            return decode();
+            return decode(sections);
         };
-        if let Some(hit) = self.lookup(path, block, inputs, profile, &video) {
-            return Ok(hit);
+        let mut results: Vec<_> = sections.iter().map(|s| lookup(s, &video)).collect();
+        let missing: Vec<_> = sections
+            .iter()
+            .zip(&results)
+            .filter_map(|(s, hit)| hit.is_none().then_some(*s))
+            .collect();
+        if !missing.is_empty() {
+            let fresh = decode(&missing)?;
+            if fresh.len() != missing.len() {
+                return Err("Incomplete combo analysis.".into());
+            }
+            if stamp(path).as_ref() == Some(&video) {
+                let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+                for (section, analysis) in missing.iter().zip(&fresh) {
+                    if section.inputs.len() > 256
+                        || section.inputs.iter().any(|i| i.binding.len() > 128)
+                    {
+                        continue;
+                    }
+                    entries.push_front(CachedBlock {
+                        path: path.to_owned(),
+                        video: video.clone(),
+                        profile,
+                        block: section.block,
+                        inputs: section.inputs.to_vec(),
+                        analysis: analysis.clone(),
+                    });
+                }
+                entries.truncate(CACHE_BLOCKS);
+            }
+            for (slot, result) in results.iter_mut().filter(|r| r.is_none()).zip(fresh) {
+                *slot = Some(result);
+            }
         }
-        let analysis = decode()?;
-        if stamp(path).as_ref() == Some(&video) {
-            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            entries.push_front(CachedBlock {
-                path: path.to_owned(),
-                video,
-                profile,
-                block,
-                inputs: inputs.to_vec(),
-                analysis: analysis.clone(),
-            });
-            entries.truncate(CACHE_BLOCKS);
-        }
-        Ok(analysis)
+        results
+            .into_iter()
+            .collect::<Option<_>>()
+            .ok_or_else(|| "Incomplete combo analysis.".into())
     }
+}
+
+#[derive(Clone, Copy)]
+struct Section<'a> {
+    block: u32,
+    inputs: &'a [LeagueInput],
 }
 
 // Discover only on the first cache miss of a background job or trim.
@@ -285,40 +331,66 @@ impl<'a> Scan<'a> {
     }
 
     fn analyze(&self, block: u32) -> Result<Analysis, String> {
-        let (clip, inputs, profile) = (self.clip, self.inputs, self.profile);
+        let (inputs, profile) = (self.inputs, self.profile);
         if block >= 86400 / BLOCK {
             return Err("Invalid combo time range.".into());
         }
-        let start = f64::from(block * BLOCK);
-        let end = start + f64::from(BLOCK);
+
         if !has_candidates(inputs, block, profile) {
             return Ok(Analysis {
                 calibrated: true,
                 ..Default::default()
             });
         }
-        let seek = profile.seek(start);
-        let relevant = block_inputs(inputs, seek, end, profile);
+        self.group(&[block], None)
+            .map(|mut results| results.remove(0))
+    }
+
+    fn group(&self, blocks: &[u32], stop: Option<&AtomicBool>) -> Result<Vec<Analysis>, String> {
+        let sections: Vec<_> = blocks
+            .iter()
+            .map(|&block| {
+                let start = f64::from(block * BLOCK);
+                Section {
+                    block,
+                    inputs: block_inputs(
+                        self.inputs,
+                        self.profile.seek(start),
+                        start + f64::from(BLOCK),
+                        self.profile,
+                    ),
+                }
+            })
+            .collect();
         static CACHE: OnceLock<AnalysisCache> = OnceLock::new();
         CACHE
             .get_or_init(Default::default)
-            .resolve(clip, block, relevant, profile, || {
+            .resolve(self.clip, &sections, self.profile, |missing| {
+                // Keep the two foreground lanes bounded independently of the
+                // background preset. Cache hits never acquire a decoder.
+                static FOREGROUND: [Mutex<()>; 2] = [Mutex::new(()), Mutex::new(())];
+                static NEVER_STOP: AtomicBool = AtomicBool::new(false);
+                let _foreground = stop.is_none().then(|| {
+                    FOREGROUND[missing[0].block as usize % 2]
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                });
+                let stop = stop.unwrap_or(&NEVER_STOP);
+                if stop.load(Ordering::Relaxed) {
+                    return Err("Combo analysis interrupted.".into());
+                }
                 let ffmpeg = self.ffmpeg.get_or_init(|| {
                     clipline_capture::ffmpeg::discover()
                         .require("FFmpeg is needed to detect casts")
                         .map_err(|e| e.to_string())
                 });
-                let ffmpeg = ffmpeg.as_ref().map_err(String::clone)?;
-                let (limit, full) = frame_limits(seek, end, relevant, profile);
-                let decode =
-                    |frames| decode_block(ffmpeg, clip, block, seek, frames, relevant, profile);
-                let result = decode(limit)?;
-                if !result.calibrated && limit < full {
-                    // The HUD can first become visible during the idle tail.
-                    // Keep the same "HUD unclear" decision as a full decode.
-                    return decode(full);
-                }
-                Ok(result)
+                decode::sections(
+                    ffmpeg.as_ref().map_err(String::clone)?,
+                    self.clip,
+                    missing,
+                    self.profile,
+                    stop,
+                )
             })
     }
 }
@@ -354,91 +426,6 @@ fn frame_limits(seek: f64, end: f64, relevant: &[LeagueInput], profile: Profile)
         .max()
         .unwrap_or(full);
     (limit.min(full), full)
-}
-
-fn decode_block(
-    ffmpeg: &Path,
-    clip: &Path,
-    block: u32,
-    seek: f64,
-    frames: usize,
-    relevant: &[LeagueInput],
-    profile: Profile,
-) -> Result<Analysis, String> {
-    let mut command = Command::new(ffmpeg);
-    suppress_console(&mut command);
-    let filter = format!(
-        "fps={FPS}:start_time=0,crop=trunc(ih*4/9)*2:trunc(ih/10)*2:(iw-ow)/2:ih-oh,\
-         scale=480:108:flags=area,format=rgb24"
-    );
-    command
-        .args([
-            "-v",
-            "error",
-            "-nostdin",
-            "-ss",
-            &seek.to_string(),
-            "-threads",
-            "3",
-            "-i",
-        ])
-        .arg(clip)
-        .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-filter_threads", "1"])
-        .args([
-            "-vf",
-            &filter,
-            "-frames:v",
-            &frames.to_string(),
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child =
-        clipline_capture::ffmpeg::spawn_verified(&mut command).map_err(|e| e.to_string())?;
-    let stdout = child.stdout.take().expect("piped video output");
-    std::thread::scope(|scope| {
-        let reader = std::thread::Builder::new()
-            .name("clipline-hud".into())
-            .spawn_scoped(scope, move || {
-                read_frames(stdout, block, relevant, frames, profile)
-            })
-            .map_err(|e| {
-                let _ = child.kill();
-                let _ = child.wait();
-                e.to_string()
-            })?;
-        let status = crate::poster::wait_for_frame_extraction(&mut child, Duration::from_secs(30));
-        let result = reader.join().map_err(|_| "Combo analysis interrupted.")?;
-        match status.map_err(|e| e.to_string())? {
-            crate::poster::FrameWait::Exited(s) if s.success() => result,
-            crate::poster::FrameWait::Exited(_) => Err("Could not decode the League HUD.".into()),
-            crate::poster::FrameWait::TimedOut => Err("League HUD analysis timed out.".into()),
-        }
-    })
-}
-
-fn read_frames(
-    mut stream: impl Read,
-    block: u32,
-    inputs: &[LeagueInput],
-    limit: usize,
-    profile: Profile,
-) -> Result<Analysis, String> {
-    let mut detector = Detector::new(block, inputs, profile);
-    let mut frame = vec![0; FRAME_BYTES];
-    for _ in 0..limit {
-        if stream.read(&mut frame[..1]).map_err(|e| e.to_string())? == 0 {
-            break;
-        }
-        stream
-            .read_exact(&mut frame[1..])
-            .map_err(|_| "Incomplete HUD frame.")?;
-        detector.observe(&frame);
-    }
-    Ok(detector.finish())
 }
 
 #[cfg(test)]
@@ -491,10 +478,18 @@ mod tests {
                 scope.spawn(|| {
                     start.wait();
                     cache
-                        .resolve(&path, 1, &[], Profile::Standard, || {
-                            calls.fetch_add(1, Ordering::SeqCst);
-                            Ok(Analysis::default())
-                        })
+                        .resolve(
+                            &path,
+                            &[Section {
+                                block: 1,
+                                inputs: &[],
+                            }],
+                            Profile::Standard,
+                            |_| {
+                                calls.fetch_add(1, Ordering::SeqCst);
+                                Ok(vec![Analysis::default()])
+                            },
+                        )
                         .unwrap();
                 });
             }
@@ -510,10 +505,15 @@ mod tests {
         calls: &mut u32,
     ) {
         cache
-            .resolve(path, block, inputs, Profile::Standard, || {
-                *calls += 1;
-                Ok(Analysis::default())
-            })
+            .resolve(
+                path,
+                &[Section { block, inputs }],
+                Profile::Standard,
+                |_| {
+                    *calls += 1;
+                    Ok(vec![Analysis::default()])
+                },
+            )
             .unwrap();
     }
 
@@ -549,17 +549,33 @@ mod tests {
         std::fs::write(&path, [0]).unwrap();
         let cache = AnalysisCache::default();
         cache
-            .resolve(&path, 1, &[], Profile::Standard, || Ok(Analysis::default()))
+            .resolve(
+                &path,
+                &[Section {
+                    block: 1,
+                    inputs: &[],
+                }],
+                Profile::Standard,
+                |_| Ok(vec![Analysis::default()]),
+            )
             .unwrap();
         let result = cache
-            .resolve(&path, 1, &[], Profile::Neeko, || {
-                Ok(Analysis {
-                    calibrated: true,
-                    casts: vec![],
-                })
-            })
+            .resolve(
+                &path,
+                &[Section {
+                    block: 1,
+                    inputs: &[],
+                }],
+                Profile::Neeko,
+                |_| {
+                    Ok(vec![Analysis {
+                        calibrated: true,
+                        casts: vec![],
+                    }])
+                },
+            )
             .unwrap();
-        assert!(result.calibrated);
+        assert!(result[0].calibrated);
     }
 
     #[test]
@@ -569,7 +585,15 @@ mod tests {
         std::fs::write(&path, [0]).unwrap();
         let cache = AnalysisCache::default();
         assert!(cache
-            .resolve(&path, 0, &[], Profile::Standard, || Err("failure".into()))
+            .resolve(
+                &path,
+                &[Section {
+                    block: 0,
+                    inputs: &[]
+                }],
+                Profile::Standard,
+                |_| Err("failure".into())
+            )
             .is_err());
         let mut calls = 0;
         for i in 0..=CACHE_BLOCKS {
@@ -577,6 +601,41 @@ mod tests {
         }
         cached_count(&cache, &path, 0, &[], &mut calls);
         assert_eq!(calls as usize, CACHE_BLOCKS + 2);
+    }
+
+    #[test]
+    fn paired_decode_skips_a_cached_neighbor_across_lock_wraparound() {
+        let dir = clipline_test_utils::TestDir::new("clipline-library", "cast-pair");
+        let path = dir.path().join("video.mp4");
+        std::fs::write(&path, [0]).unwrap();
+        let cache = AnalysisCache::default();
+        let pair = [
+            Section {
+                block: 31,
+                inputs: &[],
+            },
+            Section {
+                block: 32,
+                inputs: &[],
+            },
+        ];
+        cache
+            .resolve(&path, &pair[1..], Profile::Standard, |_| {
+                Ok(vec![Analysis {
+                    calibrated: true,
+                    casts: vec![],
+                }])
+            })
+            .unwrap();
+        let result = cache
+            .resolve(&path, &pair, Profile::Standard, |missing| {
+                assert_eq!(missing.len(), 1);
+                assert_eq!(missing[0].block, 31);
+                Ok(vec![Analysis::default()])
+            })
+            .unwrap();
+        assert!(!result[0].calibrated);
+        assert!(result[1].calibrated);
     }
 
     #[test]
@@ -664,11 +723,6 @@ mod tests {
             frame_limits(0., 12., &inputs, Profile::Standard),
             (full, full)
         );
-    }
-
-    #[test]
-    fn truncated_frame_fails_cleanly() {
-        assert!(read_frames(&[0; 32][..], 0, &[], 1, Profile::Standard).is_err());
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! One worker for saved matches and library backfill. A playhead request
-//! still uses the foreground path and shares the same decoder permits.
+//! One checkpoint writer for saved matches and library backfill. Background
+//! decoders and playhead requests share in-flight sections and the RAM cache.
 use super::*;
 use std::collections::VecDeque;
 use tauri::Emitter;
@@ -130,33 +130,6 @@ pub(super) fn candidates(inputs: &[LeagueInput], profile: Profile) -> Vec<u32> {
         .collect()
 }
 
-fn fill(
-    saved: &mut store::Snapshot<'_>,
-    blocks: &[u32],
-    mut proceed: impl FnMut(usize, usize) -> bool,
-    mut scan: impl FnMut(u32) -> Result<Analysis, String>,
-) -> Result<bool, String> {
-    let missing: Vec<_> = blocks
-        .iter()
-        .copied()
-        .filter(|&b| saved.get(b).is_none())
-        .collect();
-    if missing.is_empty() {
-        return Ok(false);
-    }
-    let total = blocks.len();
-    let already_saved = total - missing.len();
-    for (done, block) in (already_saved..).zip(missing) {
-        if !proceed(done, total) {
-            return Ok(false);
-        }
-        let result = scan(block)?;
-        saved.save(block, &result)?;
-    }
-    proceed(total, total);
-    Ok(true)
-}
-
 fn analyze_clip<R: Runtime>(
     app: &AppHandle<R>,
     jobs: &ComboJobs,
@@ -194,52 +167,35 @@ fn analyze_clip<R: Runtime>(
         jobs.lock().progress = Some(p.clone());
         let _ = app.emit("combo-analysis", p);
     };
-    let mut interrupted = false;
     let scan = Scan::new(&clip, &inputs, profile);
-    let completed = fill(
+    let completed = pool::fill(
         &mut saved,
         &blocks,
-        |done, total| {
-            if done == total {
-                report("complete", done, total);
-                return true;
+        || {
+            if jobs.lock().priority || storage.media_dir() != media || !clip.is_file() {
+                return None;
             }
-            let mut paused = false;
-            loop {
-                if jobs.lock().yield_to_priority()
-                    || storage.media_dir() != media
-                    || !clip.is_file()
-                {
-                    interrupted = true;
-                    return false;
-                }
-                let busy = {
-                    let inner = runtime.0.lock().unwrap_or_else(|e| e.into_inner());
-                    if inner.exiting || inner.quit_requested {
-                        return false;
-                    }
-                    inner.active_game.is_some()
-                        || inner
-                            .last_recorder_status
-                            .as_ref()
-                            .is_some_and(|s| s.full_session)
-                };
-                if !busy {
-                    break;
-                }
-                if !paused {
-                    report("paused", done, total);
-                    paused = true;
-                }
-                std::thread::sleep(Duration::from_secs(1));
+            let inner = runtime.0.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.exiting || inner.quit_requested {
+                return None;
             }
-            report("running", done, total);
-            true
+            if inner.active_game.is_some()
+                || inner
+                    .last_recorder_status
+                    .as_ref()
+                    .is_some_and(|s| s.full_session)
+            {
+                return Some(0);
+            }
+            Some(usize::from(
+                inner.settings.league.combo_decoders.clamp(1, 4),
+            ))
         },
-        |block| scan.analyze(block),
+        report,
+        |group, stop| scan.group(group, Some(stop)),
     )?;
-    if interrupted {
-        report("idle", 0, 0);
+    if !completed {
+        jobs.lock().yield_to_priority();
     }
     if completed {
         tracing::info!(event = "combo_analysis_ready", blocks = blocks.len());
@@ -280,10 +236,24 @@ mod tests {
         assert!(!blocks.is_empty());
         let scan = Scan::new(&path, &inputs, profile);
         let mut count = 0;
+        let dir = clipline_test_utils::TestDir::new("combo", "benchmark");
+        let mut trial = store::Snapshot::open_in(dir.path(), &path, &inputs, profile).unwrap();
+        let workers = std::env::var("CLIPLINE_TEST_DECODERS")
+            .map(|n| n.parse::<usize>().unwrap())
+            .unwrap_or(1);
+        assert!((1..=4).contains(&workers));
         let start = Instant::now();
+        pool::fill(
+            &mut trial,
+            &blocks,
+            || Some(workers),
+            |_, _, _| {},
+            |group, stop| scan.group(group, Some(stop)),
+        )
+        .unwrap();
+        let elapsed = start.elapsed();
         for &block in &blocks {
-            let timer = Instant::now();
-            let result = scan.analyze(block).unwrap();
+            let result = trial.get(block).unwrap();
             let reference = saved.get(block).expect("prepare the recording first");
             assert_eq!(result.calibrated, reference.calibrated, "block {block}");
             assert_eq!(result.casts.len(), reference.casts.len(), "block {block}");
@@ -293,13 +263,8 @@ mod tests {
                 assert!((cast.t_s - expected.t_s).abs() < 1e-6);
             }
             count += result.casts.len();
-            println!("block {block} in {:?}", timer.elapsed());
         }
-        println!(
-            "{} blocks, {count} casts in {:?}",
-            blocks.len(),
-            start.elapsed()
-        );
+        println!("{} blocks, {count} casts in {:?}", blocks.len(), elapsed);
     }
 
     #[test]
@@ -312,16 +277,18 @@ mod tests {
         let mut saved = store::Snapshot::open(&path, &inputs, profile).unwrap();
         let blocks = candidates(&inputs, profile);
         let scan = Scan::new(&path, &inputs, profile);
-        let mut count = 0;
         let start = Instant::now();
-        fill(
+        let mut count = 0;
+        pool::fill(
             &mut saved,
             &blocks,
-            |_, _| true,
-            |block| {
-                count += 1;
-                scan.analyze(block)
+            || Some(1),
+            |_, done, total| {
+                if done < total {
+                    count += 1;
+                }
             },
+            |group, stop| scan.group(group, Some(stop)),
         )
         .unwrap();
         println!(
@@ -381,6 +348,107 @@ mod tests {
     }
 
     #[test]
+    fn pairing_respects_saved_gaps_and_the_low_preset() {
+        let blocks = [1, 2, 3, 5, 7, 8];
+        assert_eq!(pool::groups(&blocks, 1).len(), blocks.len());
+        assert_eq!(
+            pool::groups(&blocks, 2),
+            [vec![1, 2], vec![3], vec![5], vec![7, 8]]
+        );
+    }
+
+    #[test]
+    fn two_workers_scan_distinct_groups_and_save_each_section_once() {
+        let dir = clipline_test_utils::TestDir::new("combo", "parallel");
+        let clip = dir.path().join("test.mp4");
+        std::fs::write(&clip, b"fixture").unwrap();
+        let keys = presses(&[2., 14., 26., 38.]);
+        let mut saved =
+            store::Snapshot::open_in(dir.path(), &clip, &keys, Profile::Standard).unwrap();
+        let calls = AtomicU64::new(0);
+        let mut progress = Vec::new();
+        let blocks = [0, 1, 2, 3];
+        assert!(pool::fill(
+            &mut saved,
+            &blocks,
+            || Some(2),
+            |_, done, _| progress.push(done),
+            |group, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let start = Instant::now();
+                while calls.load(Ordering::SeqCst) < 2 {
+                    assert!(start.elapsed() < Duration::from_secs(3));
+                    std::thread::yield_now();
+                }
+                Ok(vec![Analysis::default(); group.len()])
+            }
+        )
+        .unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(progress, [0, 1, 2, 3, 4]);
+        assert!(blocks.iter().all(|b| saved.get(*b).is_some()));
+    }
+
+    #[test]
+    fn interrupted_scan_is_cancelled_and_never_checkpointed() {
+        let dir = clipline_test_utils::TestDir::new("combo", "cancel");
+        let clip = dir.path().join("test.mp4");
+        std::fs::write(&clip, b"fixture").unwrap();
+        let keys = presses(&[2.]);
+        let mut saved =
+            store::Snapshot::open_in(dir.path(), &clip, &keys, Profile::Standard).unwrap();
+        let started = AtomicBool::new(false);
+        assert!(!pool::fill(
+            &mut saved,
+            &[0],
+            || (!started.load(Ordering::SeqCst)).then_some(1),
+            |phase, _, _| assert_ne!(phase, "complete"),
+            |_, stop| {
+                started.store(true, Ordering::SeqCst);
+                let start = Instant::now();
+                while !stop.load(Ordering::Relaxed) {
+                    assert!(start.elapsed() < Duration::from_secs(3));
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err("interrupted".into())
+            }
+        )
+        .unwrap());
+        assert!(saved.get(0).is_none());
+    }
+
+    #[test]
+    fn changing_speed_keeps_finished_sections_and_replans_the_rest() {
+        let dir = clipline_test_utils::TestDir::new("combo", "speed");
+        let clip = dir.path().join("test.mp4");
+        std::fs::write(&clip, b"fixture").unwrap();
+        let keys = presses(&[2., 14., 26.]);
+        let mut saved =
+            store::Snapshot::open_in(dir.path(), &clip, &keys, Profile::Standard).unwrap();
+        let workers = std::cell::Cell::new(1);
+        let seen = Mutex::new(Vec::new());
+        assert!(pool::fill(
+            &mut saved,
+            &[0, 1, 2],
+            || Some(workers.get()),
+            |_, done, _| {
+                if done == 1 {
+                    workers.set(2);
+                }
+            },
+            |group, _| {
+                seen.lock().unwrap().push(group.to_vec());
+                Ok(vec![Analysis::default(); group.len()])
+            }
+        )
+        .unwrap());
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.first().unwrap(), &[0]);
+        assert_eq!(seen.last().unwrap(), &[1, 2]);
+        assert_eq!(seen.iter().filter(|group| group.contains(&0)).count(), 1);
+    }
+
+    #[test]
     fn restart_skips_saved_blocks_and_retries_failed_work() {
         let dir = clipline_test_utils::TestDir::new("combo", "resume");
         let clip = dir.path().join("test.mp4");
@@ -391,36 +459,42 @@ mod tests {
         let blocks = candidates(&keys, Profile::Standard);
         let mut saved = open();
         let mut progress = Vec::new();
-        let result = fill(
+        let result = pool::fill(
             &mut saved,
             &blocks,
-            |done, total| {
-                progress.push((done, total));
-                true
-            },
-            |b| {
-                if b == 2 {
+            || Some(1),
+            |_, done, _| progress.push(done),
+            |group, _| {
+                if group == [2] {
                     Err("decode failed".into())
                 } else {
-                    Ok(Analysis::default())
+                    Ok(vec![Analysis::default()])
                 }
             },
         );
         assert!(result.is_err());
-        assert_eq!(progress, [(0, 3), (1, 3)]);
-        let mut decoded = Vec::new();
+        assert_eq!(progress, [0, 1]);
+        let decoded = Mutex::new(Vec::new());
         let mut saved = open();
-        assert!(fill(
+        assert!(pool::fill(
             &mut saved,
             &blocks,
-            |_, _| true,
-            |b| {
-                decoded.push(b);
-                Ok(Analysis::default())
+            || Some(1),
+            |_, _, _| {},
+            |group, _| {
+                decoded.lock().unwrap().push(group[0]);
+                Ok(vec![Analysis::default()])
             }
         )
         .unwrap());
-        assert_eq!(decoded, [2, 4]);
-        assert!(!fill(&mut open(), &blocks, |_, _| panic!(), |_| panic!()).unwrap());
+        assert_eq!(*decoded.lock().unwrap(), [2, 4]);
+        assert!(!pool::fill(
+            &mut open(),
+            &blocks,
+            || panic!(),
+            |_, _, _| panic!(),
+            |_, _| panic!()
+        )
+        .unwrap());
     }
 }

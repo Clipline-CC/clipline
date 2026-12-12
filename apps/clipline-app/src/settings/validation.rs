@@ -52,6 +52,9 @@ impl AppSettings {
             return Err("select a display for full-display capture".into());
         }
         self.validate_games()?;
+        if !(1..=4).contains(&self.league.combo_decoders) {
+            return Err("Choose between one and four combo decoders.".into());
+        }
         clipline_lol::bindings::validate_overrides(&self.league.combo_overrides)?;
         self.validate_playback_sources()?;
         validate_range(

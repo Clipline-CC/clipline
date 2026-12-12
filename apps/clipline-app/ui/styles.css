@@ -2869,6 +2869,54 @@ button.primary.settings-save-glow::after {
   font-weight: 650;
 }
 
+.league-combo-choices {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  margin: 6px 0 4px;
+}
+.league-combo-choices legend { font-weight: 650; font-size: 12.5px; padding: 0; }
+.league-combo-choices > div:first-of-type {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  margin: 8px 0 6px;
+}
+.league-combo-choices.combo_corner > div:first-of-type { grid-template-columns: 1fr 1fr; }
+.league-combo-choices label { position: relative; display: block; cursor: pointer; }
+.league-combo-choices input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.league-combo-choices span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12px;
+  padding: 8px 2px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.league-combo-choices label:hover span { border-color: var(--muted); color: var(--text); }
+.league-combo-choices input:checked + span {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+.league-combo-choices input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.combo_corner span::before {
+  content: "";
+  width: 22px;
+  height: 14px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  background: linear-gradient(currentColor 0 0) var(--x, left 2px) var(--y, top 2px) / 8px 3px no-repeat;
+}
+.combo_corner input[value$="right"] + span { --x: right 2px; }
+.combo_corner input[value^="bottom"] + span { --y: bottom 2px; }
+@media (max-width: 460px) {
+  .league-combo-choices > div:first-of-type { grid-template-columns: 1fr 1fr; }
+}
+
 .league-overrides {
   min-width: 0;
   padding: 0 10px;
@@ -5030,7 +5078,7 @@ button.primary.settings-save-glow::after {
   /* Clear the transport while scrubbing. */
   transition: translate .2s ease;
 }
-.stage:not(.idle) #combo-strip { translate: 0 -56px; }
+.stage:not(.idle) #combo-strip:not([data-edge="top"]) { translate: 0 -56px; }
 .combo-option {
   display: inline-flex;
   align-items: center;
