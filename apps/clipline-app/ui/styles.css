@@ -2841,6 +2841,55 @@ button.primary.settings-save-glow::after {
   font-weight: 650;
 }
 
+.league-overrides {
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.league-overrides[open] { padding-bottom: 8px; }
+.league-overrides summary {
+  padding: 8px 0;
+  cursor: pointer;
+  font-weight: 600;
+}
+.league-overrides summary::marker { color: var(--accent); }
+.league-overrides .hint { overflow-wrap: anywhere; line-height: 1.4; }
+.league-overrides-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+.league-overrides button {
+  flex-shrink: 0;
+  height: 25px;
+  padding: 0 7px;
+}
+.league-override-row {
+  display: grid;
+  grid-template-columns: 50px minmax(0, 1fr) minmax(0, 1.4fr) auto auto;
+  align-items: center;
+  gap: 3px 6px;
+  padding: 3px 0;
+}
+.league-override-row input {
+  height: 26px;
+  font-family: var(--font-mono);
+}
+.league-override-row input[aria-invalid="true"] { border-color: var(--warn); }
+.league-override-error { grid-column: 2 / -1; color: var(--warn); }
+.league-override-error:empty { display: none; }
+
+@media (max-width: 480px) {
+  .league-override-row { grid-template-columns: 50px minmax(0, 1fr) auto auto; }
+  .league-override-row .hint { grid-column: 2 / -1; }
+  .league-override-row input { grid-column: 2; }
+}
+
 .game-review-master span,
 .game-review-group-head strong {
   color: var(--text);
@@ -4947,6 +4996,33 @@ button.primary.settings-save-glow::after {
   height: 100%;
   object-fit: contain;
 }
+#combo-strip {
+  position: absolute;
+  pointer-events: none;
+  /* Clear the transport while scrubbing. */
+  transition: translate .2s ease;
+}
+.stage:not(.idle) #combo-strip { translate: 0 -56px; }
+.combo-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.combo-option[hidden], #combo-strip[hidden] { display: none; }
+.combo-option input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
+#combo-toggle { align-self: center; cursor: default; }
+#combo-toggle label { color: var(--muted); cursor: pointer; }
+#combo-toggle label:has(#show-combo[aria-busy="true"]) {
+  filter: grayscale(1);
+  opacity: .6;
+}
+#combo-status { color: var(--muted); font-size: 11.5px; }
+#combo-status:empty { display: none; }
+#combo-status[data-warning="true"] { color: var(--warn); }
+#combo-burn-option:has(input:disabled) { color: var(--muted); cursor: default; }
 #group-preload-video {
   position: absolute;
   inset: 0;

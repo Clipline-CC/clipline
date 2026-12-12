@@ -575,6 +575,7 @@ mod tests {
             let source = dir.path().join("clip.mp4");
             std::fs::write(&source, b"source mp4").unwrap();
             let markers = ClipMarkers {
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 recording_start_s: 0.0,
                 duration_s: 10.0,

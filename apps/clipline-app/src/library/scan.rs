@@ -482,11 +482,14 @@ pub(crate) fn push_clips_from_with_cache(
             .clone()
             .or_else(|| game_from_markers(raw_markers.as_ref()));
         let plugin_summary = summarize_plugin_data_with_cache(raw_markers.as_ref(), image_cache);
+        let has_combo = raw_markers.as_ref().is_some_and(|m| !m.league_inputs.is_empty());
         let markers = raw_markers.map(|mut m| {
+            m.league_inputs = Vec::new();
             m.plugin_data = None;
             m
         });
         clips.push(ClipInfo {
+            has_combo,
             path: path.display().to_string(),
             name: path
                 .file_name()
@@ -534,6 +537,13 @@ pub(crate) fn game_from_markers(markers: Option<&ClipMarkers>) -> Option<ClipGam
                 queue: None,
             });
         }
+    }
+    if !markers.league_inputs.is_empty() {
+        return Some(ClipGame {
+            id: crate::game_plugins::LEAGUE_OF_LEGENDS_ID.into(),
+            name: "League of Legends".into(),
+            queue: None,
+        });
     }
     if let Some(game_id) = markers.markers.first().map(|marker| marker.event.game_id) {
         let plugin_id = crate::game_plugins::plugin_id_for_game_id(game_id);
@@ -720,6 +730,7 @@ mod tests {
             let clip = media.join("broken-but-listed.mp4");
             touch_mp4(&clip);
             let markers = ClipMarkers {
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 recording_start_s: 0.0,
                 duration_s: 42.5,
@@ -1227,6 +1238,7 @@ mod tests {
                 markers: Vec::new(),
                 plays: Vec::new(),
                 player_summary: None,
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 audio_tracks: Vec::new(),
                 selected_audio_track_ids: None,

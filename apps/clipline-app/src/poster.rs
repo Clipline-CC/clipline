@@ -258,7 +258,7 @@ fn poster_command(ffmpeg: &Path, clip: &Path, seek_s: f64) -> Command {
 }
 
 #[derive(Debug)]
-enum PosterChildWait {
+pub(crate) enum FrameWait {
     Exited(ExitStatus),
     TimedOut,
 }
@@ -276,20 +276,23 @@ struct PosterChildOutput {
 
 /// Wait without leaving an ffmpeg child behind. Timeout and `try_wait`
 /// failures both kill and reap before returning.
-fn wait_for_poster_child(child: &mut Child, timeout: Duration) -> io::Result<PosterChildWait> {
+pub(crate) fn wait_for_frame_extraction(
+    child: &mut Child,
+    timeout: Duration,
+) -> io::Result<FrameWait> {
     let deadline = Instant::now()
         .checked_add(timeout)
         .unwrap_or_else(Instant::now);
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Ok(PosterChildWait::Exited(status)),
+            Ok(Some(status)) => return Ok(FrameWait::Exited(status)),
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(25));
             }
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Ok(PosterChildWait::TimedOut);
+                return Ok(FrameWait::TimedOut);
             }
             Err(error) => {
                 let _ = child.kill();
@@ -351,7 +354,7 @@ fn run_poster_child_with_limits(
             }
         };
 
-    let wait = wait_for_poster_child(&mut child, timeout);
+    let wait = wait_for_frame_extraction(&mut child, timeout);
     // Both readers are running while the child is alive. Join both before
     // propagating either result so an error on one pipe cannot detach the
     // other reader.
@@ -360,12 +363,12 @@ fn run_poster_child_with_limits(
     let stdout = stdout?;
     let stderr = stderr?;
     match wait.map_err(|error| format!("wait for ffmpeg poster: {error}"))? {
-        PosterChildWait::Exited(status) => Ok(PosterChildOutput {
+        FrameWait::Exited(status) => Ok(PosterChildOutput {
             status,
             stdout,
             stderr,
         }),
-        PosterChildWait::TimedOut => Err(format!(
+        FrameWait::TimedOut => Err(format!(
             "ffmpeg poster timed out after {} seconds",
             timeout.as_secs()
         )
@@ -849,10 +852,10 @@ mod tests {
             .spawn()
             .expect("spawn timeout fixture");
 
-        let wait = wait_for_poster_child(&mut child, std::time::Duration::from_millis(25))
+        let wait = wait_for_frame_extraction(&mut child, std::time::Duration::from_millis(25))
             .expect("wait for timeout fixture");
 
-        assert!(matches!(wait, PosterChildWait::TimedOut));
+        assert!(matches!(wait, FrameWait::TimedOut));
         assert!(
             child.try_wait().unwrap().is_some(),
             "timed-out poster child must be reaped"

@@ -3,8 +3,7 @@ var gamePluginSettingsDialogPluginId = null;
 var gamePluginSettingsDialogTab = "general";
 var activeEncoderLabel = "";
 var activeCaptureBackend = "";
-// Live League game-type recording toggles; survives dialog open/close because
-// the checkbox inputs are removed from the DOM when the dialog closes.
+// Keep the League draft across dialog closes and tab changes.
 var leagueModeSettings = null;
 
 const LEAGUE_MODE_RECORD_LABELS = [
@@ -16,6 +15,7 @@ const LEAGUE_MODE_RECORD_LABELS = [
   ["record_custom", "Custom"],
   ["record_replay", "Replay"],
   ["record_other", "Other"],
+  ["record_combo_inputs", "Record combo inputs"],
   ["record_unknown", "Unknown (client lookup failed)"],
 ];
 
@@ -30,6 +30,8 @@ function defaultLeagueModeSettings() {
     record_replay: true,
     record_other: true,
     record_unknown: true,
+    record_combo_inputs: true,
+    combo_overrides: {},
   };
 }
 
@@ -45,6 +47,54 @@ function readLeagueModeSettingInputs() {
 function updateLeagueModeSetting() {
   leagueModeSettings = readLeagueModeSettingInputs();
   syncSettingsDraftFromForm();
+}
+
+// Compare explicit shortcuts the same way as clipline_lol::bindings, including
+// aliases and modifier order. Automatic shortcuts may be displaced by design.
+function leagueComboShortcut(raw) {
+  const parts = raw.toLowerCase().split("+").map((part) => part.trim());
+  const key = parts.pop().replace(/ /g, "");
+  const modifiers = parts.map((mod) => mod === "control" ? "ctrl" : mod);
+  if (modifiers.some((mod) => !["ctrl", "alt", "shift"].includes(mod))
+      || new Set(modifiers).size !== modifiers.length) return null;
+
+  const aliases = {
+    spacebar: "space", capslock: "caps", backtick: "`", tilde: "`",
+    minus: "-", equals: "=", lbracket: "[", rbracket: "]", backslash: "\\",
+    period: ".", semicolon: ";", quote: "'",
+  };
+  const normalized = Object.hasOwn(aliases, key) ? aliases[key] : key
+    .replace(/^(mouse|button)(?=\d)/, "m")
+    .replace(/^numpad(?=\d)/, "num")
+    .replace(/^(m|num|f)0+(?=\d)/, "$1");
+  if (!/^(?:[a-z0-9`=.\[\]\\;'-]|f(?:[1-9]|1[0-2])|m[1-5]|num\d|space|tab|caps|backspace|comma)$/.test(normalized)) {
+    return null;
+  }
+  return [...modifiers.sort(), normalized].join("+");
+}
+
+function leagueComboOverrideErrors(overrides) {
+  const errors = {};
+  const claimed = new Map();
+  for (const [id, value] of Object.entries(overrides || {})) {
+    if (value.toLowerCase() === "off") continue;
+    const keys = value.split(",");
+    if (keys.length > 2 || value.length > 64) {
+      errors[id] = "Use up to two shortcuts within 64 characters.";
+      continue;
+    }
+    for (const raw of keys) {
+      const shortcut = leagueComboShortcut(raw);
+      if (!shortcut) {
+        errors[id] = "Enter a key or mouse button, optionally with Ctrl, Shift or Alt.";
+      } else if (claimed.has(shortcut)) {
+        errors[id] = errors[claimed.get(shortcut)] = "Each shortcut can only appear once.";
+      } else {
+        claimed.set(shortcut, id);
+      }
+    }
+  }
+  return errors;
 }
 
 function cloneSettings(settings) {
@@ -203,6 +253,13 @@ function syncSettingsFooterForTab(dirty = settingsHaveUnsavedChanges()) {
   });
   $("settings-save").hidden = Boolean(onSupport && !view.settingsSaveVisible);
   $("settings-save").textContent = onSupport ? view.settingsSaveLabel : "Save Settings";
+  const invalidCombo = Object.keys(leagueComboOverrideErrors(leagueModeSettings?.combo_overrides)).length > 0;
+  $("settings-save").disabled = invalidCombo;
+  const message = "Fix the overrides in League settings before saving.";
+  const status = $("settings-status");
+  if (status && (invalidCombo || status.textContent === message)) {
+    status.textContent = invalidCombo ? message : "";
+  }
 }
 
 function showSettingsDiscardWarning() {

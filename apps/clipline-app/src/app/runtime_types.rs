@@ -49,6 +49,7 @@ pub(crate) struct RecorderDiagnosticStatus {
     pub(crate) full_session: bool,
     pub(crate) encoder: String,
     pub(crate) capture_backend: String,
+    pub(crate) combo: Option<crate::league_combo::Status>,
 }
 
 #[derive(Clone)]
@@ -92,6 +93,7 @@ pub(crate) fn waiting_for_game_status() -> Event {
         full_session: false,
         encoder: String::new(),
         capture_backend: String::new(),
+        combo: None,
     }
 }
 
@@ -108,6 +110,7 @@ pub(crate) fn stopped_status() -> Event {
         full_session: false,
         encoder: String::new(),
         capture_backend: String::new(),
+        combo: None,
     }
 }
 

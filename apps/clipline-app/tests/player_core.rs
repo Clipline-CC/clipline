@@ -24,6 +24,65 @@ fn player_core_context() -> Context {
 }
 
 #[test]
+fn cast_window_prioritizes_playhead_then_carry_then_prefetch() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval(&mut ctx, r#"
+        const inputs = [1, 13, 25].map(t_s => ({t_s}));
+        PlayerCore.comboCastWindow(inputs, PlayerCore.comboCastBlock(12), 36).join()
+    "#), "1,0,2");
+}
+
+#[test]
+fn cast_window_padding_includes_only_the_lower_boundary() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval(&mut ctx, r#"
+        [11.399, 11.4, 24.049, 24.05].map(t_s =>
+            PlayerCore.comboCastWindow([{t_s}], 1, 36).includes(1)).join()
+    "#), "false,true,true,false");
+}
+
+#[test]
+fn league_combo_scrubs_repeats_expires_and_limits_history() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval(&mut ctx, r#"
+        const keys = [..."qqfrweq"].map((action, i) => ({action, t_s: i / 10}));
+        const at = t => PlayerCore.comboAt(keys, t).map(x => x.action).join("");
+        [at(0.6), at(0.1), at(2.6), at(-1)].join("|")
+    "#), "qfrweq|qq||");
+}
+
+#[test]
+fn league_combo_at_trim_start_expires_with_its_originating_press() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval(&mut ctx, r#"
+        const carried = [{t_s:-2.5}, {t_s:-1.5}];
+        [0, .49, .5].map(t => PlayerCore.comboAt(carried,t).length).join()
+    "#), "2,2,0");
+}
+
+#[test]
+fn combo_badge_remaps_independently_from_ability_and_inventory_art() {
+    let mut ctx = player_core_context();
+    eval(&mut ctx, include_str!("../ui/league-spells.js"));
+    assert_eq!(eval(&mut ctx, r#"
+        const tileFor = input => PlayerCore.comboTile(input, {champion_name:"Riven"}, LeagueSpells, {});
+        [tileFor({action:"q",binding:"M4"}),tileFor({action:"item",slot:3,id:3157,binding:"T"}),tileFor({action:"q"})]
+          .map(x => [x.key,x.label].join("/")).join("|")
+    "#), "RivenTriCleave/M4|3157/T|RivenTriCleave/Q");
+}
+
+#[test]
+fn league_combo_uses_input_time_item_and_summoner_slots() {
+    let mut ctx = player_core_context();
+    eval(&mut ctx, include_str!("../ui/league-spells.js"));
+    assert_eq!(eval(&mut ctx, r#"
+        const summary = {champion_name:"Riven",summoner_spells:[{name:"Flash"},{name:"Ignite",asset_key:"SummonerDot"}]};
+        const tile = input => PlayerCore.comboTile(input, summary, LeagueSpells, {}).key;
+        [tile({action:"q"}),tile({action:"d"}),tile({action:"f"}),tile({action:"item",slot:3,id:3157})].join("|")
+    "#), "RivenTriCleave|SummonerFlash|SummonerDot|3157");
+}
+
+#[test]
 fn backgrounded_audio_save_failure_blocks_export_until_a_successful_retry() {
     let mut ctx = Context::default();
     let app = include_str!("../ui/app-core.js");

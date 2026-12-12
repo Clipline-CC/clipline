@@ -4,6 +4,84 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-12) League combo strip
+
+- Under League of Legends → General, **Record combo inputs** defaults on.
+  An explicit saved opt-out stays off.
+  The recorder samples only resolved ability, summoner spell, usable item and
+  trinket bindings during a detected live match in the foreground game window.
+  These are attempts. No attacks or attack-move. A dedicated worker targets
+  4 ms intervals independent of the encoder. Short presses may still be missed.
+  Keyboard chat filtering is best effort and inventory swaps can take a poll.
+- Expand **Overrides** to preview the base profile. The newest valid
+  `Config/PersistedSettings.json` or `Config/input.ini` wins. Champion-specific
+  sections apply during the match, and manual replacements win over both.
+  Missing profile data falls back to defaults. Explicit unbinds stay off.
+  Existing clips keep their original display labels.
+- The recording sidebar omits combo counts. The diagnostic log records
+  capture state transitions and counts without listing presses. Practice Tool can return an error object for a dummy's
+  inventory. Treat it as unavailable so the local player's summary keeps
+  updating and the three-second freshness check stays active.
+- The optional local `league_inputs` marker field keeps item IDs at press time.
+  Gallery scans load only a flag. Playback resolves the last six casts against
+  media time, resetting after two seconds. Negative offsets preserve only the
+  icons visible at a trim boundary and their remaining lifetimes. Refresh `ui/league-spells.js` from
+  Data Dragon championFull spell filenames when updating the League manifest.
+- Local clips with inputs show a checked **Combo** box for estimated casts.
+  The checkbox and its label dim while the playhead waits for analysis.
+  They remain clickable. Background prefetch leaves them at normal brightness.
+  Unchecking it hides the strip and disables burn-in. Raw attempts are never
+  displayed or burned into video. Review prioritizes the playhead in 12-second
+  blocks. Preview and export share a 64-block in-memory cache keyed by video
+  path, size and timestamps, block, detector profile and exact inputs. Two decoders at most
+  can analyze blocks at once. Verified FFmpeg provides the bottom of the frame at 60 Hz.
+  When spell highlights or level-up arrows obscure the rail, the detector
+  checks the summoner dividers and panel contrast to locate the HUD.
+  Paired cyan borders inside a glowing ability can replace missing dark
+  dividers, even when combat effects tint the panel edge.
+  It looks for a cooldown transition on a recently pressed slot. For Neeko
+  W the player summary selects a profile that detects the purple clone icon
+  at activation and ignores redirection orders and the delayed cooldown.
+  Lee Sin W uses the switch to Iron Will for the first cast. The blue
+  cooldown needs another press to count a second cast. Kai'Sa E uses the
+  appearance of a purple buff, confirmed by a later E cooldown. Blocks
+  with late Kai'Sa E or Twitch Q attempts decode up to 1.5 seconds of
+  extra footage. Twitch Q begins when the icon dims and needs a second,
+  darker transition into camouflage. Both spells keep their onset time
+  and belong to the block where they began. Large HUD scales can put the
+  buff row outside the crop. These estimates can miss recasts, charges
+  and slots without a clear visual change.
+- For Viktor E, allow up to three seconds from press to confirmed cooldown
+  while aiming. The icon appears at the cooldown, even if aiming began in
+  an earlier analysis block. Longer holds can still be missed. A tinted,
+  partly covered edge with little gold requires all five spell dividers
+  and both summoner boundaries.
+- For Gnar, look back up to 850 ms for W only. Timestamp Wallop at its
+  confirmed cooldown, ahead of a queued Q if both start on the same frame.
+  The W icon distinguishes Mini and Mega Q/E at cast time. Color shifts
+  and transformations can still confuse this estimate. Preview and export
+  share the same tiles. The League image proxy allows three alternate
+  CommunityDragon sprites (gnarbig_q, gnarbig_w, gnarbig_e) and falls back
+  to warm-colored keycaps offline. No forms are stored in input sidecars.
+  The 22:30 Gnar recording yielded 121 estimated casts from 316 attempts,
+  including five Wallops. All 101 previous detections retained their times.
+- **Trim → Burn in combo → Create clip** uses the verified FFmpeg runner,
+  an APNG overlay and H.264 encoding with copied audio. Match the player's
+  140 ms entry per icon and 280 ms fade for the strip. Keep the motion in
+  `combo_frames.rs` synchronized with `LeagueCombo.paint`. Burn-in is limited to
+  1,500 casts and 64 unique tiles per source. Ordinary trims stay editable.
+  The temporary APNG reuses animated tiles, limits the size of each redraw
+  and skips compression for at most 64 MiB of raw patches.
+  For the two-track smoke test set `CLIPLINE_FFMPEG` to the bundled executable
+  and run `cargo test -p clipline-app --bin clipline-app combo_video -- --ignored`.
+  The Lucian Practice Tool session produced 43 estimated activations from
+  83 presses. The timer-aware spell check also found all nine Qs in a
+  Riven Practice Tool recording without changing those 43 timestamps.
+  Require a clear interval before the wipe to reject slow cooldown reveals.
+  Validate other HUD scales, Thresh recasts and item swaps independently.
+  Run `node --test apps/clipline-app/tests/league_combo.test.cjs` for player
+  requests, seeks, stale results and burn-in selection.
+
 ## Checkpoint (2026-12-11) Stable and Nightly 1.1.0 published
 
 - [Stable 1.1.0](https://github.com/Clipline-CC/clipline/releases/tag/v1.1.0) became

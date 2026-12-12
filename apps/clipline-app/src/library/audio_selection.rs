@@ -130,6 +130,7 @@ mod tests {
             selected_audio_track_ids: None,
             plays: Vec::new(),
             markers: Vec::new(),
+            league_inputs: Vec::new(),
             bookmarks: Vec::new(),
             plugin_data: None,
         };

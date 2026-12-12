@@ -252,6 +252,7 @@ fn item_summary(item: &PlayerItemEntry) -> Option<PlayerItem> {
     }
     let name = item.display_name.trim();
     Some(PlayerItem {
+        can_use: item.can_use,
         id: item.item_id,
         name: if name.is_empty() {
             item.item_id.to_string()
@@ -610,7 +611,8 @@ mod tests {
                 "items": [
                   { "itemID": 1056, "displayName": "Doran's Ring", "slot": 0 },
                   { "itemID": 3020, "displayName": "Sorcerer's Shoes", "slot": 1 },
-                  { "itemID": 6655, "displayName": "Luden's Companion", "slot": 2 }
+                  { "itemID": 6655, "displayName": "Luden's Companion", "slot": 2 },
+                  { "itemID": 3340, "canUse": true, "slot": 6 }
                 ],
                 "scores": { "kills": 11, "deaths": 19, "assists": 34, "creepScore": 204 }
               }
@@ -619,6 +621,8 @@ mod tests {
         .unwrap();
 
         let summary = player_summary_from_list_with_game_time(&players, "dain#NA1", None).unwrap();
+        assert!(summary.items[3].can_use);
+        assert!(!summary.items[0].can_use);
         let value = serde_json::to_value(summary).unwrap();
 
         assert_eq!(value["summoner_spells"][0]["name"], "Ignite");
@@ -629,6 +633,7 @@ mod tests {
         assert_eq!(value["items"][0]["name"], "Doran's Ring");
         assert_eq!(value["items"][0]["slot"], 0);
         assert_eq!(value["items"][2]["id"], 6655);
+        assert!(value["items"][3].get("can_use").is_none());
     }
 
     #[test]

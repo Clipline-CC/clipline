@@ -52,6 +52,7 @@ impl AppSettings {
             return Err("select a display for full-display capture".into());
         }
         self.validate_games()?;
+        clipline_lol::bindings::validate_overrides(&self.league.combo_overrides)?;
         self.validate_playback_sources()?;
         validate_range(
             "microphone volume",

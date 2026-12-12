@@ -174,6 +174,8 @@ pub struct ClipInfo {
     pub modified_unix: u64,
     pub duration_s: Option<f64>,
     pub markers: Option<ClipMarkers>,
+    #[serde(default)]
+    pub has_combo: bool,
     /// Compact summary extracted from `plugin_data` v1 for gallery cards/filtering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_summary: Option<PluginClipSummary>,

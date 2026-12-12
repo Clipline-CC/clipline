@@ -49,6 +49,40 @@ async fn fetches_and_parses_all_three_endpoints() {
 }
 
 #[tokio::test]
+async fn practice_tool_dummy_does_not_interrupt_the_active_players_summary() {
+    let server = MockServer::start();
+    let unavailable = json!({"error": "Unable to find player"});
+    server.mock(|when, then| {
+        when.method(GET).path("/liveclientdata/playerlist");
+        then.status(200).json_body(json!([
+            {
+                "riotId": "Me#NA1", "championName": "Ezreal",
+                "items": [{"slot": 6, "itemID": 3340, "canUse": true}],
+                "summonerSpells": {"summonerSpellTwo": {"displayName": "Flash"}}
+            },
+            {
+                "championName": "", "isBot": true, "team": "CHAOS",
+                "items": unavailable, "scores": unavailable, "summonerSpells": unavailable
+            }
+        ]));
+    });
+
+    let client = LiveClient::new(server.base_url()).unwrap();
+    let summary = client
+        .player_summary_at("Me#NA1", 60.0)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(summary.champion_name, "Ezreal");
+    assert_eq!(summary.game_time_s, Some(60));
+    assert_eq!(summary.participants.len(), 1);
+    assert_eq!(summary.summoner_spells.len(), 1);
+    assert_eq!(summary.items[0].slot, Some(6));
+    assert!(summary.items[0].can_use);
+}
+
+#[tokio::test]
 async fn connection_refused_is_an_error_not_a_panic() {
     // Nothing listens on this port.
     let client = LiveClient::new("http://127.0.0.1:9").unwrap();

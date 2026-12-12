@@ -217,6 +217,7 @@ pub(super) fn replay<E: Borrow<TimedEvent>>(
         selected_audio_track_ids: None,
         plays: Vec::new(),
         markers: Vec::new(),
+        league_inputs: Vec::new(),
         bookmarks: Vec::new(),
         plugin_data: Some(encode_plugin_data_v1(&raw_plugin_data)?),
     };

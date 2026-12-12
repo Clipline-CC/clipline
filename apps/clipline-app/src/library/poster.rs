@@ -352,6 +352,7 @@ mod tests {
             let clip = dir.path().join("clip.mp4");
             touch_mp4(&clip);
             let markers = ClipMarkers {
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 recording_start_s: 0.0,
                 duration_s: 20.0,

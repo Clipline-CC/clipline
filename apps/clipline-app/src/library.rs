@@ -58,6 +58,11 @@ mod metadata;
 mod rename;
 #[path = "library/export_trim.rs"]
 mod export_trim;
+#[path = "library/combo_export.rs"]
+mod combo_export;
+#[path = "library/casts.rs"]
+mod casts;
+pub(crate) use casts::*;
 #[path = "library/audio_sidecars.rs"]
 mod audio_sidecars;
 #[path = "library/audio_publish.rs"]

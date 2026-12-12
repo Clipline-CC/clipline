@@ -58,6 +58,7 @@ pub(crate) fn osu_play(t_start_s: f64, t_end_s: Option<f64>, external_id: &str) 
 
 pub(crate) fn write_audio_track_markers(source: &Path, tracks: Vec<(&str, u32, &str)>) {
     let markers = ClipMarkers {
+        league_inputs: Vec::new(),
         bookmarks: Vec::new(),
         recording_start_s: 0.0,
         duration_s: 1.0,

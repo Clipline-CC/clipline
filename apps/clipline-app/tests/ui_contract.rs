@@ -62,6 +62,8 @@ const APP_UI_JS: &[&str] = &[
     "library-rails.js",
     "cloud.js",
     "review-audio-output.js",
+    "league-spells.js",
+    "league-combo.js",
     "review-player.js",
     "review-clips.js",
     "review-timeline.js",
@@ -667,7 +669,7 @@ fn marker_png_alpha_bounds(asset_dir: &str, name: &str) -> ((u32, u32), (u32, u3
     let mut reader = decoder
         .read_info()
         .unwrap_or_else(|err| panic!("decode {path:?}: {err}"));
-    let mut bytes = vec![0; reader.output_buffer_size()];
+    let mut bytes = vec![0; reader.output_buffer_size().unwrap()];
     let info = reader
         .next_frame(&mut bytes)
         .unwrap_or_else(|err| panic!("read {path:?}: {err}"));

@@ -1289,6 +1289,7 @@ fn clips_dir_resolved_with_probe(
             selected_audio_track_ids: Some(Vec::new()),
             plays: Vec::new(),
             markers: Vec::new(),
+            league_inputs: Vec::new(),
             bookmarks: vec![clipline_events::ClipBookmark { t_s: 4.0 }],
             plugin_data: Some(
                 clipline_events::encode_plugin_data_v1(&clipline_events::PluginDataV1 {

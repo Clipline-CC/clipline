@@ -5,7 +5,8 @@ mod sidecar;
 mod sync;
 
 pub use markers::{
-    ClipAudioTrack, ClipBookmark, ClipMarker, ClipMarkers, ClipPlay, MarkerLog, PlayerItem,
+    trim_combo,
+    ClipAudioTrack, ClipBookmark, ClipMarker, ClipMarkers, ClipPlay, LeagueAction, LeagueInput, MarkerLog, PlayerItem,
     PlayerParticipant, PlayerSummary, PlayerSummonerSpell,
 };
 pub use plugin_data::{
