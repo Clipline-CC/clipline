@@ -57,12 +57,33 @@ pub struct PlayerListEntry {
     pub champion_name: String,
     #[serde(rename = "team", default)]
     pub team: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_items")]
     pub items: Vec<PlayerItemEntry>,
     #[serde(rename = "summonerSpells", default)]
     pub summoner_spells: PlayerSummonerSpells,
     #[serde(rename = "scores", default)]
     pub scores: PlayerScores,
+}
+
+// Practice Tool dummies can return an error object for every player-specific
+// field. Scores and spells already default missing fields, but items is a list.
+fn deserialize_items<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<PlayerItemEntry>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Inventory {
+        Items(Vec<PlayerItemEntry>),
+        Unavailable {
+            #[serde(rename = "error")]
+            _error: String,
+        },
+    }
+
+    match Inventory::deserialize(deserializer)? {
+        Inventory::Items(items) => Ok(items),
+        Inventory::Unavailable { .. } => Ok(Vec::new()),
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -154,6 +175,12 @@ mod tests {
         ] }"#;
         let data: EventData = serde_json::from_str(json).unwrap();
         assert_eq!(data.events[0].event_name, "SomeFutureThing");
+    }
+
+    #[test]
+    fn malformed_inventory_is_not_treated_as_unavailable() {
+        let json = r#"{"items": {"itemID": 3340}}"#;
+        assert!(serde_json::from_str::<PlayerListEntry>(json).is_err());
     }
 
     #[test]

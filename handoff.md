@@ -19,8 +19,9 @@
   Existing clips keep their original display labels.
 - For troubleshooting, the sidebar shows an input count with a status tooltip.
   The diagnostic log records capture state transitions and counts without
-  listing presses. The original sampler produced an empty Practice Tool clip.
-  Verify the replacement with a new live match.
+  listing presses. Practice Tool can return an error object for a dummy's
+  inventory. Treat it as unavailable so the local player's summary keeps
+  updating and the three-second freshness check stays active.
 - The optional local `league_inputs` marker field keeps item IDs at press time.
   Gallery scans load only a flag. Playback resolves the last six inputs against
   media time, resetting after two seconds. Negative offsets preserve only the
