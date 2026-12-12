@@ -295,7 +295,7 @@ pub fn crop_markers(markers: &ClipMarkers, start_s: f64, end_s: f64) -> ClipMark
         selected_audio_track_ids: markers.selected_audio_track_ids.clone(),
         plays,
         markers: cropped,
-        league_inputs: crate::markers::crop_inputs(&markers.league_inputs, start_s, end_s),
+        league_inputs: crate::markers::trim_combo(&markers.league_inputs, start_s, end_s),
         bookmarks,
         plugin_data,
     }

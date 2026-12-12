@@ -34,6 +34,15 @@ fn league_combo_scrubs_repeats_expires_and_limits_history() {
 }
 
 #[test]
+fn league_combo_at_trim_start_expires_with_its_originating_press() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval(&mut ctx, r#"
+        const carried = [{t_s:-2.5}, {t_s:-1.5}];
+        [0, .49, .5].map(t => PlayerCore.comboAt(carried,t).length).join()
+    "#), "2,2,0");
+}
+
+#[test]
 fn league_combo_uses_input_time_item_and_summoner_slots() {
     let mut ctx = player_core_context();
     eval(&mut ctx, include_str!("../ui/league-spells.js"));

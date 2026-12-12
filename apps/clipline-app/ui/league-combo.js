@@ -92,7 +92,8 @@ const LeagueCombo = (() => {
     if (!inputs?.length) return;
     // Sidecars can be imported. Bound canvas allocations before decoding art.
     const tokens = new Set();
-    let last = 0;
+    // A trim can inherit six still-visible presses, each less than 2s apart.
+    let last = -12;
     for (const input of inputs) {
       if (input.t_s < last || (input.action === "item" && (input.slot > 6 || !input.id))) {
         return open(null);

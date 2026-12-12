@@ -15,7 +15,8 @@
   a poll to appear. Custom bindings and confirmed cast events are unsupported.
 - The optional local `league_inputs` marker field keeps item IDs at press time.
   Gallery scans load only a flag. Playback resolves the last six inputs against
-  media time, resetting after two seconds. Refresh `ui/league-spells.js` from
+  media time, resetting after two seconds. Negative offsets preserve only the
+  icons visible at a trim boundary and their remaining lifetimes. Refresh `ui/league-spells.js` from
   Data Dragon championFull spell filenames when updating the League manifest.
 - **Trim → Burn in combo → Create clip** uses the verified FFmpeg runner,
   an APNG overlay and H.264 encoding with copied audio. Burn-in is limited to

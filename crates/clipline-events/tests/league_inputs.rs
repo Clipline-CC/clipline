@@ -15,9 +15,25 @@ fn repeated_inputs_survive_replay_eviction_and_nested_trim() {
     assert_eq!(clip.league_inputs.len(), 2);
     assert_eq!(clip.league_inputs[0].t_s, 1.0);
     let trim = crop_markers(&clip, 1.25, 2.0);
-    assert_eq!(trim.league_inputs.len(), 1);
-    assert_eq!(trim.league_inputs[0].t_s, 0.0);
-    assert_eq!(trim.league_inputs[0].action, LeagueAction::Q);
+    assert_eq!(trim.league_inputs.len(), 2);
+    assert_eq!(trim.league_inputs[0].t_s, -0.25);
+    assert_eq!(trim.league_inputs[1].t_s, 0.0);
+    assert_eq!(trim.league_inputs[1].action, LeagueAction::Q);
+}
+
+#[test]
+fn trims_keep_only_the_visible_six_and_respect_the_original_expiry() {
+    let mut log = MarkerLog::new();
+    for t in 0..8 {
+        log.push_league_input(f64::from(t), LeagueAction::Q);
+    }
+    let clip = log.clip_markers(0., 12.);
+    let mid = crop_markers(&clip, 8., 12.);
+    assert_eq!(mid.league_inputs.len(), 6);
+    assert_eq!(mid.league_inputs[0].t_s, -6.);
+    assert_eq!(mid.league_inputs[5].t_s, -1.);
+    assert!(crop_markers(&mid, 1., 2.).league_inputs.is_empty());
+    assert!(crop_markers(&clip, 7., 7.).league_inputs.is_empty());
 }
 
 #[test]

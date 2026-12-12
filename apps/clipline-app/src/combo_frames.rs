@@ -8,7 +8,7 @@ const SIZE: usize = 96;
 const COUNT: usize = 6;
 const WIDTH: usize = COUNT * SIZE;
 const BYTES: usize = SIZE * SIZE * 4;
-const HOLD_MS: u64 = 2000;
+const HOLD_MS: i64 = 2000;
 
 pub(crate) type Tiles = HashMap<String, String>;
 
@@ -36,37 +36,40 @@ fn schedule(inputs: &[LeagueInput]) -> Result<Vec<Frame>, String> {
     }
     let mut frames = Vec::new();
     let mut start = 0;
-    let mut time = 0;
+    let mut cursor = 0;
     for (i, input) in inputs.iter().enumerate() {
-        let next = (input.t_s * 1000.).round() as u64;
-        if next < time || next > 86_400_000 || !input.t_s.is_finite() || input.t_s < 0. {
+        if !(-12.0..=86_400.).contains(&input.t_s) || (i > 0 && input.t_s < inputs[i - 1].t_s) {
             return Err("Invalid combo timeline.".into());
         }
-        if i > 0 && next > time {
-            let duration = (next - time).min(HOLD_MS);
-            frames.push(Frame {
-                duration_ms: duration as u16,
-                range: start..i,
-            });
-            if duration == HOLD_MS {
-                start = i;
-            }
-            time += duration;
-        }
-        while time < next {
-            let gap = (next - time).min(60_000);
+        // A trim can start partway through an existing combo. Intersect each
+        // frame with the visible interval instead of restarting the hold timer.
+        let at = (input.t_s * 1000.).round() as i64;
+        let begin = at.max(0) as u64;
+        while cursor < begin {
+            let gap = (begin - cursor).min(60_000);
             frames.push(Frame {
                 duration_ms: gap as u16,
                 range: 0..0,
             });
-            time += gap;
+            cursor += gap;
         }
         start = start.max((i + 1).saturating_sub(COUNT));
+        let expiry = at + HOLD_MS;
+        let next = inputs
+            .get(i + 1)
+            .map_or(expiry, |x| (x.t_s * 1000.).round() as i64);
+        let end = expiry.min(next).max(0) as u64;
+        if end > begin {
+            frames.push(Frame {
+                duration_ms: (end - begin) as u16,
+                range: start..i + 1,
+            });
+            cursor = end;
+        }
+        if next >= expiry {
+            start = i + 1;
+        }
     }
-    frames.push(Frame {
-        duration_ms: HOLD_MS as u16,
-        range: start..inputs.len(),
-    });
     // FFmpeg holds the last overlay frame through the end of the video.
     frames.push(Frame {
         duration_ms: 100,
@@ -153,6 +156,26 @@ mod tests {
             }
         );
         assert!(frames[1].range.is_empty());
+    }
+
+    #[test]
+    fn carried_combo_expires_on_original_schedule_before_the_next_press() {
+        let frames = schedule(&[q(-2.5), q(-1.5), q(1.)]).unwrap();
+        assert_eq!(
+            frames[0],
+            Frame {
+                duration_ms: 500,
+                range: 0..2
+            }
+        );
+        assert_eq!(
+            frames[1],
+            Frame {
+                duration_ms: 500,
+                range: 0..0
+            }
+        );
+        assert_eq!(frames[2].range, 2..3);
     }
 
     #[test]

@@ -33,12 +33,40 @@ pub enum LeagueAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LeagueInput {
+    /// Negative only for a trim carrying icons still visible on its first frame.
     pub t_s: f64,
     #[serde(flatten)]
     pub action: LeagueAction,
 }
 
-pub(crate) fn crop_inputs(inputs: &[LeagueInput], start: f64, end: f64) -> Vec<LeagueInput> {
+/// Carry exactly the strip visible at the cut. Negative offsets preserve its
+/// remaining lifetime through nested trims, even without a press in the range.
+pub(crate) fn trim_combo(inputs: &[LeagueInput], start: f64, end: f64) -> Vec<LeagueInput> {
+    if end <= start || !start.is_finite() || !end.is_finite() {
+        return Vec::new();
+    }
+    let first_after = inputs.partition_point(|input| input.t_s <= start);
+    let mut anchor = start;
+    let mut first = first_after;
+    while first > 0 && first_after - first < 6 {
+        let prior = inputs[first - 1].t_s;
+        if prior + 2.0 <= anchor {
+            break;
+        }
+        anchor = prior;
+        first -= 1;
+    }
+    inputs[first..]
+        .iter()
+        .take_while(|x| x.t_s < end)
+        .map(|x| LeagueInput {
+            t_s: x.t_s - start,
+            ..*x
+        })
+        .collect()
+}
+
+fn crop_inputs(inputs: &[LeagueInput], start: f64, end: f64) -> Vec<LeagueInput> {
     inputs
         .iter()
         .filter(|x| x.t_s >= start && x.t_s < end)
