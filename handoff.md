@@ -35,7 +35,9 @@
   HUD changes and slots without a clear cooldown can be missed. **Inputs**
   keeps the original attempts available. **Off** disables burn-in as well.
 - **Trim → Burn in casts / Burn in inputs → Create clip** uses the verified FFmpeg runner,
-  an APNG overlay and H.264 encoding with copied audio. Burn-in is limited to
+  an APNG overlay and H.264 encoding with copied audio. Match the player's
+  140 ms entry per icon and 280 ms fade for the strip. Keep the motion in
+  `combo_frames.rs` synchronized with `LeagueCombo.paint`. Burn-in is limited to
   1,500 inputs and 64 unique tiles per source. Ordinary trims stay editable.
   For the two-track smoke test set `CLIPLINE_FFMPEG` to the bundled executable
   and run `cargo test -p clipline-app --bin clipline-app combo_video -- --ignored`.

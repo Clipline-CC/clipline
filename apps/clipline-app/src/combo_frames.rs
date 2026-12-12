@@ -1,5 +1,5 @@
-//! Sparse RGBA overlay for FFmpeg. An APNG frame lasts until the next press
-//! or expiry, so work scales with inputs, not with every frame of a recording.
+//! Sparse RGBA overlay for FFmpeg. Animate entrances and fades on media
+//! time while holding still frames between them.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use clipline_events::{LeagueAction, LeagueInput};
 use std::{collections::HashMap, io::Write};
@@ -48,7 +48,7 @@ fn schedule(inputs: &[LeagueInput]) -> Result<Vec<Frame>, String> {
         }
         // A trim can start partway through an existing combo. Intersect each
         // frame with the visible interval instead of restarting the hold timer.
-        let at = (input.t_s * 1000.).round() as i64;
+        let at = at_ms(input);
         let begin = at.max(0) as u64;
         while cursor < begin {
             let gap = (begin - cursor).min(60_000);
@@ -60,9 +60,7 @@ fn schedule(inputs: &[LeagueInput]) -> Result<Vec<Frame>, String> {
         }
         start = start.max((i + 1).saturating_sub(COUNT));
         let expiry = at + HOLD_MS;
-        let next = inputs
-            .get(i + 1)
-            .map_or(expiry, |x| (x.t_s * 1000.).round() as i64);
+        let next = inputs.get(i + 1).map_or(expiry, at_ms);
         let end = expiry.min(next).max(0) as u64;
         if end > begin {
             frames.push(Frame {
@@ -83,12 +81,105 @@ fn schedule(inputs: &[LeagueInput]) -> Result<Vec<Frame>, String> {
     Ok(frames)
 }
 
+// Keep these in sync with LeagueCombo.paint. Schedule extra frames only
+// during motion. The flat portion of a two-second hold costs one frame.
+const RISE_MS: i64 = 140;
+const FADE_MS: i64 = 280;
+const STEP_MS: i64 = 16;
+
+fn at_ms(input: &LeagueInput) -> i64 {
+    (input.t_s * 1000.).round() as i64
+}
+
+#[derive(Debug)]
+struct Sample {
+    at: i64,
+    duration: u16,
+    range: std::ops::Range<usize>,
+    // Unchanged leading tiles stay in the previous APNG canvas.
+    skip: usize,
+}
+
+fn samples(inputs: &[LeagueInput]) -> Result<Vec<Sample>, String> {
+    let mut result = Vec::new();
+    let mut at = 0;
+    for span in schedule(inputs)? {
+        let end = at + i64::from(span.duration_ms);
+        let visible = &inputs[span.range.clone()];
+        let mut skip = 0;
+        while at < end {
+            let mut next = end;
+            let mut next_skip = 0;
+            if let Some(last) = visible.last() {
+                let age = at - at_ms(last);
+                if age < RISE_MS {
+                    next = next.min(at + STEP_MS.min(RISE_MS - age));
+                    next_skip = visible.partition_point(|x| at - at_ms(x) >= RISE_MS);
+                } else if age < HOLD_MS - FADE_MS {
+                    next = next.min(at_ms(last) + HOLD_MS - FADE_MS);
+                } else {
+                    next = next.min(at + STEP_MS);
+                }
+            }
+            result.push(Sample {
+                at,
+                duration: (next - at) as u16,
+                range: span.range.clone(),
+                skip,
+            });
+            skip = next_skip;
+            at = next;
+        }
+    }
+    Ok(result)
+}
+
+// Match the canvas's fractional vertical translation. Interpolate using
+// premultiplied colors to avoid a dark fringe around transparent keycaps.
+fn draw_tile(pixels: &mut [u8], stride: usize, tile: &[u8], cut: usize, age: i64, alpha: f64) {
+    let rise = 7.0 * (1.0 - (age as f64 / RISE_MS as f64).min(1.0)).powi(2);
+    let shift = rise.floor() as usize;
+    let frac = rise.fract();
+    for y in shift..SIZE {
+        let src = (y - shift) * SIZE + cut;
+        let dst = y * stride + cut;
+        let row = &mut pixels[dst * 4..(dst + SIZE - cut) * 4];
+        let current = &tile[src * 4..(src + SIZE - cut) * 4];
+        if frac == 0.0 {
+            row.copy_from_slice(current);
+            if alpha < 1.0 {
+                for p in row.as_chunks_mut::<4>().0 {
+                    p[3] = (f64::from(p[3]) * alpha).round() as u8;
+                }
+            }
+            continue;
+        }
+        for (i, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let a = &current[i * 4..][..4];
+            let b = if y == shift {
+                &[0; 4][..]
+            } else {
+                &tile[(src + i - SIZE) * 4..][..4]
+            };
+            let wa = f64::from(a[3]) * (1.0 - frac);
+            let wb = f64::from(b[3]) * frac;
+            let sum = wa + wb;
+            if sum > 0.0 {
+                for c in 0..3 {
+                    p[c] = ((f64::from(a[c]) * wa + f64::from(b[c]) * wb) / sum).round() as u8;
+                }
+                p[3] = (sum * alpha).round() as u8;
+            }
+        }
+    }
+}
+
 pub(crate) fn write_overlay(
     out: impl Write,
     inputs: &[LeagueInput],
     tiles: Tiles,
 ) -> Result<(), String> {
-    let frames = schedule(inputs)?;
+    let frames = samples(inputs)?;
     if tiles.len() > 64 {
         return Err("Too many combo icons.".into());
     }
@@ -122,19 +213,36 @@ pub(crate) fn write_overlay(
     let mut writer = encoder.write_header().map_err(failed)?;
     let mut pixels = vec![0; WIDTH * SIZE * 4];
     for frame in frames {
-        pixels.fill(0);
-        for (index, tile) in tiles[frame.range].iter().enumerate() {
-            // The leading tile has no incoming chevron.
-            let cut = if index == 0 { 17 * 4 } else { 0 };
-            for (y, row) in tile.as_chunks::<{ SIZE * 4 }>().0.iter().enumerate() {
-                let offset = (y * WIDTH + index * SIZE) * 4;
-                pixels[offset + cut..offset + row.len()].copy_from_slice(&row[cut..]);
-            }
+        let width = WIDTH - frame.skip * SIZE;
+        let canvas = &mut pixels[..width * SIZE * 4];
+        canvas.fill(0);
+        let visible = &inputs[frame.range.clone()];
+        let alpha = visible.last().map_or(0.0, |last| {
+            ((HOLD_MS - (frame.at - at_ms(last))) as f64 / FADE_MS as f64).clamp(0., 1.)
+        });
+        for (index, tile) in tiles[frame.range].iter().enumerate().skip(frame.skip) {
+            let offset = (index - frame.skip) * SIZE * 4;
+            let cut = if index == 0 { 17 } else { 0 };
+            draw_tile(
+                &mut canvas[offset..],
+                width,
+                tile,
+                cut,
+                frame.at - at_ms(&visible[index]),
+                alpha,
+            );
         }
+        writer.reset_frame_position().map_err(failed)?;
         writer
-            .set_frame_delay(frame.duration_ms, 1000)
+            .set_frame_dimension(width as u32, SIZE as u32)
             .map_err(failed)?;
-        writer.write_image_data(&pixels).map_err(failed)?;
+        writer
+            .set_frame_position((frame.skip * SIZE) as u32, 0)
+            .map_err(failed)?;
+        writer
+            .set_frame_delay(frame.duration, 1000)
+            .map_err(failed)?;
+        writer.write_image_data(canvas).map_err(failed)?;
     }
     writer.finish().map_err(failed)
 }
@@ -210,21 +318,91 @@ mod tests {
         assert!(out.is_empty());
     }
 
-    #[test]
-    fn overlay_has_transparent_lead_and_clears_after_last_input() {
+    // Sample the actual encoded overlay, using its APNG delays as FFmpeg does.
+    fn sample(inputs: &[LeagueInput], times: &[u32]) -> Vec<[u8; 5]> {
         let mut bytes = Vec::new();
+        let mut tile = vec![255; BYTES];
+        for pixel in tile.as_chunks_mut::<4>().0 {
+            pixel[3] = 200;
+        }
         write_overlay(
             &mut bytes,
-            &[q(0.25)],
-            HashMap::from([("q".into(), STANDARD.encode(vec![255; BYTES]))]),
+            inputs,
+            HashMap::from([("q".into(), STANDARD.encode(tile))]),
         )
         .unwrap();
         let mut reader = png::Decoder::new(bytes.as_slice()).read_info().unwrap();
-        let mut frame = vec![0; reader.output_buffer_size()];
-        for expected in [0, 255, 0] {
-            reader.next_frame(&mut frame).unwrap();
-            assert_eq!(frame[20 * 4 + 3], expected);
-            assert_eq!(frame[3], 0);
-        }
+        let mut pixels = vec![0; reader.output_buffer_size()];
+        let mut patch = pixels.clone();
+        let mut end = 0;
+        times
+            .iter()
+            .map(|&time| {
+                while end <= time {
+                    reader.next_frame(&mut patch).unwrap();
+                    let control = reader.info().frame_control.unwrap();
+                    let w = control.width as usize * 4;
+                    for (y, row) in patch[..w * SIZE].chunks_exact(w).enumerate() {
+                        let dst = (y * WIDTH + control.x_offset as usize) * 4;
+                        pixels[dst..dst + w].copy_from_slice(row);
+                    }
+                    assert_eq!(control.delay_den, 1000);
+                    assert_ne!(control.delay_num, 0);
+                    end += u32::from(control.delay_num);
+                }
+                let alpha = |x: usize, y: usize| pixels[4 * (y * WIDTH + x) + 3];
+                assert_eq!(alpha(0, 30), 0, "leading chevron");
+                [
+                    alpha(20, 0),
+                    alpha(20, 2),
+                    alpha(20, 6),
+                    alpha(20, 7),
+                    alpha(SIZE + 20, 0),
+                ]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn exported_icon_rises_seven_pixels_then_settles() {
+        let p = sample(&[q(0.25)], &[240, 250, 320, 390]);
+        assert_eq!(p[0], [0; 5]);
+        assert_eq!(p[1], [0, 0, 0, 200, 0]);
+        assert!(p[2][1] > 0 && p[2][0] < 200);
+        assert_eq!(p[3], [200, 200, 200, 200, 0]);
+    }
+
+    #[test]
+    fn each_press_keeps_its_own_animation_clock() {
+        let p = sample(&[q(0.), q(0.1)], &[100, 150, 250]);
+        assert_eq!(p[0][2], 200);
+        assert_eq!(p[0][4], 0);
+        assert_eq!(p[1][0], 200);
+        assert_eq!(p[1][4], 0);
+        assert_eq!(p[2][4], 200);
+    }
+
+    #[test]
+    fn trim_starts_mid_rise_instead_of_replaying_the_bounce() {
+        let p = sample(&[q(-0.07)], &[0, 70]);
+        assert!(p[0][1] > 0 && p[0][0] < 200);
+        assert_eq!(p[1][0], 200);
+    }
+
+    #[test]
+    fn last_action_fades_the_entire_strip_then_clears() {
+        let p = sample(&[q(0.0), q(0.4)], &[1900, 2120, 2260, 2400]);
+        assert_eq!(p[0][0], 200);
+        assert_eq!(p[1][0], 200);
+        assert!((90..=110).contains(&p[2][0]));
+        assert_eq!(p[2][0], p[2][4]);
+        assert_eq!(p[3], [0; 5]);
+    }
+
+    #[test]
+    fn carried_fade_preserves_remaining_alpha() {
+        let p = sample(&[q(-1.86)], &[0, 140]);
+        assert_eq!(p[0][0], 100);
+        assert_eq!(p[1], [0; 5]);
     }
 }

@@ -168,14 +168,7 @@ mod tests {
             2
         );
         let sample = dir.path().join("sample.raw");
-        for (time, bright) in [
-            ("0.2", false),
-            ("0.6", !casts),
-            ("1.0", true),
-            ("2.4", true),
-            ("2.6", casts),
-            ("2.9", false),
-        ] {
+        let probe = |time: &str| {
             run(
                 &[
                     "-ss",
@@ -185,16 +178,48 @@ mod tests {
                     "-frames:v",
                     "1",
                     "-vf",
-                    "crop=64:8:36:488,format=gray",
+                    "crop=64:40:36:456,format=gray",
                     "-f",
                     "rawvideo",
                 ],
                 &sample,
             );
             let bytes = std::fs::read(&sample).unwrap();
-            assert_eq!(bytes.len(), 512);
-            assert!(bytes[60] < 64, "duplicate icon at {time}");
-            assert_eq!(bytes[0] > 128, bright, "frame at {time}");
+            assert_eq!(bytes.len(), 64 * 40);
+            assert!(bytes[32 * 64 + 60] < 64, "duplicate icon at {time}");
+            bytes
+        };
+        let edge = |pixels: &[u8]| {
+            pixels
+                .as_chunks::<64>()
+                .0
+                .iter()
+                .position(|row| row[0] > 128)
+                .unwrap()
+        };
+        let start = if casts { "0.8" } else { "0.5" };
+        let rise = if casts { "0.84" } else { "0.54" };
+        let fade = if casts { "2.66" } else { "2.36" };
+        let settled = probe("1.0");
+        let arriving = probe(start);
+        let halfway = probe(rise);
+        let dimmed = probe(fade);
+        let level = |pixels: &[u8]| pixels[32 * 64];
+        assert!(level(&probe("0.2")) < 30);
+        if casts {
+            assert!(level(&probe("0.6")) < 30);
         }
+        assert!(
+            edge(&arriving) > edge(&halfway),
+            "icon should rise after entry"
+        );
+        assert!(edge(&halfway) >= edge(&settled));
+        assert!(level(&settled) > 225);
+        assert!(
+            (70..=185).contains(&level(&dimmed)),
+            "fade luminance {}",
+            level(&dimmed)
+        );
+        assert!(level(&probe("2.9")) < 30);
     }
 }
