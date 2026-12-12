@@ -47,6 +47,8 @@ fn slot(action: LeagueAction) -> Option<usize> {
 pub(crate) enum Profile {
     Standard,
     Neeko,
+    LeeSin,
+    KaiSa,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +135,32 @@ impl Layout {
             }
         }
         found
+    }
+
+    // Safeguard switches from teal to the dark red Iron Will icon. Its
+    // eventual cooldown is a separate signal for a possible second press.
+    fn iron_will(self, rgb: &[u8]) -> u8 {
+        let (x, y) = self.center(-45, 35);
+        let radius = self.scaled(7) as usize;
+        let area = (2 * radius + 1).pow(2);
+        let mut red = 0;
+        let mut teal = 0;
+        for row in y - radius..=y + radius {
+            for col in x - radius..=x + radius {
+                let [r, g, b] = pixel(rgb, col, row);
+                if r > g + 25 && r > b + 12 && r < 155 {
+                    red += 1;
+                }
+                if g > r + 25 && b > r + 30 && g > 75 {
+                    teal += 1;
+                }
+            }
+        }
+        if red * 5 >= area * 2 && teal * 10 < area {
+            100
+        } else {
+            0
+        }
     }
 
     fn activation(self, rgb: &[u8], index: usize, profile: Profile) -> u8 {
@@ -238,6 +266,77 @@ impl Signal {
     }
 }
 
+// A new purple buff marks the start of Kai'Sa E. Other purple buffs
+// can share this row, so wait for the E cooldown before publishing it.
+pub(crate) const CHARGE_FRAMES: usize = FPS * 3 / 2;
+
+#[derive(Default)]
+struct Supercharge {
+    buffs: [[Signal; 6]; 3],
+    pending: Option<LeagueInput>,
+}
+
+impl Supercharge {
+    fn onset(&mut self, layout: Layout, rgb: &[u8]) -> bool {
+        // Buffs wrap, and level-up prompts lift the row. The highest
+        // row can be partially cropped. Require at least half a sample.
+        let radius = layout.scaled(4);
+        let mut appeared = false;
+        for (signals, height) in self.buffs.iter_mut().zip([58, 71, 85]) {
+            let y = HEIGHT as i32 - layout.scaled(height);
+            let top = (y - radius).max(0);
+            let bottom = y + radius;
+            if bottom - top + 1 < radius {
+                continue;
+            }
+            let area = (bottom - top + 1) * (2 * radius + 1);
+            for (slot, signal) in signals.iter_mut().enumerate() {
+                let x = layout.center(-97 + 13 * slot as i32, 0).0 as i32;
+                let mut purple = 0;
+                for row in top..=bottom {
+                    for col in x - radius..=x + radius {
+                        let [r, g, b] = pixel(rgb, col as usize, row as usize);
+                        if r > g + 25 && b > g + 55 && b > 95 {
+                            purple += 1;
+                        }
+                    }
+                }
+                let score = if purple * 5 >= area { 100 } else { 0 };
+                appeared |= signal.edge(2, score);
+            }
+        }
+        appeared
+    }
+
+    fn observe(
+        &mut self,
+        time: f64,
+        onset: bool,
+        input: Option<&LeagueInput>,
+        cooldown: bool,
+    ) -> Option<LeagueInput> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| time - p.t_s > CHARGE_FRAMES as f64 / FPS as f64)
+        {
+            self.pending = None;
+        }
+        if cooldown {
+            return self.pending.take().filter(|p| time - p.t_s >= 0.35);
+        }
+        if onset && self.pending.is_none() {
+            if let Some(input) = input.filter(|i| time - i.t_s <= 0.5) {
+                self.pending = Some(LeagueInput {
+                    t_s: time,
+                    ..input.clone()
+                });
+            }
+        }
+        None
+    }
+}
+
 pub(crate) struct Detector<'a> {
     profile: Profile,
     inputs: &'a [LeagueInput],
@@ -245,6 +344,8 @@ pub(crate) struct Detector<'a> {
     frame: usize,
     layout: Option<Layout>,
     signals: [Signal; SLOTS],
+    iron_will: Signal,
+    charge: Supercharge,
     latest: [Option<&'a LeagueInput>; SLOTS],
     used: [bool; SLOTS],
     result: Analysis,
@@ -265,6 +366,8 @@ impl<'a> Detector<'a> {
             frame: 0,
             layout: None,
             signals: [Signal::default(); SLOTS],
+            iron_will: Signal::default(),
+            charge: Supercharge::default(),
             latest: [None; SLOTS],
             used,
             result: Analysis::default(),
@@ -285,37 +388,52 @@ impl<'a> Detector<'a> {
                 }
             }
         }
-        self.step(self.frame, layout, scores);
+        self.step(self.frame, layout, scores, rgb);
         self.frame += 1;
     }
 
-    fn step(&mut self, frame: usize, layout: Option<Layout>, scores: [u8; SLOTS]) {
+    fn step(&mut self, frame: usize, layout: Option<Layout>, scores: [u8; SLOTS], rgb: &[u8]) {
         if self.layout != layout {
             self.signals = [Signal::default(); SLOTS];
+            self.iron_will = Signal::default();
+            self.charge = Supercharge::default();
             self.layout = layout;
         }
-        if layout.is_none() {
-            return;
-        }
+        let Some(layout) = layout else { return };
         self.result.calibrated = true;
         // The confirmation frame follows the observed onset by one video tick.
         let time = (self.start - 1.0).max(0.0) + frame.saturating_sub(1) as f64 / FPS as f64;
-        while let Some((input, rest)) = self.inputs.split_first() {
-            if input.t_s > time + 1.0 / FPS as f64 {
-                break;
-            }
-            self.inputs = rest;
-            if let Some(i) = slot(input.action) {
-                self.latest[i] = Some(input);
-            }
+        let first_w = self.profile == Profile::LeeSin
+            && self.used[1]
+            && self.iron_will.edge(1, layout.iron_will(rgb));
+        // A second W may already arrive on the confirmation frame.
+        // Reserve it for the blue wipe if we have a press at the first onset.
+        let mut safeguard = None;
+        if first_w {
+            self.collect_inputs(time);
+            safeguard = self.latest[1].take();
         }
+        self.collect_inputs(time + 1.0 / FPS as f64);
         for (i, score) in scores.into_iter().enumerate() {
-            if !self.signals[i].edge(i, score) {
+            let cooldown = self.signals[i].edge(i, score);
+            if i == 2 && self.profile == Profile::KaiSa && self.used[i] {
+                let onset = self.charge.onset(layout, rgb);
+                let press = if onset { self.latest[i].take() } else { None };
+                if let Some(cast) = self.charge.observe(time, onset, press, cooldown) {
+                    if cast.t_s >= self.start && cast.t_s < self.start + f64::from(BLOCK) {
+                        self.result.casts.push(cast);
+                    }
+                }
                 continue;
             }
-            let Some(input) = self.latest[i].take() else {
-                continue;
+            let input = if i == 1 && first_w {
+                safeguard.or_else(|| self.latest[i].take())
+            } else if cooldown {
+                self.latest[i].take()
+            } else {
+                None
             };
+            let Some(input) = input else { continue };
             if time - input.t_s > 0.5 || time < self.start || time >= self.start + f64::from(BLOCK)
             {
                 continue;
@@ -327,7 +445,22 @@ impl<'a> Detector<'a> {
         }
     }
 
-    pub fn finish(self) -> Analysis {
+    fn collect_inputs(&mut self, until: f64) {
+        while let Some((input, rest)) = self.inputs.split_first() {
+            if input.t_s > until {
+                break;
+            }
+            self.inputs = rest;
+            if let Some(i) = slot(input.action) {
+                self.latest[i] = Some(input);
+            }
+        }
+    }
+
+    pub fn finish(mut self) -> Analysis {
+        if self.profile == Profile::KaiSa {
+            self.result.casts.sort_by(|a, b| a.t_s.total_cmp(&b.t_s));
+        }
         self.result
     }
 }

@@ -39,8 +39,13 @@
   It looks for a cooldown transition on a recently pressed slot. For Neeko
   W the player summary selects a profile that detects the purple clone icon
   at activation and ignores redirection orders and the delayed cooldown.
-  These are estimates. Recasts, charges,
-  HUD changes and slots without a clear cooldown can be missed.
+  Lee Sin W uses the switch to Iron Will for the first cast. The blue
+  cooldown needs another press to count a second cast. Kai'Sa E uses the
+  appearance of a purple buff, confirmed by a later E cooldown. Blocks
+  with late E attempts decode up to 1.5 seconds of extra footage. The
+  cast stays in the block where the buff appeared. Large HUD scales can
+  put the buff row outside the crop. These estimates can miss recasts,
+  charges and slots without a clear visual change.
 - **Trim → Burn in combo → Create clip** uses the verified FFmpeg runner,
   an APNG overlay and H.264 encoding with copied audio. Match the player's
   140 ms entry per icon and 280 ms fade for the strip. Keep the motion in

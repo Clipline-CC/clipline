@@ -1,7 +1,9 @@
 //! Local, on-demand review. Only the bottom HUD is decoded into memory.
 //! A seek and a burn-in always use the same block boundaries and pre-roll.
 use super::*;
-use crate::league_combo::hud::{Analysis, Detector, Profile, BLOCK, FPS, FRAME_BYTES};
+use crate::league_combo::hud::{
+    Analysis, Detector, Profile, BLOCK, CHARGE_FRAMES, FPS, FRAME_BYTES,
+};
 use clipline_events::LeagueInput;
 
 #[tauri::command]
@@ -25,14 +27,21 @@ fn read_inputs(clip: &Path) -> Result<(Vec<LeagueInput>, Profile), String> {
     let Some(markers) = util::read_markers_checked(clip)? else {
         return Ok((Vec::new(), Profile::Standard));
     };
-    let profile = if markers
+    let profile = match markers
         .player_summary
         .as_ref()
-        .is_some_and(|p| p.champion_name.eq_ignore_ascii_case("Neeko"))
+        .map(|p| p.champion_name.as_str())
     {
-        Profile::Neeko
-    } else {
-        Profile::Standard
+        Some(name) if name.eq_ignore_ascii_case("Neeko") => Profile::Neeko,
+        Some(name)
+            if name.eq_ignore_ascii_case("Lee Sin") || name.eq_ignore_ascii_case("LeeSin") =>
+        {
+            Profile::LeeSin
+        }
+        Some(name) if name.eq_ignore_ascii_case("Kai'Sa") || name.eq_ignore_ascii_case("KaiSa") => {
+            Profile::KaiSa
+        }
+        _ => Profile::Standard,
     };
     let inputs = markers.league_inputs;
     if inputs.len() > 32768
@@ -244,7 +253,17 @@ fn decode_block(
         .map_err(|e| e.to_string())?;
     let mut command = Command::new(ffmpeg);
     suppress_console(&mut command);
-    let frames = ((end - seek) as usize) * FPS + 2;
+    // Only a late Kai'Sa E can need cooldown evidence past the block.
+    let extra = if profile == Profile::KaiSa
+        && relevant
+            .iter()
+            .any(|i| i.action == clipline_events::LeagueAction::E && i.t_s >= end - 2.0)
+    {
+        CHARGE_FRAMES
+    } else {
+        0
+    };
+    let frames = ((end - seek) as usize) * FPS + 2 + extra;
     let filter = format!(
         "fps={FPS}:start_time=0,crop=trunc(ih*4/9)*2:trunc(ih/10)*2:(iw-ow)/2:ih-oh,\
          scale=480:108:flags=area,format=rgb24"

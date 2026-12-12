@@ -23,7 +23,7 @@ fn sequence(
                 scores[slot] = 80;
             }
         }
-        scan.step(frame, Some(layout), scores);
+        scan.step(frame, Some(layout), scores, &[]);
     }
     scan.finish().casts
 }
@@ -287,6 +287,139 @@ fn long_timer_can_leave_exactly_half_the_sample_rounded_down() {
         }
     }
     assert_eq!(scan.finish().casts, [press(0.2, R)]);
+}
+
+fn lee_w(profile: Profile, keys: &[LeagueInput], iron_frames: usize) -> Vec<LeagueInput> {
+    let mut detector = Detector::new(0, keys, profile);
+    let mut rgb = rail(57);
+    let (x, y) = Layout::from_top(57).center(-45, 35);
+    for frame in 0..70 {
+        let color = if (12..12 + iron_frames).contains(&frame) {
+            [114, 55, 73]
+        } else if frame >= 40 {
+            [8, 62, 112]
+        } else {
+            [18, 132, 141]
+        };
+        for row in y - 7..=y + 7 {
+            let at = (row * WIDTH + x - 7) * 3;
+            for pixel in rgb[at..at + 45].as_chunks_mut::<3>().0 {
+                *pixel = color;
+            }
+        }
+        detector.observe(&rgb);
+    }
+    detector.finish().casts
+}
+
+#[test]
+fn safeguard_is_visible_when_iron_will_is_never_pressed() {
+    assert_eq!(
+        lee_w(Profile::LeeSin, &[press(0.10, W)], 28),
+        [press(0.2, W)]
+    );
+}
+
+#[test]
+fn adjacent_w_presses_can_activate_distinct_stages() {
+    let keys = [press(0.12, W), press(0.215, W)];
+    assert_eq!(
+        lee_w(Profile::LeeSin, &keys, 28),
+        [press(0.2, W), press(40. / 60., W)]
+    );
+}
+
+#[test]
+fn a_single_w_press_does_not_pay_for_both_stages() {
+    assert_eq!(
+        lee_w(Profile::LeeSin, &[press(0.18, W)], 28),
+        [press(0.2, W)]
+    );
+}
+
+#[test]
+fn one_frame_of_iron_will_or_another_champions_w_is_ignored() {
+    for (profile, duration) in [(Profile::LeeSin, 1), (Profile::Standard, 28)] {
+        assert!(lee_w(profile, &[press(0.12, W)], duration).is_empty());
+    }
+}
+
+fn supercharge(
+    block: u32,
+    inputs: &[LeagueInput],
+    onset: usize,
+    cooldown: Option<usize>,
+) -> Vec<LeagueInput> {
+    supercharge_at_height(block, inputs, onset, cooldown, 58)
+}
+
+fn supercharge_at_height(
+    block: u32,
+    inputs: &[LeagueInput],
+    onset: usize,
+    cooldown: Option<usize>,
+    height: i32,
+) -> Vec<LeagueInput> {
+    let mut scan = Detector::new(block, inputs, Profile::KaiSa);
+    let mut rgb = rail(57);
+    let layout = Layout::from_top(57);
+    for frame in 0..onset + 100 {
+        for (draw, dx, dy, color) in [
+            (frame == onset, -58, height, [126, 22, 190]),
+            (Some(frame) == cooldown, -23, 35, [8, 62, 112]),
+            (frame == onset + 8, -67, 35, [8, 62, 112]),
+        ] {
+            if draw {
+                let x = layout.center(dx, 0).0;
+                let y = HEIGHT as i32 - layout.scaled(dy);
+                for row in (y - 7).max(0) as usize..=(y + 7) as usize {
+                    let at = (row * WIDTH + x - 7) * 3;
+                    for px in rgb[at..at + 45].as_chunks_mut::<3>().0 {
+                        *px = color;
+                    }
+                }
+            }
+        }
+        scan.observe(&rgb);
+    }
+    scan.finish().casts
+}
+
+#[test]
+fn supercharge_follows_wrapped_and_level_up_buff_rows() {
+    for height in [71, 85] {
+        let casts = supercharge_at_height(0, &[press(0.12, E)], 12, Some(48), height);
+        assert_eq!(casts, [press(0.2, E)], "height {height}");
+    }
+}
+
+#[test]
+fn supercharge_uses_buff_time_and_preserves_order_across_spam() {
+    let keys = [
+        press(0.14, E),
+        press(0.25, Q),
+        press(0.36, E),
+        press(0.9, E),
+    ];
+    assert_eq!(
+        supercharge(0, &keys, 12, Some(72)),
+        [press(0.2, E), press(20. / 60., Q)]
+    );
+}
+
+#[test]
+fn supercharge_requires_a_matching_press_and_a_delayed_cooldown() {
+    assert!(supercharge(0, &[press(0.15, E)], 12, None).is_empty());
+    assert!(supercharge(0, &[press(0.15, E)], 12, Some(17)).is_empty());
+    assert!(supercharge(0, &[press(0.15, E)], 12, Some(107)).is_empty());
+    assert!(supercharge(0, &[press(0.6, E)], 12, Some(50)).is_empty());
+}
+
+#[test]
+fn supercharge_confirmed_across_the_boundary_belongs_to_the_onset_block() {
+    let keys = [press(11.7, E)];
+    assert_eq!(supercharge(0, &keys, 708, Some(750)), [press(11.8, E)]);
+    assert!(supercharge(1, &keys, 48, Some(90)).is_empty());
 }
 
 fn timer_wipe(radius: usize, duration: usize) -> Vec<LeagueInput> {
