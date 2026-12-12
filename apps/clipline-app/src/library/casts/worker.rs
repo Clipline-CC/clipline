@@ -195,6 +195,7 @@ fn analyze_clip<R: Runtime>(
         let _ = app.emit("combo-analysis", p);
     };
     let mut interrupted = false;
+    let scan = Scan::new(&clip, &inputs, profile);
     let completed = fill(
         &mut saved,
         &blocks,
@@ -235,7 +236,7 @@ fn analyze_clip<R: Runtime>(
             report("running", done, total);
             true
         },
-        |block| analyze(&clip, &inputs, block, profile),
+        |block| scan.analyze(block),
     )?;
     if interrupted {
         report("idle", 0, 0);
@@ -262,6 +263,45 @@ mod tests {
             .collect()
     }
 
+    // Run in isolation, since the Windows app's launch policy is process-wide.
+    #[test]
+    #[ignore = "compare cold analysis with a prepared CLIPLINE_TEST_LEAGUE_VIDEO"]
+    fn benchmark_local_combo() {
+        clipline_capture::ffmpeg::set_candidate_check(crate::ffmpeg_runtime::candidate_allowed);
+        let path = PathBuf::from(std::env::var_os("CLIPLINE_TEST_LEAGUE_VIDEO").unwrap())
+            .canonicalize()
+            .unwrap();
+        let (inputs, profile) = read_inputs(&path).unwrap();
+        let saved = store::Snapshot::open(&path, &inputs, profile).unwrap();
+        let mut blocks = candidates(&inputs, profile);
+        if let Ok(limit) = std::env::var("CLIPLINE_TEST_BLOCKS") {
+            blocks.truncate(limit.parse().unwrap());
+        }
+        assert!(!blocks.is_empty());
+        let scan = Scan::new(&path, &inputs, profile);
+        let mut count = 0;
+        let start = Instant::now();
+        for &block in &blocks {
+            let timer = Instant::now();
+            let result = scan.analyze(block).unwrap();
+            let reference = saved.get(block).expect("prepare the recording first");
+            assert_eq!(result.calibrated, reference.calibrated, "block {block}");
+            assert_eq!(result.casts.len(), reference.casts.len(), "block {block}");
+            for (cast, expected) in result.casts.iter().zip(&reference.casts) {
+                assert_eq!(cast.action, expected.action);
+                assert_eq!(cast.binding, expected.binding);
+                assert!((cast.t_s - expected.t_s).abs() < 1e-6);
+            }
+            count += result.casts.len();
+            println!("block {block} in {:?}", timer.elapsed());
+        }
+        println!(
+            "{} blocks, {count} casts in {:?}",
+            blocks.len(),
+            start.elapsed()
+        );
+    }
+
     #[test]
     #[ignore = "writes the app-local analysis cache for CLIPLINE_TEST_LEAGUE_VIDEO"]
     fn prepare_local_recording() {
@@ -271,6 +311,7 @@ mod tests {
         let (inputs, profile) = read_inputs(&path).unwrap();
         let mut saved = store::Snapshot::open(&path, &inputs, profile).unwrap();
         let blocks = candidates(&inputs, profile);
+        let scan = Scan::new(&path, &inputs, profile);
         let mut count = 0;
         let start = Instant::now();
         fill(
@@ -279,7 +320,7 @@ mod tests {
             |_, _| true,
             |block| {
                 count += 1;
-                analyze(&path, &inputs, block, profile)
+                scan.analyze(block)
             },
         )
         .unwrap();

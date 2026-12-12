@@ -31,6 +31,15 @@
   for the opened clip. One worker pauses between sections for active games
   or full-session recording. The title bar reports completed candidate
   sections for the current clip. Closing to tray leaves the worker running.
+- Each combo job or trim discovers FFmpeg on the first cache miss. Every
+  child still uses `spawn_verified`. Dev builds optimize SHA-256 because
+  each launch checks the runtime files. Decoding keeps the original
+  pre-roll and stops after the last possible confirmation. An unreadable
+  partial section retries at full length to preserve the HUD warning.
+  To compare cold analysis against a prepared recording on Windows, set
+  `CLIPLINE_TEST_LEAGUE_VIDEO`, clear any FFmpeg override and run
+  `cargo test -p clipline-app --bin clipline-app benchmark_local_combo -- --ignored --nocapture`
+  in isolation. This installs the app launch policy and leaves checkpoints intact.
 - Bump `VERSION` in `src/library/casts/store.rs` when detection changes.
   `%LOCALAPPDATA%/Clipline/combo-analysis` holds atomic checkpoints keyed
   by canonical clip path and fingerprinted by video metadata, champion

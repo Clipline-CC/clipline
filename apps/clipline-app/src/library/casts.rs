@@ -27,7 +27,7 @@ pub async fn league_casts(
         {
             return Ok(hit);
         }
-        analyze(&clip, &inputs, block, profile)
+        Scan::new(&clip, &inputs, profile).analyze(block)
     })
     .await
     .map_err(|e| format!("Combo review failed ({e})"))?
@@ -104,11 +104,12 @@ pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueIn
     let blocks =
         (first..last.min(86400 / BLOCK)).filter(|&block| has_candidates(&inputs, block, profile));
     let saved = store::Snapshot::open(clip, &inputs, profile);
+    let scan = Scan::new(clip, &inputs, profile);
     let casts = collect_blocks(blocks, |block| {
         if let Some(hit) = saved.as_ref().and_then(|s| s.get(block)) {
             return Ok(hit);
         }
-        analyze(clip, &inputs, block, profile)
+        scan.analyze(block)
     })?;
     let visible = clipline_events::trim_combo(&casts, start, end);
     if visible.is_empty() {
@@ -264,46 +265,65 @@ impl AnalysisCache {
     }
 }
 
-fn analyze(
-    clip: &Path,
-    inputs: &[LeagueInput],
-    block: u32,
+// Discover only on the first cache miss of a background job or trim.
+// Every decode still verifies the selected runtime immediately before spawn.
+struct Scan<'a> {
+    clip: &'a Path,
+    inputs: &'a [LeagueInput],
     profile: Profile,
-) -> Result<Analysis, String> {
-    if block >= 86400 / BLOCK {
-        return Err("Invalid combo time range.".into());
-    }
-    let start = f64::from(block * BLOCK);
-    let end = start + f64::from(BLOCK);
-    if !has_candidates(inputs, block, profile) {
-        return Ok(Analysis {
-            calibrated: true,
-            ..Default::default()
-        });
-    }
-    let seek = profile.seek(start);
-    let relevant = block_inputs(inputs, seek, end, profile);
-    static CACHE: OnceLock<AnalysisCache> = OnceLock::new();
-    CACHE
-        .get_or_init(Default::default)
-        .resolve(clip, block, relevant, profile, || {
-            decode_block(clip, block, seek, end, relevant, profile)
-        })
+    ffmpeg: OnceLock<Result<PathBuf, String>>,
 }
 
-fn decode_block(
-    clip: &Path,
-    block: u32,
-    seek: f64,
-    end: f64,
-    relevant: &[LeagueInput],
-    profile: Profile,
-) -> Result<Analysis, String> {
-    let ffmpeg = clipline_capture::ffmpeg::discover()
-        .require("FFmpeg is needed to detect casts")
-        .map_err(|e| e.to_string())?;
-    let mut command = Command::new(ffmpeg);
-    suppress_console(&mut command);
+impl<'a> Scan<'a> {
+    fn new(clip: &'a Path, inputs: &'a [LeagueInput], profile: Profile) -> Self {
+        Self {
+            clip,
+            inputs,
+            profile,
+            ffmpeg: OnceLock::new(),
+        }
+    }
+
+    fn analyze(&self, block: u32) -> Result<Analysis, String> {
+        let (clip, inputs, profile) = (self.clip, self.inputs, self.profile);
+        if block >= 86400 / BLOCK {
+            return Err("Invalid combo time range.".into());
+        }
+        let start = f64::from(block * BLOCK);
+        let end = start + f64::from(BLOCK);
+        if !has_candidates(inputs, block, profile) {
+            return Ok(Analysis {
+                calibrated: true,
+                ..Default::default()
+            });
+        }
+        let seek = profile.seek(start);
+        let relevant = block_inputs(inputs, seek, end, profile);
+        static CACHE: OnceLock<AnalysisCache> = OnceLock::new();
+        CACHE
+            .get_or_init(Default::default)
+            .resolve(clip, block, relevant, profile, || {
+                let ffmpeg = self.ffmpeg.get_or_init(|| {
+                    clipline_capture::ffmpeg::discover()
+                        .require("FFmpeg is needed to detect casts")
+                        .map_err(|e| e.to_string())
+                });
+                let ffmpeg = ffmpeg.as_ref().map_err(String::clone)?;
+                let (limit, full) = frame_limits(seek, end, relevant, profile);
+                let decode =
+                    |frames| decode_block(ffmpeg, clip, block, seek, frames, relevant, profile);
+                let result = decode(limit)?;
+                if !result.calibrated && limit < full {
+                    // The HUD can first become visible during the idle tail.
+                    // Keep the same "HUD unclear" decision as a full decode.
+                    return decode(full);
+                }
+                Ok(result)
+            })
+    }
+}
+
+fn frame_limits(seek: f64, end: f64, relevant: &[LeagueInput], profile: Profile) -> (usize, usize) {
     // Allow the press window plus delayed confirmation to
     // cross a block boundary. The onset still owns the cast.
     let extra = if profile.delayed_action().is_some_and(|action| {
@@ -316,7 +336,37 @@ fn decode_block(
     } else {
         0
     };
-    let frames = ((end - seek) as usize) * FPS + 2 + extra;
+    let full = ((end - seek) as usize) * FPS + 2 + extra;
+    // An earlier input can outlast the final one (aiming or delayed confirmation).
+    // Count the onset itself and allow two further samples for storm control
+    // or Lee Sin's energy check. Never extend the original block boundary.
+    let limit = relevant
+        .iter()
+        .map(|input| {
+            let latest = input.t_s + profile.lookback(Some(input.action));
+            let delay = if Some(input.action) == profile.delayed_action() {
+                CONFIRM_FRAMES
+            } else {
+                0
+            };
+            ((latest - seek) * FPS as f64).ceil() as usize + 3 + delay
+        })
+        .max()
+        .unwrap_or(full);
+    (limit.min(full), full)
+}
+
+fn decode_block(
+    ffmpeg: &Path,
+    clip: &Path,
+    block: u32,
+    seek: f64,
+    frames: usize,
+    relevant: &[LeagueInput],
+    profile: Profile,
+) -> Result<Analysis, String> {
+    let mut command = Command::new(ffmpeg);
+    suppress_console(&mut command);
     let filter = format!(
         "fps={FPS}:start_time=0,crop=trunc(ih*4/9)*2:trunc(ih/10)*2:(iw-ow)/2:ih-oh,\
          scale=480:108:flags=area,format=rgb24"
@@ -572,6 +622,50 @@ mod tests {
         assert!(!has_candidates(&[input(10.3)], 1, Profile::Standard));
     }
 
+    fn press(action: clipline_events::LeagueAction, t_s: f64) -> LeagueInput {
+        LeagueInput {
+            action,
+            t_s,
+            binding: String::new(),
+        }
+    }
+
+    #[test]
+    fn idle_tail_stops_after_the_last_possible_cast_and_energy_check() {
+        let inputs = [press(clipline_events::LeagueAction::W, 14.)];
+        assert_eq!(
+            frame_limits(8., 24., &inputs, Profile::LeeSin),
+            (6 * FPS + FPS / 2 + 3, 16 * FPS + 2)
+        );
+    }
+
+    #[test]
+    fn earlier_delayed_spell_outlasts_later_short_press() {
+        use clipline_events::LeagueAction::*;
+        let inputs = [press(Q, 9.), press(W, 10.)];
+        assert_eq!(
+            frame_limits(0., 12., &inputs, Profile::Rakan).0,
+            11 * FPS + 3 * FPS / 4 + 3
+        );
+    }
+
+    #[test]
+    fn confirmation_can_cross_the_block_boundary() {
+        let inputs = [press(clipline_events::LeagueAction::E, 11.9)];
+        let full = 12 * FPS + 2 + CONFIRM_FRAMES;
+        assert_eq!(frame_limits(0., 12., &inputs, Profile::KaiSa), (full, full));
+    }
+
+    #[test]
+    fn early_stop_preserves_the_original_end_for_ordinary_spells() {
+        let inputs = [press(clipline_events::LeagueAction::Q, 11.99)];
+        let full = 12 * FPS + 2;
+        assert_eq!(
+            frame_limits(0., 12., &inputs, Profile::Standard),
+            (full, full)
+        );
+    }
+
     #[test]
     fn truncated_frame_fails_cleanly() {
         assert!(read_frames(&[0; 32][..], 0, &[], 1, Profile::Standard).is_err());
@@ -579,10 +673,9 @@ mod tests {
 
     #[test]
     fn empty_sections_need_no_decoder() {
-        assert!(analyze(Path::new("absent.mp4"), &[], 2, Profile::Standard)
-            .unwrap()
-            .casts
-            .is_empty());
+        let scan = Scan::new(Path::new("absent.mp4"), &[], Profile::Standard);
+        assert!(scan.analyze(2).unwrap().casts.is_empty());
+        assert!(scan.ffmpeg.get().is_none());
     }
 
     #[test]
