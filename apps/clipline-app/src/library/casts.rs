@@ -1,7 +1,7 @@
 //! Local, on-demand review. Only the bottom HUD is decoded into memory.
 //! A seek and a burn-in always use the same block boundaries and pre-roll.
 use super::*;
-use crate::league_combo::hud::{Analysis, Detector, BLOCK, FPS, FRAME_BYTES};
+use crate::league_combo::hud::{Analysis, Detector, Profile, BLOCK, FPS, FRAME_BYTES};
 use clipline_events::LeagueInput;
 
 #[tauri::command]
@@ -14,32 +14,42 @@ pub async fn league_casts(
     tauri::async_runtime::spawn_blocking(move || {
         let root = clips_dir(&media_dir)?;
         let clip = validate_clip_path_in_root(&root, &path)?;
-        let inputs = read_inputs(&clip)?;
-        analyze(&clip, &inputs, block)
+        let (inputs, profile) = read_inputs(&clip)?;
+        analyze(&clip, &inputs, block, profile)
     })
     .await
     .map_err(|e| format!("Combo review failed ({e})"))?
 }
 
-fn read_inputs(clip: &Path) -> Result<Vec<LeagueInput>, String> {
-    let inputs = util::read_markers_checked(clip)?
-        .map(|m| m.league_inputs)
-        .unwrap_or_default();
+fn read_inputs(clip: &Path) -> Result<(Vec<LeagueInput>, Profile), String> {
+    let Some(markers) = util::read_markers_checked(clip)? else {
+        return Ok((Vec::new(), Profile::Standard));
+    };
+    let profile = if markers
+        .player_summary
+        .as_ref()
+        .is_some_and(|p| p.champion_name.eq_ignore_ascii_case("Neeko"))
+    {
+        Profile::Neeko
+    } else {
+        Profile::Standard
+    };
+    let inputs = markers.league_inputs;
     if inputs.len() > 32768
         || inputs.iter().any(|i| !(-12.0..=86400.0).contains(&i.t_s))
         || inputs.windows(2).any(|w| w[0].t_s > w[1].t_s)
     {
         return Err("Invalid combo timeline.".into());
     }
-    Ok(inputs)
+    Ok((inputs, profile))
 }
 
 pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
-    let inputs = read_inputs(clip)?;
+    let (inputs, profile) = read_inputs(clip)?;
     let first = ((start - f64::from(BLOCK)).max(0.0) / f64::from(BLOCK)).floor() as u32;
     let last = (end / f64::from(BLOCK)).ceil() as u32;
     let blocks = (first..last.min(86400 / BLOCK)).filter(|&block| has_candidates(&inputs, block));
-    let casts = collect_blocks(blocks, |block| analyze(clip, &inputs, block))?;
+    let casts = collect_blocks(blocks, |block| analyze(clip, &inputs, block, profile))?;
     let visible = clipline_events::trim_combo(&casts, start, end);
     if visible.is_empty() {
         return Err(
@@ -116,6 +126,7 @@ fn stamp(path: &Path) -> Option<VideoStamp> {
 struct CachedBlock {
     path: PathBuf,
     video: VideoStamp,
+    profile: Profile,
     block: u32,
     inputs: Vec<LeagueInput>,
     analysis: Analysis,
@@ -133,12 +144,14 @@ impl AnalysisCache {
         path: &Path,
         block: u32,
         inputs: &[LeagueInput],
+        profile: Profile,
         video: &VideoStamp,
     ) -> Option<Analysis> {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let index = entries.iter().position(|entry| {
             entry.path == path
                 && entry.block == block
+                && entry.profile == profile
                 && &entry.video == video
                 && entry.inputs == inputs
         })?;
@@ -153,10 +166,11 @@ impl AnalysisCache {
         path: &Path,
         block: u32,
         inputs: &[LeagueInput],
+        profile: Profile,
         decode: impl FnOnce() -> Result<Analysis, String>,
     ) -> Result<Analysis, String> {
         // A cache hit never waits for another block to finish decoding.
-        if let Some(hit) = stamp(path).and_then(|v| self.lookup(path, block, inputs, &v)) {
+        if let Some(hit) = stamp(path).and_then(|v| self.lookup(path, block, inputs, profile, &v)) {
             return Ok(hit);
         }
         // Adjacent blocks can decode concurrently. Preview and export requests
@@ -170,7 +184,7 @@ impl AnalysisCache {
         let Some(video) = stamp(path) else {
             return decode();
         };
-        if let Some(hit) = self.lookup(path, block, inputs, &video) {
+        if let Some(hit) = self.lookup(path, block, inputs, profile, &video) {
             return Ok(hit);
         }
         let analysis = decode()?;
@@ -179,6 +193,7 @@ impl AnalysisCache {
             entries.push_front(CachedBlock {
                 path: path.to_owned(),
                 video,
+                profile,
                 block,
                 inputs: inputs.to_vec(),
                 analysis: analysis.clone(),
@@ -189,7 +204,12 @@ impl AnalysisCache {
     }
 }
 
-fn analyze(clip: &Path, inputs: &[LeagueInput], block: u32) -> Result<Analysis, String> {
+fn analyze(
+    clip: &Path,
+    inputs: &[LeagueInput],
+    block: u32,
+    profile: Profile,
+) -> Result<Analysis, String> {
     if block >= 86400 / BLOCK {
         return Err("Invalid combo time range.".into());
     }
@@ -206,8 +226,8 @@ fn analyze(clip: &Path, inputs: &[LeagueInput], block: u32) -> Result<Analysis, 
     static CACHE: OnceLock<AnalysisCache> = OnceLock::new();
     CACHE
         .get_or_init(Default::default)
-        .resolve(clip, block, relevant, || {
-            decode_block(clip, block, seek, end, relevant)
+        .resolve(clip, block, relevant, profile, || {
+            decode_block(clip, block, seek, end, relevant, profile)
         })
 }
 
@@ -217,6 +237,7 @@ fn decode_block(
     seek: f64,
     end: f64,
     relevant: &[LeagueInput],
+    profile: Profile,
 ) -> Result<Analysis, String> {
     let ffmpeg = clipline_capture::ffmpeg::discover()
         .require("FFmpeg is needed to detect casts")
@@ -259,7 +280,9 @@ fn decode_block(
     std::thread::scope(|scope| {
         let reader = std::thread::Builder::new()
             .name("clipline-hud".into())
-            .spawn_scoped(scope, move || read_frames(stdout, block, relevant, frames))
+            .spawn_scoped(scope, move || {
+                read_frames(stdout, block, relevant, frames, profile)
+            })
             .map_err(|e| {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -280,8 +303,9 @@ fn read_frames(
     block: u32,
     inputs: &[LeagueInput],
     limit: usize,
+    profile: Profile,
 ) -> Result<Analysis, String> {
-    let mut detector = Detector::new(block, inputs);
+    let mut detector = Detector::new(block, inputs, profile);
     let mut frame = vec![0; FRAME_BYTES];
     for _ in 0..limit {
         if stream.read(&mut frame[..1]).map_err(|e| e.to_string())? == 0 {
@@ -345,7 +369,7 @@ mod tests {
                 scope.spawn(|| {
                     start.wait();
                     cache
-                        .resolve(&path, 1, &[], || {
+                        .resolve(&path, 1, &[], Profile::Standard, || {
                             calls.fetch_add(1, Ordering::SeqCst);
                             Ok(Analysis::default())
                         })
@@ -364,7 +388,7 @@ mod tests {
         calls: &mut u32,
     ) {
         cache
-            .resolve(path, block, inputs, || {
+            .resolve(path, block, inputs, Profile::Standard, || {
                 *calls += 1;
                 Ok(Analysis::default())
             })
@@ -397,13 +421,33 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_champion_profile_invalidates_an_otherwise_identical_block() {
+        let dir = clipline_test_utils::TestDir::new("clipline-library", "cast-profile");
+        let path = dir.path().join("video.mp4");
+        std::fs::write(&path, [0]).unwrap();
+        let cache = AnalysisCache::default();
+        cache
+            .resolve(&path, 1, &[], Profile::Standard, || Ok(Analysis::default()))
+            .unwrap();
+        let result = cache
+            .resolve(&path, 1, &[], Profile::Neeko, || {
+                Ok(Analysis {
+                    calibrated: true,
+                    casts: vec![],
+                })
+            })
+            .unwrap();
+        assert!(result.calibrated);
+    }
+
+    #[test]
     fn failed_decode_is_retried_and_old_blocks_are_evicted() {
         let dir = clipline_test_utils::TestDir::new("clipline-library", "cast-retry");
         let path = dir.path().join("video.mp4");
         std::fs::write(&path, [0]).unwrap();
         let cache = AnalysisCache::default();
         assert!(cache
-            .resolve(&path, 0, &[], || Err("failure".into()))
+            .resolve(&path, 0, &[], Profile::Standard, || Err("failure".into()))
             .is_err());
         let mut calls = 0;
         for i in 0..=CACHE_BLOCKS {
@@ -426,12 +470,12 @@ mod tests {
 
     #[test]
     fn truncated_frame_fails_cleanly() {
-        assert!(read_frames(&[0; 32][..], 0, &[], 1).is_err());
+        assert!(read_frames(&[0; 32][..], 0, &[], 1, Profile::Standard).is_err());
     }
 
     #[test]
     fn empty_sections_need_no_decoder() {
-        assert!(analyze(Path::new("absent.mp4"), &[], 2)
+        assert!(analyze(Path::new("absent.mp4"), &[], 2, Profile::Standard)
             .unwrap()
             .casts
             .is_empty());
@@ -441,7 +485,7 @@ mod tests {
     #[ignore = "requires a local League recording with an input sidecar and FFmpeg"]
     fn review_local_hud() {
         let clip = PathBuf::from(std::env::var_os("CLIPLINE_TEST_LEAGUE_VIDEO").unwrap());
-        let inputs = read_inputs(&clip).unwrap();
+        let (inputs, _) = read_inputs(&clip).unwrap();
         let end = inputs.last().unwrap().t_s + 1.0;
         let casts = for_trim(&clip, 0., end).unwrap();
         for event in &casts {

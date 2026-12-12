@@ -14,7 +14,7 @@ fn sequence(
     flashes: &[(usize, usize, usize)],
     block: u32,
 ) -> Vec<LeagueInput> {
-    let mut scan = Detector::new(block, inputs);
+    let mut scan = Detector::new(block, inputs, Profile::Standard);
     let layout = Layout::from_top(57);
     for frame in 0..180 {
         let mut scores = [0; 13];
@@ -95,7 +95,7 @@ fn item_identity_and_binding_survive_retiming() {
 #[test]
 fn missing_hud_never_falls_back_to_raw_keys() {
     let keys = [press(0.12, Q)];
-    let mut scan = Detector::new(0, &keys);
+    let mut scan = Detector::new(0, &keys, Profile::Standard);
     let blank = vec![0; FRAME_BYTES];
     for _ in 0..22 {
         scan.observe(&blank);
@@ -123,34 +123,175 @@ fn rail(top: i32) -> Vec<u8> {
     frame
 }
 
+fn check_e_cast(top: i32, mut rgb: Vec<u8>) {
+    let keys = [press(0.10, E), press(0.10, W)];
+    let mut detector = Detector::new(0, &keys, Profile::Standard);
+    for _ in 0..12 {
+        detector.observe(&rgb);
+    }
+    let layout = Layout::from_top(top);
+    let (x, y) = layout.center(-23, 35);
+    let r = layout.scaled(7) as usize;
+    for row in y - r..=y + r {
+        for col in x - r..=x + r {
+            let start = (row * WIDTH + col) * 3;
+            rgb[start..start + 3].copy_from_slice(&[8, 62, 112]);
+        }
+    }
+    for _ in 0..8 {
+        detector.observe(&rgb);
+    }
+    assert_eq!(detector.finish().casts, [press(0.2, E)], "top {top}");
+}
+
 #[test]
 fn scaled_rails_locate_the_same_spell_across_layouts() {
     for top in [6, 31, 57, 71] {
-        let keys = [press(0.10, E), press(0.10, W)];
-        let mut detector = Detector::new(0, &keys);
-        let mut rgb = rail(top);
-        for _ in 0..12 {
-            detector.observe(&rgb);
+        check_e_cast(top, rail(top));
+    }
+}
+
+// A ready spell can illuminate the separators on either side of its icon.
+fn highlighted(top: i32, dividers: &[i32]) -> Vec<u8> {
+    let mut rgb = rail(top);
+    let layout = Layout::from_top(top);
+    for dx in [-78, -56] {
+        for dy in 29..=41 {
+            let (x, y) = layout.center(dx, dy);
+            let at = (y * WIDTH + x) * 3;
+            rgb[at..at + 3].copy_from_slice(&[16, 62, 72]);
         }
-        let layout = Layout::from_top(top);
-        let (x, y) = layout.center(-23, 35);
-        let r = layout.scaled(7) as usize;
-        for row in y - r..=y + r {
-            for col in x - r..=x + r {
-                let start = (row * WIDTH + col) * 3;
-                rgb[start..start + 3].copy_from_slice(&[8, 62, 112]);
+    }
+    for &dx in dividers {
+        for dy in 29..=47 {
+            let (x, y) = layout.center(dx, dy);
+            let at = (y * WIDTH + x) * 3;
+            rgb[at..at + 3].fill(15);
+        }
+    }
+    rgb
+}
+
+#[test]
+fn highlighted_spell_keeps_other_cooldowns_visible() {
+    for top in [6, 31, 57, 71] {
+        check_e_cast(top, highlighted(top, &[30, 50]));
+    }
+}
+
+#[test]
+fn three_spell_gaps_alone_do_not_identify_a_hud() {
+    for partial in [&[][..], &[30], &[50]] {
+        assert!(Layout::find(&highlighted(57, partial)).is_none());
+    }
+}
+
+#[test]
+fn a_tinted_rail_still_requires_dark_contrast_and_both_summoner_dividers() {
+    let mut rgb = highlighted(57, &[30, 49]);
+    for col in 0..WIDTH {
+        let at = (57 * WIDTH + col) * 3;
+        rgb[at..at + 3].copy_from_slice(&[90, 96, 59]);
+    }
+    assert!(Layout::find(&rgb).is_none());
+    rgb[60 * WIDTH * 3..61 * WIDTH * 3].fill(20);
+    assert_eq!(Layout::find(&rgb), Some(Layout::from_top(57)));
+}
+
+#[test]
+fn level_up_arrows_can_cover_half_the_rail_with_independent_dividers() {
+    let mut rgb = highlighted(57, &[30, 49]);
+    let row = 57 * WIDTH * 3;
+    rgb[row..row + (WIDTH / 2 - 17) * 3].fill(120);
+    assert_eq!(Layout::find(&rgb), Some(Layout::from_top(57)));
+    rgb[row..row + WIDTH * 3].fill(120);
+    assert!(Layout::find(&rgb).is_none());
+}
+
+#[test]
+fn bright_top_edge_beats_an_adjacent_row_with_more_gold() {
+    let mut rgb = highlighted(57, &[30, 49]);
+    for col in 0..WIDTH {
+        let at = (57 * WIDTH + col) * 3;
+        rgb[at..at + 3].copy_from_slice(&[90, 96, 59]);
+        if col < WIDTH / 2 {
+            rgb[at + WIDTH * 3..at + WIDTH * 3 + 3].copy_from_slice(&[97, 82, 42]);
+        }
+    }
+    rgb[60 * WIDTH * 3..61 * WIDTH * 3].fill(20);
+    assert_eq!(Layout::find(&rgb), Some(Layout::from_top(57)));
+}
+
+fn clone_frames(profile: Profile, purple_frames: usize) -> Vec<LeagueInput> {
+    let keys = [press(0.15, W), press(0.30, W), press(0.6, W)];
+    let mut scan = Detector::new(0, &keys, profile);
+    let mut rgb = rail(57);
+    let (x, y) = Layout::from_top(57).center(-45, 35);
+    for frame in 0..45 {
+        let color = if (12..12 + purple_frames).contains(&frame) {
+            [132, 24, 184]
+        } else if frame >= 40 {
+            [8, 62, 112]
+        } else {
+            [25, 160, 80]
+        };
+        for row in y - 7..=y + 7 {
+            let at = (row * WIDTH + x - 7) * 3;
+            for pixel in rgb[at..at + 45].as_chunks_mut::<3>().0 {
+                *pixel = color;
             }
         }
-        for _ in 0..8 {
-            detector.observe(&rgb);
-        }
-        assert_eq!(detector.finish().casts, [press(0.2, E)], "top {top}");
+        scan.observe(&rgb);
     }
+    scan.finish().casts
+}
+
+#[test]
+fn neeko_w_uses_clone_onset_and_ignores_orders_and_delayed_cooldown() {
+    assert_eq!(clone_frames(Profile::Neeko, 28), [press(0.2, W)]);
+}
+
+#[test]
+fn a_single_purple_frame_is_not_a_clone() {
+    assert!(clone_frames(Profile::Neeko, 1).is_empty());
+}
+
+#[test]
+fn other_champions_still_use_the_blue_wipe_for_w() {
+    assert_eq!(clone_frames(Profile::Standard, 28), [press(40. / 60., W)]);
+}
+
+#[test]
+fn long_timer_can_leave_exactly_half_the_sample_rounded_down() {
+    let keys = [press(0.15, R)];
+    let mut scan = Detector::new(0, &keys, Profile::Standard);
+    let mut rgb = rail(57);
+    for _ in 0..12 {
+        scan.observe(&rgb);
+    }
+    let (x, y) = Layout::from_top(57).center(-1, 35);
+    // A long timer leaves 112 of 225 pixels on the first frame and
+    // another six on the confirmation frame.
+    let mut count = 0;
+    for row in y - 7..=y + 7 {
+        for col in x - 7..=x + 7 {
+            if row.abs_diff(y) <= 3 && col.abs_diff(x) <= 5 {
+                continue;
+            }
+            let at = (row * WIDTH + col) * 3;
+            rgb[at..at + 3].copy_from_slice(&[8, 62, 112]);
+            count += 1;
+            if count == 112 || count == 118 {
+                scan.observe(&rgb);
+            }
+        }
+    }
+    assert_eq!(scan.finish().casts, [press(0.2, R)]);
 }
 
 fn timer_wipe(radius: usize, duration: usize) -> Vec<LeagueInput> {
     let keys = [press(0.15, Q), press(0.16, Q), press(0.22, Q)];
-    let mut detector = Detector::new(0, &keys);
+    let mut detector = Detector::new(0, &keys, Profile::Standard);
     let clear = rail(57);
     let mut wipe = clear.clone();
     let (x, y) = Layout::from_top(57).center(-67, 35);
@@ -201,5 +342,8 @@ fn rail_color_without_spell_separators_is_insufficient() {
 #[test]
 fn a_carried_press_still_needs_a_visible_cooldown_edge() {
     let keys = [press(-0.05, Q), press(-0.05, W)];
-    assert_eq!(sequence(&keys, &[(0, 12, 28), (1, 0, 30)], 0), [press(0.2, Q)]);
+    assert_eq!(
+        sequence(&keys, &[(0, 12, 28), (1, 0, 30)], 0),
+        [press(0.2, Q)]
+    );
 }

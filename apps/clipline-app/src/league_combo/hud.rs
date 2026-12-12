@@ -44,6 +44,12 @@ fn slot(action: LeagueAction) -> Option<usize> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Profile {
+    Standard,
+    Neeko,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Layout {
     span: i32,
 }
@@ -66,38 +72,62 @@ impl Layout {
         )
     }
 
-    // Search the thin bronze top edge above the four spell slots. Verify the
-    // dark gutters separating the icons so a terrain edge can't set the scale.
+    // Each divider gets five samples. The adjacent columns tolerate rounding
+    // when a scaled boundary falls between pixels.
+    fn divider(self, rgb: &[u8], dx: i32) -> usize {
+        let tolerance = self.scaled(1) as usize;
+        (29..=41)
+            .step_by(3)
+            .filter(|&dy| {
+                let (x, y) = self.center(dx, dy);
+                (x - tolerance..=x + tolerance).any(|col| {
+                    let [r, g, b] = pixel(rgb, col, y);
+                    r < 34 && g < 45 && b < 51
+                })
+            })
+            .count()
+    }
+
     fn find(rgb: &[u8]) -> Option<Self> {
         let mut best = 0;
         let mut found = None;
         for top in 6..=71 {
             let layout = Self::from_top(top);
             let mut gold = 0;
+            let mut contrast = 0;
+            let below = (top + layout.scaled(3)) as usize;
             for x in (-77..=42).step_by(3) {
                 let col = layout.center(x, 0).0;
                 let [r, g, b] = pixel(rgb, col, top as usize);
                 if r >= 55 && r >= g && g >= b + 5 && r > b + 18 {
                     gold += 1;
                 }
-            }
-            if gold < 24 {
-                continue;
-            }
-            let mut gaps = 0;
-            for x in [-78, -56, -34, -12, 10] {
-                for y in (29..=41).step_by(3) {
-                    let (x, y) = layout.center(x, y);
-                    if (x - 1..=x + 1).any(|col| {
-                        let [r, g, b] = pixel(rgb, col, y);
-                        r < 34 && g < 45 && b < 51
-                    }) {
-                        gaps += 1;
+                // Effects can tint the bronze edge. Check for the bright
+                // horizontal line immediately above the dark panel as well.
+                if r >= 64 && g >= 55 {
+                    let [dr, dg, db] = pixel(rgb, col, below);
+                    if dr < 40 && dg < 50 && db < 55 && r + g - dr - dg >= 70 {
+                        contrast += 1;
                     }
                 }
             }
-            let score = gold + gaps * 2;
-            if gaps >= 19 && score > best {
+            // Level-up arrows can cover half of the 40 rail samples.
+            if gold < 20 && contrast < 18 {
+                continue;
+            }
+            let gaps = [-78, -56, -34, -12, 10].map(|dx| layout.divider(rgb, dx));
+            let total = gaps.iter().sum::<usize>();
+            let ordinary = gold >= 24 && total >= 19;
+            // One glowing ability can cover both of its neighbors. Require
+            // three intact dividers plus both summoner boundaries to replace them.
+            let supported = || {
+                gaps.iter().filter(|&&hits| hits >= 4).count() >= 3
+                    && [30, 49].iter().all(|&dx| layout.divider(rgb, dx) >= 4)
+            };
+            // Prefer the true edge over a more golden neighboring row.
+            // Switching rows would reset the clear interval for every slot.
+            let score = gold + contrast + total * 2;
+            if score > best && (ordinary || supported()) {
                 best = score;
                 found = Some(layout);
             }
@@ -105,7 +135,7 @@ impl Layout {
         found
     }
 
-    fn cooldown(self, rgb: &[u8], index: usize) -> u8 {
+    fn activation(self, rgb: &[u8], index: usize, profile: Profile) -> u8 {
         let (dx, dy) = CENTERS[index];
         let (x, y) = self.center(dx, dy);
         let radius = self.scaled(match index {
@@ -113,6 +143,10 @@ impl Layout {
             4..=5 => 6,
             _ => 5,
         }) as usize;
+        // Shapesplitter changes to purple while the clone is controllable.
+        // The later blue cooldown can coincide with a command to move it.
+        let clone_icon = profile == Profile::Neeko && index == 1;
+        let mut purple = 0;
         let mut blue = 0;
         let mut timer_blue = 0;
         let timer_x = 3 * radius / 4;
@@ -120,6 +154,12 @@ impl Layout {
         for row in y - radius..=y + radius {
             for col in x - radius..=x + radius {
                 let [r, g, b] = pixel(rgb, col, row);
+                if clone_icon {
+                    if r > g + 35 && b > g + 55 && b > 105 {
+                        purple += 1;
+                    }
+                    continue;
+                }
                 // The blue radial cooldown wipe is brightest at its onset.
                 // Count a region, so text, key labels and compression are tolerable.
                 if r < 44
@@ -136,11 +176,15 @@ impl Layout {
             }
         }
         let area = (2 * radius + 1).pow(2);
+        if clone_icon {
+            return if purple * 4 >= area { 100 } else { 0 };
+        }
         let full = 100 * blue / area;
         // Short recasts can show a decimal timer over the wipe from frame one.
         // Only accept evidence around the digits if half the slot is already
         // blue. Keep the full score for spells without text and smaller slots.
-        if index >= 4 || full < 50 {
+        // Round half down to a whole pixel for the odd-sized sample.
+        if index >= 4 || blue < area / 2 {
             return full as u8;
         }
         let around = area - (2 * timer_x + 1) * (2 * timer_y + 1);
@@ -195,6 +239,7 @@ impl Signal {
 }
 
 pub(crate) struct Detector<'a> {
+    profile: Profile,
     inputs: &'a [LeagueInput],
     start: f64,
     frame: usize,
@@ -206,7 +251,7 @@ pub(crate) struct Detector<'a> {
 }
 
 impl<'a> Detector<'a> {
-    pub fn new(block: u32, inputs: &'a [LeagueInput]) -> Self {
+    pub fn new(block: u32, inputs: &'a [LeagueInput], profile: Profile) -> Self {
         let mut used = [false; SLOTS];
         for input in inputs {
             if let Some(i) = slot(input.action) {
@@ -215,6 +260,7 @@ impl<'a> Detector<'a> {
         }
         Self {
             inputs,
+            profile,
             start: f64::from(block) * f64::from(BLOCK),
             frame: 0,
             layout: None,
@@ -235,7 +281,7 @@ impl<'a> Detector<'a> {
         if let Some(geometry) = layout {
             for (i, score) in scores.iter_mut().enumerate() {
                 if self.used[i] {
-                    *score = geometry.cooldown(rgb, i);
+                    *score = geometry.activation(rgb, i, self.profile);
                 }
             }
         }

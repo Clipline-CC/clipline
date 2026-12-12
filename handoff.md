@@ -32,10 +32,14 @@
   Unchecking it hides the strip and disables burn-in. Raw attempts are never
   displayed or burned into video. Review prioritizes the playhead in 12-second
   blocks. Preview and export share a 64-block in-memory cache keyed by video
-  path, size and timestamps, block and exact inputs. Two decoders at most
+  path, size and timestamps, block, detector profile and exact inputs. Two decoders at most
   can analyze blocks at once. Verified FFmpeg provides the bottom of the frame at 60 Hz.
-  The detector locates the HUD rail and measures the radial cooldown color
-  change on recently pressed slots. These are estimates. Recasts, charges,
+  When spell highlights or level-up arrows obscure the rail, the detector
+  checks the summoner dividers and panel contrast to locate the HUD.
+  It looks for a cooldown transition on a recently pressed slot. For Neeko
+  W the player summary selects a profile that detects the purple clone icon
+  at activation and ignores redirection orders and the delayed cooldown.
+  These are estimates. Recasts, charges,
   HUD changes and slots without a clear cooldown can be missed.
 - **Trim → Burn in combo → Create clip** uses the verified FFmpeg runner,
   an APNG overlay and H.264 encoding with copied audio. Match the player's
