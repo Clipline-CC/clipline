@@ -6,7 +6,8 @@
 
 ## Checkpoint (2026-12-11) League combo strip
 
-- Under League of Legends → General, **Record combo inputs** defaults off.
+- Under League of Legends → General, **Record combo inputs** defaults on.
+  An explicit saved opt-out stays off.
   The recorder samples only resolved ability, summoner spell, usable item and
   trinket bindings during a detected live match in the foreground game window.
   These are attempts. No attacks or attack-move. A dedicated worker targets
@@ -23,22 +24,26 @@
   inventory. Treat it as unavailable so the local player's summary keeps
   updating and the three-second freshness check stays active.
 - The optional local `league_inputs` marker field keeps item IDs at press time.
-  Gallery scans load only a flag. Playback resolves the last six inputs against
+  Gallery scans load only a flag. Playback resolves the last six casts against
   media time, resetting after two seconds. Negative offsets preserve only the
   icons visible at a trim boundary and their remaining lifetimes. Refresh `ui/league-spells.js` from
   Data Dragon championFull spell filenames when updating the League manifest.
-- Local clips with inputs default to **Casts (beta)**. Review asks for
-  12-second blocks, prioritizes the playhead and remembers results until the
-  clip closes. Verified FFmpeg provides the bottom of the frame at 60 Hz.
+- Local clips with inputs show a checked **Combo** box for estimated casts.
+  Unchecking it hides the strip and disables burn-in. Raw attempts are never
+  displayed or burned into video. Review prioritizes the playhead in 12-second
+  blocks. Preview and export share a 64-block in-memory cache keyed by video
+  path, size and timestamps, block and exact inputs. Two decoders at most
+  can analyze blocks at once. Verified FFmpeg provides the bottom of the frame at 60 Hz.
   The detector locates the HUD rail and measures the radial cooldown color
   change on recently pressed slots. These are estimates. Recasts, charges,
-  HUD changes and slots without a clear cooldown can be missed. **Inputs**
-  keeps the original attempts available. **Off** disables burn-in as well.
-- **Trim → Burn in casts / Burn in inputs → Create clip** uses the verified FFmpeg runner,
+  HUD changes and slots without a clear cooldown can be missed.
+- **Trim → Burn in combo → Create clip** uses the verified FFmpeg runner,
   an APNG overlay and H.264 encoding with copied audio. Match the player's
   140 ms entry per icon and 280 ms fade for the strip. Keep the motion in
   `combo_frames.rs` synchronized with `LeagueCombo.paint`. Burn-in is limited to
-  1,500 inputs and 64 unique tiles per source. Ordinary trims stay editable.
+  1,500 casts and 64 unique tiles per source. Ordinary trims stay editable.
+  The temporary APNG reuses animated tiles, limits the size of each redraw
+  and skips compression for at most 64 MiB of raw patches.
   For the two-track smoke test set `CLIPLINE_FFMPEG` to the bundled executable
   and run `cargo test -p clipline-app --bin clipline-app combo_video -- --ignored`.
   The Lucian Practice Tool session produced 43 estimated activations from

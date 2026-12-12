@@ -54,7 +54,7 @@ windows = { version = "0.61", features = [
     "Win32_UI_Shell",
 ] }
 rfd = "0.18"
-png = "0.17"
+png = "0.18"
 base64 = "0.22"
 getrandom = "0.4"
 httparse = "1"
@@ -104,7 +104,7 @@ clipline-plugin-protocol = { path = "../../crates/clipline-plugin-protocol" }
 clipline-storage = { path = "../../crates/clipline-storage" }
 clipline-test-utils = { path = "../../crates/clipline-test-utils" }
 httpmock = { workspace = true }
-png = "0.17"
+png = "0.18"
 serde_json = { workspace = true }
 sha2 = "0.11"
 serde = { workspace = true }

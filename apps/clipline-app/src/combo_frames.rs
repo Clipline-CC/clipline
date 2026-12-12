@@ -98,11 +98,15 @@ struct Sample {
     range: std::ops::Range<usize>,
     // Unchanged leading tiles stay in the previous APNG canvas.
     skip: usize,
+    width: usize,
 }
 
 fn samples(inputs: &[LeagueInput]) -> Result<Vec<Sample>, String> {
     let mut result = Vec::new();
     let mut at = 0;
+    // APNG requires a full first frame. Later patches must also clear
+    // trailing icons when the strip shortens or disappears.
+    let mut previous = COUNT;
     for span in schedule(inputs)? {
         let end = at + i64::from(span.duration_ms);
         let visible = &inputs[span.range.clone()];
@@ -126,7 +130,9 @@ fn samples(inputs: &[LeagueInput]) -> Result<Vec<Sample>, String> {
                 duration: (next - at) as u16,
                 range: span.range.clone(),
                 skip,
+                width: (previous.max(visible.len()).max(1) - skip) * SIZE,
             });
+            previous = visible.len();
             skip = next_skip;
             at = next;
         }
@@ -198,39 +204,61 @@ pub(crate) fn write_overlay(
         .iter()
         .map(|x| {
             icons
-                .get(&token(x))
+                .get_key_value(&token(x))
                 .ok_or("Missing combo artwork. Reopen the clip and retry.")
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut encoder = png::Encoder::new(out, WIDTH as u32, SIZE as u32);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fast);
+    // This lossless strip is temporary. Skip compression for small jobs,
+    // but avoid multi-gigabyte scratch files for long or dense selections.
+    let raw_bytes: u64 = frames
+        .iter()
+        .map(|f| (f.width * 4 + 1) as u64 * SIZE as u64)
+        .sum();
+    encoder.set_compression(if raw_bytes <= 64 * 1024 * 1024 {
+        png::Compression::NoCompression
+    } else {
+        png::Compression::Fastest
+    });
     let failed = |e: png::EncodingError| format!("Encode combo strip: {e}");
     encoder
         .set_animated(frames.len() as u32, 1)
         .map_err(failed)?;
     let mut writer = encoder.write_header().map_err(failed)?;
     let mut pixels = vec![0; WIDTH * SIZE * 4];
+    let mut rises = HashMap::new();
     for frame in frames {
-        let width = WIDTH - frame.skip * SIZE;
+        let width = frame.width;
         let canvas = &mut pixels[..width * SIZE * 4];
         canvas.fill(0);
         let visible = &inputs[frame.range.clone()];
         let alpha = visible.last().map_or(0.0, |last| {
             ((HOLD_MS - (frame.at - at_ms(last))) as f64 / FADE_MS as f64).clamp(0., 1.)
         });
-        for (index, tile) in tiles[frame.range].iter().enumerate().skip(frame.skip) {
+        for (index, &(key, tile)) in tiles[frame.range].iter().enumerate().skip(frame.skip) {
             let offset = (index - frame.skip) * SIZE * 4;
             let cut = if index == 0 { 17 } else { 0 };
-            draw_tile(
-                &mut canvas[offset..],
-                width,
-                tile,
-                cut,
-                frame.at - at_ms(&visible[index]),
-                alpha,
-            );
+            let age = frame.at - at_ms(&visible[index]);
+            let target = &mut canvas[offset..];
+            // Repeated casts share the same subpixel entrance. Bound this
+            // export-local cache to 4.5 MiB even on dense imported timelines.
+            if age > 0 && age < RISE_MS && age % STEP_MS == 0 && alpha == 1.0 {
+                let id = (key, age, cut);
+                if rises.len() < 128 {
+                    rises.entry(id).or_insert_with(|| {
+                        let mut data = vec![0; BYTES];
+                        draw_tile(&mut data, SIZE, tile, cut, age, 1.0);
+                        data
+                    });
+                }
+                if let Some(data) = rises.get(&id) {
+                    draw_tile(target, width, data, 0, RISE_MS, 1.0);
+                    continue;
+                }
+            }
+            draw_tile(target, width, tile, cut, age, alpha);
         }
         writer.reset_frame_position().map_err(failed)?;
         writer
@@ -331,8 +359,10 @@ mod tests {
             HashMap::from([("q".into(), STANDARD.encode(tile))]),
         )
         .unwrap();
-        let mut reader = png::Decoder::new(bytes.as_slice()).read_info().unwrap();
-        let mut pixels = vec![0; reader.output_buffer_size()];
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
         let mut patch = pixels.clone();
         let mut end = 0;
         times
@@ -390,6 +420,24 @@ mod tests {
     }
 
     #[test]
+    fn short_combos_use_only_the_active_tile_width_after_the_first_frame() {
+        let mut bytes = Vec::new();
+        write_overlay(
+            &mut bytes,
+            &[q(0.), q(0.6)],
+            HashMap::from([("q".into(), STANDARD.encode(vec![255; BYTES]))]),
+        )
+        .unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut pixels).unwrap();
+        reader.next_frame(&mut pixels).unwrap();
+        assert_eq!(reader.info().frame_control.unwrap().width, SIZE as u32);
+    }
+
+    #[test]
     fn last_action_fades_the_entire_strip_then_clears() {
         let p = sample(&[q(0.0), q(0.4)], &[1900, 2120, 2260, 2400]);
         assert_eq!(p[0][0], 200);
@@ -397,6 +445,15 @@ mod tests {
         assert!((90..=110).contains(&p[2][0]));
         assert_eq!(p[2][0], p[2][4]);
         assert_eq!(p[3], [0; 5]);
+    }
+
+    #[test]
+    fn expiry_on_the_next_cast_clears_old_trailing_tiles() {
+        let frames = sample(&[q(0.), q(0.4), q(2.4)], &[2000, 2400, 2550]);
+        assert_eq!(frames[0][4], 200);
+        assert_eq!(frames[1][4], 0);
+        assert_eq!(frames[2][4], 0);
+        assert_eq!(frames[2][0], 200);
     }
 
     #[test]

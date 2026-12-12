@@ -157,7 +157,7 @@ fn pixel(rgb: &[u8], x: usize, y: usize) -> [i32; 3] {
     ]
 }
 
-#[derive(serde::Serialize, Default)]
+#[derive(Clone, serde::Serialize, Default)]
 pub(crate) struct Analysis {
     pub calibrated: bool,
     pub casts: Vec<LeagueInput>,
