@@ -261,9 +261,10 @@ fn a_glowing_ultimate_needs_both_borders_and_summoner_dividers() {
         let mut rgb = highlighted(top, &[-78, 30, 49]);
         // Combat can tint the whole top edge without losing its contrast.
         let edge = top as usize * WIDTH * 3;
-        for px in rgb[edge..edge + WIDTH * 3].chunks_exact_mut(3) {
-            px.copy_from_slice(&[90, 96, 59]);
-        }
+        rgb[edge..edge + WIDTH * 3]
+            .as_chunks_mut::<3>()
+            .0
+            .fill([90, 96, 59]);
         for dx in [-12, 10] {
             for dy in 29..=41 {
                 let (x, y) = layout.center(dx, dy);
