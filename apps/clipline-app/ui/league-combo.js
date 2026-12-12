@@ -68,6 +68,42 @@ const LeagueCombo = (() => {
     status.dataset.warning = String(warning);
   }
 
+  let progressGeneration = 0;
+  function progress(job) {
+    const generation = ++progressGeneration;
+    const box = $("combo-analysis");
+    const label = $("combo-analysis-label");
+    const bar = $("combo-analysis-bar");
+    const phase = job?.phase;
+    box.hidden = !job?.total || phase === "idle";
+    if (box.hidden) return;
+    const title = phase === "complete" ? "Combos ready" : phase === "paused" ? "Combo analysis paused"
+      : phase === "failed" ? "Combo analysis incomplete" : "Analyzing combos";
+    box.dataset.phase = phase;
+    const text = title + " · " + job.name;
+    if (label.textContent !== text) label.textContent = text;
+    bar.max = job.total;
+    bar.value = job.done;
+    $("combo-analysis-percent").textContent = Math.floor(100 * job.done / job.total) + "%";
+    if (phase === "complete" || phase === "failed") {
+      setTimeout(() => { if (generation === progressGeneration) box.hidden = true; }, 3000);
+    }
+  }
+
+  function remember(state, block, result) {
+    if (result?.calibrated !== true || !Array.isArray(result.casts)) {
+      state.cache.set(block, {casts: [], warning: "HUD unclear"});
+      return;
+    }
+    const casts = [];
+    for (const cast of result.casts) {
+      if (!Number.isFinite(cast?.t_s) || cast.t_s < 0 || PlayerCore.comboCastBlock(cast.t_s) !== block) continue;
+      const token = tokenFor(cast);
+      if (state.tiles.has(token)) casts.push({t_s: cast.t_s, token});
+    }
+    state.cache.set(block, {casts: casts.sort((a, b) => a.t_s - b.t_s)});
+  }
+
   // One decoder across clip changes. A seek replaces the desired window,
   // so a completed request can never resume an obsolete prefetch queue.
   async function analyze(state, block) {
@@ -75,17 +111,7 @@ const LeagueCombo = (() => {
     try {
       const result = await invoke("league_casts", {path: state.path, block});
       if (active?.cache !== state.cache) return;
-      if (result?.calibrated !== true || !Array.isArray(result.casts)) {
-        state.cache.set(block, {casts: [], warning: "HUD unclear"});
-        return;
-      }
-      const casts = [];
-      for (const cast of result.casts) {
-        if (!Number.isFinite(cast?.t_s) || cast.t_s < 0 || PlayerCore.comboCastBlock(cast.t_s) !== block) continue;
-        const token = tokenFor(cast);
-        if (state.tiles.has(token)) casts.push({t_s: cast.t_s, token});
-      }
-      state.cache.set(block, {casts: casts.sort((a, b) => a.t_s - b.t_s)});
+      remember(state, block, result);
     } catch {
       // Avoid leaking local paths or retrying a failed block on every frame.
       if (active?.cache === state.cache) state.cache.set(block, {casts: [], warning: "Analysis failed"});
@@ -154,7 +180,7 @@ const LeagueCombo = (() => {
     message();
   }
 
-  function open(clip, time = reviewPlayheadTime(), updating = false) {
+  function open(clip, time = reviewPlayheadTime(), updating = false, saved = null) {
     const raw = clip?.path && !clip.cloud ? clip.markers?.league_inputs : null;
     const inputs = Array.isArray(raw) ? raw : [];
     const previous = updating ? active : null;
@@ -223,13 +249,18 @@ const LeagueCombo = (() => {
           && input.token === previous.inputs[i].token)) {
       state.cache = previous.cache;
     }
+    // Seed the playback cache before paint can launch any decoder requests.
+    for (const [key, result] of Object.entries(saved || {})) {
+      const block = Number(key);
+      if (Number.isSafeInteger(block) && block >= 0) remember(state, block, result);
+    }
     position();
     paint(time);
   }
 
   // Detail hydration can arrive after the user has toggled the checkbox.
-  function update(clip) {
-    open(clip, reviewPlayheadTime(), true);
+  function update(clip, saved) {
+    open(clip, reviewPlayheadTime(), true, saved);
   }
 
   // Snapshot the correct clip before the first asynchronous export step.
@@ -263,5 +294,5 @@ const LeagueCombo = (() => {
   });
   video.addEventListener("loadedmetadata", position);
   new ResizeObserver(position).observe(video);
-  return {open, update, paint, selection};
+  return {open, update, paint, selection, progress};
 })();

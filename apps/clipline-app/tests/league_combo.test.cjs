@@ -60,7 +60,8 @@ function player() {
     visible: () => $("combo-strip").hidden ? [] : [...drawn],
     open(clip, t = 0) { time = t; env.currentClip = clip; env.combo.open(clip); },
     seek(t) { time = t; env.combo.paint(t); },
-    update(clip) { env.currentClip = clip; env.combo.update(clip); },
+    update(clip, blocks) { env.currentClip = clip; env.combo.update(clip, blocks); },
+    progress(value) { env.combo.progress(value); },
     async finish(i, casts = [], calibrated = true) {
       requests[i].resolve({casts, calibrated});
       await tick();
@@ -68,6 +69,48 @@ function player() {
     export: (button = $("export-clip")) => env.exportRangeAsClip(0, 5, {button}),
   };
 }
+
+test("a restored clip can seek between saved blocks without a decoder request", () => {
+  const p = player();
+  const clip = local([press(1), press(61, "e")]);
+  p.open({path:clip.path,has_combo:true}, 1.3);
+  p.update(clip, {0:{calibrated:true, casts:[press(1.1)]},
+    5:{calibrated:true, casts:[press(61.1,"e")]}});
+  assert.deepEqual(p.visible(), ["Q"]);
+  p.seek(61.3);
+  assert.deepEqual(p.visible(), ["E"]);
+  assert.equal(p.requests.length, 0);
+  assert.equal(p.mode.ariaBusy, "false");
+});
+
+test("a partial checkpoint leaves missing sections available on demand", () => {
+  const p = player();
+  const clip = local([press(1), press(61, "e")]);
+  p.update(clip, {0:{calibrated:false, casts:[]}});
+  assert.equal(p.$("combo-status").textContent, "HUD unclear");
+  p.seek(61.2);
+  assert.deepEqual(p.requests.map(r => r.block), [5]);
+});
+
+test("analysis progress uses saved sections and old completion cannot hide a new clip", async () => {
+  const p = player();
+  const box = p.$("combo-analysis");
+  const bar = p.$("combo-analysis-bar");
+  p.progress({name:"Rakan", phase:"running", done:3, total:8});
+  assert.equal(box.hidden, false);
+  assert.equal(bar.value,3);
+  assert.equal(bar.max,8);
+  assert.match(p.$("combo-analysis-label").textContent,/Rakan/);
+  p.progress({name:"Rakan",phase:"paused",done:3,total:8});
+  assert.match(p.$("combo-analysis-label").textContent,/paused/i);
+  p.progress({name:"Rakan",phase:"complete",done:8,total:8});
+  assert.equal(p.$("combo-analysis-percent").textContent,"100%");
+  p.progress({name:"Lee Sin",phase:"running",done:0,total:2});
+  await tick();
+  assert.equal(box.hidden,false);
+  p.progress({phase:"idle"});
+  assert.equal(box.hidden,true);
+});
 
 test("the combo checkbox enables cast detection without a raw inputs option", () => {
   const html = ui("index.html");

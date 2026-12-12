@@ -202,6 +202,7 @@ pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<E
                 crate::sound::play_bookmark_added();
             }
             if let Event::Saved { path, .. } = &event {
+                crate::library::queue_combo_analysis(&handle, [path.as_str()], true);
                 if let Some(cache) = handle
                     .try_state::<std::sync::Arc<crate::image_proxy::ImageProxyCache>>()
                     .map(|s| std::sync::Arc::clone(&*s))

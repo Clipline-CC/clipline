@@ -1,10 +1,16 @@
-//! Local, on-demand review. Only the bottom HUD is decoded into memory.
+//! Local preview, export and background analysis. Only the bottom HUD is decoded into memory.
 //! A seek and a burn-in always use the same block boundaries and pre-roll.
 use super::*;
 use crate::league_combo::hud::{
     Analysis, Detector, Profile, BLOCK, CONFIRM_FRAMES, FPS, FRAME_BYTES,
 };
 use clipline_events::LeagueInput;
+
+#[path = "casts/store.rs"]
+mod store;
+#[path = "casts/worker.rs"]
+mod worker;
+pub(crate) use worker::*;
 
 #[tauri::command]
 pub async fn league_casts(
@@ -17,6 +23,10 @@ pub async fn league_casts(
         let root = clips_dir(&media_dir)?;
         let clip = validate_clip_path_in_root(&root, &path)?;
         let (inputs, profile) = read_inputs(&clip)?;
+        if let Some(hit) = store::Snapshot::open(&clip, &inputs, profile).and_then(|s| s.get(block))
+        {
+            return Ok(hit);
+        }
         analyze(&clip, &inputs, block, profile)
     })
     .await
@@ -27,7 +37,17 @@ fn read_inputs(clip: &Path) -> Result<(Vec<LeagueInput>, Profile), String> {
     let Some(markers) = util::read_markers_checked(clip)? else {
         return Ok((Vec::new(), Profile::Standard));
     };
-    let profile = match markers
+    parse_inputs(markers)
+}
+
+fn parse_inputs(markers: ClipMarkers) -> Result<(Vec<LeagueInput>, Profile), String> {
+    validate_inputs(&markers.league_inputs)?;
+    let profile = profile_for(&markers);
+    Ok((markers.league_inputs, profile))
+}
+
+fn profile_for(markers: &ClipMarkers) -> Profile {
+    match markers
         .player_summary
         .as_ref()
         .map(|p| p.champion_name.as_str())
@@ -46,15 +66,35 @@ fn read_inputs(clip: &Path) -> Result<(Vec<LeagueInput>, Profile), String> {
         Some(name) if name.eq_ignore_ascii_case("Gnar") => Profile::Gnar,
         Some(name) if name.eq_ignore_ascii_case("Viktor") => Profile::Viktor,
         _ => Profile::Standard,
-    };
-    let inputs = markers.league_inputs;
+    }
+}
+
+fn validate_inputs(inputs: &[LeagueInput]) -> Result<(), String> {
     if inputs.len() > 32768
         || inputs.iter().any(|i| !(-12.0..=86400.0).contains(&i.t_s))
         || inputs.windows(2).any(|w| w[0].t_s > w[1].t_s)
     {
         return Err("Invalid combo timeline.".into());
     }
-    Ok((inputs, profile))
+    Ok(())
+}
+
+pub(crate) type ComboBlocks = std::collections::BTreeMap<u32, Analysis>;
+
+// Hydrate all saved sections with marker detail, never with gallery summaries.
+pub(super) fn stored_casts(clip: &Path, markers: &ClipMarkers) -> ComboBlocks {
+    let inputs = &markers.league_inputs;
+    if validate_inputs(inputs).is_err() {
+        return ComboBlocks::new();
+    }
+    let profile = profile_for(markers);
+    let Some(file) = store::Snapshot::open(clip, inputs, profile) else {
+        return ComboBlocks::new();
+    };
+    worker::candidates(inputs, profile)
+        .into_iter()
+        .filter_map(|b| file.get(b).map(|a| (b, a)))
+        .collect()
 }
 
 pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
@@ -63,7 +103,13 @@ pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueIn
     let last = (end / f64::from(BLOCK)).ceil() as u32;
     let blocks =
         (first..last.min(86400 / BLOCK)).filter(|&block| has_candidates(&inputs, block, profile));
-    let casts = collect_blocks(blocks, |block| analyze(clip, &inputs, block, profile))?;
+    let saved = store::Snapshot::open(clip, &inputs, profile);
+    let casts = collect_blocks(blocks, |block| {
+        if let Some(hit) = saved.as_ref().and_then(|s| s.get(block)) {
+            return Ok(hit);
+        }
+        analyze(clip, &inputs, block, profile)
+    })?;
     let visible = clipline_events::trim_combo(&casts, start, end);
     if visible.is_empty() {
         return Err(
@@ -121,7 +167,7 @@ fn block_inputs(inputs: &[LeagueInput], seek: f64, end: f64, profile: Profile) -
 // sidecar edit (for example, changing the audio mix) does not.
 const CACHE_BLOCKS: usize = 64;
 
-#[derive(PartialEq)]
+#[derive(PartialEq, serde::Serialize)]
 struct VideoStamp {
     size: u64,
     modified: std::time::SystemTime,

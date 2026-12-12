@@ -1360,6 +1360,34 @@ label span { white-space: nowrap; }
   border-bottom: 1px solid var(--line);
   user-select: none;
 }
+#combo-analysis {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: 0 16px;
+  color: var(--muted);
+  font-size: 12px;
+  pointer-events: none;
+}
+#combo-analysis[hidden] { display: none; }
+#combo-analysis-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#combo-analysis-bar {
+  appearance: none;
+  width: clamp(70px, 10vw, 144px);
+  height: 5px;
+  border: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--line-strong);
+}
+#combo-analysis-bar::-webkit-progress-bar { background: transparent; }
+#combo-analysis-bar::-webkit-progress-value { background: currentColor; border-radius: 8px; }
+#combo-analysis-bar, #combo-analysis-percent { color: var(--accent); }
+#combo-analysis[data-phase="complete"] :is(progress, #combo-analysis-percent) { color: var(--ok); }
+#combo-analysis[data-phase="paused"] :is(progress, #combo-analysis-percent) { color: var(--muted); }
+#combo-analysis[data-phase="failed"] :is(progress, #combo-analysis-percent) { color: var(--warn); }
+#combo-analysis-percent { min-width: 4ch; font: 11px var(--font-mono); text-align: right; }
 .titlebar-controls { display: flex; height: 100%; }
 .titlebar-btn {
   width: 46px;

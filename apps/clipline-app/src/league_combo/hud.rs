@@ -43,7 +43,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Profile {
     Standard,
     Neeko,

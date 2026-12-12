@@ -38,6 +38,16 @@ function requestRefresh() {
   }, 40);
 }
 
+// The worker survives a tray close. A live event wins over an older snapshot.
+let comboProgressSeen = false;
+listen("combo-analysis", e => {
+  comboProgressSeen = true;
+  LeagueCombo.progress(e.payload);
+}).then(async () => {
+  const snapshot = await invoke("combo_analysis_status");
+  if (!comboProgressSeen) LeagueCombo.progress(snapshot);
+}).catch(() => {});
+
 listen("saved", (e) => {
   clearError();
   const s = e.payload;

@@ -7,6 +7,11 @@
 </head>
 <body>
   <div class="titlebar" data-tauri-drag-region>
+    <div id="combo-analysis" hidden>
+      <span id="combo-analysis-label" role="status" aria-atomic="true"></span>
+      <progress id="combo-analysis-bar" max="1" value="0" aria-labelledby="combo-analysis-label"></progress>
+      <span id="combo-analysis-percent" aria-hidden="true"></span>
+    </div>
     <div class="titlebar-controls">
       <button id="win-min" class="titlebar-btn" title="Minimize" tabindex="-1" aria-label="Minimize">
         <svg viewBox="0 0 12 12"><rect x="2" y="5.4" width="8" height="1.2"/></svg>

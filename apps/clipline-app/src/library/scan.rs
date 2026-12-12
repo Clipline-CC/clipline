@@ -28,6 +28,9 @@ pub async fn get_clip_markers<R: Runtime>(
         let root = clips_dir(&media_dir)?;
         let target = validate_clip_path_in_root(&root, &path)?;
         let detail = load_clip_markers_detail_with_cache(&target, image_cache.as_deref());
+        if detail.as_ref().is_some_and(|d| !d.markers.league_inputs.is_empty()) {
+            queue_combo_analysis(&app, [path.as_str()], true);
+        }
         if let (Some(detail_ref), Some(cache)) = (detail.as_ref(), prefetch_cache) {
             crate::image_proxy::spawn_prefetch_for_markers(
                 prefetch_app,
@@ -91,6 +94,7 @@ pub(crate) fn load_clip_markers_detail_with_cache(
         _ => None,
     };
     Some(ClipMarkersDetail {
+        combo_blocks: casts::stored_casts(clip_path, &markers),
         markers,
         plugin_data_v1,
     })
@@ -306,6 +310,11 @@ pub async fn list_clips<R: Runtime>(
         retain_available_clips(&mut scan, |path| {
             allow_local_clip_asset_from_canonical_root(&app, &canonical_scope_root, path)
         })?;
+        queue_combo_analysis(
+            &app,
+            scan.clips.iter().filter(|c| c.has_combo).map(|c| c.path.as_str()),
+            false,
+        );
         // Bounded, deduped background gallery-card backfill so upgraded League/osu!
         // libraries or Data Dragon version bumps populate local disk cache cleanly.
         if let Some(cache) = image_cache {

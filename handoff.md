@@ -27,6 +27,18 @@
   media time, resetting after two seconds. Negative offsets preserve only the
   icons visible at a trim boundary and their remaining lifetimes. Refresh `ui/league-spells.js` from
   Data Dragon championFull spell filenames when updating the League manifest.
+- Saved recordings and library scans queue combo analysis, with priority
+  for the opened clip. One worker pauses between sections for active games
+  or full-session recording. The title bar reports completed candidate
+  sections for the current clip. Closing to tray leaves the worker running.
+- Bump `VERSION` in `src/library/casts/store.rs` when detection changes.
+  `%LOCALAPPDATA%/Clipline/combo-analysis` holds atomic checkpoints keyed
+  by canonical clip path and fingerprinted by video metadata, champion
+  profile and exact inputs. The cache contains cast frames, source indices
+  and form flags. It does not store bindings or change marker files.
+  Opening Review loads saved sections with the clip detail. Preview and
+  export analyze any missing sections on demand. An interruption resumes
+  on a later scan. Moved clips get a new cache entry.
 - Local clips with inputs show a checked **Combo** box for estimated casts.
   The checkbox and its label dim while the playhead waits for analysis.
   They remain clickable. Background prefetch leaves them at normal brightness.
