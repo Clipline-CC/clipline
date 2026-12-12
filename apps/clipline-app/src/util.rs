@@ -84,6 +84,7 @@ pub(crate) fn read_markers_or_audio_fallback(path: &Path) -> Option<ClipMarkers>
         selected_audio_track_ids: audio.selected_audio_track_ids,
         plays: Vec::new(),
         markers: Vec::new(),
+        league_inputs: Vec::new(),
         bookmarks: Vec::new(),
         plugin_data: None,
     })
@@ -184,6 +185,7 @@ pub(crate) fn markers_with_audio_track_count(
             markers
         }
         None => ClipMarkers {
+            league_inputs: Vec::new(),
             bookmarks: Vec::new(),
             recording_start_s: 0.0,
             duration_s: 0.0,
@@ -389,6 +391,7 @@ mod tests {
             selected_audio_track_ids: None,
             plays: Vec::new(),
             markers: Vec::new(),
+            league_inputs: Vec::new(),
             bookmarks: Vec::new(),
             plugin_data: None,
         };

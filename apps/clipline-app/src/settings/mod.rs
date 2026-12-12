@@ -268,6 +268,7 @@ impl AppSettings {
             },
             capture_backend: self.capture_backend,
             record_cursor_overlays: self.record_cursor_overlays,
+            record_combo_inputs: self.league.record_combo_inputs,
             active_game: None,
             media_dir: self.media_dir_path()?,
             recover_abandoned_recordings: true,

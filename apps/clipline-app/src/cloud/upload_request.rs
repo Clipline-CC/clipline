@@ -440,6 +440,7 @@ mod tests {
             markers: Vec::new(),
             plays: Vec::new(),
             player_summary: None,
+            league_inputs: Vec::new(),
             bookmarks: Vec::new(),
             audio_tracks: Vec::new(),
             selected_audio_track_ids: None,

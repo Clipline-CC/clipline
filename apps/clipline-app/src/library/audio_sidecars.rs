@@ -362,6 +362,7 @@ mod tests {
         #[test]
         fn selected_audio_track_indices_follow_sidecar_order_and_reject_unknown_ids() {
             let markers = ClipMarkers {
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 recording_start_s: 0.0,
                 duration_s: 10.0,

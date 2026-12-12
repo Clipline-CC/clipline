@@ -12,10 +12,11 @@ fn record_default() -> bool {
     true
 }
 
-/// Per-category record toggles. Every field defaults to record so upgrades
-/// and partial settings files preserve existing behavior.
+/// Categories default to recording. Gameplay inputs require explicit opt-in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeagueModeSettings {
+    #[serde(default)]
+    pub record_combo_inputs: bool,
     #[serde(default = "record_default")]
     pub record_ranked_solo_duo: bool,
     #[serde(default = "record_default")]
@@ -40,6 +41,7 @@ pub struct LeagueModeSettings {
 impl Default for LeagueModeSettings {
     fn default() -> Self {
         Self {
+            record_combo_inputs: false,
             record_ranked_solo_duo: true,
             record_ranked_flex: true,
             record_normal: true,

@@ -1357,6 +1357,15 @@ const LEAGUE_PROFILE_MANIFEST_JSON: &str = r#"{
             ]
           },
           {
+            "type": "checkbox_group",
+            "id": "league_combo_inputs",
+            "label": "Combo strip",
+            "description": "Save Q/W/E/R, D/F and usable item inputs (1-7) in local clips while League is focused. Uses default bindings. Presses can include failed casts. Chat filtering is best effort.",
+            "items": [
+              { "binding": "league.record_combo_inputs", "label": "Record combo inputs" }
+            ]
+          },
+          {
             "type": "toggle",
             "id": "review_master",
             "binding": "review.enabled",

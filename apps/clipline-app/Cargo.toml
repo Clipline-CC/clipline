@@ -90,6 +90,7 @@ windows-sys = { version = "0.61", features = [
 tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
+clipline-events = { path = "../../crates/clipline-events" }
 clipline-capture = { path = "../../crates/clipline-capture" }
 getrandom = "0.4"
 httparse = "1"

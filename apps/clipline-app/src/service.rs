@@ -168,6 +168,7 @@ pub struct ServiceOptions {
     pub capture_backend: CaptureBackend,
     /// Composite the allowlisted cursor-effects overlay onto window capture.
     pub record_cursor_overlays: bool,
+    pub record_combo_inputs: bool,
     /// Active built-in or custom game identity for policy and clip attribution.
     pub active_game: Option<ActiveGame>,
     /// Root folder for saved media.
@@ -223,6 +224,7 @@ impl Default for ServiceOptions {
             capture_source: CaptureSource::PrimaryMonitor,
             capture_backend: CaptureBackend::Auto,
             record_cursor_overlays: false,
+            record_combo_inputs: false,
             active_game: None,
             media_dir: default_clips_dir(),
             recover_abandoned_recordings: true,
@@ -485,6 +487,16 @@ fn run(
     }
     let marker_rx = spawn_marker_source(&opts, recording_t0);
     let mut marker_log = MarkerLog::new();
+    let combo_process = opts
+        .active_game
+        .as_ref()
+        .filter(|game| {
+            opts.record_combo_inputs
+                && game.identity.plugin_id() == Some(crate::game_plugins::LEAGUE_OF_LEGENDS_ID)
+        })
+        .and_then(ActiveGame::process);
+    let mut combo = crate::league_combo::Combo::default();
+    let mut inventory_at = None;
     let mut player_summary = PlayerSummaryState::default();
     let mut league_queue: Option<LeagueQueue> = None;
     // Build the selected capture engine and pull the first frame, which fixes
@@ -653,7 +665,10 @@ fn run(
                         marker_log.push(event);
                     }
                 }
-                PollerMsg::PlayerSummary(summary) => player_summary.update(summary),
+                PollerMsg::PlayerSummary(summary) => {
+                    inventory_at = Some(Instant::now());
+                    player_summary.update(summary);
+                }
                 PollerMsg::Queue(queue) => {
                     league_queue = Some(queue);
                     let replay_session_dir = clips_dir.join(session.current());
@@ -679,6 +694,7 @@ fn run(
                 }
                 PollerMsg::MatchStarted => {
                     league_queue = None;
+                    combo = Default::default();
                     player_summary.match_started();
                     session.match_started(local_session_label(true));
                 }
@@ -689,6 +705,20 @@ fn run(
                 }
                 PollerMsg::Heartbeat => {}
             }
+        }
+
+        if let Some(process) = combo_process {
+            let replay = league_queue
+                .as_ref()
+                .is_some_and(|q| q.category == clipline_lol::LeagueQueueCategory::Replay);
+            let live = player_summary.active_replay_summary().filter(|_| {
+                !replay && inventory_at.is_some_and(|at| at.elapsed() < Duration::from_secs(3))
+            });
+            let sample = live.and_then(|_| crate::windows::league_combo::sample(process));
+            let now = recording_t0.elapsed().as_secs_f64();
+            combo.update(sample, live.map_or(&[], |p| p.items.as_slice()), |action| {
+                marker_log.push_league_input(now, action);
+            });
         }
 
         if last_status.elapsed() >= Duration::from_secs(1) {

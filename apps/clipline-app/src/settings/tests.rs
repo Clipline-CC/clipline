@@ -147,6 +147,7 @@ fn league_mode_settings_round_trip_through_persistence() {
         league: LeagueModeSettings {
             record_normal: false,
             record_unknown: false,
+            record_combo_inputs: true,
             ..LeagueModeSettings::default()
         },
         ..AppSettings::default()
@@ -156,6 +157,8 @@ fn league_mode_settings_round_trip_through_persistence() {
     let loaded = AppSettings::load_from(&path).unwrap();
 
     assert_eq!(loaded, settings);
+    assert!(!LeagueModeSettings::default().record_combo_inputs);
+    assert!(loaded.to_service_options(None).unwrap().record_combo_inputs);
     assert!(!loaded.league.record_normal);
     assert!(!loaded.league.record_unknown);
     assert!(loaded.league.record_ranked_solo_duo);

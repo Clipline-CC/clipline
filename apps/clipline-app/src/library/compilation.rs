@@ -90,6 +90,7 @@ fn publish_group_compilation(
         selected_audio_track_ids: None,
         plays: Vec::new(),
         markers: Vec::new(),
+        league_inputs: Vec::new(),
         bookmarks: Vec::new(),
         plugin_data: None,
     };
@@ -120,6 +121,7 @@ fn publish_group_compilation(
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
     Ok(ClipInfo {
+        has_combo: false,
         path: target.display().to_string(),
         name: target
             .file_name()
@@ -347,7 +349,7 @@ fn run_compilation_ffmpeg(
     Err(last_error)
 }
 
-struct CompilationTemps(PathBuf);
+pub(super) struct CompilationTemps(pub(super) PathBuf);
 
 const COMPILATION_DIR_PREFIX: &str = ".compilation-";
 const COMPILATION_OWNER: &str = ".clipline-compilation-owner";
@@ -365,7 +367,7 @@ fn frame_boundary_us(frames: u64) -> u64 {
 }
 
 impl CompilationTemps {
-    fn create(target: &Path) -> Result<Self, String> {
+    pub(super) fn create(target: &Path) -> Result<Self, String> {
         let target = std::path::absolute(target)
             .map_err(|error| format!("resolve compilation target: {error}"))?;
         let path = target.with_file_name(format!(
@@ -1018,6 +1020,7 @@ mod tests {
                 selected_audio_track_ids: Some(vec!["playback:0".into()]),
                 plays: Vec::new(),
                 markers: Vec::new(),
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 plugin_data: None,
             };

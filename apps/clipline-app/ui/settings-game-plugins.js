@@ -502,7 +502,7 @@ function renderBoundCheckbox(plugin, binding, labelText, settings) {
     input.addEventListener("change", () => updateGamePluginReviewSetting(plugin));
   } else if (typeof binding === "string" && binding.startsWith("league.")) {
     const key = binding.slice("league.".length);
-    input.checked = (leagueModeSettings || {})[key] !== false;
+    input.checked = leagueModeSettings?.[key] ?? defaultLeagueModeSettings()[key] ?? false;
     input.dataset.leagueModeRecord = key;
     input.addEventListener("change", updateLeagueModeSetting);
   } else if (typeof binding === "string" && binding.startsWith("config.")) {

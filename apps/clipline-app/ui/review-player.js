@@ -581,6 +581,7 @@ function suspendReviewPlayback({ renderGallery = true } = {}) {
   video.pause();
   releaseReviewVideoSource();
   reviewSeekState = PlayerCore.createLogicalSeekState();
+  if (typeof LeagueCombo !== "undefined") LeagueCombo.open(null);
   currentClip = null;
   activeGroupName = "";
   clearGroupPlaybackPreload();
@@ -794,6 +795,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
   clearOverlayIdleCheck();
   reviewSeekState = PlayerCore.createLogicalSeekState();
   currentClip = clip;
+  if (typeof LeagueCombo !== "undefined") LeagueCombo.open(clip);
   currentReviewAudioKey = null;
   simpleTrimMode = false;
   forgetRememberedTrim();
@@ -832,7 +834,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
   if (clip && clip.path && !clip.cloud && typeof invoke === "function") {
     invoke("prefetch_clip_images", { path: clip.path }).catch(() => {});
   }
-  if (clip && clip.path && clip.plugin_summary && clip.plugin_summary.has_detail && !clip._pluginDetailLoaded) {
+  if (clip && clip.path && (clip.has_combo || clip.plugin_summary?.has_detail) && !clip._pluginDetailLoaded) {
     const openGen = reviewOpenGeneration;
     const requestedPath = clip.path;
     invoke("get_clip_markers", { path: requestedPath })
@@ -841,6 +843,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
         clip._pluginDetailLoaded = true;
         if (detail) {
           if (detail.markers) clip.markers = detail.markers;
+          if (typeof LeagueCombo !== "undefined") LeagueCombo.open(clip);
           clip.plugin_data_v1 = detail.plugin_data_v1 || null;
           cachedReviewTimelineData = null;
           renderReviewSideRail(clip);
@@ -856,6 +859,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
 }
 
 function closeReview() {
+  if (typeof LeagueCombo !== "undefined") LeagueCombo.open(null);
   reviewOpenGeneration += 1;
   closeReviewTransientMenus();
   parkedReviewPlayback = null;

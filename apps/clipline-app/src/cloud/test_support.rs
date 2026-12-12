@@ -11,6 +11,7 @@ use std::io::Cursor;
 
 pub(crate) fn audio_markers() -> ClipMarkers {
     ClipMarkers {
+        league_inputs: Vec::new(),
         bookmarks: Vec::new(),
         recording_start_s: 0.0,
         duration_s: 1.0,

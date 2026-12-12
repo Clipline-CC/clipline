@@ -67,6 +67,8 @@ pub struct PlayerListEntry {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct PlayerItemEntry {
+    #[serde(rename = "canUse", default)]
+    pub can_use: bool,
     #[serde(rename = "itemID", alias = "itemId", alias = "id", default)]
     pub item_id: u32,
     #[serde(rename = "displayName", default)]

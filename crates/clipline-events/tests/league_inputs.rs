@@ -1,0 +1,48 @@
+use clipline_events::{
+    crop_markers, has_marker_sidecar_content, ClipMarkers, LeagueAction, MarkerLog,
+};
+
+#[test]
+fn repeated_inputs_survive_replay_eviction_and_nested_trim() {
+    let mut log = MarkerLog::new();
+    for t in [1.0, 3.0, 3.25, 4.0] {
+        log.push_league_input(t, LeagueAction::Q);
+    }
+    log.retain_from_recording_offset(3.0);
+    log.push_league_input(2.5, LeagueAction::W);
+    let clip = log.clip_markers(2.0, 4.0);
+    assert!(has_marker_sidecar_content(&clip));
+    assert_eq!(clip.league_inputs.len(), 2);
+    assert_eq!(clip.league_inputs[0].t_s, 1.0);
+    let trim = crop_markers(&clip, 1.25, 2.0);
+    assert_eq!(trim.league_inputs.len(), 1);
+    assert_eq!(trim.league_inputs[0].t_s, 0.0);
+    assert_eq!(trim.league_inputs[0].action, LeagueAction::Q);
+}
+
+#[test]
+fn ordinary_clips_omit_inputs_and_old_sidecars_still_load() {
+    let mut log = MarkerLog::new();
+    for t in [f64::NAN, -1.0, f64::INFINITY] {
+        log.push_league_input(t, LeagueAction::Item { slot: 6, id: 3340 });
+    }
+    let value = serde_json::to_value(log.clip_markers(0.0, 60.0)).unwrap();
+    assert!(value.get("league_inputs").is_none());
+    assert!(serde_json::from_value::<ClipMarkers>(value)
+        .unwrap()
+        .league_inputs
+        .is_empty());
+}
+
+#[test]
+fn inputs_are_separate_from_events_and_bookmarks() {
+    let mut log = MarkerLog::new();
+    log.push_league_input(0.5, LeagueAction::Item { slot: 6, id: 3340 });
+    log.push_league_input(1.0, LeagueAction::D);
+    let clip = log.clip_markers(0.0, 2.0);
+    assert!(clip.markers.is_empty() && clip.bookmarks.is_empty());
+    let inputs = &serde_json::to_value(clip).unwrap()["league_inputs"];
+    assert_eq!(inputs[0]["action"], "item");
+    assert_eq!(inputs[0]["id"], 3340);
+    assert_eq!(inputs[1]["action"], "d");
+}

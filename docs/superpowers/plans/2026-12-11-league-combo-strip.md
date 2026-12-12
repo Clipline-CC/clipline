@@ -6,7 +6,8 @@
 - [ ] Keep timed actions separate from match events and bookmarks. Test the replay
   retention floor, full-session clipping, stale/absent data and nested trims.
 - [ ] Resolve Q/W/E/R and summoner artwork from Data Dragon with offline labels.
-  Display attack-move as an attempt. Show a compact, animated bottom-left sequence
+  Omit attacks. Snapshot usable item IDs by slot at input time, including trinkets.
+  Show a compact, animated bottom-left sequence
   synced to video time, including slow playback, pause and seek.
 - [ ] Add a per-export burn-in option. Use verified FFmpeg with bounded temporary
   overlay inputs, preserve audio tracks and remove the extra overlay on baked clips.

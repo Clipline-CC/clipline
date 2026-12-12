@@ -4,6 +4,26 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-11) League combo strip
+
+- Under League of Legends → General, **Record combo inputs** defaults off.
+  While recording a detected live match, the recorder samples fixed bindings
+  only for the foreground game process. Q/W/E/R, D/F and usable slots 1–7
+  are input attempts. Key 4 is the trinket. No attacks or attack-move.
+  Held inputs, modifiers and keyboard chat are filtered on a best-effort basis.
+  Very short taps can fall between frames, and an inventory swap can take
+  a poll to appear. Custom bindings and confirmed cast events are unsupported.
+- The optional local `league_inputs` marker field keeps item IDs at press time.
+  Gallery scans load only a flag. Playback resolves the last six inputs against
+  media time, resetting after two seconds. Refresh `ui/league-spells.js` from
+  Data Dragon championFull spell filenames when updating the League manifest.
+- **Trim → Burn in combo → Create clip** uses the verified FFmpeg runner,
+  an APNG overlay and H.264 encoding with copied audio. Burn-in is limited to
+  1,500 inputs and 64 unique tiles per source. Ordinary trims stay editable.
+  For the two-track smoke test set `CLIPLINE_FFMPEG` to the bundled executable
+  and run `cargo test -p clipline-app --bin clipline-app combo_video -- --ignored`.
+  Still needs a live Practice Tool check with fast repeats and slot swaps.
+
 ## Checkpoint (2026-12-11) Stable and Nightly 1.1.0 published
 
 - [Stable 1.1.0](https://github.com/Clipline-CC/clipline/releases/tag/v1.1.0) became

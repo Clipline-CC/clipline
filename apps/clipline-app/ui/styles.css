@@ -4947,6 +4947,23 @@ button.primary.settings-save-glow::after {
   height: 100%;
   object-fit: contain;
 }
+#combo-strip {
+  position: absolute;
+  pointer-events: none;
+  /* Clear the transport while scrubbing. */
+  transition: translate .2s ease;
+}
+.stage:not(.idle) #combo-strip { translate: 0 -56px; }
+.combo-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.combo-option[hidden], #combo-strip[hidden] { display: none; }
+.combo-option input { margin: 0; accent-color: var(--accent); }
 #group-preload-video {
   position: absolute;
   inset: 0;

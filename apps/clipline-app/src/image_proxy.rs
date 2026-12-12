@@ -1165,6 +1165,7 @@ pub(crate) fn collect_remote_image_urls_for_enriched_osu_clips(
             selected_audio_track_ids: None,
             plays: plays.clone(),
             markers: Vec::new(),
+            league_inputs: Vec::new(),
             bookmarks: Vec::new(),
             plugin_data: None,
         };
@@ -1988,6 +1989,7 @@ mod tests {
                     },
                 ],
                 items: vec![PlayerItem {
+                    can_use: false,
                     id: 3078,
                     name: "Trinity Force".into(),
                     slot: Some(0),
@@ -2050,6 +2052,7 @@ mod tests {
                 },
             ],
             markers: Vec::new(),
+            league_inputs: Vec::new(),
             bookmarks: Vec::new(),
             plugin_data: None,
         };
@@ -2331,6 +2334,7 @@ mod tests {
             },
         ];
         let make_clip = |game_id: &str| crate::library::ClipInfo {
+            has_combo: false,
             name: format!("{game_id}.mp4"),
             title: None,
             kind: "replay".into(),

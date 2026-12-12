@@ -24,6 +24,27 @@ fn player_core_context() -> Context {
 }
 
 #[test]
+fn league_combo_scrubs_repeats_expires_and_limits_history() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval(&mut ctx, r#"
+        const keys = [..."qqfrweq"].map((action, i) => ({action, t_s: i / 10}));
+        const at = t => PlayerCore.comboAt(keys, t).map(x => x.action).join("");
+        [at(0.6), at(0.1), at(2.6), at(-1)].join("|")
+    "#), "qfrweq|qq||");
+}
+
+#[test]
+fn league_combo_uses_input_time_item_and_summoner_slots() {
+    let mut ctx = player_core_context();
+    eval(&mut ctx, include_str!("../ui/league-spells.js"));
+    assert_eq!(eval(&mut ctx, r#"
+        const summary = {champion_name:"Riven",summoner_spells:[{name:"Flash"},{name:"Ignite",asset_key:"SummonerDot"}]};
+        const tile = input => PlayerCore.comboTile(input, summary, LeagueSpells, {}).key;
+        [tile({action:"q"}),tile({action:"d"}),tile({action:"f"}),tile({action:"item",slot:3,id:3157})].join("|")
+    "#), "RivenTriCleave|SummonerFlash|SummonerDot|3157");
+}
+
+#[test]
 fn backgrounded_audio_save_failure_blocks_export_until_a_successful_retry() {
     let mut ctx = Context::default();
     let app = include_str!("../ui/app-core.js");

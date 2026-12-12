@@ -1492,6 +1492,36 @@ const PlayerCore = (() => {
     return key;
   };
 
+  // Evaluate against media time, including backward seeks. Keep in sync with
+  // the APNG strip in library/combo_export.rs.
+  const comboAt = (inputs, time) => {
+    let lo = 0, hi = inputs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (inputs[mid].t_s <= time) lo = mid + 1;
+      else hi = mid;
+    }
+    if (!lo || time >= inputs[lo - 1].t_s + 2) return [];
+    let start = lo - 1;
+    while (start > 0 && lo - start < 6 && inputs[start].t_s < inputs[start - 1].t_s + 2) start--;
+    return inputs.slice(start, lo);
+  };
+
+  const comboTile = (input, summary, spells, options) => {
+    const action = input.action;
+    const item = action === "item";
+    const label = item ? "1235674"[input.slot] : action.toUpperCase();
+    const summoner = action === "d" || action === "f";
+    const pair = summary?.summoner_spells;
+    const spell = summoner && pair?.length === 2 ? pair[action === "d" ? 0 : 1] : null;
+    const champion = dataDragonLookupKey(summary?.champion_name);
+    const key = item ? String(input.id) : summoner ? summonerSpellAssetKey(spell?.name, spell?.asset_key)
+      : spells[champion]?.["qwer".indexOf(action)] || "";
+    const asset = item ? dataDragonAsset("item", key, options, /^[0-9]+$/)
+      : dataDragonAsset("spell", key, options, summoner ? /^Summoner[A-Za-z0-9]+$/ : /^[A-Za-z0-9_]+$/);
+    return {key, label, asset, item, summoner, name: spell?.name || ""};
+  };
+
   const summaryIconItem = (entry, type, field, options) => {
     if (!entry || typeof entry !== "object") return null;
     const provider = String(field.asset_provider || "").trim();
@@ -4205,6 +4235,8 @@ const PlayerCore = (() => {
     bookmarkMarkers,
     withBookmarks,
     playerSummaryLabel,
+    comboAt,
+    comboTile,
     playerSummaryFields,
     resolveMetadataGroups,
     resolveGalleryCard,

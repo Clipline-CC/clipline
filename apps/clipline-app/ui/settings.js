@@ -16,6 +16,7 @@ const LEAGUE_MODE_RECORD_LABELS = [
   ["record_custom", "Custom"],
   ["record_replay", "Replay"],
   ["record_other", "Other"],
+  ["record_combo_inputs", "Record combo inputs"],
   ["record_unknown", "Unknown (client lookup failed)"],
 ];
 
@@ -30,6 +31,7 @@ function defaultLeagueModeSettings() {
     record_replay: true,
     record_other: true,
     record_unknown: true,
+    record_combo_inputs: false,
   };
 }
 

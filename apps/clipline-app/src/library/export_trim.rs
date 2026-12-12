@@ -9,6 +9,7 @@ pub async fn export_clip<R: Runtime>(
     end_s: f64,
     title: Option<String>,
     include_markers: Option<bool>,
+    combo_tiles: Option<crate::combo_frames::Tiles>,
     group: Option<String>,
     settings: tauri::State<'_, StorageSettings>,
 ) -> Result<ExportedClipInfo, String> {
@@ -24,6 +25,7 @@ pub async fn export_clip<R: Runtime>(
             include_markers.unwrap_or(true),
             group,
             &scope_root,
+            combo_tiles,
         )?;
         allow_local_clip_asset(&app, &scope_root, Path::new(&exported.path))?;
         if let (Some(markers), Some(cache)) = (
@@ -39,6 +41,7 @@ pub async fn export_clip<R: Runtime>(
     .map_err(|e| format!("export clip task: {e}"))?
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn export_clip_file(
     source: PathBuf,
     start_s: f64,
@@ -47,6 +50,7 @@ pub(crate) fn export_clip_file(
     include_markers: bool,
     group: Option<String>,
     media_root: &Path,
+    combo_tiles: Option<crate::combo_frames::Tiles>,
 ) -> Result<ExportedClipInfo, String> {
     let tmp = unique_temp_export_path(&source)?;
     let info = match trim_keyframe_aligned_file(&source, &tmp, start_s, end_s) {
@@ -54,6 +58,32 @@ pub(crate) fn export_clip_file(
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             return Err(e.to_string());
+        }
+    };
+    // Prepare the overlay outside the mutation lock. Always use the actual
+    // keyframe-aligned interval for both the rendered video and its sidecar.
+    let prepared = (|| {
+        let mut markers = export_markers_for_range(
+            &source,
+            info.aligned_start_s,
+            info.aligned_end_s,
+            include_markers,
+        )?;
+        if let Some(tiles) = combo_tiles {
+            if let Some(m) = &mut markers {
+                if !m.league_inputs.is_empty() {
+                    combo_export::burn(&tmp, &m.league_inputs, tiles)?;
+                    m.league_inputs.clear();
+                }
+            }
+        }
+        Ok::<_, String>(markers.filter(has_marker_sidecar_content))
+    })();
+    let exported_markers = match prepared {
+        Ok(markers) => markers,
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
         }
     };
     // Keep the reserved final path and its sidecars owned by this job through
@@ -90,18 +120,6 @@ pub(crate) fn export_clip_file(
         return Err(error.to_string());
     }
 
-    let exported_markers = match export_markers_for_range(
-        &source,
-        info.aligned_start_s,
-        info.aligned_end_s,
-        include_markers,
-    ) {
-        Ok(markers) => markers,
-        Err(error) => {
-            let _ = remove_clip_files_unlocked(&target, media_root);
-            return Err(error);
-        }
-    };
     let sidecars = (|| {
         if let Some(markers) = &exported_markers {
             write_marker_sidecar_atomically(&target, markers)?;
@@ -185,6 +203,7 @@ pub(crate) fn export_markers_for_range(
         markers.plays.clear();
         markers.markers.clear();
         markers.bookmarks.clear();
+        markers.league_inputs.clear();
         markers.plugin_data = None;
     }
     let cropped = crop_markers(&markers, start_s, end_s);
@@ -323,6 +342,40 @@ mod tests {
     }
 
     #[test]
+    fn editable_combo_survives_a_trim_and_loads_only_when_opened() {
+        let dir = TestDir::new("clipline-library", "editable-overlay");
+        let source = dir.path().join("input.mp4");
+        std::fs::write(&source, video_only_mp4()).unwrap();
+        let mut log = clipline_events::MarkerLog::new();
+        log.push_league_input(0.75, clipline_events::LeagueAction::Item { slot: 3, id: 3157 });
+        write_marker_sidecar_atomically(&source, &log.clip_markers(0., 1.)).unwrap();
+        let export = export_clip_file(source, 0.5, 1., None, true, None, dir.path(), None).unwrap();
+        let scan = list_clips_from_dir(dir.path().to_path_buf()).unwrap();
+        let clip = scan.clips.iter().find(|c| c.path == export.path).unwrap();
+        assert!(clip.has_combo);
+        assert!(clip.markers.as_ref().unwrap().league_inputs.is_empty());
+        let detail = load_clip_markers_detail(Path::new(&clip.path)).unwrap();
+        assert_eq!(detail.markers.league_inputs[0].t_s, 0.25);
+    }
+
+    #[test]
+    fn missing_combo_tiles_roll_back_without_publishing_a_trim() {
+        let dir = TestDir::new("clipline-library", "bad-overlay");
+        let source = dir.path().join("input.mp4");
+        let bytes = video_only_mp4();
+        std::fs::write(&source, &bytes).unwrap();
+        let mut log = clipline_events::MarkerLog::new();
+        log.push_league_input(0.1, clipline_events::LeagueAction::Q);
+        write_marker_sidecar_atomically(&source, &log.clip_markers(0., 1.)).unwrap();
+        let result = export_clip_file(
+            source.clone(), 0., 0.5, None, true, None, dir.path(), Some(HashMap::new()),
+        );
+        assert!(result.err().unwrap().contains("Missing combo artwork"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    }
+
+    #[test]
     fn trim_export_keeps_its_group_when_a_stale_compilation_is_leased() {
         let dir = TestDir::new("clipline-library", "trim-stale-compilation");
         let source = dir.path().join("source.mp4");
@@ -348,6 +401,7 @@ mod tests {
             true,
             Some("Highlights".into()),
             dir.path(),
+            None,
         )
         .unwrap();
         assert!(Path::new(&exported.path).is_file());
@@ -437,6 +491,7 @@ mod tests {
                 false,
                 None,
                 dir.path(),
+                None,
             )
             .unwrap();
             let path = Path::new(&exported.path);
@@ -484,6 +539,7 @@ mod tests {
             false,
             None,
             dir.path(),
+            None,
         )
         .err()
         .unwrap();
@@ -512,6 +568,7 @@ mod tests {
             selected_audio_track_ids: None,
             plays: Vec::new(),
             markers: vec![marker(0.25), marker(0.75), marker(1.25)],
+            league_inputs: Vec::new(),
             bookmarks: vec![ClipBookmark { t_s: 0.75 }],
             plugin_data: None,
         };
@@ -537,6 +594,7 @@ mod tests {
                             true,
                             Some("Highlights".into()),
                             root,
+                            None,
                         )
                         .unwrap()
                     })
@@ -603,6 +661,7 @@ mod tests {
             false,
             None,
             dir.path(),
+            None,
         )
         .unwrap();
         assert_eq!(exported.name, "Highlight_1.mp4");
@@ -622,6 +681,7 @@ mod tests {
             false,
             None,
             dir.path(),
+            None,
         )
         .err()
         .unwrap();
@@ -653,7 +713,7 @@ mod tests {
         let source = dir.path().join("import.mp4");
         std::fs::write(&source, super::super::test_support::two_real_opus_audio_mp4()).unwrap();
         for title in [None, Some("Highlight".to_string())] {
-            let exported = export_clip_file(source.clone(), 0.0, 0.5, title, true, None, dir.path()).unwrap();
+            let exported = export_clip_file(source.clone(), 0.0, 0.5, title, true, None, dir.path(), None).unwrap();
             let path = Path::new(&exported.path);
             assert!(clipline_storage::is_clip_owned(path));
             assert_eq!(read_clip_metadata(path).unwrap().kind.as_deref(), Some("trim"));
@@ -668,6 +728,7 @@ mod tests {
         #[test]
         fn crop_markers_rebases_times_and_recording_start() {
             let markers = ClipMarkers {
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 recording_start_s: 10.0,
                 duration_s: 5.0,
@@ -717,6 +778,7 @@ mod tests {
                 selected_audio_track_ids: None,
                 plays: Vec::new(),
                 markers: Vec::new(),
+                league_inputs: Vec::new(),
                 bookmarks: vec![
                     ClipBookmark { t_s: 0.5 },
                     ClipBookmark { t_s: 1.5 },
@@ -738,6 +800,7 @@ mod tests {
         #[test]
         fn filter_review_markers_keeps_match_event_sources_and_drops_noise() {
             let markers = ClipMarkers {
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 recording_start_s: 10.0,
                 duration_s: 100.0,
@@ -803,6 +866,7 @@ mod tests {
         #[test]
         fn summary_only_markers_are_export_sidecar_content() {
             let markers = ClipMarkers {
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 recording_start_s: 10.0,
                 duration_s: 20.0,
@@ -831,6 +895,7 @@ mod tests {
         #[test]
         fn empty_markers_are_not_export_sidecar_content() {
             let markers = ClipMarkers {
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 recording_start_s: 10.0,
                 duration_s: 20.0,
@@ -847,6 +912,7 @@ mod tests {
         #[test]
         fn play_only_markers_are_export_sidecar_content() {
             let markers = ClipMarkers {
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 recording_start_s: 10.0,
                 duration_s: 20.0,
@@ -866,6 +932,7 @@ mod tests {
             let source = dir.path().join("session.mp4");
             std::fs::write(&source, b"mp4").unwrap();
             let markers = ClipMarkers {
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 recording_start_s: 10.0,
                 duration_s: 20.0,
@@ -987,6 +1054,7 @@ mod tests {
         #[test]
         fn crop_markers_keeps_and_clamps_overlapping_plays() {
             let markers = ClipMarkers {
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 recording_start_s: 10.0,
                 duration_s: 20.0,
@@ -1025,6 +1093,7 @@ mod tests {
                 kind: Some("microphone".into()),
             }];
             let markers = ClipMarkers {
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 recording_start_s: 10.0,
                 duration_s: 20.0,

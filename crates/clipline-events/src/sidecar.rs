@@ -242,6 +242,7 @@ pub fn patch_marker_sidecar_bytes(
 pub fn has_marker_sidecar_content(markers: &ClipMarkers) -> bool {
     !markers.markers.is_empty()
         || !markers.bookmarks.is_empty()
+        || !markers.league_inputs.is_empty()
         || markers.player_summary.is_some()
         || !markers.audio_tracks.is_empty()
         || markers.selected_audio_track_ids.is_some()
@@ -294,6 +295,7 @@ pub fn crop_markers(markers: &ClipMarkers, start_s: f64, end_s: f64) -> ClipMark
         selected_audio_track_ids: markers.selected_audio_track_ids.clone(),
         plays,
         markers: cropped,
+        league_inputs: crate::markers::crop_inputs(&markers.league_inputs, start_s, end_s),
         bookmarks,
         plugin_data,
     }
@@ -333,6 +335,7 @@ mod tests {
             selected_audio_track_ids: None,
             plays: Vec::new(),
             markers: Vec::new(),
+            league_inputs: Vec::new(),
             bookmarks: Vec::new(),
             plugin_data: None,
         };
@@ -618,6 +621,7 @@ mod tests {
                     },
                 },
             ],
+            league_inputs: Vec::new(),
             bookmarks: vec![ClipBookmark { t_s: 12.5 }],
             plugin_data: Some(
                 RawValue::from_string(r#"{"schema_version":99,"markers":[{"t_s":15.0}]}"#.into())
@@ -633,6 +637,7 @@ mod tests {
             selected_audio_track_ids: None,
             plays: Vec::new(),
             markers: Vec::new(),
+            league_inputs: Vec::new(),
             bookmarks: Vec::new(),
             plugin_data: Some(RawValue::from_string(r#"{"schema_version":1}"#.into()).unwrap()),
         }));
@@ -687,6 +692,7 @@ mod tests {
             selected_audio_track_ids: Some(Vec::new()),
             plays: Vec::new(),
             markers: Vec::new(),
+            league_inputs: Vec::new(),
             bookmarks: Vec::new(),
             plugin_data: Some(RawValue::from_string(v1_json.into()).unwrap()),
         };

@@ -62,6 +62,8 @@ const APP_UI_JS: &[&str] = &[
     "library-rails.js",
     "cloud.js",
     "review-audio-output.js",
+    "league-spells.js",
+    "league-combo.js",
     "review-player.js",
     "review-clips.js",
     "review-timeline.js",
