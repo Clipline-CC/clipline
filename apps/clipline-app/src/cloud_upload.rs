@@ -22,7 +22,6 @@ use clipline_cloud_api::{
 use reqwest::{header, StatusCode};
 use serde::Deserialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 use windows_sys::Win32::{

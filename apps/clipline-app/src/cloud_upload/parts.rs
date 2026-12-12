@@ -1,5 +1,6 @@
 //! Upload part preparation, slicing, hashing, and validation.
 use super::*;
+use crate::sha256_writer::Sha256Writer;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FileSlice {
@@ -85,7 +86,7 @@ pub(crate) async fn sha256_file_slice(path: &Path, slice: FileSlice) -> CloudApi
             .map_err(|error| upload_file_error("open upload part", &path, error))?;
         file.seek(SeekFrom::Start(slice.offset))
             .map_err(|error| upload_file_error("seek upload part", &path, error))?;
-        let mut hasher = Sha256::new();
+        let mut hasher = Sha256Writer::default();
         let total_read = std::io::copy(&mut file.take(slice.length), &mut hasher)
             .map_err(|error| upload_file_error("hash upload part", &path, error))?;
         if total_read != slice.length {
@@ -101,7 +102,7 @@ pub(crate) async fn sha256_file_slice(path: &Path, slice: FileSlice) -> CloudApi
             ),
         ));
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hasher.finish_hex())
     })
     .await
     .map_err(|error| CloudApiError::InvalidUpload(format!("hash upload part task: {error}")))?
@@ -164,10 +165,10 @@ pub(crate) fn upload_file_error(action: &str, path: &Path, error: std::io::Error
 pub(crate) fn hash_upload_file(path: &Path) -> CloudApiResult<(u64, String)> {
     let mut file = File::open(path)
         .map_err(|error| upload_file_error("open upload for hashing", path, error))?;
-    let mut hasher = Sha256::new();
+    let mut hasher = Sha256Writer::default();
     let bytes = std::io::copy(&mut file, &mut hasher)
         .map_err(|error| upload_file_error("hash upload", path, error))?;
-    Ok((bytes, format!("{:x}", hasher.finalize())))
+    Ok((bytes, hasher.finish_hex()))
 }
 
 #[cfg(test)]
