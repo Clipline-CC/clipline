@@ -18,9 +18,8 @@
   sections apply during the match, and manual replacements win over both.
   Missing profile data falls back to defaults. Explicit unbinds stay off.
   Existing clips keep their original display labels.
-- For troubleshooting, the sidebar shows an input count with a status tooltip.
-  The diagnostic log records capture state transitions and counts without
-  listing presses. Practice Tool can return an error object for a dummy's
+- The recording sidebar omits combo counts. The diagnostic log records
+  capture state transitions and counts without listing presses. Practice Tool can return an error object for a dummy's
   inventory. Treat it as unavailable so the local player's summary keeps
   updating and the three-second freshness check stays active.
 - The optional local `league_inputs` marker field keeps item IDs at press time.
@@ -29,6 +28,8 @@
   icons visible at a trim boundary and their remaining lifetimes. Refresh `ui/league-spells.js` from
   Data Dragon championFull spell filenames when updating the League manifest.
 - Local clips with inputs show a checked **Combo** box for estimated casts.
+  The checkbox and its label dim while the playhead waits for analysis.
+  They remain clickable. Background prefetch leaves them at normal brightness.
   Unchecking it hides the strip and disables burn-in. Raw attempts are never
   displayed or burned into video. Review prioritizes the playhead in 12-second
   blocks. Preview and export share a 64-block in-memory cache keyed by video

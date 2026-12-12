@@ -1763,10 +1763,6 @@ body.window-unfocused .rail-game.active::before {
   letter-spacing: 0.35px;
 }
 
-#rail-combo[hidden] { display: none; }
-#rail-combo[data-state="ready"] strong { color: var(--accent); }
-#rail-combo[data-state="unavailable"] strong,
-#rail-combo[data-state="stale"] strong { color: var(--warning, #efb45d); }
 .rail-mini strong {
   color: var(--text);
   font-family: var(--font-mono);
@@ -5019,6 +5015,10 @@ button.primary.settings-save-glow::after {
 .combo-option input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
 #combo-toggle { align-self: center; cursor: default; }
 #combo-toggle label { color: var(--muted); cursor: pointer; }
+#combo-toggle label:has(#show-combo[aria-busy="true"]) {
+  filter: grayscale(1);
+  opacity: .6;
+}
 #combo-status { color: var(--muted); font-size: 11.5px; }
 #combo-status:empty { display: none; }
 #combo-status[data-warning="true"] { color: var(--warn); }

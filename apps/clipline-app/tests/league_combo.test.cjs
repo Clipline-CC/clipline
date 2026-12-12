@@ -76,6 +76,41 @@ test("the combo checkbox enables cast detection without a raw inputs option", ()
   assert.match(html, /id="combo-status" role="status"/);
 });
 
+test("recording sidebar keeps the clip count without the combo counter", () => {
+  assert.match(ui("index.html"), /id="rail-clips-count"/);
+  for (const file of ["index.html", "main.js", "styles.css"]) {
+    assert.equal(ui(file).includes("rail-combo"), false, file);
+  }
+});
+
+test("Combo is busy only for playhead analysis and remains clickable", async () => {
+  const p = player();
+  p.open(local([press(1), press(13)]), 1.5);
+  assert.equal(p.mode.ariaBusy, "true");
+  assert.equal(p.mode.disabled, false);
+  await p.finish(0, [press(1.1)]);
+  assert.equal(p.requests[1].block, 1);
+  assert.equal(p.mode.ariaBusy, "false");
+  p.seek(13.2);
+  assert.equal(p.mode.ariaBusy, "true");
+  p.mode.change(false);
+  assert.equal(p.mode.ariaBusy, "false");
+  await p.finish(1);
+  assert.equal(p.mode.ariaBusy, "false");
+});
+
+test("a stale clip completion cannot clear a new clip's busy state", async () => {
+  const p = player();
+  p.open(local([press(1)]));
+  p.open(local([press(1)], "second.mp4"));
+  await p.finish(0);
+  assert.equal(p.mode.ariaBusy, "true");
+  p.open(null);
+  assert.equal(p.mode.ariaBusy, "false");
+  await p.finish(1);
+  assert.equal(p.mode.ariaBusy, "false");
+});
+
 test("re-enabling the checkbox reuses detected casts and never shows failed presses", async () => {
   const p = player();
   p.open(local([press(1), press(1.1)]), 1.5);
@@ -162,6 +197,7 @@ for (const failure of ["uncalibrated", "error"]) {
     p.seek(1.3);
     assert.equal(p.requests.length, 1);
     assert.deepEqual(p.visible(), []);
+    assert.equal(p.mode.ariaBusy, "false");
     assert.match(p.$("combo-status").textContent, /HUD unclear|Analysis failed/);
     assert.doesNotMatch(p.$("combo-status").textContent, /private path/);
     p.mode.change(false);

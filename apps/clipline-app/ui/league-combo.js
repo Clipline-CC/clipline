@@ -104,6 +104,8 @@ const LeagueCombo = (() => {
     const current = cache.get(block);
     state.casts = [...(previous?.casts || []), ...(current?.casts || [])];
     const pending = wanted.find(index => !cache.has(index));
+    // Background prefetch should never dim a ready playhead.
+    show.ariaBusy = String(pending === block);
     if (current?.warning) message(current.warning, true);
     else if (pending === block) message("Checking HUD…");
     else message();
@@ -144,6 +146,7 @@ const LeagueCombo = (() => {
   }
 
   function syncControls() {
+    show.ariaBusy = "false";
     burn.disabled = !active || !show.checked;
     if (burn.disabled) burn.checked = false;
     $("combo-burn-option").title = burn.disabled ? "Enable Combo to burn it into a clip."
