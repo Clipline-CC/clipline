@@ -1,5 +1,5 @@
 use clipline_events::{
-    crop_markers, has_marker_sidecar_content, ClipMarkers, LeagueAction, MarkerLog,
+    crop_markers, has_marker_sidecar_content, ClipMarkers, LeagueAction, LeagueInput, MarkerLog,
 };
 
 #[test]
@@ -34,6 +34,23 @@ fn trims_keep_only_the_visible_six_and_respect_the_original_expiry() {
     assert_eq!(mid.league_inputs[5].t_s, -1.);
     assert!(crop_markers(&mid, 1., 2.).league_inputs.is_empty());
     assert!(crop_markers(&clip, 7., 7.).league_inputs.is_empty());
+}
+
+#[test]
+fn alternate_binding_survives_trim_and_old_inputs_still_load() {
+    let legacy: LeagueInput = serde_json::from_str(r#"{"t_s":0.0,"action":"q"}"#).unwrap();
+    assert!(legacy.binding.is_empty());
+    let mut log = MarkerLog::new();
+    log.push_bound_input(LeagueInput {
+        t_s: 1.,
+        action: LeagueAction::Q,
+        binding: "M4".into(),
+    });
+    let trim = crop_markers(&log.clip_markers(0., 4.), 1.5, 3.);
+    let data = serde_json::to_vec(&trim).unwrap();
+    let saved: ClipMarkers = serde_json::from_slice(&data).unwrap();
+    assert_eq!(saved.league_inputs[0].binding, "M4");
+    assert_eq!(saved.league_inputs[0].t_s, -0.5);
 }
 
 #[test]

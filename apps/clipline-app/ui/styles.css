@@ -1763,6 +1763,10 @@ body.window-unfocused .rail-game.active::before {
   letter-spacing: 0.35px;
 }
 
+#rail-combo[hidden] { display: none; }
+#rail-combo[data-state="ready"] strong { color: var(--accent); }
+#rail-combo[data-state="unavailable"] strong,
+#rail-combo[data-state="stale"] strong { color: var(--warning, #efb45d); }
 .rail-mini strong {
   color: var(--text);
   font-family: var(--font-mono);
@@ -2839,6 +2843,55 @@ button.primary.settings-save-glow::after {
 .game-plugin-settings-section > strong {
   font-size: 12.5px;
   font-weight: 650;
+}
+
+.league-overrides {
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.league-overrides[open] { padding-bottom: 8px; }
+.league-overrides summary {
+  padding: 8px 0;
+  cursor: pointer;
+  font-weight: 600;
+}
+.league-overrides summary::marker { color: var(--accent); }
+.league-overrides .hint { overflow-wrap: anywhere; line-height: 1.4; }
+.league-overrides-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+.league-overrides button {
+  flex-shrink: 0;
+  height: 25px;
+  padding: 0 7px;
+}
+.league-override-row {
+  display: grid;
+  grid-template-columns: 50px minmax(0, 1fr) minmax(0, 1.4fr) auto auto;
+  align-items: center;
+  gap: 3px 6px;
+  padding: 3px 0;
+}
+.league-override-row input {
+  height: 26px;
+  font-family: var(--font-mono);
+}
+.league-override-row input[aria-invalid="true"] { border-color: var(--warn); }
+.league-override-error { grid-column: 2 / -1; color: var(--warn); }
+.league-override-error:empty { display: none; }
+
+@media (max-width: 480px) {
+  .league-override-row { grid-template-columns: 50px minmax(0, 1fr) auto auto; }
+  .league-override-row .hint { grid-column: 2 / -1; }
+  .league-override-row input { grid-column: 2; }
 }
 
 .game-review-master span,

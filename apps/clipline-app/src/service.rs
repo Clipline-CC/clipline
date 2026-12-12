@@ -121,6 +121,8 @@ pub enum Event {
         /// Actual capture backend after any automatic selection or fallback.
         #[serde(default)]
         capture_backend: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        combo: Option<crate::league_combo::Status>,
     },
     Saved {
         path: String,
@@ -169,6 +171,7 @@ pub struct ServiceOptions {
     /// Composite the allowlisted cursor-effects overlay onto window capture.
     pub record_cursor_overlays: bool,
     pub record_combo_inputs: bool,
+    pub combo_overrides: clipline_lol::bindings::Overrides,
     /// Active built-in or custom game identity for policy and clip attribution.
     pub active_game: Option<ActiveGame>,
     /// Root folder for saved media.
@@ -225,6 +228,7 @@ impl Default for ServiceOptions {
             capture_backend: CaptureBackend::Auto,
             record_cursor_overlays: false,
             record_combo_inputs: false,
+            combo_overrides: Default::default(),
             active_game: None,
             media_dir: default_clips_dir(),
             recover_abandoned_recordings: true,
@@ -487,16 +491,6 @@ fn run(
     }
     let marker_rx = spawn_marker_source(&opts, recording_t0);
     let mut marker_log = MarkerLog::new();
-    let combo_process = opts
-        .active_game
-        .as_ref()
-        .filter(|game| {
-            opts.record_combo_inputs
-                && game.identity.plugin_id() == Some(crate::game_plugins::LEAGUE_OF_LEGENDS_ID)
-        })
-        .and_then(ActiveGame::process);
-    let mut combo = crate::league_combo::Combo::default();
-    let mut inventory_at = None;
     let mut player_summary = PlayerSummaryState::default();
     let mut league_queue: Option<LeagueQueue> = None;
     // Build the selected capture engine and pull the first frame, which fixes
@@ -588,12 +582,14 @@ fn run(
         opts.active_game.as_ref(),
         events,
     );
+    let mut combo = crate::league_combo::Recorder::start(&opts, recording_t0);
     send_recording_status(
         events,
         &rec,
         &full_session,
         &encoder_status,
         capture_backend_status(),
+        combo.as_ref().map(|c| c.status),
     );
 
     loop {
@@ -651,12 +647,14 @@ fn run(
         if let Some(controller) = plugin_controller {
             drained_msgs.extend(controller.drain_boundaries());
         }
+        let mut refresh_combo = false;
         for msg in drained_msgs {
             match msg {
                 PollerMsg::Event(event) => {
                     // GameEnd means the match is over even while the Live
                     // Client API lingers; stop attributing saves to it.
                     if event.kind == EventKind::GameEnd {
+                        refresh_combo = true;
                         player_summary.match_ended();
                         session.match_ended();
                         league_queue = None;
@@ -666,10 +664,11 @@ fn run(
                     }
                 }
                 PollerMsg::PlayerSummary(summary) => {
-                    inventory_at = Some(Instant::now());
+                    refresh_combo = true;
                     player_summary.update(summary);
                 }
                 PollerMsg::Queue(queue) => {
+                    refresh_combo |= queue.category == clipline_lol::LeagueQueueCategory::Replay;
                     league_queue = Some(queue);
                     let replay_session_dir = clips_dir.join(session.current());
                     if replay_session_dir.is_dir() {
@@ -694,11 +693,14 @@ fn run(
                 }
                 PollerMsg::MatchStarted => {
                     league_queue = None;
-                    combo = Default::default();
+                    if let Some(recorder) = &combo {
+                        recorder.update(None);
+                    }
                     player_summary.match_started();
                     session.match_started(local_session_label(true));
                 }
                 PollerMsg::MatchEnded => {
+                    refresh_combo = true;
                     league_queue = None;
                     player_summary.match_ended();
                     session.match_ended();
@@ -707,18 +709,14 @@ fn run(
             }
         }
 
-        if let Some(process) = combo_process {
-            let replay = league_queue
-                .as_ref()
-                .is_some_and(|q| q.category == clipline_lol::LeagueQueueCategory::Replay);
-            let live = player_summary.active_replay_summary().filter(|_| {
-                !replay && inventory_at.is_some_and(|at| at.elapsed() < Duration::from_secs(3))
-            });
-            let sample = live.and_then(|_| crate::windows::league_combo::sample(process));
-            let now = recording_t0.elapsed().as_secs_f64();
-            combo.update(sample, live.map_or(&[], |p| p.items.as_slice()), |action| {
-                marker_log.push_league_input(now, action);
-            });
+        if let Some(recorder) = &mut combo {
+            if refresh_combo {
+                let replay = league_queue
+                    .as_ref()
+                    .is_some_and(|q| q.category == clipline_lol::LeagueQueueCategory::Replay);
+                recorder.update(player_summary.active_replay_summary().filter(|_| !replay));
+            }
+            recorder.drain(&mut marker_log);
         }
 
         if last_status.elapsed() >= Duration::from_secs(1) {
@@ -771,6 +769,7 @@ fn run(
                 &full_session,
                 &encoder_status,
                 capture_backend_status(),
+                combo.as_ref().map(|c| c.status),
             );
             if replay_cache_dir.is_some() {
                 if let Err(primary) = ensure_replay_cache_free_space(&opts) {
@@ -986,6 +985,7 @@ fn run(
                         &full_session,
                         &encoder_status,
                         capture_backend_status(),
+                        combo.as_ref().map(|c| c.status),
                     );
                 }
                 Ok(Cmd::StopFullSession) => {
@@ -1010,6 +1010,7 @@ fn run(
                         &full_session,
                         &encoder_status,
                         capture_backend_status(),
+                        combo.as_ref().map(|c| c.status),
                     );
                 }
                 Ok(Cmd::Stop { announce }) => {
@@ -1101,6 +1102,7 @@ fn send_stopped(events: &Sender<Event>) {
         full_session: false,
         encoder: String::new(),
         capture_backend: String::new(),
+        combo: None,
     });
 }
 
@@ -1110,6 +1112,7 @@ fn send_recording_status(
     full_session: &Option<FullSessionRecording>,
     encoder_status: &str,
     capture_backend_status: &str,
+    combo: Option<crate::league_combo::Status>,
 ) {
     let _ = events.send(Event::Status {
         recording: true,
@@ -1120,6 +1123,7 @@ fn send_recording_status(
         full_session: full_session.is_some(),
         encoder: encoder_status.to_string(),
         capture_backend: capture_backend_status.to_string(),
+        combo,
     });
 }
 

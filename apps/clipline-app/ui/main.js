@@ -20,6 +20,26 @@ listen("status", (e) => {
   activeEncoderLabel = s.recording ? String(s.encoder || "") : "";
   activeCaptureBackend = s.recording ? String(s.capture_backend || "") : "";
   fullSessionRecordingActive = Boolean(s.full_session);
+  const combo = $("rail-combo");
+  if (combo) {
+    combo.hidden = !s.recording || !s.combo;
+    if (!combo.hidden) {
+      const state = s.combo.state;
+      const reason = {
+        ready: "Listening for League combo controls",
+        waiting: "Waiting for a live League player",
+        stale: "Waiting for fresh League match data",
+        focus: "Paused while League is in the background",
+        chat: "Paused for chat. Press Escape in League to resume.",
+        unbound: "No supported combo bindings found",
+        unavailable: "Could not verify the League game window or start capture",
+      }[state] || "Waiting for League";
+      $("rail-combo-count").textContent = String(s.combo.count);
+      combo.title = s.combo.count + " combo inputs recorded · " + reason;
+      combo.setAttribute("aria-label", combo.title);
+      combo.dataset.state = state;
+    }
+  }
   updateCaptureStatus();
 });
 

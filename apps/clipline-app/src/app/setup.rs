@@ -220,6 +220,7 @@ pub fn run() {
             window::set_recording,
             window::set_session_recording,
             commands::get_settings,
+            commands::league_combo_bindings,
             commands::needs_first_run_setup,
             window::minimize_main_window,
             commands::choose_media_folder,

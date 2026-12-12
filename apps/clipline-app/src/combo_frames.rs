@@ -12,8 +12,8 @@ const HOLD_MS: i64 = 2000;
 
 pub(crate) type Tiles = HashMap<String, String>;
 
-fn token(action: LeagueAction) -> String {
-    match action {
+fn token(input: &LeagueInput) -> String {
+    let mut token = match input.action {
         LeagueAction::Item { slot, id } => format!("item-{slot}-{id}"),
         LeagueAction::Q => "q".into(),
         LeagueAction::W => "w".into(),
@@ -21,7 +21,12 @@ fn token(action: LeagueAction) -> String {
         LeagueAction::R => "r".into(),
         LeagueAction::D => "d".into(),
         LeagueAction::F => "f".into(),
+    };
+    if !input.binding.is_empty() {
+        token.push(':');
+        token.push_str(&input.binding);
     }
+    token
 }
 
 #[derive(Debug, PartialEq)]
@@ -102,7 +107,7 @@ pub(crate) fn write_overlay(
         .iter()
         .map(|x| {
             icons
-                .get(&token(x.action))
+                .get(&token(x))
                 .ok_or("Missing combo artwork. Reopen the clip and retry.")
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -142,12 +147,14 @@ mod tests {
         LeagueInput {
             t_s,
             action: LeagueAction::Q,
+            binding: String::new(),
         }
     }
 
     #[test]
     fn simultaneous_presses_share_one_frame_and_old_inputs_drop_off() {
-        let frames = schedule(&[q(0.); 7]).unwrap();
+        let repeated: [LeagueInput; 7] = std::array::from_fn(|_| q(0.));
+        let frames = schedule(&repeated).unwrap();
         assert_eq!(
             frames[0],
             Frame {

@@ -7,12 +7,20 @@
 ## Checkpoint (2026-12-11) League combo strip
 
 - Under League of Legends → General, **Record combo inputs** defaults off.
-  While recording a detected live match, the recorder samples fixed bindings
-  only for the foreground game process. Q/W/E/R, D/F and usable slots 1–7
-  are input attempts. Key 4 is the trinket. No attacks or attack-move.
-  Held inputs, modifiers and keyboard chat are filtered on a best-effort basis.
-  Very short taps can fall between frames, and an inventory swap can take
-  a poll to appear. Custom bindings and confirmed cast events are unsupported.
+  The recorder samples only resolved ability, summoner spell, usable item and
+  trinket bindings during a detected live match in the foreground game window.
+  These are attempts. No attacks or attack-move. A dedicated worker targets
+  4 ms intervals independent of the encoder. Short presses may still be missed.
+  Keyboard chat filtering is best effort and inventory swaps can take a poll.
+- Expand **Overrides** to preview the base profile. The newest valid
+  `Config/PersistedSettings.json` or `Config/input.ini` wins. Champion-specific
+  sections apply during the match, and manual replacements win over both.
+  Missing profile data falls back to defaults. Explicit unbinds stay off.
+  Existing clips keep their original display labels.
+- For troubleshooting, the sidebar shows an input count with a status tooltip.
+  The diagnostic log records capture state transitions and counts without
+  listing presses. The original sampler produced an empty Practice Tool clip.
+  Verify the replacement with a new live match.
 - The optional local `league_inputs` marker field keeps item IDs at press time.
   Gallery scans load only a flag. Playback resolves the last six inputs against
   media time, resetting after two seconds. Negative offsets preserve only the

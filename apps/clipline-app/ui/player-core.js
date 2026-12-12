@@ -1510,7 +1510,8 @@ const PlayerCore = (() => {
   const comboTile = (input, summary, spells, options) => {
     const action = input.action;
     const item = action === "item";
-    const label = item ? "1235674"[input.slot] : action.toUpperCase();
+    const slotLabel = item ? "1235674"[input.slot] : action.toUpperCase();
+    const label = input.binding || slotLabel;
     const summoner = action === "d" || action === "f";
     const pair = summary?.summoner_spells;
     const spell = summoner && pair?.length === 2 ? pair[action === "d" ? 0 : 1] : null;
@@ -1519,7 +1520,7 @@ const PlayerCore = (() => {
       : spells[champion]?.["qwer".indexOf(action)] || "";
     const asset = item ? dataDragonAsset("item", key, options, /^[0-9]+$/)
       : dataDragonAsset("spell", key, options, summoner ? /^Summoner[A-Za-z0-9]+$/ : /^[A-Za-z0-9_]+$/);
-    return {key, label, asset, item, summoner, name: spell?.name || ""};
+    return {key, label, slotLabel, asset, item, summoner, name: spell?.name || ""};
   };
 
   const summaryIconItem = (entry, type, field, options) => {

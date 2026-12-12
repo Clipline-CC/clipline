@@ -43,6 +43,17 @@ fn league_combo_at_trim_start_expires_with_its_originating_press() {
 }
 
 #[test]
+fn combo_badge_remaps_independently_from_ability_and_inventory_art() {
+    let mut ctx = player_core_context();
+    eval(&mut ctx, include_str!("../ui/league-spells.js"));
+    assert_eq!(eval(&mut ctx, r#"
+        const tileFor = input => PlayerCore.comboTile(input, {champion_name:"Riven"}, LeagueSpells, {});
+        [tileFor({action:"q",binding:"M4"}),tileFor({action:"item",slot:3,id:3157,binding:"T"}),tileFor({action:"q"})]
+          .map(x => [x.key,x.label].join("/")).join("|")
+    "#), "RivenTriCleave/M4|3157/T|RivenTriCleave/Q");
+}
+
+#[test]
 fn league_combo_uses_input_time_item_and_summoner_slots() {
     let mut ctx = player_core_context();
     eval(&mut ctx, include_str!("../ui/league-spells.js"));

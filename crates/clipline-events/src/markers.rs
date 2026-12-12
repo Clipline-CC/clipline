@@ -31,12 +31,15 @@ pub enum LeagueAction {
     Item { slot: u8, id: u32 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LeagueInput {
     /// Negative only for a trim carrying icons still visible on its first frame.
     pub t_s: f64,
     #[serde(flatten)]
     pub action: LeagueAction,
+    /// Canonical display label from the matched game binding, never typed text.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub binding: String,
 }
 
 /// Carry exactly the strip visible at the cut. Negative offsets preserve its
@@ -61,7 +64,7 @@ pub(crate) fn trim_combo(inputs: &[LeagueInput], start: f64, end: f64) -> Vec<Le
         .take_while(|x| x.t_s < end)
         .map(|x| LeagueInput {
             t_s: x.t_s - start,
-            ..*x
+            ..x.clone()
         })
         .collect()
 }
@@ -72,7 +75,7 @@ fn crop_inputs(inputs: &[LeagueInput], start: f64, end: f64) -> Vec<LeagueInput>
         .filter(|x| x.t_s >= start && x.t_s < end)
         .map(|x| LeagueInput {
             t_s: x.t_s - start,
-            ..*x
+            ..x.clone()
         })
         .collect()
 }
@@ -234,11 +237,20 @@ pub struct ClipMarkers {
 
 impl MarkerLog {
     pub fn push_league_input(&mut self, t_s: f64, action: LeagueAction) {
+        self.push_bound_input(LeagueInput {
+            t_s,
+            action,
+            binding: String::new(),
+        });
+    }
+
+    pub fn push_bound_input(&mut self, input: LeagueInput) {
+        let t_s = input.t_s;
         if t_s.is_finite()
             && t_s >= self.retained_from_s.unwrap_or(0.0).max(0.0)
             && self.league_inputs.len() < 32768
         {
-            self.league_inputs.push(LeagueInput { t_s, action });
+            self.league_inputs.push(input);
         }
     }
 

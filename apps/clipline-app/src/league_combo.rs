@@ -1,116 +1,199 @@
-//! Edge detection for default League controls. Never retain text or raw input history.
-use clipline_events::{LeagueAction, PlayerItem};
+//! Convert rising edges for resolved game controls into semantic actions.
+//! The worker supplies samples only for the foreground match window.
+use clipline_events::{LeagueAction, LeagueInput, PlayerItem};
+use clipline_lol::bindings::{Bindings, Key, Modifiers, Slot};
 
-#[derive(Clone, Copy, Default)]
+#[cfg(windows)]
+mod worker;
+#[cfg(windows)]
+pub(crate) use worker::{Recorder, Status};
+
+#[derive(Default)]
 pub(crate) struct Sample {
-    pub actions: [bool; 13],
+    pub held: Vec<Key>,
+    pub modifiers: Modifiers,
     pub enter: bool,
     pub slash: bool,
     pub escape: bool,
-    pub modified: bool,
+    pub system: bool,
 }
 
 #[derive(Default)]
-pub(crate) struct Combo {
+struct Combo {
     previous: Option<Sample>,
     chatting: bool,
 }
 
 impl Combo {
-    pub(crate) fn update(
+    fn update(
         &mut self,
         sample: Option<Sample>,
+        bindings: &Bindings,
         items: &[PlayerItem],
-        mut emit: impl FnMut(LeagueAction),
-    ) {
-        let previous = self.previous;
-        self.previous = sample;
-        let Some(now) = sample else { return };
+        t_s: f64,
+        mut emit: impl FnMut(LeagueInput),
+    ) -> &'static str {
+        let previous = std::mem::replace(&mut self.previous, sample);
+        let Some(now) = &self.previous else {
+            return "focus";
+        };
         if now.escape {
             self.chatting = false;
         } else if now.slash {
             self.chatting = true;
-        } else if now.enter && !previous.is_some_and(|s| s.enter) {
+        } else if now.enter && !previous.as_ref().is_some_and(|s| s.enter) {
             self.chatting = !self.chatting;
         }
-        let Some(last) = previous else { return };
-        if self.chatting || now.modified || now.escape || now.enter {
-            return;
+        if self.chatting {
+            return "chat";
         }
-        use LeagueAction::*;
-        let spells = [Q, W, E, R, D, F];
-        for (index, down) in now.actions.into_iter().enumerate() {
-            if !down || last.actions[index] {
+        let Some(last) = previous else { return "ready" };
+        if now.system || now.escape || now.enter {
+            return "ready";
+        }
+        for &(shortcut, slot) in &bindings.0 {
+            if shortcut.modifiers != now.modifiers
+                || !now.held.contains(&shortcut.key)
+                || last.held.contains(&shortcut.key)
+            {
                 continue;
             }
-            if let Some(spell) = spells.get(index) {
-                emit(*spell);
-            } else {
-                // Keys 1..7. The trinket occupies key 4, inventory slot 6.
-                let slot = [0, 1, 2, 6, 3, 4, 5][index - spells.len()];
-                if let Some(item) = items
-                    .iter()
-                    .find(|it| it.slot == Some(u32::from(slot)) && it.can_use && it.id > 0)
-                {
-                    emit(Item { slot, id: item.id });
+            let action = match slot {
+                Slot::Spell(spell) => spell,
+                Slot::Item(slot) => {
+                    let Some(item) = items.iter().find(|item| {
+                        item.slot == Some(u32::from(slot)) && item.can_use && item.id > 0
+                    }) else {
+                        continue;
+                    };
+                    LeagueAction::Item { slot, id: item.id }
                 }
-            }
+            };
+            emit(LeagueInput {
+                t_s,
+                action,
+                binding: shortcut.label(),
+            });
         }
+        "ready"
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clipline_lol::bindings::Profile;
 
-    fn run(samples: &[Option<Sample>], items: &[PlayerItem]) -> Vec<LeagueAction> {
-        let mut combo = Combo::default();
+    fn step(
+        combo: &mut Combo,
+        bindings: &Bindings,
+        sample: Option<Sample>,
+        items: &[PlayerItem],
+    ) -> Vec<LeagueInput> {
         let mut out = Vec::new();
-        for s in samples {
-            combo.update(*s, items, |a| out.push(a));
-        }
+        combo.update(sample, bindings, items, 1.25, |input| out.push(input));
         out
     }
 
-    fn pressed(index: usize) -> Sample {
-        let mut sample = Sample::default();
-        sample.actions[index] = true;
-        sample
+    fn defaults() -> Bindings {
+        Bindings::resolve(&Profile::default(), "", &Default::default())
+    }
+
+    fn press(key: u8) -> Sample {
+        Sample {
+            held: vec![Key::Character(key)],
+            ..Default::default()
+        }
     }
 
     #[test]
     fn focus_primes_held_controls_and_only_rising_edges_count() {
-        let q = Some(pressed(0));
-        let up = Some(Sample::default());
-        assert_eq!(
-            run(&[q, up, q, q, None, q, up, q], &[]),
-            [LeagueAction::Q, LeagueAction::Q]
-        );
+        let mut combo = Combo::default();
+        let bindings = defaults();
+        let mut inputs = Vec::new();
+        for s in [
+            Some(press(b'Q')),
+            Some(Sample::default()),
+            Some(press(b'Q')),
+            Some(press(b'Q')),
+            None,
+            Some(press(b'Q')),
+            Some(Sample::default()),
+            Some(press(b'Q')),
+        ] {
+            inputs.extend(step(&mut combo, &bindings, s, &[]));
+        }
+        assert_eq!(inputs.len(), 2);
+        assert!(inputs.iter().all(|i| i.action == LeagueAction::Q));
     }
 
     #[test]
-    fn chat_survives_focus_loss_and_modifiers_suppress_level_ups() {
-        let up = Some(Sample::default());
-        let enter = Some(Sample {
-            enter: true,
+    fn chat_survives_focus_loss_and_escape_restores_capture() {
+        let mut combo = Combo::default();
+        let bindings = defaults();
+        for s in [
+            Some(Sample::default()),
+            Some(Sample {
+                enter: true,
+                ..Default::default()
+            }),
+            Some(press(b'Q')),
+            None,
+            Some(Sample::default()),
+            Some(press(b'Q')),
+            Some(Sample {
+                escape: true,
+                ..Default::default()
+            }),
+        ] {
+            assert!(step(&mut combo, &bindings, s, &[]).is_empty());
+        }
+        assert_eq!(step(&mut combo, &bindings, Some(press(b'Q')), &[]).len(), 1);
+    }
+
+    #[test]
+    fn moving_between_modifier_states_does_not_fabricate_a_second_press() {
+        let mut combo = Combo::default();
+        let profile = Profile::ini("[GameEvents]\nevtSmartCastSpell1=[Shift][q]").unwrap();
+        let bindings = Bindings::resolve(&profile, "", &Default::default());
+        let mut inputs = Vec::new();
+        let mut ctrl = press(b'Q');
+        ctrl.modifiers.ctrl = true;
+        let mut shift = press(b'Q');
+        shift.modifiers.shift = true;
+        for s in [
+            Sample::default(),
+            ctrl,
+            press(b'Q'),
+            Sample::default(),
+            shift,
+            press(b'Q'),
+        ] {
+            inputs.extend(step(&mut combo, &bindings, Some(s), &[]));
+        }
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].binding, "Shift+Q");
+    }
+
+    #[test]
+    fn keyboard_and_mouse_alternates_have_separate_edges_for_the_same_action() {
+        let mut combo = Combo::default();
+        let profile = Profile::ini("[GameEvents]\nevtCastSpell1=[q],[Button 4]").unwrap();
+        let keys = Bindings::resolve(&profile, "", &Default::default());
+        let both = Sample {
+            held: vec![Key::Character(b'Q'), Key::Mouse(4)],
             ..Default::default()
-        });
-        let ctrl = Some(Sample {
-            modified: true,
-            ..pressed(0)
-        });
-        let q = Some(pressed(0));
-        assert_eq!(
-            run(
-                &[up, ctrl, q, up, enter, up, q, None, up, q, enter, up, q],
-                &[]
-            ),
-            [LeagueAction::Q]
-        );
+        };
+        step(&mut combo, &keys, Some(press(b'Q')), &[]);
+        let result = step(&mut combo, &keys, Some(both), &[]);
+        assert_eq!(result[0].action, LeagueAction::Q);
+        assert_eq!(result[0].binding, "M4");
     }
 
     #[test]
-    fn trinket_is_four_and_passive_or_missing_slots_are_ignored() {
+    fn trinket_is_four_remapped_slot_is_t_and_passive_and_empty_slots_are_ignored() {
+        let profile = Profile::ini("[GameEvents]\nevtUseItem4=[t]").unwrap();
+        let bindings = Bindings::resolve(&profile, "", &Default::default());
         let item = |slot, id, can_use| PlayerItem {
             slot: Some(slot),
             id,
@@ -122,19 +205,15 @@ mod tests {
             item(0, 1056, false),
             item(3, 3157, true),
         ];
-        let samples = [
-            Some(Sample::default()),
-            Some(pressed(6)),
-            Some(pressed(7)),
-            Some(pressed(9)),
-            Some(pressed(10)),
-        ];
-        assert_eq!(
-            run(&samples, &items),
-            [
-                LeagueAction::Item { slot: 6, id: 3340 },
-                LeagueAction::Item { slot: 3, id: 3157 },
-            ]
-        );
+        let mut combo = Combo::default();
+        step(&mut combo, &bindings, Some(Sample::default()), &items);
+        let mut inputs = Vec::new();
+        for &key in b"1245T" {
+            inputs.extend(step(&mut combo, &bindings, Some(press(key)), &items));
+        }
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(inputs[0].action, LeagueAction::Item { slot: 6, id: 3340 });
+        assert_eq!(inputs[1].action, LeagueAction::Item { slot: 3, id: 3157 });
+        assert_eq!(inputs[1].binding, "T");
     }
 }

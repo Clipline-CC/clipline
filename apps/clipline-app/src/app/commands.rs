@@ -144,6 +144,25 @@ pub(crate) fn get_settings(state: tauri::State<RuntimeState>) -> AppSettings {
     state.settings()
 }
 
+/// Preview the base profile without exposing an arbitrary path to the webview.
+/// The recorder additionally applies champion-specific settings during play.
+#[tauri::command]
+pub(crate) async fn league_combo_bindings(
+    state: tauri::State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    use clipline_lol::bindings::{config_dir, Bindings, Profiles};
+
+    let executable = state.0.lock().map_err(|_| "Recorder state unavailable")?
+        .active_game.as_ref()
+        .filter(|game| game.identity.plugin_id() == Some(crate::game_plugins::LEAGUE_OF_LEGENDS_ID))
+        .and_then(|game| game.exe_path.as_ref().map(PathBuf::from));
+    tauri::async_runtime::spawn_blocking(move || {
+        let profiles = Profiles::new(config_dir(executable.as_deref()));
+        let detected = Bindings::resolve(profiles.profile(), "", &Default::default());
+        serde_json::json!({"source": profiles.source(), "bindings": detected.preview()})
+    }).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub(crate) fn needs_first_run_setup(state: tauri::State<FirstRunState>) -> bool {
     state.is_pending()

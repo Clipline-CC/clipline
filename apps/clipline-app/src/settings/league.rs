@@ -1,5 +1,4 @@
-//! League of Legends game-type recording gate settings persisted in
-//! `settings.json`.
+//! League of Legends recording gates and combo strip settings.
 //!
 //! When any category is switched off, automatic recording of detected League
 //! games consults the local client's queue tag before starting. Manual
@@ -17,6 +16,9 @@ fn record_default() -> bool {
 pub struct LeagueModeSettings {
     #[serde(default)]
     pub record_combo_inputs: bool,
+    /// Omitted actions follow League's bindings. Overrides never enable recording.
+    #[serde(default)]
+    pub combo_overrides: clipline_lol::bindings::Overrides,
     #[serde(default = "record_default")]
     pub record_ranked_solo_duo: bool,
     #[serde(default = "record_default")]
@@ -42,6 +44,7 @@ impl Default for LeagueModeSettings {
     fn default() -> Self {
         Self {
             record_combo_inputs: false,
+            combo_overrides: Default::default(),
             record_ranked_solo_duo: true,
             record_ranked_flex: true,
             record_normal: true,
@@ -83,5 +86,67 @@ impl LeagueModeSettings {
             Some(LeagueQueueCategory::Other) => self.record_other,
             None => self.record_unknown,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LeagueModeSettings;
+    use crate::settings::AppSettings;
+    use clipline_lol::bindings::Overrides;
+    use clipline_test_utils::TestDir;
+
+    #[test]
+    fn legacy_combo_settings_use_automatic_bindings() {
+        let league: LeagueModeSettings =
+            serde_json::from_str(r#"{"record_combo_inputs":true}"#).unwrap();
+        assert!(league.record_combo_inputs);
+        assert!(league.combo_overrides.is_empty());
+        assert!(LeagueModeSettings::default().combo_overrides.is_empty());
+    }
+
+    #[test]
+    fn combo_overrides_round_trip_without_enabling_recording() {
+        let dir = TestDir::new("clipline-settings", "league-combo-overrides");
+        let path = dir.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        settings.league.combo_overrides = Overrides::from([
+            ("q".into(), "Q, Ctrl+Shift+M4".into()),
+            ("vision".into(), "off".into()),
+            ("item4".into(), "Alt+T".into()),
+        ]);
+        settings.save_to(&path).unwrap();
+
+        let loaded = AppSettings::load_from(&path).unwrap();
+        assert_eq!(loaded.league, settings.league);
+        let options = loaded.to_service_options(None).unwrap();
+        assert!(!options.record_combo_inputs);
+        assert_eq!(options.combo_overrides, settings.league.combo_overrides);
+    }
+
+    #[test]
+    fn invalid_combo_action_cannot_replace_saved_settings() {
+        let dir = TestDir::new("clipline-settings", "league-invalid-action");
+        let path = dir.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        settings.save_to(&path).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+
+        settings
+            .league
+            .combo_overrides
+            .insert("attack".into(), "A".into());
+        assert!(settings.save_to(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn duplicate_manual_shortcuts_fail_validation_even_when_recording_is_off() {
+        let mut settings = AppSettings::default();
+        settings.league.combo_overrides = Overrides::from([
+            ("d".into(), "D, Shift+M5".into()),
+            ("f".into(), "shift+Mouse5".into()),
+        ]);
+        assert!(settings.validate().is_err());
     }
 }

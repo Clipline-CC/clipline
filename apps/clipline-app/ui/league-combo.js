@@ -50,9 +50,9 @@ const LeagueCombo = (() => {
     } else {
       ctx.fillStyle = accent;
       ctx.font = "bold 38px Segoe UI";
-      ctx.fillText(tile.label, 57, 56);
+      ctx.fillText(tile.name || tile.slotLabel, 57, 56, 60);
     }
-    const badge = !image && tile.name ? tile.name : tile.label;
+    const badge = tile.label.replace("Ctrl+", "C+").replace("Shift+", "S+").replace("Alt+", "A+");
     const width = badge.length > 1 ? 74 : 34;
     box(57 - width / 2, 62, width, 31, 9, "#07111bf7");
     ctx.fillStyle = accent;
@@ -79,7 +79,8 @@ const LeagueCombo = (() => {
   }
 
   function tokenFor(input) {
-    return input.action === "item" ? "item-" + input.slot + "-" + input.id : input.action;
+    const action = input.action === "item" ? "item-" + input.slot + "-" + input.id : input.action;
+    return input.binding ? action + ":" + input.binding : action;
   }
 
   function open(clip) {
@@ -95,6 +96,7 @@ const LeagueCombo = (() => {
     // A trim can inherit six still-visible presses, each less than 2s apart.
     let last = -12;
     for (const input of inputs) {
+      if (input.binding && (typeof input.binding !== "string" || input.binding.length > 32)) return open(null);
       if (input.t_s < last || (input.action === "item" && (input.slot > 6 || !input.id))) {
         return open(null);
       }
