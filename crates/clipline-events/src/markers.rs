@@ -28,7 +28,17 @@ pub enum LeagueAction {
     R,
     D,
     F,
-    Item { slot: u8, id: u32 },
+    Item {
+        slot: u8,
+        id: u32,
+    },
+    // Review-only artwork variants. A sidecar cannot supply confirmed forms.
+    #[serde(skip_deserializing)]
+    MegaQ,
+    #[serde(skip_deserializing)]
+    MegaW,
+    #[serde(skip_deserializing)]
+    MegaE,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

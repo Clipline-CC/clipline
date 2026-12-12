@@ -204,6 +204,32 @@ test("Combo burn snapshots every tile before async export", async () => {
   assert.deepEqual(Object.keys(p.exports[0]).sort(), ["comboTiles","endS","includeMarkers","path","startS"]);
 });
 
+test("Gnar keeps both forms and a delayed W through playback and export", async () => {
+  const p = player();
+  const clip = local([press(11.2), {...press(11.3,"w"),binding:"M4"}]);
+  clip.markers.player_summary = {champion_name:"Gnar"};
+  p.open(clip, 12.3);
+  assert.equal(p.requests[0].block, 1);
+  await p.finish(0, [{...press(12,"megaw"),binding:"M4"}]);
+  await p.finish(1, [press(11.3,"megaq")]);
+  assert.deepEqual(p.visible(), ["Q","M4"]);
+  p.burn.checked = true;
+  await p.export();
+  assert.deepEqual(Object.keys(p.exports[0].comboTiles).sort(), ["megaq","megaw:M4","q","w:M4"]);
+});
+
+test("Mega Gnar uses the alternate icon through the scoped proxy only", () => {
+  const {core} = player();
+  const input = {...press(1,"e"), mega:true};
+  const summary = {champion_name:"Gnar"};
+  const proxyUrl = url => core.imageProxyUrl(url, "fetch", "league_of_legends");
+  const tile = core.comboTile(input, summary, {}, {proxyUrl});
+  assert.equal(tile.asset, proxyUrl("https://raw.communitydragon.org/latest/game/assets/characters/gnar/hud/icons2d/gnarbig_e.png"));
+  assert.equal(tile.label, "E");
+  assert.equal(core.comboTile(input, summary, {}, {}).asset, "");
+  assert.equal(core.comboTile(input, {champion_name:"Ezreal"}, {}, {proxyUrl}).asset, "");
+});
+
 test("unrelated exports never receive combo artwork", async () => {
   const p = player();
   p.open(local([press(1)]));

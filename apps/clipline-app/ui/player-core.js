@@ -1512,14 +1512,14 @@ const PlayerCore = (() => {
 
   // Query only blocks that could contain a cooldown onset. Inputs are sorted
   // by clip time and may include negative carry from a trim.
-  const comboCastWindow = (inputs, current, duration) =>
+  const comboCastWindow = (inputs, current, duration, gnar = false) =>
     [current, current - 1, current + 1].filter(block => {
       const start = block * CAST_BLOCK_S;
       if (block < 0 || (duration > 0 && start >= duration)) return false;
       let lo = 0, hi = inputs.length;
       while (lo < hi) {
         const mid = (lo + hi) >>> 1;
-        if (inputs[mid].t_s < start - .6) lo = mid + 1;
+        if (inputs[mid].t_s < start - (gnar ? .9 : .6)) lo = mid + 1;
         else hi = mid;
       }
       return lo < inputs.length && inputs[lo].t_s < start + CAST_BLOCK_S + .05;
@@ -1534,6 +1534,14 @@ const PlayerCore = (() => {
     const pair = summary?.summoner_spells;
     const spell = summoner && pair?.length === 2 ? pair[action === "d" ? 0 : 1] : null;
     const champion = dataDragonLookupKey(summary?.champion_name);
+    if (champion === "gnar" && input.mega && ["q", "w", "e"].includes(action)) {
+      const key = "gnarbig_" + action;
+      const asset = typeof options?.proxyUrl === "function" ? resolveImageRef(
+        `https://raw.communitydragon.org/latest/game/assets/characters/gnar/hud/icons2d/${key}.png`,
+        {sink: "img", allowedHosts: ["raw.communitydragon.org"], proxyUrl: options.proxyUrl},
+      ) : "";
+      return {key, label, slotLabel, asset, item, summoner, mega: true};
+    }
     const key = item ? String(input.id) : summoner ? summonerSpellAssetKey(spell?.name, spell?.asset_key)
       : spells[champion]?.["qwer".indexOf(action)] || "";
     const asset = item ? dataDragonAsset("item", key, options, /^[0-9]+$/)

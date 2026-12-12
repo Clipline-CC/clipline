@@ -21,6 +21,9 @@ fn token(input: &LeagueInput) -> String {
         LeagueAction::R => "r".into(),
         LeagueAction::D => "d".into(),
         LeagueAction::F => "f".into(),
+        LeagueAction::MegaQ => "megaq".into(),
+        LeagueAction::MegaW => "megaw".into(),
+        LeagueAction::MegaE => "megae".into(),
     };
     if !input.binding.is_empty() {
         token.push(':');
@@ -285,6 +288,20 @@ mod tests {
             action: LeagueAction::Q,
             binding: String::new(),
         }
+    }
+
+    #[test]
+    fn form_survives_trim_and_selects_the_matching_bound_tile() {
+        let cast = LeagueInput {
+            action: LeagueAction::MegaW,
+            binding: "M4".into(),
+            ..q(1.)
+        };
+        let trimmed = clipline_events::trim_combo(&[cast], 1.5, 3.);
+        assert_eq!(token(&trimmed[0]), "megaw:M4");
+        let json = serde_json::to_value(&trimmed[0]).unwrap();
+        assert_eq!(json["action"], "megaw");
+        assert!(serde_json::from_value::<LeagueInput>(json).is_err());
     }
 
     #[test]

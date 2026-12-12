@@ -4,7 +4,7 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
-## Checkpoint (2026-12-11) League combo strip
+## Checkpoint (2026-12-12) League combo strip
 
 - Under League of Legends → General, **Record combo inputs** defaults on.
   An explicit saved opt-out stays off.
@@ -36,6 +36,8 @@
   can analyze blocks at once. Verified FFmpeg provides the bottom of the frame at 60 Hz.
   When spell highlights or level-up arrows obscure the rail, the detector
   checks the summoner dividers and panel contrast to locate the HUD.
+  Paired cyan borders inside a glowing ability can replace missing dark
+  dividers, even when combat effects tint the panel edge.
   It looks for a cooldown transition on a recently pressed slot. For Neeko
   W the player summary selects a profile that detects the purple clone icon
   at activation and ignores redirection orders and the delayed cooldown.
@@ -48,6 +50,15 @@
   and belong to the block where they began. Large HUD scales can put the
   buff row outside the crop. These estimates can miss recasts, charges
   and slots without a clear visual change.
+- For Gnar, look back up to 850 ms for W only. Timestamp Wallop at its
+  confirmed cooldown, ahead of a queued Q if both start on the same frame.
+  The W icon distinguishes Mini and Mega Q/E at cast time. Color shifts
+  and transformations can still confuse this estimate. Preview and export
+  share the same tiles. The League image proxy allows three alternate
+  CommunityDragon sprites (gnarbig_q, gnarbig_w, gnarbig_e) and falls back
+  to warm-colored keycaps offline. No forms are stored in input sidecars.
+  The 22:30 Gnar recording yielded 121 estimated casts from 316 attempts,
+  including five Wallops. All 101 previous detections retained their times.
 - **Trim → Burn in combo → Create clip** uses the verified FFmpeg runner,
   an APNG overlay and H.264 encoding with copied audio. Match the player's
   140 ms entry per icon and 280 ms fade for the strip. Keep the motion in

@@ -42,6 +42,7 @@ fn read_inputs(clip: &Path) -> Result<(Vec<LeagueInput>, Profile), String> {
             Profile::KaiSa
         }
         Some(name) if name.eq_ignore_ascii_case("Twitch") => Profile::Twitch,
+        Some(name) if name.eq_ignore_ascii_case("Gnar") => Profile::Gnar,
         _ => Profile::Standard,
     };
     let inputs = markers.league_inputs;
@@ -58,7 +59,8 @@ pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueIn
     let (inputs, profile) = read_inputs(clip)?;
     let first = ((start - f64::from(BLOCK)).max(0.0) / f64::from(BLOCK)).floor() as u32;
     let last = (end / f64::from(BLOCK)).ceil() as u32;
-    let blocks = (first..last.min(86400 / BLOCK)).filter(|&block| has_candidates(&inputs, block));
+    let blocks =
+        (first..last.min(86400 / BLOCK)).filter(|&block| has_candidates(&inputs, block, profile));
     let casts = collect_blocks(blocks, |block| analyze(clip, &inputs, block, profile))?;
     let visible = clipline_events::trim_combo(&casts, start, end);
     if visible.is_empty() {
@@ -69,9 +71,9 @@ pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueIn
     Ok(visible)
 }
 
-fn has_candidates(inputs: &[LeagueInput], block: u32) -> bool {
+fn has_candidates(inputs: &[LeagueInput], block: u32, profile: Profile) -> bool {
     let start = f64::from(block * BLOCK);
-    let before = inputs.partition_point(|input| input.t_s < start - 0.5);
+    let before = inputs.partition_point(|input| input.t_s < start - profile.lookback());
     inputs
         .get(before)
         .is_some_and(|input| input.t_s < start + f64::from(BLOCK) + 0.05)
@@ -104,10 +106,10 @@ fn collect_blocks(
     Ok(casts)
 }
 
-fn block_inputs(inputs: &[LeagueInput], seek: f64, end: f64) -> &[LeagueInput] {
+fn block_inputs(inputs: &[LeagueInput], seek: f64, end: f64, profile: Profile) -> &[LeagueInput] {
     // A negative timestamp in an editable trim can precede a visible cast.
     // Keep the candidate even when the decoder cannot seek before frame zero.
-    let first = inputs.partition_point(|input| input.t_s < seek - 0.5);
+    let first = inputs.partition_point(|input| input.t_s < seek - profile.lookback());
     let after = inputs.partition_point(|input| input.t_s < end + 0.05);
     &inputs[first..after]
 }
@@ -225,14 +227,14 @@ fn analyze(
     }
     let start = f64::from(block * BLOCK);
     let end = start + f64::from(BLOCK);
-    if !has_candidates(inputs, block) {
+    if !has_candidates(inputs, block, profile) {
         return Ok(Analysis {
             calibrated: true,
             ..Default::default()
         });
     }
     let seek = (start - 1.0).max(0.0);
-    let relevant = block_inputs(inputs, seek, end);
+    let relevant = block_inputs(inputs, seek, end, profile);
     static CACHE: OnceLock<AnalysisCache> = OnceLock::new();
     CACHE
         .get_or_init(Default::default)
@@ -487,7 +489,22 @@ mod tests {
             binding: String::new(),
         };
         let inputs = [input(-1.0), input(-0.05), input(0.7)];
-        assert_eq!(block_inputs(&inputs, 0.0, 12.0), &inputs[1..]);
+        assert_eq!(
+            block_inputs(&inputs, 0.0, 12.0, Profile::Standard),
+            &inputs[1..]
+        );
+    }
+
+    #[test]
+    fn gnar_w_keeps_the_next_block_and_trim_start_eligible() {
+        let inputs = [LeagueInput {
+            t_s: -0.7,
+            action: clipline_events::LeagueAction::W,
+            binding: String::new(),
+        }];
+        assert!(has_candidates(&inputs, 0, Profile::Gnar));
+        assert!(!has_candidates(&inputs, 0, Profile::Standard));
+        assert_eq!(block_inputs(&inputs, 0., 12., Profile::Gnar), &inputs);
     }
 
     #[test]

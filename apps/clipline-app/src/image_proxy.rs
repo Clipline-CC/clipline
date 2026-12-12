@@ -167,10 +167,21 @@ pub(crate) fn is_valid_scope(scope: &str) -> bool {
     validate_plugin_id(scope).is_ok()
 }
 
-/// Live authorization check for `(scope, normalized_origin)`.
-pub(crate) fn live_scope_allows_origin(scope: &str, origin: &str) -> bool {
-    match scope {
-        LEAGUE_OF_LEGENDS_ID => origin == LEAGUE_CDN_ORIGIN,
+/// Check the normalized request again at each authorization boundary.
+fn live_scope_allows_image(req: &ProxyRequest) -> bool {
+    let origin = req.origin.as_str();
+    match req.scope.as_str() {
+        // Data Dragon only publishes the base Q/W/E art. Allow just
+        // these three alternate sprites, never arbitrary community URLs.
+        LEAGUE_OF_LEGENDS_ID => {
+            const MEGA_ART: &str =
+                "https://raw.communitydragon.org/latest/game/assets/characters/gnar/hud/icons2d/";
+            origin == LEAGUE_CDN_ORIGIN
+                || matches!(
+                    req.normalized_url.strip_prefix(MEGA_ART),
+                    Some("gnarbig_q.png" | "gnarbig_w.png" | "gnarbig_e.png")
+                )
+        }
         OSU_ID => origin == OSU_CDN_ORIGIN,
         other => crate::game_plugins::asset_policy(other)
             .is_some_and(|policy| policy.remote_image_origins.contains(origin)),
@@ -509,7 +520,7 @@ enum FetchFailure {
     Transient,
 }
 
-type ScopeAuthFn = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+type ScopeAuthFn = Arc<dyn Fn(&ProxyRequest) -> bool + Send + Sync>;
 
 #[cfg(test)]
 type TestFetchFn = Arc<
@@ -638,7 +649,7 @@ impl ImageProxyCache {
             negative_cache: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashMap::new()),
             fetch_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_FETCHES)),
-            authorizer: Arc::new(live_scope_allows_origin),
+            authorizer: Arc::new(live_scope_allows_image),
             backfill_queued: Mutex::new(HashSet::new()),
             #[cfg(test)]
             test_fetcher: None,
@@ -654,7 +665,7 @@ impl ImageProxyCache {
             dir,
             max_bytes,
             max_entries,
-            Arc::new(live_scope_allows_origin),
+            Arc::new(live_scope_allows_image),
         )
     }
 
@@ -895,7 +906,7 @@ impl ImageProxyCache {
     }
 
     async fn handle_fetch(&self, req: &ProxyRequest) -> ProxyHttpResponse {
-        if !(self.authorizer)(&req.scope, &req.origin) {
+        if !(self.authorizer)(req) {
             return ProxyHttpResponse::error(403);
         }
         if let Some(img) = self.read_cached(&req.scope, &req.normalized_url) {
@@ -932,7 +943,7 @@ impl ImageProxyCache {
         let leader_tx = match role {
             FlightRole::Follower(mut rx) => {
                 let _ = rx.wait_for(|&done| done).await;
-                if !(self.authorizer)(&req.scope, &req.origin) {
+                if !(self.authorizer)(req) {
                     return ProxyHttpResponse::error(403);
                 }
                 return match self.read_cached(&req.scope, &req.normalized_url) {
@@ -954,7 +965,7 @@ impl ImageProxyCache {
         };
 
         // Re-check revocation and cache right before hitting the network.
-        if !(self.authorizer)(&req.scope, &req.origin) {
+        if !(self.authorizer)(req) {
             return ProxyHttpResponse::error(403);
         }
         if let Some(img) = self.read_cached(&req.scope, &req.normalized_url) {
@@ -979,7 +990,7 @@ impl ImageProxyCache {
 
         // In-flight revocation check: if the producer was unloaded or its
         // allowlist narrowed mid-fetch, refuse to cache or serve!
-        if !(self.authorizer)(&req.scope, &req.origin) {
+        if !(self.authorizer)(req) {
             return ProxyHttpResponse::error(403);
         }
 
@@ -1707,6 +1718,27 @@ mod tests {
     }
 
     #[test]
+    fn only_league_can_fetch_the_three_mega_spell_images() {
+        let allowed = |scope: &str, file: &str| {
+            let url = format!("https://raw.communitydragon.org/latest/game/assets/characters/gnar/hud/icons2d/{file}");
+            let (origin, normalized_url) = normalize_remote_image_url(&url).unwrap();
+            live_scope_allows_image(&ProxyRequest {
+                scope: scope.into(),
+                mode: ProxyMode::Fetch,
+                origin,
+                normalized_url,
+            })
+        };
+        for file in ["gnarbig_q.png", "gnarbig_w.png", "gnarbig_e.png"] {
+            assert!(allowed(LEAGUE_OF_LEGENDS_ID, file));
+            assert!(!allowed(OSU_ID, file));
+        }
+        for file in ["gnarbig_r.png", "gnarbig_q.png?extra", "other/gnarbig_e.png"] {
+            assert!(!allowed(LEAGUE_OF_LEGENDS_ID, file));
+        }
+    }
+
+    #[test]
     fn request_parser_and_response_headers_enforce_exact_protocol_and_cors_contract() {
         // Wry reverses `http://clipline-img.localhost/img?...` to `clipline-img://localhost/img?...`.
         let req = parse_proxy_request(
@@ -1770,7 +1802,9 @@ mod tests {
             // Tight byte cap for testing LRU eviction (holds 2 minimal PNGs, evicts on 3rd).
             (png_bytes.len() as u64) * 2 + 4,
             10,
-            Arc::new(move |scope, origin| {
+            Arc::new(move |req| {
+                let scope = req.scope.as_str();
+                let origin = req.origin.as_str();
                 if !allowed_auth.load(Ordering::Acquire) {
                     return false;
                 }

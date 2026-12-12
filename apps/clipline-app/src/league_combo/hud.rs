@@ -39,7 +39,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
         Item {
             slot: s @ 0..=6, ..
         } => 6 + usize::from(s),
-        Item { .. } => return None,
+        Item { .. } | MegaQ | MegaW | MegaE => return None,
     })
 }
 
@@ -50,9 +50,27 @@ pub(crate) enum Profile {
     LeeSin,
     KaiSa,
     Twitch,
+    Gnar,
 }
 
 impl Profile {
+    pub(crate) fn lookback(self) -> f64 {
+        // Wallop starts its cooldown after the slam, about 0.7s after input.
+        if self == Self::Gnar {
+            0.85
+        } else {
+            0.5
+        }
+    }
+
+    fn press_window(self, action: LeagueAction) -> f64 {
+        if action == LeagueAction::W {
+            self.lookback()
+        } else {
+            0.5
+        }
+    }
+
     pub(crate) fn delayed_action(self) -> Option<LeagueAction> {
         match self {
             Self::KaiSa => Some(LeagueAction::E),
@@ -157,9 +175,8 @@ impl Layout {
                 // An illuminated ability replaces its two dark dividers
                 // with parallel cyan lines just inside the icon.
                 intact >= 3
-                    || (strong
-                        && ((tracking == Some(layout) && intact == 2)
-                            || (total >= 8 && intact >= 1 && layout.glowing_spell(rgb))))
+                    || (strong && tracking == Some(layout) && intact == 2)
+                    || (contrast >= 18 && total >= 8 && intact >= 1 && layout.glowing_spell(rgb))
             };
             // Prefer the true edge over a more golden neighboring row.
             // Switching rows would reset the clear interval for every slot.
@@ -170,6 +187,34 @@ impl Layout {
             }
         }
         found
+    }
+
+    // Mini's passive W stays tan. Mega's W is red (even when dimmed)
+    // or covered by a blue cooldown. Rage alone is gray in both forms.
+    fn gnar_action(self, rgb: &[u8], action: LeagueAction) -> LeagueAction {
+        use LeagueAction::*;
+        let mega = match action {
+            W => return MegaW,
+            Q => MegaQ,
+            E => MegaE,
+            _ => return action,
+        };
+        let (x, y) = self.center(-45, 35);
+        let radius = self.scaled(7) as usize;
+        let mut matches = 0;
+        for row in y - radius..=y + radius {
+            for col in x - radius..=x + radius {
+                let [r, g, b] = pixel(rgb, col, row);
+                let red = r > g + 10 && r > b + 8 && (r > g + 40 || (g < 55 && b < 55));
+                let blue = b > r + 35 && b > g + 15;
+                matches += usize::from(red || blue);
+            }
+        }
+        if matches * 2 >= (2 * radius + 1).pow(2) {
+            mega
+        } else {
+            action
+        }
     }
 
     // Safeguard switches from teal to the dark red Iron Will icon. Its
@@ -524,12 +569,19 @@ impl<'a> Detector<'a> {
                 None
             };
             let Some(input) = input else { continue };
-            if time - input.t_s > 0.5 || time < self.start || time >= self.start + f64::from(BLOCK)
+            if time - input.t_s > self.profile.press_window(input.action)
+                || time < self.start
+                || time >= self.start + f64::from(BLOCK)
             {
                 continue;
             }
             self.result.casts.push(LeagueInput {
                 t_s: time,
+                action: if self.profile == Profile::Gnar {
+                    layout.gnar_action(rgb, input.action)
+                } else {
+                    input.action
+                },
                 ..input.clone()
             });
         }
@@ -548,8 +600,14 @@ impl<'a> Detector<'a> {
     }
 
     pub fn finish(mut self) -> Analysis {
-        if self.profile.delayed_action().is_some() {
-            self.result.casts.sort_by(|a, b| a.t_s.total_cmp(&b.t_s));
+        if self.profile.delayed_action().is_some() || self.profile == Profile::Gnar {
+            // Wallop finishes just as a buffered Q can fire. On a shared
+            // frame show the slam first without inventing an earlier timestamp.
+            self.result.casts.sort_by(|a, b| {
+                a.t_s.total_cmp(&b.t_s).then_with(|| {
+                    (b.action == LeagueAction::MegaW).cmp(&(a.action == LeagueAction::MegaW))
+                })
+            });
         }
         self.result
     }

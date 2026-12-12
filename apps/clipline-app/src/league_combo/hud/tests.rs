@@ -83,6 +83,64 @@ fn overlapping_blocks_emit_a_boundary_cast_once() {
     assert!(sequence(&keys, &[(5, 59, 80)], 1).is_empty());
 }
 
+fn gnar_cooldowns(keys: &[LeagueInput], w_color: [u8; 3]) -> Vec<LeagueInput> {
+    let mut scan = Detector::new(1, keys, Profile::Gnar);
+    let layout = Layout::from_top(57);
+    let mut rgb = rail(57);
+    let (x, y) = layout.center(-45, 35);
+    for row in y - 7..=y + 7 {
+        for col in x - 7..=x + 7 {
+            let pos = (row * WIDTH + col) * 3;
+            rgb[pos..pos + 3].copy_from_slice(&w_color);
+        }
+    }
+    for frame in 0..63 {
+        let mut scores = [0; SLOTS];
+        if frame >= 60 {
+            scores[..5].fill(80);
+        }
+        scan.step(frame, Some(layout), scores, &rgb);
+    }
+    scan.finish().casts
+}
+
+#[test]
+fn only_gnar_w_can_pair_with_a_late_cooldown_across_blocks() {
+    let keys = [
+        press(11.3, Q),
+        press(11.3, W),
+        press(11.4, W),
+        press(11.4, E),
+    ];
+    assert_eq!(gnar_cooldowns(&keys, [10, 60, 110]), [press(12., MegaW)]);
+    assert!(gnar_cooldowns(&[press(11., W)], [10, 60, 110]).is_empty());
+    assert!(sequence(&keys, &[(1, 60, 63)], 1).is_empty());
+}
+
+#[test]
+fn wallop_precedes_the_buffered_q_when_their_cooldowns_share_a_frame() {
+    let keys = [press(11.3, W), press(11.9, Q)];
+    assert_eq!(
+        gnar_cooldowns(&keys, [10, 60, 110]),
+        [press(12., MegaW), press(12., MegaQ)]
+    );
+}
+
+#[test]
+fn gnar_form_changes_art_for_spells_only() {
+    let keys = [press(11.9, Q), press(11.9, E), press(11.9, D)];
+    for color in [[160, 45, 40], [12, 63, 110], [55, 32, 30]] {
+        assert_eq!(
+            gnar_cooldowns(&keys, color),
+            [press(12., MegaQ), press(12., MegaE), press(12., D)]
+        );
+    }
+    assert_eq!(
+        gnar_cooldowns(&keys, [135, 115, 86]),
+        [press(12., Q), press(12., E), press(12., D)]
+    );
+}
+
 #[test]
 fn item_identity_and_binding_survive_retiming() {
     let item = Item { slot: 3, id: 3157 };
@@ -201,6 +259,11 @@ fn a_glowing_ultimate_needs_both_borders_and_summoner_dividers() {
     for top in [31, 57, 71] {
         let layout = Layout::from_top(top);
         let mut rgb = highlighted(top, &[-78, 30, 49]);
+        // Combat can tint the whole top edge without losing its contrast.
+        let edge = top as usize * WIDTH * 3;
+        for px in rgb[edge..edge + WIDTH * 3].chunks_exact_mut(3) {
+            px.copy_from_slice(&[90, 96, 59]);
+        }
         for dx in [-12, 10] {
             for dy in 29..=41 {
                 let (x, y) = layout.center(dx, dy);

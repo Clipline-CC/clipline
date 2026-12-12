@@ -22,7 +22,7 @@ const LeagueCombo = (() => {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext("2d");
-    const accent = tile.item ? "#caa6ff" : tile.summoner ? "#ffda78" : "#77f4dc";
+    const accent = tile.mega ? "#ff966e" : tile.item ? "#caa6ff" : tile.summoner ? "#ffda78" : "#77f4dc";
     function box(x, y, w, h, r, fill) {
       ctx.beginPath();
       ctx.roundRect(x, y, w, h, r);
@@ -120,7 +120,7 @@ const LeagueCombo = (() => {
     const block = PlayerCore.comboCastBlock(time);
     if (active.block !== block) {
       active.block = block;
-      active.wanted = PlayerCore.comboCastWindow(active.inputs, block, active.duration);
+      active.wanted = PlayerCore.comboCastWindow(active.inputs, block, active.duration, active.gnar);
       syncWindow(active);
     }
     const sequence = PlayerCore.comboAt(active.casts, time);
@@ -164,7 +164,9 @@ const LeagueCombo = (() => {
     $("combo-toggle").hidden = $("combo-burn-option").hidden = !inputs.length;
     if (!inputs.length) return syncControls();
     // Sidecars can be imported. Bound canvas allocations before decoding art.
-    const tokens = new Set();
+    const summary = clip.markers.player_summary;
+    const gnar = String(summary?.champion_name || "").toLowerCase() === "gnar";
+    const tokens = new Map();
     // A trim can inherit six still-visible presses, each less than 2s apart.
     let last = -12;
     for (const input of inputs) {
@@ -174,10 +176,15 @@ const LeagueCombo = (() => {
         return open(null);
       }
       last = input.t_s;
-      tokens.add(tokenFor(input));
+      const token = tokenFor(input);
+      if (tokens.has(token)) continue;
+      tokens.set(token, input);
+      // Export can start before playback has analyzed a form change.
+      if (gnar && ["q", "w", "e"].includes(input.action)) {
+        tokens.set("mega" + token, {...input, mega: true});
+      }
       if (tokens.size > 64) return open(null);
     }
-    const summary = clip.markers.player_summary;
     const options = {
       data_dragon: pluginPresentationForClip(clip)?.data_dragon,
       proxyUrl: reviewProxyUrlForClip(clip),
@@ -185,14 +192,12 @@ const LeagueCombo = (() => {
     const tiles = new Map();
     const state = {
       path: clip.path, duration: clip.duration_s || clip.markers.duration_s,
-      tiles, inputs: [], casts: [], cache: new Map(), block: null, wanted: [], time,
+      tiles, gnar, inputs: inputs.map(input => ({t_s: input.t_s, token: tokenFor(input)})),
+      casts: [], cache: new Map(), block: null, wanted: [], time,
     };
     active = state;
     syncControls();
-    for (const input of inputs) {
-      const token = tokenFor(input);
-      state.inputs.push({t_s: input.t_s, token});
-      if (tiles.has(token)) continue;
+    for (const [token, input] of tokens) {
       const tile = PlayerCore.comboTile(input, summary, LeagueSpells, options);
       const entry = {canvas: tileCanvas(tile), ready: null};
       tiles.set(token, entry);
@@ -207,7 +212,8 @@ const LeagueCombo = (() => {
     }
     // A detail response can add artwork without changing any press. Reuse
     // both completed and in-flight blocks only within this opening.
-    if (previous?.path === state.path && previous.inputs.length === state.inputs.length
+    if (previous?.path === state.path && previous.gnar === gnar
+        && previous.inputs.length === state.inputs.length
         && state.inputs.every((input, i) => input.t_s === previous.inputs[i].t_s
           && input.token === previous.inputs[i].token)) {
       state.cache = previous.cache;
