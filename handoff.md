@@ -4,6 +4,33 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-11) Stable and Nightly 1.1.0 published
+
+- [Stable 1.1.0](https://github.com/Clipline-CC/clipline/releases/tag/v1.1.0) became
+  GitHub latest at 01:00 UTC on December 12. [Nightly 1.1.0](https://github.com/Clipline-CC/clipline/releases/tag/nightly)
+  followed at 01:01 UTC. Both were December 11 local time. Tags `v1.1.0`,
+  `nightly-v1.1.0` and the rolling `nightly` pointed to
+  `d8584f0115c6b9bdb0e18ac545dc4199ca366a0f` (PR #390) at publication.
+- [Stable run 48906374361](https://github.com/Clipline-CC/clipline/actions/runs/48906374361)
+  and [Nightly run 48906373070](https://github.com/Clipline-CC/clipline/actions/runs/48906373070)
+  passed. Dain approved both signing jobs after review of the unsigned archives,
+  pinned runtimes and generated notes. All four clean Windows installs passed.
+  Both workflows verified their public downloads against staged bytes.
+- All fourteen downloaded assets matched their SHA-256 digests. Each installer had
+  valid timestamped Authenticode and updater signatures. A one-byte change invalidated
+  each updater signature. All four feeds named the expected installer variant.
+  Both Stable latest endpoints matched the versioned manifests.
+- Both jobs generated notes. On the Nightly release page the comparison now starts
+  at `nightly-v1.0.20`. The verified Markdown asset and feeds retain the generated
+  rolling comparison. Use the previous immutable tag in future Nightly links.
+- Staged WebView2 x64 159.0.4402.55 passed both app-package access checks on 275
+  entries. H.264/Opus, HEVC and AV1 played through the end in an isolated host.
+  [Runtime 159 guidance](https://learn.microsoft.com/en-us/microsoft-edge/webview2/release-notes/runtime/159)
+  covers Windows 11 too. The installer still logs and continues if the Windows 11
+  grant fails. Smart App Control On and in-place upgrades remain untested.
+- Subsequent develop changes include the toolchain action (#386) and serde and
+  sha2 updates (#391). The Boa GC update (#387) needs a matching engine update.
+
 ## Checkpoint (2026-12-11) Signed Nightly 1.0.20 published
 
 - [Nightly 1.0.20](https://github.com/Clipline-CC/clipline/releases/tag/nightly) went live
