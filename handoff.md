@@ -42,7 +42,10 @@
   For the two-track smoke test set `CLIPLINE_FFMPEG` to the bundled executable
   and run `cargo test -p clipline-app --bin clipline-app combo_video -- --ignored`.
   The Lucian Practice Tool session produced 43 estimated activations from
-  83 presses. Validate Riven and Thresh recasts and item swaps independently.
+  83 presses. The timer-aware spell check also found all nine Qs in a
+  Riven Practice Tool recording without changing those 43 timestamps.
+  Require a clear interval before the wipe to reject slow cooldown reveals.
+  Validate other HUD scales, Thresh recasts and item swaps independently.
   Run `node --test apps/clipline-app/tests/league_combo.test.cjs` for player
   requests, seeks, stale results and burn-in selection.
 

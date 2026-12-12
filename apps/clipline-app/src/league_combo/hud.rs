@@ -114,6 +114,9 @@ impl Layout {
             _ => 5,
         }) as usize;
         let mut blue = 0;
+        let mut timer_blue = 0;
+        let timer_x = 3 * radius / 4;
+        let timer_y = radius / 2;
         for row in y - radius..=y + radius {
             for col in x - radius..=x + radius {
                 let [r, g, b] = pixel(rgb, col, row);
@@ -126,10 +129,22 @@ impl Layout {
                     && (25..=69).contains(&(b - g))
                 {
                     blue += 1;
+                    if row.abs_diff(y) <= timer_y && col.abs_diff(x) <= timer_x {
+                        timer_blue += 1;
+                    }
                 }
             }
         }
-        (100 * blue / (2 * radius + 1).pow(2)) as u8
+        let area = (2 * radius + 1).pow(2);
+        let full = 100 * blue / area;
+        // Short recasts can show a decimal timer over the wipe from frame one.
+        // Only accept evidence around the digits if half the slot is already
+        // blue. Keep the full score for spells without text and smaller slots.
+        if index >= 4 || full < 50 {
+            return full as u8;
+        }
+        let around = area - (2 * timer_x + 1) * (2 * timer_y + 1);
+        full.max(100 * (blue - timer_blue) / around) as u8
     }
 }
 
@@ -160,7 +175,13 @@ impl Signal {
     fn edge(&mut self, slot: usize, score: u8) -> bool {
         let (floor, peak) = if slot < 4 { (55, 62) } else { (36, 36) };
         if score < floor {
-            self.clear = self.clear.saturating_add(1);
+            // A fading effect can gradually reveal an existing cooldown.
+            // Intermediate blue coverage is neither clear nor a new onset.
+            self.clear = if score < 36 {
+                self.clear.saturating_add(1)
+            } else {
+                0
+            };
             self.pending = None;
             return false;
         }

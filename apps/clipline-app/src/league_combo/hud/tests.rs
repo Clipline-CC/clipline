@@ -63,6 +63,14 @@ fn combat_resets_can_rearm_a_slot_without_a_fixed_delay() {
 }
 
 #[test]
+fn gradual_cooldown_refill_does_not_trigger_a_spammed_press() {
+    let mut signal = Signal::default();
+    for score in [0, 0, 0, 0, 0, 0, 23, 28, 33, 43, 44, 56, 70, 70] {
+        assert!(!signal.edge(2, score));
+    }
+}
+
+#[test]
 fn existing_cooldown_does_not_convert_a_late_press_to_a_cast() {
     assert!(sequence(&[press(0.35, Q)], &[(0, 0, 60)], 0).is_empty());
 }
@@ -138,6 +146,47 @@ fn scaled_rails_locate_the_same_spell_across_layouts() {
         }
         assert_eq!(detector.finish().casts, [press(0.2, E)], "top {top}");
     }
+}
+
+fn timer_wipe(radius: usize, duration: usize) -> Vec<LeagueInput> {
+    let keys = [press(0.15, Q), press(0.16, Q), press(0.22, Q)];
+    let mut detector = Detector::new(0, &keys);
+    let clear = rail(57);
+    let mut wipe = clear.clone();
+    let (x, y) = Layout::from_top(57).center(-67, 35);
+    // A 9x11 timer leaves 56% blue in the 15x15 sample, below the 62% peak.
+    for row in y - 7..=y + 7 {
+        for col in x - 7..=x + 7 {
+            if row.abs_diff(y) <= radius && col.abs_diff(x) <= 5 {
+                continue;
+            }
+            let pos = (row * WIDTH + col) * 3;
+            wipe[pos..pos + 3].copy_from_slice(&[8, 62, 112]);
+        }
+    }
+    for frame in 0..30 {
+        detector.observe(if (12..12 + duration).contains(&frame) {
+            &wipe
+        } else {
+            &clear
+        });
+    }
+    detector.finish().casts
+}
+
+#[test]
+fn short_recast_under_timer_text_is_counted_once_at_onset() {
+    assert_eq!(timer_wipe(4, 2), [press(0.2, Q)]);
+}
+
+#[test]
+fn timer_mask_does_not_accept_a_thin_blue_rim() {
+    assert!(timer_wipe(5, 2).is_empty());
+}
+
+#[test]
+fn timer_mask_still_needs_confirmation() {
+    assert!(timer_wipe(4, 1).is_empty());
 }
 
 #[test]
