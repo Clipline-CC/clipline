@@ -53,7 +53,7 @@ windows = { version = "0.61", features = [
     "Win32_System_Com",
     "Win32_UI_Shell",
 ] }
-rfd = "0.15"
+rfd = "0.18"
 png = "0.17"
 base64 = "0.22"
 getrandom = "0.4"
