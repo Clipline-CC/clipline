@@ -148,3 +148,9 @@ fn rail_color_without_spell_separators_is_insufficient() {
     }
     assert!(Layout::find(&frame).is_none());
 }
+
+#[test]
+fn a_carried_press_still_needs_a_visible_cooldown_edge() {
+    let keys = [press(-0.05, Q), press(-0.05, W)];
+    assert_eq!(sequence(&keys, &[(0, 12, 28), (1, 0, 30)], 0), [press(0.2, Q)]);
+}

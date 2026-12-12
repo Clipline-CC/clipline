@@ -49,6 +49,14 @@ pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueIn
     Ok(visible)
 }
 
+fn block_inputs(inputs: &[LeagueInput], seek: f64, end: f64) -> &[LeagueInput] {
+    // A negative timestamp in an editable trim can precede a visible cast.
+    // Keep the candidate even when the decoder cannot seek before frame zero.
+    let first = inputs.partition_point(|input| input.t_s < seek - 0.5);
+    let after = inputs.partition_point(|input| input.t_s < end + 0.05);
+    &inputs[first..after]
+}
+
 fn analyze(clip: &Path, inputs: &[LeagueInput], block: u32) -> Result<Analysis, String> {
     if block >= 86400 / BLOCK {
         return Err("Invalid combo time range.".into());
@@ -64,7 +72,7 @@ fn analyze(clip: &Path, inputs: &[LeagueInput], block: u32) -> Result<Analysis, 
         });
     }
     let seek = (start - 1.0).max(0.0);
-    let relevant = &inputs[inputs.partition_point(|input| input.t_s < seek)..after];
+    let relevant = block_inputs(inputs, seek, end);
     // Bound simultaneous decoders even if a seek overlaps a trim.
     static DECODER: Mutex<()> = Mutex::new(());
     let _guard = DECODER.lock().unwrap_or_else(|e| e.into_inner());
@@ -148,6 +156,17 @@ fn read_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_block_accepts_a_recent_press_from_before_the_cut() {
+        let input = |t_s| LeagueInput {
+            t_s,
+            action: clipline_events::LeagueAction::Q,
+            binding: String::new(),
+        };
+        let inputs = [input(-1.0), input(-0.05), input(0.7)];
+        assert_eq!(block_inputs(&inputs, 0.0, 12.0), &inputs[1..]);
+    }
 
     #[test]
     fn truncated_frame_fails_cleanly() {

@@ -250,7 +250,17 @@ const LeagueCombo = (() => {
     return result;
   }
 
+  // Keep arrow navigation native, but release focus after a mouse choice
+  // so the next I/O keystroke can set a trim boundary.
+  let pointerSelection = false;
+  mode.addEventListener("pointerdown", () => { pointerSelection = true; });
+  mode.addEventListener("keydown", () => { pointerSelection = false; });
+  mode.addEventListener("blur", () => { pointerSelection = false; });
   mode.addEventListener("change", () => {
+    if (pointerSelection) {
+      pointerSelection = false;
+      mode.blur();
+    }
     if (!active) return;
     burn.checked = false;
     syncControls();

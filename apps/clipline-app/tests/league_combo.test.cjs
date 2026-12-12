@@ -26,6 +26,8 @@ function player() {
       style: {}, dataset: {}, textContent: "", checked: false, disabled: false,
       getContext: () => ctx, setAttribute() {},
       addEventListener(name, fn) { listeners[name] = fn; },
+      blur() { this.blurred = true; },
+      fire(name) { listeners[name]?.(); },
       change(value) { this.value = value; listeners.change(); },
     };
     return el;
@@ -75,6 +77,18 @@ test("the native combo dropdown defaults to Casts and describes the fallback", (
   assert.match(select, /value="inputs">Inputs/);
   assert.match(select, /value="off">Off/);
   assert.match(html, /id="combo-status" role="status"/);
+});
+
+test("pointer selection returns shortcuts to the player while keyboard selection retains focus", () => {
+  const p = player();
+  p.open(local([press(1)]));
+  p.mode.fire("pointerdown");
+  p.mode.fire("keydown");
+  p.mode.change("inputs");
+  assert.ok(!p.mode.blurred);
+  p.mode.fire("pointerdown");
+  p.mode.change("casts");
+  assert.equal(p.mode.blurred, true);
 });
 
 test("only visible cooldown onsets draw in Casts, even during a seek", async () => {
