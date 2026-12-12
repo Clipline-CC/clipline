@@ -14,8 +14,13 @@ const JSON: &str = "PersistedSettings.json";
 const METADATA: &str =
     "Riot Games/Metadata/league_of_legends.live/league_of_legends.live.product_settings.yaml";
 
-static EVENTS: LazyLock<HashSet<String>> =
-    LazyLock::new(|| CONTROLS.iter().flat_map(|c| c.events()).collect());
+static EVENTS: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    CONTROLS
+        .iter()
+        .flat_map(|c| c.events())
+        .map(|(event, _)| event)
+        .collect()
+});
 
 pub(super) fn champion_key(name: &str) -> String {
     name.chars()

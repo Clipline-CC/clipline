@@ -6,15 +6,31 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 #[test]
+fn missing_cast_events_use_independent_shortcuts() {
+    let keys = Bindings::resolve(&Profile::default(), "", &Overrides::new());
+    assert_eq!(keys.labels("q"), "Q, Shift+Q, Alt+Q");
+    assert_eq!(keys.labels("d"), "D, Shift+D, Alt+D");
+    assert_eq!(keys.labels("item4"), "5, Shift+5, Alt+5");
+    assert!(keys.labels("vision").contains("Shift+4"));
+}
+
+#[test]
+fn clearing_quick_cast_disables_only_that_shortcut() {
+    let profile = Profile::ini("[GameEvents]\nevtSmartCastSpell1=[<Unbound>]").unwrap();
+    let keys = Bindings::resolve(&profile, "", &Overrides::new());
+    assert_eq!(keys.labels("q"), "Q, Alt+Q");
+}
+
+#[test]
 fn partial_config_keeps_defaults_and_respects_explicit_unbinds() {
     let profile = Profile::ini("[GameEvents]\nevtCastSpell1=[<Unbound>]\nevtCastSpell2=\nevtCastSpell3=[unknown]\nevtUseItem4=[t]").unwrap();
     let keys = Bindings::resolve(&profile, "Riven", &Overrides::new());
-    assert_eq!(keys.labels("q"), "");
-    assert_eq!(keys.labels("w"), "");
-    assert_eq!(keys.labels("e"), "");
-    assert_eq!(keys.labels("r"), "R");
-    assert_eq!(keys.labels("item4"), "T");
-    assert_eq!(keys.labels("vision"), "4");
+    assert_eq!(keys.labels("q"), "Shift+Q, Alt+Q");
+    assert_eq!(keys.labels("w"), "Shift+W, Alt+W");
+    assert_eq!(keys.labels("e"), "Shift+E, Alt+E");
+    assert_eq!(keys.labels("r"), "R, Shift+R, Alt+R");
+    assert_eq!(keys.labels("item4"), "T, Shift+5, Alt+5");
+    assert_eq!(keys.labels("vision"), "4, Shift+4, Alt+4");
 }
 
 #[test]
@@ -31,7 +47,7 @@ fn parses_riot_nested_json_alternates_and_exact_modifiers() {
     .unwrap();
     let keys = Bindings::resolve(&profile, "Riven", &Overrides::new());
     assert_eq!(keys.labels("d"), "M4, D, Shift+D, Alt+D");
-    assert_eq!(keys.labels("q"), "Q");
+    assert_eq!(keys.labels("q"), "Q, Shift+Q, Alt+Q");
 }
 
 #[test]
@@ -39,11 +55,11 @@ fn champion_sections_override_only_affected_events_for_that_champion() {
     let profile = Profile::ini("[GameEvents]\nevtCastSpell3=[e]\n[GameEvents.Thresh]\nevtCastSpell3=[<Unbound>]\nevtSmartCastWithIndicatorSpell3=[Button 5]").unwrap();
     assert_eq!(
         Bindings::resolve(&profile, "Thresh", &Overrides::new()).labels("e"),
-        "M5"
+        "M5, Shift+E, Alt+E"
     );
     assert_eq!(
         Bindings::resolve(&profile, "Riven", &Overrides::new()).labels("e"),
-        "E"
+        "E, Shift+E, Alt+E"
     );
 }
 
@@ -56,7 +72,7 @@ fn manual_replacements_take_precedence_and_displace_conflicting_defaults() {
     validate_overrides(&manual).unwrap();
     let keys = Bindings::resolve(&Profile::default(), "", &manual);
     assert_eq!(keys.labels("q"), "F, Ctrl+M4");
-    assert_eq!(keys.labels("f"), "");
+    assert_eq!(keys.labels("f"), "Shift+F, Alt+F");
     assert_eq!(keys.labels("e"), "");
 }
 
@@ -135,8 +151,8 @@ fn only_input_gameplay_sections_supply_bindings() {
         ]}
     ]}"#).unwrap();
     let keys = Bindings::resolve(&profile, "OtherMore", &Overrides::new());
-    assert_eq!(keys.labels("q"), "Q");
-    assert_eq!(keys.labels("w"), "");
+    assert_eq!(keys.labels("q"), "Q, Shift+Q, Alt+Q");
+    assert_eq!(keys.labels("w"), "Shift+W, Alt+W");
 }
 
 #[test]
@@ -146,9 +162,9 @@ fn champion_shortcut_displaces_an_explicit_global_conflict() {
     )
     .unwrap();
     let keys = Bindings::resolve(&profile, "Kai'Sa", &Overrides::new());
-    assert_eq!(keys.labels("q"), "");
-    assert_eq!(keys.labels("w"), "T");
-    assert_eq!(q(&profile, "Riven"), "T");
+    assert_eq!(keys.labels("q"), "Shift+Q, Alt+Q");
+    assert_eq!(keys.labels("w"), "T, Shift+W, Alt+W");
+    assert_eq!(q(&profile, "Riven"), "T, Shift+Q, Alt+Q");
 }
 
 #[test]
@@ -159,7 +175,7 @@ fn manual_shortcut_displaces_a_champion_binding() {
         "Kai'Sa",
         &Overrides::from([("w".into(), "V".into())]),
     );
-    assert_eq!(keys.labels("q"), "");
+    assert_eq!(keys.labels("q"), "Shift+Q, Alt+Q");
     assert_eq!(keys.labels("w"), "V");
 }
 
@@ -167,7 +183,7 @@ fn manual_shortcut_displaces_a_champion_binding() {
 fn missing_configuration_uses_defaults() {
     let mut profiles = Profiles::new(None);
     assert_eq!(profiles.source(), "Defaults");
-    assert_eq!(q(profiles.profile(), "Riven"), "Q");
+    assert_eq!(q(profiles.profile(), "Riven"), "Q, Shift+Q, Alt+Q");
     assert!(!profiles.refresh());
 }
 
@@ -178,11 +194,11 @@ fn newer_ini_replaces_the_whole_snapshot_including_champions() {
     dir.write(JSON, SAVED, 10);
     let mut profiles = dir.profiles();
     assert_eq!(profiles.source(), JSON);
-    assert_eq!(q(profiles.profile(), "Kai'Sa"), "V");
+    assert_eq!(q(profiles.profile(), "Kai'Sa"), "V, Shift+Q, Alt+Q");
     dir.write(INI, BASE, 20);
     assert!(profiles.refresh());
     assert_eq!(profiles.source(), INI);
-    assert_eq!(q(profiles.profile(), "Kai'Sa"), "T");
+    assert_eq!(q(profiles.profile(), "Kai'Sa"), "T, Shift+Q, Alt+Q");
     assert!(!profiles.refresh());
 }
 
@@ -202,10 +218,10 @@ fn interrupted_save_does_not_roll_back_to_a_stale_champion() {
     let mut profiles = dir.profiles();
     dir.write(INI, "[GameEvents]\nevtCastSpell1=[a]\nevtCastSpell2=[", 20);
     assert!(!profiles.refresh());
-    assert_eq!(q(profiles.profile(), "Kai'Sa"), "T");
+    assert_eq!(q(profiles.profile(), "Kai'Sa"), "T, Shift+Q, Alt+Q");
     dir.write(INI, "[GameEvents]\nevtCastSpell1=[b]", 20);
     assert!(profiles.refresh());
-    assert_eq!(q(profiles.profile(), "Kai'Sa"), "B");
+    assert_eq!(q(profiles.profile(), "Kai'Sa"), "B, Shift+Q, Alt+Q");
 }
 
 #[test]
@@ -241,7 +257,7 @@ fn torn_json_does_not_reactivate_an_ini_with_the_same_timestamp() {
     dir.write(JSON, "{\"files\":", 0);
     assert!(!profiles.refresh());
     assert_eq!(profiles.source(), JSON);
-    assert_eq!(q(profiles.profile(), "Kai'Sa"), "V");
+    assert_eq!(q(profiles.profile(), "Kai'Sa"), "V, Shift+Q, Alt+Q");
 }
 
 #[test]
@@ -253,10 +269,10 @@ fn same_timestamp_rewrite_can_remove_just_the_champion_override() {
         0,
     );
     let mut profiles = dir.profiles();
-    assert_eq!(q(profiles.profile(), "Riven"), "F");
+    assert_eq!(q(profiles.profile(), "Riven"), "F, Shift+Q, Alt+Q");
     dir.write(INI, BASE, 0);
     assert!(profiles.refresh());
-    assert_eq!(q(profiles.profile(), "Riven"), "T");
+    assert_eq!(q(profiles.profile(), "Riven"), "T, Shift+Q, Alt+Q");
 }
 
 #[test]
@@ -288,13 +304,13 @@ fn a_conflict_hidden_by_an_automatic_binding_can_change_manual_resolution() {
     let manual = Overrides::from([("q".into(), "off".into())]);
     assert_eq!(
         Bindings::resolve(profiles.profile(), "", &manual).labels("w"),
-        "T"
+        "T, Shift+W, Alt+W"
     );
     dir.write(INI, &format!("{BASE}\nevtCastSpell2="), 10);
     assert!(profiles.refresh());
     assert_eq!(
         Bindings::resolve(profiles.profile(), "", &manual).labels("w"),
-        ""
+        "Shift+W, Alt+W"
     );
 }
 
@@ -315,6 +331,6 @@ fn configured_keys_displace_defaults_without_stealing_modified_shortcuts() {
     let profile =
         Profile::ini("[GameEvents]\nevtUseItem1=[q]\nevtSmartCastSpell1=[Shift][q]").unwrap();
     let keys = Bindings::resolve(&profile, "", &Overrides::new());
-    assert_eq!(keys.labels("q"), "Shift+Q");
-    assert_eq!(keys.labels("item1"), "Q");
+    assert_eq!(keys.labels("q"), "Shift+Q, Alt+Q");
+    assert_eq!(keys.labels("item1"), "Q, Shift+1, Alt+1");
 }

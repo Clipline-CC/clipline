@@ -203,23 +203,28 @@ const CONTROLS: [Control; 13] = [
 ];
 
 impl Control {
-    fn events(&self) -> impl Iterator<Item = String> + '_ {
+    fn events(&self) -> impl Iterator<Item = (String, Option<&'static str>)> + '_ {
         let primary = if matches!(self.slot, Item(_)) {
             "Use"
         } else {
             "Cast"
         };
         [
-            primary,
-            "NormalCast",
-            "SmartCast",
-            "SmartCastWithIndicator",
-            "SelfCast",
-            "SmartPlusSelfCast",
-            "SmartPlusSelfCastWithIndicator",
+            (primary, Some("")),
+            ("NormalCast", None),
+            ("SmartCast", Some("Shift+")),
+            ("SmartCastWithIndicator", None),
+            ("SelfCast", Some("Alt+")),
+            ("SmartPlusSelfCast", None),
+            ("SmartPlusSelfCastWithIndicator", None),
         ]
         .into_iter()
-        .map(|prefix| format!("evt{prefix}{}", self.suffix).to_ascii_lowercase())
+        .map(|(prefix, modifier)| {
+            (
+                format!("evt{prefix}{}", self.suffix).to_ascii_lowercase(),
+                modifier,
+            )
+        })
     }
 }
 
@@ -272,7 +277,7 @@ impl Bindings {
                 }
                 continue;
             }
-            for (index, event) in c.events().enumerate() {
+            for (event, modifier) in c.events() {
                 if let Some((value, is_specific)) = profile.lookup(&champion, &event) {
                     let target = if is_specific {
                         &mut specific
@@ -282,8 +287,9 @@ impl Bindings {
                     for shortcut in Shortcut::alternates(value) {
                         target.push((shortcut, c.slot));
                     }
-                } else if index == 0 {
-                    defaults.push((Shortcut::parse(c.default).unwrap(), c.slot));
+                } else if let Some(modifier) = modifier {
+                    let shortcut = Shortcut::parse(&format!("{modifier}{}", c.default)).unwrap();
+                    defaults.push((shortcut, c.slot));
                 }
             }
         }
