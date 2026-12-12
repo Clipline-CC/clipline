@@ -88,15 +88,24 @@ impl Layout {
     // Each divider gets five samples. The adjacent columns tolerate rounding
     // when a scaled boundary falls between pixels.
     fn divider(self, rgb: &[u8], dx: i32) -> usize {
+        self.vertical_hits(rgb, dx, |[r, g, b]| r < 34 && g < 45 && b < 51)
+    }
+
+    fn glowing_spell(self, rgb: &[u8]) -> bool {
+        CENTERS[..4].iter().any(|&(x, _)| {
+            [x - 9, x + 9].into_iter().all(|edge| {
+                self.vertical_hits(rgb, edge, |[r, g, b]| g > 90 && g > r + 30 && b > r + 30) >= 4
+            })
+        })
+    }
+
+    fn vertical_hits(self, rgb: &[u8], dx: i32, matches: impl Fn([i32; 3]) -> bool) -> usize {
         let tolerance = self.scaled(1) as usize;
         (29..=41)
             .step_by(3)
             .filter(|&dy| {
                 let (x, y) = self.center(dx, dy);
-                (x - tolerance..=x + tolerance).any(|col| {
-                    let [r, g, b] = pixel(rgb, col, y);
-                    r < 34 && g < 45 && b < 51
-                })
+                (x - tolerance..=x + tolerance).any(|col| matches(pixel(rgb, col, y)))
             })
             .count()
     }
@@ -124,22 +133,33 @@ impl Layout {
                     }
                 }
             }
-            // Level-up arrows can cover half of the 40 rail samples.
-            if gold < 20 && contrast < 18 {
+            // Level-up prompts can leave only a third of the edge visible.
+            let obscured = gold < 20 && contrast < 18;
+            if obscured && (gold < 12 || contrast < 12) {
                 continue;
             }
             let gaps = [-78, -56, -34, -12, 10].map(|dx| layout.divider(rgb, dx));
             let total = gaps.iter().sum::<usize>();
             let ordinary = gold >= 24 && total >= 19;
-            // One glowing ability can cover both of its neighbors. Require
-            // three intact dividers plus both summoner boundaries to replace them.
+            // A weaker rail needs extra independent evidence from both
+            // summoner boundaries and at least four spell separators.
             let supported = || {
+                if ![30, 49].iter().all(|&dx| layout.divider(rgb, dx) >= 4) {
+                    return false;
+                }
                 let intact = gaps.iter().filter(|&&hits| hits >= 4).count();
+                if obscured {
+                    return intact >= 4;
+                }
                 // A level-up flash can cover a third divider mid-cast.
                 // Only retain the same scale under a strong, continuous rail.
-                let retain = tracking == Some(layout) && gold >= 32 && contrast >= 30;
-                (intact >= 3 || (retain && intact == 2))
-                    && [30, 49].iter().all(|&dx| layout.divider(rgb, dx) >= 4)
+                let strong = gold >= 32 && contrast >= 30;
+                // An illuminated ability replaces its two dark dividers
+                // with parallel cyan lines just inside the icon.
+                intact >= 3
+                    || (strong
+                        && ((tracking == Some(layout) && intact == 2)
+                            || (total >= 8 && intact >= 1 && layout.glowing_spell(rgb))))
             };
             // Prefer the true edge over a more golden neighboring row.
             // Switching rows would reset the clear interval for every slot.

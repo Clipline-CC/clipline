@@ -197,6 +197,47 @@ fn a_level_up_flash_can_only_preserve_an_existing_layout() {
 }
 
 #[test]
+fn a_glowing_ultimate_needs_both_borders_and_summoner_dividers() {
+    for top in [31, 57, 71] {
+        let layout = Layout::from_top(top);
+        let mut rgb = highlighted(top, &[-78, 30, 49]);
+        for dx in [-12, 10] {
+            for dy in 29..=41 {
+                let (x, y) = layout.center(dx, dy);
+                let pos = (y * WIDTH + x) * 3;
+                rgb[pos..pos + 3].fill(120);
+            }
+        }
+        let row = (top + layout.scaled(3)) as usize * WIDTH * 3;
+        rgb[row..row + WIDTH * 3].fill(15);
+        for dx in [-10, 8] {
+            assert!(Layout::find(&rgb, None).is_none());
+            for dy in 29..=41 {
+                let (x, y) = layout.center(dx, dy);
+                let pos = (y * WIDTH + x) * 3;
+                rgb[pos..pos + 3].copy_from_slice(&[65, 155, 161]);
+            }
+        }
+        assert_eq!(Layout::find(&rgb, None), Some(layout));
+        for dy in 29..=41 {
+            let (x, y) = layout.center(49, dy);
+            let pos = (y * WIDTH + x) * 3;
+            rgb[pos..pos + 3].fill(120);
+        }
+        assert!(Layout::find(&rgb, None).is_none());
+    }
+}
+
+#[test]
+fn arrows_can_leave_only_a_third_of_the_edge_with_all_separators() {
+    let mut rgb = highlighted(57, &[-78, -56, 30, 49]);
+    let row = 57 * WIDTH * 3;
+    rgb[row..row + (WIDTH / 2 + 2) * 3].fill(15);
+    rgb[60 * WIDTH * 3..61 * WIDTH * 3].fill(15);
+    assert_eq!(Layout::find(&rgb, None), Some(Layout::from_top(57)));
+}
+
+#[test]
 fn three_spell_gaps_alone_do_not_identify_a_hud() {
     for partial in [&[][..], &[30], &[50]] {
         assert!(Layout::find(&highlighted(57, partial), None).is_none());
