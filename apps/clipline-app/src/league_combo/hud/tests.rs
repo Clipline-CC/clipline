@@ -143,7 +143,7 @@ fn scaled_rails_locate_the_same_spell_across_layouts() {
 #[test]
 fn rail_color_without_spell_separators_is_insufficient() {
     let mut frame = vec![120; FRAME_BYTES];
-    for pixel in frame.chunks_exact_mut(3) {
+    for pixel in frame.as_chunks_mut::<3>().0 {
         pixel.copy_from_slice(&[100, 80, 30]);
     }
     assert!(Layout::find(&frame).is_none());
