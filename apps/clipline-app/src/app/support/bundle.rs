@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use reqwest::multipart::{Form, Part};
 use serde::Serialize;
-use sha2::Digest;
+use crate::sha256_writer::Sha256Writer;
 use tauri::State;
 use tokio_util::io::ReaderStream;
 use tokio_util::sync::CancellationToken;
@@ -364,10 +364,10 @@ fn write_support_archive(
     let bundle_file =
         File::open(bundle).map_err(|error| format!("open support bundle for hashing: {error}"))?;
     let mut reader = BufReader::new(bundle_file);
-    let mut digest = sha2::Sha256::new();
+    let mut digest = Sha256Writer::default();
     std::io::copy(&mut reader, &mut digest)
         .map_err(|error| format!("hash support bundle: {error}"))?;
-    let sha256 = format!("{:x}", digest.finalize());
+    let sha256 = digest.finish_hex();
     Ok(BundleBuild {
         files: reported_files,
         compressed_bytes,
@@ -394,7 +394,7 @@ fn stream_redacted_log(
     let read_error = |error| format!("read diagnostic snapshot {path:?}: {error}");
     let mut reader = BufReader::new(File::open(path).map_err(read_error)?);
     let mut raw = Vec::new();
-    let mut digest = sha2::Sha256::new();
+    let mut digest = Sha256Writer::default();
     let mut bytes = 0;
     loop {
         let limit = (MAX_RECORD_BYTES + 1 - raw.len()) as u64;
@@ -421,7 +421,7 @@ fn stream_redacted_log(
             break;
         }
     }
-    Ok((bytes, format!("{:x}", digest.finalize())))
+    Ok((bytes, digest.finish_hex()))
 }
 pub(super) fn prepared_report(state: &SupportState, token: &str) -> Result<PreparedReport, String> {
     remove_expired_prepared(state);

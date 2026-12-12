@@ -99,6 +99,8 @@ mod time_format;
 mod settings;
 #[cfg(windows)]
 mod sound;
+#[cfg(any(windows, test))]
+mod sha256_writer;
 #[cfg(windows)]
 mod updates;
 #[cfg(any(windows, test))]
