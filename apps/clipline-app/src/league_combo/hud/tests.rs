@@ -200,7 +200,7 @@ fn missing_hud_never_falls_back_to_raw_keys() {
 }
 
 // A synthetic rail and separators, without game artwork.
-fn rail(top: i32) -> Vec<u8> {
+pub(super) fn rail(top: i32) -> Vec<u8> {
     let mut frame = vec![120; FRAME_BYTES];
     let layout = Layout::from_top(top);
     for x in 0..WIDTH {

@@ -457,6 +457,7 @@ pub(crate) struct Detector<'a> {
     frame: usize,
     layout: Option<Layout>,
     signals: [Signal; SLOTS],
+    storm: storm::Storm,
     iron_will: Signal,
     charge: Supercharge,
     windup: Signal,
@@ -481,6 +482,7 @@ impl<'a> Detector<'a> {
             frame: 0,
             layout: None,
             signals: [Signal::default(); SLOTS],
+            storm: storm::Storm::default(),
             iron_will: Signal::default(),
             charge: Supercharge::default(),
             windup: Signal::default(),
@@ -512,6 +514,7 @@ impl<'a> Detector<'a> {
     fn step(&mut self, frame: usize, layout: Option<Layout>, scores: [u8; SLOTS], rgb: &[u8]) {
         if self.layout != layout {
             self.signals = [Signal::default(); SLOTS];
+            self.storm = storm::Storm::default();
             self.iron_will = Signal::default();
             self.charge = Supercharge::default();
             self.windup = Signal::default();
@@ -532,7 +535,8 @@ impl<'a> Detector<'a> {
             self.collect_inputs(time);
             safeguard = self.latest[1].take();
         }
-        self.collect_inputs(time + 1.0 / FPS as f64);
+        let frame_time = (self.start - 1.0).max(0.0) + frame as f64 / FPS as f64;
+        self.collect_inputs(frame_time);
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] {
                 continue;
@@ -552,6 +556,17 @@ impl<'a> Detector<'a> {
                 };
                 let press = if onset { self.latest[i].take() } else { None };
                 if let Some(cast) = self.delayed.observe(time, onset, press, confirmed) {
+                    if cast.t_s >= self.start && cast.t_s < self.start + f64::from(BLOCK) {
+                        self.result.casts.push(cast);
+                    }
+                }
+                continue;
+            }
+            if self.profile == Profile::Viktor && i == 3 {
+                if let Some(cast) =
+                    self.storm
+                        .observe(frame_time, layout, rgb, score, &mut self.latest[i])
+                {
                     if cast.t_s >= self.start && cast.t_s < self.start + f64::from(BLOCK) {
                         self.result.casts.push(cast);
                     }
@@ -597,7 +612,9 @@ impl<'a> Detector<'a> {
     }
 
     pub fn finish(mut self) -> Analysis {
-        if self.profile.delayed_action().is_some() || self.profile == Profile::Gnar {
+        if self.profile.delayed_action().is_some()
+            || matches!(self.profile, Profile::Gnar | Profile::Viktor)
+        {
             // Wallop finishes just as a buffered Q can fire. On a shared
             // frame show the slam first without inventing an earlier timestamp.
             self.result.casts.sort_by(|a, b| {
@@ -610,5 +627,6 @@ impl<'a> Detector<'a> {
     }
 }
 
+mod storm;
 #[cfg(test)]
 mod tests;

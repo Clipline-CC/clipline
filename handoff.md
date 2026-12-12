@@ -56,6 +56,11 @@
   an earlier analysis block. Longer holds can still be missed. A tinted,
   partly covered edge with little gold requires all five spell dividers
   and both summoner boundaries.
+- Viktor R needs a recent R input, a one- or two-frame blue wipe and the
+  gold storm-control border on at least three sides of the icon. Keep the
+  wipe onset time. A later movement command cannot provide the initial
+  input, and the long cooldown at storm expiry does not count as a cast.
+  Video that skips the short wipe can still miss a storm.
 - For Gnar, look back up to 850 ms for W only. Timestamp Wallop at its
   confirmed cooldown, ahead of a queued Q if both start on the same frame.
   The W icon distinguishes Mini and Mega Q/E at cast time. Color shifts
