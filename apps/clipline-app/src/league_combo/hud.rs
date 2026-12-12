@@ -48,6 +48,7 @@ pub(crate) enum Profile {
     Standard,
     Neeko,
     LeeSin,
+    Rakan,
     KaiSa,
     Twitch,
     Gnar,
@@ -55,10 +56,15 @@ pub(crate) enum Profile {
 }
 
 impl Profile {
-    // Lee Sin's second cast may start in the next block, after the gold
-    // border has faded. Replay the beginning of the recast window too.
+    // Replay the opening of a recast window even when the second cast
+    // or automatic expiry belongs to the next block.
     pub(crate) fn seek(self, start: f64) -> f64 {
-        (start - if self == Self::LeeSin { 4.0 } else { 1.0 }).max(0.0)
+        let pre_roll = match self {
+            Self::Rakan => 5.0,
+            Self::LeeSin => 4.0,
+            _ => 1.0,
+        };
+        (start - pre_roll).max(0.0)
     }
 
     // These casts still use the observed cooldown time. Only extend
@@ -67,6 +73,7 @@ impl Profile {
     pub(crate) fn lookback(self, action: Option<LeagueAction>) -> f64 {
         match (self, action) {
             (Self::LeeSin, None | Some(LeagueAction::E)) => 0.65, // Tempest to Cripple
+            (Self::Rakan, None | Some(LeagueAction::Q)) => 0.8,   // buffered during W
             (Self::Gnar, None | Some(LeagueAction::W)) => 0.85,   // Wallop's slam
             (Self::Viktor, None | Some(LeagueAction::E)) => 3.0,  // drag to aim the laser
             _ => 0.5,
@@ -280,6 +287,15 @@ impl Layout {
             4..=5 => 6,
             _ => 5,
         }) as usize;
+        // The Quickness opens a gold border. Its blue cooldown starts
+        // when Rakan stops charming enemies, sometimes at death.
+        if profile == Profile::Rakan && index == 3 {
+            return if self.control_border(rgb, index) {
+                100
+            } else {
+                0
+            };
+        }
         // Shapesplitter changes to purple while the clone is controllable.
         // The later blue cooldown can coincide with a command to move it.
         let clone_icon = profile == Profile::Neeko && index == 1;
@@ -471,6 +487,7 @@ pub(crate) struct Detector<'a> {
     signals: [Signal; SLOTS],
     storm: storm::Storm,
     lee: lee::Stages,
+    dance: rakan::BattleDance,
     charge: Supercharge,
     windup: Signal,
     delayed: DelayedCast,
@@ -496,6 +513,7 @@ impl<'a> Detector<'a> {
             signals: [Signal::default(); SLOTS],
             storm: storm::Storm::default(),
             lee: lee::Stages::default(),
+            dance: rakan::BattleDance::default(),
             charge: Supercharge::default(),
             windup: Signal::default(),
             delayed: DelayedCast::default(),
@@ -528,6 +546,7 @@ impl<'a> Detector<'a> {
             self.signals = [Signal::default(); SLOTS];
             self.storm = storm::Storm::default();
             self.lee = lee::Stages::default();
+            self.dance.reset_signals();
             self.charge = Supercharge::default();
             self.windup = Signal::default();
             self.delayed = DelayedCast::default();
@@ -550,6 +569,14 @@ impl<'a> Detector<'a> {
                         .observe(i, frame, layout, rgb, scores[i])
                         .map(|action| (action, self.latest[i].take()));
                 }
+            }
+        } else if self.profile == Profile::Rakan && self.used[2] {
+            self.collect_inputs(time);
+            if self.dance.observe(frame, layout, rgb, scores[2]) {
+                let prior = self.latest[2]
+                    .take()
+                    .filter(|press| time - press.t_s <= self.profile.lookback(Some(press.action)));
+                stages[2] = Some(((LeagueAction::E, false), prior));
             }
         }
         self.collect_inputs(frame_time);
@@ -589,7 +616,9 @@ impl<'a> Detector<'a> {
                 }
                 continue;
             }
-            let (input, action, pending) = if self.profile == Profile::LeeSin && i < 3 {
+            let (input, action, pending) = if (self.profile == Profile::LeeSin && i < 3)
+                || (self.profile == Profile::Rakan && i == 2)
+            {
                 // A new press on the confirmation frame may be a second cast.
                 let Some(((action, pending), prior)) = stages[i] else {
                     continue;
@@ -662,6 +691,7 @@ impl<'a> Detector<'a> {
 }
 
 mod lee;
+mod rakan;
 mod storm;
 #[cfg(test)]
 mod tests;

@@ -59,6 +59,13 @@
   energy update without shifting the cast. The player and export share
   second-stage art from three scoped CommunityDragon URLs. These rules
   and the Mega Gnar rules are champion-specific.
+- Rakan E uses the green Battle Dance icon for the first dash, then a
+  separate press and even a partial blue cooldown for the second. Replay
+  five seconds before each block so seeking preserves the expiry time.
+  Ignore the final 100 ms of that window to avoid counting automatic
+  expiry. A very late recast can be missed. R uses the gold border at
+  activation, since its cooldown can wait until death or the end of the
+  effect. Q allows 800 ms from press to cooldown when buffered during W.
 - For Viktor E, allow up to three seconds from press to confirmed cooldown
   while aiming. The icon appears at the cooldown, even if aiming began in
   an earlier analysis block. Longer holds can still be missed. A tinted,

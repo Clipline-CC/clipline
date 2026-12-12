@@ -42,6 +42,7 @@ fn read_inputs(clip: &Path) -> Result<(Vec<LeagueInput>, Profile), String> {
             Profile::KaiSa
         }
         Some(name) if name.eq_ignore_ascii_case("Twitch") => Profile::Twitch,
+        Some(name) if name.eq_ignore_ascii_case("Rakan") => Profile::Rakan,
         Some(name) if name.eq_ignore_ascii_case("Gnar") => Profile::Gnar,
         Some(name) if name.eq_ignore_ascii_case("Viktor") => Profile::Viktor,
         _ => Profile::Standard,

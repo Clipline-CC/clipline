@@ -1517,6 +1517,7 @@ const PlayerCore = (() => {
       const start = block * CAST_BLOCK_S;
       // Include a little padding beyond the detector's longest press window.
       const lookback = champion === "viktor" ? 3.05 : champion === "gnar" ? .9
+        : champion === "rakan" ? .85
         : champion === "lee sin" || champion === "leesin" ? .7 : .6;
       if (block < 0 || (duration > 0 && start >= duration)) return false;
       let lo = 0, hi = inputs.length;
