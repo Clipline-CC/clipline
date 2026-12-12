@@ -14,9 +14,18 @@ fn sequence(
     flashes: &[(usize, usize, usize)],
     block: u32,
 ) -> Vec<LeagueInput> {
-    let mut scan = Detector::new(block, inputs, Profile::Standard);
+    sequence_for(Profile::Standard, inputs, flashes, block)
+}
+
+fn sequence_for(
+    profile: Profile,
+    inputs: &[LeagueInput],
+    flashes: &[(usize, usize, usize)],
+    block: u32,
+) -> Vec<LeagueInput> {
+    let mut scan = Detector::new(block, inputs, profile);
     let layout = Layout::from_top(57);
-    for frame in 0..180 {
+    for frame in 0..200 {
         let mut scores = [0; 13];
         for &(slot, start, end) in flashes {
             if (start..end).contains(&frame) {
@@ -81,6 +90,33 @@ fn overlapping_blocks_emit_a_boundary_cast_once() {
     let keys = [press(11.95, F)];
     assert_eq!(sequence(&keys, &[(5, 60, 80)], 1), [press(12.0, F)]);
     assert!(sequence(&keys, &[(5, 59, 80)], 1).is_empty());
+}
+
+#[test]
+fn viktor_laser_uses_the_cooldown_after_aiming_only_for_e() {
+    let keys = [press(84.03, E), press(84.04, W), press(84.05, Q)];
+    let wipes = [(2, 119, 125), (1, 119, 125), (0, 119, 125)];
+    let casts = sequence_for(Profile::Viktor, &keys, &wipes, 7);
+    assert_eq!(casts, [press(83.0 + 119.0 / 60.0, E)]);
+    assert!(sequence(&keys, &wipes, 7).is_empty());
+}
+
+#[test]
+fn cancelled_or_stale_laser_aim_does_not_count() {
+    let keys = [press(0.1, E)];
+    for wipes in [vec![], vec![(2, 65, 66)], vec![(2, 187, 190)]] {
+        assert!(sequence_for(Profile::Viktor, &keys, &wipes, 0).is_empty());
+    }
+}
+
+#[test]
+fn laser_aim_across_a_seek_confirms_once_despite_repeated_inputs() {
+    let keys = [press(9.4, E), press(9.55, E)];
+    let wipes = [(2, 60, 66), (2, 72, 78)];
+    assert_eq!(
+        sequence_for(Profile::Viktor, &keys, &wipes, 1),
+        [press(12., E)]
+    );
 }
 
 fn gnar_cooldowns(keys: &[LeagueInput], w_color: [u8; 3]) -> Vec<LeagueInput> {
@@ -318,6 +354,29 @@ fn a_tinted_rail_still_requires_dark_contrast_and_both_summoner_dividers() {
     assert!(Layout::find(&rgb, None).is_none());
     rgb[60 * WIDTH * 3..61 * WIDTH * 3].fill(20);
     assert_eq!(Layout::find(&rgb, None), Some(Layout::from_top(57)));
+}
+
+#[test]
+fn a_tinted_partial_edge_needs_all_five_spell_and_both_summoner_dividers() {
+    let mut rgb = highlighted(57, &[-78, -56, 30, 49]);
+    let row = 57 * WIDTH * 3;
+    rgb[row..row + WIDTH * 3].fill(15);
+    for dx in (-8..=40).step_by(3) {
+        let at = row + Layout::from_top(57).center(dx, 0).0 * 3;
+        let color = if dx < 21 { [97, 82, 42] } else { [90, 96, 59] };
+        rgb[at..at + 3].copy_from_slice(&color);
+    }
+    rgb[60 * WIDTH * 3..61 * WIDTH * 3].fill(15);
+    assert_eq!(Layout::find(&rgb, None), Some(Layout::from_top(57)));
+    for dx in [-34, 30] {
+        let mut partial = rgb.clone();
+        for dy in 29..=41 {
+            let (x, y) = Layout::from_top(57).center(dx, dy);
+            let pos = (y * WIDTH + x) * 3;
+            partial[pos..pos + 3].fill(120);
+        }
+        assert!(Layout::find(&partial, None).is_none());
+    }
 }
 
 #[test]

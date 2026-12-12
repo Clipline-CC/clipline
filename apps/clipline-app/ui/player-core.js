@@ -1512,14 +1512,16 @@ const PlayerCore = (() => {
 
   // Query only blocks that could contain a cooldown onset. Inputs are sorted
   // by clip time and may include negative carry from a trim.
-  const comboCastWindow = (inputs, current, duration, gnar = false) =>
+  const comboCastWindow = (inputs, current, duration, champion = "") =>
     [current, current - 1, current + 1].filter(block => {
       const start = block * CAST_BLOCK_S;
+      // Include a little padding beyond the detector's longest press window.
+      const lookback = champion === "viktor" ? 3.05 : champion === "gnar" ? .9 : .6;
       if (block < 0 || (duration > 0 && start >= duration)) return false;
       let lo = 0, hi = inputs.length;
       while (lo < hi) {
         const mid = (lo + hi) >>> 1;
-        if (inputs[mid].t_s < start - (gnar ? .9 : .6)) lo = mid + 1;
+        if (inputs[mid].t_s < start - lookback) lo = mid + 1;
         else hi = mid;
       }
       return lo < inputs.length && inputs[lo].t_s < start + CAST_BLOCK_S + .05;

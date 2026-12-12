@@ -50,6 +50,11 @@
   and belong to the block where they began. Large HUD scales can put the
   buff row outside the crop. These estimates can miss recasts, charges
   and slots without a clear visual change.
+- For Viktor E, allow up to three seconds from press to confirmed cooldown
+  while aiming. The icon appears at the cooldown, even if aiming began in
+  an earlier analysis block. Longer holds can still be missed. A tinted,
+  partly covered edge with little gold requires all five spell dividers
+  and both summoner boundaries.
 - For Gnar, look back up to 850 ms for W only. Timestamp Wallop at its
   confirmed cooldown, ahead of a queued Q if both start on the same frame.
   The W icon distinguishes Mini and Mega Q/E at cast time. Color shifts

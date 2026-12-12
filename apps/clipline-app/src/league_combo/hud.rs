@@ -51,24 +51,28 @@ pub(crate) enum Profile {
     KaiSa,
     Twitch,
     Gnar,
+    Viktor,
 }
 
 impl Profile {
-    pub(crate) fn lookback(self) -> f64 {
-        // Wallop starts its cooldown after the slam, about 0.7s after input.
-        if self == Self::Gnar {
-            0.85
-        } else {
-            0.5
+    // These casts still use the observed cooldown time. Only extend
+    // how far back we can pair that edge with a matching input.
+    fn extended_window(self) -> Option<(LeagueAction, f64)> {
+        match self {
+            Self::Gnar => Some((LeagueAction::W, 0.85)), // Wallop's slam
+            Self::Viktor => Some((LeagueAction::E, 3.0)), // drag to aim the laser
+            _ => None,
         }
     }
 
+    pub(crate) fn lookback(self) -> f64 {
+        self.extended_window().map_or(0.5, |(_, seconds)| seconds)
+    }
+
     fn press_window(self, action: LeagueAction) -> f64 {
-        if action == LeagueAction::W {
-            self.lookback()
-        } else {
-            0.5
-        }
+        self.extended_window()
+            .filter(|(slot, _)| *slot == action)
+            .map_or(0.5, |(_, seconds)| seconds)
     }
 
     pub(crate) fn delayed_action(self) -> Option<LeagueAction> {
@@ -153,7 +157,7 @@ impl Layout {
             }
             // Level-up prompts can leave only a third of the edge visible.
             let obscured = gold < 20 && contrast < 18;
-            if obscured && (gold < 12 || contrast < 12) {
+            if obscured && (contrast < 12 || (gold < 12 && contrast < 16)) {
                 continue;
             }
             let gaps = [-78, -56, -34, -12, 10].map(|dx| layout.divider(rgb, dx));
@@ -167,7 +171,9 @@ impl Layout {
                 }
                 let intact = gaps.iter().filter(|&&hits| hits >= 4).count();
                 if obscured {
-                    return intact >= 4;
+                    // Under level-up arrows the remaining edge can be
+                    // tinted. Require every divider in that case.
+                    return intact == 5 || (gold >= 12 && intact >= 4);
                 }
                 // A level-up flash can cover a third divider mid-cast.
                 // Only retain the same scale under a strong, continuous rail.

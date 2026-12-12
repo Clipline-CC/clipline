@@ -204,6 +204,18 @@ test("Combo burn snapshots every tile before async export", async () => {
   assert.deepEqual(Object.keys(p.exports[0]).sort(), ["comboTiles","endS","includeMarkers","path","startS"]);
 });
 
+test("Viktor E can start aiming in the previous block and appear at cooldown", async () => {
+  const p = player();
+  const clip = local([press(9.55, "e")]);
+  clip.markers.player_summary = {champion_name:"Viktor"};
+  p.open(clip, 12);
+  assert.equal(p.requests[0].block, 1);
+  await p.finish(0, [press(12.1, "e")]);
+  assert.deepEqual(p.visible(), []);
+  p.seek(12.2);
+  assert.deepEqual(p.visible(), ["E"]);
+});
+
 test("Gnar keeps both forms and a delayed W through playback and export", async () => {
   const p = player();
   const clip = local([press(11.2), {...press(11.3,"w"),binding:"M4"}]);

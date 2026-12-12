@@ -120,7 +120,7 @@ const LeagueCombo = (() => {
     const block = PlayerCore.comboCastBlock(time);
     if (active.block !== block) {
       active.block = block;
-      active.wanted = PlayerCore.comboCastWindow(active.inputs, block, active.duration, active.gnar);
+      active.wanted = PlayerCore.comboCastWindow(active.inputs, block, active.duration, active.champion);
       syncWindow(active);
     }
     const sequence = PlayerCore.comboAt(active.casts, time);
@@ -165,7 +165,7 @@ const LeagueCombo = (() => {
     if (!inputs.length) return syncControls();
     // Sidecars can be imported. Bound canvas allocations before decoding art.
     const summary = clip.markers.player_summary;
-    const gnar = String(summary?.champion_name || "").toLowerCase() === "gnar";
+    const champion = String(summary?.champion_name || "").toLowerCase();
     const tokens = new Map();
     // A trim can inherit six still-visible presses, each less than 2s apart.
     let last = -12;
@@ -180,7 +180,7 @@ const LeagueCombo = (() => {
       if (tokens.has(token)) continue;
       tokens.set(token, input);
       // Export can start before playback has analyzed a form change.
-      if (gnar && ["q", "w", "e"].includes(input.action)) {
+      if (champion === "gnar" && ["q", "w", "e"].includes(input.action)) {
         tokens.set("mega" + token, {...input, mega: true});
       }
       if (tokens.size > 64) return open(null);
@@ -192,7 +192,7 @@ const LeagueCombo = (() => {
     const tiles = new Map();
     const state = {
       path: clip.path, duration: clip.duration_s || clip.markers.duration_s,
-      tiles, gnar, inputs: inputs.map(input => ({t_s: input.t_s, token: tokenFor(input)})),
+      tiles, champion, inputs: inputs.map(input => ({t_s: input.t_s, token: tokenFor(input)})),
       casts: [], cache: new Map(), block: null, wanted: [], time,
     };
     active = state;
@@ -212,7 +212,7 @@ const LeagueCombo = (() => {
     }
     // A detail response can add artwork without changing any press. Reuse
     // both completed and in-flight blocks only within this opening.
-    if (previous?.path === state.path && previous.gnar === gnar
+    if (previous?.path === state.path && previous.champion === champion
         && previous.inputs.length === state.inputs.length
         && state.inputs.every((input, i) => input.t_s === previous.inputs[i].t_s
           && input.token === previous.inputs[i].token)) {

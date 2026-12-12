@@ -43,6 +43,7 @@ fn read_inputs(clip: &Path) -> Result<(Vec<LeagueInput>, Profile), String> {
         }
         Some(name) if name.eq_ignore_ascii_case("Twitch") => Profile::Twitch,
         Some(name) if name.eq_ignore_ascii_case("Gnar") => Profile::Gnar,
+        Some(name) if name.eq_ignore_ascii_case("Viktor") => Profile::Viktor,
         _ => Profile::Standard,
     };
     let inputs = markers.league_inputs;
@@ -505,6 +506,23 @@ mod tests {
         assert!(has_candidates(&inputs, 0, Profile::Gnar));
         assert!(!has_candidates(&inputs, 0, Profile::Standard));
         assert_eq!(block_inputs(&inputs, 0., 12., Profile::Gnar), &inputs);
+    }
+
+    #[test]
+    fn viktor_e_can_start_aiming_before_a_trim_or_block_boundary() {
+        let input = |t_s| LeagueInput {
+            t_s,
+            action: clipline_events::LeagueAction::E,
+            binding: String::new(),
+        };
+        let inputs = [input(-3.01), input(-2.45)];
+        assert_eq!(
+            block_inputs(&inputs, 0., 12., Profile::Viktor),
+            &inputs[1..]
+        );
+        assert!(has_candidates(&[input(9.55)], 1, Profile::Viktor));
+        assert!(!has_candidates(&[input(8.99)], 1, Profile::Viktor));
+        assert!(!has_candidates(&[input(10.3)], 1, Profile::Standard));
     }
 
     #[test]
