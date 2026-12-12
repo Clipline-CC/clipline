@@ -252,6 +252,30 @@ test("Viktor E can start aiming in the previous block and appear at cooldown", a
   assert.deepEqual(p.visible(), ["E"]);
 });
 
+test("Lee Sin stages keep distinct bound tiles in the player and export", async () => {
+  const p = player();
+  const clip = local([press(1), press(1.1,"w"), {...press(1.2,"e"), binding:"M4"}, press(1.3,"r")]);
+  clip.markers.player_summary = {champion_name:"Lee Sin"};
+  p.open(clip, 1.9);
+  await p.finish(0, [press(1.1,"recastq"),press(1.2,"recastw"),{...press(1.4,"recaste"),binding:"M4"}]);
+  assert.deepEqual(p.visible(), ["Q","W","M4"]);
+  p.burn.checked = true;
+  await p.export();
+  assert.deepEqual(Object.keys(p.exports[0].comboTiles).sort(), ["e:M4","q","r","recaste:M4","recastq","recastw","w"]);
+});
+
+test("Lee Sin recasts resolve only their scoped second-stage art", () => {
+  const {core} = player();
+  const proxyUrl = url => core.imageProxyUrl(url, "fetch", "league_of_legends");
+  for (const action of ["q","w","e"]) {
+    const input = {...press(1,action),recast:true};
+    const tile = core.comboTile(input,{champion_name:"Lee Sin"},{},{proxyUrl});
+    assert.equal(tile.asset, proxyUrl("https://raw.communitydragon.org/latest/game/assets/characters/leesin/hud/icons2d/leesin"+action+"2.png"));
+    assert.equal(tile.label,action.toUpperCase());
+    assert.equal(core.comboTile(input,{champion_name:"Viktor"},{},{proxyUrl}).asset,"");
+  }
+});
+
 test("Gnar keeps both forms and a delayed W through playback and export", async () => {
   const p = player();
   const clip = local([press(11.2), {...press(11.3,"w"),binding:"M4"}]);

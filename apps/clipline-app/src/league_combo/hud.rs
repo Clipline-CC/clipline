@@ -39,7 +39,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
         Item {
             slot: s @ 0..=6, ..
         } => 6 + usize::from(s),
-        Item { .. } | MegaQ | MegaW | MegaE => return None,
+        Item { .. } | MegaQ | MegaW | MegaE | RecastQ | RecastW | RecastE => return None,
     })
 }
 
@@ -55,13 +55,20 @@ pub(crate) enum Profile {
 }
 
 impl Profile {
+    // Lee Sin's second cast may start in the next block, after the gold
+    // border has faded. Replay the beginning of the recast window too.
+    pub(crate) fn seek(self, start: f64) -> f64 {
+        (start - if self == Self::LeeSin { 4.0 } else { 1.0 }).max(0.0)
+    }
+
     // These casts still use the observed cooldown time. Only extend
     // how far back we can pair that edge with a matching input.
     // A block query (None) must include the longest window for the profile.
     pub(crate) fn lookback(self, action: Option<LeagueAction>) -> f64 {
         match (self, action) {
-            (Self::Gnar, None | Some(LeagueAction::W)) => 0.85, // Wallop's slam
-            (Self::Viktor, None | Some(LeagueAction::E)) => 3.0, // drag to aim the laser
+            (Self::LeeSin, None | Some(LeagueAction::E)) => 0.65, // Tempest to Cripple
+            (Self::Gnar, None | Some(LeagueAction::W)) => 0.85,   // Wallop's slam
+            (Self::Viktor, None | Some(LeagueAction::E)) => 3.0,  // drag to aim the laser
             _ => 0.5,
         }
     }
@@ -214,30 +221,31 @@ impl Layout {
         }
     }
 
-    // Safeguard switches from teal to the dark red Iron Will icon. Its
-    // eventual cooldown is a separate signal for a possible second press.
-    fn iron_will(self, rgb: &[u8]) -> u8 {
-        let (x, y) = self.center(-45, 35);
-        let radius = self.scaled(7) as usize;
-        let area = (2 * radius + 1).pow(2);
-        let mut red = 0;
-        let mut teal = 0;
-        for row in y - radius..=y + radius {
-            for col in x - radius..=x + radius {
-                let [r, g, b] = pixel(rgb, col, row);
-                if r > g + 25 && r > b + 12 && r < 155 {
-                    red += 1;
-                }
-                if g > r + 25 && b > r + 30 && g > 75 {
-                    teal += 1;
+    // Sample each side separately so a bright timer or a neighboring spell
+    // cannot supply the whole signal. One edge can be lost during scaling.
+    fn control_border(self, rgb: &[u8], index: usize) -> bool {
+        let (dx, dy) = CENTERS[index];
+        let (x, y) = self.center(dx, dy);
+        let near = self.scaled(8) as usize;
+        let far = self.scaled(11) as usize;
+        let mut hits = [0; 4];
+        for offset in (-6..=6).step_by(2) {
+            let (col, row) = self.center(dx + offset, dy - offset);
+            let mut found = [false; 4];
+            for d in near..=far {
+                for (i, (cx, cy)) in [(col, y - d), (col, y + d), (x - d, row), (x + d, row)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let [r, g, b] = pixel(rgb, cx, cy);
+                    found[i] |= r > 155 && g > 130 && r > b + 45 && g > b + 25;
                 }
             }
+            for (i, hit) in found.into_iter().enumerate() {
+                hits[i] += i32::from(hit);
+            }
         }
-        if red * 5 >= area * 2 && teal * 10 < area {
-            100
-        } else {
-            0
-        }
+        hits.into_iter().filter(|&count| count >= 4).count() >= 3
     }
 
     // Twitch Q dims during the windup, then turns almost black in
@@ -352,6 +360,10 @@ impl Signal {
     // Require a new edge after a clear interval and two consecutive samples.
     // No per-spell timer: genuine cooldown resets can rearm immediately.
     fn edge(&mut self, slot: usize, score: u8) -> bool {
+        self.edge_after(slot, score, 6)
+    }
+
+    fn edge_after(&mut self, slot: usize, score: u8, clear_frames: u8) -> bool {
         let (floor, peak) = if slot < 4 { (55, 62) } else { (36, 36) };
         if score < floor {
             // A fading effect can gradually reveal an existing cooldown.
@@ -365,7 +377,7 @@ impl Signal {
             return false;
         }
         let prior = self.pending.take();
-        if self.clear >= 6 {
+        if self.clear >= clear_frames {
             self.pending = Some(score);
         }
         self.clear = 0;
@@ -458,7 +470,7 @@ pub(crate) struct Detector<'a> {
     layout: Option<Layout>,
     signals: [Signal; SLOTS],
     storm: storm::Storm,
-    iron_will: Signal,
+    lee: lee::Stages,
     charge: Supercharge,
     windup: Signal,
     delayed: DelayedCast,
@@ -483,7 +495,7 @@ impl<'a> Detector<'a> {
             layout: None,
             signals: [Signal::default(); SLOTS],
             storm: storm::Storm::default(),
-            iron_will: Signal::default(),
+            lee: lee::Stages::default(),
             charge: Supercharge::default(),
             windup: Signal::default(),
             delayed: DelayedCast::default(),
@@ -515,7 +527,7 @@ impl<'a> Detector<'a> {
         if self.layout != layout {
             self.signals = [Signal::default(); SLOTS];
             self.storm = storm::Storm::default();
-            self.iron_will = Signal::default();
+            self.lee = lee::Stages::default();
             self.charge = Supercharge::default();
             self.windup = Signal::default();
             self.delayed = DelayedCast::default();
@@ -524,18 +536,22 @@ impl<'a> Detector<'a> {
         let Some(layout) = layout else { return };
         self.result.calibrated = true;
         // The confirmation frame follows the observed onset by one video tick.
-        let time = (self.start - 1.0).max(0.0) + frame.saturating_sub(1) as f64 / FPS as f64;
-        let first_w = self.profile == Profile::LeeSin
-            && self.used[1]
-            && self.iron_will.edge(1, layout.iron_will(rgb));
-        // A second W may already arrive on the confirmation frame.
-        // Reserve it for the blue wipe if we have a press at the first onset.
-        let mut safeguard = None;
-        if first_w {
+        let seek = self.profile.seek(self.start);
+        let time = seek + frame.saturating_sub(1) as f64 / FPS as f64;
+        let frame_time = seek + frame as f64 / FPS as f64;
+        let mut stages = [None; 3];
+        if self.profile == Profile::LeeSin {
             self.collect_inputs(time);
-            safeguard = self.latest[1].take();
+            self.lee.sample_energy(layout, rgb, &mut self.result.casts);
+            for (i, stage) in stages.iter_mut().enumerate() {
+                if self.used[i] {
+                    *stage = self
+                        .lee
+                        .observe(i, frame, layout, rgb, scores[i])
+                        .map(|action| (action, self.latest[i].take()));
+                }
+            }
         }
-        let frame_time = (self.start - 1.0).max(0.0) + frame as f64 / FPS as f64;
         self.collect_inputs(frame_time);
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] {
@@ -573,29 +589,44 @@ impl<'a> Detector<'a> {
                 }
                 continue;
             }
-            let input = if i == 1 && first_w {
-                safeguard.or_else(|| self.latest[i].take())
-            } else if self.signals[i].edge(i, score) {
-                self.latest[i].take()
+            let (input, action, pending) = if self.profile == Profile::LeeSin && i < 3 {
+                // A new press on the confirmation frame may be a second cast.
+                let Some(((action, pending), prior)) = stages[i] else {
+                    continue;
+                };
+                let Some(input) = prior.or_else(|| self.latest[i].take()) else {
+                    continue;
+                };
+                (input, action, pending)
             } else {
-                None
+                if !self.signals[i].edge(i, score) {
+                    continue;
+                }
+                let Some(input) = self.latest[i].take() else {
+                    continue;
+                };
+                (input, input.action, false)
             };
-            let Some(input) = input else { continue };
             if time - input.t_s > self.profile.lookback(Some(input.action))
                 || time < self.start
                 || time >= self.start + f64::from(BLOCK)
             {
                 continue;
             }
-            self.result.casts.push(LeagueInput {
+            let cast = LeagueInput {
                 t_s: time,
                 action: if self.profile == Profile::Gnar {
-                    layout.gnar_action(rgb, input.action)
+                    layout.gnar_action(rgb, action)
                 } else {
-                    input.action
+                    action
                 },
                 ..input.clone()
-            });
+            };
+            if pending {
+                self.lee.pending.push(cast);
+            } else {
+                self.result.casts.push(cast);
+            }
         }
     }
 
@@ -613,7 +644,10 @@ impl<'a> Detector<'a> {
 
     pub fn finish(mut self) -> Analysis {
         if self.profile.delayed_action().is_some()
-            || matches!(self.profile, Profile::Gnar | Profile::Viktor)
+            || matches!(
+                self.profile,
+                Profile::Gnar | Profile::Viktor | Profile::LeeSin
+            )
         {
             // Wallop finishes just as a buffered Q can fire. On a shared
             // frame show the slam first without inventing an earlier timestamp.
@@ -627,6 +661,7 @@ impl<'a> Detector<'a> {
     }
 }
 
+mod lee;
 mod storm;
 #[cfg(test)]
 mod tests;

@@ -24,6 +24,9 @@ fn token(input: &LeagueInput) -> String {
         LeagueAction::MegaQ => "megaq".into(),
         LeagueAction::MegaW => "megaw".into(),
         LeagueAction::MegaE => "megae".into(),
+        LeagueAction::RecastQ => "recastq".into(),
+        LeagueAction::RecastW => "recastw".into(),
+        LeagueAction::RecastE => "recaste".into(),
     };
     if !input.binding.is_empty() {
         token.push(':');
@@ -287,6 +290,25 @@ mod tests {
             t_s,
             action: LeagueAction::Q,
             binding: String::new(),
+        }
+    }
+
+    #[test]
+    fn lee_recasts_select_distinct_bound_tiles_but_are_not_recordable_inputs() {
+        for (action, key) in [
+            (LeagueAction::RecastQ, "recastq"),
+            (LeagueAction::RecastW, "recastw"),
+            (LeagueAction::RecastE, "recaste"),
+        ] {
+            let cast = LeagueInput {
+                action,
+                binding: "M4".into(),
+                ..q(1.)
+            };
+            assert_eq!(token(&cast), format!("{key}:M4"));
+            let json = serde_json::to_value(&cast).unwrap();
+            assert_eq!(json["action"], key);
+            assert!(serde_json::from_value::<LeagueInput>(json).is_err());
         }
     }
 

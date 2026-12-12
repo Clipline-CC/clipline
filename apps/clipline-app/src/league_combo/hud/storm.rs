@@ -1,6 +1,6 @@
 //! Viktor R briefly shows a blue wipe before the storm-control icon.
 //! At expiry the long blue cooldown can coincide with a movement command.
-use super::{pixel, Layout, LeagueInput, Profile};
+use super::{Layout, LeagueInput, Profile};
 
 #[derive(Default)]
 pub(super) struct Storm {
@@ -42,34 +42,8 @@ impl Storm {
         };
         self.pending
             .take()
-            .filter(|_| wipe <= 2 && control_border(layout, rgb))
+            .filter(|_| wipe <= 2 && layout.control_border(rgb, 3))
     }
-}
-
-// Sample each side separately so a bright timer or a neighboring spell
-// cannot supply the whole signal. One edge can be lost during scaling.
-fn control_border(layout: Layout, rgb: &[u8]) -> bool {
-    let (x, y) = layout.center(-1, 35);
-    let near = layout.scaled(8) as usize;
-    let far = layout.scaled(11) as usize;
-    let mut hits = [0; 4];
-    for offset in (-6..=6).step_by(2) {
-        let (col, row) = layout.center(-1 + offset, 35 - offset);
-        let mut found = [false; 4];
-        for d in near..=far {
-            for (i, (cx, cy)) in [(col, y - d), (col, y + d), (x - d, row), (x + d, row)]
-                .into_iter()
-                .enumerate()
-            {
-                let [r, g, b] = pixel(rgb, cx, cy);
-                found[i] |= r > 155 && g > 130 && r > b + 45 && g > b + 25;
-            }
-        }
-        for (i, hit) in found.into_iter().enumerate() {
-            hits[i] += i32::from(hit);
-        }
-    }
-    hits.into_iter().filter(|&count| count >= 4).count() >= 3
 }
 
 #[cfg(test)]

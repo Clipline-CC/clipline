@@ -234,7 +234,7 @@ fn analyze(
             ..Default::default()
         });
     }
-    let seek = (start - 1.0).max(0.0);
+    let seek = profile.seek(start);
     let relevant = block_inputs(inputs, seek, end, profile);
     static CACHE: OnceLock<AnalysisCache> = OnceLock::new();
     CACHE

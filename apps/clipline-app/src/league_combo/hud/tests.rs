@@ -506,7 +506,7 @@ fn adjacent_w_presses_can_activate_distinct_stages() {
     let keys = [press(0.12, W), press(0.215, W)];
     assert_eq!(
         lee_w(Profile::LeeSin, &keys, 28),
-        [press(0.2, W), press(40. / 60., W)]
+        [press(0.2, W), press(40. / 60., RecastW)]
     );
 }
 

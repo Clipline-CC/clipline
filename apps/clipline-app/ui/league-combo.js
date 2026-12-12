@@ -22,7 +22,7 @@ const LeagueCombo = (() => {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext("2d");
-    const accent = tile.mega ? "#ff966e" : tile.item ? "#caa6ff" : tile.summoner ? "#ffda78" : "#77f4dc";
+    const accent = tile.mega ? "#ff966e" : tile.recast ? "#ffd478" : tile.item ? "#caa6ff" : tile.summoner ? "#ffda78" : "#77f4dc";
     function box(x, y, w, h, r, fill) {
       ctx.beginPath();
       ctx.roundRect(x, y, w, h, r);
@@ -169,6 +169,7 @@ const LeagueCombo = (() => {
     // Sidecars can be imported. Bound canvas allocations before decoding art.
     const summary = clip.markers.player_summary;
     const champion = String(summary?.champion_name || "").toLowerCase();
+    const lee = champion === "lee sin" || champion === "leesin";
     const tokens = new Map();
     // A trim can inherit six still-visible presses, each less than 2s apart.
     let last = -12;
@@ -183,8 +184,9 @@ const LeagueCombo = (() => {
       if (tokens.has(token)) continue;
       tokens.set(token, input);
       // Export can start before playback has analyzed a form change.
-      if (champion === "gnar" && ["q", "w", "e"].includes(input.action)) {
-        tokens.set("mega" + token, {...input, mega: true});
+      if (["q", "w", "e"].includes(input.action)) {
+        if (champion === "gnar") tokens.set("mega" + token, {...input, mega: true});
+        if (lee) tokens.set("recast" + token, {...input, recast: true});
       }
       if (tokens.size > 64) return open(null);
     }

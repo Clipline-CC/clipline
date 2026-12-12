@@ -172,11 +172,17 @@ fn live_scope_allows_image(req: &ProxyRequest) -> bool {
     let origin = req.origin.as_str();
     match req.scope.as_str() {
         // Data Dragon only publishes the base Q/W/E art. Allow just
-        // these three alternate sprites, never arbitrary community URLs.
+        // these specific alternate sprites, never arbitrary community URLs.
         LEAGUE_OF_LEGENDS_ID => {
             const MEGA_ART: &str =
                 "https://raw.communitydragon.org/latest/game/assets/characters/gnar/hud/icons2d/";
+            const LEE_ART: &str =
+                "https://raw.communitydragon.org/latest/game/assets/characters/leesin/hud/icons2d/";
             origin == LEAGUE_CDN_ORIGIN
+                || matches!(
+                    req.normalized_url.strip_prefix(LEE_ART),
+                    Some("leesinq2.png" | "leesinw2.png" | "leesine2.png")
+                )
                 || matches!(
                     req.normalized_url.strip_prefix(MEGA_ART),
                     Some("gnarbig_q.png" | "gnarbig_w.png" | "gnarbig_e.png")
@@ -1715,6 +1721,27 @@ mod tests {
         let mut oversized = minimal_png(64, 64);
         oversized.resize(MAX_REMOTE_IMAGE_BYTES + 1, 0);
         assert!(validate_remote_raster_bytes(&oversized).is_none());
+    }
+
+    #[test]
+    fn lee_sin_recasts_are_limited_to_three_exact_league_images() {
+        let allowed = |scope: &str, file: &str| {
+            let url = format!("https://raw.communitydragon.org/latest/game/assets/characters/leesin/hud/icons2d/{file}");
+            let (origin, normalized_url) = normalize_remote_image_url(&url).unwrap();
+            live_scope_allows_image(&ProxyRequest {
+                scope: scope.into(),
+                mode: ProxyMode::Fetch,
+                origin,
+                normalized_url,
+            })
+        };
+        for file in ["leesinq2.png", "leesinw2.png", "leesine2.png"] {
+            assert!(allowed(LEAGUE_OF_LEGENDS_ID, file));
+            assert!(!allowed(OSU_ID, file));
+        }
+        for file in ["leesinq1.png", "leesine2.png?a", "other/leesinw2.png"] {
+            assert!(!allowed(LEAGUE_OF_LEGENDS_ID, file));
+        }
     }
 
     #[test]

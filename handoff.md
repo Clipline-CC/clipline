@@ -42,15 +42,23 @@
   It looks for a cooldown transition on a recently pressed slot. For Neeko
   W the player summary selects a profile that detects the purple clone icon
   at activation and ignores redirection orders and the delayed cooldown.
-  Lee Sin W uses the switch to Iron Will for the first cast. The blue
-  cooldown needs another press to count a second cast. Kai'Sa E uses the
-  appearance of a purple buff, confirmed by a later E cooldown. Blocks
-  with late Kai'Sa E or Twitch Q attempts decode up to 1.5 seconds of
-  extra footage. Twitch Q begins when the icon dims and needs a second,
-  darker transition into camouflage. Both spells keep their onset time
+  Kai'Sa E uses the appearance of a purple buff, confirmed by a later
+  E cooldown. Blocks with late Kai'Sa E or Twitch Q attempts decode
+  up to 1.5 seconds of extra footage. Twitch Q begins when the icon dims
+  and needs a second, darker transition into camouflage.
+  Both spells keep their onset time
   and belong to the block where they began. Large HUD scales can put the
   buff row outside the crop. These estimates can miss recasts, charges
   and slots without a clear visual change.
+- Lee Sin uses four seconds of pre-roll to recognize Q/W/E recasts on
+  seeks. A gold border marks the recast window. W also recognizes the
+  Iron Will icon. A brief or missing initial blue wipe can lead directly
+  to Cripple, so allow 650 ms for E. Require another input and cooldown
+  for a second cast. Late W/E recasts need a visible energy spend, which
+  simultaneous regeneration can obscure. Check one extra frame for the
+  energy update without shifting the cast. The player and export share
+  second-stage art from three scoped CommunityDragon URLs. These rules
+  and the Mega Gnar rules are champion-specific.
 - For Viktor E, allow up to three seconds from press to confirmed cooldown
   while aiming. The icon appears at the cooldown, even if aiming began in
   an earlier analysis block. Longer holds can still be missed. A tinted,

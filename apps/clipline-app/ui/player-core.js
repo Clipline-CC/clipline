@@ -1516,7 +1516,8 @@ const PlayerCore = (() => {
     [current, current - 1, current + 1].filter(block => {
       const start = block * CAST_BLOCK_S;
       // Include a little padding beyond the detector's longest press window.
-      const lookback = champion === "viktor" ? 3.05 : champion === "gnar" ? .9 : .6;
+      const lookback = champion === "viktor" ? 3.05 : champion === "gnar" ? .9
+        : champion === "lee sin" || champion === "leesin" ? .7 : .6;
       if (block < 0 || (duration > 0 && start >= duration)) return false;
       let lo = 0, hi = inputs.length;
       while (lo < hi) {
@@ -1536,13 +1537,15 @@ const PlayerCore = (() => {
     const pair = summary?.summoner_spells;
     const spell = summoner && pair?.length === 2 ? pair[action === "d" ? 0 : 1] : null;
     const champion = dataDragonLookupKey(summary?.champion_name);
-    if (champion === "gnar" && input.mega && ["q", "w", "e"].includes(action)) {
-      const key = "gnarbig_" + action;
+    const mega = champion === "gnar" && input.mega === true;
+    const recast = champion === "leesin" && input.recast === true;
+    if ((mega || recast) && ["q", "w", "e"].includes(action)) {
+      const key = mega ? "gnarbig_" + action : "leesin" + action + "2";
       const asset = typeof options?.proxyUrl === "function" ? resolveImageRef(
-        `https://raw.communitydragon.org/latest/game/assets/characters/gnar/hud/icons2d/${key}.png`,
+        `https://raw.communitydragon.org/latest/game/assets/characters/${champion}/hud/icons2d/${key}.png`,
         {sink: "img", allowedHosts: ["raw.communitydragon.org"], proxyUrl: options.proxyUrl},
       ) : "";
-      return {key, label, slotLabel, asset, item, summoner, mega: true};
+      return {key, label, slotLabel, asset, item, summoner, mega, recast};
     }
     const key = item ? String(input.id) : summoner ? summonerSpellAssetKey(spell?.name, spell?.asset_key)
       : spells[champion]?.["qwer".indexOf(action)] || "";

@@ -39,6 +39,12 @@ pub enum LeagueAction {
     MegaW,
     #[serde(skip_deserializing)]
     MegaE,
+    #[serde(skip_deserializing)]
+    RecastQ,
+    #[serde(skip_deserializing)]
+    RecastW,
+    #[serde(skip_deserializing)]
+    RecastE,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
