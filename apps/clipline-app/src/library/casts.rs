@@ -258,10 +258,10 @@ fn decode_block(
         .map_err(|e| e.to_string())?;
     let mut command = Command::new(ffmpeg);
     suppress_console(&mut command);
-    // Allow the half-second press window plus delayed confirmation to
+    // Allow the press window plus delayed confirmation to
     // cross a block boundary. The onset still owns the cast.
     let extra = if profile.delayed_action().is_some_and(|action| {
-        let earliest = end - 0.5 - CONFIRM_FRAMES as f64 / FPS as f64;
+        let earliest = end - profile.lookback(Some(action)) - CONFIRM_FRAMES as f64 / FPS as f64;
         relevant
             .iter()
             .any(|i| i.action == action && i.t_s >= earliest)

@@ -242,7 +242,7 @@ test("Combo burn snapshots every tile before async export", async () => {
 
 test("Rakan Q can be buffered across a block boundary", () => {
   const p = player();
-  const clip = local([press(11.32, "q")]);
+  const clip = local([press(10.90, "q")]);
   clip.markers.player_summary = {champion_name:"Rakan"};
   p.open(clip, 12);
   assert.equal(p.requests[0].block, 1);

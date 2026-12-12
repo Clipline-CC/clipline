@@ -65,7 +65,10 @@
   Ignore the final 100 ms of that window to avoid counting automatic
   expiry. A very late recast can be missed. R uses the gold border at
   activation, since its cooldown can wait until death or the end of the
-  effect. Q allows 800 ms from press to cooldown when buffered during W.
+  effect. Q allows 1.25 s from press to launch when buffered during W.
+  A gray feather after the orange ready icon marks the launch. Confirm
+  with a heal glow or cooldown within 1.5 seconds, including a direct
+  transition to blue. The later heal cannot count the cast again.
 - For Viktor E, allow up to three seconds from press to confirmed cooldown
   while aiming. The icon appears at the cooldown, even if aiming began in
   an earlier analysis block. Longer holds can still be missed. A tinted,

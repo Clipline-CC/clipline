@@ -73,7 +73,7 @@ impl Profile {
     pub(crate) fn lookback(self, action: Option<LeagueAction>) -> f64 {
         match (self, action) {
             (Self::LeeSin, None | Some(LeagueAction::E)) => 0.65, // Tempest to Cripple
-            (Self::Rakan, None | Some(LeagueAction::Q)) => 0.8,   // buffered during W
+            (Self::Rakan, None | Some(LeagueAction::Q)) => 1.25,  // buffered during W
             (Self::Gnar, None | Some(LeagueAction::W)) => 0.85,   // Wallop's slam
             (Self::Viktor, None | Some(LeagueAction::E)) => 3.0,  // drag to aim the laser
             _ => 0.5,
@@ -83,7 +83,7 @@ impl Profile {
     pub(crate) fn delayed_action(self) -> Option<LeagueAction> {
         match self {
             Self::KaiSa => Some(LeagueAction::E),
-            Self::Twitch => Some(LeagueAction::Q),
+            Self::Rakan | Self::Twitch => Some(LeagueAction::Q),
             _ => None,
         }
     }
@@ -452,6 +452,7 @@ impl DelayedCast {
     fn observe(
         &mut self,
         time: f64,
+        profile: Profile,
         onset: bool,
         input: Option<&LeagueInput>,
         confirmed: bool,
@@ -463,18 +464,24 @@ impl DelayedCast {
         {
             self.pending = None;
         }
-        if confirmed {
+        if confirmed && profile != Profile::Rakan {
             return self.pending.take().filter(|p| time - p.t_s >= 0.35);
         }
         if onset && self.pending.is_none() {
-            if let Some(input) = input.filter(|i| time - i.t_s <= 0.5) {
+            if let Some(input) = input.filter(|i| time - i.t_s <= profile.lookback(Some(i.action)))
+            {
                 self.pending = Some(LeagueInput {
                     t_s: time,
                     ..input.clone()
                 });
             }
         }
-        None
+        // A point-blank quill can be confirmed on the launch itself.
+        if confirmed {
+            self.pending.take()
+        } else {
+            None
+        }
     }
 }
 
@@ -585,7 +592,13 @@ impl<'a> Detector<'a> {
                 continue;
             }
             if Some(i) == self.profile.delayed_action().and_then(slot) {
-                let (onset, confirmed) = if self.profile == Profile::Twitch {
+                let (onset, confirmed) = if self.profile == Profile::Rakan {
+                    let (launch, heal_or_cooldown) = layout.quill(rgb, score);
+                    (
+                        self.windup.edge(i, launch),
+                        self.signals[i].edge(i, if heal_or_cooldown { 100 } else { 0 }),
+                    )
+                } else if self.profile == Profile::Twitch {
                     let (dim, hidden) = layout.ambush(rgb);
                     (
                         self.windup.edge(i, if dim { 100 } else { 0 }),
@@ -598,7 +611,10 @@ impl<'a> Detector<'a> {
                     )
                 };
                 let press = if onset { self.latest[i].take() } else { None };
-                if let Some(cast) = self.delayed.observe(time, onset, press, confirmed) {
+                if let Some(cast) =
+                    self.delayed
+                        .observe(time, self.profile, onset, press, confirmed)
+                {
                     if cast.t_s >= self.start && cast.t_s < self.start + f64::from(BLOCK) {
                         self.result.casts.push(cast);
                     }
