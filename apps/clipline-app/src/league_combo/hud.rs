@@ -57,22 +57,13 @@ pub(crate) enum Profile {
 impl Profile {
     // These casts still use the observed cooldown time. Only extend
     // how far back we can pair that edge with a matching input.
-    fn extended_window(self) -> Option<(LeagueAction, f64)> {
-        match self {
-            Self::Gnar => Some((LeagueAction::W, 0.85)), // Wallop's slam
-            Self::Viktor => Some((LeagueAction::E, 3.0)), // drag to aim the laser
-            _ => None,
+    // A block query (None) must include the longest window for the profile.
+    pub(crate) fn lookback(self, action: Option<LeagueAction>) -> f64 {
+        match (self, action) {
+            (Self::Gnar, None | Some(LeagueAction::W)) => 0.85, // Wallop's slam
+            (Self::Viktor, None | Some(LeagueAction::E)) => 3.0, // drag to aim the laser
+            _ => 0.5,
         }
-    }
-
-    pub(crate) fn lookback(self) -> f64 {
-        self.extended_window().map_or(0.5, |(_, seconds)| seconds)
-    }
-
-    fn press_window(self, action: LeagueAction) -> f64 {
-        self.extended_window()
-            .filter(|(slot, _)| *slot == action)
-            .map_or(0.5, |(_, seconds)| seconds)
     }
 
     pub(crate) fn delayed_action(self) -> Option<LeagueAction> {
@@ -575,7 +566,7 @@ impl<'a> Detector<'a> {
                 None
             };
             let Some(input) = input else { continue };
-            if time - input.t_s > self.profile.press_window(input.action)
+            if time - input.t_s > self.profile.lookback(Some(input.action))
                 || time < self.start
                 || time >= self.start + f64::from(BLOCK)
             {

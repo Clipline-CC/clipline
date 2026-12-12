@@ -74,7 +74,7 @@ pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueIn
 
 fn has_candidates(inputs: &[LeagueInput], block: u32, profile: Profile) -> bool {
     let start = f64::from(block * BLOCK);
-    let before = inputs.partition_point(|input| input.t_s < start - profile.lookback());
+    let before = inputs.partition_point(|input| input.t_s < start - profile.lookback(None));
     inputs
         .get(before)
         .is_some_and(|input| input.t_s < start + f64::from(BLOCK) + 0.05)
@@ -110,7 +110,7 @@ fn collect_blocks(
 fn block_inputs(inputs: &[LeagueInput], seek: f64, end: f64, profile: Profile) -> &[LeagueInput] {
     // A negative timestamp in an editable trim can precede a visible cast.
     // Keep the candidate even when the decoder cannot seek before frame zero.
-    let first = inputs.partition_point(|input| input.t_s < seek - profile.lookback());
+    let first = inputs.partition_point(|input| input.t_s < seek - profile.lookback(None));
     let after = inputs.partition_point(|input| input.t_s < end + 0.05);
     &inputs[first..after]
 }
