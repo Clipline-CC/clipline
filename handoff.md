@@ -4,6 +4,20 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-13) Stable hotfix 1.1.2 published
+
+- [Stable 1.1.2](https://github.com/Clipline-CC/clipline/releases/tag/v1.1.2) became GitHub's latest release at 21:17 UTC.
+  Tag `v1.1.2` points to `dccf1c01ab1db1e566b16f9f1116cf110b49baad` on main (#399).
+  GitHub reported a tag creation rule bypass on the normal push. No forced update or rule change was needed.
+- #397 fixed the first-run save failure on Stable. Users stuck in setup need to run the installer manually.
+  #396 brought the same fix to develop. The rolling Nightly stays on 1.1.1 at `1617601e` and still has the bug.
+  Choose 1.1.3 or higher for the next Nightly. League combo support and dependency upgrades stayed on develop.
+- [Stable run 49158420270](https://github.com/Clipline-CC/clipline/actions/runs/49158420270) passed after Dain approved signing.
+  Both install checks passed. All seven asset hashes and both public updater manifests matched the staged release.
+  Both timestamped Authenticode signatures and updater signatures verified. Altered data failed verification.
+- Use the [Stable hotfix runbook](docs/release-updates.md#stable-hotfixes) for future targeted fixes.
+  This merge carries the release version, WebView2 review dates and process into develop while preserving its dependency versions.
+
 ## Checkpoint (2026-12-12) Nightly 1.1.1 published
 
 - [Nightly 1.1.1](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped the League combo strip (#393) after release preparation in #394.
