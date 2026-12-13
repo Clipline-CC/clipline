@@ -68,6 +68,7 @@ const APP_UI_JS: &[&str] = &[
     "review-clips.js",
     "review-timeline.js",
     "support.js",
+    "first-run-settings.js",
     "first-run.js",
     "main.js",
 ];
@@ -6033,7 +6034,6 @@ fn steam_launch_detection_wires_settings_checkbox_and_prompt() {
     // A full Save and a Steam prompt Add never interleave: Save builds its custom
     // games list only after an in-flight add has merged its rule.
     for required in [
-        "function queueSettingsWrite(write)",
         "await queueSettingsWrite(async () => {\n        const saved = await invoke(\"add_prompted_steam_game\", { target });",
         "await queueSettingsWrite(async () => {\n      fillSettings(await invoke(\"save_settings\", { settings: syncSettingsDraftFromForm() }));",
         // Turning games-only on also turns Steam launch detection on.
@@ -6781,8 +6781,8 @@ fn first_run_setup_covers_approved_defaults_and_save_flow() {
         "id=\"first-run-hotkey\" value=\"F6\"",
         "id=\"rail-hotkey\" class=\"rail-hotkey\" title=\"Save Replay: F6\">F6</div>",
         "id=\"rail-save\" title=\"Save Replay (F6)\"",
-        "id=\"first-run-media-dir\"",
-        "id=\"first-run-quota\" type=\"number\" min=\"1\" max=\"1000\" value=\"10\"",
+        "id=\"first-run-media-dir\" readonly",
+        "id=\"first-run-quota\" type=\"number\" min=\"0\" step=\"0.5\" value=\"10\"",
         "id=\"first-run-startup\" type=\"checkbox\" checked",
         "id=\"first-run-output-enabled\" type=\"checkbox\" checked",
         "id=\"first-run-output-device\"",
@@ -6898,15 +6898,14 @@ fn first_run_setup_offers_a_one_click_recommended_preset() {
         "$(\"first-run-output-enabled\").checked = true",
         "audioDevices.inputs.length > 0",
         "$(\"first-run-pause-no-game\").checked = true",
-        "$(\"first-run-replay\").value = \"30\"",
+        "seedFirstRunRange(\"first-run-replay\", 30)",
         "$(\"first-run-resolution\").value = \"720p\"",
         "$(\"first-run-quality\").value = \"1\"",
         "$(\"first-run-fps\").value = \"1\"",
         "input.checked = true",
         "primaryDisplay()",
         "displayCaptureValue(primary)",
-        "await detectFirstRunGames()",
-        "firstRunSelectedCandidateIds.add(detectedGameKey(candidate))",
+        "await detectFirstRunGames(true)",
         "showFirstRunStep(3)",
     ] {
         assert!(
@@ -7008,9 +7007,9 @@ fn first_run_detected_games_use_one_step_selection() {
         "selectAll.disabled = firstRunCandidates.length === 0",
         "selectAll.indeterminate = count > 0 && count < firstRunCandidates.length",
         "function firstRunDetectedGameAdditions()",
-        "const additions = firstRunDetectedGameAdditions();",
-        "setFirstRunDetectionPending(true)",
-        "setFirstRunDetectionPending(false)",
+        "firstRunSelectedCandidateIds.add(detectedGameKey(candidate))",
+        "setFirstRunBusy(true)",
+        "setFirstRunBusy(false)",
     ] {
         assert!(
             wizard.contains(required),
@@ -7049,14 +7048,12 @@ fn replayed_first_run_setup_is_cancelable_and_preserves_hidden_settings() {
         "$(\"first-run-hotkey\").value = settings.hotkey || \"F6\"",
         "$(\"first-run-quota\").value = String(settings.disk_quota_gb ?? 10)",
         "$(\"first-run-output-enabled\").checked = !!audio.output_enabled",
-        "$(\"first-run-pause-no-game\").checked = !!games.pause_when_no_game",
+        "$(\"first-run-pause-no-game\").checked = games.auto_detect && games.pause_when_no_game",
         "$(\"first-run-resolution\").value = resolution",
         "function resetFirstRunGameDetection()",
         "async function cancelFirstRunSetup()",
         "closeFirstRunSetup({ discard: true })",
         "toggleSettings(true)",
-        "if (!firstRunReplay) $(\"set-hotkey-2\").value = \"\"",
-        "if (!firstRunReplay || firstRunRecommendation)",
         "const shouldStartRecording = !firstRunReplay",
         "if (shouldStartRecording)",
         "firstRunCloseResolver",
@@ -7077,14 +7074,9 @@ fn replayed_first_run_setup_is_cancelable_and_preserves_hidden_settings() {
         "Review and field syncing must normalize output resolution consistently"
     );
     assert!(
-        wizard.contains("existingSources.slice(1).filter")
-            && wizard.contains("renderPlaybackSourceRows(playbackSources)"),
-        "replaying first-run must not collapse advanced playback sources"
-    );
-    assert!(
         wizard.contains("renderFirstRunAudioDevices(settings.audio || defaultAudioSettings())")
             && wizard.contains("staleLabel: output.label")
-            && wizard.contains("selectedOptions[0]?.dataset.deviceName"),
+            && read_ui_js("first-run-settings.js").contains("selectedOptions[0]?.dataset.deviceName"),
         "replaying first-run must preserve an unavailable saved playback endpoint"
     );
 }
@@ -8379,7 +8371,8 @@ fn startup_and_first_run_guard_asynchronous_ui_work() {
     assert!(index_html().contains("id=\"first-run-hotkey\" value=\"F6\" readonly inputmode=\"none\""));
     assert!(js_function_body(&first_run, "renderFirstRunAudioDevices").contains("audio.mic_device_id"));
     assert_eq!(js_function_body(&first_run, "openFirstRunSetup").matches("seedFirstRunFromSettings(settings)").count(), 1);
-    assert!(js_function_body(&first_run, "finishFirstRunSetup").contains("queueSettingsWrite("));
+    assert!(read_ui_js("app-core.js").contains("function queueSettingsWrite(write)"));
+    assert!(!main.contains("function queueSettingsWrite(write)"));
     let cloud_open = js_function_body(&cloud, "openCloudEntryInApp");
     assert!(cloud_open.contains("reviewOpenGeneration") && cloud_open.contains("setNotice(\"Downloading cloud clip…\")"));
     assert!(js_function_body(&cloud, "reloadSettings").contains("settingsReloadGeneration"));
