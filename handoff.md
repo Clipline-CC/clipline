@@ -6,9 +6,16 @@
 
 ## Checkpoint (2026-12-13) League ability rules
 
+- Vi Q uses `Release4`. New recordings nominate the action on key-up before the four-second timeout.
+  A fresh blue cooldown must still confirm the candidate. Old recordings lack release timing.
+  Galio W uses experimental `AutoCharge2`. A tracked gold border ending after a hold timestamps release.
+  Short taps can go straight to cooldown. Verify the border and interrupted casts in a fresh Galio recording.
+  Four older Vi sequences showed the blue transition with simulated release times. Neither rule proves a hit.
+  Playback gets the candidate lookback from the same roster as background analysis and burn-in.
 - With the local `target/league-wiki/league-ability-data.json` snapshot, run `node scripts/league-ability-editor.cjs --review`
   to generate `target/league-ability-review.html` and `target/league-wiki/ability-review.{csv,json}`.
-  The snapshot must match the roster hash. These local files are untracked and a full Cargo clean removes them.
+  Snapshot champion and slot identities must match the roster. Assignment edits can reuse the same evidence.
+  These local files are untracked and a full Cargo clean removes them.
   The review worksheet keeps its own draft, preserves existing rules and prefills only high-confidence suggestions.
   Family labels describe mechanics. Verify HUD behavior in footage before promoting a suggestion, especially for charges
   that cancel on timeout but still go on cooldown. Run `node --test scripts/classify-league-abilities.test.cjs` for the classifier.

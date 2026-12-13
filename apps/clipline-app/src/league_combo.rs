@@ -15,9 +15,19 @@ pub(crate) struct Sample {
 }
 
 #[derive(Default)]
-struct Combo { previous: Option<Sample>, chatting: bool }
+struct Combo {
+    previous: Option<Sample>,
+    chatting: bool,
+    profile: hud::Profile,
+    charging: Vec<(Key, LeagueInput)>,
+}
 
 impl Combo {
+    fn reset_edges(&mut self) {
+        self.charging.clear();
+        self.previous = None;
+    }
+
     fn update(
         &mut self,
         sample: Option<Sample>,
@@ -27,13 +37,23 @@ impl Combo {
         mut emit: impl FnMut(LeagueInput),
     ) -> &'static str {
         let prev = std::mem::replace(&mut self.previous, sample);
-        let Some(now) = &self.previous else { return "focus" };
+        let Some(now) = &self.previous else { self.charging.clear(); return "focus" };
         if now.escape { self.chatting = false; }
         else if now.slash { self.chatting = true; }
         else if now.enter && !prev.as_ref().is_some_and(|s| s.enter) { self.chatting = !self.chatting; }
-        if self.chatting { return "chat"; }
+        if self.chatting || now.system || now.escape || now.enter {
+            self.charging.clear();
+            return if self.chatting { "chat" } else { "ready" };
+        }
         let Some(last) = prev else { return "ready" };
-        if now.system || now.escape || now.enter { return "ready"; }
+        // The stored timestamp is the release candidate. A timeout can show a
+        // full cooldown without firing, so discard it even if the key comes up.
+        self.charging.retain(|(key, input)| {
+            if t_s >= input.t_s + 4.0 { return false; }
+            if now.held.contains(key) { return true; }
+            emit(LeagueInput { t_s, ..input.clone() });
+            false
+        });
         for &(shortcut, slot) in &bindings.0 {
             if shortcut.modifiers != now.modifiers || !now.held.contains(&shortcut.key) || last.held.contains(&shortcut.key) {
                 continue;
@@ -45,7 +65,12 @@ impl Combo {
                     LeagueAction::Item { slot: s, id: item.id }
                 }
             };
-            emit(LeagueInput { t_s, action, binding: shortcut.label() });
+            let input = LeagueInput { t_s, action, binding: shortcut.label() };
+            if self.profile.release_only(action) {
+                self.charging.push((shortcut.key, input));
+            } else {
+                emit(input);
+            }
         }
         "ready"
     }
@@ -150,10 +175,12 @@ mod sampler {
             loop {
                 match updates.try_recv() {
                     Ok(Some(next)) => {
-                        if profiles.refresh() || live.as_ref().is_none_or(|p| p.champion != next.champion) {
+                        let changed = live.as_ref().is_none_or(|p| p.champion != next.champion);
+                        if profiles.refresh() || changed {
                             let resolved = Bindings::resolve(profiles.profile(), &next.champion, &manual);
-                            if bindings != resolved {
-                                combo.previous = None;
+                            if changed || bindings != resolved {
+                                combo.reset_edges();
+                                combo.profile = hud::Profile::champion(&next.champion);
                                 bindings = resolved;
                                 keys.clear();
                                 for (s, _) in &bindings.0 { if !keys.contains(&s.key) { keys.push(s.key); } }
@@ -169,7 +196,7 @@ mod sampler {
             }
             let next = match live.as_ref() {
                 None => "waiting",
-                Some(d) if d.updated.elapsed() >= MAX_AGE => { combo.previous = None; "stale" }
+                Some(d) if d.updated.elapsed() >= MAX_AGE => { combo.reset_edges(); "stale" }
                 Some(_) if keys.is_empty() => "unbound",
                 Some(d) => {
                     let snap = sample(&keys);
@@ -259,6 +286,42 @@ mod tests {
     use clipline_lol::bindings::Profile;
 
     fn press(k: u8) -> Sample { Sample { held: vec![Key::Character(k)], ..Default::default() } }
+
+    fn vi<const N: usize>(samples: [(f64, Option<Sample>); N]) -> Vec<LeagueInput> {
+        let mut combo = Combo { profile: hud::Profile::champion("Vi"), ..Default::default() };
+        let bindings = Bindings::resolve(&Profile::ini("[GameEvents]\nevtCastSpell1=[q],[Button 4]").unwrap(), "Vi", &Default::default());
+        let mut inputs = vec![];
+        for (time, sample) in samples {
+            combo.update(sample, &bindings, &[], time, |i| inputs.push(i));
+        }
+        inputs
+    }
+
+    #[test]
+    fn charged_release_preserves_the_binding_and_intervening_spells() {
+        let mouse = || Some(Sample { held: vec![Key::Mouse(4)], ..Default::default() });
+        let mut both = press(b'E');
+        both.held.push(Key::Mouse(4));
+        let inputs = vi([(0., Some(Sample::default())), (0.1, mouse()), (0.5, Some(both)), (1., mouse()), (1.4, Some(Sample::default()))]);
+        let actual: Vec<_> = inputs.iter().map(|i| (i.t_s, i.action, i.binding.as_str())).collect();
+        assert_eq!(actual, [(0.5, LeagueAction::E, "E"), (1.4, LeagueAction::Q, "M4")]);
+    }
+
+    #[test]
+    fn manual_charge_timeout_cannot_nominate_a_cast() {
+        let taps = vi([(0., Some(Sample::default())), (1., Some(press(b'Q'))), (5., Some(Sample::default())),
+                       (6., Some(press(b'Q'))), (6.04, Some(Sample::default()))]);
+        assert_eq!(taps.len(), 1);
+        assert_eq!(taps[0].t_s, 6.04);
+    }
+
+    #[test]
+    fn losing_focus_or_entering_chat_drops_a_pending_charge() {
+        for gap in [None, Some(Sample { enter: true, ..Default::default() }), Some(Sample { system: true, ..Default::default() })] {
+            assert!(vi([(0., Some(Sample::default())), (0.1, Some(press(b'Q'))), (0.3, gap),
+                         (0.4, Some(Sample::default()))]).is_empty());
+        }
+    }
 
     #[test]
     fn edges_chat_modifiers_alternates_and_items() {

@@ -846,6 +846,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
         clip._pluginDetailLoaded = true;
         if (detail) {
           if (detail.markers) clip.markers = detail.markers;
+          clip.combo_lookback_s = detail.combo_lookback_s;
           if (typeof LeagueCombo !== "undefined") LeagueCombo.update(clip, detail.combo_blocks);
           clip.plugin_data_v1 = detail.plugin_data_v1 || null;
           cachedReviewTimelineData = null;

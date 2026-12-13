@@ -2,6 +2,55 @@ use super::*;
 use Rule::*;
 
 #[test]
+fn vi_release_requires_a_new_cooldown() {
+    let p = Profile::champion("Vi");
+    let keys = [press(0.9, Q), press(1.3, Q)];
+    assert!(run_scores(p, 0, &keys, &[(0, 30, 90)]).is_empty());
+    assert_eq!(run_scores(p, 0, &keys, &[(0, 60, 120)]), [press(1., Q)]);
+}
+
+#[test]
+fn galio_charge_fires_when_gold_ends_even_if_cooldown_started_earlier() {
+    let base = rail(57);
+    let mut charging = base.clone();
+    paint_border(&mut charging, 57, 1, 4);
+    paint_slot(&mut charging, 57, 1, BLUE, None);
+    let p = Profile::champion("Galio");
+    for frames in [30, 120] {
+        let keys = [press(0.15, W), press(0.3, W)];
+        let phases = [(12, &base[..]), (frames, &charging), (1, &base), (2, &charging), (6, &base)];
+        let casts = run_phases(p, 0, &keys, &phases).casts;
+        assert_eq!(casts, [press((15 + frames) as f64 / FPS as f64, W)]);
+    }
+}
+
+#[test]
+fn auto_charge_needs_a_visual_end_and_a_matching_input() {
+    let base = rail(57);
+    let mut gold = base.clone();
+    paint_border(&mut gold, 57, 1, 4);
+    let p = Profile::champion("Galio");
+    let phases = [(12, &base[..]), (180, &gold), (12, &base)];
+    assert!(run_phases(p, 0, &[press(0.1, W)], &phases).casts.is_empty());
+    assert!(run_phases(p, 0, &[press(1., W)], &phases[..2]).casts.is_empty());
+}
+
+#[test]
+fn auto_charge_can_cross_a_block_boundary_once() {
+    let base = rail(57);
+    let mut gold = base.clone();
+    paint_border(&mut gold, 57, 1, 4);
+    let p = Profile::champion("Galio");
+    let keys = [press(10.4, W)];
+    for block in [0, 1] {
+        let ready = ((10.5 - p.seek(f64::from(block * BLOCK))) * FPS as f64) as usize;
+        let phases = [(ready, &base[..]), (120, &gold), (6, &base)];
+        let casts = run_phases(p, block, &keys, &phases).casts;
+        assert_eq!(casts, if block == 0 { vec![] } else { vec![press(12.5, W)] });
+    }
+}
+
+#[test]
 fn duration_and_standard_can_share_a_frame_without_double_counting() {
     let profile = Profile([Duration, Standard, Duration, Standard]);
     let ready = rail(57);

@@ -13,6 +13,8 @@ pub(super) enum Rule {
     Empowered,
     Delayed,
     Transformation,
+    Release4,
+    AutoCharge2,
     // Variants with specific visual evidence or dedicated artwork.
     GreenRecast,
     LeeRecast,
@@ -39,6 +41,7 @@ impl Rule {
             Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
             Self::Aim => 3.0,
+            Self::AutoCharge2 => 2.75,
             _ => 0.5,
         }
     }
@@ -124,12 +127,17 @@ impl Profile {
         slot(action).is_some_and(|i| self.rule(i).delayed())
     }
 
+    pub(crate) fn release_only(self, action: LeagueAction) -> bool {
+        slot(action).is_some_and(|i| self.rule(i) == Rule::Release4)
+    }
+
     pub(crate) fn seek(self, start: f64) -> f64 {
         let seconds = self
             .0
             .iter()
             .map(|&r| match r {
                 Rule::LeeRecast => 4,
+                Rule::AutoCharge2 => 3,
                 _ => r.recast_seconds().unwrap_or(1),
             })
             .max()

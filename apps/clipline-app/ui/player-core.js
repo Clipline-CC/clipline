@@ -1504,10 +1504,10 @@ const PlayerCore = (() => {
   const CAST_BLOCK_S = 12;
   const comboCastBlock = t => Math.floor(Math.max(0, t) / CAST_BLOCK_S);
 
-  const comboCastWindow = (inputs, current, duration, champ = "") =>
+  const comboCastWindow = (inputs, current, duration, lookback = .5) =>
     [current, current - 1, current + 1].filter(block => {
       const start = block * CAST_BLOCK_S;
-      const lb = champ === "viktor" ? 3.05 : champ === "gnar" ? .9 : champ === "rakan" ? 1.3 : (champ === "lee sin" || champ === "leesin") ? .7 : .6;
+      const lb = Math.max(.6, lookback + .05);
       if (block < 0 || (duration > 0 && start >= duration)) return false;
       let lo = 0, hi = inputs.length;
       while (lo < hi) { const m = (lo + hi) >>> 1; if (inputs[m].t_s < start - lb) lo = m + 1; else hi = m; }

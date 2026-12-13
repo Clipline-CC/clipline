@@ -19,6 +19,8 @@ function editor(source, cards) {
     Empowered: ["Empowered", "The icon turns dim gray while the next attack is armed. Needs a visible mana bar."],
     Delayed: ["Delayed", "The icon dims and cooldown follows within 1.5 seconds. Count the initial change."],
     Transformation: ["Transformation", "At least two ability icons swap colors together. Uses the original spell artwork."],
+    Release4: ["Release · 4s", "Record release before a four-second timeout. Require a fresh blue cooldown, like Vi Q."],
+    AutoCharge2: ["Auto charge · 2s", "Follow the gold border until it ends, including automatic release after two seconds. Experimental for Galio W."],
   };
   const presets = {
     Mega: "Mega form", LeeRecast: "Energy recast", GreenRecast: "Green recast", BuffDelay: "Buff delay",

@@ -25,6 +25,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
 }
 
 mod rules;
+mod charge;
 pub(crate) use rules::Profile;
 use rules::Rule;
 
@@ -339,6 +340,7 @@ struct Trackers {
 
 #[derive(Default)]
 struct Spell {
+    charge: charge::AutoCharge,
     pulse: Pulse,
     buffs: [[Signal; 6]; 3],
     windup: Signal,
@@ -463,6 +465,13 @@ impl<'a> Detector<'a> {
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] { continue; }
             let rule = self.profile.rule(i);
+            if rule == Rule::AutoCharge2 {
+                let cooldown = self.t.signals[i].edge(i, score);
+                let gold = l.control_border(rgb, i);
+                let cast = self.t.spells[i].charge.observe(time, gold, cooldown, &mut self.latest[i]);
+                if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
+                continue;
+            }
             if rule.delayed() {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {

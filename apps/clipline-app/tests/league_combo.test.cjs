@@ -21,6 +21,15 @@ test("every spell key has exactly one editable Q/W/E/R row, including champion a
 const scripts = ["presentation-core.js", "player-core.js", "league-combo.js", "review-clips.js"]
   .map(ui).join("\n") + "\nthis.combo = LeagueCombo; this.core = PlayerCore;";
 const tick = () => new Promise(r => setImmediate(r));
+test("a charge beginning before the block still schedules its release block", () => {
+  const p = player();
+  const clip = local([press(9.6, "w")], "charge.mp4", "Galio");
+  clip.combo_lookback_s = 2.75;
+  p.open({path: clip.path, has_combo: true}, 12.25);
+  p.update(clip, {0: {calibrated: true, casts: []}, 1: {calibrated: true, casts: [press(12.1, "w")]}});
+  assert.deepEqual(p.visible(), ["W"]);
+  assert.equal(p.requests.length, 0);
+});
 const press = (t_s, action = "q") => ({t_s, action});
 const local = (inputs, p = "local.mp4", champ = "") => ({
   path: p, duration_s: 120,

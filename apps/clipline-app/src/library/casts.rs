@@ -79,7 +79,7 @@ fn parse_inputs(m: ClipMarkers) -> Result<(Vec<LeagueInput>, Profile), String> {
     Ok((m.league_inputs, p))
 }
 
-fn profile_for(m: &ClipMarkers) -> Profile {
+pub(super) fn profile_for(m: &ClipMarkers) -> Profile {
     Profile::champion(m.player_summary.as_ref().map_or("", |p| &p.champion_name))
 }
 
@@ -536,6 +536,25 @@ mod tests {
     use clipline_test_utils::TestDir;
 
     fn press(action: LeagueAction, t_s: f64) -> LeagueInput { LeagueInput { t_s, action, binding: "Shift+Q".into() } }
+
+    #[test]
+    fn auto_charge_end_survives_idle_tail_and_checkpoint_reload() {
+        let dir = TestDir::new("combo", "casts");
+        let clip = dir.path().join("game.mp4");
+        std::fs::write(&clip, b"fixture").unwrap();
+        let profile = Profile::champion("Galio");
+        let keys = [press(W, 10.4)];
+        assert_eq!(candidates(&keys, profile), [0, 1]);
+        let seek = profile.seek(12.);
+        let (limit, _) = frame_limits(seek, 24., &keys, profile);
+        assert!(limit >= ((12.5 - seek) * FPS as f64) as usize + 2);
+        let cast = press(W, 12.5);
+        let mut saved = Snapshot::open_in(dir.path(), &clip, &keys, profile).unwrap();
+        saved.save(1, &Analysis { calibrated: true, casts: vec![cast.clone()] }).unwrap();
+        let reopened = Snapshot::open_in(dir.path(), &clip, &keys, profile).unwrap();
+        assert_eq!(reopened.get(1).unwrap().casts, [cast]);
+        assert!(Snapshot::open_in(dir.path(), &clip, &keys, Profile::default()).unwrap().get(1).is_none());
+    }
 
     #[test]
     fn worker_allows_priority_and_status_updates_during_analysis() {
