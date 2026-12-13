@@ -197,3 +197,62 @@ test("seek drops queued work and stale results never paint at the new playhead",
   assert.deepEqual(p.visible(), []);
   assert.deepEqual(p.requests.map(r => r.block), [0,5]);
 });
+
+for (const retry of ["toggle", "seek"]) {
+  test(`failed playhead retries once on ${retry} without a per-frame loop`, async () => {
+    const p = player();
+    p.open(local([press(1)]), 1.2);
+    p.requests[0].reject(new Error("temporary"));
+    await tick();
+    p.seek(1.3);
+    assert.equal(p.requests.length, 1);
+    if (retry === "toggle") {
+      p.mode.change(false);
+      p.mode.change(true);
+    } else {
+      p.seek(61);
+      p.seek(1.3);
+    }
+    assert.equal(p.requests.length, 2);
+    assert.equal(p.mode.ariaBusy, "true");
+    await p.finish(1, [press(1.1)]);
+    assert.deepEqual(p.visible(), ["Q"]);
+    assert.equal(p.$("combo-status").textContent, "");
+  });
+}
+
+test("failed prefetch stays quiet and retries when the playhead enters its block", async () => {
+  const p = player();
+  p.open(local([press(13)]));
+  p.requests[0].reject(new Error("private"));
+  await tick();
+  assert.equal(p.$("combo-status").textContent, "");
+  p.seek(13.5);
+  assert.deepEqual(p.requests.map(r => r.block), [1, 1]);
+  assert.equal(p.mode.ariaBusy, "true");
+  await p.finish(1, [press(13.1)]);
+  assert.deepEqual(p.visible(), ["Q"]);
+});
+
+test("re-enabling retries failed carry without decoding the good playhead again", async () => {
+  const p = player();
+  p.open(local([press(11.7), press(12.1, "w")]), 12.4);
+  await p.finish(0, [press(12.3, "w")]);
+  p.requests[1].reject(new Error("temporary"));
+  await tick();
+  p.mode.change(false);
+  p.mode.change(true);
+  assert.deepEqual(p.requests.map(r => r.block), [1, 0, 0]);
+  await p.finish(2, [press(11.9)]);
+  assert.deepEqual(p.visible(), ["Q", "W"]);
+});
+
+test("unclear HUD results stay cached when Combo is re-enabled", async () => {
+  const p = player();
+  p.open(local([press(1)]), 1.2);
+  await p.finish(0, [], false);
+  p.mode.change(false);
+  p.mode.change(true);
+  assert.equal(p.requests.length, 1);
+  assert.deepEqual(p.visible(), []);
+});

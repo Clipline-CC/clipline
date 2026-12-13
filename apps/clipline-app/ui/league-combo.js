@@ -88,7 +88,7 @@ const LeagueCombo = (() => {
       const result = await invoke("league_casts", {path: state.path, block});
       if (active?.cache === state.cache) remember(state, block, result);
     } catch {
-      if (active?.cache === state.cache) state.cache.set(block, {casts: [], warning: "Analysis failed"});
+      if (active?.cache === state.cache) state.cache.set(block, {casts: [], warning: "Analysis failed", retry: true});
     } finally {
       analyzing = false;
       if (active && show.checked) { syncWindow(active); paint(active.time); }
@@ -113,6 +113,8 @@ const LeagueCombo = (() => {
     if (!show.checked) { strip.hidden = true; return; }
     const block = PlayerCore.comboCastBlock(time);
     if (active.block !== block) {
+      // Retry a failed decode on re-entry or re-enable, never on each video frame.
+      if (active.cache.get(block)?.retry) active.cache.delete(block);
       active.block = block;
       active.wanted = PlayerCore.comboCastWindow(active.inputs, block, active.duration, active.champion);
       syncWindow(active);
@@ -209,7 +211,17 @@ const LeagueCombo = (() => {
     };
   }
 
-  show.addEventListener("change", () => { if (!active) return; burn.checked = false; syncControls(); active.block = null; paint(reviewPlayheadTime()); });
+  show.addEventListener("change", () => {
+    if (!active) return;
+    burn.checked = false;
+    if (show.checked) {
+      // Include failed prefetched blocks that may carry icons across a cut.
+      for (const [block, entry] of active.cache) if (entry.retry) active.cache.delete(block);
+    }
+    syncControls();
+    active.block = null;
+    paint(reviewPlayheadTime());
+  });
   video.addEventListener("loadedmetadata", position);
   new ResizeObserver(position).observe(video);
   return {open, update: (c, s) => open(c, reviewPlayheadTime(), true, s), paint, selection, progress, setCorner};
