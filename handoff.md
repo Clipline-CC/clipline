@@ -4,6 +4,18 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-13) Nightly 1.1.3 published
+
+- [Nightly 1.1.3](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 23:45 UTC.
+  Both `nightly-v1.1.3` and the rolling tag pointed to `70e19124f06d551fa8ba175458bee82adb05a01d`
+  (#402). GitHub reported a tag creation rule bypass on the normal version tag push.
+- Includes the first-run save fix (#396) and League ability rules (#401). Stable remains 1.1.2.
+- [Run 49177792460](https://github.com/Clipline-CC/clipline/actions/runs/49177792460) passed after Dain approved signing.
+  Both installer checks passed. All seven public files and both updater manifests matched the signed build.
+  Both timestamped Authenticode signatures verified. Updater signatures passed and rejected modified bytes.
+- WebView2 159.0.4402.55 remains due for review January 12. H.264, AV1 and HEVC samples with Opus
+  played to completion in the isolated runtime. Clipline's probe enabled H.264 and AV1 only.
+
 ## Checkpoint (2026-12-13) League ability rules
 
 - Manual charges nominate one candidate on key-up before the configured deadline. Pyke Q and Xerath Q use 3s,
