@@ -25,7 +25,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Profile { Standard, Neeko, LeeSin, Rakan, KaiSa, Twitch, Gnar, Viktor }
+pub(crate) enum Profile { Standard, Neeko, LeeSin, Rakan, KaiSa, Twitch, Gnar, Viktor, Blitzcrank }
 
 impl Profile {
     pub(crate) fn seek(self, start: f64) -> f64 {
@@ -168,7 +168,33 @@ impl Layout {
         green * 3 >= area
     }
 
+    fn power_fist_armed(self, rgb: &[u8]) -> bool {
+        // Power Fist dims to warm gray before the hit. Reject the bright ready
+        // icon, red CC cross and blue cooldown by their mean color.
+        let (mut r, mut g, mut b, mut white) = (0, 0, 0, 0);
+        let (dx, dy) = CENTERS[2];
+        let area = self.scan_box(rgb, dx, dy, 7, |_, _, [red, green, blue]| {
+            r += red;
+            g += green;
+            b += blue;
+            white += i32::from(red.min(green).min(blue) > 120);
+        }) as i32;
+        let (r, g, b) = (r / area, g / area, b / area);
+        // The last fraction of cooldown can be equally dark but still has white digits.
+        if white * 20 >= area || !(32..=58).contains(&g) || !(0..=24).contains(&(r - g)) || b > g + 12 {
+            return false;
+        }
+        // Death also dims E but immediately empties the mana bar.
+        (-88..=-75).any(|dx| {
+            let (x, y) = self.center(dx, 8);
+            let [r, g, b] = pixel(rgb, x, y);
+            b > 80 && b > g + 30 && b > r + 55
+        })
+    }
+
     fn activation(self, rgb: &[u8], index: usize, profile: Profile) -> u8 {
+        // Share one edge with the cooldown so even an immediate hit counts once.
+        if profile == Profile::Blitzcrank && index == 2 && self.power_fist_armed(rgb) { return 100; }
         if profile == Profile::Rakan && index == 3 { return if self.control_border(rgb, index) { 100 } else { 0 }; }
         let (dx, dy) = CENTERS[index];
         let ((x, y), r_units) = (self.center(dx, dy), match index { 0..=3 => 7, 4..=5 => 6, _ => 5 });
@@ -530,6 +556,48 @@ mod tests {
         let mut gd = Detector::new(1, &g_keys, Profile::Gnar);
         for f in 0..63 { let mut s = [0; SLOTS]; if f >= 60 { s[..2].fill(80); } gd.step(f, Some(Layout::from_top(57)), s, &gnar_rgb); }
         assert_eq!(gd.finish().casts, [press(12.0, MegaW), press(12.0, MegaQ)]);
+    }
+
+    #[test]
+    fn blitz_e_uses_arming_time_once_even_if_spammed_through_the_hit() {
+        for top in [57, 65] {
+            let ready = rail(top);
+            let mut armed = ready.clone();
+            paint_slot(&mut armed, top, 2, [54, 47, 48], None);
+            for dx in -88..=-55 {
+                let (x, y) = Layout::from_top(top).center(dx, 8);
+                armed[(y * WIDTH + x) * 3..][..3].copy_from_slice(&BLUE);
+            }
+            let mut hit = armed.clone();
+            paint_slot(&mut hit, top, 2, BLUE, None);
+            let keys = [press(0.1, E), press(0.3, E), press(1.1, E)];
+            let phases = [(12, &ready[..]), (60, &armed[..]), (10, &hit[..])];
+            assert_eq!(run_phases(Profile::Blitzcrank, 0, &keys, &phases).casts, [press(0.2, E)]);
+            assert_eq!(run_phases(Profile::Standard, 0, &keys, &phases).casts, [press(1.2, E)]);
+        }
+    }
+
+    #[test]
+    fn blitz_e_rejects_decimal_countdown_on_a_dark_icon() {
+        let ready = rail(57);
+        let mut countdown = ready.clone();
+        paint_slot(&mut countdown, 57, 2, [54, 47, 48], None);
+        paint_slot(&mut countdown, 57, 2, [190; 3], Some(1));
+        let (x, y) = Layout::from_top(57).center(-85, 8);
+        countdown[(y * WIDTH + x) * 3..][..3].copy_from_slice(&BLUE);
+        let phases = [(12, &ready[..]), (10, &countdown[..]), (12, &ready[..])];
+        assert!(run_phases(Profile::Blitzcrank, 0, &[press(0.1, E)], &phases).casts.is_empty());
+    }
+
+    #[test]
+    fn blitz_e_ignores_death_dimming_and_still_accepts_an_instant_hit() {
+        let ready = rail(57);
+        let mut dim = ready.clone();
+        paint_slot(&mut dim, 57, 2, [54, 47, 48], None);
+        let mut hit = ready.clone();
+        paint_slot(&mut hit, 57, 2, BLUE, None);
+        let phases = [(12, &ready[..]), (30, &dim[..]), (12, &ready[..]), (5, &hit[..])];
+        assert_eq!(run_phases(Profile::Blitzcrank, 0, &[press(0.1, E), press(0.8, E)], &phases).casts, [press(0.9, E)]);
     }
 
     #[test]
