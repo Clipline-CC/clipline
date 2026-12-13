@@ -71,9 +71,13 @@ function firstRunGameOptions() {
   const games = currentSettings.games;
   const pause = $("first-run-pause-no-game").checked;
   const turningOn = pause && !(games.auto_detect && games.pause_when_no_game);
+  // The wizard shows pause as off while detection is disabled. Keep the
+  // saved preference for later unless the user chose a new setting.
+  const keepInactivePause = firstRunReplay && !games.auto_detect
+    && !firstRunPauseEdited && !firstRunRecommendation;
   return {
     auto_detect: !firstRunReplay || turningOn || games.auto_detect,
-    pause_when_no_game: pause,
+    pause_when_no_game: pause || (keepInactivePause && games.pause_when_no_game),
     auto_detect_steam_launches: turningOn || games.auto_detect_steam_launches,
   };
 }
