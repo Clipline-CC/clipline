@@ -2,10 +2,11 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const root = path.join(__dirname, "..");
-const csv = fs.readFileSync(path.join(root, "apps/clipline-app/league-abilities.csv"), "utf8").trim();
-const out = path.join(root, "target/league-ability-editor.html");
+const csv = fs.readFileSync(path.join(root, "apps/clipline-app/league-abilities.csv"), "utf8");
+const review = process.argv.includes("--review") ? require("./classify-league-abilities.cjs").review(csv) : null;
+const out = path.join(root, review ? "target/league-ability-review.html" : "target/league-ability-editor.html");
 
-function editor(source) {
+function editor(source, cards) {
   const $ = id => document.getElementById(id);
   const [header, ...lines] = source.split(/\r?\n/);
   const original = lines.map(s => s.split(","));
@@ -23,8 +24,11 @@ function editor(source) {
     Mega: "Mega form", LeeRecast: "Energy recast", GreenRecast: "Green recast", BuffDelay: "Buff delay",
     HealDelay: "Heal delay", FadeDelay: "Fade delay", Aim: "Aimed cast", Pulse: "Reposition", Purple: "Purple icon",
   };
-  const key = "clipline.abilityDraft.v1";
-  let rows = original.map(row => row.slice());
+  const key = cards ? "clipline.abilityReview.v1" : "clipline.abilityDraft.v1";
+  const card = (i,j) => cards?.[i*4+j-1];
+  const initial = original.map((row,i) => row.map((v,j) =>
+    v || (card(i,j)?.confidence === "High" ? card(i,j).suggestion : "")));
+  let rows = initial.map(row => row.slice());
   const valid = (v, baseline) => Object.hasOwn(types, v) || (v === baseline && Object.hasOwn(presets, v));
   const normalize = s => s.toLowerCase().replace(/[^a-z0-9]/g, "");
   const progress = () => {
@@ -50,6 +54,19 @@ function editor(source) {
     }
     return data;
   }
+  if (cards) {
+    validate(initial);
+    const prefilled = cards.filter(c => !c.assigned && c.confidence === "High").length;
+    $("status").textContent = cards.filter(c=>c.assigned).length + " existing · " + prefilled + " high-confidence prefills";
+    $("family").hidden = false;
+    for (const name of [...new Set(cards.map(c=>c.family))].sort()) {
+      $("family").add(new Option(name + " (" + cards.filter(c=>c.family===name).length + ")",name));
+    }
+    for (const confidence of ["High","Medium","Low"]) {
+      $("filter").add(new Option(confidence + " confidence",confidence));
+    }
+    $("filter").add(new Option("Existing rules","assigned"));
+  }
   try {
     const draft = JSON.parse(localStorage.getItem(key));
     if (draft && draft.source === source) {
@@ -61,16 +78,59 @@ function editor(source) {
     let visible = 0;
     const query = normalize($("find").value);
     const mode = $("filter").value;
+    const family = $("family").value;
     for (const [i, el] of Array.from($("body").rows).entries()) {
       const row = rows[i];
-      el.hidden = !normalize(row[0]).includes(query) ||
-        (mode === "todo" && !row.includes("")) ||
-        (mode === "changed" && !row.some((v,j) => original[i][j] !== v)) ||
-        (mode === "special" && !row.slice(1).some(v => v && v !== "Standard"));
+      const matches = row.slice(1).map((v,k) => {
+        const c = card(i,k+1);
+        if (family && c.family !== family) return false;
+        if (mode === "todo") return !v;
+        if (mode === "changed") return initial[i][k+1] !== v;
+        if (mode === "special") return v && v !== "Standard";
+        if (mode === "assigned") return c.assigned;
+        return mode === "all" || c.confidence === mode;
+      });
+      el.hidden = !normalize(row[0]).includes(query) || !matches.some(Boolean);
+      if (cards) matches.forEach((match,k)=>el.cells[k+1].classList.toggle("match", !!match && !!family));
       if (!el.hidden) visible++;
     }
     $("count").textContent = visible + " champions";
     $("empty").hidden = visible !== 0;
+  }
+  function evidence(c, select) {
+    const b = document.createElement("button");
+    b.className = "evidence " + (c.assigned ? "existing" : c.confidence);
+    b.textContent = c.family + " · " + (c.assigned ? "Existing" : c.confidence);
+    b.title = c.reason;
+    b.setAttribute("aria-label", c.champion + " " + c.slot + " evidence, " + b.textContent);
+    b.onclick = () => {
+      $("spell").textContent = c.champion + " " + c.slot + " · " + c.family;
+      $("why").textContent = c.reason;
+      $("fit").textContent = c.confidence + " confidence · " +
+        (c.suggestion ? "Suggested rule " + types[c.suggestion][0] : "Needs footage before choosing a rule");
+      $("preserve").textContent = c.assigned ? "Keep the existing " + (presets[c.assigned] || types[c.assigned][0]) + " rule unless new footage supports a change." : "";
+      $("sources").replaceChildren();
+      for (const src of c.sources) {
+        const link = document.createElement("a");
+        link.href = src.link;
+        link.target = "_blank";
+        link.rel = "noreferrer";
+        link.textContent = src.name + " ↗";
+        link.title = "Wiki template revision " + src.revision;
+        const item = document.createElement("p");
+        const timing = src.notes.length ? src.notes.join(" / ") : "Start unspecified";
+        item.append(link, " · Cooldown · " + timing);
+        $("sources").append(item);
+      }
+      $("apply").hidden = !!(select.value || c.assigned || !c.suggestion);
+      $("apply").onclick = () => {
+        $("info").close();
+        select.value = c.suggestion;
+        select.onchange();
+      };
+      $("info").showModal();
+    };
+    return b;
   }
   function render() {
     $("body").replaceChildren();
@@ -98,7 +158,9 @@ function editor(source) {
         const preset = original[i][j];
         if (Object.hasOwn(presets, preset)) s.add(new Option(presets[preset], preset));
         s.onchange = () => { row[j] = s.value; refresh(); save(); filter(); };
-        tr.insertCell().append(s);
+        const cell = tr.insertCell();
+        cell.append(s);
+        if (cards) cell.append(evidence(card(i,j),s));
         selects.push(s);
       }
       fill.onclick = () => {
@@ -110,7 +172,7 @@ function editor(source) {
     });
     progress(); filter();
   }
-  $("find").oninput = $("filter").onchange = filter;
+  $("find").oninput = $("filter").onchange = $("family").onchange = filter;
   $("export").onclick = () => {
     const text = [header, ...rows.map(row => row.join(",")), ""].join("\n");
     const link = document.createElement("a");
@@ -149,7 +211,7 @@ fs.writeFileSync(out, `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Clipline · Ability roster</title>
+<title>Clipline · ${review ? "Ability review" : "Ability roster"}</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#0d1118;color:#e9eef6;font:15px/1.5 system-ui,sans-serif;color-scheme:dark}
 main{width:min(1240px,96%);margin:auto;padding:32px 8px}header,nav,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
@@ -170,24 +232,34 @@ td:first-child{padding-left:16px;font-weight:600;min-width:155px}tr:hover td{bac
 td select{width:100%;font-size:14px;padding:8px}td button{font-size:13px;white-space:nowrap}
 .blank{color:#98a7bb;background:#101721}.standard{color:#c5ddfa}.custom{color:#98eed7;border-color:#357567;background:#143337}
 #empty{text-align:center;padding:24px}footer{font-size:13px;margin-top:12px;color:#94a6bc}
+.evidence{display:block;padding:4px 1px 0;background:none;border:0;font-size:12px;color:#accafa}
+.evidence:hover{text-decoration:underline}.existing,.High{color:#85dfc9}.Low{color:#f2c27d}
+td.match{box-shadow:inset 0 -2px #83d7f7;background:#203347}
+dialog{color:inherit;background:#141f2e;border:1px solid #435c75;border-radius:14px;width:min(480px,95vw);padding:24px}
+dialog::backdrop{background:#050b13bc}dialog h2{margin:4px 0 12px}dialog p{color:#c4cedc}
+#sources{border-top:1px solid #354255;margin:18px 0;padding-top:10px}a,#fit{color:#93d9ff}#preserve{color:#85dfc9}
 </style>
 <main>
-<header><div><small>Clipline &nbsp; / &nbsp; League of Legends</small><h1>Ability roster</h1></div>
+<header><div><small>Clipline &nbsp; / &nbsp; League of Legends</small><h1>${review ? "Ability review" : "Ability roster"}</h1></div>
 <div><div class="actions"><button id="load">Import CSV</button><input id="csv" type="file" accept=".csv" hidden>
 <button id="export">Export CSV ↓</button></div><p role="status" id="status">Offline · No changes yet</p></div></header>
-<p>Choose what happens on the HUD when each spell fires. Unreviewed slots use Standard.</p>
+<p>${review ? "Click a mechanic below a slot for wiki evidence and what to check in a clip. Confidence estimates the rule fit. Only the dropdown exports." : "Choose what happens on the HUD when each spell fires."} Unreviewed slots use Standard.</p>
+<dialog id="info" aria-labelledby="spell"><small>Ability evidence</small><h2 id="spell"></h2><p id="fit"></p>
+<p id="why"></p><p id="preserve"></p><div id="sources"></div>
+<form method="dialog" class="actions"><button>Close</button><button type="button" id="apply">Apply suggestion</button></form></dialog>
 <details><summary>Which rule fits?</summary><div id="guide"></div>
 <p>Keep prefilled special variants unless you have evidence for another rule. Recasts require a second input before expiry.
 If nothing fits, leave the slot unreviewed and note a clip time for follow-up.</p></details>
 <nav><input type="search" id="find" placeholder="Find a champion" aria-label="Find a champion">
 <select id="filter" aria-label="Show champions"><option value="all">All champions</option><option value="todo">Needs review</option>
 <option value="changed">My changes</option><option value="special">Special rules</option></select>
+<select id="family" aria-label="Mechanic" hidden><option value="">All mechanics</option></select>
 <span id="count"></span><progress id="bar" aria-label="Assignment progress"></progress><strong id="summary"></strong></nav>
 <section><table><thead><tr><th>Champion</th><th>Q</th><th>W</th><th>E</th><th>R</th><th>Unreviewed</th></tr></thead>
 <tbody id="body"></tbody></table><p id="empty" hidden>No matches. Try another name or filter.</p></section>
 <footer>Fill standard only affects blank slots on that row. Export the full roster anytime to share or back up your draft.
 The CSV takes effect when included in a new Clipline build.</footer>
 </main>
-<script>(${editor.toString()})(${JSON.stringify(csv).replaceAll("<","\\u003c")});</script>
+<script>(${editor.toString()})(...${JSON.stringify([csv.trim(),review]).replaceAll("<","\\u003c")});</script>
 </html>`);
 console.log(out);

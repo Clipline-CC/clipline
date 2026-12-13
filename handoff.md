@@ -6,6 +6,12 @@
 
 ## Checkpoint (2026-12-13) League ability rules
 
+- With the local `target/league-wiki/league-ability-data.json` snapshot, run `node scripts/league-ability-editor.cjs --review`
+  to generate `target/league-ability-review.html` and `target/league-wiki/ability-review.{csv,json}`.
+  The snapshot must match the roster hash. These local files are untracked and a full Cargo clean removes them.
+  The review worksheet keeps its own draft, preserves existing rules and prefills only high-confidence suggestions.
+  Family labels describe mechanics. Verify HUD behavior in footage before promoting a suggestion, especially for charges
+  that cancel on timeout but still go on cooldown. Run `node --test scripts/classify-league-abilities.test.cjs` for the classifier.
 - Run `node scripts/league-ability-editor.cjs` and open `target/league-ability-editor.html` for the offline Q/W/E/R worksheet.
   Export the full CSV before regenerating the page. Import restores a draft. The editor never changes a running recorder.
 - Review the exported diff against `apps/clipline-app/league-abilities.csv`, replace that file and rebuild to apply assignments.
