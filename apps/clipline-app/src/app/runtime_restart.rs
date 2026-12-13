@@ -94,7 +94,8 @@ impl RuntimeState {
         let base_should_run = recorder_should_run(&settings, active_game);
         let gate_applies = league_gate_applies(&settings, active_game);
         let refresh_gate = gate_applies
-            && (inner.settings.league != settings.league || inner.league_gate.is_none());
+            && (inner.settings.league.queue_policy() != settings.league.queue_policy()
+                || inner.league_gate.is_none());
         // A verdict belongs to the policy that resolved it. Defer a fresh
         // lookup to the detector; preserve any lookup already in flight.
         let gate_allows = !gate_applies || (!refresh_gate && league_gate_allows(inner));

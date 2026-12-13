@@ -1492,6 +1492,48 @@ const PlayerCore = (() => {
     return key;
   };
 
+  const comboAt = (inputs, time) => {
+    let lo = 0, hi = inputs.length;
+    while (lo < hi) { const m = (lo + hi) >>> 1; if (inputs[m].t_s <= time) lo = m + 1; else hi = m; }
+    if (!lo || time >= inputs[lo - 1].t_s + 2) return [];
+    let start = lo - 1;
+    while (start > 0 && lo - start < 6 && inputs[start].t_s < inputs[start - 1].t_s + 2) start--;
+    return inputs.slice(start, lo);
+  };
+
+  const CAST_BLOCK_S = 12;
+  const comboCastBlock = t => Math.floor(Math.max(0, t) / CAST_BLOCK_S);
+
+  const comboCastWindow = (inputs, current, duration, champ = "") =>
+    [current, current - 1, current + 1].filter(block => {
+      const start = block * CAST_BLOCK_S;
+      const lb = champ === "viktor" ? 3.05 : champ === "gnar" ? .9 : champ === "rakan" ? 1.3 : (champ === "lee sin" || champ === "leesin") ? .7 : .6;
+      if (block < 0 || (duration > 0 && start >= duration)) return false;
+      let lo = 0, hi = inputs.length;
+      while (lo < hi) { const m = (lo + hi) >>> 1; if (inputs[m].t_s < start - lb) lo = m + 1; else hi = m; }
+      return lo < inputs.length && inputs[lo].t_s < start + CAST_BLOCK_S + .05;
+    });
+
+  const comboTile = (input, summary, spells, options) => {
+    const action = input.action, item = action === "item", summoner = action === "d" || action === "f";
+    const slotLabel = item ? "1235674"[input.slot] : action.toUpperCase(), label = input.binding || slotLabel;
+    const pair = summary?.summoner_spells, spell = summoner && pair?.length === 2 ? pair[action === "d" ? 0 : 1] : null;
+    const champ = dataDragonLookupKey(summary?.champion_name);
+    const mega = champ === "gnar" && input.mega === true, recast = champ === "leesin" && input.recast === true;
+    if ((mega || recast) && ["q", "w", "e"].includes(action)) {
+      const key = mega ? "gnarbig_" + action : "leesin" + action + "2";
+      const asset = typeof options?.proxyUrl === "function" ? resolveImageRef(
+        `https://raw.communitydragon.org/latest/game/assets/characters/${champ}/hud/icons2d/${key}.png`,
+        {sink: "img", allowedHosts: ["raw.communitydragon.org"], proxyUrl: options.proxyUrl},
+      ) : "";
+      return {key, label, slotLabel, asset, item, summoner, mega, recast};
+    }
+    const key = item ? String(input.id) : summoner ? summonerSpellAssetKey(spell?.name, spell?.asset_key) : spells[champ]?.["qwer".indexOf(action)] || "";
+    const asset = item ? dataDragonAsset("item", key, options, /^[0-9]+$/)
+      : dataDragonAsset("spell", key, options, summoner ? /^Summoner[A-Za-z0-9]+$/ : /^[A-Za-z0-9_]+$/);
+    return {key, label, slotLabel, asset, item, summoner, name: spell?.name || ""};
+  };
+
   const summaryIconItem = (entry, type, field, options) => {
     if (!entry || typeof entry !== "object") return null;
     const provider = String(field.asset_provider || "").trim();
@@ -4205,6 +4247,10 @@ const PlayerCore = (() => {
     bookmarkMarkers,
     withBookmarks,
     playerSummaryLabel,
+    comboAt,
+    comboCastBlock,
+    comboCastWindow,
+    comboTile,
     playerSummaryFields,
     resolveMetadataGroups,
     resolveGalleryCard,

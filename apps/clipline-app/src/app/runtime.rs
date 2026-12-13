@@ -459,6 +459,7 @@ impl RuntimeState {
                 full_session,
                 encoder,
                 capture_backend,
+                combo,
             } => {
                 inner.last_recorder_status = Some(RecorderDiagnosticStatus {
                     recording: *recording,
@@ -469,6 +470,7 @@ impl RuntimeState {
                     full_session: *full_session,
                     encoder: encoder.clone(),
                     capture_backend: capture_backend.clone(),
+                    combo: *combo,
                 });
                 if *recording {
                     inner.recent_recorder_error = false;
@@ -522,6 +524,7 @@ impl RuntimeState {
             full_session: status.full_session,
             encoder: status.encoder.clone(),
             capture_backend: status.capture_backend.clone(),
+            combo: status.combo,
         })
     }
 
@@ -1055,6 +1058,7 @@ mod tests {
             full_session: true,
             encoder: "mft-h264".into(),
             capture_backend: "wgc".into(),
+            combo: None,
         };
         assert!(state.observe_runtime_event(generation, &active_status));
 
@@ -1089,6 +1093,7 @@ mod tests {
                 full_session: false,
                 encoder: "mft-h264".into(),
                 capture_backend: "wgc".into(),
+                combo: None,
             });
         }
 

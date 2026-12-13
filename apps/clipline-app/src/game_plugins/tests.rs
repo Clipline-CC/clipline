@@ -1095,7 +1095,7 @@ fn bundled_and_native_manifests_declare_declarative_settings_tabs() {
         .iter()
         .map(|t| t["id"].as_str().unwrap())
         .collect();
-    assert_eq!(league_tabs, vec!["general", "match_events", "timeline_markers"]);
+    assert_eq!(league_tabs, vec!["general", "match_events", "timeline_markers", "combo"]);
 
     let osu = entries.iter().find(|e| e["id"] == OSU_ID).unwrap();
     let osu_tabs: Vec<&str> = osu["presentation"]["settings_tabs"]

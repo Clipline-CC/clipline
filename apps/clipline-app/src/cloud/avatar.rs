@@ -200,8 +200,8 @@ fn resized_avatar_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut encoder = png::Encoder::new(&mut png, thumbnail.width, thumbnail.height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Best);
-    encoder.set_adaptive_filter(png::AdaptiveFilterType::Adaptive);
+    encoder.set_compression(png::Compression::High);
+    encoder.set_filter(png::Filter::Adaptive);
     let mut writer = encoder.write_header().ok()?;
     writer.write_image_data(&thumbnail.rgba).ok()?;
     writer.finish().ok()?;
@@ -273,7 +273,9 @@ mod tests {
         let png = general_purpose::STANDARD
             .decode(url.strip_prefix("data:image/png;base64,").unwrap())
             .unwrap();
-        let reader = png::Decoder::new(png.as_slice()).read_info().unwrap();
+        let reader = png::Decoder::new(std::io::Cursor::new(&png))
+            .read_info()
+            .unwrap();
         assert_eq!(reader.info().size(), size);
         assert!(
             png.len() * 4 < original.len(),

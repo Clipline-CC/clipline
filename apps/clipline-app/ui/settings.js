@@ -3,8 +3,7 @@ var gamePluginSettingsDialogPluginId = null;
 var gamePluginSettingsDialogTab = "general";
 var activeEncoderLabel = "";
 var activeCaptureBackend = "";
-// Live League game-type recording toggles; survives dialog open/close because
-// the checkbox inputs are removed from the DOM when the dialog closes.
+// Keep the League draft across dialog closes and tab changes.
 var leagueModeSettings = null;
 
 const LEAGUE_MODE_RECORD_LABELS = [
@@ -16,6 +15,7 @@ const LEAGUE_MODE_RECORD_LABELS = [
   ["record_custom", "Custom"],
   ["record_replay", "Replay"],
   ["record_other", "Other"],
+  ["record_combo_inputs", "Record combo inputs"],
   ["record_unknown", "Unknown (client lookup failed)"],
 ];
 
@@ -30,6 +30,10 @@ function defaultLeagueModeSettings() {
     record_replay: true,
     record_other: true,
     record_unknown: true,
+    record_combo_inputs: true,
+    combo_overrides: {},
+    combo_corner: "bottom_left",
+    combo_decoders: 1,
   };
 }
 
@@ -276,6 +280,7 @@ function fillSettings(s) {
     },
   };
   leagueModeSettings = { ...league };
+  if (typeof LeagueCombo !== "undefined") LeagueCombo.setCorner(league.combo_corner);
   settingsDraft = cloneSettings(currentSettings);
   const display = primaryDisplay();
   regionState = s.capture_region ?? { display_id: null, x: 0, y: 0, width: 1920, height: 1080 };

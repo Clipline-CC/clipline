@@ -182,6 +182,7 @@ pub fn run() {
         .manage(crate::memory::MemorySampler::default())
         .manage(NativeStorageFolderAuthorizations::default())
         .manage(crate::library::StorageSettings::new(quota_bytes, media_dir))
+        .manage(crate::library::ComboJobs::default())
         .manage(crate::library::ClipboardExportState::default())
         .manage(crate::library::GroupCompilationState::default())
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
@@ -319,6 +320,8 @@ pub fn run() {
             crate::library::rename_clip_file,
             crate::library::set_clip_favorite,
             crate::library::export_clip,
+            crate::library::league_casts,
+            crate::library::combo_analysis_status,
             crate::library::groups::export_group,
             crate::library::groups::reorder_group,
             crate::library::groups::remove_from_group,

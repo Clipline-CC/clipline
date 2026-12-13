@@ -3,6 +3,9 @@
 //! carry the markers inside their window, re-based to clip time).
 
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+pub const MAX_LEAGUE_INPUTS: usize = 32_768;
 
 use crate::plugin_data::{encode_plugin_data_v1, PluginMarkerLog, PluginProducerMeta};
 use crate::schema::{GameEvent, GameId};
@@ -13,8 +16,51 @@ pub struct MarkerLog {
     events: Vec<GameEvent>, // every entry has recording_offset_s = Some
     /// User-placed bookmark offsets on the recording timeline, in arrival order.
     bookmarks: Vec<f64>,
+    league_inputs: VecDeque<LeagueInput>,
     retained_from_s: Option<f64>,
     plugin_log: Option<PluginMarkerLog>,
+}
+
+/// Gameplay inputs only. Item slots are zero-based as in Live Client data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub enum LeagueAction {
+    Q, W, E, R, D, F,
+    Item { slot: u8, id: u32 },
+    // Review-only artwork variants; sidecars cannot supply confirmed forms.
+    #[serde(skip_deserializing)] MegaQ,
+    #[serde(skip_deserializing)] MegaW,
+    #[serde(skip_deserializing)] MegaE,
+    #[serde(skip_deserializing)] RecastQ,
+    #[serde(skip_deserializing)] RecastW,
+    #[serde(skip_deserializing)] RecastE,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LeagueInput {
+    pub t_s: f64,
+    #[serde(flatten)]
+    pub action: LeagueAction,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub binding: String,
+}
+
+/// Carry the strip visible at a trim cut with negative offsets preserving remaining lifetime.
+pub fn trim_combo(inputs: &[LeagueInput], start: f64, end: f64) -> Vec<LeagueInput> {
+    if end <= start || !start.is_finite() || !end.is_finite() { return Vec::new(); }
+    let after = inputs.partition_point(|i| i.t_s <= start);
+    let (mut anchor, mut first) = (start, after);
+    while first > 0 && after - first < 6 && inputs[first - 1].t_s + 2.0 > anchor {
+        anchor = inputs[first - 1].t_s;
+        first -= 1;
+    }
+    inputs[first..].iter().take_while(|x| x.t_s < end)
+        .map(|x| LeagueInput { t_s: x.t_s - start, ..x.clone() }).collect()
+}
+
+fn crop_inputs(inputs: &VecDeque<LeagueInput>, start: f64, end: f64) -> Vec<LeagueInput> {
+    inputs.iter().filter(|x| x.t_s >= start && x.t_s < end)
+        .map(|x| LeagueInput { t_s: x.t_s - start, ..x.clone() }).collect()
 }
 
 /// One marker inside a saved clip, `t_s` seconds from clip start.
@@ -53,6 +99,9 @@ pub struct PlayerSummonerSpell {
 /// One item in a game adapter's match summary build.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerItem {
+    /// Live inventory hint only. Historical presses carry their own item IDs.
+    #[serde(skip)]
+    pub can_use: bool,
     pub id: u32,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,6 +209,8 @@ pub struct ClipMarkers {
     /// and defaulted so sidecars written before bookmarks existed still read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bookmarks: Vec<ClipBookmark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub league_inputs: Vec<LeagueInput>,
     /// Opaque plugin-authored data section (v1 schema frozen in M2). Kept as raw
     /// JSON on the general reader so unsupported, high-precision, or malformed
     /// plugin data never fails sidecar parsing or loses numeric precision.
@@ -168,6 +219,27 @@ pub struct ClipMarkers {
 }
 
 impl MarkerLog {
+    pub fn push_league_input(&mut self, t_s: f64, action: LeagueAction) {
+        self.push_bound_input(LeagueInput {
+            t_s,
+            action,
+            binding: String::new(),
+        });
+    }
+
+    /// Returns true if a full log evicted its oldest input to keep the latest one.
+    pub fn push_bound_input(&mut self, input: LeagueInput) -> bool {
+        if !input.t_s.is_finite() || input.t_s < self.retained_from_s.unwrap_or(0.0).max(0.0) {
+            return false;
+        }
+        let full = self.league_inputs.len() == MAX_LEAGUE_INPUTS;
+        if full {
+            self.league_inputs.pop_front();
+        }
+        self.league_inputs.push_back(input);
+        full
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -236,6 +308,7 @@ impl MarkerLog {
                 .recording_offset_s
                 .is_some_and(|offset_s| offset_s >= retained_from_s)
         });
+        self.league_inputs.retain(|x| x.t_s >= retained_from_s);
         self.bookmarks
             .retain(|offset_s| *offset_s >= retained_from_s);
         if let Some(plugin_log) = self.plugin_log.as_mut() {
@@ -297,6 +370,7 @@ impl MarkerLog {
             selected_audio_track_ids: None,
             plays: Vec::new(),
             markers,
+            league_inputs: crop_inputs(&self.league_inputs, start_s, end_s),
             bookmarks,
             plugin_data,
         }
@@ -587,6 +661,7 @@ mod tests {
             audio_tracks: Vec::new(),
             selected_audio_track_ids: None,
             markers: Vec::new(),
+            league_inputs: Vec::new(),
             bookmarks: Vec::new(),
             plugin_data: None,
             plays: vec![ClipPlay {

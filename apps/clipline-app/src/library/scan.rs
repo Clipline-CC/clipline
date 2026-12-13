@@ -28,6 +28,9 @@ pub async fn get_clip_markers<R: Runtime>(
         let root = clips_dir(&media_dir)?;
         let target = validate_clip_path_in_root(&root, &path)?;
         let detail = load_clip_markers_detail_with_cache(&target, image_cache.as_deref());
+        if detail.as_ref().is_some_and(|d| !d.markers.league_inputs.is_empty()) {
+            queue_combo_analysis(&app, [path.as_str()], true);
+        }
         if let (Some(detail_ref), Some(cache)) = (detail.as_ref(), prefetch_cache) {
             crate::image_proxy::spawn_prefetch_for_markers(
                 prefetch_app,
@@ -91,6 +94,7 @@ pub(crate) fn load_clip_markers_detail_with_cache(
         _ => None,
     };
     Some(ClipMarkersDetail {
+        combo_blocks: casts::stored_casts(clip_path, &markers),
         markers,
         plugin_data_v1,
     })
@@ -306,6 +310,11 @@ pub async fn list_clips<R: Runtime>(
         retain_available_clips(&mut scan, |path| {
             allow_local_clip_asset_from_canonical_root(&app, &canonical_scope_root, path)
         })?;
+        queue_combo_analysis(
+            &app,
+            scan.clips.iter().filter(|c| c.has_combo).map(|c| c.path.as_str()),
+            false,
+        );
         // Bounded, deduped background gallery-card backfill so upgraded League/osu!
         // libraries or Data Dragon version bumps populate local disk cache cleanly.
         if let Some(cache) = image_cache {
@@ -482,11 +491,14 @@ pub(crate) fn push_clips_from_with_cache(
             .clone()
             .or_else(|| game_from_markers(raw_markers.as_ref()));
         let plugin_summary = summarize_plugin_data_with_cache(raw_markers.as_ref(), image_cache);
+        let has_combo = raw_markers.as_ref().is_some_and(|m| !m.league_inputs.is_empty());
         let markers = raw_markers.map(|mut m| {
+            m.league_inputs = Vec::new();
             m.plugin_data = None;
             m
         });
         clips.push(ClipInfo {
+            has_combo,
             path: path.display().to_string(),
             name: path
                 .file_name()
@@ -534,6 +546,13 @@ pub(crate) fn game_from_markers(markers: Option<&ClipMarkers>) -> Option<ClipGam
                 queue: None,
             });
         }
+    }
+    if !markers.league_inputs.is_empty() {
+        return Some(ClipGame {
+            id: crate::game_plugins::LEAGUE_OF_LEGENDS_ID.into(),
+            name: "League of Legends".into(),
+            queue: None,
+        });
     }
     if let Some(game_id) = markers.markers.first().map(|marker| marker.event.game_id) {
         let plugin_id = crate::game_plugins::plugin_id_for_game_id(game_id);
@@ -720,6 +739,7 @@ mod tests {
             let clip = media.join("broken-but-listed.mp4");
             touch_mp4(&clip);
             let markers = ClipMarkers {
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 recording_start_s: 0.0,
                 duration_s: 42.5,
@@ -1227,6 +1247,7 @@ mod tests {
                 markers: Vec::new(),
                 plays: Vec::new(),
                 player_summary: None,
+                league_inputs: Vec::new(),
                 bookmarks: Vec::new(),
                 audio_tracks: Vec::new(),
                 selected_audio_track_ids: None,

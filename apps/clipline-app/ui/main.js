@@ -38,6 +38,16 @@ function requestRefresh() {
   }, 40);
 }
 
+// The worker survives a tray close. A live event wins over an older snapshot.
+let comboProgressSeen = false;
+listen("combo-analysis", e => {
+  comboProgressSeen = true;
+  LeagueCombo.progress(e.payload);
+}).then(async () => {
+  const snapshot = await invoke("combo_analysis_status");
+  if (!comboProgressSeen) LeagueCombo.progress(snapshot);
+}).catch(() => {});
+
 listen("saved", (e) => {
   clearError();
   const s = e.payload;
@@ -1228,7 +1238,7 @@ document.addEventListener("keydown", (ev) => {
         && (panel.open || ev.code === "Space" || ev.code === "Enter")) return;
   }
   const tag = ev.target && ev.target.tagName;
-  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  if ((tag === "INPUT" && !["burn-combo", "show-combo"].includes(ev.target?.id)) || tag === "SELECT" || tag === "TEXTAREA") return;
   // Space/Enter on any other focused control (button, link, menu item) activates it natively.
   if (keyDefersToFocusedControl(ev.code, ev.target)) return;
   // "?" opens the shortcuts guide from anywhere in the player (clip or not).

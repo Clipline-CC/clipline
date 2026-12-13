@@ -1431,6 +1431,21 @@ const LEAGUE_PROFILE_MANIFEST_JSON: &str = r#"{
             ]
           }
         ]
+      },
+      {
+        "id": "combo",
+        "label": "Combo",
+        "controls": [
+          {
+            "type": "checkbox_group",
+            "id": "league_combo_inputs",
+            "label": "Combo strip",
+            "description": "Save ability, spell, item and trinket inputs locally while League is focused. Clipline detects bindings automatically and uses the HUD to estimate casts. Chat filtering is best effort.",
+            "items": [
+              { "binding": "league.record_combo_inputs", "label": "Record combo inputs" }
+            ]
+          }
+        ]
       }
     ]
   }

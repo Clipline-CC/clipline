@@ -71,6 +71,10 @@ mod hotkeys;
 mod image_proxy;
 #[cfg(windows)]
 mod library;
+#[cfg(any(windows, test))]
+mod league_combo;
+#[cfg(any(windows, test))]
+mod combo_frames;
 #[cfg(windows)]
 mod markers;
 #[cfg(windows)]

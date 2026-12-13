@@ -357,6 +357,7 @@ function refreshTimelineRect() {
 }
 
 function paintPlayhead(current) {
+  if (typeof LeagueCombo !== "undefined") LeagueCombo.paint(current);
   const view = timelineView();
   const width = timelineRect?.width || 0;
   const x = percentForView(current, view.start, view.span) * width / 100;

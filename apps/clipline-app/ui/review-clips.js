@@ -12,6 +12,8 @@ async function exportRangeAsClip(startS, endS, {
   const lifecycleWork = captureForegroundWork();
   if (!lifecycleWork) return;
   const sourceGeneration = reviewSourceGeneration;
+  const combo = typeof LeagueCombo !== "undefined" && button && button === $("export-clip")
+    ? LeagueCombo.selection(sourceClip) : null;
   const workIsCurrent = () => reviewAsyncWorkStillCurrent(lifecycleWork, sourceClip.path, sourceGeneration);
   clearError();
   if (button) button.disabled = true;
@@ -25,6 +27,7 @@ async function exportRangeAsClip(startS, endS, {
       endS,
       includeMarkers,
     };
+    if (combo) request.comboTiles = await combo.tiles();
     if (title) request.title = title;
     if (group) request.group = group;
     const exported = await invoke("export_clip", request);

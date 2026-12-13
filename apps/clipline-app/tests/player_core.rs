@@ -24,6 +24,24 @@ fn player_core_context() -> Context {
 }
 
 #[test]
+fn league_combo_window_history_and_tiles() {
+    let mut ctx = player_core_context();
+    eval(&mut ctx, include_str!("../ui/league-spells.js"));
+    assert_eq!(eval(&mut ctx, r#"
+        const inputs = [1, 13, 25].map(t_s => ({t_s}));
+        const win = PlayerCore.comboCastWindow(inputs, PlayerCore.comboCastBlock(12), 36).join();
+        const pad = [11.399, 11.4, 24.049, 24.05].map(t_s => PlayerCore.comboCastWindow([{t_s}], 1, 36).includes(1)).join();
+        const keys = [..."qqfrweq"].map((action, i) => ({action, t_s: i / 10}));
+        const at = t => PlayerCore.comboAt(keys, t).map(x => x.action).join("");
+        const carry = [0, .49, .5].map(t => PlayerCore.comboAt([{t_s:-2.5}, {t_s:-1.5}], t).length).join();
+        const summary = {champion_name:"Riven", summoner_spells:[{name:"Flash"}, {name:"Ignite", asset_key:"SummonerDot"}]};
+        const tile = i => { const t = PlayerCore.comboTile(i, summary, LeagueSpells, {}); return t.key + "/" + t.label; };
+        [win, pad, at(0.6), at(0.1), at(2.6), carry,
+         tile({action:"q", binding:"M4"}), tile({action:"d"}), tile({action:"f"}), tile({action:"item", slot:3, id:3157, binding:"T"})].join("|")
+    "#), "1,0,2|false,true,true,false|qfrweq|qq||2,2,0|RivenTriCleave/M4|SummonerFlash/D|SummonerDot/F|3157/T");
+}
+
+#[test]
 fn backgrounded_audio_save_failure_blocks_export_until_a_successful_retry() {
     let mut ctx = Context::default();
     let app = include_str!("../ui/app-core.js");

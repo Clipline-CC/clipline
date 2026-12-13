@@ -502,7 +502,7 @@ function renderBoundCheckbox(plugin, binding, labelText, settings) {
     input.addEventListener("change", () => updateGamePluginReviewSetting(plugin));
   } else if (typeof binding === "string" && binding.startsWith("league.")) {
     const key = binding.slice("league.".length);
-    input.checked = (leagueModeSettings || {})[key] !== false;
+    input.checked = leagueModeSettings?.[key] ?? defaultLeagueModeSettings()[key] ?? false;
     input.dataset.leagueModeRecord = key;
     input.addEventListener("change", updateLeagueModeSetting);
   } else if (typeof binding === "string" && binding.startsWith("config.")) {
@@ -620,7 +620,101 @@ function renderDeclarativeCheckboxGroup(plugin, control, settings) {
       section.appendChild(renderBoundCheckbox(plugin, item.binding, item.label, settings));
     }
   }
+  if (hasLeagueComboInputs(control)) {
+    section.append(
+      leagueComboChoices("Display corner", "combo_corner", [
+        ["top_left", "Top left"], ["top_right", "Top right"],
+        ["bottom_left", "Bottom left"], ["bottom_right", "Bottom right"],
+      ], "Applies to playback and clips exported with Burn in combo."),
+      leagueComboChoices("Background analysis", "combo_decoders", [
+        [1, "Low · 1"], [2, "Balanced · 2"], [3, "Fast · 3"], [4, "Max · 4"],
+      ], "More parallel decoders use more CPU. Analysis pauses during games and full-session recording."),
+      renderLeagueComboOverrides(),
+    );
+  }
   return section;
+}
+
+function hasLeagueComboInputs(control) {
+  return Array.isArray(control?.items) && control.items.some((item) => item?.binding === "league.record_combo_inputs");
+}
+
+function leagueComboChoices(title, key, options, description) {
+  const group = document.createElement("fieldset");
+  group.className = "league-combo-choices " + key;
+  const legend = document.createElement("legend");
+  legend.textContent = title;
+  const controls = document.createElement("div");
+  const hint = document.createElement("div");
+  hint.className = "hint";
+  hint.textContent = description;
+  const selected = leagueModeSettings?.[key] ?? defaultLeagueModeSettings()[key];
+  for (const [value, text] of options) {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = "league-" + key;
+    input.value = String(value);
+    input.checked = selected === value;
+    input.dataset[key === "combo_corner" ? "comboCorner" : "comboDecoders"] = String(value);
+    input.addEventListener("change", () => {
+      if (!input.checked) return;
+      leagueModeSettings = { ...leagueModeSettings, [key]: value };
+      syncSettingsDraftFromForm();
+    });
+    const caption = document.createElement("span");
+    caption.textContent = text;
+    label.append(input, caption);
+    controls.appendChild(label);
+  }
+  group.append(legend, controls, hint);
+  return group;
+}
+
+function renderLeagueComboOverrides() {
+  const actions = [
+    ["q", "Q"], ["w", "W"], ["e", "E"], ["r", "R"], ["d", "D"], ["f", "F"],
+    ["item1", "Item 1"], ["item2", "Item 2"], ["item3", "Item 3"], ["vision", "Trinket"],
+    ["item4", "Item 4"], ["item5", "Item 5"], ["item6", "Item 6"],
+  ];
+  const details = document.createElement("details");
+  details.className = "league-overrides";
+  const summary = document.createElement("summary");
+  const hint = document.createElement("div");
+  hint.className = "hint";
+  hint.textContent = "Blank = automatic. Enter up to two shortcuts (e.g. Shift+Q, M4) or off.";
+  details.append(summary, hint);
+  const rows = actions.map(([id, label]) => {
+    const row = document.createElement("label");
+    row.className = "league-override-row";
+    const name = document.createElement("span");
+    name.textContent = label;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.dataset.leagueComboOverride = id;
+    input.placeholder = "Automatic";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.value = leagueModeSettings?.combo_overrides?.[id] || "";
+    input.addEventListener("input", update);
+    row.append(name, input);
+    details.appendChild(row);
+    return { id, input };
+  });
+  function update() {
+    const overrides = {};
+    for (const { id, input } of rows) {
+      const value = input.value.trim();
+      if (value) overrides[id] = value;
+    }
+    leagueModeSettings = { ...leagueModeSettings, combo_overrides: overrides };
+    const n = Object.keys(overrides).length;
+    summary.textContent = n ? `Overrides (${n})` : "Overrides";
+    syncSettingsDraftFromForm();
+  }
+  const n = Object.keys(leagueModeSettings?.combo_overrides || {}).length;
+  summary.textContent = n ? `Overrides (${n})` : "Overrides";
+  return details;
 }
 
 function renderDeclarativeSelect(plugin, control) {
@@ -1196,6 +1290,11 @@ function renderGamePlugins() {
     row.className = "game-profile supported";
     row.dataset.gamePluginId = plugin.id;
     row.dataset.settingsKey = `games.plugins.${plugin.id}`;
+    if (gamePluginSettingsTabDescriptors(plugin).some((tab) =>
+      Array.isArray(tab.controls) && tab.controls.some(hasLeagueComboInputs)
+    )) {
+      row.dataset.settingsKey += " league.record_combo_inputs league.combo_overrides league.combo_corner league.combo_decoders";
+    }
 
     const enabled = document.createElement("label");
     enabled.className = "check-line";

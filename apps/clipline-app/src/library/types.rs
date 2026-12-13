@@ -155,6 +155,8 @@ pub struct PluginClipSummary {
 /// Full clip markers detail returned on Review open via `get_clip_markers`.
 #[derive(serde::Serialize)]
 pub struct ClipMarkersDetail {
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub combo_blocks: ComboBlocks,
     pub markers: ClipMarkers,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_data_v1: Option<clipline_events::PluginDataV1>,
@@ -174,6 +176,8 @@ pub struct ClipInfo {
     pub modified_unix: u64,
     pub duration_s: Option<f64>,
     pub markers: Option<ClipMarkers>,
+    #[serde(default)]
+    pub has_combo: bool,
     /// Compact summary extracted from `plugin_data` v1 for gallery cards/filtering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_summary: Option<PluginClipSummary>,

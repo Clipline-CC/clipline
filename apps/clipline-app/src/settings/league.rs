@@ -1,5 +1,4 @@
-//! League of Legends game-type recording gate settings persisted in
-//! `settings.json`.
+//! League of Legends recording gates and combo strip settings.
 //!
 //! When any category is switched off, automatic recording of detected League
 //! games consults the local client's queue tag before starting. Manual
@@ -12,10 +11,42 @@ fn record_default() -> bool {
     true
 }
 
-/// Per-category record toggles. Every field defaults to record so upgrades
-/// and partial settings files preserve existing behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ComboCorner {
+    TopLeft,
+    TopRight,
+    #[default]
+    BottomLeft,
+    BottomRight,
+}
+
+impl ComboCorner {
+    pub(crate) fn right(self) -> bool {
+        matches!(self, Self::TopRight | Self::BottomRight)
+    }
+
+    pub(crate) fn top(self) -> bool {
+        matches!(self, Self::TopLeft | Self::TopRight)
+    }
+}
+
+fn single_decoder() -> u8 {
+    1
+}
+
+/// Categories and combo recording default on unless explicitly disabled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeagueModeSettings {
+    #[serde(default = "record_default")]
+    pub record_combo_inputs: bool,
+    #[serde(default)]
+    pub combo_corner: ComboCorner,
+    #[serde(default = "single_decoder")]
+    pub combo_decoders: u8,
+    /// Omitted actions follow League's bindings. Overrides never enable recording.
+    #[serde(default)]
+    pub combo_overrides: clipline_lol::bindings::Overrides,
     #[serde(default = "record_default")]
     pub record_ranked_solo_duo: bool,
     #[serde(default = "record_default")]
@@ -40,6 +71,10 @@ pub struct LeagueModeSettings {
 impl Default for LeagueModeSettings {
     fn default() -> Self {
         Self {
+            record_combo_inputs: true,
+            combo_corner: ComboCorner::default(),
+            combo_decoders: single_decoder(),
+            combo_overrides: Default::default(),
             record_ranked_solo_duo: true,
             record_ranked_flex: true,
             record_normal: true,
@@ -54,17 +89,24 @@ impl Default for LeagueModeSettings {
 }
 
 impl LeagueModeSettings {
+    /// Only category settings determine whether a queue verdict is still valid.
+    pub(crate) fn queue_policy(&self) -> [bool; 9] {
+        [
+            self.record_ranked_solo_duo,
+            self.record_ranked_flex,
+            self.record_normal,
+            self.record_aram,
+            self.record_arena,
+            self.record_custom,
+            self.record_replay,
+            self.record_other,
+            self.record_unknown,
+        ]
+    }
+
     /// A gate exists only when at least one category is switched off.
     pub fn has_gate(&self) -> bool {
-        !(self.record_ranked_solo_duo
-            && self.record_ranked_flex
-            && self.record_normal
-            && self.record_aram
-            && self.record_arena
-            && self.record_custom
-            && self.record_replay
-            && self.record_other
-            && self.record_unknown)
+        self.queue_policy().contains(&false)
     }
 
     /// Whether a detected game with this queue tag may be recorded
@@ -81,5 +123,43 @@ impl LeagueModeSettings {
             Some(LeagueQueueCategory::Other) => self.record_other,
             None => self.record_unknown,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ComboCorner, LeagueModeSettings};
+    use crate::settings::AppSettings;
+    use clipline_lol::bindings::Overrides;
+    use clipline_test_utils::TestDir;
+
+    #[test]
+    fn combo_settings_defaults_round_trip_and_validation() {
+        let legacy: LeagueModeSettings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.record_combo_inputs && legacy.combo_corner == ComboCorner::BottomLeft && legacy.combo_decoders == 1);
+
+        let dir = TestDir::new("clipline-settings", "league-combo");
+        let path = dir.path().join("settings.json");
+        let mut s = AppSettings::default();
+        s.league.record_combo_inputs = false;
+        s.league.combo_corner = ComboCorner::TopRight;
+        s.league.combo_decoders = 3;
+        s.league.combo_overrides = Overrides::from([("q".into(), "Q, Ctrl+Shift+M4".into()), ("vision".into(), "off".into())]);
+        s.save_to(&path).unwrap();
+        let loaded = AppSettings::load_from(&path).unwrap();
+        assert_eq!(loaded.league, s.league);
+        let opts = loaded.to_service_options(None).unwrap();
+        assert!(!opts.record_combo_inputs && opts.combo_overrides == s.league.combo_overrides);
+
+        for bad in [0, 5, u8::MAX] {
+            let mut invalid = AppSettings::default();
+            invalid.league.combo_decoders = bad;
+            assert!(invalid.validate().is_err());
+        }
+        let mut dup = AppSettings::default();
+        dup.league.combo_overrides = Overrides::from([("d".into(), "D, Shift+M5".into()), ("f".into(), "shift+Mouse5".into())]);
+        assert!(dup.validate().is_err());
+        dup.league.combo_overrides = Overrides::from([("attack".into(), "A".into())]);
+        assert!(dup.save_to(&path).is_err());
     }
 }
