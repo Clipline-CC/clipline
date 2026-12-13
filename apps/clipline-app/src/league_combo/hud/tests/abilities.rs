@@ -1,6 +1,53 @@
 use super::*;
 use Rule::*;
 
+fn empty_mana_fist(top: i32) -> Vec<u8> {
+    let mut armed = rail(top);
+    paint_slot(&mut armed, top, 2, [54, 47, 48], None);
+    for dx in -88..=-75 {
+        let (x, y) = Layout::from_top(top).center(dx, 14);
+        armed[(y * WIDTH + x) * 3..][..3].copy_from_slice(&[1, 101, 6]);
+    }
+    armed
+}
+
+#[test]
+fn blitz_death_can_leave_two_green_health_frames_after_mana_disappears() {
+    let ready = rail(57);
+    let dying = empty_mana_fist(57);
+    let mut dead = ready.clone();
+    paint_slot(&mut dead, 57, 2, [54, 47, 48], None);
+    let phases = [(12, &ready[..]), (2, &dying[..]), (15, &dead[..])];
+    let result = run_phases(Profile::champion("Blitzcrank"), 0, &[press(0.1, E)], &phases);
+    assert!(result.casts.is_empty());
+}
+
+#[test]
+fn blitz_empty_mana_confirmation_across_a_block_stays_in_the_arming_block() {
+    let ready = rail(57);
+    let armed = empty_mana_fist(57);
+    let profile = Profile::champion("Blitzcrank");
+    let keys = [press(11.9, E)];
+    let prior = run_phases(profile, 0, &keys, &[(719, &ready), (3, &armed)]);
+    let next = run_phases(profile, 1, &keys, &[(59, &ready), (6, &armed)]);
+    assert_eq!(prior.casts, [press(719. / 60., E)]);
+    assert!(next.casts.is_empty());
+}
+
+#[test]
+fn blitz_e_arms_on_last_mana_and_does_not_repeat_on_hit() {
+    for top in [31, 57, 65] {
+        let ready = rail(top);
+        let armed = empty_mana_fist(top);
+        let mut hit = armed.clone();
+        paint_slot(&mut hit, top, 2, BLUE, None);
+        let phases = [(12, &ready[..]), (60, &armed[..]), (10, &hit[..])];
+        let keys = [press(0.1, E), press(1.1, E)];
+        let result = run_phases(Profile::champion("Blitzcrank"), 0, &keys, &phases);
+        assert_eq!(result.casts, [press(0.2, E)]);
+    }
+}
+
 #[test]
 fn varus_second_flash_does_not_turn_spam_into_another_arrow() {
     let p = Profile::champion("Varus");

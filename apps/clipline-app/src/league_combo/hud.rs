@@ -169,10 +169,10 @@ impl Layout {
         }) as i32;
         let (r, g, b) = (r / area, g / area, b / area);
         // The last fraction of cooldown can be equally dark but still has white digits.
-        if white * 20 >= area || !(32..=58).contains(&g) || !(0..=24).contains(&(r - g)) || b > g + 12 {
-            return false;
-        }
-        // Death also dims E but immediately empties the mana bar.
+        white * 20 < area && (32..=58).contains(&g) && (0..=24).contains(&(r - g)) && b <= g + 12
+    }
+
+    fn has_mana(self, rgb: &[u8]) -> bool {
         (-88..=-75).any(|dx| {
             let (x, y) = self.center(dx, 8);
             let [r, g, b] = pixel(rgb, x, y);
@@ -180,9 +180,17 @@ impl Layout {
         })
     }
 
+    fn has_health(self, rgb: &[u8]) -> bool {
+        (-88..=-75).any(|dx| {
+            let (x, y) = self.center(dx, 14);
+            let [r, g, b] = pixel(rgb, x, y);
+            g > 70 && g > r + 35 && g > b + 35
+        })
+    }
+
     fn activation(self, rgb: &[u8], index: usize, rule: Rule) -> u8 {
         // Share one edge with the cooldown so even an immediate hit counts once.
-        if rule == Rule::Empowered && self.empowered(rgb, index) { return 100; }
+        if rule == Rule::Empowered && self.empowered(rgb, index) && (self.has_mana(rgb) || self.has_health(rgb)) { return 100; }
         // The gold border marks activation. Cooldown starts when the effect ends.
         if rule == Rule::Duration {
             return if self.control_border(rgb, index) { 100 } else { 0 };
@@ -340,6 +348,7 @@ struct Trackers {
 
 #[derive(Default)]
 struct Spell {
+    pending_arm: Option<LeagueInput>,
     charge: charge::AutoCharge,
     pulse: Pulse,
     buffs: [[Signal; 6]; 3],
@@ -467,6 +476,11 @@ impl<'a> Detector<'a> {
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] { continue; }
             let rule = self.profile.rule(i);
+            if rule == Rule::Empowered {
+                if let Some(cast) = self.t.spells[i].pending_arm.take() {
+                    if score >= 55 { self.result.casts.push(cast); }
+                }
+            }
             if rule == Rule::AutoCharge2 {
                 let cooldown = self.t.signals[i].edge(i, score);
                 let gold = l.control_border(rgb, i);
@@ -518,7 +532,11 @@ impl<'a> Detector<'a> {
             };
             if time - input.t_s > self.profile.lookback(Some(input.action)) || !self.in_block(time) { continue; }
             let cast = LeagueInput { t_s: time, action: if rule == Rule::Mega { l.gnar_action(rgb, action) } else { action }, ..input.clone() };
-            if pending { self.t.lee.pending.push(cast); } else { self.result.casts.push(cast); }
+            // Death can leave two green health frames after mana vanishes. Require
+            // one more armed or cooldown frame, keeping the original arming time.
+            if rule == Rule::Empowered && !l.has_mana(rgb) && l.empowered(rgb, i) {
+                self.t.spells[i].pending_arm = Some(cast);
+            } else if pending { self.t.lee.pending.push(cast); } else { self.result.casts.push(cast); }
         }
     }
 

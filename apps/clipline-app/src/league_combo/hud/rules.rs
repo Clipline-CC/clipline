@@ -186,6 +186,9 @@ impl Profile {
         // Keep existing standard checkpoints valid, including newly reviewed Standard cells.
         if self == Self::default() {
             "Standard".into()
+        } else if self.0.contains(&Rule::Empowered) {
+            // Recheck arming when the cast spends the last mana.
+            format!("empowered-v2:{:?}", self.0)
         } else if self.0.iter().any(|r| r.release_limit().is_some()) {
             // Invalidate any Release4 blocks from before repeat suppression.
             format!("manual-v2:{:?}", self.0)
