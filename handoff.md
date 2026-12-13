@@ -4,6 +4,19 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-12) Nightly 1.1.1 published
+
+- [Nightly 1.1.1](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped the League combo strip (#393) after release preparation in #394.
+  Both `nightly-v1.1.1` and `nightly` pointed to `1617601e349f17bbf4bde3887cbcbf3ec6a65a30` at publication. Stable stayed on `v1.1.0`.
+  GitHub reported a creation-rule bypass on the normal version-tag push. No tag was forced or rules changed.
+- [Nightly run 49049909380](https://github.com/Clipline-CC/clipline/actions/runs/49049909380) passed. Dain approved signing after review of the unsigned archive, versions, notes and runtime hashes.
+  Both Windows installation checks passed, including worker and uninstaller checks. All seven public downloads matched the staged files.
+  Independent checks confirmed SHA-256 hashes, timestamped Authenticode signatures and both updater manifests and signatures. Modified installer bytes failed verification.
+- Fixed WebView2 `159.0.4402.55` passed ACL checks and isolated playback tests for H.264, HEVC and AV1 with Opus. Review renewed through 2027-01-11.
+  The local MFT event-pump timing test failed once, then passed in isolation and in the full workspace rerun. Clippy passed.
+- The release page now compares `nightly-v1.1.0...nightly-v1.1.1`. Generated notes and feeds still reference the rolling tag, which moved during publication.
+  Use the previous immutable version tag when generating the next Nightly comparison.
+
 ## Checkpoint (2026-12-12) League combo strip
 
 - **League of Legends → Combo** configures combo input recording (defaults on, preserving saved opt-outs), display corner (`bottom_left` default), local background decoder preset (1–4, default Low/1), and optional per-action binding overrides (validated in Rust on save).
