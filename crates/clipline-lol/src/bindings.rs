@@ -230,18 +230,38 @@ impl Profiles {
 
     pub fn refresh(&mut self) -> bool {
         let Some(dir) = &self.config_dir else { return false };
-        let mut files = [JSON, INI].map(|n| { let p = dir.join(n); (p.metadata().and_then(|m| m.modified()).ok(), n, p) });
-        files.sort_by_key(|(t, _, _)| std::cmp::Reverse(*t));
+        let mut files = [JSON, INI].map(|name| {
+            let path = dir.join(name);
+            let modified = path.metadata().and_then(|m| m.modified());
+            (modified, name, path)
+        });
+        let missing = |m: &std::io::Result<SystemTime>| m.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        // A confirmed deletion allows immediate fallback to the other file.
+        let deleted = files.iter().any(|(m, name, _)| *name == self.source && missing(m));
+        if deleted && files.iter().all(|(m, _, _)| missing(m)) {
+            self.source = "Defaults";
+            self.modified = None;
+            self.profile = Profile::default();
+            return true;
+        }
+        files.sort_by_key(|(t, _, _)| std::cmp::Reverse(t.as_ref().ok().copied()));
         for (modified, name, path) in files {
-            let Some(time) = modified else { continue };
-            if name != self.source && (modified, name == JSON) < (self.modified, self.source == JSON) { continue; }
+            let Ok(time) = modified else { continue };
+            if !deleted && name != self.source && (Some(time), name == JSON) < (self.modified, self.source == JSON) {
+                continue;
+            }
             let Some(text) = read_bounded(&path, time) else { continue };
             if let Some(profile) = if name == JSON { Profile::persisted(&text) } else { Profile::ini(&text) } {
                 let changed = self.profile != profile;
-                self.profile = profile; self.modified = modified; self.source = name;
+                self.profile = profile;
+                self.modified = Some(time);
+                self.source = name;
                 return changed;
             }
         }
+        // Keep the last good bindings through a torn write. If the next refresh
+        // also fails to read this source, allow an older valid alternative.
+        self.modified = None;
         false
     }
 }

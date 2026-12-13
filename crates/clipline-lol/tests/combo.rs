@@ -97,3 +97,38 @@ fn profiles_handle_reload_ties_torn_saves_and_config_dir() {
     assert_eq!(config_dir(Some(&install.join("Game").join("League of Legends.EXE"))), Some(install.join("Config")));
     assert_eq!(Profiles::new(None).source(), "Defaults");
 }
+
+#[test]
+fn deleted_profile_releases_older_alternate_but_torn_writes_do_not() {
+    let dir = Config::new("deleted");
+    dir.write("input.ini", BASE, 0);
+    dir.write("PersistedSettings.json", SAVED, 10);
+    let mut p = Profiles::new(Some(dir.0.clone()));
+    dir.write("PersistedSettings.json", "{", 11);
+    assert!(!p.refresh());
+    assert_eq!(p.source(), "PersistedSettings.json");
+    fs::remove_file(dir.0.join("PersistedSettings.json")).unwrap();
+    assert!(p.refresh());
+    assert_eq!(p.source(), "input.ini");
+    assert_eq!(p.profile().get("", "evtCastSpell1"), Some("[t]"));
+    fs::remove_file(dir.0.join("input.ini")).unwrap();
+    assert!(p.refresh());
+    assert_eq!(p.source(), "Defaults");
+    assert!(!p.refresh());
+}
+
+#[test]
+fn persistently_unreadable_profile_falls_back_then_recovers() {
+    let dir = Config::new("unreadable");
+    dir.write("input.ini", BASE, 10);
+    dir.write("PersistedSettings.json", SAVED, 0);
+    let mut p = Profiles::new(Some(dir.0.clone()));
+    dir.write("input.ini", "[GameEvents]\nevtCastSpell1=[", 20);
+    assert!(!p.refresh());
+    assert_eq!(p.source(), "input.ini");
+    assert!(p.refresh());
+    assert_eq!(p.source(), "PersistedSettings.json");
+    dir.write("input.ini", BASE, 21);
+    assert!(p.refresh());
+    assert_eq!(p.source(), "input.ini");
+}
