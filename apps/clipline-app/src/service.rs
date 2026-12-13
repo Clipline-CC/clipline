@@ -716,7 +716,10 @@ fn run(
                     .is_some_and(|q| q.category == clipline_lol::LeagueQueueCategory::Replay);
                 recorder.update(player_summary.active_replay_summary().filter(|_| !replay));
             }
-            recorder.drain(&mut marker_log);
+            if recorder.drain(&mut marker_log) {
+                tracing::warn!(event = "combo_input_loss");
+                warn_user(events, "Some combo inputs were dropped. Video recording continues.".into());
+            }
         }
 
         if last_status.elapsed() >= Duration::from_secs(1) {

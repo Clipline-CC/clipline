@@ -89,7 +89,7 @@ fn profile_for(m: &ClipMarkers) -> Profile {
 }
 
 fn validate_inputs(inputs: &[LeagueInput]) -> Result<(), String> {
-    if inputs.len() > 32768 || inputs.iter().any(|i| !(-12.0..=86400.0).contains(&i.t_s)) || inputs.windows(2).any(|w| w[0].t_s > w[1].t_s) {
+    if inputs.len() > clipline_events::MAX_LEAGUE_INPUTS || inputs.iter().any(|i| !(-12.0..=86400.0).contains(&i.t_s)) || inputs.windows(2).any(|w| w[0].t_s > w[1].t_s) {
         return Err("Invalid combo timeline.".into());
     }
     Ok(())

@@ -57,13 +57,14 @@ mod sampler {
     use crate::{service::{CaptureSource, ServiceOptions}, windows::league_combo::GameWindow};
     use clipline_events::{MarkerLog, PlayerSummary};
     use clipline_lol::bindings::{config_dir, Overrides, Profiles};
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
     use std::{sync::mpsc::{self, Receiver, Sender, SyncSender}, thread::{self, JoinHandle}, time::{Duration, Instant}};
 
     const INTERVAL: Duration = Duration::from_millis(4);
     const MAX_AGE: Duration = Duration::from_secs(3);
 
     #[derive(Clone, Copy, serde::Serialize, Debug)]
-    pub(crate) struct Status { state: &'static str, count: usize }
+    pub(crate) struct Status { state: &'static str, count: usize, dropped: usize }
 
     struct Live { updated: Instant, champion: String, items: Vec<PlayerItem> }
     enum Update { State(&'static str), Input(LeagueInput) }
@@ -71,6 +72,7 @@ mod sampler {
     pub(crate) struct Recorder {
         live: Option<Sender<Option<Live>>>,
         updates: Receiver<Update>,
+        overflow: Arc<AtomicUsize>,
         thread: Option<JoinHandle<()>>,
         pub status: Status,
     }
@@ -89,13 +91,15 @@ mod sampler {
             };
             let ((tx, updates), (live, rx)) = (mpsc::sync_channel(256), mpsc::channel());
             let (exe, overrides) = (game.exe_path.clone(), opts.combo_overrides.clone());
+            let overflow = Arc::new(AtomicUsize::new(0));
             let thread = window.and_then(|w| {
+                let dropped = Arc::clone(&overflow);
                 thread::Builder::new().name("clipline-combo".into())
-                    .spawn(move || run(origin, rx, tx, Profiles::new(config_dir(exe.as_deref())), overrides, |k| w.sample(k)))
+                    .spawn(move || run(origin, rx, tx, &dropped, Profiles::new(config_dir(exe.as_deref())), overrides, |k| w.sample(k)))
                     .map_err(|e| tracing::warn!(event = "combo_sampler_start_failed", error = %e)).ok()
             });
             let state = if thread.is_some() { "waiting" } else { "unavailable" };
-            Some(Self { live: Some(live), updates, thread, status: Status { state, count: 0 } })
+            Some(Self { live: Some(live), updates, overflow, thread, status: Status { state, count: 0, dropped: 0 } })
         }
 
         pub fn update(&self, summary: Option<&PlayerSummary>) {
@@ -104,14 +108,21 @@ mod sampler {
             }
         }
 
-        pub fn drain(&mut self, log: &mut MarkerLog) {
+        /// Signal the first loss once, even when later state changes report ready.
+        pub fn drain(&mut self, log: &mut MarkerLog) -> bool {
+            let was_complete = self.status.dropped == 0;
+            self.status.dropped += self.overflow.swap(0, Ordering::Relaxed);
             for u in self.updates.try_iter().take(256) {
                 match u {
                     Update::State(s) => self.status.state = s,
-                    Update::Input(i) => { log.push_bound_input(i); self.status.count += 1; }
+                    Update::Input(i) => {
+                        self.status.dropped += usize::from(log.push_bound_input(i));
+                        self.status.count += 1;
+                    }
                 }
             }
             if self.thread.as_ref().is_some_and(|t| t.is_finished()) { self.status.state = "unavailable"; }
+            was_complete && self.status.dropped > 0
         }
     }
 
@@ -119,7 +130,8 @@ mod sampler {
         fn drop(&mut self) {
             self.live.take();
             if let Some(w) = self.thread.take() { w.thread().unpark(); let _ = w.join(); }
-            tracing::info!(event = "combo_capture_finished", count = self.status.count, state = self.status.state);
+            let dropped = self.status.dropped + self.overflow.load(Ordering::Relaxed);
+            tracing::info!(event = "combo_capture_finished", count = self.status.count, state = self.status.state, dropped);
         }
     }
 
@@ -127,6 +139,7 @@ mod sampler {
         origin: Instant,
         updates: Receiver<Option<Live>>,
         out: SyncSender<Update>,
+        overflow: &AtomicUsize,
         mut profiles: Profiles,
         manual: Overrides,
         mut sample: impl FnMut(&[Key]) -> Option<Sample>,
@@ -161,7 +174,12 @@ mod sampler {
                 Some(d) => {
                     let snap = sample(&keys);
                     focused |= snap.is_some();
-                    combo.update(snap, &bindings, &d.items, origin.elapsed().as_secs_f64(), |i| { let _ = out.try_send(Update::Input(i)); })
+                    combo.update(snap, &bindings, &d.items, origin.elapsed().as_secs_f64(), |i| {
+                        // Report outside the bounded queue so even a saturated channel can signal loss.
+                        if let Err(mpsc::TrySendError::Full(_)) = out.try_send(Update::Input(i)) {
+                            overflow.fetch_add(1, Ordering::Relaxed);
+                        }
+                    })
                 }
             };
             if state != next && out.try_send(Update::State(next)).is_ok() {
@@ -177,11 +195,38 @@ mod sampler {
         use super::*;
 
         #[test]
+        fn full_queue_reports_loss_once_and_continues_sampling() {
+            let (tx, rx) = mpsc::channel();
+            let (out, updates) = mpsc::sync_channel(1);
+            let mut recorder = Recorder {
+                live: None, thread: None, updates, overflow: Arc::default(),
+                status: Status { state: "waiting", count: 0, dropped: 0 },
+            };
+            tx.send(Some(Live { updated: Instant::now(), champion: "Ezreal".into(), items: vec![] })).unwrap();
+            // The first state update fills the only slot. Both taps must still be sampled.
+            let mut tx = Some(tx);
+            let mut tick = 0;
+            run(Instant::now(), rx, out.clone(), &recorder.overflow, Profiles::new(None), Default::default(), |_| {
+                tick += 1;
+                if tick == 4 { tx.take(); }
+                let held = if matches!(tick, 2 | 4) { vec![Key::Character(b'Q')] } else { vec![] };
+                Some(Sample { held, ..Default::default() })
+            });
+            let mut log = MarkerLog::new();
+            assert!(recorder.drain(&mut log));
+            assert_eq!(recorder.status.dropped, 2);
+            let tap = LeagueInput { t_s: 1., action: LeagueAction::Q, binding: "Q".into() };
+            out.try_send(Update::Input(tap.clone())).unwrap();
+            assert!(!recorder.drain(&mut log));
+            assert_eq!(log.clip_markers(0., 2.).league_inputs, [tap]);
+        }
+
+        #[test]
         fn sampler_emits_taps_and_skips_stale_data() {
             let ((tx, rx), (out, ev)) = (mpsc::channel(), mpsc::sync_channel(16));
             let w = thread::spawn(move || {
                 let mut tick = 0;
-                run(Instant::now(), rx, out, Profiles::new(None), Default::default(), |_| {
+                run(Instant::now(), rx, out, &AtomicUsize::default(), Profiles::new(None), Default::default(), |_| {
                     tick += 1;
                     Some(Sample { held: if matches!(tick, 2 | 4) { vec![Key::Character(b'Q')] } else { vec![] }, ..Default::default() })
                 });
@@ -197,7 +242,7 @@ mod sampler {
 
             let ((tx, rx), (out, ev)) = (mpsc::channel(), mpsc::sync_channel(4));
             tx.send(Some(Live { updated: Instant::now() - MAX_AGE, champion: "Ezreal".into(), items: vec![] })).unwrap();
-            let w = thread::spawn(move || run(Instant::now(), rx, out, Profiles::new(None), Default::default(), |_| panic!("stale")));
+            let w = thread::spawn(move || run(Instant::now(), rx, out, &AtomicUsize::default(), Profiles::new(None), Default::default(), |_| panic!("stale")));
             assert!(matches!(ev.recv_timeout(Duration::from_secs(2)), Ok(Update::State("stale"))));
             drop(tx);
             w.join().unwrap();

@@ -34,3 +34,21 @@ fn league_inputs_survive_eviction_trim_bounds_and_legacy_deserialization() {
     let saved: ClipMarkers = serde_json::from_slice(&serde_json::to_vec(&crop_markers(&b.clip_markers(0., 4.), 1.5, 3.)).unwrap()).unwrap();
     assert_eq!((saved.league_inputs[0].t_s, saved.league_inputs[0].binding.as_str()), (-0.5, "M4"));
 }
+
+#[test]
+fn full_session_keeps_recent_inputs_in_order_after_the_limit() {
+    let mut log = MarkerLog::new();
+    for i in 0..32770 {
+        let evicted = log.push_bound_input(LeagueInput {
+            t_s: f64::from(i), action: LeagueAction::Q, binding: String::new(),
+        });
+        assert_eq!(evicted, i >= 32768);
+    }
+    let all = log.clip_markers(0., 32770.).league_inputs;
+    assert_eq!(all.len(), 32768);
+    assert_eq!(all.first().unwrap().t_s, 2.);
+    assert_eq!(all.last().unwrap().t_s, 32769.);
+    assert!(all.windows(2).all(|w| w[0].t_s < w[1].t_s));
+    log.retain_from_recording_offset(32769.);
+    assert_eq!(log.clip_markers(32769., 32770.).league_inputs[0].t_s, 0.);
+}

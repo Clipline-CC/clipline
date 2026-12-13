@@ -3,6 +3,9 @@
 //! carry the markers inside their window, re-based to clip time).
 
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+pub const MAX_LEAGUE_INPUTS: usize = 32_768;
 
 use crate::plugin_data::{encode_plugin_data_v1, PluginMarkerLog, PluginProducerMeta};
 use crate::schema::{GameEvent, GameId};
@@ -13,7 +16,7 @@ pub struct MarkerLog {
     events: Vec<GameEvent>, // every entry has recording_offset_s = Some
     /// User-placed bookmark offsets on the recording timeline, in arrival order.
     bookmarks: Vec<f64>,
-    league_inputs: Vec<LeagueInput>,
+    league_inputs: VecDeque<LeagueInput>,
     retained_from_s: Option<f64>,
     plugin_log: Option<PluginMarkerLog>,
 }
@@ -55,7 +58,7 @@ pub fn trim_combo(inputs: &[LeagueInput], start: f64, end: f64) -> Vec<LeagueInp
         .map(|x| LeagueInput { t_s: x.t_s - start, ..x.clone() }).collect()
 }
 
-fn crop_inputs(inputs: &[LeagueInput], start: f64, end: f64) -> Vec<LeagueInput> {
+fn crop_inputs(inputs: &VecDeque<LeagueInput>, start: f64, end: f64) -> Vec<LeagueInput> {
     inputs.iter().filter(|x| x.t_s >= start && x.t_s < end)
         .map(|x| LeagueInput { t_s: x.t_s - start, ..x.clone() }).collect()
 }
@@ -224,14 +227,17 @@ impl MarkerLog {
         });
     }
 
-    pub fn push_bound_input(&mut self, input: LeagueInput) {
-        let t_s = input.t_s;
-        if t_s.is_finite()
-            && t_s >= self.retained_from_s.unwrap_or(0.0).max(0.0)
-            && self.league_inputs.len() < 32768
-        {
-            self.league_inputs.push(input);
+    /// Returns true if a full log evicted its oldest input to keep the latest one.
+    pub fn push_bound_input(&mut self, input: LeagueInput) -> bool {
+        if !input.t_s.is_finite() || input.t_s < self.retained_from_s.unwrap_or(0.0).max(0.0) {
+            return false;
         }
+        let full = self.league_inputs.len() == MAX_LEAGUE_INPUTS;
+        if full {
+            self.league_inputs.pop_front();
+        }
+        self.league_inputs.push_back(input);
+        full
     }
 
     pub fn new() -> Self {
