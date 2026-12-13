@@ -49,6 +49,8 @@ mod dev_plugins;
 mod ffmpeg_runtime;
 #[cfg(windows)]
 mod ffmpeg_install;
+#[cfg(test)]
+mod first_run_tests;
 #[cfg(windows)]
 mod game_discovery;
 #[cfg(windows)]
