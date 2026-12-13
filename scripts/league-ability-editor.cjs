@@ -19,7 +19,10 @@ function editor(source, cards) {
     Empowered: ["Empowered", "The icon turns dim gray while the next attack is armed. Needs a visible mana bar."],
     Delayed: ["Delayed", "The icon dims and cooldown follows within 1.5 seconds. Count the initial change."],
     Transformation: ["Transformation", "At least two ability icons swap colors together. Uses the original spell artwork."],
-    Release4: ["Release · 4s", "Record release before a four-second timeout. Require a fresh blue cooldown, like Vi Q."],
+    Release3: ["Release · 3s", "Record key-up before 3 seconds. Require a fresh blue cooldown, as for Pyke Q."],
+    Release4: ["Release · 4s", "Use a 4-second limit for Varus Q, Pantheon Q and Poppy R. Ignore repeated flashes."],
+    Release4250ms: ["Release · 4.25s", "Allow a small timing margin for late Vi Q releases. This limit is experimental."],
+    Release4500ms: ["Release · 4.5s", "Use a 4.5-second limit for Zac E. A gold border is optional."],
     AutoCharge2: ["Auto charge · 2s", "Follow the gold border until it ends, including automatic release after two seconds. Experimental for Galio W."],
   };
   const presets = {

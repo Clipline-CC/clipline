@@ -6,11 +6,15 @@
 
 ## Checkpoint (2026-12-13) League ability rules
 
-- Vi Q uses `Release4`. New recordings nominate the action on key-up before the four-second timeout.
-  A fresh blue cooldown must still confirm the candidate. Old recordings lack release timing.
-  Galio W uses experimental `AutoCharge2`. A tracked gold border ending after a hold timestamps release.
+- Manual charges nominate one candidate on key-up before the configured deadline. Pyke Q, Viego W and Xerath Q use 3s,
+  Pantheon Q, Poppy R and Varus Q use 4s, Vi Q uses an experimental 4.25s and Zac E uses 4.5s.
+  A fresh blue cooldown must still confirm the candidate. Ignore repeat flashes within 600ms per manual slot,
+  including pre-roll. Older clips lack release timing and retain the short matching window.
+  The HUD review covered Vi, Varus, Pyke, Poppy (one cast) and Zac. With simulated releases, adding ten taps
+  per candidate left the same 376 detections across ten recordings and suppressed seven extra Varus flashes.
+  These were reconstructed inputs. Validate timeout and interruption handling on new recordings.
+- Galio W uses experimental `AutoCharge2`. A tracked gold border ending after a hold timestamps release.
   Short taps can go straight to cooldown. Verify the border and interrupted casts in a fresh Galio recording.
-  Four older Vi sequences showed the blue transition with simulated release times. Neither rule proves a hit.
   Playback gets the candidate lookback from the same roster as background analysis and burn-in.
 - With the local `target/league-wiki/league-ability-data.json` snapshot, run `node scripts/league-ability-editor.cjs --review`
   to generate `target/league-ability-review.html` and `target/league-wiki/ability-review.{csv,json}`.

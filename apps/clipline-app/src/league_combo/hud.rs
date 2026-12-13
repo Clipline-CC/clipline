@@ -395,6 +395,7 @@ pub(crate) struct Detector<'a> {
     layout: Option<Layout>,
     t: Trackers,
     opened: [Option<usize>; 4],
+    last_release_edge: [Option<usize>; 4],
     latest: [Option<&'a LeagueInput>; SLOTS],
     used: [bool; SLOTS],
     result: Analysis,
@@ -406,7 +407,8 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None,
-            t: Trackers::default(), opened: [None; 4], latest: [None; SLOTS], used, result: Analysis::default(),
+            t: Trackers::default(), opened: [None; 4], last_release_edge: [None; 4],
+            latest: [None; SLOTS], used, result: Analysis::default(),
         }
     }
 
@@ -502,7 +504,16 @@ impl<'a> Detector<'a> {
             } else {
                 let activated = if rule == Rule::Transformation { swap } else { self.t.signals[i].edge(i, score) };
                 if !activated { continue; }
-                let Some(inp) = self.latest[i].take() else { continue };
+                let candidate = self.latest[i].take();
+                // Varus Q can flash twice, 20–33 frames apart at 60 fps.
+                // Remember even unmatched edges during pre-roll so a late tap
+                // cannot claim the second flash when seeking into the next block.
+                if rule.release_limit().is_some() && self.last_release_edge[i]
+                    .replace(frame).is_some_and(|prev| frame - prev <= FPS * 3 / 5)
+                {
+                    continue;
+                }
+                let Some(inp) = candidate else { continue };
                 (inp, inp.action, false)
             };
             if time - input.t_s > self.profile.lookback(Some(input.action)) || !self.in_block(time) { continue; }

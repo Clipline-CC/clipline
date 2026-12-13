@@ -13,7 +13,10 @@ pub(super) enum Rule {
     Empowered,
     Delayed,
     Transformation,
+    Release3,
     Release4,
+    Release4250ms,
+    Release4500ms,
     AutoCharge2,
     // Variants with specific visual evidence or dedicated artwork.
     GreenRecast,
@@ -28,6 +31,18 @@ pub(super) enum Rule {
 }
 
 impl Rule {
+    /// Upper bound on the physical hold. The HUD must still confirm release.
+    pub(super) fn release_limit(self) -> Option<f64> {
+        match self {
+            Self::Release3 => Some(3.0),
+            Self::Release4 => Some(4.0),
+            // Vi's late dash had a 4.1s bar. The apparent timeouts lasted 4.4–4.5s.
+            Self::Release4250ms => Some(4.25),
+            Self::Release4500ms => Some(4.5),
+            _ => None,
+        }
+    }
+
     pub(crate) fn delayed(self) -> bool {
         matches!(
             self,
@@ -127,8 +142,8 @@ impl Profile {
         slot(action).is_some_and(|i| self.rule(i).delayed())
     }
 
-    pub(crate) fn release_only(self, action: LeagueAction) -> bool {
-        slot(action).is_some_and(|i| self.rule(i) == Rule::Release4)
+    pub(crate) fn release_limit(self, action: LeagueAction) -> Option<f64> {
+        self.rule(slot(action)?).release_limit()
     }
 
     pub(crate) fn seek(self, start: f64) -> f64 {
@@ -170,6 +185,9 @@ impl Profile {
         // Keep existing standard checkpoints valid, including newly reviewed Standard cells.
         if self == Self::default() {
             "Standard".into()
+        } else if self.0.iter().any(|r| r.release_limit().is_some()) {
+            // Invalidate any Release4 blocks from before repeat suppression.
+            format!("manual-v2:{:?}", self.0)
         } else {
             format!("{:?}", self.0)
         }

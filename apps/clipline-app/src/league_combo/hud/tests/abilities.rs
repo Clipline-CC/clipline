@@ -2,6 +2,42 @@ use super::*;
 use Rule::*;
 
 #[test]
+fn varus_second_flash_does_not_turn_spam_into_another_arrow() {
+    let p = Profile::champion("Varus");
+    for gap in [20, 21, 33, 36] {
+        let keys = [press(0.4, Q), press(0.7, Q), press(0.8, E), press(1.9, Q)];
+        let flashes = [(0, 30, 35), (0, 30 + gap, 36 + gap), (2, 54, 58), (0, 120, 130)];
+        assert_eq!(run_scores(p, 0, &keys, &flashes), [press(0.5, Q), press(0.9, E), press(2., Q)]);
+    }
+}
+
+#[test]
+fn manual_charge_repeat_guard_survives_a_block_cut_and_hud_reset() {
+    let p = Profile::champion("Varus");
+    let keys = [press(11.7, Q), press(12.1, Q)];
+    let mut d = Detector::new(1, &keys, p);
+    for f in 0..100 {
+        let mut scores = [0; SLOTS];
+        if (48..54).contains(&f) || (72..79).contains(&f) { scores[0] = 90; }
+        d.step(f, (f != 60).then_some(Layout::from_top(57)), scores, &[]);
+    }
+    assert!(d.finish().casts.is_empty());
+}
+
+#[test]
+fn an_unmatched_cooldown_cannot_confirm_a_late_release_on_its_repeat() {
+    let p = Profile::champion("Varus");
+    let flashes = [(0, 30, 38), (0, 50, 57)];
+    assert!(run_scores(p, 0, &[press(0.7, Q)], &flashes).is_empty());
+}
+
+#[test]
+fn press_only_history_does_not_get_a_whole_hold_window_to_match_a_cooldown() {
+    let p = Profile::champion("Pyke");
+    assert!(run_scores(p, 0, &[press(0.1, Q)], &[(0, 120, 130)]).is_empty());
+}
+
+#[test]
 fn vi_release_requires_a_new_cooldown() {
     let p = Profile::champion("Vi");
     let keys = [press(0.9, Q), press(1.3, Q)];

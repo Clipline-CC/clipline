@@ -49,7 +49,8 @@ impl Combo {
         // The stored timestamp is the release candidate. A timeout can show a
         // full cooldown without firing, so discard it even if the key comes up.
         self.charging.retain(|(key, input)| {
-            if t_s >= input.t_s + 4.0 { return false; }
+            let Some(limit) = self.profile.release_limit(input.action) else { return false };
+            if t_s >= input.t_s + limit { return false; }
             if now.held.contains(key) { return true; }
             emit(LeagueInput { t_s, ..input.clone() });
             false
@@ -66,7 +67,7 @@ impl Combo {
                 }
             };
             let input = LeagueInput { t_s, action, binding: shortcut.label() };
-            if self.profile.release_only(action) {
+            if self.profile.release_limit(action).is_some() {
                 self.charging.push((shortcut.key, input));
             } else {
                 emit(input);
@@ -287,9 +288,9 @@ mod tests {
 
     fn press(k: u8) -> Sample { Sample { held: vec![Key::Character(k)], ..Default::default() } }
 
-    fn vi<const N: usize>(samples: [(f64, Option<Sample>); N]) -> Vec<LeagueInput> {
-        let mut combo = Combo { profile: hud::Profile::champion("Vi"), ..Default::default() };
-        let bindings = Bindings::resolve(&Profile::ini("[GameEvents]\nevtCastSpell1=[q],[Button 4]").unwrap(), "Vi", &Default::default());
+    fn record<const N: usize>(champion: &str, samples: [(f64, Option<Sample>); N]) -> Vec<LeagueInput> {
+        let mut combo = Combo { profile: hud::Profile::champion(champion), ..Default::default() };
+        let bindings = Bindings::resolve(&Profile::ini("[GameEvents]\nevtCastSpell1=[q],[Button 4]").unwrap(), champion, &Default::default());
         let mut inputs = vec![];
         for (time, sample) in samples {
             combo.update(sample, &bindings, &[], time, |i| inputs.push(i));
@@ -302,23 +303,40 @@ mod tests {
         let mouse = || Some(Sample { held: vec![Key::Mouse(4)], ..Default::default() });
         let mut both = press(b'E');
         both.held.push(Key::Mouse(4));
-        let inputs = vi([(0., Some(Sample::default())), (0.1, mouse()), (0.5, Some(both)), (1., mouse()), (1.4, Some(Sample::default()))]);
+        let inputs = record("Vi", [(0., Some(Sample::default())), (0.1, mouse()), (0.5, Some(both)), (1., mouse()), (1.4, Some(Sample::default()))]);
         let actual: Vec<_> = inputs.iter().map(|i| (i.t_s, i.action, i.binding.as_str())).collect();
         assert_eq!(actual, [(0.5, LeagueAction::E, "E"), (1.4, LeagueAction::Q, "M4")]);
     }
 
     #[test]
-    fn manual_charge_timeout_cannot_nominate_a_cast() {
-        let taps = vi([(0., Some(Sample::default())), (1., Some(press(b'Q'))), (5., Some(Sample::default())),
-                       (6., Some(press(b'Q'))), (6.04, Some(Sample::default()))]);
-        assert_eq!(taps.len(), 1);
-        assert_eq!(taps[0].t_s, 6.04);
+    fn each_manual_charge_expires_at_its_own_deadline_and_can_be_tapped_again() {
+        for (champion, key, limit) in [
+            ("Pyke", b'Q', 3.), ("Viego", b'W', 3.), ("Xerath", b'Q', 3.),
+            ("Pantheon", b'Q', 4.), ("Poppy", b'R', 4.), ("Varus", b'Q', 4.),
+            ("Vi", b'Q', 4.25), ("Zac", b'E', 4.5),
+        ] {
+            let inputs = record(champion, [
+                (0., Some(Sample::default())), (1., Some(press(key))), (1. + limit, Some(Sample::default())),
+                (6., Some(press(key))), (6.04, Some(Sample::default())),
+                (10., Some(press(key))), (10. + limit - 0.01, Some(Sample::default())),
+            ]);
+            assert_eq!(inputs.iter().map(|i| i.t_s).collect::<Vec<_>>(), [6.04, 10. + limit - 0.01], "{champion}");
+        }
+    }
+
+    #[test]
+    fn late_vi_dash_is_a_candidate_but_longer_holds_expire() {
+        for (held, expected) in [(4.1, 1), (4.4, 0), (4.5, 0)] {
+            let inputs = record("Vi", [(0., Some(Sample::default())), (1., Some(press(b'Q'))),
+                (4.99, Some(press(b'Q'))), (1. + held, Some(Sample::default()))]);
+            assert_eq!(inputs.len(), expected);
+        }
     }
 
     #[test]
     fn losing_focus_or_entering_chat_drops_a_pending_charge() {
         for gap in [None, Some(Sample { enter: true, ..Default::default() }), Some(Sample { system: true, ..Default::default() })] {
-            assert!(vi([(0., Some(Sample::default())), (0.1, Some(press(b'Q'))), (0.3, gap),
+            assert!(record("Vi", [(0., Some(Sample::default())), (0.1, Some(press(b'Q'))), (0.3, gap),
                          (0.4, Some(Sample::default()))]).is_empty());
         }
     }
