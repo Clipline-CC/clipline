@@ -22,78 +22,42 @@ pub struct MarkerLog {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 pub enum LeagueAction {
-    Q,
-    W,
-    E,
-    R,
-    D,
-    F,
-    Item {
-        slot: u8,
-        id: u32,
-    },
-    // Review-only artwork variants. A sidecar cannot supply confirmed forms.
-    #[serde(skip_deserializing)]
-    MegaQ,
-    #[serde(skip_deserializing)]
-    MegaW,
-    #[serde(skip_deserializing)]
-    MegaE,
-    #[serde(skip_deserializing)]
-    RecastQ,
-    #[serde(skip_deserializing)]
-    RecastW,
-    #[serde(skip_deserializing)]
-    RecastE,
+    Q, W, E, R, D, F,
+    Item { slot: u8, id: u32 },
+    // Review-only artwork variants; sidecars cannot supply confirmed forms.
+    #[serde(skip_deserializing)] MegaQ,
+    #[serde(skip_deserializing)] MegaW,
+    #[serde(skip_deserializing)] MegaE,
+    #[serde(skip_deserializing)] RecastQ,
+    #[serde(skip_deserializing)] RecastW,
+    #[serde(skip_deserializing)] RecastE,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LeagueInput {
-    /// Negative only for a trim carrying icons still visible on its first frame.
     pub t_s: f64,
     #[serde(flatten)]
     pub action: LeagueAction,
-    /// Canonical display label from the matched game binding, never typed text.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub binding: String,
 }
 
-/// Carry exactly the strip visible at the cut. Negative offsets preserve its
-/// remaining lifetime through nested trims, even without a press in the range.
+/// Carry the strip visible at a trim cut with negative offsets preserving remaining lifetime.
 pub fn trim_combo(inputs: &[LeagueInput], start: f64, end: f64) -> Vec<LeagueInput> {
-    if end <= start || !start.is_finite() || !end.is_finite() {
-        return Vec::new();
-    }
-    let first_after = inputs.partition_point(|input| input.t_s <= start);
-    let mut anchor = start;
-    let mut first = first_after;
-    while first > 0 && first_after - first < 6 {
-        let prior = inputs[first - 1].t_s;
-        if prior + 2.0 <= anchor {
-            break;
-        }
-        anchor = prior;
+    if end <= start || !start.is_finite() || !end.is_finite() { return Vec::new(); }
+    let after = inputs.partition_point(|i| i.t_s <= start);
+    let (mut anchor, mut first) = (start, after);
+    while first > 0 && after - first < 6 && inputs[first - 1].t_s + 2.0 > anchor {
+        anchor = inputs[first - 1].t_s;
         first -= 1;
     }
-    inputs[first..]
-        .iter()
-        .take_while(|x| x.t_s < end)
-        .map(|x| LeagueInput {
-            t_s: x.t_s - start,
-            ..x.clone()
-        })
-        .collect()
+    inputs[first..].iter().take_while(|x| x.t_s < end)
+        .map(|x| LeagueInput { t_s: x.t_s - start, ..x.clone() }).collect()
 }
 
 fn crop_inputs(inputs: &[LeagueInput], start: f64, end: f64) -> Vec<LeagueInput> {
-    inputs
-        .iter()
-        .filter(|x| x.t_s >= start && x.t_s < end)
-        .map(|x| LeagueInput {
-            t_s: x.t_s - start,
-            ..x.clone()
-        })
-        .collect()
+    inputs.iter().filter(|x| x.t_s >= start && x.t_s < end)
+        .map(|x| LeagueInput { t_s: x.t_s - start, ..x.clone() }).collect()
 }
 
 /// One marker inside a saved clip, `t_s` seconds from clip start.

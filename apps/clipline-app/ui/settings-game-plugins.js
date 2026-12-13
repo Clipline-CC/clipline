@@ -648,8 +648,6 @@ function leagueComboChoices(title, key, options, description) {
   const hint = document.createElement("div");
   hint.className = "hint";
   hint.textContent = description;
-  hint.id = "league-" + key + "-hint";
-  group.setAttribute("aria-describedby", hint.id);
   const selected = leagueModeSettings?.[key] ?? defaultLeagueModeSettings()[key];
   for (const [value, text] of options) {
     const label = document.createElement("label");
@@ -658,8 +656,7 @@ function leagueComboChoices(title, key, options, description) {
     input.name = "league-" + key;
     input.value = String(value);
     input.checked = selected === value;
-    if (key === "combo_corner") input.dataset.comboCorner = String(value);
-    else input.dataset.comboDecoders = String(value);
+    input.dataset[key === "combo_corner" ? "comboCorner" : "comboDecoders"] = String(value);
     input.addEventListener("change", () => {
       if (!input.checked) return;
       leagueModeSettings = { ...leagueModeSettings, [key]: value };
@@ -685,108 +682,38 @@ function renderLeagueComboOverrides() {
   const summary = document.createElement("summary");
   const hint = document.createElement("div");
   hint.className = "hint";
-  hint.textContent = "Leave blank for automatic bindings. To override for all champions, enter one or two "
-    + "shortcuts separated by a comma (e.g. Shift+Q, Ctrl+M4). Use M1–M5 for mouse buttons.";
-  const head = document.createElement("div");
-  head.className = "league-overrides-head";
-  const source = document.createElement("span");
-  source.className = "hint";
-  source.setAttribute("role", "status");
-  const clearAll = connectorButton("Clear all", () => {
-    for (const row of rows) row.input.value = "";
-    update();
-  });
-  head.append(source, clearAll);
-  details.append(summary, hint, head);
-
+  hint.textContent = "Blank = automatic. Enter up to two shortcuts (e.g. Shift+Q, M4) or off.";
+  details.append(summary, hint);
   const rows = actions.map(([id, label]) => {
-    const row = document.createElement("div");
+    const row = document.createElement("label");
     row.className = "league-override-row";
-    const name = document.createElement("label");
+    const name = document.createElement("span");
     name.textContent = label;
-    const detected = document.createElement("span");
-    detected.className = "hint";
     const input = document.createElement("input");
     input.type = "text";
-    input.id = "league-combo-" + id;
-    name.htmlFor = input.id;
-    detected.id = input.id + "-detected";
     input.dataset.leagueComboOverride = id;
     input.placeholder = "Automatic";
     input.autocomplete = "off";
     input.spellcheck = false;
     input.value = leagueModeSettings?.combo_overrides?.[id] || "";
     input.addEventListener("input", update);
-    input.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" || event.isComposing) return;
-      event.preventDefault?.();
-      input.blur?.();
-    });
-    const off = connectorButton("Off", () => {
-      input.value = "off";
-      update();
-    });
-    off.setAttribute("aria-label", "Turn off " + label);
-    const clear = connectorButton("Clear", () => {
-      input.value = "";
-      update();
-    });
-    clear.setAttribute("aria-label", "Use automatic bindings for " + label);
-    const error = document.createElement("span");
-    error.className = "league-override-error";
-    error.id = input.id + "-error";
-    input.setAttribute("aria-describedby", detected.id + " " + error.id);
-    row.append(name, detected, input, off, clear, error);
+    row.append(name, input);
     details.appendChild(row);
-    return { id, input, off, clear, detected, error };
+    return { id, input };
   });
-
-  function refreshRows(overrides) {
-    const errors = leagueComboOverrideErrors(overrides);
-    const count = Object.keys(overrides).length;
-    summary.textContent = count ? `Overrides (${count})` : "Overrides";
-    if (Object.keys(errors).length) summary.textContent += " · Check shortcuts";
-    clearAll.disabled = !count;
-    for (const { id, input, off, clear, error } of rows) {
-      clear.disabled = !overrides[id];
-      off.disabled = overrides[id]?.toLowerCase() === "off";
-      error.textContent = errors[id] || "";
-      input.setAttribute("aria-invalid", String(Boolean(errors[id])));
-    }
-  }
-
   function update() {
-    // Replace the map so the saved settings and dirty baseline keep their own values.
     const overrides = {};
     for (const { id, input } of rows) {
       const value = input.value.trim();
       if (value) overrides[id] = value;
     }
     leagueModeSettings = { ...leagueModeSettings, combo_overrides: overrides };
-    refreshRows(overrides);
+    const n = Object.keys(overrides).length;
+    summary.textContent = n ? `Overrides (${n})` : "Overrides";
     syncSettingsDraftFromForm();
   }
-
-  refreshRows(leagueModeSettings?.combo_overrides || {});
-  let generation = 0;
-  details.addEventListener("toggle", async () => {
-    const request = ++generation;
-    if (!details.open) return;
-    source.textContent = "Checking automatic bindings…";
-    for (const row of rows) row.detected.textContent = "";
-    try {
-      const preview = await invoke("league_combo_bindings");
-      if (request !== generation || !details.open) return;
-      if (!preview?.bindings) throw new Error("Missing bindings");
-      source.textContent = `Automatic · ${preview.source} (before champion changes)`;
-      for (const { id, detected } of rows) {
-        const binding = preview.bindings[id];
-        detected.textContent = binding === "" ? "Unbound" : binding ?? "—";
-      }
-    } catch {
-      if (request === generation) source.textContent = "Automatic preview unavailable. Reopen to retry.";
-    }
-  });
+  const n = Object.keys(leagueModeSettings?.combo_overrides || {}).length;
+  summary.textContent = n ? `Overrides (${n})` : "Overrides";
   return details;
 }
 

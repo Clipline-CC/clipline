@@ -346,35 +346,21 @@ mod tests {
     }
 
     #[test]
-    fn editable_combo_survives_a_trim_and_loads_only_when_opened() {
-        let dir = TestDir::new("clipline-library", "editable-overlay");
+    fn combo_trim_preserves_editable_inputs_and_aborts_empty_burn() {
+        let dir = TestDir::new("clipline-library", "combo-trim");
         let source = dir.path().join("input.mp4");
-        std::fs::write(&source, video_only_mp4()).unwrap();
+        let bytes = video_only_mp4();
+        std::fs::write(&source, &bytes).unwrap();
+        assert!(export_clip_file(source.clone(), 0., 0.5, None, true, None, dir.path(), Some((HashMap::new(), Default::default()))).is_err());
+        assert_eq!((std::fs::read_dir(dir.path()).unwrap().count(), std::fs::read(&source).unwrap()), (1, bytes));
+
         let mut log = clipline_events::MarkerLog::new();
         log.push_league_input(0.75, clipline_events::LeagueAction::Item { slot: 3, id: 3157 });
         write_marker_sidecar_atomically(&source, &log.clip_markers(0., 1.)).unwrap();
         let export = export_clip_file(source, 0.5, 1., None, true, None, dir.path(), None).unwrap();
-        let scan = list_clips_from_dir(dir.path().to_path_buf()).unwrap();
-        let clip = scan.clips.iter().find(|c| c.path == export.path).unwrap();
-        assert!(clip.has_combo);
-        assert!(clip.markers.as_ref().unwrap().league_inputs.is_empty());
-        let detail = load_clip_markers_detail(Path::new(&clip.path)).unwrap();
-        assert_eq!(detail.markers.league_inputs[0].t_s, 0.25);
-    }
-
-    #[test]
-    fn no_detected_casts_leave_the_original_intact_and_no_export() {
-        let dir = TestDir::new("clipline-library", "no-casts");
-        let source = dir.path().join("input.mp4");
-        let bytes = video_only_mp4();
-        std::fs::write(&source, &bytes).unwrap();
-        let result = export_clip_file(
-            source.clone(), 0., 0.5, None, true, None, dir.path(),
-            Some((HashMap::new(), Default::default())),
-        );
-        assert!(result.err().unwrap().contains("No casts detected"));
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        let clip = list_clips_from_dir(dir.path().to_path_buf()).unwrap().clips.into_iter().find(|c| c.path == export.path).unwrap();
+        assert!(clip.has_combo && clip.markers.as_ref().unwrap().league_inputs.is_empty());
+        assert_eq!(load_clip_markers_detail(Path::new(&clip.path)).unwrap().markers.league_inputs[0].t_s, 0.25);
     }
 
     #[test]

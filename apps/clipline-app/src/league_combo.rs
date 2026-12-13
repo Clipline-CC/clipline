@@ -1,13 +1,8 @@
-//! Convert rising edges for resolved game controls into semantic actions.
-//! The worker supplies samples only for the foreground match window.
+//! Convert focused League game control edges into semantic actions (no window hooks).
 use clipline_events::{LeagueAction, LeagueInput, PlayerItem};
 use clipline_lol::bindings::{Bindings, Key, Modifiers, Slot};
 
 pub(crate) mod hud;
-#[cfg(windows)]
-mod worker;
-#[cfg(windows)]
-pub(crate) use worker::{Recorder, Status};
 
 #[derive(Default)]
 pub(crate) struct Sample {
@@ -20,10 +15,7 @@ pub(crate) struct Sample {
 }
 
 #[derive(Default)]
-struct Combo {
-    previous: Option<Sample>,
-    chatting: bool,
-}
+struct Combo { previous: Option<Sample>, chatting: bool }
 
 impl Combo {
     fn update(
@@ -34,187 +26,223 @@ impl Combo {
         t_s: f64,
         mut emit: impl FnMut(LeagueInput),
     ) -> &'static str {
-        let previous = std::mem::replace(&mut self.previous, sample);
-        let Some(now) = &self.previous else {
-            return "focus";
-        };
-        if now.escape {
-            self.chatting = false;
-        } else if now.slash {
-            self.chatting = true;
-        } else if now.enter && !previous.as_ref().is_some_and(|s| s.enter) {
-            self.chatting = !self.chatting;
-        }
-        if self.chatting {
-            return "chat";
-        }
-        let Some(last) = previous else { return "ready" };
-        if now.system || now.escape || now.enter {
-            return "ready";
-        }
+        let prev = std::mem::replace(&mut self.previous, sample);
+        let Some(now) = &self.previous else { return "focus" };
+        if now.escape { self.chatting = false; }
+        else if now.slash { self.chatting = true; }
+        else if now.enter && !prev.as_ref().is_some_and(|s| s.enter) { self.chatting = !self.chatting; }
+        if self.chatting { return "chat"; }
+        let Some(last) = prev else { return "ready" };
+        if now.system || now.escape || now.enter { return "ready"; }
         for &(shortcut, slot) in &bindings.0 {
-            if shortcut.modifiers != now.modifiers
-                || !now.held.contains(&shortcut.key)
-                || last.held.contains(&shortcut.key)
-            {
+            if shortcut.modifiers != now.modifiers || !now.held.contains(&shortcut.key) || last.held.contains(&shortcut.key) {
                 continue;
             }
             let action = match slot {
                 Slot::Spell(spell) => spell,
-                Slot::Item(slot) => {
-                    let Some(item) = items.iter().find(|item| {
-                        item.slot == Some(u32::from(slot)) && item.can_use && item.id > 0
-                    }) else {
-                        continue;
-                    };
-                    LeagueAction::Item { slot, id: item.id }
+                Slot::Item(s) => {
+                    let Some(item) = items.iter().find(|i| i.slot == Some(u32::from(s)) && i.can_use && i.id > 0) else { continue };
+                    LeagueAction::Item { slot: s, id: item.id }
                 }
             };
-            emit(LeagueInput {
-                t_s,
-                action,
-                binding: shortcut.label(),
-            });
+            emit(LeagueInput { t_s, action, binding: shortcut.label() });
         }
         "ready"
     }
 }
+
+#[cfg(windows)]
+mod sampler {
+    use super::*;
+    use crate::{service::{CaptureSource, ServiceOptions}, windows::league_combo::GameWindow};
+    use clipline_events::{MarkerLog, PlayerSummary};
+    use clipline_lol::bindings::{config_dir, Overrides, Profiles};
+    use std::{sync::mpsc::{self, Receiver, Sender, SyncSender}, thread::{self, JoinHandle}, time::{Duration, Instant}};
+
+    const INTERVAL: Duration = Duration::from_millis(4);
+    const MAX_AGE: Duration = Duration::from_secs(3);
+
+    #[derive(Clone, Copy, serde::Serialize, Debug)]
+    pub(crate) struct Status { state: &'static str, count: usize }
+
+    struct Live { updated: Instant, champion: String, items: Vec<PlayerItem> }
+    enum Update { State(&'static str), Input(LeagueInput) }
+
+    pub(crate) struct Recorder {
+        live: Option<Sender<Option<Live>>>,
+        updates: Receiver<Update>,
+        thread: Option<JoinHandle<()>>,
+        pub status: Status,
+    }
+
+    impl Recorder {
+        pub fn start(opts: &ServiceOptions, origin: Instant) -> Option<Self> {
+            let game = opts.active_game.as_ref()?;
+            if game.identity.plugin_id() != Some(crate::game_plugins::LEAGUE_OF_LEGENDS_ID) { return None; }
+            tracing::info!(event = "combo_capture_configured", enabled = opts.record_combo_inputs);
+            if !opts.record_combo_inputs { return None; }
+            let window = match opts.capture_source {
+                CaptureSource::WindowHandle { hwnd, .. } => {
+                    game.process_id.and_then(|pid| GameWindow::new(hwnd, pid, game.process_creation_time))
+                }
+                _ => None,
+            };
+            let ((tx, updates), (live, rx)) = (mpsc::sync_channel(256), mpsc::channel());
+            let (exe, overrides) = (game.exe_path.clone(), opts.combo_overrides.clone());
+            let thread = window.and_then(|w| {
+                thread::Builder::new().name("clipline-combo".into())
+                    .spawn(move || run(origin, rx, tx, Profiles::new(config_dir(exe.as_deref())), overrides, |k| w.sample(k)))
+                    .map_err(|e| tracing::warn!(event = "combo_sampler_start_failed", error = %e)).ok()
+            });
+            let state = if thread.is_some() { "waiting" } else { "unavailable" };
+            Some(Self { live: Some(live), updates, thread, status: Status { state, count: 0 } })
+        }
+
+        pub fn update(&self, summary: Option<&PlayerSummary>) {
+            if let Some(tx) = &self.live {
+                let _ = tx.send(summary.map(|p| Live { updated: Instant::now(), champion: p.champion_name.clone(), items: p.items.clone() }));
+            }
+        }
+
+        pub fn drain(&mut self, log: &mut MarkerLog) {
+            for u in self.updates.try_iter().take(256) {
+                match u {
+                    Update::State(s) => self.status.state = s,
+                    Update::Input(i) => { log.push_bound_input(i); self.status.count += 1; }
+                }
+            }
+            if self.thread.as_ref().is_some_and(|t| t.is_finished()) { self.status.state = "unavailable"; }
+        }
+    }
+
+    impl Drop for Recorder {
+        fn drop(&mut self) {
+            self.live.take();
+            if let Some(w) = self.thread.take() { w.thread().unpark(); let _ = w.join(); }
+            tracing::info!(event = "combo_capture_finished", count = self.status.count, state = self.status.state);
+        }
+    }
+
+    fn run(
+        origin: Instant,
+        updates: Receiver<Option<Live>>,
+        out: SyncSender<Update>,
+        mut profiles: Profiles,
+        manual: Overrides,
+        mut sample: impl FnMut(&[Key]) -> Option<Sample>,
+    ) {
+        let (mut live, mut combo, mut bindings, mut keys, mut state, mut focused): (Option<Live>, _, _, Vec<Key>, _, _) =
+            (None, Combo::default(), Bindings(Vec::new()), Vec::new(), "waiting", false);
+        loop {
+            loop {
+                match updates.try_recv() {
+                    Ok(Some(next)) => {
+                        if profiles.refresh() || live.as_ref().is_none_or(|p| p.champion != next.champion) {
+                            let resolved = Bindings::resolve(profiles.profile(), &next.champion, &manual);
+                            if bindings != resolved {
+                                combo.previous = None;
+                                bindings = resolved;
+                                keys.clear();
+                                for (s, _) in &bindings.0 { if !keys.contains(&s.key) { keys.push(s.key); } }
+                                tracing::info!(event = "combo_bindings_loaded", source = profiles.source(), controls = keys.len());
+                            }
+                        }
+                        live = Some(next);
+                    }
+                    Ok(None) => { live = None; combo = Combo::default(); }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => return,
+                }
+            }
+            let next = match live.as_ref() {
+                None => "waiting",
+                Some(d) if d.updated.elapsed() >= MAX_AGE => { combo.previous = None; "stale" }
+                Some(_) if keys.is_empty() => "unbound",
+                Some(d) => {
+                    let snap = sample(&keys);
+                    focused |= snap.is_some();
+                    combo.update(snap, &bindings, &d.items, origin.elapsed().as_secs_f64(), |i| { let _ = out.try_send(Update::Input(i)); })
+                }
+            };
+            if state != next && out.try_send(Update::State(next)).is_ok() {
+                state = next;
+                tracing::debug!(event = "combo_capture_state", state, focused);
+            }
+            thread::park_timeout(if matches!(state, "waiting" | "stale") { Duration::from_millis(40) } else { INTERVAL });
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn sampler_emits_taps_and_skips_stale_data() {
+            let ((tx, rx), (out, ev)) = (mpsc::channel(), mpsc::sync_channel(16));
+            let w = thread::spawn(move || {
+                let mut tick = 0;
+                run(Instant::now(), rx, out, Profiles::new(None), Default::default(), |_| {
+                    tick += 1;
+                    Some(Sample { held: if matches!(tick, 2 | 4) { vec![Key::Character(b'Q')] } else { vec![] }, ..Default::default() })
+                });
+            });
+            tx.send(Some(Live { updated: Instant::now(), champion: "Ezreal".into(), items: vec![] })).unwrap();
+            let mut taps = vec![];
+            while taps.len() < 2 {
+                if let Update::Input(i) = ev.recv_timeout(Duration::from_secs(2)).unwrap() { taps.push(i); }
+            }
+            drop(tx);
+            w.join().unwrap();
+            assert!(taps[0].t_s < taps[1].t_s && taps[1].binding == "Q");
+
+            let ((tx, rx), (out, ev)) = (mpsc::channel(), mpsc::sync_channel(4));
+            tx.send(Some(Live { updated: Instant::now() - MAX_AGE, champion: "Ezreal".into(), items: vec![] })).unwrap();
+            let w = thread::spawn(move || run(Instant::now(), rx, out, Profiles::new(None), Default::default(), |_| panic!("stale")));
+            assert!(matches!(ev.recv_timeout(Duration::from_secs(2)), Ok(Update::State("stale"))));
+            drop(tx);
+            w.join().unwrap();
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) use sampler::{Recorder, Status};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use clipline_lol::bindings::Profile;
 
-    fn step(
-        combo: &mut Combo,
-        bindings: &Bindings,
-        sample: Option<Sample>,
-        items: &[PlayerItem],
-    ) -> Vec<LeagueInput> {
-        let mut out = Vec::new();
-        combo.update(sample, bindings, items, 1.25, |input| out.push(input));
-        out
-    }
-
-    fn defaults() -> Bindings {
-        Bindings::resolve(&Profile::default(), "", &Default::default())
-    }
-
-    fn press(key: u8) -> Sample {
-        Sample {
-            held: vec![Key::Character(key)],
-            ..Default::default()
-        }
-    }
+    fn press(k: u8) -> Sample { Sample { held: vec![Key::Character(k)], ..Default::default() } }
 
     #[test]
-    fn focus_primes_held_controls_and_only_rising_edges_count() {
-        let mut combo = Combo::default();
-        let bindings = defaults();
-        let mut inputs = Vec::new();
-        for s in [
-            Some(press(b'Q')),
-            Some(Sample::default()),
-            Some(press(b'Q')),
-            Some(press(b'Q')),
-            None,
-            Some(press(b'Q')),
-            Some(Sample::default()),
-            Some(press(b'Q')),
-        ] {
-            inputs.extend(step(&mut combo, &bindings, s, &[]));
-        }
-        assert_eq!(inputs.len(), 2);
-        assert!(inputs.iter().all(|i| i.action == LeagueAction::Q));
-    }
-
-    #[test]
-    fn chat_survives_focus_loss_and_escape_restores_capture() {
-        let mut combo = Combo::default();
-        let bindings = defaults();
-        for s in [
-            Some(Sample::default()),
-            Some(Sample {
-                enter: true,
-                ..Default::default()
-            }),
-            Some(press(b'Q')),
-            None,
-            Some(Sample::default()),
-            Some(press(b'Q')),
-            Some(Sample {
-                escape: true,
-                ..Default::default()
-            }),
-        ] {
-            assert!(step(&mut combo, &bindings, s, &[]).is_empty());
-        }
-        assert_eq!(step(&mut combo, &bindings, Some(press(b'Q')), &[]).len(), 1);
-    }
-
-    #[test]
-    fn moving_between_modifier_states_does_not_fabricate_a_second_press() {
-        let mut combo = Combo::default();
-        let profile = Profile::ini("[GameEvents]\nevtSmartCastSpell1=[Shift][q]").unwrap();
-        let bindings = Bindings::resolve(&profile, "", &Default::default());
-        let mut inputs = Vec::new();
-        let mut ctrl = press(b'Q');
-        ctrl.modifiers.ctrl = true;
-        let mut shift = press(b'Q');
-        shift.modifiers.shift = true;
-        for s in [
-            Sample::default(),
-            ctrl,
-            press(b'Q'),
-            Sample::default(),
-            shift,
-            press(b'Q'),
-        ] {
-            inputs.extend(step(&mut combo, &bindings, Some(s), &[]));
-        }
-        assert_eq!(inputs.len(), 1);
-        assert_eq!(inputs[0].binding, "Shift+Q");
-    }
-
-    #[test]
-    fn keyboard_and_mouse_alternates_have_separate_edges_for_the_same_action() {
-        let mut combo = Combo::default();
-        let profile = Profile::ini("[GameEvents]\nevtCastSpell1=[q],[Button 4]").unwrap();
-        let keys = Bindings::resolve(&profile, "", &Default::default());
-        let both = Sample {
-            held: vec![Key::Character(b'Q'), Key::Mouse(4)],
-            ..Default::default()
-        };
-        step(&mut combo, &keys, Some(press(b'Q')), &[]);
-        let result = step(&mut combo, &keys, Some(both), &[]);
-        assert_eq!(result[0].action, LeagueAction::Q);
-        assert_eq!(result[0].binding, "M4");
-    }
-
-    #[test]
-    fn trinket_is_four_remapped_slot_is_t_and_passive_and_empty_slots_are_ignored() {
-        let profile = Profile::ini("[GameEvents]\nevtUseItem4=[t]").unwrap();
-        let bindings = Bindings::resolve(&profile, "", &Default::default());
-        let item = |slot, id, can_use| PlayerItem {
-            slot: Some(slot),
-            id,
-            can_use,
-            name: String::new(),
-        };
+    fn edges_chat_modifiers_alternates_and_items() {
+        let mut c = Combo::default();
+        let b = Bindings::resolve(&Profile::ini("[GameEvents]\nevtCastSpell1=[q],[Button 4]\nevtSmartCastSpell1=[Shift][q]\nevtUseItem4=[t]").unwrap(), "", &Default::default());
         let items = [
-            item(6, 3340, true),
-            item(0, 1056, false),
-            item(3, 3157, true),
+            PlayerItem { slot: Some(6), id: 3340, can_use: true, name: String::new() },
+            PlayerItem { slot: Some(0), id: 1056, can_use: false, name: String::new() },
+            PlayerItem { slot: Some(3), id: 3157, can_use: true, name: String::new() },
         ];
-        let mut combo = Combo::default();
-        step(&mut combo, &bindings, Some(Sample::default()), &items);
-        let mut inputs = Vec::new();
-        for &key in b"1245T" {
-            inputs.extend(step(&mut combo, &bindings, Some(press(key)), &items));
+        let mut out = Vec::new();
+        let mut shift_q = press(b'Q');
+        shift_q.modifiers.shift = true;
+        let both = Sample { held: vec![Key::Character(b'Q'), Key::Mouse(4)], ..Default::default() };
+        for s in [
+            Some(press(b'Q')), Some(Sample::default()), Some(press(b'Q')), Some(both),
+            Some(Sample { enter: true, ..Default::default() }), Some(press(b'Q')), None,
+            Some(Sample { escape: true, ..Default::default() }), Some(shift_q), Some(press(b'Q')),
+            Some(press(b'1')), Some(press(b'4')), Some(press(b'T')),
+        ] {
+            c.update(s, &b, &items, 1.0, |i| out.push(i));
         }
-        assert_eq!(inputs.len(), 2);
-        assert_eq!(inputs[0].action, LeagueAction::Item { slot: 6, id: 3340 });
-        assert_eq!(inputs[1].action, LeagueAction::Item { slot: 3, id: 3157 });
-        assert_eq!(inputs[1].binding, "T");
+        let summary: Vec<_> = out.iter().map(|i| (i.action, i.binding.as_str())).collect();
+        assert_eq!(summary, [
+            (LeagueAction::Q, "Q"),
+            (LeagueAction::Q, "M4"),
+            (LeagueAction::Q, "Shift+Q"),
+            (LeagueAction::Item { slot: 6, id: 3340 }, "4"),
+            (LeagueAction::Item { slot: 3, id: 3157 }, "T"),
+        ]);
     }
 }

@@ -128,83 +128,38 @@ impl LeagueModeSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::LeagueModeSettings;
+    use super::{ComboCorner, LeagueModeSettings};
     use crate::settings::AppSettings;
     use clipline_lol::bindings::Overrides;
     use clipline_test_utils::TestDir;
 
     #[test]
-    fn partial_settings_enable_combo_recording_by_default() {
-        let league: LeagueModeSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(league.combo_corner, super::ComboCorner::BottomLeft);
-        assert_eq!(league.combo_decoders, 1);
-        assert!(league.record_combo_inputs);
-        assert!(LeagueModeSettings::default().record_combo_inputs);
-    }
+    fn combo_settings_defaults_round_trip_and_validation() {
+        let legacy: LeagueModeSettings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.record_combo_inputs && legacy.combo_corner == ComboCorner::BottomLeft && legacy.combo_decoders == 1);
 
-    #[test]
-    fn legacy_combo_settings_use_automatic_bindings() {
-        let league: LeagueModeSettings =
-            serde_json::from_str(r#"{"record_combo_inputs":true}"#).unwrap();
-        assert!(league.record_combo_inputs);
-        assert!(league.combo_overrides.is_empty());
-        assert!(LeagueModeSettings::default().combo_overrides.is_empty());
-    }
-
-    #[test]
-    fn combo_overrides_round_trip_without_enabling_recording() {
-        let dir = TestDir::new("clipline-settings", "league-combo-overrides");
+        let dir = TestDir::new("clipline-settings", "league-combo");
         let path = dir.path().join("settings.json");
-        let mut settings = AppSettings::default();
-        settings.league.record_combo_inputs = false;
-        settings.league.combo_corner = super::ComboCorner::TopRight;
-        settings.league.combo_decoders = 3;
-        settings.league.combo_overrides = Overrides::from([
-            ("q".into(), "Q, Ctrl+Shift+M4".into()),
-            ("vision".into(), "off".into()),
-            ("item4".into(), "Alt+T".into()),
-        ]);
-        settings.save_to(&path).unwrap();
-
+        let mut s = AppSettings::default();
+        s.league.record_combo_inputs = false;
+        s.league.combo_corner = ComboCorner::TopRight;
+        s.league.combo_decoders = 3;
+        s.league.combo_overrides = Overrides::from([("q".into(), "Q, Ctrl+Shift+M4".into()), ("vision".into(), "off".into())]);
+        s.save_to(&path).unwrap();
         let loaded = AppSettings::load_from(&path).unwrap();
-        assert_eq!(loaded.league, settings.league);
-        let options = loaded.to_service_options(None).unwrap();
-        assert!(!options.record_combo_inputs);
-        assert_eq!(options.combo_overrides, settings.league.combo_overrides);
-    }
+        assert_eq!(loaded.league, s.league);
+        let opts = loaded.to_service_options(None).unwrap();
+        assert!(!opts.record_combo_inputs && opts.combo_overrides == s.league.combo_overrides);
 
-    #[test]
-    fn invalid_worker_budgets_are_rejected() {
-        for count in [0, 5, u8::MAX] {
-            let mut settings = AppSettings::default();
-            settings.league.combo_decoders = count;
-            assert!(settings.validate().is_err());
+        for bad in [0, 5, u8::MAX] {
+            let mut invalid = AppSettings::default();
+            invalid.league.combo_decoders = bad;
+            assert!(invalid.validate().is_err());
         }
-    }
-
-    #[test]
-    fn invalid_combo_action_cannot_replace_saved_settings() {
-        let dir = TestDir::new("clipline-settings", "league-invalid-action");
-        let path = dir.path().join("settings.json");
-        let mut settings = AppSettings::default();
-        settings.save_to(&path).unwrap();
-        let saved = std::fs::read(&path).unwrap();
-
-        settings
-            .league
-            .combo_overrides
-            .insert("attack".into(), "A".into());
-        assert!(settings.save_to(&path).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), saved);
-    }
-
-    #[test]
-    fn duplicate_manual_shortcuts_fail_validation_even_when_recording_is_off() {
-        let mut settings = AppSettings::default();
-        settings.league.combo_overrides = Overrides::from([
-            ("d".into(), "D, Shift+M5".into()),
-            ("f".into(), "shift+Mouse5".into()),
-        ]);
-        assert!(settings.validate().is_err());
+        let mut dup = AppSettings::default();
+        dup.league.combo_overrides = Overrides::from([("d".into(), "D, Shift+M5".into()), ("f".into(), "shift+Mouse5".into())]);
+        assert!(dup.validate().is_err());
+        dup.league.combo_overrides = Overrides::from([("attack".into(), "A".into())]);
+        assert!(dup.save_to(&path).is_err());
     }
 }

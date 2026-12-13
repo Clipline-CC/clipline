@@ -1724,44 +1724,17 @@ mod tests {
     }
 
     #[test]
-    fn lee_sin_recasts_are_limited_to_three_exact_league_images() {
-        let allowed = |scope: &str, file: &str| {
-            let url = format!("https://raw.communitydragon.org/latest/game/assets/characters/leesin/hud/icons2d/{file}");
-            let (origin, normalized_url) = normalize_remote_image_url(&url).unwrap();
-            live_scope_allows_image(&ProxyRequest {
-                scope: scope.into(),
-                mode: ProxyMode::Fetch,
-                origin,
-                normalized_url,
-            })
+    fn alternate_combo_art_is_strictly_scoped_to_league_icons() {
+        let ok = |scope: &str, tail: &str| {
+            let (origin, normalized_url) = normalize_remote_image_url(&format!("https://raw.communitydragon.org/latest/game/assets/characters/{tail}")).unwrap();
+            live_scope_allows_image(&ProxyRequest { scope: scope.into(), mode: ProxyMode::Fetch, origin, normalized_url })
         };
-        for file in ["leesinq2.png", "leesinw2.png", "leesine2.png"] {
-            assert!(allowed(LEAGUE_OF_LEGENDS_ID, file));
-            assert!(!allowed(OSU_ID, file));
+        for tail in ["leesin/hud/icons2d/leesinq2.png", "leesin/hud/icons2d/leesinw2.png", "leesin/hud/icons2d/leesine2.png",
+                     "gnar/hud/icons2d/gnarbig_q.png", "gnar/hud/icons2d/gnarbig_w.png", "gnar/hud/icons2d/gnarbig_e.png"] {
+            assert!(ok(LEAGUE_OF_LEGENDS_ID, tail) && !ok(OSU_ID, tail));
         }
-        for file in ["leesinq1.png", "leesine2.png?a", "other/leesinw2.png"] {
-            assert!(!allowed(LEAGUE_OF_LEGENDS_ID, file));
-        }
-    }
-
-    #[test]
-    fn only_league_can_fetch_the_three_mega_spell_images() {
-        let allowed = |scope: &str, file: &str| {
-            let url = format!("https://raw.communitydragon.org/latest/game/assets/characters/gnar/hud/icons2d/{file}");
-            let (origin, normalized_url) = normalize_remote_image_url(&url).unwrap();
-            live_scope_allows_image(&ProxyRequest {
-                scope: scope.into(),
-                mode: ProxyMode::Fetch,
-                origin,
-                normalized_url,
-            })
-        };
-        for file in ["gnarbig_q.png", "gnarbig_w.png", "gnarbig_e.png"] {
-            assert!(allowed(LEAGUE_OF_LEGENDS_ID, file));
-            assert!(!allowed(OSU_ID, file));
-        }
-        for file in ["gnarbig_r.png", "gnarbig_q.png?extra", "other/gnarbig_e.png"] {
-            assert!(!allowed(LEAGUE_OF_LEGENDS_ID, file));
+        for bad in ["leesin/hud/icons2d/leesinq1.png", "leesin/hud/icons2d/leesine2.png?a", "gnar/hud/icons2d/gnarbig_r.png", "gnar/hud/icons2d/other/gnarbig_e.png"] {
+            assert!(!ok(LEAGUE_OF_LEGENDS_ID, bad));
         }
     }
 

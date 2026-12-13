@@ -302,28 +302,17 @@ mod tests {
     fn combo_settings_preserve_an_approved_league_queue() {
         let (tx, _rx) = mpsc::channel();
         let state = RuntimeState::with_sender(tx, gated_settings(false), None);
-        {
-            let mut inner = state.0.lock().unwrap();
-            inner.active_game = Some(league_game(41));
-            inner.league_gate = Some(LeagueGateVerdict::Allowed);
-        }
+        { let mut i = state.0.lock().unwrap(); i.active_game = Some(league_game(41)); i.league_gate = Some(LeagueGateVerdict::Allowed); }
         let mut changed = state.settings();
         changed.league.record_combo_inputs = false;
-        changed
-            .league
-            .combo_overrides
-            .insert("q".into(), "M4".into());
+        changed.league.combo_overrides.insert("q".into(), "M4".into());
         let prepared = state.prepare_settings_restart(changed).unwrap();
         let mut inner = state.0.lock().unwrap();
         let committed = RuntimeState::commit_prepared_restart_with(&mut inner, prepared, |opts| {
-            assert!(!opts.record_combo_inputs);
-            assert_eq!(opts.combo_overrides["q"], "M4");
+            assert!(!opts.record_combo_inputs && opts.combo_overrides["q"] == "M4");
             (mpsc::channel().0, ())
-        })
-        .unwrap();
-
-        assert!(committed.replacement.is_some());
-        assert_eq!(inner.league_gate, Some(LeagueGateVerdict::Allowed));
+        }).unwrap();
+        assert!(committed.replacement.is_some() && inner.league_gate == Some(LeagueGateVerdict::Allowed));
     }
 
     #[test]

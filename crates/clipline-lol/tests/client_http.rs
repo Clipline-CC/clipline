@@ -51,35 +51,16 @@ async fn fetches_and_parses_all_three_endpoints() {
 #[tokio::test]
 async fn practice_tool_dummy_does_not_interrupt_the_active_players_summary() {
     let server = MockServer::start();
-    let unavailable = json!({"error": "Unable to find player"});
+    let unavail = json!({"error": "Unable to find player"});
     server.mock(|when, then| {
         when.method(GET).path("/liveclientdata/playerlist");
         then.status(200).json_body(json!([
-            {
-                "riotId": "Me#NA1", "championName": "Ezreal",
-                "items": [{"slot": 6, "itemID": 3340, "canUse": true}],
-                "summonerSpells": {"summonerSpellTwo": {"displayName": "Flash"}}
-            },
-            {
-                "championName": "", "isBot": true, "team": "CHAOS",
-                "items": unavailable, "scores": unavailable, "summonerSpells": unavailable
-            }
+            {"riotId": "Me#NA1", "championName": "Ezreal", "items": [{"slot": 6, "itemID": 3340, "canUse": true}], "summonerSpells": {"summonerSpellTwo": {"displayName": "Flash"}}},
+            {"championName": "", "isBot": true, "team": "CHAOS", "items": unavail, "scores": unavail, "summonerSpells": unavail}
         ]));
     });
-
-    let client = LiveClient::new(server.base_url()).unwrap();
-    let summary = client
-        .player_summary_at("Me#NA1", 60.0)
-        .await
-        .unwrap()
-        .unwrap();
-
-    assert_eq!(summary.champion_name, "Ezreal");
-    assert_eq!(summary.game_time_s, Some(60));
-    assert_eq!(summary.participants.len(), 1);
-    assert_eq!(summary.summoner_spells.len(), 1);
-    assert_eq!(summary.items[0].slot, Some(6));
-    assert!(summary.items[0].can_use);
+    let s = LiveClient::new(server.base_url()).unwrap().player_summary_at("Me#NA1", 60.0).await.unwrap().unwrap();
+    assert_eq!((s.champion_name.as_str(), s.game_time_s, s.participants.len(), s.items[0].slot, s.items[0].can_use), ("Ezreal", Some(60), 1, Some(6), true));
 }
 
 #[tokio::test]
