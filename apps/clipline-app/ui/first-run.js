@@ -1,12 +1,10 @@
-// First-launch setup controller. It intentionally writes into the existing
-// Settings form before using save_settings, so setup and later edits share one
-// validation, persistence, hotkey, autostart, and recorder-restart path.
+// First-launch setup and Settings replay share the same controller.
 var firstRunStep = 0;
 var firstRunCandidates = [];
 var firstRunSelectedCandidateIds = new Set();
 var firstRunRecommendation = null;
 var firstRunReplay = false;
-var firstRunDetectionPending = false;
+var firstRunBusy = false;
 var firstRunCloseResolver = null;
 
 function firstRunSelectedText(id) {
@@ -23,24 +21,24 @@ function syncFirstRunAudioFields() {
   if (!overlay) return;
   const outputEnabled = $("first-run-output-enabled").checked;
   $("first-run-output-device").disabled = !outputEnabled;
-  $("first-run-output-volume").disabled = !outputEnabled;
+  $("first-run-output-volume").disabled = !outputEnabled || $("first-run-output-device").value === "none";
   const testingHere = micTestRunning && micTestSurface === "first-run";
   $("first-run-mic-device").disabled = testingHere;
   $("first-run-mic-volume").disabled = testingHere;
   $("first-run-mic-mono").disabled = testingHere;
   $("first-run-test-mic").textContent = testingHere ? "Stop testing" : "Test mic";
   $("first-run-output-volume-label").textContent = firstRunVolumeLabel(
-    $("first-run-output-volume").value,
+    firstRunRange("first-run-output-volume"),
   );
   $("first-run-mic-volume-label").textContent = firstRunVolumeLabel(
-    $("first-run-mic-volume").value,
+    firstRunRange("first-run-mic-volume"),
   );
   syncRangeProgress($("first-run-output-volume"));
   syncRangeProgress($("first-run-mic-volume"));
 }
 
 function syncFirstRunRecordingFields() {
-  const replay = Number($("first-run-replay").value);
+  const replay = firstRunRange("first-run-replay");
   const resolution = outputResolutionOption($("first-run-resolution").value);
   const quality = recordingQualityPreset(
     Number($("first-run-quality").value),
@@ -63,13 +61,29 @@ function syncFirstRunRecordingFields() {
 
 function renderFirstRunAudioDevices(audio = settingsFormSource().audio || defaultAudioSettings()) {
   const output = playbackSourcesFromAudio(audio)[0] || defaultAudioSettings().playback_sources[0];
+  const sources = firstRunSavedOutputs();
+  const outputSelect = $("first-run-output-device");
+  const note = $("first-run-output-note");
+  note.hidden = sources.length <= 1;
+  note.textContent = "Additional outputs are preserved. Manage them in Settings.";
   fillDeviceSelect(
     "first-run-output-device",
     audioDevices.outputs,
     "Default output device",
-    output.device_id,
-    { staleLabel: output.label },
+    output.device_id === "none" ? null : output.device_id,
+    {
+      staleLabel: output.label,
+      allowDefault: sources.length <= 1,
+      usedIds: new Set(sources.slice(1).map(source => source.device_id)),
+    },
   );
+  if (firstRunReplay && !sources.length) {
+    const none = document.createElement("option");
+    none.value = "none";
+    none.textContent = "No playback devices";
+    outputSelect.appendChild(none);
+    if (output.device_id === "none" || !audio.playback_sources?.length) outputSelect.value = "none";
+  }
   fillDeviceSelect(
     "first-run-mic-device",
     audioDevices.inputs,
@@ -79,10 +93,16 @@ function renderFirstRunAudioDevices(audio = settingsFormSource().audio || defaul
   syncFirstRunAudioFields();
 }
 
-function renderFirstRunCaptureTargets(desired = $("set-capture").value) {
+function renderFirstRunCaptureTargets(desired = firstRunCaptureValue(currentSettings)) {
   const source = $("set-capture");
   const target = $("first-run-capture-target");
   target.replaceChildren();
+  if (firstRunCaptureValue(currentSettings) === "saved") {
+    const saved = document.createElement("option");
+    saved.value = "saved";
+    saved.textContent = `Keep current target — ${captureSourceLabel(currentSettings)}`;
+    target.appendChild(saved);
+  }
   for (const option of source.options) {
     if (option.value === "display_region") continue;
     target.appendChild(option.cloneNode(true));
@@ -109,25 +129,19 @@ function seedFirstRunFromSettings(settings) {
   $("first-run-quota").value = String(settings.disk_quota_gb ?? 10);
   $("first-run-startup").checked = !!settings.open_on_startup;
   $("first-run-output-enabled").checked = !!audio.output_enabled;
-  $("first-run-output-device").value = output.device_id || "";
-  $("first-run-output-volume").value = String(output.volume ?? 1);
+  if (audio.playback_sources.length) $("first-run-output-device").value = output.device_id || "";
+  seedFirstRunRange("first-run-output-volume", output.volume ?? 1);
   $("first-run-mic-enabled").checked = !!audio.mic_enabled;
   $("first-run-mic-device").value = audio.mic_device_id || "";
-  $("first-run-mic-volume").value = String(audio.mic_volume ?? 1);
+  seedFirstRunRange("first-run-mic-volume", audio.mic_volume ?? 1);
   $("first-run-mic-mono").checked = (audio.mic_channels || "mono") === "mono";
-  $("first-run-pause-no-game").checked = !!games.pause_when_no_game;
-  $("first-run-replay").value = String(replay);
+  $("first-run-pause-no-game").checked = games.auto_detect && games.pause_when_no_game;
+  seedFirstRunRange("first-run-replay", replay);
   $("first-run-resolution").value = resolution;
   $("first-run-quality").value = String(settings.video_quality
     ? PlayerCore.qualityIndexForId(settings.video_quality)
     : qualityIndexForBitrate(settings.bitrate_mbps, resolution));
   $("first-run-fps").value = String(smoothnessIndexForFps(settings.fps));
-  const capture = captureSettingsValue(settings);
-  if (Array.from($("first-run-capture-target").options).some(
-    (option) => option.value === capture,
-  )) {
-    $("first-run-capture-target").value = capture;
-  }
   syncFirstRunAudioFields();
   syncFirstRunRecordingFields();
 }
@@ -135,14 +149,15 @@ function seedFirstRunFromSettings(settings) {
 function renderFirstRunSupportedGames() {
   const root = $("first-run-supported-games");
   root.replaceChildren();
-  if (!gamePlugins.length) {
+  const supported = gamePlugins.filter(plugin => !plugin.unreviewed_local);
+  if (!supported.length) {
     const empty = document.createElement("div");
     empty.className = "first-run-empty-state";
     empty.textContent = "No built-in game integrations are available.";
     root.appendChild(empty);
     return;
   }
-  for (const plugin of gamePlugins) {
+  for (const plugin of supported) {
     const row = document.createElement("label");
     row.className = "first-run-supported-game";
     const icon = gameIconEl(plugin.icon, plugin.name);
@@ -234,18 +249,16 @@ function resetFirstRunGameDetection() {
   status.append(title, detail);
 }
 
-function setFirstRunDetectionPending(pending) {
-  firstRunDetectionPending = pending;
-  $("first-run-detect-games").disabled = pending;
-  $("first-run-back").disabled = pending;
-  $("first-run-next").disabled = pending;
-  $("first-run-cancel").disabled = pending;
+function setFirstRunBusy(busy) {
+  firstRunBusy = busy;
+  for (const id of ["start-setup", "auto-setup", "detect-games", "back", "next", "cancel", "finish", "browse"]) {
+    $("first-run-" + id).disabled = busy;
+  }
 }
 
-async function detectFirstRunGames() {
+async function detectFirstRunGames(selectAll = false) {
   const scanButton = $("first-run-detect-games");
   const status = $("first-run-game-scan-status");
-  setFirstRunDetectionPending(true);
   scanButton.textContent = "Scanning...";
   firstRunCandidates = [];
   firstRunSelectedCandidateIds.clear();
@@ -265,6 +278,9 @@ async function detectFirstRunGames() {
       existingCustomGames: customGames,
     });
     firstRunCandidates = Array.isArray(candidates) ? candidates : [];
+    if (selectAll) {
+      for (const candidate of firstRunCandidates) firstRunSelectedCandidateIds.add(detectedGameKey(candidate));
+    }
     renderFirstRunDetectedGames();
     if (firstRunRecommendation) firstRunRecommendation.warning = "";
     return true;
@@ -283,7 +299,6 @@ async function detectFirstRunGames() {
     }
     return false;
   } finally {
-    setFirstRunDetectionPending(false);
     scanButton.textContent = "Detect Games";
   }
 }
@@ -301,36 +316,31 @@ function firstRunDetectedGameAdditions() {
 
 async function applyFirstRunRecommendedSetup() {
   const button = $("first-run-auto-setup");
-  button.disabled = true;
   button.textContent = "Setting up...";
-  setFirstRunDetectionPending(true);
-  $("first-run-error").textContent = "";
+  $("first-run-intro-error").hidden = true;
   firstRunRecommendation = null;
   try {
     await Promise.all([ensureDisplaysLoaded(), ensureAudioDevicesLoaded()]);
     renderFirstRunCaptureTargets();
     renderFirstRunAudioDevices();
 
-    $("first-run-hotkey").value = "F6";
+    if (!firstRunHotkeyConflict("F6")) $("first-run-hotkey").value = "F6";
     $("first-run-quota").value = "10";
     $("first-run-startup").checked = true;
-    $("first-run-output-enabled").checked = true;
-    $("first-run-output-device").value = "";
-    $("first-run-output-volume").value = "1";
     const microphoneAvailable = audioDevices.inputs.length > 0;
-    $("first-run-mic-enabled").checked = microphoneAvailable;
-    $("first-run-mic-device").value = "";
-    $("first-run-mic-volume").value = "1";
-    $("first-run-mic-mono").checked = true;
-    const primary = primaryDisplay();
-    const primaryCapture = primary ? displayCaptureValue(primary) : "primary_monitor";
-    if (Array.from($("first-run-capture-target").options).some(
-      (option) => option.value === primaryCapture,
-    )) {
-      $("first-run-capture-target").value = primaryCapture;
+    if (!firstRunReplay) {
+      $("first-run-output-enabled").checked = true;
+      $("first-run-output-device").value = "";
+      $("first-run-output-volume").value = "1";
+      $("first-run-mic-enabled").checked = microphoneAvailable;
+      $("first-run-mic-device").value = "";
+      $("first-run-mic-volume").value = "1";
+      $("first-run-mic-mono").checked = true;
+      const primary = primaryDisplay();
+      if (primary) $("first-run-capture-target").value = displayCaptureValue(primary);
     }
     $("first-run-pause-no-game").checked = true;
-    $("first-run-replay").value = "30";
+    seedFirstRunRange("first-run-replay", 30);
     $("first-run-resolution").value = "720p";
     $("first-run-quality").value = "1";
     $("first-run-fps").value = "1";
@@ -340,23 +350,14 @@ async function applyFirstRunRecommendedSetup() {
     syncFirstRunAudioFields();
     syncFirstRunRecordingFields();
 
-    const detected = await detectFirstRunGames();
-    for (const candidate of firstRunCandidates) {
-      firstRunSelectedCandidateIds.add(detectedGameKey(candidate));
-    }
-    syncFirstRunDetectedCount();
+    const detected = await detectFirstRunGames(true);
     firstRunRecommendation = {
-      microphoneAvailable,
       warning: detected
         ? ""
         : "Game detection could not finish. You can go Back and try it again, or continue without detected games.",
     };
     showFirstRunStep(3);
-  } catch (error) {
-    $("first-run-error").textContent = String(error);
   } finally {
-    setFirstRunDetectionPending(false);
-    button.disabled = false;
     button.textContent = "Set this up for me";
   }
 }
@@ -382,23 +383,27 @@ function updateFirstRunReview() {
   ];
   $("first-run-summary-hotkey").textContent = $("first-run-hotkey").value;
   $("first-run-summary-folder").textContent = $("first-run-media-dir").value;
-  $("first-run-summary-quota").textContent = `${$("first-run-quota").value} GB`;
+  $("first-run-summary-quota").textContent = Number($("first-run-quota").value)
+    ? `${$("first-run-quota").value} GB` : "Unlimited";
   $("first-run-summary-startup").textContent = $("first-run-startup").checked ? "On" : "Off";
-  $("first-run-summary-output").textContent = $("first-run-output-enabled").checked
-    ? `${firstRunSelectedText("first-run-output-device")} at ${firstRunVolumeLabel($("first-run-output-volume").value)}`
-    : "Off";
+  $("first-run-summary-output").textContent = firstRunOutputSummary();
   $("first-run-summary-input").textContent = $("first-run-mic-enabled").checked
-    ? `${firstRunSelectedText("first-run-mic-device")} at ${firstRunVolumeLabel($("first-run-mic-volume").value)}`
+    ? `${firstRunSelectedText("first-run-mic-device")} at ${firstRunVolumeLabel(firstRunRange("first-run-mic-volume"))}`
     : "Off";
   $("first-run-summary-capture").textContent = firstRunSelectedText("first-run-capture-target");
-  $("first-run-summary-pause").textContent = $("first-run-pause-no-game").checked ? "On" : "Off";
-  $("first-run-summary-replay").textContent = settingDurationLabel($("first-run-replay").value);
+  const games = firstRunGameOptions();
+  $("first-run-summary-pause").textContent = !games.pause_when_no_game ? "Off"
+    : games.auto_detect_steam_launches ? "On, ask before adding new Steam games" : "On";
+  $("first-run-summary-replay").textContent = settingDurationLabel(firstRunRange("first-run-replay"));
   $("first-run-summary-storage").textContent = firstRunRecommendation
     ? "Memory"
     : $("set-replay-disk-enabled").checked ? "Disk" : "Memory";
-  $("first-run-summary-resolution").textContent = firstRunSelectedText("first-run-resolution");
-  $("first-run-summary-quality").textContent = `${quality.label} (${quality.bitrate} Mbps)`;
-  $("first-run-summary-fps").textContent = smoothness.label;
+  const advanced = firstRunAdvancedRecording();
+  $("first-run-summary-resolution").textContent = advanced
+    ? `${advanced.output_width} × ${advanced.output_height} (advanced)` : firstRunSelectedText("first-run-resolution");
+  $("first-run-summary-quality").textContent = advanced
+    ? `${advanced.bitrate_mbps} Mbps` : `${quality.label} (${quality.bitrate} Mbps)`;
+  $("first-run-summary-fps").textContent = advanced ? `${advanced.fps} FPS` : smoothness.label;
   $("first-run-summary-supported").textContent = supported.length ? supported.join(", ") : "None";
   $("first-run-summary-other").textContent = otherGames.length
     ? otherGames.join(", ")
@@ -407,15 +412,10 @@ function updateFirstRunReview() {
   const autoSummary = $("first-run-auto-summary");
   autoSummary.hidden = !firstRunRecommendation;
   if (firstRunRecommendation) {
-    const microphone = $("first-run-mic-enabled").checked
-      ? "Default microphone on"
-      : firstRunRecommendation.microphoneAvailable
-        ? "Microphone off"
-        : "No microphone available";
     const gameCount = firstRunSelectedCandidateIds.size;
     $("first-run-auto-summary-text").textContent =
-      `${firstRunSelectedText("first-run-resolution")} at ${smoothness.label}, ${quality.label} quality, `
-      + `${settingDurationLabel($("first-run-replay").value)} replays in memory, ${microphone}. `
+      `${$("first-run-summary-resolution").textContent} at ${$("first-run-summary-fps").textContent}, `
+      + `${$("first-run-summary-replay").textContent} replays in memory. `
       + `${gameCount} detected game${gameCount === 1 ? "" : "s"} ready to add.`;
     const warning = $("first-run-auto-warning");
     warning.textContent = firstRunRecommendation.warning;
@@ -423,16 +423,10 @@ function updateFirstRunReview() {
   }
 }
 
-function validateFirstRunBasics() {
-  const hotkey = $("first-run-hotkey").value.trim();
-  const mediaDir = $("first-run-media-dir").value.trim();
-  const quota = Number($("first-run-quota").value);
-  if (!hotkey) return "Choose a replay button hotkey.";
-  if (!mediaDir) return "Choose a media folder.";
-  if (!Number.isFinite(quota) || quota < 1 || quota > 1000) {
-    return "Disk quota must be between 1 and 1,000 GB.";
-  }
-  return "";
+function showFirstRunError(error) {
+  const target = $("first-run-intro").hidden ? $("first-run-error") : $("first-run-intro-error");
+  target.textContent = String(error);
+  target.hidden = false;
 }
 
 async function stopFirstRunMicTest() {
@@ -470,71 +464,6 @@ function showFirstRunStep(step) {
   $("first-run-content").scrollTop = 0;
 }
 
-function applyFirstRunFormToSettings() {
-  $("set-hotkey").value = $("first-run-hotkey").value.trim();
-  if (!firstRunReplay) $("set-hotkey-2").value = "";
-  $("set-media-dir").value = $("first-run-media-dir").value.trim();
-  $("set-quota").value = $("first-run-quota").value;
-  $("set-open-on-startup").checked = $("first-run-startup").checked;
-  $("set-output-enabled").checked = $("first-run-output-enabled").checked;
-  const outputDeviceId = selectedDeviceId("first-run-output-device");
-  const outputDevice = audioDevices.outputs.find((device) => device.id === outputDeviceId);
-  const existingSources = firstRunReplay
-    ? playbackSourcesFromAudio(settingsFormSource().audio || defaultAudioSettings())
-    : [];
-  const selectedOutputLabel = $("first-run-output-device").selectedOptions[0]?.dataset.deviceName;
-  const firstSource = {
-    device_id: outputDeviceId,
-    label: outputDevice
-      ? outputDevice.name
-      : selectedOutputLabel || existingSources[0]?.label || "Output Audio",
-    volume: Number($("first-run-output-volume").value),
-  };
-  const playbackSources = outputDeviceId
-    ? [
-        firstSource,
-        ...existingSources.slice(1).filter((source) => source.device_id !== outputDeviceId),
-      ]
-    : [firstSource];
-  renderPlaybackSourceRows(playbackSources);
-  $("set-mic-enabled").checked = $("first-run-mic-enabled").checked;
-  $("set-mic-device").value = $("first-run-mic-device").value;
-  $("set-mic-volume").value = $("first-run-mic-volume").value;
-  $("set-mic-mono").checked = $("first-run-mic-mono").checked;
-  const target = $("first-run-capture-target").value;
-  if (Array.from($("set-capture").options).some((option) => option.value === target)) {
-    $("set-capture").value = target;
-    captureTargetDirty = true;
-    syncCaptureFields();
-  }
-  if (!firstRunReplay || firstRunRecommendation) {
-    $("set-games-auto-detect").checked = true;
-  }
-  $("set-games-pause-when-empty").checked = $("first-run-pause-no-game").checked;
-  $("set-buffer").value = $("first-run-replay").value;
-  $("set-replay").value = $("first-run-replay").value;
-  $("set-output-resolution").value = $("first-run-resolution").value;
-  $("set-bitrate").value = $("first-run-quality").value;
-  $("set-fps").value = $("first-run-fps").value;
-  if (firstRunRecommendation) $("set-replay-disk-enabled").checked = false;
-  if (!firstRunReplay || firstRunRecommendation) {
-    $("recording-mode-basic").checked = true;
-    $("recording-mode-advanced").checked = false;
-  }
-  for (const plugin of gamePlugins) {
-    const input = document.querySelector(`[data-first-run-plugin="${plugin.id}"]`);
-    gamePluginSettings[plugin.id] = normalizeGamePluginSettings({
-      ...gamePluginSetting(plugin),
-      enabled: input ? input.checked : gamePluginSetting(plugin).enabled,
-    }, plugin);
-  }
-  renderGamePlugins();
-  renderCustomGames();
-  syncAudioFields();
-  syncRecordingFields();
-  return readSettings();
-}
-
 function closeFirstRunSetup({ discard = false } = {}) {
   const replayed = firstRunReplay;
   const resolveClosed = firstRunCloseResolver;
@@ -555,61 +484,85 @@ function closeFirstRunSetup({ discard = false } = {}) {
   if (resolveClosed) resolveClosed();
 }
 
+async function runFirstRunAction(action) {
+  if (firstRunBusy || !firstRunCloseResolver) return;
+  const session = firstRunCloseResolver;
+  setFirstRunBusy(true);
+  try {
+    await action();
+  } catch (error) {
+    showFirstRunError(error);
+  } finally {
+    if (session === firstRunCloseResolver) setFirstRunBusy(false);
+  }
+}
+
 async function cancelFirstRunSetup() {
-  if (!firstRunReplay || firstRunDetectionPending) return;
-  await stopFirstRunMicTest();
-  closeFirstRunSetup({ discard: true });
+  if (!firstRunReplay) return;
+  await runFirstRunAction(async () => {
+    await stopFirstRunMicTest();
+    closeFirstRunSetup({ discard: true });
+  });
 }
 
 async function finishFirstRunSetup() {
-  const finish = $("first-run-finish");
-  const shouldStartRecording = !firstRunReplay;
-  const additions = firstRunDetectedGameAdditions();
-  finish.disabled = true;
-  finish.textContent = shouldStartRecording ? "Starting..." : "Saving...";
-  $("first-run-back").disabled = true;
-  $("first-run-cancel").disabled = true;
-  $("first-run-error").textContent = "";
-  await stopFirstRunMicTest();
-  try {
-    await queueSettingsWrite(async () => {
-      const previousCustomGames = customGames;
-      let saved;
-      try {
-        if (additions.length) customGames = [...customGames, ...additions];
-        const settings = applyFirstRunFormToSettings();
-        saved = await invoke("save_settings", { settings });
-      } catch (error) {
-        customGames = previousCustomGames;
-        renderCustomGames();
-        throw error;
-      }
-      fillSettings(saved);
-    });
+  if (firstRunStep !== 3) return;
+  await runFirstRunAction(async () => {
+    const finish = $("first-run-finish");
+    const shouldStartRecording = !firstRunReplay;
+    const error = validateFirstRunBasics();
+    if (error) {
+      showFirstRunStep(0);
+      showFirstRunError(error);
+      return;
+    }
+    finish.textContent = shouldStartRecording ? "Starting..." : "Saving...";
+    $("first-run-error").textContent = "";
+    try {
+      await stopFirstRunMicTest();
+      await queueSettingsWrite(async () => {
+        const settings = firstRunSettings();
+        const saved = await invoke("save_settings", { settings });
+        fillSettings(saved);
+      });
+    } finally {
+      finish.textContent = shouldStartRecording ? "Start Clipline" : "Save Settings";
+    }
     closeFirstRunSetup();
     if (shouldStartRecording) {
       try {
         recordingRequested = await invoke("set_recording", { recording: true });
-        updateCaptureStatus();
-        await refresh();
       } catch (error) {
         setError(error, { message: "Setup was saved. Clipline couldn’t start recording." });
+        return;
       }
+      updateCaptureStatus();
+      await refresh().catch(error => setError(error));
     }
-  } catch (error) {
-    $("first-run-error").textContent = String(error);
-    finish.disabled = false;
-    finish.textContent = shouldStartRecording ? "Start Clipline" : "Save Settings";
-    $("first-run-back").disabled = false;
-    $("first-run-cancel").disabled = false;
-  }
+  });
+}
+
+function loadFirstRunDevices() {
+  const resolveSetup = firstRunCloseResolver;
+  if (!resolveSetup) return;
+  Promise.all([ensureDisplaysLoaded(), ensureAudioDevicesLoaded()]).then(([displaysReady, audioReady]) => {
+    if (!displaysReady || !audioReady || resolveSetup !== firstRunCloseResolver) return;
+    renderFirstRunCaptureTargets($("first-run-capture-target").value);
+    const output = $("first-run-output-device").selectedOptions[0];
+    renderFirstRunAudioDevices({
+      playback_sources: [{ device_id: output?.value, label: output?.dataset.deviceName }],
+      mic_device_id: selectedDeviceId("first-run-mic-device"),
+    });
+    if (firstRunStep === 3 && $("first-run-intro").hidden) updateFirstRunReview();
+  }).catch((error) => {
+    if (resolveSetup === firstRunCloseResolver) showFirstRunError(error);
+  });
 }
 
 async function openFirstRunSetup(settings, replay = false) {
   const closed = new Promise((resolve) => {
     firstRunCloseResolver = resolve;
   });
-  const resolveSetup = firstRunCloseResolver;
   const finish = $("first-run-finish");
   const autoSetup = $("first-run-auto-setup");
   firstRunReplay = replay;
@@ -619,7 +572,18 @@ async function openFirstRunSetup(settings, replay = false) {
   autoSetup.textContent = "Set this up for me";
   firstRunRecommendation = null;
   resetFirstRunGameDetection();
-  setFirstRunDetectionPending(false);
+  setFirstRunBusy(false);
+  $("first-run-intro-error").hidden = true;
+  const description = $("first-run-recommendation-description");
+  description.dataset.original ??= description.textContent;
+  description.textContent = replay
+    ? "Find games and apply recommended replay settings. Keep your capture target, audio devices and advanced recording settings."
+    : description.dataset.original;
+  const advanced = firstRunAdvancedRecording();
+  $("first-run-advanced-note").hidden = !advanced;
+  $("first-run-advanced-note").textContent = advanced
+    ? `Keeping advanced recording at ${advanced.output_width} × ${advanced.output_height}, ${advanced.bitrate_mbps} Mbps and ${advanced.fps} FPS. Change these in Settings.` : "";
+  document.querySelectorAll("[data-first-run-basic]").forEach(row => { row.hidden = !!advanced; });
   $("first-run-auto-summary").hidden = true;
   $("first-run-auto-warning").hidden = true;
   $("first-run-back").disabled = false;
@@ -636,18 +600,7 @@ async function openFirstRunSetup(settings, replay = false) {
   else syncFirstRunRecordingFields();
   showFirstRunIntro();
   $("first-run-start-setup").focus();
-  Promise.all([ensureDisplaysLoaded(), ensureAudioDevicesLoaded()]).then(() => {
-    if (resolveSetup !== firstRunCloseResolver) return;
-    renderFirstRunCaptureTargets($("first-run-capture-target").value);
-    const output = $("first-run-output-device").selectedOptions[0];
-    renderFirstRunAudioDevices({
-      playback_sources: [{ device_id: output?.value, label: output?.dataset.deviceName }],
-      mic_device_id: selectedDeviceId("first-run-mic-device"),
-    });
-    if (firstRunStep === 3 && $("first-run-intro").hidden) updateFirstRunReview();
-  }).catch((error) => {
-    if (resolveSetup === firstRunCloseResolver) $("first-run-error").textContent = String(error);
-  });
+  loadFirstRunDevices();
   return closed;
 }
 
@@ -661,15 +614,11 @@ $("play-first-run-wizard").addEventListener("click", async () => {
   await openFirstRunSetup(currentSettings, true);
 });
 
-$("first-run-browse").addEventListener("click", async () => {
+$("first-run-browse").addEventListener("click", () => runFirstRunAction(async () => {
   $("first-run-error").textContent = "";
-  try {
-    const selected = await invoke("choose_media_folder");
-    if (selected) $("first-run-media-dir").value = selected;
-  } catch (error) {
-    $("first-run-error").textContent = String(error);
-  }
-});
+  const selected = await invoke("choose_media_folder");
+  if (selected) $("first-run-media-dir").value = selected;
+}));
 
 $("first-run-hotkey").addEventListener("focus", () => {
   $("first-run-hotkey").classList.add("recording");
@@ -713,29 +662,33 @@ $("first-run-hotkey").addEventListener("mousedown", (event) => {
 $("first-run-hotkey").addEventListener("auxclick", (event) => event.preventDefault());
 $("first-run-hotkey").addEventListener("paste", (event) => event.preventDefault());
 
-for (const id of ["first-run-output-enabled"]) {
+for (const id of ["first-run-output-enabled", "first-run-output-device"]) {
   $(id).addEventListener("change", syncFirstRunAudioFields);
 }
-for (const id of ["first-run-output-volume", "first-run-mic-volume"]) {
-  $(id).addEventListener("input", syncFirstRunAudioFields);
+for (const id of ["first-run-output-volume", "first-run-mic-volume", "first-run-replay"]) {
+  $(id).addEventListener("input", () => {
+    delete $(id).dataset.savedValue;
+    if (id === "first-run-replay") syncFirstRunRecordingFields();
+    else syncFirstRunAudioFields();
+  });
 }
 for (const id of [
-  "first-run-replay",
   "first-run-resolution",
   "first-run-quality",
   "first-run-fps",
 ]) $(id).addEventListener("input", syncFirstRunRecordingFields);
 
 $("first-run-test-mic").addEventListener("click", () => testMic("first-run"));
-$("first-run-detect-games").addEventListener("click", detectFirstRunGames);
+$("first-run-detect-games").addEventListener("click", () => runFirstRunAction(detectFirstRunGames));
 $("first-run-start-setup").addEventListener("click", () => {
+  if (firstRunBusy) return;
   showFirstRunStep(0);
   $("first-run-next").focus();
 });
-$("first-run-auto-setup").addEventListener("click", applyFirstRunRecommendedSetup);
+$("first-run-auto-setup").addEventListener("click", () => runFirstRunAction(applyFirstRunRecommendedSetup));
 $("first-run-cancel").addEventListener("click", cancelFirstRunSetup);
 $("first-run-setup").addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || !firstRunReplay || firstRunDetectionPending) return;
+  if (event.key !== "Escape" || !firstRunReplay || firstRunBusy) return;
   event.preventDefault();
   cancelFirstRunSetup();
 });
@@ -748,21 +701,25 @@ $("first-run-select-all").addEventListener("change", (event) => {
   }
   renderFirstRunDetectedGames();
 });
-$("first-run-back").addEventListener("click", async () => {
-  if (firstRunDetectionPending) return;
+$("first-run-back").addEventListener("click", () => runFirstRunAction(async () => {
   await stopFirstRunMicTest();
   showFirstRunStep(firstRunStep - 1);
-});
-$("first-run-next").addEventListener("click", async () => {
-  if (firstRunDetectionPending) return;
+}));
+$("first-run-next").addEventListener("click", () => runFirstRunAction(async () => {
   if (firstRunStep === 0) {
     const error = validateFirstRunBasics();
     if (error) {
-      $("first-run-error").textContent = error;
+      showFirstRunError(error);
       return;
     }
   }
   await stopFirstRunMicTest();
   showFirstRunStep(firstRunStep + 1);
+}));
+$("first-run-quota").addEventListener("keydown", event => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    $("first-run-next").click();
+  }
 });
 $("first-run-finish").addEventListener("click", finishFirstRunSetup);

@@ -103,6 +103,9 @@
 
 .first-run-setup[hidden],
 .first-run-page[hidden],
+.first-run-row[hidden],
+#first-run-output-note[hidden],
+#first-run-advanced-note[hidden],
 .first-run-empty-state[hidden],
 .first-run-detected-games[hidden],
 .first-run-detected-actions[hidden],
@@ -660,6 +663,7 @@
   background: rgba(var(--scrim-c-rgb), .88);
 }
 
+#first-run-intro-error,
 #first-run-error {
   flex: 1 1 auto;
   color: var(--rec);
