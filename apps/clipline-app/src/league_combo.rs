@@ -310,9 +310,18 @@ mod tests {
     }
 
     #[test]
+    fn viego_borrowed_instant_w_is_available_before_key_up() {
+        let inputs = record("Viego", [
+            (0., Some(Sample::default())), (0.1, Some(press(b'W'))),
+            (0.8, Some(press(b'W'))), (0.9, Some(Sample::default())),
+        ]);
+        assert_eq!(inputs, [LeagueInput { t_s: 0.1, action: LeagueAction::W, binding: "W".into() }]);
+    }
+
+    #[test]
     fn each_manual_charge_expires_at_its_own_deadline_and_can_be_tapped_again() {
         for (champion, key, limit) in [
-            ("Pyke", b'Q', 3.), ("Viego", b'W', 3.), ("Xerath", b'Q', 3.),
+            ("Pyke", b'Q', 3.), ("Xerath", b'Q', 3.),
             ("Pantheon", b'Q', 4.), ("Poppy", b'R', 4.), ("Varus", b'Q', 4.),
             ("Vi", b'Q', 4.25), ("Zac", b'E', 4.5),
         ] {

@@ -6,13 +6,15 @@
 
 ## Checkpoint (2026-12-13) League ability rules
 
-- Manual charges nominate one candidate on key-up before the configured deadline. Pyke Q, Viego W and Xerath Q use 3s,
+- Manual charges nominate one candidate on key-up before the configured deadline. Pyke Q and Xerath Q use 3s,
   Pantheon Q, Poppy R and Varus Q use 4s, Vi Q uses an experimental 4.25s and Zac E uses 4.5s.
   A fresh blue cooldown must still confirm the candidate. Ignore repeat flashes within 600ms per manual slot,
   including pre-roll. Older clips lack release timing and retain the short matching window.
   The HUD review covered Vi, Varus, Pyke, Poppy (one cast) and Zac. With simulated releases, adding ten taps
   per candidate left the same 376 detections across ten recordings and suppressed seven extra Varus flashes.
   These were reconstructed inputs. Validate timeout and interruption handling on new recordings.
+- Viego W uses standard press timing because the recorder cannot distinguish possession. This preserves borrowed
+  instant casts but can miss Spectral Maw when the hold exceeds the half-second matching window.
 - Galio W uses experimental `AutoCharge2`. A tracked gold border ending after a hold timestamps release.
   Short taps can go straight to cooldown. Verify the border and interrupted casts in a fresh Galio recording.
   Playback gets the candidate lookback from the same roster as background analysis and burn-in.
