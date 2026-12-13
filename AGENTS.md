@@ -14,6 +14,7 @@
 | Test with fresh clippy cache | `cargo clean -p <crate> && cargo clippy -p <crate> --all-targets -- -D warnings` |
 | Publish a new Nightly | Follow `docs/release-updates.md` → **Agent runbook**; push `nightly-v<version>` only after the release commit is on `develop` |
 | Publish a new Stable | Follow `docs/release-updates.md` → **Stable**; push `v<version>` only after the release commit is on `main` |
+| Publish a Stable hotfix | Follow [Stable hotfixes](docs/release-updates.md#stable-hotfixes) from the current Stable line. Merge the release PR into `main` and bring it back to `develop`. |
 
 ## Quick reference — project structure
 
@@ -60,6 +61,18 @@ the agent runbook in `docs/release-updates.md` from start to finish. In particul
   force-move a version tag or move the rolling `nightly` tag yourself.
 - Watch the **Nightly Release** action through its public-download verification, verify the rolling
   release target and seven assets, then record the publication in `handoff.md`.
+
+## When the user asks to publish a Stable hotfix
+
+Use the [Stable hotfix runbook](docs/release-updates.md#stable-hotfixes) for a targeted
+patch. A request to investigate, prepare a proposal or open a PR stops short of publication.
+
+- Check the entire diff from the published Stable tag. Keep unrelated development work out
+  of the release. Leave `develop` and the rolling Nightly release in place during publication.
+- Target `main` directly and use the same verification, signing and publication checks as
+  a normal Stable release. Tag only the verified commit on remote `main`.
+- Merge the released history back into `develop` and verify ancestry so the next regular
+  Stable can fast-forward. Record the result in `handoff.md`.
 
 ## When the user says “make a new Stable release”
 

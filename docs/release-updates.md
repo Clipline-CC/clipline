@@ -68,7 +68,8 @@ touches those two exact folders inside the install directory.
 When the user asks for a new Nightly, carry out this entire sequence:
 
 1. Confirm the intended feature PRs are merged into `develop` with green Ubuntu and Windows CI.
-2. Read the current rolling `nightly/latest.json`, choose the next patch version, and create the
+2. Read the current rolling `nightly/latest.json` and the published Stable manifest. Choose the
+   next unused patch above both feeds, including any Stable hotfix, and create the
    usual unticked release plan in `docs/superpowers/plans/`.
 3. Update `apps/clipline-app/Cargo.toml`, the `clipline-app` entry in `Cargo.lock`, and
    `apps/clipline-app/tauri.conf.json` to that exact version.
@@ -268,6 +269,54 @@ Install / Repair. Return to a signed build to upgrade the old managed copy.
 Each stable ships the same two installer variants as Nightly. Manifest installer URLs point at
 the versioned release (`/releases/download/v<version>/...`), not at `/releases/latest/download/`
 for the binaries, so a cached manifest cannot fetch a newer release's differently named setup.
+
+### Stable hotfixes
+
+Use this path when the user asks to publish a targeted fix for the current Stable
+line. The regular Stable runbook below promotes all of develop. A hotfix leaves
+unreleased features on develop and uses the existing Stable Release workflow.
+Preparing a proposal or merging a fix alone does not authorize a release tag.
+
+1. **Establish the baseline.** Fetch remote main and develop. Read both public
+   updater manifests and check the latest non-prerelease tag against the Stable
+   version. Verify that tag is an ancestor of main. Review the full diff from
+   that tag to main, including previously merged fixes. If main has unrelated
+   changes, stop and agree on a release base before proceeding. Never reset main
+   or silently include other work.
+2. **Isolate the fix.** Branch from the verified main tip. Port only the fix
+   and regression tests if they are missing. Test the original failure and
+   recovery on the Stable code. If a fix needs to land early on develop, use a
+   separate PR there and check for duplicate changes during the merge back.
+3. **Prepare a patch.** Pick an unused patch on the Stable line. When both
+   channels share a major and minor version, choose a patch above both feeds.
+   Check published and pending version tags on both channels. A newer Nightly
+   minor stays on its own line. Create the usual unticked release plan, update
+   the three app version fields, and repeat the WebView2 review, tests and
+   warning-denied Clippy checks in regular Stable steps 3–4. Keep the rolling
+   Nightly release unchanged.
+4. **Review against main.** Open the release PR into main. Check its scope
+   against the published tag as well as the PR base. Address review findings
+   and require green Ubuntu and Windows CI on the final revision. After merge,
+   fetch main again. Verify the reviewed tree matches the release commit and
+   recheck the baseline, public versions and tag availability. If the base
+   moved unexpectedly, review the new diff before tagging.
+5. **Publish from main.** Follow regular Stable steps 6–8 below using the exact
+   verified remote main commit. The same immutable tag, unsigned input review,
+   Dain's signing approval, seven assets and public download checks apply.
+   Verify both installer manifests. For a setup or updater blocker, provide
+   the manual installer link to affected users after verification.
+6. **Restore ancestry.** From current develop, merge the released main commit
+   on a reconciliation branch. Resolve version conflicts in Cargo, Cargo.lock
+   and Tauri together. Retain development features, compatible dependency pins
+   and the newer reviewed runtime. Record the release and verification in
+   `handoff.md`. Review the resulting diff and merge the PR into develop after
+   CI with a **merge commit** so the main parent survives. If the fix already
+   exists, a history-only merge can still be necessary. Fetch both refs and
+   verify `git merge-base --is-ancestor origin/main origin/develop` succeeds.
+   Keep any later main changes under separate review.
+
+For a transient failure, retry the same workflow. If a tagged input must change,
+use a new patch and immutable tag. Build and publish through Actions only.
 
 ### Agent runbook: “make a new Stable release”
 
