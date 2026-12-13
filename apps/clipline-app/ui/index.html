@@ -1094,10 +1094,11 @@
           <div class="first-run-intro-choice recommended">
             <span>Recommended</span>
             <strong>Get ready in one click.</strong>
-            <p>We'll choose a smooth 720p60 setup and find your games. The default microphone will be enabled when one is available.</p>
+            <p id="first-run-recommendation-description">We'll choose a smooth 720p60 setup and find your games. The default microphone will be enabled when one is available.</p>
             <button id="first-run-auto-setup" class="primary" type="button">Set this up for me</button>
           </div>
         </div>
+        <span id="first-run-intro-error" role="alert" hidden></span>
       </div>
     </div>
     <aside class="first-run-sidebar">
@@ -1128,14 +1129,14 @@
             <div class="first-run-row">
               <label for="first-run-media-dir"><strong>Media folder</strong><span>Where clips and recordings are saved.</span></label>
               <div class="first-run-folder-control">
-                <input id="first-run-media-dir" autocomplete="off" spellcheck="false" />
+                <input id="first-run-media-dir" readonly spellcheck="false" />
                 <button id="first-run-browse" type="button">Browse</button>
               </div>
             </div>
             <div class="first-run-row">
-              <label for="first-run-quota"><strong>Disk quota</strong><span>Clipline stops recording when this limit is reached unless Settings enables auto-delete of oldest clips.</span></label>
+              <label for="first-run-quota"><strong>Disk quota</strong><span>Clipline stops recording when this limit is reached unless auto-delete is enabled in Settings. Use 0 for unlimited storage.</span></label>
               <div class="first-run-number-control">
-                <input id="first-run-quota" type="number" min="1" max="1000" value="10" />
+                <input id="first-run-quota" type="number" min="0" step="0.5" value="10" />
                 <span>GB</span>
               </div>
             </div>
@@ -1156,6 +1157,7 @@
               <div><strong>Audio output</strong><span>Sound from the selected Windows playback device.</span></div>
               <div class="first-run-control-stack">
                 <label class="first-run-check"><input id="first-run-output-enabled" type="checkbox" checked />Record output audio</label>
+                <span id="first-run-output-note" class="hint" hidden></span>
                 <select id="first-run-output-device" aria-label="Audio output device"><option value="">Default output device</option></select>
                 <div class="first-run-range-line">
                   <input id="first-run-output-volume" aria-label="Audio output volume" type="range" min="0" max="2" step="0.05" value="1" />
@@ -1187,7 +1189,7 @@
               <select id="first-run-capture-target"><option value="primary_monitor">Primary display</option></select>
             </div>
             <div class="first-run-row">
-              <div><strong>Pause recorder when no game is open</strong><span>Reduce background load until an enabled game is detected.</span></div>
+              <div><strong>Pause recorder when no game is open</strong><span>Wait for an enabled game. Turning this on also enables detection of new Steam games.</span></div>
               <label class="first-run-check"><input id="first-run-pause-no-game" type="checkbox" checked />Pause automatically</label>
             </div>
 
@@ -1200,7 +1202,8 @@
                 <output id="first-run-replay-label">Save Replay writes the last 30 sec.</output>
               </div>
             </div>
-            <div class="first-run-row">
+            <p id="first-run-advanced-note" class="hint" hidden></p>
+            <div class="first-run-row" data-first-run-basic>
               <label for="first-run-resolution"><strong>Output size</strong><span>Caps saved video resolution while preserving aspect ratio.</span></label>
               <div class="first-run-control-stack">
                 <select id="first-run-resolution">
@@ -1213,7 +1216,7 @@
                 <output id="first-run-resolution-label">1080p output, up to 1920 × 1080.</output>
               </div>
             </div>
-            <div class="first-run-row first-run-row-expanded">
+            <div class="first-run-row first-run-row-expanded" data-first-run-basic>
               <div><strong>Video quality</strong><span>Higher quality keeps more detail and uses more disk space.</span></div>
               <div class="first-run-control-stack">
                 <input id="first-run-quality" type="range" min="0" max="3" step="1" value="1" aria-label="Video quality" />
@@ -1221,7 +1224,7 @@
                 <output id="first-run-quality-label">Balanced quality — good default.</output>
               </div>
             </div>
-            <div class="first-run-row first-run-row-expanded">
+            <div class="first-run-row first-run-row-expanded" data-first-run-basic>
               <div><strong>FPS</strong><span>Higher FPS feels smoother and costs more performance.</span></div>
               <div class="first-run-control-stack">
                 <input id="first-run-fps" type="range" min="0" max="3" step="1" value="1" aria-label="FPS" />
@@ -1619,6 +1622,7 @@
   <script src="review-clips.js"></script>
   <script src="review-timeline.js"></script>
   <script src="support.js"></script>
+  <script src="first-run-settings.js"></script>
   <script src="first-run.js"></script>
   <script type="module" src="bootstrap.mjs"></script>
 </body>

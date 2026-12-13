@@ -209,7 +209,8 @@ function uniqueCustomGameId(name, usedIds = new Set(customGames.map((game) => ga
 }
 
 function detectedGameKey(candidate) {
-  return String(candidate.id_hint || candidate.process_path || candidate.exe_name || candidate.name || "");
+  // One Steam app can have several distinct executables.
+  return String(candidate.process_path || candidate.id_hint || candidate.exe_name || candidate.name || "");
 }
 
 function detectedGameSourceLabel(candidate) {

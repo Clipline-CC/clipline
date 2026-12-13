@@ -204,6 +204,16 @@ var groupReorderPending = false;
 var groupCompilationInflight = new Map();
 var selectedAudioTrackIds = new Set();
 var uploadSelectedAudioTrackIds = new Set();
+// Shared by classic controllers and the module entrypoint. Build full saves
+// inside the queue so they include rules added by earlier Steam prompts.
+var settingsWriteQueue = Promise.resolve();
+
+function queueSettingsWrite(write) {
+  const run = settingsWriteQueue.then(write, write);
+  settingsWriteQueue = run.catch(() => {});
+  return run;
+}
+
 var pendingAudioSelectionSave = Promise.resolve();
 var audioSelectionSaveErrors = new Map();
 var currentReviewAudioKey = null;

@@ -192,17 +192,6 @@ listen("ffmpeg-install", (event) => {
   }
 });
 
-// Settings writes run one at a time. A full Save sends the whole custom
-// games list, so it must not be built before a prompted Steam game's Add
-// lands (or it would overwrite the new rule), and Add must not race a Save.
-var settingsWriteQueue = Promise.resolve();
-
-function queueSettingsWrite(write) {
-  const run = settingsWriteQueue.then(write, write);
-  settingsWriteQueue = run.catch(() => {});
-  return run;
-}
-
 // Unlisted Steam game prompt. The backend holds the pending launch and
 // rebuilds the rule itself; the dialog only answers for app + process ids.
 var steamGamePrompt = null;
@@ -1407,6 +1396,7 @@ function applyWindowLifecycleSnapshot(snapshot) {
   if (transition.enteredForeground || transition.missedBackground) {
     startForegroundBootWork();
     resumeForegroundSettingsWork();
+    if (!$("first-run-setup").hidden) loadFirstRunDevices();
     if (transition.refreshRequired) requestRefresh();
   }
 }
