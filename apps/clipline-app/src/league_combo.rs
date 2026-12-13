@@ -23,6 +23,7 @@ struct Combo {
 }
 
 impl Combo {
+    #[cfg(windows)]
     fn reset_edges(&mut self) {
         self.charging.clear();
         self.previous = None;

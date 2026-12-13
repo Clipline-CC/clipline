@@ -138,6 +138,7 @@ impl Profile {
         self.0.get(i).copied().unwrap_or_default()
     }
 
+    #[cfg(windows)]
     pub(crate) fn delayed(self, action: LeagueAction) -> bool {
         slot(action).is_some_and(|i| self.rule(i).delayed())
     }
