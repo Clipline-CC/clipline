@@ -84,6 +84,7 @@ fn profile_for(m: &ClipMarkers) -> Profile {
         .chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
     match key.as_str() {
         "blitzcrank" => Profile::Blitzcrank,
+        "braum" => Profile::Braum,
         "neeko" => Profile::Neeko, "leesin" => Profile::LeeSin, "kaisa" => Profile::KaiSa,
         "twitch" => Profile::Twitch, "rakan" => Profile::Rakan, "gnar" => Profile::Gnar, "viktor" => Profile::Viktor, _ => Profile::Standard,
     }

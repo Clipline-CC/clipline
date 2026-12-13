@@ -25,7 +25,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Profile { Standard, Neeko, LeeSin, Rakan, KaiSa, Twitch, Gnar, Viktor, Blitzcrank }
+pub(crate) enum Profile { Standard, Neeko, LeeSin, Rakan, KaiSa, Twitch, Gnar, Viktor, Blitzcrank, Braum }
 
 impl Profile {
     pub(crate) fn seek(self, start: f64) -> f64 {
@@ -195,7 +195,10 @@ impl Layout {
     fn activation(self, rgb: &[u8], index: usize, profile: Profile) -> u8 {
         // Share one edge with the cooldown so even an immediate hit counts once.
         if profile == Profile::Blitzcrank && index == 2 && self.power_fist_armed(rgb) { return 100; }
-        if profile == Profile::Rakan && index == 3 { return if self.control_border(rgb, index) { 100 } else { 0 }; }
+        // The gold border marks activation. Cooldown starts when the effect ends.
+        if matches!((profile, index), (Profile::Braum, 2) | (Profile::Rakan, 3)) {
+            return if self.control_border(rgb, index) { 100 } else { 0 };
+        }
         let (dx, dy) = CENTERS[index];
         let ((x, y), r_units) = (self.center(dx, dy), match index { 0..=3 => 7, 4..=5 => 6, _ => 5 });
         let r = self.scaled(r_units) as usize;
@@ -556,6 +559,18 @@ mod tests {
         let mut gd = Detector::new(1, &g_keys, Profile::Gnar);
         for f in 0..63 { let mut s = [0; SLOTS]; if f >= 60 { s[..2].fill(80); } gd.step(f, Some(Layout::from_top(57)), s, &gnar_rgb); }
         assert_eq!(gd.finish().casts, [press(12.0, MegaW), press(12.0, MegaQ)]);
+    }
+
+    #[test]
+    fn braum_e_counts_shield_raise_once_and_ignores_expiry() {
+        for top in [31, 57, 65] {
+            let (ready, mut shield, mut cooldown) = (rail(top), rail(top), rail(top));
+            paint_border(&mut shield, top, 2, 3);
+            paint_slot(&mut cooldown, top, 2, BLUE, None);
+            let keys = [press(0.1, E), press(0.25, E), press(3.1, E)];
+            let phases = [(12, &ready[..]), (180, &shield[..]), (10, &cooldown[..])];
+            assert_eq!(run_phases(Profile::Braum, 0, &keys, &phases).casts, [press(0.2, E)]);
+        }
     }
 
     #[test]
