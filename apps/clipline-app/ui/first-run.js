@@ -3,6 +3,7 @@ var firstRunStep = 0;
 var firstRunCandidates = [];
 var firstRunSelectedCandidateIds = new Set();
 var firstRunRecommendation = null;
+var firstRunPauseEdited = false;
 var firstRunReplay = false;
 var firstRunBusy = false;
 var firstRunCloseResolver = null;
@@ -392,7 +393,7 @@ function updateFirstRunReview() {
     : "Off";
   $("first-run-summary-capture").textContent = firstRunSelectedText("first-run-capture-target");
   const games = firstRunGameOptions();
-  $("first-run-summary-pause").textContent = !games.pause_when_no_game ? "Off"
+  $("first-run-summary-pause").textContent = !games.auto_detect || !games.pause_when_no_game ? "Off"
     : games.auto_detect_steam_launches ? "On, ask before adding new Steam games" : "On";
   $("first-run-summary-replay").textContent = settingDurationLabel(firstRunRange("first-run-replay"));
   $("first-run-summary-storage").textContent = firstRunRecommendation
@@ -566,6 +567,7 @@ async function openFirstRunSetup(settings, replay = false) {
   const finish = $("first-run-finish");
   const autoSetup = $("first-run-auto-setup");
   firstRunReplay = replay;
+  firstRunPauseEdited = false;
   finish.disabled = false;
   finish.textContent = replay ? "Save Settings" : "Start Clipline";
   autoSetup.disabled = false;
@@ -678,6 +680,9 @@ for (const id of [
   "first-run-fps",
 ]) $(id).addEventListener("input", syncFirstRunRecordingFields);
 
+$("first-run-pause-no-game").addEventListener("change", () => {
+  firstRunPauseEdited = true;
+});
 $("first-run-test-mic").addEventListener("click", () => testMic("first-run"));
 $("first-run-detect-games").addEventListener("click", () => runFirstRunAction(detectFirstRunGames));
 $("first-run-start-setup").addEventListener("click", () => {

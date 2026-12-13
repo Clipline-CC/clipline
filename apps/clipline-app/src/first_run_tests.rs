@@ -238,6 +238,61 @@ fn fresh_pause_enables_steam_launch_detection() {
 }
 
 #[test]
+fn manual_replay_keeps_dormant_pause_preference_but_shows_it_as_off() {
+    assert_eq!(
+        wizard(
+            r#"start(true, {games:{auto_detect:false, pause_when_no_game:true}});
+            await manualReview(); await click("finish");"#,
+            "[field('summary-pause').textContent, submitted.games.auto_detect, submitted.games.pause_when_no_game, submitted.games.auto_detect_steam_launches].join()"
+        ),
+        "Off,false,true,false"
+    );
+}
+
+#[test]
+fn enabling_pause_on_replay_turns_detection_back_on() {
+    assert_eq!(
+        wizard(
+            r#"start(true, {games:{auto_detect:false, pause_when_no_game:true}});
+            await click("start-setup"); await click("next"); await click("next");
+            const pause = field("pause-no-game");
+            pause.checked = true; pause.change();
+            await click("next"); await click("finish");"#,
+            "[submitted.games.auto_detect, submitted.games.pause_when_no_game, submitted.games.auto_detect_steam_launches].join()"
+        ),
+        "true,true,true"
+    );
+}
+
+#[test]
+fn explicitly_switching_pause_back_off_clears_the_saved_preference() {
+    assert_eq!(
+        wizard(
+            r#"start(true, {games:{auto_detect:false, pause_when_no_game:true}});
+            await click("start-setup"); await click("next"); await click("next");
+            const pause = field("pause-no-game");
+            pause.checked = true; pause.change();
+            pause.checked = false; pause.change();
+            await click("next"); await click("finish");"#,
+            "[submitted.games.auto_detect, submitted.games.pause_when_no_game].join()"
+        ),
+        "false,false"
+    );
+}
+
+#[test]
+fn recommended_replay_activates_a_dormant_pause_preference() {
+    assert_eq!(
+        wizard(
+            r#"start(true, {games:{auto_detect:false, pause_when_no_game:true}});
+            await click("auto-setup"); await click("finish");"#,
+            "[submitted.games.auto_detect, submitted.games.pause_when_no_game, submitted.games.auto_detect_steam_launches].join()"
+        ),
+        "true,true,true"
+    );
+}
+
+#[test]
 fn replay_keeps_unlimited_storage_and_advanced_recording() {
     assert_eq!(wizard(
         r#"start(true, {disk_quota_gb:0, advanced_recording:{
