@@ -24,24 +24,11 @@ fn slot(action: LeagueAction) -> Option<usize> {
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Profile { Standard, Neeko, LeeSin, Rakan, KaiSa, Twitch, Gnar, Viktor, Blitzcrank, Braum }
+mod rules;
+pub(crate) use rules::Profile;
+use rules::Rule;
 
-impl Profile {
-    pub(crate) fn seek(self, start: f64) -> f64 {
-        (start - match self { Self::Rakan => 5.0, Self::LeeSin => 4.0, _ => 1.0 }).max(0.0)
-    }
-    pub(crate) fn lookback(self, action: Option<LeagueAction>) -> f64 {
-        use LeagueAction::*;
-        match (self, action) {
-            (Self::LeeSin, None | Some(E)) => 0.65, (Self::Rakan, None | Some(Q)) => 1.25,
-            (Self::Gnar, None | Some(W)) => 0.85, (Self::Viktor, None | Some(E)) => 3.0, _ => 0.5,
-        }
-    }
-    pub(crate) fn delayed_action(self) -> Option<LeagueAction> {
-        match self { Self::KaiSa => Some(LeagueAction::E), Self::Rakan | Self::Twitch => Some(LeagueAction::Q), _ => None }
-    }
-}
+const SPELLS: [LeagueAction; 4] = [LeagueAction::Q, LeagueAction::W, LeagueAction::E, LeagueAction::R];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Layout { span: i32 }
@@ -128,9 +115,9 @@ impl Layout {
         hits.into_iter().filter(|&c| c >= 4).count() >= 3
     }
 
-    fn ambush(self, rgb: &[u8]) -> (bool, bool) {
+    fn dimming(self, rgb: &[u8], i: usize) -> (bool, bool) {
         let (mut dark, mut teal, mut blue) = (0, 0, 0);
-        let area = self.scan_box(rgb, -67, 35, 7, |_, _, [r, g, b]| {
+        let area = self.scan_box(rgb, CENTERS[i].0, CENTERS[i].1, 7, |_, _, [r, g, b]| {
             dark += usize::from(r < 40 && g < 55 && b < 62);
             teal += usize::from(g > r + 38 && b > r + 32 && g > 75);
             blue += usize::from(cooldown_blue(r, g, b));
@@ -149,10 +136,10 @@ impl Layout {
         if red * 5 >= area * 2 && teal * 10 < area { 100 } else { 0 }
     }
 
-    fn quill(self, rgb: &[u8], blue: u8) -> (u8, bool) {
+    fn quill(self, rgb: &[u8], i: usize, blue: u8) -> (u8, bool) {
         if blue >= 55 { return (100, true); }
         let (mut orange, mut gray, mut light) = (0, 0, 0);
-        let area = self.scan_box(rgb, CENTERS[0].0, CENTERS[0].1, 7, |_, _, [r, g, b]| {
+        let area = self.scan_box(rgb, CENTERS[i].0, CENTERS[i].1, 7, |_, _, [r, g, b]| {
             let low = r.min(g).min(b);
             let chroma = r.max(g).max(b) - low;
             orange += usize::from(r > g + 20 && g > b + 30);
@@ -162,17 +149,17 @@ impl Layout {
         if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (45, false) }
     }
 
-    fn dance_ready(self, rgb: &[u8]) -> bool {
+    fn green_icon(self, rgb: &[u8], i: usize) -> bool {
         let mut green = 0;
-        let area = self.scan_box(rgb, CENTERS[2].0, CENTERS[2].1, 7, |_, _, [r, g, b]| green += usize::from(g > 95 && g > r + 15 && g > b + 30));
+        let area = self.scan_box(rgb, CENTERS[i].0, CENTERS[i].1, 7, |_, _, [r, g, b]| green += usize::from(g > 95 && g > r + 15 && g > b + 30));
         green * 3 >= area
     }
 
-    fn power_fist_armed(self, rgb: &[u8]) -> bool {
+    fn empowered(self, rgb: &[u8], i: usize) -> bool {
         // Power Fist dims to warm gray before the hit. Reject the bright ready
         // icon, red CC cross and blue cooldown by their mean color.
         let (mut r, mut g, mut b, mut white) = (0, 0, 0, 0);
-        let (dx, dy) = CENTERS[2];
+        let (dx, dy) = CENTERS[i];
         let area = self.scan_box(rgb, dx, dy, 7, |_, _, [red, green, blue]| {
             r += red;
             g += green;
@@ -192,17 +179,17 @@ impl Layout {
         })
     }
 
-    fn activation(self, rgb: &[u8], index: usize, profile: Profile) -> u8 {
+    fn activation(self, rgb: &[u8], index: usize, rule: Rule) -> u8 {
         // Share one edge with the cooldown so even an immediate hit counts once.
-        if profile == Profile::Blitzcrank && index == 2 && self.power_fist_armed(rgb) { return 100; }
+        if rule == Rule::Empowered && self.empowered(rgb, index) { return 100; }
         // The gold border marks activation. Cooldown starts when the effect ends.
-        if matches!((profile, index), (Profile::Braum, 2) | (Profile::Rakan, 3)) {
+        if rule == Rule::Duration {
             return if self.control_border(rgb, index) { 100 } else { 0 };
         }
         let (dx, dy) = CENTERS[index];
         let ((x, y), r_units) = (self.center(dx, dy), match index { 0..=3 => 7, 4..=5 => 6, _ => 5 });
         let r = self.scaled(r_units) as usize;
-        let ((tx, ty), clone) = ((3 * r / 4, r / 2), profile == Profile::Neeko && index == 1);
+        let ((tx, ty), clone) = ((3 * r / 4, r / 2), rule == Rule::Purple);
         let (mut purple, mut blue, mut t_blue) = (0, 0, 0);
         let area = self.scan_box(rgb, dx, dy, r_units, |col, row, [r, g, b]| {
             if clone { purple += usize::from(r > g + 35 && b > g + 55 && b > 105); }
@@ -247,13 +234,13 @@ impl Signal {
 }
 
 #[derive(Default)]
-struct Storm { clear: u8, wipe: u8, pending: Option<LeagueInput> }
+struct Pulse { clear: u8, wipe: u8, pending: Option<LeagueInput> }
 
-impl Storm {
-    fn observe(&mut self, time: f64, l: Layout, rgb: &[u8], score: u8, input: &mut Option<&LeagueInput>) -> Option<LeagueInput> {
+impl Pulse {
+    fn observe(&mut self, i: usize, time: f64, l: Layout, rgb: &[u8], score: u8, input: &mut Option<&LeagueInput>) -> Option<LeagueInput> {
         if score >= 45 {
             if self.clear >= 6 {
-                self.pending = input.take().filter(|i| time - i.t_s <= Profile::Viktor.lookback(Some(i.action)))
+                self.pending = input.take().filter(|i| time - i.t_s <= 0.5)
                     .map(|i| LeagueInput { t_s: time, ..i.clone() });
             }
             self.clear = 0;
@@ -262,7 +249,7 @@ impl Storm {
         }
         let wipe = std::mem::take(&mut self.wipe);
         self.clear = if score < 36 { self.clear.saturating_add(1) } else { 0 };
-        self.pending.take().filter(|_| wipe <= 2 && l.control_border(rgb, 3))
+        self.pending.take().filter(|_| wipe <= 2 && l.control_border(rgb, i))
     }
 }
 
@@ -310,20 +297,73 @@ impl LeeStages {
     }
 }
 
+// A form change replaces multiple icons at once. Compare color, not brightness,
+// across two stable frames on either side, so a global dim cannot count as a swap.
+#[derive(Default)]
+struct Form {
+    previous: [[i32; 2]; 4],
+    changed: [bool; 4],
+    stable: [bool; 4],
+}
+
+impl Form {
+    fn observe(&mut self, l: Layout, rgb: &[u8]) -> bool {
+        let mut swaps = 0;
+        for (i, &(dx, dy)) in CENTERS[..4].iter().enumerate() {
+            let (mut r, mut g, mut b) = (0, 0, 0);
+            l.scan_box(rgb, dx, dy, 7, |_, _, [red, green, blue]| {
+                r += red;
+                g += green;
+                b += blue;
+            });
+            let sum = (r + g + b).max(1);
+            let color = [255 * r / sum, 255 * b / sum];
+            let [x, y] = self.previous[i];
+            let delta = (color[0] - x).abs() + (color[1] - y).abs();
+            swaps += usize::from(self.changed[i] && delta < 12);
+            self.changed[i] = self.stable[i] && delta >= 55;
+            self.stable[i] = delta < 12;
+            self.previous[i] = color;
+        }
+        swaps >= 2
+    }
+}
+
 #[derive(Default)]
 struct Trackers {
     signals: [Signal; SLOTS],
-    storm: Storm,
+    spells: [Spell; 4],
     lee: LeeStages,
-    buffs: [[Signal; 6]; 3],
-    windup: Signal,
-    delayed: Option<LeagueInput>,
-    dance_green: Signal,
-    dance_cd: Signal,
+    form: Form,
 }
 
-impl Trackers {
-    fn supercharge(&mut self, l: Layout, rgb: &[u8]) -> bool {
+#[derive(Default)]
+struct Spell {
+    pulse: Pulse,
+    buffs: [[Signal; 6]; 3],
+    windup: Signal,
+    confirm: Signal,
+    delayed: Option<LeagueInput>,
+}
+
+impl Spell {
+    fn confirm_delay(&mut self, i: usize, rule: Rule, time: f64, input: &mut Option<&LeagueInput>, onset: bool, confirmed: bool) -> Option<LeagueInput> {
+        if self.delayed.as_ref().is_some_and(|p| time - p.t_s > CONFIRM_FRAMES as f64 / FPS as f64) {
+            self.delayed = None;
+        }
+        if confirmed && rule != Rule::HealDelay {
+            return self.delayed.take().filter(|p| rule == Rule::Delayed || time - p.t_s >= 0.35);
+        }
+        if onset {
+            let press = input.take().filter(|p| time - p.t_s <= rule.lookback(i));
+            if self.delayed.is_none() {
+                self.delayed = press.map(|p| LeagueInput { t_s: time, ..p.clone() });
+            }
+        }
+        if confirmed { self.delayed.take() } else { None }
+    }
+
+    fn supercharge(&mut self, i: usize, l: Layout, rgb: &[u8]) -> bool {
         let (r, mut appeared) = (l.scaled(4), false);
         for (signals, h) in self.buffs.iter_mut().zip([58, 71, 85]) {
             let y = HEIGHT as i32 - l.scaled(h);
@@ -338,7 +378,7 @@ impl Trackers {
                         purple += i32::from(pr > pg + 25 && pb > pg + 55 && pb > 95);
                     }
                 }
-                appeared |= sig.edge(2, if purple * 5 >= area { 100 } else { 0 });
+                appeared |= sig.edge(i, if purple * 5 >= area { 100 } else { 0 });
             }
         }
         appeared
@@ -352,7 +392,7 @@ pub(crate) struct Detector<'a> {
     frame: usize,
     layout: Option<Layout>,
     t: Trackers,
-    dance_opened: Option<usize>,
+    opened: [Option<usize>; 4],
     latest: [Option<&'a LeagueInput>; SLOTS],
     used: [bool; SLOTS],
     result: Analysis,
@@ -364,18 +404,19 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None,
-            t: Trackers::default(), dance_opened: None, latest: [None; SLOTS], used, result: Analysis::default(),
+            t: Trackers::default(), opened: [None; 4], latest: [None; SLOTS], used, result: Analysis::default(),
         }
     }
 
     pub fn observe(&mut self, rgb: &[u8]) {
         let layout = if self.frame.is_multiple_of(15) || self.layout.is_none() {
-            Layout::find(rgb, self.layout.filter(|_| self.t.delayed.is_some()))
+            Layout::find(rgb, self.layout.filter(|_| self.t.spells.iter().any(|s| s.delayed.is_some())))
         } else { self.layout };
         let mut scores = [0; SLOTS];
         if let Some(g) = layout {
             for (i, score) in scores.iter_mut().enumerate() {
-                if self.used[i] && !(self.profile == Profile::Twitch && i == 0) { *score = g.activation(rgb, i, self.profile); }
+                let rule = self.profile.rule(i);
+                if self.used[i] && rule != Rule::FadeDelay { *score = g.activation(rgb, i, rule); }
             }
         }
         self.step(self.frame, layout, scores, rgb);
@@ -390,70 +431,73 @@ impl<'a> Detector<'a> {
         self.result.calibrated = true;
         let seek = self.profile.seek(self.start);
         let (time, frame_time) = (seek + frame.saturating_sub(1) as f64 / FPS as f64, seek + frame as f64 / FPS as f64);
-        let mut stages = [None; 3];
-        if self.profile == Profile::LeeSin {
-            self.collect_inputs(time);
+        let mut stages = [None; 4];
+        self.collect_inputs(time);
+        if self.profile.0.contains(&Rule::LeeRecast) {
             self.t.lee.sample_energy(l, rgb, &mut self.result.casts);
-            for (i, st) in stages.iter_mut().enumerate() {
-                if self.used[i] { *st = self.t.lee.observe(i, frame, l, rgb, scores[i]).map(|a| (a, self.latest[i].take())); }
-            }
-        } else if self.profile == Profile::Rakan && self.used[2] {
-            self.collect_inputs(time);
-            let green = self.t.dance_green.edge(2, if l.dance_ready(rgb) { 100 } else { 0 });
-            let triggered = if self.t.dance_cd.edge(2, if scores[2] >= 36 { 100 } else { 0 }) {
-                self.dance_opened.take().is_some_and(|s| frame - s < 5 * FPS - 6)
-            } else if green && self.dance_opened.is_none_or(|s| frame - s > 5 * FPS) {
-                self.dance_opened = Some(frame);
-                true
-            } else { false };
-            if triggered {
-                let prior = self.latest[2].take().filter(|p| time - p.t_s <= self.profile.lookback(Some(p.action)));
-                stages[2] = Some(((LeagueAction::E, false), prior));
+        }
+        for (i, stage) in stages.iter_mut().enumerate() {
+            if !self.used[i] { continue; }
+            let rule = self.profile.rule(i);
+            if rule == Rule::LeeRecast {
+                *stage = self.t.lee.observe(i, frame, l, rgb, scores[i]).map(|a| (a, self.latest[i].take()));
+            } else if let Some(seconds) = rule.recast_seconds() {
+                let ready = if rule == Rule::GreenRecast { l.green_icon(rgb, i) } else { l.control_border(rgb, i) };
+                let opened = self.t.spells[i].windup.edge(i, if ready { 100 } else { 0 });
+                let cooldown = self.t.signals[i].edge(i, if scores[i] >= 36 { 100 } else { 0 });
+                // A cooldown at the very end of the recast window is automatic expiry.
+                let triggered = if cooldown {
+                    self.opened[i].take().is_some_and(|s| frame - s < seconds * FPS - 6)
+                } else if opened && self.opened[i].is_none_or(|s| frame - s > seconds * FPS) {
+                    self.opened[i] = Some(frame);
+                    true
+                } else { false };
+                if triggered {
+                    let prior = self.latest[i].take().filter(|p| time - p.t_s <= rule.lookback(i));
+                    *stage = Some(((SPELLS[i], false), prior));
+                }
             }
         }
         self.collect_inputs(frame_time);
+        let swap = self.profile.0.contains(&Rule::Transformation) && self.t.form.observe(l, rgb);
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] { continue; }
-            if Some(i) == self.profile.delayed_action().and_then(slot) {
-                let (onset, confirmed) = match self.profile {
-                    Profile::Rakan => { let (ln, ok) = l.quill(rgb, score); (self.t.windup.edge(i, ln), self.t.signals[i].edge(i, if ok { 100 } else { 0 })) }
-                    Profile::Twitch => { let (dm, hd) = l.ambush(rgb); (self.t.windup.edge(i, if dm { 100 } else { 0 }), self.t.signals[i].edge(i, if hd { 100 } else { 0 })) }
-                    _ => (self.t.supercharge(l, rgb), self.t.signals[i].edge(i, score)),
-                };
-                if self.t.delayed.as_ref().is_some_and(|p| time - p.t_s > CONFIRM_FRAMES as f64 / FPS as f64) { self.t.delayed = None; }
-                let cast = if confirmed && self.profile != Profile::Rakan {
-                    self.t.delayed.take().filter(|p| time - p.t_s >= 0.35)
-                } else {
-                    if onset {
-                        let press = self.latest[i].take();
-                        if self.t.delayed.is_none() {
-                            if let Some(inp) = press.filter(|p| time - p.t_s <= self.profile.lookback(Some(p.action))) {
-                                self.t.delayed = Some(LeagueInput { t_s: time, ..inp.clone() });
-                            }
-                        }
+            let rule = self.profile.rule(i);
+            if rule.delayed() {
+                let spell = &mut self.t.spells[i];
+                let (onset, confirmed) = match rule {
+                    Rule::HealDelay => {
+                        let (level, healed) = l.quill(rgb, i, score);
+                        (spell.windup.edge(i, level), spell.confirm.edge(i, if healed { 100 } else { 0 }))
                     }
-                    if confirmed { self.t.delayed.take() } else { None }
+                    Rule::BuffDelay => (spell.supercharge(i, l, rgb), spell.confirm.edge(i, score)),
+                    _ => {
+                        let (dim, dark) = l.dimming(rgb, i);
+                        let done = if rule == Rule::FadeDelay { if dark { 100 } else { 0 } } else { score };
+                        (spell.windup.edge(i, if dim { 100 } else { 0 }), spell.confirm.edge(i, done))
+                    }
                 };
+                let cast = spell.confirm_delay(i, rule, time, &mut self.latest[i], onset, confirmed);
                 if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
                 continue;
             }
-            if self.profile == Profile::Viktor && i == 3 {
-                if let Some(c) = self.t.storm.observe(frame_time, l, rgb, score, &mut self.latest[i]).filter(|c| self.in_block(c.t_s)) {
-                    self.result.casts.push(c);
-                }
+            if rule == Rule::Pulse {
+                let cast = self.t.spells[i].pulse.observe(i, frame_time, l, rgb, score, &mut self.latest[i]);
+                if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
                 continue;
             }
-            let (input, action, pending) = if (self.profile == Profile::LeeSin && i < 3) || (self.profile == Profile::Rakan && i == 2) {
+            let (input, action, pending) = if rule == Rule::LeeRecast || rule.recast_seconds().is_some() {
                 let Some(((a, p), prior)) = stages[i] else { continue };
                 let Some(inp) = prior.or_else(|| self.latest[i].take()) else { continue };
                 (inp, a, p)
             } else {
-                if !self.t.signals[i].edge(i, score) { continue; }
+                let activated = if rule == Rule::Transformation { swap } else { self.t.signals[i].edge(i, score) };
+                if !activated { continue; }
                 let Some(inp) = self.latest[i].take() else { continue };
                 (inp, inp.action, false)
             };
             if time - input.t_s > self.profile.lookback(Some(input.action)) || !self.in_block(time) { continue; }
-            let cast = LeagueInput { t_s: time, action: if self.profile == Profile::Gnar { l.gnar_action(rgb, action) } else { action }, ..input.clone() };
+            let cast = LeagueInput { t_s: time, action: if rule == Rule::Mega { l.gnar_action(rgb, action) } else { action }, ..input.clone() };
             if pending { self.t.lee.pending.push(cast); } else { self.result.casts.push(cast); }
         }
     }
@@ -467,7 +511,7 @@ impl<'a> Detector<'a> {
     }
 
     pub fn finish(mut self) -> Analysis {
-        if self.profile.delayed_action().is_some() || matches!(self.profile, Profile::Gnar | Profile::Viktor | Profile::LeeSin) {
+        if self.profile.0.iter().any(|r| r.delayed() || matches!(r, Rule::Mega | Rule::Pulse | Rule::LeeRecast)) {
             self.result.casts.sort_by(|a, b| a.t_s.total_cmp(&b.t_s).then_with(|| (b.action == LeagueAction::MegaW).cmp(&(a.action == LeagueAction::MegaW))));
         }
         self.result
@@ -476,6 +520,7 @@ impl<'a> Detector<'a> {
 
 #[cfg(test)]
 mod tests {
+    mod abilities;
     use super::*;
     use clipline_events::LeagueAction::*;
 
@@ -519,22 +564,22 @@ mod tests {
 
     #[test]
     fn standard_scaled_and_obscured_detection() {
-        assert_eq!(run_scores(Profile::Standard, 0, &[press(0.15, Q), press(0.16, W), press(0.27, Q)], &[(0, 24, 60)]), [press(0.4, Q)]);
-        assert_eq!(run_scores(Profile::Standard, 0, &[press(0.2, Q), press(0.58, Q)], &[(0, 15, 20), (0, 39, 46)]), [press(0.25, Q), press(0.65, Q)]);
-        assert!(run_scores(Profile::Standard, 0, &[press(0.2, R)], &[(3, 16, 17)]).is_empty());
+        assert_eq!(run_scores(Profile::default(), 0, &[press(0.15, Q), press(0.16, W), press(0.27, Q)], &[(0, 24, 60)]), [press(0.4, Q)]);
+        assert_eq!(run_scores(Profile::default(), 0, &[press(0.2, Q), press(0.58, Q)], &[(0, 15, 20), (0, 39, 46)]), [press(0.25, Q), press(0.65, Q)]);
+        assert!(run_scores(Profile::default(), 0, &[press(0.2, R)], &[(3, 16, 17)]).is_empty());
         let mut sig = Signal::default();
         for s in [0, 0, 0, 0, 0, 0, 23, 28, 33, 43, 44, 56, 70, 70] { assert!(!sig.edge(2, s)); }
-        assert_eq!(run_scores(Profile::Standard, 1, &[press(11.95, F)], &[(5, 60, 80)]), [press(12.0, F)]);
-        assert!(run_scores(Profile::Standard, 1, &[press(11.95, F)], &[(5, 59, 80)]).is_empty());
+        assert_eq!(run_scores(Profile::default(), 1, &[press(11.95, F)], &[(5, 60, 80)]), [press(12.0, F)]);
+        assert!(run_scores(Profile::default(), 1, &[press(11.95, F)], &[(5, 59, 80)]).is_empty());
         let item = Item { slot: 3, id: 3157 };
-        assert_eq!(run_scores(Profile::Standard, 0, &[press(0.16, item)], &[(9, 15, 70)]), [press(0.25, item)]);
+        assert_eq!(run_scores(Profile::default(), 0, &[press(0.16, item)], &[(9, 15, 70)]), [press(0.25, item)]);
         let blank = vec![0; FRAME_BYTES];
-        let res = run_phases(Profile::Standard, 0, &[press(0.12, Q)], &[(22, &blank)]);
+        let res = run_phases(Profile::default(), 0, &[press(0.12, Q)], &[(22, &blank)]);
         assert!(!res.calibrated && res.casts.is_empty());
         for top in [6, 31, 57, 71] {
             let (base, mut wiped) = (rail(top), rail(top));
             paint_slot(&mut wiped, top, 2, BLUE, None);
-            assert_eq!(run_phases(Profile::Standard, 0, &[press(0.10, E), press(0.10, W)], &[(12, &base), (8, &wiped)]).casts, [press(0.2, E)]);
+            assert_eq!(run_phases(Profile::default(), 0, &[press(0.10, E), press(0.10, W)], &[(12, &base), (8, &wiped)]).casts, [press(0.2, E)]);
         }
         let (l, mut rgb) = (Layout::from_top(57), rail(57));
         for dx in [-78, -56, -12] { for dy in 29..=41 { let (x, y) = l.center(dx, dy); rgb[(y * WIDTH + x) * 3..][..3].fill(120); } }
@@ -545,18 +590,18 @@ mod tests {
 
     #[test]
     fn viktor_aim_and_storm_reposition() {
-        assert_eq!(run_scores(Profile::Viktor, 7, &[press(84.03, E), press(84.04, W)], &[(2, 119, 125), (1, 119, 125)]), [press(83.0 + 119.0 / 60.0, E)]);
+        assert_eq!(run_scores(Profile::champion("Viktor"), 7, &[press(84.03, E), press(84.04, W)], &[(2, 119, 125), (1, 119, 125)]), [press(83.0 + 119.0 / 60.0, E)]);
         let (base, mut blue, mut gold) = (rail(57), rail(57), rail(57));
         paint_slot(&mut blue, 57, 3, BLUE, None);
         paint_border(&mut gold, 57, 3, 3);
-        assert_eq!(run_phases(Profile::Viktor, 0, &[press(0.05, R), press(0.5, R)], &[(24, &base), (1, &blue), (19, &gold)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.4]);
+        assert_eq!(run_phases(Profile::champion("Viktor"), 0, &[press(0.05, R), press(0.5, R)], &[(24, &base), (1, &blue), (19, &gold)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.4]);
     }
 
     #[test]
     fn mega_gnar_buffered_w_precedes_q() {
         let (mut gnar_rgb, g_keys) = (rail(57), [press(11.3, W), press(11.9, Q)]);
         paint_slot(&mut gnar_rgb, 57, 1, [160, 45, 40], None);
-        let mut gd = Detector::new(1, &g_keys, Profile::Gnar);
+        let mut gd = Detector::new(1, &g_keys, Profile::champion("Gnar"));
         for f in 0..63 { let mut s = [0; SLOTS]; if f >= 60 { s[..2].fill(80); } gd.step(f, Some(Layout::from_top(57)), s, &gnar_rgb); }
         assert_eq!(gd.finish().casts, [press(12.0, MegaW), press(12.0, MegaQ)]);
     }
@@ -569,7 +614,7 @@ mod tests {
             paint_slot(&mut cooldown, top, 2, BLUE, None);
             let keys = [press(0.1, E), press(0.25, E), press(3.1, E)];
             let phases = [(12, &ready[..]), (180, &shield[..]), (10, &cooldown[..])];
-            assert_eq!(run_phases(Profile::Braum, 0, &keys, &phases).casts, [press(0.2, E)]);
+            assert_eq!(run_phases(Profile::champion("Braum"), 0, &keys, &phases).casts, [press(0.2, E)]);
         }
     }
 
@@ -587,8 +632,8 @@ mod tests {
             paint_slot(&mut hit, top, 2, BLUE, None);
             let keys = [press(0.1, E), press(0.3, E), press(1.1, E)];
             let phases = [(12, &ready[..]), (60, &armed[..]), (10, &hit[..])];
-            assert_eq!(run_phases(Profile::Blitzcrank, 0, &keys, &phases).casts, [press(0.2, E)]);
-            assert_eq!(run_phases(Profile::Standard, 0, &keys, &phases).casts, [press(1.2, E)]);
+            assert_eq!(run_phases(Profile::champion("Blitzcrank"), 0, &keys, &phases).casts, [press(0.2, E)]);
+            assert_eq!(run_phases(Profile::default(), 0, &keys, &phases).casts, [press(1.2, E)]);
         }
     }
 
@@ -601,7 +646,7 @@ mod tests {
         let (x, y) = Layout::from_top(57).center(-85, 8);
         countdown[(y * WIDTH + x) * 3..][..3].copy_from_slice(&BLUE);
         let phases = [(12, &ready[..]), (10, &countdown[..]), (12, &ready[..])];
-        assert!(run_phases(Profile::Blitzcrank, 0, &[press(0.1, E)], &phases).casts.is_empty());
+        assert!(run_phases(Profile::champion("Blitzcrank"), 0, &[press(0.1, E)], &phases).casts.is_empty());
     }
 
     #[test]
@@ -612,7 +657,7 @@ mod tests {
         let mut hit = ready.clone();
         paint_slot(&mut hit, 57, 2, BLUE, None);
         let phases = [(12, &ready[..]), (30, &dim[..]), (12, &ready[..]), (5, &hit[..])];
-        assert_eq!(run_phases(Profile::Blitzcrank, 0, &[press(0.1, E), press(0.8, E)], &phases).casts, [press(0.9, E)]);
+        assert_eq!(run_phases(Profile::champion("Blitzcrank"), 0, &[press(0.1, E), press(0.8, E)], &phases).casts, [press(0.9, E)]);
     }
 
     #[test]
@@ -622,7 +667,7 @@ mod tests {
         let (bx, by) = Layout::from_top(57).center(-97, 58);
         for row in by - 4..=by + 4 { for col in bx - 4..=bx + 4 { buff[(row * WIDTH + col) * 3..][..3].copy_from_slice(&[130, 40, 180]); } }
         paint_slot(&mut e_blue, 57, 2, BLUE, None);
-        assert_eq!(run_phases(Profile::KaiSa, 0, &[press(0.1, E)], &[(12, &base), (30, &buff), (10, &e_blue)]).casts, [press(0.2, E)]);
+        assert_eq!(run_phases(Profile::champion("KaiSa"), 0, &[press(0.1, E)], &[(12, &base), (30, &buff), (10, &e_blue)]).casts, [press(0.2, E)]);
     }
 
     #[test]
@@ -631,7 +676,7 @@ mod tests {
         let (mut dim, mut camo) = (rail(57), rail(57));
         paint_slot(&mut dim, 57, 0, [20, 20, 20], Some(9));
         paint_slot(&mut camo, 57, 0, [20, 20, 20], None);
-        assert_eq!(run_phases(Profile::Twitch, 0, &[press(0.1, Q)], &[(12, &base), (30, &dim), (10, &camo)]).casts, [press(0.2, Q)]);
+        assert_eq!(run_phases(Profile::champion("Twitch"), 0, &[press(0.1, Q)], &[(12, &base), (30, &dim), (10, &camo)]).casts, [press(0.2, Q)]);
     }
 
     #[test]
@@ -639,7 +684,7 @@ mod tests {
         let base = rail(57);
         let mut purple = rail(57);
         paint_slot(&mut purple, 57, 1, [140, 40, 180], None);
-        assert_eq!(run_phases(Profile::Neeko, 0, &[press(0.1, W)], &[(12, &base), (10, &purple)]).casts, [press(0.2, W)]);
+        assert_eq!(run_phases(Profile::champion("Neeko"), 0, &[press(0.1, W)], &[(12, &base), (10, &purple)]).casts, [press(0.2, W)]);
     }
 
     #[test]
@@ -651,7 +696,7 @@ mod tests {
         paint_border(&mut l_gold, 57, 2, 4);
         paint_slot(&mut l_spent, 57, 2, BLUE, None);
         fill_energy(&mut l_spent, 104);
-        assert_eq!(run_phases(Profile::LeeSin, 0, &[press(0.12, E), press(2.72, E)], &[(12, &l_base), (70, &l_gold), (86, &l_base), (10, &l_spent)]).casts.iter().map(|c| c.action).collect::<Vec<_>>(), [E, RecastE]);
+        assert_eq!(run_phases(Profile::champion("LeeSin"), 0, &[press(0.12, E), press(2.72, E)], &[(12, &l_base), (70, &l_gold), (86, &l_base), (10, &l_spent)]).casts.iter().map(|c| c.action).collect::<Vec<_>>(), [E, RecastE]);
     }
 
     #[test]
@@ -661,8 +706,8 @@ mod tests {
         paint_slot(&mut ready, 57, 2, [236, 149, 20], None); paint_slot(&mut green, 57, 2, [112, 180, 55], None);
         paint_slot(&mut r_blue, 57, 2, BLUE, Some(7)); paint_border(&mut r_gold, 57, 3, 4);
         paint_slot(&mut q_ready, 57, 0, [236, 149, 20], None); paint_slot(&mut q_gray, 57, 0, [73, 69, 67], None); paint_slot(&mut q_heal, 57, 0, [183, 181, 169], None);
-        assert_eq!(run_phases(Profile::Rakan, 0, &[press(0.11, E), press(0.15, E), press(2.12, E)], &[(12, &ready), (120, &green), (10, &r_blue)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.2, 2.2]);
-        assert_eq!(run_phases(Profile::Rakan, 0, &[press(0.1, R), press(4.1, R)], &[(12, &base), (150, &r_gold), (90, &base)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.2]);
-        assert_eq!(run_phases(Profile::Rakan, 0, &[press(0.1, Q), press(0.8, Q)], &[(30, &q_ready), (18, &q_gray), (180, &q_heal)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.5]);
+        assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.11, E), press(0.15, E), press(2.12, E)], &[(12, &ready), (120, &green), (10, &r_blue)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.2, 2.2]);
+        assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, R), press(4.1, R)], &[(12, &base), (150, &r_gold), (90, &base)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.2]);
+        assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, Q), press(0.8, Q)], &[(30, &q_ready), (18, &q_gray), (180, &q_heal)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.5]);
     }
 }

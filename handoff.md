@@ -4,6 +4,18 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-13) League ability rules
+
+- Run `node scripts/league-ability-editor.cjs` and open `target/league-ability-editor.html` for the offline Q/W/E/R worksheet.
+  Export the full CSV before regenerating the page. Import restores a draft. The editor never changes a running recorder.
+- Review the exported diff against `apps/clipline-app/league-abilities.csv`, replace that file and rebuild to apply assignments.
+  Blank slots use Standard. The 173 rows cover 176 spell keys via Wukong, Nunu and Renata aliases.
+  Preserve tuned variants unless a recording supports a change. Lee Sin recasts and Mega Gnar retain their own artwork.
+- Preview, background analysis and export resolve the same per-slot rules. The four effective rules fingerprint each checkpoint.
+  Existing all-Standard checkpoints stay valid. Old champion-specific profiles reanalyze once.
+- Local replay comparison matched 1,765 casts across 656 blocks in 16 clips, including the post-1.1.1 Blitzcrank and Braum fixes.
+  Generic gold recasts, dim-to-cooldown delays and form swaps have synthetic coverage. Check new assignments against actual footage.
+
 ## Checkpoint (2026-12-13) Stable hotfix 1.1.2 published
 
 - [Stable 1.1.2](https://github.com/Clipline-CC/clipline/releases/tag/v1.1.2) became GitHub's latest release at 21:17 UTC.

@@ -2,7 +2,7 @@
 use super::*;
 use crate::league_combo::hud::{Analysis, Detector, Profile, BLOCK, CONFIRM_FRAMES, FPS, FRAME_BYTES};
 use crate::owned_file::sha256_hex;
-use clipline_events::{LeagueAction, LeagueInput};
+use clipline_events::LeagueInput;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::AtomicBool;
@@ -70,7 +70,7 @@ pub async fn league_casts(path: String, block: u32, settings: tauri::State<'_, S
 }
 
 fn read_inputs(clip: &Path) -> Result<(Vec<LeagueInput>, Profile), String> {
-    match util::read_markers_checked(clip)? { Some(m) => parse_inputs(m), None => Ok((Vec::new(), Profile::Standard)) }
+    match util::read_markers_checked(clip)? { Some(m) => parse_inputs(m), None => Ok((Vec::new(), Profile::default())) }
 }
 
 fn parse_inputs(m: ClipMarkers) -> Result<(Vec<LeagueInput>, Profile), String> {
@@ -80,14 +80,7 @@ fn parse_inputs(m: ClipMarkers) -> Result<(Vec<LeagueInput>, Profile), String> {
 }
 
 fn profile_for(m: &ClipMarkers) -> Profile {
-    let key: String = m.player_summary.as_ref().map(|p| p.champion_name.as_str()).unwrap_or("")
-        .chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-    match key.as_str() {
-        "blitzcrank" => Profile::Blitzcrank,
-        "braum" => Profile::Braum,
-        "neeko" => Profile::Neeko, "leesin" => Profile::LeeSin, "kaisa" => Profile::KaiSa,
-        "twitch" => Profile::Twitch, "rakan" => Profile::Rakan, "gnar" => Profile::Gnar, "viktor" => Profile::Viktor, _ => Profile::Standard,
-    }
+    Profile::champion(m.player_summary.as_ref().map_or("", |p| &p.champion_name))
 }
 
 fn validate_inputs(inputs: &[LeagueInput]) -> Result<(), String> {
@@ -231,13 +224,12 @@ impl<'a> Scan<'a> {
 struct Window<'a> { section: Section<'a>, start: usize, limit: usize, full: usize }
 
 fn frame_limits(seek: f64, end: f64, relevant: &[LeagueInput], profile: Profile) -> (usize, usize) {
-    let extra = if profile.delayed_action().is_some_and(|a| {
-        let earliest = end - profile.lookback(Some(a)) - CONFIRM_FRAMES as f64 / FPS as f64;
-        relevant.iter().any(|i| i.action == a && i.t_s >= earliest)
-    }) { CONFIRM_FRAMES } else { 0 };
+    let extra = if relevant.iter().any(|i| profile.delayed(i.action)
+        && i.t_s >= end - profile.lookback(Some(i.action)) - CONFIRM_FRAMES as f64 / FPS as f64
+    ) { CONFIRM_FRAMES } else { 0 };
     let full = ((end - seek) as usize) * FPS + 2 + extra;
     let limit = relevant.iter().map(|i| {
-        let delay = if Some(i.action) == profile.delayed_action() { CONFIRM_FRAMES } else { 0 };
+        let delay = if profile.delayed(i.action) { CONFIRM_FRAMES } else { 0 };
         ((i.t_s + profile.lookback(Some(i.action)) - seek) * FPS as f64).ceil() as usize + 3 + delay
     }).max().unwrap_or(full);
     (limit.min(full), full)
@@ -305,15 +297,6 @@ struct SavedBlock { calibrated: bool, casts: Vec<SavedCast> }
 #[derive(Serialize, Deserialize)]
 struct SavedCast { frame: u32, source: usize, alternate: bool }
 
-fn alternate_action(profile: Profile, input: LeagueAction, alt: bool) -> Option<LeagueAction> {
-    use LeagueAction::*;
-    if !alt { return Some(input); }
-    Some(match (profile, input) {
-        (Profile::LeeSin, Q) => RecastQ, (Profile::LeeSin, W) => RecastW, (Profile::LeeSin, E) => RecastE,
-        (Profile::Gnar, Q) => MegaQ, (Profile::Gnar, W) => MegaW, (Profile::Gnar, E) => MegaE, _ => return None,
-    })
-}
-
 struct Snapshot<'a> { path: PathBuf, clip: &'a Path, video: VideoStamp, inputs: &'a [LeagueInput], profile: Profile, data: Checkpoint }
 
 impl<'a> Snapshot<'a> {
@@ -324,7 +307,7 @@ impl<'a> Snapshot<'a> {
         if inputs.is_empty() { return None; }
         let (video, id) = (stamp(clip)?, sha256_hex(clip.canonicalize().ok()?.as_os_str().as_encoded_bytes()));
         let path = root.join(format!("{id}.json"));
-        let fingerprint = sha256_hex(&serde_json::to_vec(&(&id, &video, format!("{profile:?}"), inputs)).ok()?);
+        let fingerprint = sha256_hex(&serde_json::to_vec(&(&id, &video, profile.cache_key(), inputs)).ok()?);
         let data = util::read_json_sidecar::<Checkpoint>(&path).ok().flatten()
             .filter(|f| f.version == VERSION && f.fingerprint == fingerprint)
             .unwrap_or_else(|| Checkpoint { version: VERSION, fingerprint, blocks: BTreeMap::new() });
@@ -339,7 +322,7 @@ impl<'a> Snapshot<'a> {
             if e.frame < prev || e.frame / (FPS as u32 * BLOCK) != block
                 || !(-0.05..=self.profile.lookback(Some(input.action)) + 0.001).contains(&(t_s - input.t_s)) { return None; }
             prev = e.frame;
-            casts.push(LeagueInput { t_s, action: alternate_action(self.profile, input.action, e.alternate)?, binding: input.binding.clone() });
+            casts.push(LeagueInput { t_s, action: if e.alternate { self.profile.alternate(input.action)? } else { input.action }, binding: input.binding.clone() });
         }
         Some(Analysis { calibrated: saved.calibrated, casts })
     }
@@ -348,7 +331,7 @@ impl<'a> Snapshot<'a> {
             let end = self.inputs.partition_point(|i| i.t_s <= c.t_s + 0.05);
             let (source, input) = self.inputs[..end].iter().enumerate().rev()
                 .take_while(|(_, i)| i.t_s >= c.t_s - 3.01)
-                .find(|(_, i)| i.binding == c.binding && (c.action == i.action || alternate_action(self.profile, i.action, true) == Some(c.action)))
+                .find(|(_, i)| i.binding == c.binding && (c.action == i.action || self.profile.alternate(i.action) == Some(c.action)))
                 .ok_or("No source for detected cast")?;
             Ok::<_, String>(SavedCast { frame: (c.t_s * FPS as f64).round() as u32, source, alternate: input.action != c.action })
         }).collect::<Result<_, _>>()?;
@@ -549,7 +532,7 @@ fn analyze_clip<R: Runtime>(app: &AppHandle<R>, jobs: &ComboJobs, path: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clipline_events::LeagueAction::*;
+    use clipline_events::LeagueAction::{self, *};
     use clipline_test_utils::TestDir;
 
     fn press(action: LeagueAction, t_s: f64) -> LeagueInput { LeagueInput { t_s, action, binding: "Shift+Q".into() } }
@@ -576,8 +559,8 @@ mod tests {
         std::fs::write(&clip, b"fixture").unwrap();
         let (cache, calls) = (AnalysisCache::default(), AtomicU64::new(0));
         let pair = [Section { block: 31, inputs: &[] }, Section { block: 32, inputs: &[] }];
-        cache.resolve(&clip, &pair[1..], Profile::Standard, |_| { calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis { calibrated: true, casts: vec![] }]) }).unwrap();
-        let res = cache.resolve(&clip, &pair, Profile::Standard, |m| { assert_eq!(m.len(), 1); calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis::default()]) }).unwrap();
+        cache.resolve(&clip, &pair[1..], Profile::default(), |_| { calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis { calibrated: true, casts: vec![] }]) }).unwrap();
+        let res = cache.resolve(&clip, &pair, Profile::default(), |m| { assert_eq!(m.len(), 1); calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis::default()]) }).unwrap();
         assert!(!res[0].calibrated && res[1].calibrated && calls.load(Ordering::SeqCst) == 2);
     }
 
@@ -587,13 +570,13 @@ mod tests {
         let clip = dir.path().join("game.mp4");
         std::fs::write(&clip, b"fixture").unwrap();
         let keys = [press(Q, 1.), press(Q, 14.), press(Q, 26.)];
-        let mut s = Snapshot::open_in(dir.path(), &clip, &keys, Profile::LeeSin).unwrap();
+        let mut s = Snapshot::open_in(dir.path(), &clip, &keys, Profile::champion("LeeSin")).unwrap();
         let cast = LeagueInput { action: RecastQ, ..press(Q, 1.25) };
         s.save(0, &Analysis { calibrated: true, casts: vec![cast.clone()] }).unwrap();
         assert!(!std::fs::read_to_string(&s.path).unwrap().contains("Shift+Q"));
-        assert_eq!(Snapshot::open_in(dir.path(), &clip, &keys, Profile::LeeSin).unwrap().get(0).unwrap().casts, [cast]);
+        assert_eq!(Snapshot::open_in(dir.path(), &clip, &keys, Profile::champion("LeeSin")).unwrap().get(0).unwrap().casts, [cast]);
         std::fs::write(&clip, b"changed").unwrap();
-        assert!(Snapshot::open_in(dir.path(), &clip, &keys, Profile::LeeSin).unwrap().get(0).is_none());
+        assert!(Snapshot::open_in(dir.path(), &clip, &keys, Profile::champion("LeeSin")).unwrap().get(0).is_none());
     }
 
     #[test]
@@ -612,7 +595,7 @@ mod tests {
         std::fs::write(&clip, b"fixture").unwrap();
         let keys = [press(Q, 1.), press(Q, 14.), press(Q, 26.)];
         let (workers, seen) = (std::cell::Cell::new(1), Mutex::new(Vec::new()));
-        let mut saved = Snapshot::open_in(dir.path(), &clip, &keys, Profile::Standard).unwrap();
+        let mut saved = Snapshot::open_in(dir.path(), &clip, &keys, Profile::default()).unwrap();
         assert!(fill_blocks(&mut saved, &[0, 1, 2], || Some(workers.get()), |_, d, _| if d == 1 { workers.set(2); }, |g, _| {
             seen.lock().unwrap().push(g.to_vec()); Ok(vec![Analysis::default(); g.len()])
         }).unwrap());
@@ -626,7 +609,7 @@ mod tests {
         let clip = dir.path().join("game.mp4");
         std::fs::write(&clip, b"fixture").unwrap();
         let keys = [press(Q, 1.), press(Q, 14.), press(Q, 26.)];
-        let mut saved = Snapshot::open_in(dir.path(), &clip, &keys, Profile::Standard).unwrap();
+        let mut saved = Snapshot::open_in(dir.path(), &clip, &keys, Profile::default()).unwrap();
         let started = AtomicBool::new(false);
         let complete = fill_blocks(
             &mut saved, &[0],
@@ -647,17 +630,17 @@ mod tests {
 
     #[test]
     fn idle_tail_includes_delayed_cast() {
-        assert_eq!(frame_limits(8., 24., &[press(W, 14.)], Profile::LeeSin), (6 * FPS + FPS / 2 + 3, 16 * FPS + 2));
+        assert_eq!(frame_limits(8., 24., &[press(W, 14.)], Profile::champion("LeeSin")), (6 * FPS + FPS / 2 + 3, 16 * FPS + 2));
     }
 
     #[test]
     fn partial_frame_is_an_error() {
-        assert!(read_frames(&[0; 32][..], &[], 1, Profile::Standard).is_err());
+        assert!(read_frames(&[0; 32][..], &[], 1, Profile::default()).is_err());
     }
 
     #[test]
     fn empty_blocks_skip_the_decoder() {
-        assert!(Scan::new(Path::new("absent.mp4"), &[], Profile::Standard).analyze(2).unwrap().casts.is_empty());
+        assert!(Scan::new(Path::new("absent.mp4"), &[], Profile::default()).analyze(2).unwrap().casts.is_empty());
     }
 
     #[test]
