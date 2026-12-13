@@ -116,7 +116,7 @@ const LeagueCombo = (() => {
       // Retry a failed decode on re-entry or re-enable, never on each video frame.
       if (active.cache.get(block)?.retry) active.cache.delete(block);
       active.block = block;
-      active.wanted = PlayerCore.comboCastWindow(active.inputs, block, active.duration, active.champion);
+      active.wanted = PlayerCore.comboCastWindow(active.inputs, block, active.duration, active.lookback);
       syncWindow(active);
     }
     const seq = PlayerCore.comboAt(active.casts, time);
@@ -172,6 +172,7 @@ const LeagueCombo = (() => {
     const tiles = new Map();
     const state = {
       path: clip.path, duration: clip.duration_s || clip.markers.duration_s, tiles, champion,
+      lookback: clip.combo_lookback_s ?? 3,
       inputs: inputs.map(i => ({t_s: i.t_s, token: tokenFor(i)})), casts: [], cache: new Map(), block: null, wanted: [], time,
     };
     active = state;

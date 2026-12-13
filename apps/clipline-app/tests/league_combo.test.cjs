@@ -5,9 +5,31 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 const ui = name => fs.readFileSync(path.join(__dirname, "../ui", name), "utf8");
+test("every spell key has exactly one editable Q/W/E/R row, including champion aliases", () => {
+  const spells = vm.runInNewContext(ui("league-spells.js") + "; LeagueSpells");
+  const aliases = {monkeyking: "wukong", nunu: "nunuwillump", renata: "renataglasc"};
+  const keys = new Set(Object.keys(spells).map(k => aliases[k] || k));
+  const csv = fs.readFileSync(path.join(__dirname, "../league-abilities.csv"), "utf8").trim().split(/\r?\n/);
+  assert.equal(csv.shift(), "Champion,Q,W,E,R");
+  for (const row of csv) {
+    const cells = row.split(",");
+    assert.equal(cells.length, 5, row);
+    assert.ok(keys.delete(cells[0].toLowerCase().replace(/[^a-z0-9]/g, "")), row);
+  }
+  assert.deepEqual([...keys], []);
+});
 const scripts = ["presentation-core.js", "player-core.js", "league-combo.js", "review-clips.js"]
   .map(ui).join("\n") + "\nthis.combo = LeagueCombo; this.core = PlayerCore;";
 const tick = () => new Promise(r => setImmediate(r));
+test("a charge beginning before the block still schedules its release block", () => {
+  const p = player();
+  const clip = local([press(9.6, "w")], "charge.mp4", "Galio");
+  clip.combo_lookback_s = 2.75;
+  p.open({path: clip.path, has_combo: true}, 12.25);
+  p.update(clip, {0: {calibrated: true, casts: []}, 1: {calibrated: true, casts: [press(12.1, "w")]}});
+  assert.deepEqual(p.visible(), ["W"]);
+  assert.equal(p.requests.length, 0);
+});
 const press = (t_s, action = "q") => ({t_s, action});
 const local = (inputs, p = "local.mp4", champ = "") => ({
   path: p, duration_s: 120,

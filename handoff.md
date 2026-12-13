@@ -4,6 +4,37 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-13) League ability rules
+
+- Manual charges nominate one candidate on key-up before the configured deadline. Pyke Q and Xerath Q use 3s,
+  Pantheon Q, Poppy R and Varus Q use 4s, Vi Q uses an experimental 4.25s and Zac E uses 4.5s.
+  A fresh blue cooldown must still confirm the candidate. Ignore repeat flashes within 600ms per manual slot,
+  including pre-roll. Older clips lack release timing and retain the short matching window.
+  The HUD review covered Vi, Varus, Pyke, Poppy (one cast) and Zac. With simulated releases, adding ten taps
+  per candidate left the same 376 detections across ten recordings and suppressed seven extra Varus flashes.
+  These were reconstructed inputs. Validate timeout and interruption handling on new recordings.
+- Viego W uses standard press timing because the recorder cannot distinguish possession. This preserves borrowed
+  instant casts but can miss Spectral Maw when the hold exceeds the half-second matching window.
+- Galio W uses experimental `AutoCharge2`. A tracked gold border ending after a hold timestamps release.
+  Short taps can go straight to cooldown. Verify the border and interrupted casts in a fresh Galio recording.
+  Playback gets the candidate lookback from the same roster as background analysis and burn-in.
+- With the local `target/league-wiki/league-ability-data.json` snapshot, run `node scripts/league-ability-editor.cjs --review`
+  to generate `target/league-ability-review.html` and `target/league-wiki/ability-review.{csv,json}`.
+  Snapshot champion and slot identities must match the roster. Assignment edits can reuse the same evidence.
+  These local files are untracked and a full Cargo clean removes them.
+  The review worksheet keeps its own draft, preserves existing rules and prefills only high-confidence suggestions.
+  Family labels describe mechanics. Verify HUD behavior in footage before promoting a suggestion, especially for charges
+  that cancel on timeout but still go on cooldown. Run `node --test scripts/classify-league-abilities.test.cjs` for the classifier.
+- Run `node scripts/league-ability-editor.cjs` and open `target/league-ability-editor.html` for the offline Q/W/E/R worksheet.
+  Export the full CSV before regenerating the page. Import restores a draft. The editor never changes a running recorder.
+- Review the exported diff against `apps/clipline-app/league-abilities.csv`, replace that file and rebuild to apply assignments.
+  Blank slots use Standard. The 173 rows cover 176 spell keys via Wukong, Nunu and Renata aliases.
+  Preserve tuned variants unless a recording supports a change. Lee Sin recasts and Mega Gnar retain their own artwork.
+- Preview, background analysis and export resolve the same per-slot rules. The four effective rules fingerprint each checkpoint.
+  Existing all-Standard checkpoints stay valid. Old champion-specific profiles reanalyze once.
+- Local replay comparison matched 1,765 casts across 656 blocks in 16 clips, including the post-1.1.1 Blitzcrank and Braum fixes.
+  Generic gold recasts, dim-to-cooldown delays and form swaps have synthetic coverage. Check new assignments against actual footage.
+
 ## Checkpoint (2026-12-13) Stable hotfix 1.1.2 published
 
 - [Stable 1.1.2](https://github.com/Clipline-CC/clipline/releases/tag/v1.1.2) became GitHub's latest release at 21:17 UTC.

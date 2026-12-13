@@ -1,0 +1,242 @@
+//! Per-slot behavior. The CSV is compiled into Clipline, never loaded from a clip.
+use super::slot;
+use clipline_events::LeagueAction;
+use std::{collections::BTreeMap, sync::OnceLock};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub(super) enum Rule {
+    #[default]
+    Standard,
+    Duration,
+    Recast,
+    Recast3,
+    Empowered,
+    Delayed,
+    Transformation,
+    Release3,
+    Release4,
+    Release4250ms,
+    Release4500ms,
+    AutoCharge2,
+    // Variants with specific visual evidence or dedicated artwork.
+    GreenRecast,
+    LeeRecast,
+    Mega,
+    BuffDelay,
+    FadeDelay,
+    HealDelay,
+    Aim,
+    Pulse,
+    Purple,
+}
+
+impl Rule {
+    /// Upper bound on the physical hold. The HUD must still confirm release.
+    pub(super) fn release_limit(self) -> Option<f64> {
+        match self {
+            Self::Release3 => Some(3.0),
+            Self::Release4 => Some(4.0),
+            // Vi's late dash had a 4.1s bar. The apparent timeouts lasted 4.4–4.5s.
+            Self::Release4250ms => Some(4.25),
+            Self::Release4500ms => Some(4.5),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn delayed(self) -> bool {
+        matches!(
+            self,
+            Self::Delayed | Self::BuffDelay | Self::FadeDelay | Self::HealDelay
+        )
+    }
+
+    pub(super) fn lookback(self, i: usize) -> f64 {
+        match self {
+            Self::LeeRecast if i == 2 => 0.65,
+            Self::HealDelay => 1.25,
+            Self::Mega if i == 1 => 0.85,
+            Self::Aim => 3.0,
+            Self::AutoCharge2 => 2.75,
+            _ => 0.5,
+        }
+    }
+
+    pub(super) fn recast_seconds(self) -> Option<usize> {
+        match self {
+            Self::Recast | Self::GreenRecast => Some(5),
+            Self::Recast3 => Some(3),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Profile(pub(super) [Rule; 4]);
+
+const ROSTER: &str = include_str!("../../../league-abilities.csv");
+type Roster = BTreeMap<String, Profile>;
+
+fn key(name: &str) -> String {
+    let normalized: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match normalized.as_str() {
+        "monkeyking" => "wukong".into(),
+        "nunu" => "nunuwillump".into(),
+        "renata" => "renataglasc".into(),
+        _ => normalized,
+    }
+}
+
+fn parse(csv: &str) -> Result<Roster, String> {
+    use serde::Deserialize;
+    let mut rows = csv.trim_start_matches('\u{feff}').lines();
+    if rows.next() != Some("Champion,Q,W,E,R") {
+        return Err("Expected Champion,Q,W,E,R".into());
+    }
+    let mut roster = Roster::new();
+    for line in rows {
+        let mut cells = line.split(',').map(str::trim);
+        let name = key(cells.next().unwrap_or_default());
+        let mut profile = Profile::default();
+        for (i, rule) in profile.0.iter_mut().enumerate() {
+            let cell = cells
+                .next()
+                .ok_or_else(|| format!("Missing slot in {line}"))?;
+            if cell.is_empty() {
+                continue;
+            }
+            *rule = Rule::deserialize(
+                serde::de::value::StrDeserializer::<serde::de::value::Error>::new(cell),
+            )
+            .map_err(|e| format!("{name}: {e}"))?;
+            // Only these champions have matching recast and alternate form tiles.
+            if (*rule == Rule::LeeRecast && (i == 3 || name != "leesin"))
+                || (*rule == Rule::Mega && (i == 3 || name != "gnar"))
+            {
+                return Err(format!("Unsupported alternate artwork in {line}"));
+            }
+        }
+        if name.is_empty() || cells.next().is_some() || roster.insert(name, profile).is_some() {
+            return Err(format!("Invalid or duplicate row: {line}"));
+        }
+    }
+    Ok(roster)
+}
+
+impl Profile {
+    pub(crate) fn champion(name: &str) -> Self {
+        static TABLE: OnceLock<Roster> = OnceLock::new();
+        let table =
+            TABLE.get_or_init(|| parse(ROSTER).expect("invalid bundled league-abilities.csv"));
+        table.get(&key(name)).copied().unwrap_or_default()
+    }
+
+    pub(super) fn rule(self, i: usize) -> Rule {
+        self.0.get(i).copied().unwrap_or_default()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn delayed(self, action: LeagueAction) -> bool {
+        slot(action).is_some_and(|i| self.rule(i).delayed())
+    }
+
+    pub(crate) fn release_limit(self, action: LeagueAction) -> Option<f64> {
+        self.rule(slot(action)?).release_limit()
+    }
+
+    pub(crate) fn seek(self, start: f64) -> f64 {
+        let seconds = self
+            .0
+            .iter()
+            .map(|&r| match r {
+                Rule::LeeRecast => 4,
+                Rule::AutoCharge2 => 3,
+                _ => r.recast_seconds().unwrap_or(1),
+            })
+            .max()
+            .unwrap_or(1);
+        (start - seconds as f64).max(0.0)
+    }
+
+    pub(crate) fn lookback(self, action: Option<LeagueAction>) -> f64 {
+        if let Some(a) = action {
+            return slot(a).map_or(0.5, |i| self.rule(i).lookback(i));
+        }
+        self.0
+            .iter()
+            .enumerate()
+            .map(|(i, r)| r.lookback(i))
+            .fold(0.5, f64::max)
+    }
+
+    pub(crate) fn alternate(self, input: LeagueAction) -> Option<LeagueAction> {
+        use LeagueAction::*;
+        let i = slot(input)?;
+        match self.rule(i) {
+            Rule::LeeRecast => [RecastQ, RecastW, RecastE].get(i).copied(),
+            Rule::Mega => [MegaQ, MegaW, MegaE].get(i).copied(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn cache_key(self) -> String {
+        // Keep existing standard checkpoints valid, including newly reviewed Standard cells.
+        if self == Self::default() {
+            "Standard".into()
+        } else if self.0.contains(&Rule::Empowered) {
+            // Recheck arming when the cast spends the last mana.
+            format!("empowered-v2:{:?}", self.0)
+        } else if self.0.iter().any(|r| r.release_limit().is_some()) {
+            // Invalidate any Release4 blocks from before repeat suppression.
+            format!("manual-v2:{:?}", self.0)
+        } else {
+            format!("{:?}", self.0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Rule::*;
+
+    #[test]
+    fn roster_normalizes_names_and_preserves_default_slots() {
+        let table = parse(ROSTER).unwrap();
+        assert_eq!(table["braum"].0[2], Duration);
+        assert_eq!(Profile::champion("Kai’Sa").0[2], BuffDelay);
+        assert_eq!(Profile::champion("Lee Sin").0[0], LeeRecast);
+        assert_eq!(key("Nunu & Willump"), key("Nunu"));
+        assert_eq!(key("Wukong"), key("MonkeyKing"));
+        assert_eq!(key("Renata Glasc"), key("Renata"));
+        assert_eq!(Profile::champion("unknown"), Profile::default());
+    }
+
+    #[test]
+    fn malformed_assignments_are_rejected() {
+        for bad in [
+            "A,Duration,,,Typo",
+            "A,,,",
+            "A,,,,,",
+            "A,,,,\na,,,,",
+            "A,Mega,,,",
+            "LeeSin,,,,LeeRecast",
+        ] {
+            assert!(parse(&format!("Champion,Q,W,E,R\n{bad}")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn changing_one_slot_changes_only_its_profile_and_never_items_or_summoners() {
+        let map = parse("Champion,Q,W,E,R\nA,,Duration,,\nB,Standard,,,").unwrap();
+        assert_ne!(map["a"].cache_key(), map["b"].cache_key());
+        assert_eq!(map["b"].cache_key(), "Standard");
+        assert_eq!(map["a"].rule(1), Duration);
+        for i in [0, 2, 3, 4, 5, 6, 12] {
+            assert_eq!(map["a"].rule(i), Standard);
+        }
+    }
+}

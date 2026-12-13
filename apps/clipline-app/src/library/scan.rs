@@ -94,6 +94,7 @@ pub(crate) fn load_clip_markers_detail_with_cache(
         _ => None,
     };
     Some(ClipMarkersDetail {
+        combo_lookback_s: (!markers.league_inputs.is_empty()).then(|| casts::profile_for(&markers).lookback(None)),
         combo_blocks: casts::stored_casts(clip_path, &markers),
         markers,
         plugin_data_v1,
