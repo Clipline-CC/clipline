@@ -26,7 +26,7 @@ use crate::probe::{Codec, EncoderBackend};
 use crate::traits::{EncodeError, EncodedPacket, Encoder, Frame, FrameData};
 
 pub mod args;
-pub use args::backend_rate_control;
+pub use args::{backend_rate_control, backend_rate_control_for};
 mod reader;
 
 #[cfg(test)]
@@ -84,6 +84,7 @@ enum FrameConverter {
 }
 
 /// Spawn the ffmpeg child and its stdout reader thread.
+#[allow(clippy::too_many_arguments)]
 fn spawn_process(
     ffmpeg: &std::path::Path,
     backend: EncoderBackend,
@@ -91,12 +92,22 @@ fn spawn_process(
     width: u32,
     height: u32,
     fps: u32,
-    bitrate_bps: u32,
+    gop_frames: u32,
+    rate_control: crate::RateControl,
 ) -> Result<Spawned, EncodeError> {
     let encoder = encoder_name(backend, codec).ok_or_else(|| {
         EncodeError::Backend(format!("no ffmpeg encoder for {backend:?}/{codec:?}"))
     })?;
-    let args = build_args(encoder, backend, codec, width, height, fps, bitrate_bps);
+    let args = build_args(
+        encoder,
+        backend,
+        codec,
+        width,
+        height,
+        fps,
+        gop_frames,
+        rate_control,
+    );
     let mut command = Command::new(ffmpeg);
     command
         .args(&args)
@@ -171,6 +182,7 @@ impl FfmpegVideoEncoder {
     /// Spawn an ffmpeg child encoding pre-NV12 CPU frames → `codec` on
     /// `backend`. `width`/`height` are the encode dimensions; CPU frames must
     /// already be NV12 at that size. `ffmpeg` is the located binary.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         ffmpeg: &std::path::Path,
         backend: EncoderBackend,
@@ -178,9 +190,19 @@ impl FfmpegVideoEncoder {
         width: u32,
         height: u32,
         fps: u32,
-        bitrate_bps: u32,
+        gop_frames: u32,
+        rate_control: crate::RateControl,
     ) -> Result<Self, EncodeError> {
-        let spawned = spawn_process(ffmpeg, backend, codec, width, height, fps, bitrate_bps)?;
+        let spawned = spawn_process(
+            ffmpeg,
+            backend,
+            codec,
+            width,
+            height,
+            fps,
+            gop_frames,
+            rate_control,
+        )?;
         Ok(Self::assemble(spawned, codec, width, height, fps))
     }
     /// Windows constructor for GPU capture: converts each BGRA `FrameData::Gpu`
@@ -199,13 +221,23 @@ impl FfmpegVideoEncoder {
         out_w: u32,
         out_h: u32,
         fps: u32,
-        bitrate_bps: u32,
+        gop_frames: u32,
+        rate_control: crate::RateControl,
     ) -> Result<Self, EncodeError> {
         crate::windows::d3d11::ensure_multithread_protected(device)
             .map_err(|e| EncodeError::Backend(format!("D3D11 multithread protection: {e}")))?;
         let converter = VideoConverter::new_with_crop(device, in_w, in_h, out_w, out_h, crop)
             .map_err(|e| EncodeError::Backend(format!("nv12 converter: {e}")))?;
-        let spawned = spawn_process(ffmpeg, backend, codec, out_w, out_h, fps, bitrate_bps)?;
+        let spawned = spawn_process(
+            ffmpeg,
+            backend,
+            codec,
+            out_w,
+            out_h,
+            fps,
+            gop_frames,
+            rate_control,
+        )?;
         let mut enc = Self::assemble(spawned, codec, out_w, out_h, fps);
         enc.converter = Some(FrameConverter::Gpu(converter));
         enc.device = Some(device.clone());
@@ -229,12 +261,22 @@ impl FfmpegVideoEncoder {
         out_w: u32,
         out_h: u32,
         fps: u32,
-        bitrate_bps: u32,
+        gop_frames: u32,
+        rate_control: crate::RateControl,
     ) -> Result<Self, EncodeError> {
         crate::windows::d3d11::ensure_multithread_protected(device)
             .map_err(|e| EncodeError::Backend(format!("D3D11 multithread protection: {e}")))?;
         let converter = CpuReadbackConverter::new(in_w, in_h, crop, out_w, out_h)?;
-        let spawned = spawn_process(ffmpeg, backend, codec, out_w, out_h, fps, bitrate_bps)?;
+        let spawned = spawn_process(
+            ffmpeg,
+            backend,
+            codec,
+            out_w,
+            out_h,
+            fps,
+            gop_frames,
+            rate_control,
+        )?;
         let mut enc = Self::assemble(spawned, codec, out_w, out_h, fps);
         enc.converter = Some(FrameConverter::Cpu(converter));
         enc.device = Some(device.clone());

@@ -219,7 +219,10 @@ fn probe_hardware_backend(device: &ID3D11Device, backend: EncoderBackend) -> boo
         width: HARDWARE_PROBE_WIDTH,
         height: HARDWARE_PROBE_HEIGHT,
         fps: 30,
-        bitrate_bps: 2_000_000,
+        gop_frames: crate::replay_gop_frames(30),
+        rate_control: RateControl::Constant {
+            bitrate_bps: 2_000_000,
+        },
         encoder_backend: Some(backend),
     };
     let Ok(mut encoder) =
@@ -299,7 +302,9 @@ impl MftH264Encoder {
         // Hardware encoder MFTs are async: unlock first, everything else after.
         let attrs = unsafe { transform.GetAttributes() }.map_err(backend)?;
         unsafe { attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) }.map_err(backend)?;
-        let _ = unsafe { attrs.SetUINT32(&MF_LOW_LATENCY, 1) };
+        if matches!(cfg.rate_control, RateControl::Constant { .. }) {
+            let _ = unsafe { attrs.SetUINT32(&MF_LOW_LATENCY, 1) };
+        }
 
         // D3D-aware input: hand the shared device over via the DXGI manager.
         let mut token = 0u32;
@@ -322,17 +327,10 @@ impl MftH264Encoder {
         let (input_id, output_id) = (in_ids[0], out_ids[0]);
 
         // Rate control must be configured BEFORE the output type. AMD's MFT
-        // otherwise treats MF_MT_AVG_BITRATE as a peak hint and the stream
-        // overshoots ~2x; setting CBR + mean bitrate here pins the real target.
+        // otherwise ignores the mode change (and in CBR mode overshoots ~2x).
         // (GOP/B-frames are set after the output type, which they tolerate.)
         if let Ok(codec_api) = transform.cast::<ICodecAPI>() {
-            let rc_mode = variant_u32(RATE_CONTROL_MODE_CBR);
-            let mean_bitrate = variant_u32(cfg.bitrate_bps);
-            // SAFETY: SetValue with VT_UI4 variants per codecapi contract.
-            unsafe {
-                let _ = codec_api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &rc_mode);
-                let _ = codec_api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &mean_bitrate);
-            }
+            apply_rate_control(&codec_api, cfg.rate_control);
         }
 
         // Output type first (encoder MFTs require it before input).
@@ -346,7 +344,7 @@ impl MftH264Encoder {
                 .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
                 .map_err(backend)?;
             out_ty
-                .SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate_bps)
+                .SetUINT32(&MF_MT_AVG_BITRATE, cfg.rate_control.nominal_bitrate_bps())
                 .map_err(backend)?;
             out_ty
                 .SetUINT64(
@@ -402,7 +400,7 @@ impl MftH264Encoder {
         // GOP / B-frame knobs (best-effort — vendors vary). Rate control is
         // set earlier, before the output type. These tolerate being set here.
         if let Ok(codec_api) = transform.cast::<ICodecAPI>() {
-            let gop = variant_u32(crate::replay_gop_frames(cfg.fps)); // ~0.5 s keyframe interval
+            let gop = variant_u32(cfg.gop_frames.max(1));
             let zero = variant_u32(0);
             // SAFETY: SetValue with VT_UI4 variants per codecapi contract.
             unsafe {
@@ -786,7 +784,10 @@ mod tests {
             width: 640,
             height: 360,
             fps: 30,
-            bitrate_bps: 2_000_000,
+            gop_frames: crate::replay_gop_frames(30),
+            rate_control: RateControl::Constant {
+                bitrate_bps: 2_000_000,
+            },
             encoder_backend: Some(backend),
         };
         let mut enc =
@@ -821,5 +822,66 @@ mod tests {
         assert_eq!((track.width, track.height), (640, 360));
         let mono = packets.windows(2).all(|w| w[1].pts_s >= w[0].pts_s);
         assert!(mono, "pts monotonic (B-frames disabled)");
+    }
+
+    #[test]
+    fn variable_rate_control_encodes_valid_stream_and_shrinks_static_frames() {
+        if std::env::var_os("CI").is_some() {
+            eprintln!("SKIP: hardware MFT test");
+            return;
+        }
+        let advertised = mft_probe::enumerate().ok().and_then(|caps| {
+            caps.into_iter()
+                .find(|cap| cap.backend.is_hardware())
+                .map(|cap| cap.backend)
+        });
+        let Some(backend) = advertised else {
+            eprintln!("SKIP: no working hardware H.264 MFT on this machine");
+            return;
+        };
+        let (device, _ctx) = crate::windows::d3d11::create_device().expect("device");
+        let tex = crate::windows::d3d11::create_bgra_texture(&device, 640, 360).unwrap();
+
+        let encode_run = |rate_control| {
+            let cfg = MftConfig {
+                width: 640,
+                height: 360,
+                fps: 30,
+                gop_frames: crate::full_session_gop_frames(30),
+                rate_control,
+                encoder_backend: Some(backend),
+            };
+            let mut enc = MftH264Encoder::new(&device, 640, 360, cfg)
+                .expect("validated hardware MFT opens");
+            let mut packets = Vec::new();
+            for i in 0..60 {
+                let frame = Frame {
+                    pts_s: i as f64 / 30.0,
+                    data: FrameData::Gpu(tex.clone()),
+                };
+                packets.extend(enc.encode(&frame).unwrap());
+            }
+            packets.extend(enc.finish().unwrap());
+            packets
+        };
+
+        let vbr = encode_run(RateControl::Variable {
+            quality: 50,
+            max_bitrate_bps: 8_000_000,
+        });
+        assert!(vbr.len() >= 55, "got {} VBR packets", vbr.len());
+        assert!(vbr[0].is_keyframe, "VBR stream starts with IDR");
+        assert!(
+            vbr.windows(2).all(|w| w[1].pts_s >= w[0].pts_s),
+            "VBR pts monotonic"
+        );
+        let vbr_bytes: usize = vbr.iter().map(|p| p.data.len()).sum();
+        // 2 seconds of static 640x360 at 8 Mbps CBR would be ~2 MB (even with
+        // filler stripped, CBR still spends heavily; quality-mode VBR should
+        // be tiny on static frames).
+        assert!(
+            vbr_bytes < 400_000,
+            "quality VBR on 2s of static frames should stay small, got {vbr_bytes} bytes"
+        );
     }
 }

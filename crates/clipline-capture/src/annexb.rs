@@ -46,7 +46,7 @@ pub(crate) fn h264_access_unit(
             8 if capture_params => {
                 pps.get_or_insert(unit);
             }
-            7..=9 => {}
+            7..=9 | 12 => {}
             kind => {
                 idr |= kind == 5;
                 out.extend_from_slice(&(unit.len() as u32).to_be_bytes());
@@ -82,12 +82,13 @@ pub fn extract_sps_pps(annexb: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
 }
 
 /// Convert one Annex B access unit to 4-byte-length-prefixed AVCC sample
-/// data. AUD/SPS/PPS are dropped: parameter sets travel in avcC, and MP4
-/// needs no access-unit delimiters.
+/// data. AUD/SPS/PPS and CBR filler data (NAL 12) are dropped: parameter sets
+/// travel in avcC, MP4 needs no access-unit delimiters, and filler bytes are
+/// dead padding.
 pub fn annexb_to_avcc(annexb: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(annexb.len());
     for unit in split_annexb(annexb) {
-        if matches!(nal_type(unit), 7..=9) {
+        if matches!(nal_type(unit), 7..=9 | 12) {
             continue;
         }
         out.extend_from_slice(&(unit.len() as u32).to_be_bytes());
@@ -112,6 +113,7 @@ mod tests {
     const NON_IDR: &[u8] = &[0x41, 0x9A, 0x02];
     const SEI: &[u8] = &[0x06, 0x05, 0x04];
     const AUD: &[u8] = &[0x09, 0x10];
+    const FILLER: &[u8] = &[0x0C, 0xFF, 0xFF, 0xFF, 0x80];
 
     fn annexb(units: &[&[u8]]) -> Vec<u8> {
         // Alternate 4-byte and 3-byte start codes to exercise both.
@@ -203,6 +205,21 @@ mod tests {
         let avcc = annexb_to_avcc(&au);
         assert_eq!(&avcc[..4], &(NON_IDR.len() as u32).to_be_bytes());
         assert_eq!(&avcc[4..], NON_IDR);
+    }
+
+    #[test]
+    fn avcc_conversion_drops_filler_data_nals() {
+        let au = annexb(&[AUD, SPS, PPS, IDR, FILLER]);
+        let expected = [
+            &(IDR.len() as u32).to_be_bytes()[..],
+            IDR,
+        ]
+        .concat();
+        assert_eq!(annexb_to_avcc(&au), expected);
+        let (data, is_keyframe, params) = h264_access_unit(&au, true);
+        assert!(is_keyframe);
+        assert_eq!(params, Some((SPS.to_vec(), PPS.to_vec())));
+        assert_eq!(data, expected);
     }
 
     #[test]

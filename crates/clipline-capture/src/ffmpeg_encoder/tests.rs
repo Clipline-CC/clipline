@@ -6,11 +6,14 @@ use std::time::Duration;
 
 use clipline_mp4::VideoCodecParams;
 
-use super::args::{backend_rate_control, build_args, rec709_limited_flags};
+use super::args::{
+    backend_rate_control, backend_rate_control_for, build_args, rec709_limited_flags,
+};
 use super::reader::{
     ensure_all_output_pts_consumed, finish_unit, pop_output_pts, run_reader, ReaderMsg,
 };
 use super::{empty_params, FfmpegVideoEncoder, Spawned};
+use crate::RateControl;
 use crate::probe::{Codec, EncoderBackend};
 
     const ENCODER_CHILD_MODE: &str = "CLIPLINE_FFMPEG_ENCODER_CHILD_MODE";
@@ -318,7 +321,10 @@ use crate::probe::{Codec, EncoderBackend};
             1920,
             1080,
             60,
-            8_000_000,
+            crate::replay_gop_frames(60),
+            RateControl::Constant {
+                bitrate_bps: 8_000_000,
+            },
         );
         let joined = args.join(" ");
         assert!(joined.contains("rawvideo"));
@@ -330,9 +336,27 @@ use crate::probe::{Codec, EncoderBackend};
         assert!(joined.contains("-s 1920x1080"));
         assert!(joined.contains("-r 60"));
         assert!(joined.contains("-c:v libsvtav1"));
-        assert!(joined.contains("-g 30"), "half-second GOP at 60 fps");
+        assert!(joined.contains("-g 60"), "1-second replay GOP at 60 fps");
         assert!(joined.contains("-bf 0"), "no B-frames");
         assert!(joined.ends_with("-f ivf pipe:1"), "AV1 → IVF: {joined}");
+
+        let full = build_args(
+            "h264_amf",
+            EncoderBackend::Amf,
+            Codec::H264,
+            1920,
+            1080,
+            60,
+            crate::full_session_gop_frames(60),
+            RateControl::Variable {
+                quality: 50,
+                max_bitrate_bps: 8_000_000,
+            },
+        );
+        assert!(
+            full.join(" ").contains("-g 120"),
+            "2-second full-session GOP at 60 fps"
+        );
     }
 
     #[test]
@@ -344,7 +368,10 @@ use crate::probe::{Codec, EncoderBackend};
             640,
             360,
             30,
-            4_000_000,
+            crate::replay_gop_frames(30),
+            RateControl::Constant {
+                bitrate_bps: 4_000_000,
+            },
         );
         assert!(h264.join(" ").ends_with("-f h264 pipe:1"));
         let hevc = build_args(
@@ -354,7 +381,10 @@ use crate::probe::{Codec, EncoderBackend};
             640,
             360,
             30,
-            4_000_000,
+            crate::replay_gop_frames(30),
+            RateControl::Constant {
+                bitrate_bps: 4_000_000,
+            },
         );
         assert!(hevc.join(" ").ends_with("-f hevc pipe:1"));
     }
@@ -535,10 +565,61 @@ use crate::probe::{Codec, EncoderBackend};
             1280,
             720,
             30,
-            6_000_000,
+            crate::replay_gop_frames(30),
+            RateControl::Constant {
+                bitrate_bps: 6_000_000,
+            },
         );
         let joined = args.join(" ");
         assert!(joined.contains("-c:v h264_mf"));
         assert!(joined.contains("-hw_encoding 0"));
         assert!(joined.ends_with("-f h264 pipe:1"));
+    }
+
+    #[test]
+    fn variable_rate_control_maps_all_backends_monotonically() {
+        let low = RateControl::Variable {
+            quality: 35,
+            max_bitrate_bps: 4_000_000,
+        };
+        let high = RateControl::Variable {
+            quality: 85,
+            max_bitrate_bps: 24_000_000,
+        };
+
+        // AMF: higher -qvbr_quality_level = sharper.
+        let amf_low = backend_rate_control_for(EncoderBackend::Amf, Codec::H264, low).join(" ");
+        let amf_high = backend_rate_control_for(EncoderBackend::Amf, Codec::H264, high).join(" ");
+        assert!(amf_low.contains("-rc qvbr -qvbr_quality_level 18"));
+        assert!(amf_high.contains("-rc qvbr -qvbr_quality_level 43"));
+        assert!(amf_low.contains("-maxrate 4000000 -bufsize 8000000"));
+        assert!(!amf_low.contains("-usage lowlatency"));
+
+        // NVENC: lower -cq = sharper.
+        let nv_low = backend_rate_control_for(EncoderBackend::Nvenc, Codec::H264, low).join(" ");
+        let nv_high = backend_rate_control_for(EncoderBackend::Nvenc, Codec::H264, high).join(" ");
+        assert!(nv_low.contains("-rc vbr -cq 30 -b:v 0 -maxrate 4000000"));
+        assert!(nv_high.contains("-rc vbr -cq 18 -b:v 0 -maxrate 24000000"));
+        assert!(nv_high.contains("-tune hq"));
+        let nv_av1 = backend_rate_control_for(EncoderBackend::Nvenc, Codec::Av1, high).join(" ");
+        assert!(nv_av1.contains("-rc vbr -cq 20 -b:v 0"));
+
+        // QuickSync: lower -global_quality = sharper.
+        let qsv_low = backend_rate_control_for(EncoderBackend::QuickSync, Codec::H264, low).join(" ");
+        let qsv_high = backend_rate_control_for(EncoderBackend::QuickSync, Codec::H264, high).join(" ");
+        assert!(qsv_low.contains("-global_quality 29 -low_power 0"));
+        assert!(qsv_high.contains("-global_quality 17 -low_power 0"));
+        assert!(!qsv_low.contains("-b:v"));
+
+        // SVT-AV1: lower -crf = sharper, no -maxrate/-bufsize.
+        let svt_low = backend_rate_control_for(EncoderBackend::SvtAv1, Codec::Av1, low).join(" ");
+        let svt_high = backend_rate_control_for(EncoderBackend::SvtAv1, Codec::Av1, high).join(" ");
+        assert!(svt_low.contains("-crf 38 -preset 8"));
+        assert!(svt_high.contains("-crf 20 -preset 8"));
+        assert!(!svt_low.contains("-maxrate"));
+        assert!(!svt_low.contains("-bufsize"));
+
+        // MfSoftware: quality mode 0..100.
+        let mf = backend_rate_control_for(EncoderBackend::MfSoftware, Codec::H264, high).join(" ");
+        assert!(mf.contains("-hw_encoding 0 -rate_control quality -quality 85"));
     }

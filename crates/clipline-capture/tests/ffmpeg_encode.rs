@@ -49,8 +49,20 @@ fn which(bin: &str) -> Option<PathBuf> {
 /// return its bytes. Asserts the encoder produced one packet per frame with a
 /// leading keyframe and real parameter sets.
 fn encode_and_mux(ffmpeg: &std::path::Path, backend: EncoderBackend, codec: Codec) -> Vec<u8> {
-    let mut enc = FfmpegVideoEncoder::new(ffmpeg, backend, codec, W, H, FPS, 2_000_000)
-        .expect("spawn encoder");
+    let mut enc = FfmpegVideoEncoder::new(
+        ffmpeg,
+        backend,
+        codec,
+        W,
+        H,
+        FPS,
+        clipline_capture::replay_gop_frames(FPS),
+        clipline_capture::RateControl::Variable {
+            quality: 50,
+            max_bitrate_bps: 2_000_000,
+        },
+    )
+    .expect("spawn encoder");
 
     let mut packets = Vec::new();
     for i in 0..FRAMES {

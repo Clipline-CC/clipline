@@ -1,7 +1,9 @@
+use crate::RateControl;
 use crate::probe::{Codec, EncoderBackend};
 
 /// Build the ffmpeg argument vector: NV12 rawvideo in, elementary stream out,
-/// Short GOP, no B-frames, CBR for replay-buffer size predictability.
+/// configurable GOP and rate control, no B-frames.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_args(
     encoder: &str,
     backend: EncoderBackend,
@@ -9,10 +11,10 @@ pub(crate) fn build_args(
     width: u32,
     height: u32,
     fps: u32,
-    bitrate_bps: u32,
+    gop_frames: u32,
+    rate_control: RateControl,
 ) -> Vec<String> {
-    let gop = crate::replay_gop_frames(fps);
-    let bufsize = bitrate_bps as u64 * 2;
+    let gop = gop_frames.max(1);
     let out_format = match codec {
         Codec::H264 => "h264",
         Codec::Hevc => "hevc",
@@ -43,7 +45,7 @@ pub(crate) fn build_args(
         "-bf".into(),
         "0".into(),
     ]);
-    a.extend(backend_rate_control(backend, bitrate_bps, bufsize));
+    a.extend(backend_rate_control_for(backend, codec, rate_control));
     a.extend(rec709_limited_flags());
     a.extend(["-f".into(), out_format.into(), "pipe:1".into()]);
     a
@@ -63,7 +65,7 @@ pub(crate) fn rec709_limited_flags() -> Vec<String> {
     .map(str::to_string)
     .collect()
 }
-/// Per-backend rate control. Hardware encoders use low-latency CBR (capped
+/// Per-backend CBR rate control. Hardware encoders use low-latency CBR (capped
 /// rate + bufsize) for replay-buffer size predictability. SVT-AV1 takes only
 /// a target bitrate and a realtime preset — it rejects `-maxrate/-bufsize`
 /// (verified live: `Init failed`/exit -22), so those stay hardware-only.
@@ -107,5 +109,93 @@ pub fn backend_rate_control(
         }
         EncoderBackend::SvtAv1 => vec![s("-b:v"), b, s("-preset"), s("8")],
         EncoderBackend::MfSoftware => vec![s("-hw_encoding"), s("0"), s("-b:v"), b],
+    }
+}
+
+/// Per-backend rate control supporting both quality-targeted Variable (VBR)
+/// and Constant (CBR) modes.
+pub fn backend_rate_control_for(
+    backend: EncoderBackend,
+    codec: Codec,
+    rate_control: RateControl,
+) -> Vec<String> {
+    match rate_control {
+        RateControl::Constant { bitrate_bps } => {
+            backend_rate_control(backend, bitrate_bps, u64::from(bitrate_bps) * 2)
+        }
+        RateControl::Variable {
+            quality,
+            max_bitrate_bps,
+        } => backend_variable_rate_control(backend, codec, quality.clamp(1, 100), max_bitrate_bps),
+    }
+}
+
+fn backend_variable_rate_control(
+    backend: EncoderBackend,
+    codec: Codec,
+    quality: u8,
+    max_bitrate_bps: u32,
+) -> Vec<String> {
+    let s = |v: &str| v.to_string();
+    let q = u32::from(quality);
+    let max = max_bitrate_bps.to_string();
+    let buf = (u64::from(max_bitrate_bps) * 2).to_string();
+    match backend {
+        EncoderBackend::Nvenc => {
+            // NVENC -cq: lower is sharper (0..=51 H.264/HEVC, 0..=63 AV1).
+            let cq = match codec {
+                Codec::Av1 => (((100 - q) * 30 + 50) / 100 + 15).clamp(15, 50),
+                Codec::H264 | Codec::Hevc => (((100 - q) * 24 + 50) / 100 + 14).clamp(14, 42),
+            };
+            vec![
+                s("-rc"),
+                s("vbr"),
+                s("-cq"),
+                cq.to_string(),
+                s("-b:v"),
+                s("0"),
+                s("-maxrate"),
+                max,
+                s("-bufsize"),
+                buf,
+                s("-preset"),
+                s("p4"),
+                s("-tune"),
+                s("hq"),
+            ]
+        }
+        EncoderBackend::Amf => {
+            // AMF -qvbr_quality_level: higher is sharper (1..=51), verified
+            // empirically on RX 6700 XT across H.264 and HEVC.
+            let qvbr = ((q * 51 + 50) / 100).clamp(1, 51);
+            vec![
+                s("-rc"),
+                s("qvbr"),
+                s("-qvbr_quality_level"),
+                qvbr.to_string(),
+                s("-maxrate"),
+                max,
+                s("-bufsize"),
+                buf,
+            ]
+        }
+        EncoderBackend::QuickSync => {
+            // QSV ICQ (-global_quality without -b:v): lower is sharper.
+            let icq = (((100 - q) * 24 + 50) / 100 + 13).clamp(13, 42);
+            vec![s("-global_quality"), icq.to_string(), s("-low_power"), s("0")]
+        }
+        EncoderBackend::SvtAv1 => {
+            // SVT-AV1 -crf: lower is sharper (0..=63); rejects -maxrate/-bufsize.
+            let crf = (((100 - q) * 36 + 50) / 100 + 15).clamp(15, 55);
+            vec![s("-crf"), crf.to_string(), s("-preset"), s("8")]
+        }
+        EncoderBackend::MfSoftware => vec![
+            s("-hw_encoding"),
+            s("0"),
+            s("-rate_control"),
+            s("quality"),
+            s("-quality"),
+            q.to_string(),
+        ],
     }
 }

@@ -45,6 +45,35 @@ pub use traits::{
 };
 pub use video_layout::VideoFit;
 
-pub(crate) fn replay_gop_frames(fps: u32) -> u32 {
-    (fps / 2).max(1)
+/// Encoder rate-control target for live recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateControl {
+    /// Quality-targeted VBR. `quality` uses the 0..=100 Media Foundation scale
+    /// (higher = sharper); backends map it onto their native quality knob.
+    /// `max_bitrate_bps` supplies a best-effort peak cap and nominal bitrate.
+    Variable { quality: u8, max_bitrate_bps: u32 },
+    /// Strict CBR pinned to `bitrate_bps` (with low-latency mode).
+    Constant { bitrate_bps: u32 },
+}
+
+impl RateControl {
+    /// Bitrate hint used for media-type negotiation and buffer sizing.
+    pub fn nominal_bitrate_bps(self) -> u32 {
+        match self {
+            Self::Variable {
+                max_bitrate_bps, ..
+            } => max_bitrate_bps,
+            Self::Constant { bitrate_bps } => bitrate_bps,
+        }
+    }
+}
+
+/// Keyframe interval for replay-buffer recording (1 second, minimum 1 frame).
+pub fn replay_gop_frames(fps: u32) -> u32 {
+    fps.max(1)
+}
+
+/// Keyframe interval for full-session recording (2 seconds, minimum 1 frame).
+pub fn full_session_gop_frames(fps: u32) -> u32 {
+    fps.saturating_mul(2).max(1)
 }

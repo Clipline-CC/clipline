@@ -1150,7 +1150,11 @@ mod tests {
             width: 640,
             height: 360,
             fps: 60,
-            bitrate_bps: 2_000_000,
+            gop_frames: crate::replay_gop_frames(60),
+            rate_control: crate::RateControl::Variable {
+                quality: 50,
+                max_bitrate_bps: 2_000_000,
+            },
             encoder_backend: Some(encoder_backend),
         };
         // Pull one frame to learn the capture size, then hand the engine on.

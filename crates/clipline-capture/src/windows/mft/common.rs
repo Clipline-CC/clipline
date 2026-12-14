@@ -121,7 +121,9 @@ pub struct MftConfig {
     pub height: u32,
     /// Nominal fps for media types + first-frame duration fallback.
     pub fps: u32,
-    pub bitrate_bps: u32,
+    /// Keyframe interval in frames (1 s for replays, 2 s for full sessions).
+    pub gop_frames: u32,
+    pub rate_control: RateControl,
     /// None means automatic hardware H.264 selection.
     pub encoder_backend: Option<EncoderBackend>,
 }
@@ -221,6 +223,39 @@ pub(crate) fn variant_u32(value: u32) -> windows::Win32::System::Variant::VARIAN
 
 /// eAVEncCommonRateControlMode_CBR (codecapi.h).
 pub(crate) const RATE_CONTROL_MODE_CBR: u32 = 0;
+/// eAVEncCommonRateControlMode_Quality (codecapi.h).
+pub(crate) const RATE_CONTROL_MODE_QUALITY: u32 = 3;
+
+/// Configure ICodecAPI rate control before `SetOutputType`. Hardware MFTs
+/// (notably AMD's) ignore rate-control mode changes made after the output type
+/// is committed.
+pub(crate) fn apply_rate_control(codec_api: &ICodecAPI, rate_control: RateControl) {
+    match rate_control {
+        RateControl::Constant { bitrate_bps } => {
+            let rc_mode = variant_u32(RATE_CONTROL_MODE_CBR);
+            let mean_bitrate = variant_u32(bitrate_bps);
+            // SAFETY: SetValue with VT_UI4 variants per codecapi contract.
+            unsafe {
+                let _ = codec_api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &rc_mode);
+                let _ = codec_api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &mean_bitrate);
+            }
+        }
+        RateControl::Variable {
+            quality,
+            max_bitrate_bps,
+        } => {
+            let rc_mode = variant_u32(RATE_CONTROL_MODE_QUALITY);
+            let quality = variant_u32(u32::from(quality.clamp(1, 100)));
+            let max_bitrate = variant_u32(max_bitrate_bps);
+            // SAFETY: SetValue with VT_UI4 variants per codecapi contract.
+            unsafe {
+                let _ = codec_api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &rc_mode);
+                let _ = codec_api.SetValue(&CODECAPI_AVEncCommonQuality, &quality);
+                let _ = codec_api.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &max_bitrate);
+            }
+        }
+    }
+}
 
 pub(crate) fn set_rec709_limited_attrs(
     media_type: &windows::Win32::Media::MediaFoundation::IMFMediaType,
