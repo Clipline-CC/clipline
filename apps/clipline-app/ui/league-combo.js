@@ -2,6 +2,7 @@
 const LeagueCombo = (() => {
   const size = 96;
   const strip = $("combo-strip"), show = $("show-combo"), status = $("combo-status"), burn = $("burn-combo");
+  const updateButton = $("update-combo"), updates = new Set();
   let analyzing = false, active = null, right = false, top = false, progressGen = 0;
 
   function setCorner(corner) {
@@ -99,9 +100,10 @@ const LeagueCombo = (() => {
     const {block, wanted, cache} = state;
     const cur = cache.get(block);
     state.casts = [...(cache.get(block - 1)?.casts || []), ...(cur?.casts || [])];
-    const pending = wanted.find(i => !cache.has(i));
+    const pending = state.outdated ? undefined : wanted.find(i => !cache.has(i));
     show.ariaBusy = String(pending === block);
-    if (cur?.warning) message(cur.warning, true);
+    if (state.outdated && !cur && wanted.includes(block)) message("No saved casts here");
+    else if (cur?.warning) message(cur.warning, true);
     else if (pending === block) message("Checking HUD…");
     else message();
     if (!analyzing && pending !== undefined) analyze(state, pending);
@@ -133,7 +135,35 @@ const LeagueCombo = (() => {
     });
   }
 
+  function syncUpdate() {
+    updateButton.hidden = !active?.outdated;
+    updateButton.disabled = updates.has(active?.path);
+    updateButton.textContent = updateButton.disabled ? "Updating…" : active?.failed ? "Retry update" : "Update combos";
+  }
+
+  updateButton.addEventListener("click", async () => {
+    if (!active?.outdated || updates.has(active.path)) return;
+    const {path} = active;
+    updates.add(path);
+    syncUpdate();
+    try {
+      const blocks = await invoke("update_combo_analysis", {path});
+      if (active?.path !== path || !active.outdated) return;
+      active.outdated = false;
+      active.cache = new Map();
+      loadBlocks(active, blocks);
+      active.block = null;
+      paint(active.time);
+    } catch {
+      if (active?.path === path) active.failed = true;
+    } finally {
+      updates.delete(path);
+      syncUpdate();
+    }
+  });
+
   function syncControls() {
+    syncUpdate();
     show.ariaBusy = "false";
     burn.disabled = !active || !show.checked;
     if (burn.disabled) burn.checked = false;
@@ -142,8 +172,10 @@ const LeagueCombo = (() => {
     message();
   }
 
-  function open(clip, time = reviewPlayheadTime(), updating = false, saved = null) {
-    const raw = clip?.path && !clip.cloud ? clip.markers?.league_inputs : null;
+  function open(clip, time = reviewPlayheadTime(), updating = false, saved = null, outdated = false) {
+    // Combo details are refreshed on each open. Wait for the checkpoint before
+    // requesting any blocks, even when the gallery still holds the old inputs.
+    const raw = clip?.path && !clip.cloud && (updating || !clip.has_combo) ? clip.markers?.league_inputs : null;
     const inputs = Array.isArray(raw) ? raw : [];
     const prev = updating ? active : null;
     active = null; strip.hidden = true;
@@ -171,7 +203,7 @@ const LeagueCombo = (() => {
     const opts = {data_dragon: pluginPresentationForClip(clip)?.data_dragon, proxyUrl: reviewProxyUrlForClip(clip)};
     const tiles = new Map();
     const state = {
-      path: clip.path, duration: clip.duration_s || clip.markers.duration_s, tiles, champion,
+      path: clip.path, duration: clip.duration_s || clip.markers.duration_s, tiles, champion, outdated,
       lookback: clip.combo_lookback_s ?? 3,
       inputs: inputs.map(i => ({t_s: i.t_s, token: tokenFor(i)})), casts: [], cache: new Map(), block: null, wanted: [], time,
     };
@@ -187,15 +219,19 @@ const LeagueCombo = (() => {
       img.src = tile.asset;
       entry.ready = img.decode().then(() => { entry.canvas = tileCanvas(tile, img); if (active === state) paint(state.time); }).catch(() => {});
     }
-    if (prev?.path === state.path && prev.champion === champion && prev.inputs.length === state.inputs.length
+    if (!outdated && !prev?.outdated && prev?.path === state.path && prev.champion === champion && prev.inputs.length === state.inputs.length
         && state.inputs.every((x, i) => x.t_s === prev.inputs[i].t_s && x.token === prev.inputs[i].token)) {
       state.cache = prev.cache;
     }
+    loadBlocks(state, saved);
+    position(); paint(time);
+  }
+
+  function loadBlocks(state, saved) {
     for (const [k, res] of Object.entries(saved || {})) {
       const b = Number(k);
       if (Number.isSafeInteger(b) && b >= 0) remember(state, b, res);
     }
-    position(); paint(time);
   }
 
   function selection(clip) {
@@ -225,5 +261,5 @@ const LeagueCombo = (() => {
   });
   video.addEventListener("loadedmetadata", position);
   new ResizeObserver(position).observe(video);
-  return {open, update: (c, s) => open(c, reviewPlayheadTime(), true, s), paint, selection, progress, setCorner};
+  return {open, update: (c, s, old) => open(c, reviewPlayheadTime(), true, s, old), paint, selection, progress, setCorner};
 })();

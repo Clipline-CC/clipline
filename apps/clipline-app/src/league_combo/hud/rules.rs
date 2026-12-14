@@ -136,6 +136,46 @@ fn parse(csv: &str) -> Result<Roster, String> {
 }
 
 impl Profile {
+    #[cfg(windows)]
+    pub(crate) fn champion_key(name: &str) -> String { key(name) }
+
+    // Nightly 1.1.1 used these names before the per-slot table shipped.
+    #[cfg(windows)]
+    pub(crate) fn original_key(name: &str) -> &'static str {
+        match key(name).as_str() {
+            "neeko" => "Neeko", "leesin" => "LeeSin", "kaisa" => "KaiSa",
+            "twitch" => "Twitch", "rakan" => "Rakan", "gnar" => "Gnar",
+            "viktor" => "Viktor", _ => "Standard",
+        }
+    }
+
+    // Frozen keys for files written before source identity and rules were
+    // separated. Future CSV edits must still match the old source digest.
+    #[cfg(windows)]
+    pub(crate) fn legacy_rules(name: &str, version: u32) -> Self {
+        use Rule::{Standard as S, *};
+        Self(match key(name).as_str() {
+            "blitzcrank" => [S, S, Empowered, S],
+            "braum" => [S, S, Duration, S],
+            "ezreal" if version == 2 => [S, S, S, Windup],
+            "galio" => [S, AutoCharge2, S, S],
+            "gnar" => [Mega, Mega, Mega, S],
+            "kaisa" => [S, S, BuffDelay, S],
+            "leesin" => [LeeRecast, LeeRecast, LeeRecast, S],
+            "neeko" => [S, Purple, S, S],
+            "pantheon" | "varus" => [Release4, S, S, S],
+            "poppy" => [S, S, S, Release4],
+            "pyke" | "xerath" => [Release3, S, S, S],
+            "rakan" => [HealDelay, S, GreenRecast, Duration],
+            "tahmkench" if version == 2 => [Buffered, S, ShieldDelay, S],
+            "twitch" => [FadeDelay, S, S, S],
+            "vi" => [Release4250ms, S, S, S],
+            "viktor" => [S, S, Aim, Pulse],
+            "zac" => [S, S, Release4500ms, S],
+            _ => [S; 4],
+        })
+    }
+
     pub(crate) fn champion(name: &str) -> Self {
         static TABLE: OnceLock<Roster> = OnceLock::new();
         let table =

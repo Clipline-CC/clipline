@@ -159,6 +159,7 @@ pub struct ClipMarkersDetail {
     pub combo_lookback_s: Option<f64>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub combo_blocks: ComboBlocks,
+    pub combo_outdated: bool,
     pub markers: ClipMarkers,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_data_v1: Option<clipline_events::PluginDataV1>,

@@ -4,6 +4,12 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-14) Opt-in combo updates
+
+- Review shows **Update combos** next to Combo when a local clip has older detector results. Gallery scans, seeking and burn-in reuse the saved casts. Gaps in a partial older analysis stay empty until the user updates it.
+- The worker refreshes just the requested clip, observes the usual recording pauses and speed limits, and replaces the saved file only after every block succeeds. A failed or interrupted refresh leaves the previous analysis available.
+- New checkpoints separate the recording, champion and input fingerprint from detector rules. Keep the legacy keys in `league_combo/hud/rules.rs` frozen for Nightlies 1.1.1 through 1.1.4. Bump `VERSION` in `library/casts.rs` for detector changes that should offer an update.
+
 ## Checkpoint (2026-12-14) Nightly 1.1.4 published
 
 - [Nightly 1.1.4](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 22:11 UTC.
