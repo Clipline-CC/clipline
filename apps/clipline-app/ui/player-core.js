@@ -311,15 +311,15 @@ const PlayerCore = (() => {
 
   const rateControlSummary = (mode) =>
     normalizeVideoRateControl(mode) === "constant"
-      ? "Keeps a fixed bitrate continuously for predictable replay-buffer and file sizes."
-      : "Uses less disk space on menus and quiet scenes while keeping detail in action.";
+      ? "The encoder aims for a steady target bitrate. Saved files can be smaller when padding is removed."
+      : "Quiet scenes usually use less space. Busy scenes can exceed the estimate and shorten the replay window.";
 
   const recordingQualitySummary = (quality, rateControl = null) => {
     if (rateControl === "variable") {
-      return `${quality.label} quality - ${quality.hint}. Variable bitrate (~${mbpsLabel(quality.bitrate)} in action, smaller on quiet scenes).`;
+      return `${quality.label} quality - ${quality.hint}. Variable bitrate (${mbpsLabel(quality.bitrate)} reference).`;
     }
     if (rateControl === "constant") {
-      return `${quality.label} quality - ${quality.hint}. Constant ${mbpsLabel(quality.bitrate)}.`;
+      return `${quality.label} quality - ${quality.hint}. Target bitrate of ${mbpsLabel(quality.bitrate)}.`;
     }
     return `${quality.label} quality - ${quality.hint}. ${mbpsLabel(quality.bitrate)}.`;
   };

@@ -805,12 +805,12 @@
             <div class="setting-row" data-settings-key="video_rate_control">
               <div class="setting-info">
                 <strong>Bitrate mode</strong>
-                <span>Choose smaller variable-size files or a fixed constant bitrate.</span>
+                <span>Choose how the encoder distributes data across scenes.</span>
               </div>
               <div class="recording-control">
                 <select id="set-rate-control">
-                  <option value="variable">Variable (VBR) — smaller files</option>
-                  <option value="constant">Constant (CBR) — fixed bitrate</option>
+                  <option value="variable">Variable (VBR)</option>
+                  <option value="constant">Constant (CBR target)</option>
                 </select>
                 <span id="rate-control-summary" class="setting-summary"></span>
               </div>
@@ -880,7 +880,7 @@
               <div class="setting-row" data-settings-key="advanced_recording">
                 <div class="setting-info">
                   <strong>Bitrate</strong>
-                  <span>Mbps for new recordings.</span>
+                  <span>Reference bitrate in Mbps for Variable mode or target for Constant mode.</span>
                 </div>
                 <input id="set-custom-bitrate" type="number" min="1" max="100" step="0.25" inputmode="decimal" />
               </div>

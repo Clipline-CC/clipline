@@ -280,6 +280,28 @@ pub(super) fn ffmpeg_conversion_path(backend: EncoderBackend) -> FfmpegConversio
     }
 }
 
+impl ServiceOptions {
+    pub(crate) fn rate_control_for_output(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> clipline_capture::RateControl {
+        use clipline_capture::RateControl;
+        // Advanced bounds can exceed the capture size or have a different aspect ratio.
+        match (self.output_resolution_bounds, self.rate_control) {
+            (Some(_), RateControl::Variable { max_bitrate_bps, .. }) => RateControl::Variable {
+                quality: crate::settings::types::vbr_quality_for_advanced(
+                    f64::from(max_bitrate_bps) / 1_000_000.0,
+                    width,
+                    height,
+                ),
+                max_bitrate_bps,
+            },
+            _ => self.rate_control,
+        }
+    }
+}
+
 pub(super) fn encoder_gop_frames(fps: u32, mode: RecordingMode) -> u32 {
     match mode {
         RecordingMode::FullSession => clipline_capture::full_session_gop_frames(fps),
@@ -302,6 +324,7 @@ pub(super) fn open_candidate(
     ffmpeg_path: Option<&std::path::Path>,
 ) -> Result<Box<dyn Encoder>, String> {
     let gop_frames = encoder_gop_frames(opts.fps, opts.recording_mode);
+    let rate_control = opts.rate_control_for_output(enc_w, enc_h);
     match candidate.api {
         EncoderApi::Mft => {
             let cfg = MftConfig {
@@ -309,7 +332,7 @@ pub(super) fn open_candidate(
                 height: enc_h,
                 fps: opts.fps,
                 gop_frames,
-                rate_control: opts.rate_control,
+                rate_control,
                 encoder_backend: Some(candidate.backend),
             };
             match mft_encoder_path(candidate.backend) {
@@ -336,7 +359,7 @@ pub(super) fn open_candidate(
                     enc_h,
                     opts.fps,
                     gop_frames,
-                    opts.rate_control,
+                    rate_control,
                 ),
                 FfmpegConversionPath::Cpu => FfmpegVideoEncoder::new_cpu_on(
                     device,
@@ -350,7 +373,7 @@ pub(super) fn open_candidate(
                     enc_h,
                     opts.fps,
                     gop_frames,
-                    opts.rate_control,
+                    rate_control,
                 ),
             };
             encoder

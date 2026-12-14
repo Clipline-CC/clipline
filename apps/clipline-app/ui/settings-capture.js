@@ -133,9 +133,10 @@ function syncReplayStorageFields() {
   const bitrate = currentRecordingBitrateMbps();
   const rateControl = normalizeVideoRateControl($("set-rate-control").value);
   const gbPerHour = bitrate * 1_000_000 / 8 * 3600 / (1000 ** 3);
+  const estimate = `At ${bitrate} Mbps, video uses about ${gbPerHour.toFixed(bitrate >= 40 ? 0 : 1)} GB/hour.`;
   $("replay-disk-estimate").textContent = rateControl === "variable"
-    ? `Variable (~${bitrate} Mbps in action): usually well under ${gbPerHour.toFixed(bitrate >= 40 ? 0 : 1)} GB/hour while recording.`
-    : `${bitrate} Mbps: about ${gbPerHour.toFixed(bitrate >= 40 ? 0 : 1)} GB/hour written while recording.`;
+    ? `${estimate} Actual usage can be higher or lower depending on the encoder and scene.`
+    : `${estimate} File sizes may vary.`;
   for (const id of ["set-replay-disk-dir", "choose-replay-cache-folder", "set-replay-disk-quota", "set-replay-disk-ack"]) {
     $(id).disabled = !enabled;
   }

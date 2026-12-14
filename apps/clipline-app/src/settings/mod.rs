@@ -315,22 +315,10 @@ impl AppSettings {
         let bitrate_bps = (self.effective_bitrate_mbps() * 1_000_000.0).round() as u32;
         match self.video_rate_control {
             VideoRateControl::Constant => clipline_capture::RateControl::Constant { bitrate_bps },
-            VideoRateControl::Variable => {
-                let quality = if self.advanced_recording.enabled {
-                    let advanced = self.advanced_recording.repaired();
-                    types::vbr_quality_for_advanced(
-                        advanced.bitrate_mbps,
-                        advanced.output_width,
-                        advanced.output_height,
-                    )
-                } else {
-                    self.video_quality.vbr_quality()
-                };
-                clipline_capture::RateControl::Variable {
-                    quality,
-                    max_bitrate_bps: bitrate_bps,
-                }
-            }
+            VideoRateControl::Variable => clipline_capture::RateControl::Variable {
+                quality: self.video_quality.vbr_quality(),
+                max_bitrate_bps: bitrate_bps,
+            },
         }
     }
 

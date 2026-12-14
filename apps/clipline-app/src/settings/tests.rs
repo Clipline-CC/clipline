@@ -3196,6 +3196,21 @@ fn video_rate_control_defaults_to_variable_and_round_trips_constant() {
 }
 
 #[test]
+fn advanced_variable_quality_uses_the_encoded_size_even_with_larger_bounds() {
+    let settings = AppSettings {
+        advanced_recording: AdvancedRecordingSettings {
+            enabled: true, output_width: 3840, output_height: 2160, bitrate_mbps: 8.0, fps: 60,
+        },
+        ..AppSettings::default()
+    };
+    let opts = settings.to_service_options(None).unwrap();
+    assert_eq!(
+        opts.rate_control_for_output(1280, 720),
+        clipline_capture::RateControl::Variable { quality: 68, max_bitrate_bps: 8_000_000 },
+    );
+}
+
+#[test]
 fn service_options_maps_variable_and_constant_rate_control() {
     let mut settings = AppSettings {
         output_resolution: OutputResolution::P1080,
@@ -3232,7 +3247,7 @@ fn service_options_maps_variable_and_constant_rate_control() {
     };
     let opts = settings.to_service_options(None).unwrap();
     assert_eq!(
-        opts.rate_control,
+        opts.rate_control_for_output(1920, 1080),
         clipline_capture::RateControl::Variable {
             quality: 68,
             max_bitrate_bps: 16_000_000,
@@ -3241,7 +3256,8 @@ fn service_options_maps_variable_and_constant_rate_control() {
 
     settings.advanced_recording.bitrate_mbps = 2.0;
     let low_opts = settings.to_service_options(None).unwrap();
-    let clipline_capture::RateControl::Variable { quality: low_q, .. } = low_opts.rate_control
+    let clipline_capture::RateControl::Variable { quality: low_q, .. } =
+        low_opts.rate_control_for_output(1920, 1080)
     else {
         panic!("expected variable rate control");
     };

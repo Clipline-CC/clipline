@@ -342,7 +342,7 @@ impl VideoQuality {
     }
 }
 
-/// Map an Advanced-mode bitrate target + output bounds to a calibrated 0..=100
+/// Map an Advanced-mode bitrate target + encoded dimensions to a calibrated 0..=100
 /// VBR quality target so Variable mode still shrinks quiet scenes while
 /// honoring the user's chosen bitrate scale.
 pub(crate) fn vbr_quality_for_advanced(bitrate_mbps: f64, width: u32, height: u32) -> u8 {
