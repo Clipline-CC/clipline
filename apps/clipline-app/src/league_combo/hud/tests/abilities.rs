@@ -2,6 +2,21 @@ use super::*;
 use Rule::*;
 
 #[test]
+fn ezreal_r_counts_the_cooldown_after_windup_across_a_block_boundary() {
+    let p = Profile::champion("Ezreal");
+    let keys = [press(10.98, R), press(10.98, Q)];
+    let flashes = [(3, 66, 90), (0, 66, 90)];
+    assert_eq!(run_scores(p, 1, &keys, &flashes), [press(12.1, R)]);
+}
+
+#[test]
+fn ezreal_r_rejects_stale_presses_and_spam_during_cooldown() {
+    let p = Profile::champion("Ezreal");
+    let keys = [press(0.1, R), press(1.6, R), press(1.7, R)];
+    assert!(run_scores(p, 0, &keys, &[(3, 90, 180)]).is_empty());
+}
+
+#[test]
 fn level_up_arrows_and_glow_keep_the_ready_frames_before_q() {
     let ready = rail(57);
     let mut obscured = ready.clone();

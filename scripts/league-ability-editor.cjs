@@ -14,6 +14,7 @@ function editor(source, cards) {
     "": ["Unreviewed", "Uses Standard until you choose a rule."],
     Standard: ["Standard", "A blue cooldown starts on each cast, including repeated casts like Riven Q."],
     Buffered: ["Buffered", "Allow up to 0.85 seconds from the press to a fresh cooldown, like Tahm Kench Q after W."],
+    Windup: ["Windup", "Allow up to 1.25 seconds for a fresh cooldown. Count the cast when the spell fires, like Ezreal R."],
     Duration: ["Duration", "The gold border appears when the effect starts. Ignore expiry, like Braum E."],
     Recast: ["Recast · 5s", "Gold border, then a second press and cooldown before the five-second window ends."],
     Recast3: ["Recast · 3s", "Same gold border sequence with a three-second window."],

@@ -8,6 +8,7 @@ pub(super) enum Rule {
     #[default]
     Standard,
     Buffered,
+    Windup,
     Duration,
     Recast,
     Recast3,
@@ -56,7 +57,7 @@ impl Rule {
     pub(super) fn lookback(self, i: usize) -> f64 {
         match self {
             Self::LeeRecast if i == 2 => 0.65,
-            Self::HealDelay => 1.25,
+            Self::Windup | Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
             Self::Buffered => 0.85,
             Self::Aim => 3.0,
