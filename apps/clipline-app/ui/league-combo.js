@@ -1,7 +1,7 @@
 // Playback combo strip synced to media time across seeks, trims and speed changes.
 const LeagueCombo = (() => {
   const size = 96;
-  const strip = $("combo-strip"), show = $("show-combo"), status = $("combo-status"), burn = $("burn-combo");
+  const strip = $("combo-strip"), show = $("show-combo"), status = $("combo-status");
   const updateButton = $("update-combo"), updates = new Set();
   let analyzing = false, active = null, right = false, top = false, progressGen = 0;
 
@@ -165,10 +165,6 @@ const LeagueCombo = (() => {
   function syncControls() {
     syncUpdate();
     show.ariaBusy = "false";
-    burn.disabled = !active || !show.checked;
-    if (burn.disabled) burn.checked = false;
-    $("combo-burn-option").title = burn.disabled ? "Enable Combo to burn it into a clip."
-      : "Permanently show detected casts in the new clip. The original stays unchanged.";
     message();
   }
 
@@ -179,8 +175,8 @@ const LeagueCombo = (() => {
     const inputs = Array.isArray(raw) ? raw : [];
     const prev = updating ? active : null;
     active = null; strip.hidden = true;
-    if (!prev || !inputs.length) { show.checked = true; burn.checked = false; }
-    $("combo-toggle").hidden = $("combo-burn-option").hidden = !inputs.length;
+    if (!prev || !inputs.length) show.checked = true;
+    $("combo-toggle").hidden = !inputs.length;
     if (!inputs.length) return syncControls();
     const summary = clip.markers.player_summary;
     const champion = String(summary?.champion_name || "").toLowerCase();
@@ -235,8 +231,7 @@ const LeagueCombo = (() => {
   }
 
   function selection(clip) {
-    if (!active || clip !== currentClip || clip.cloud || clip.path !== active.path || !burn.checked || burn.disabled || !show.checked) return null;
-    burn.checked = false;
+    if (!active || clip !== currentClip || clip.cloud || clip.path !== active.path || !show.checked) return null;
     const {tiles} = active;
     return {
       tiles: async () => {
@@ -250,7 +245,6 @@ const LeagueCombo = (() => {
 
   show.addEventListener("change", () => {
     if (!active) return;
-    burn.checked = false;
     if (show.checked) {
       // Include failed prefetched blocks that may carry icons across a cut.
       for (const [block, entry] of active.cache) if (entry.retry) active.cache.delete(block);

@@ -6,6 +6,7 @@
 
 ## Checkpoint (2026-12-14) Opt-in combo updates
 
+- The viewer's **Combo** checkbox controls both playback and burn-in for **Create clip** and **Add to group** in Trim. Unchecked trims keep editable inputs. Ranges without detected casts skip rendering. Play exports stay unchanged.
 - Review shows **Update combos** next to Combo when a local clip has older detector results. Gallery scans, seeking and burn-in reuse the saved casts. Gaps in a partial older analysis stay empty until the user updates it.
 - The worker refreshes just the requested clip, observes the usual recording pauses and speed limits, and replaces the saved file only after every block succeeds. A failed or interrupted refresh leaves the previous analysis available.
 - New checkpoints separate the recording, champion and input fingerprint from detector rules. Keep the legacy keys in `league_combo/hud/rules.rs` frozen for Nightlies 1.1.1 through 1.1.4. Bump `VERSION` in `library/casts.rs` for detector changes that should offer an update.
@@ -111,7 +112,7 @@
 - `clipline-lol::bindings` loads the newest valid `Config/PersistedSettings.json` or `Config/input.ini` (global + champion sections + manual overrides), and `league_combo.rs` + `windows/league_combo.rs` sample only resolved ability/summoner/usable-item/trinket controls at 4 ms while League has focus (best-effort chat filter, no attacks). Practice Tool dummy error objects on `items` deserialize as empty.
 - `league_combo/hud.rs` detects confirmed casts locally from the bottom HUD rail and cooldown transitions, including champion profiles for Neeko, Lee Sin (Q/W/E recasts + energy spend), Rakan (Q launch/heal, E dashes, R border), Kai'Sa (E buff + delayed confirm), Twitch (Q dim/camo), Gnar (Mega form + Wallop ordering), and Viktor (E aim lookback, R storm border). Scoped CommunityDragon allowlist in `image_proxy.rs` permits only the 6 Mega Gnar / Lee Sin recast sprites.
 - `library/casts.rs` provides on-demand preview, trim analysis, RAM cache, versioned atomic checkpoints in `%LOCALAPPDATA%/Clipline/combo-analysis` (bump `VERSION` when detection changes), and a background worker queue with priority preemption, active-game/full-session pausing, paired-block decoding when `combo_decoders > 1`, and title-bar progress.
-- `ui/league-combo.js` + `ui/league-spells.js` render up to 6 media-time animated icons in any corner; **Trim → Burn in combo** uses `combo_frames.rs` (sparse APNG matching the 140 ms rise / 280 ms fade) + `library/combo_export.rs` (verified FFmpeg, copied audio, rollback on error).
+- `ui/league-combo.js` + `ui/league-spells.js` render up to 6 media-time animated icons in any corner. Trim exports with **Combo** enabled use `combo_frames.rs` (sparse APNG matching the 140 ms rise / 280 ms fade) + `library/combo_export.rs` (verified FFmpeg, copied audio, rollback on error).
 - Verify with `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `node --test apps/clipline-app/tests/league_combo.test.cjs`, and (on Windows with `CLIPLINE_TEST_LEAGUE_VIDEO`) `cargo test -p clipline-app --bin clipline-app benchmark_local_combo -- --ignored --nocapture`.
 
 ## Checkpoint (2026-12-11) Stable and Nightly 1.1.0 published

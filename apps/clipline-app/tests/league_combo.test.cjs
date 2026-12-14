@@ -73,7 +73,7 @@ function player() {
   };
   vm.runInNewContext(scripts, env);
   return {
-    $, requests, exports, positions, video: env.video, mode: $("show-combo"), burn: $("burn-combo"), core: env.core,
+    $, requests, exports, positions, video: env.video, mode: $("show-combo"), core: env.core,
     corner: v => env.combo.setCorner(v),
     visible: () => $("combo-strip").hidden ? [] : [...drawn],
     open(c, t = 0) { time = t; env.currentClip = c; env.combo.open(c); },
@@ -81,7 +81,7 @@ function player() {
     update(c, b, older) { env.currentClip = c; env.combo.update(c, b, older); },
     progress: v => env.combo.progress(v),
     async finish(i, casts = [], calibrated = true) { requests[i].resolve({casts, calibrated}); await tick(); },
-    export: () => env.exportRangeAsClip(0, 5, {button: $("export-clip")}),
+    export: (options = {button: $("export-clip")}) => env.exportRangeAsClip(0, 5, options),
   };
 }
 
@@ -115,7 +115,6 @@ test("older casts stay usable through seeking and refresh only on request", asyn
   assert.deepEqual(p.visible(), []);
   p.seek(1.5);
   assert.equal(p.requests.length, 0);
-  p.burn.checked = true;
   button.click();
   button.click();
   assert.equal(button.disabled, true);
@@ -126,7 +125,7 @@ test("older casts stay usable through seeking and refresh only on request", asyn
   p.requests[0].resolve({0: {calibrated: true, casts: [press(1.1, "w")]}});
   await tick();
   assert.equal(button.hidden, true);
-  assert.equal(p.burn.checked, true);
+  assert.equal(p.mode.checked, true);
   assert.deepEqual(p.visible(), ["W"]);
 });
 
@@ -167,6 +166,7 @@ test("old completion cannot hide a new job", async () => {
 test("combo checkbox replaces the recording counter", () => {
   const html = ui("index.html");
   assert.match(html, /<input type="checkbox" id="show-combo" checked/);
+  assert.doesNotMatch(html, /burn-combo|Burn in combo/i);
   assert.equal(html.includes("rail-combo"), false);
 });
 
@@ -203,7 +203,6 @@ test("cloud clips skip analysis", () => {
 test("burn snapshots both Gnar forms before switching clips", async () => {
   const p = player();
   p.open(local([press(1, "q"), {...press(2, "w"), binding: "M4"}], "gnar.mp4", "Gnar"));
-  p.burn.checked = true;
   const pending = p.export();
   p.mode.change(false);
   p.open(local([press(1, "e")], "other.mp4"));
@@ -214,9 +213,20 @@ test("burn snapshots both Gnar forms before switching clips", async () => {
 test("burn includes Lee Sin recast tiles", async () => {
   const p = player();
   p.open(local([press(1, "q")], "lee.mp4", "Lee Sin"));
-  p.burn.checked = true;
   await p.export();
   assert.deepEqual(Object.keys(p.exports[0].comboTiles).sort(), ["q", "recastq"]);
+});
+
+test("Combo applies to successive trims and group trims but excludes play exports", async () => {
+  const p = player();
+  p.open(local([press(1)]));
+  await p.export();
+  await p.export({group: "Highlights"});
+  await p.export({includeMarkers: false, title: "Play"});
+  assert.deepEqual(p.exports.map(e => !!e.comboTiles), [true, true, false]);
+  p.mode.change(false);
+  await p.export({group: "Highlights"});
+  assert.equal("comboTiles" in p.exports[3], false);
 });
 
 test("switching clips waits for the old request and discards its response", async () => {
@@ -230,14 +240,11 @@ test("switching clips waits for the old request and discards its response", asyn
   assert.deepEqual(Object.keys(p.requests[1]).sort(), ["block","path","reject","resolve"]);
 });
 
-test("Off clears burn and stops prefetch when a request finishes", async () => {
+test("Combo off skips burn-in and stops prefetch when a request finishes", async () => {
   const p = player();
   p.open(local([press(1), press(13)]),1.3);
-  p.burn.checked = true;
   p.mode.change(false);
   await p.finish(0, [press(1.1)]);
-  assert.equal(p.burn.disabled, true);
-  assert.equal(p.burn.checked, false);
   assert.deepEqual(p.visible(), []);
   assert.equal(p.requests.length, 1);
   await p.export();

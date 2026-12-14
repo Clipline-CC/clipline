@@ -76,7 +76,9 @@ pub(crate) fn export_clip_file(
         )?;
         if let Some((tiles, corner)) = combo {
             let actions = casts::for_trim(&source, info.aligned_start_s, info.aligned_end_s)?;
-            combo_export::burn(&tmp, &actions, tiles, corner)?;
+            if !actions.is_empty() {
+                combo_export::burn(&tmp, &actions, tiles, corner)?;
+            }
             if let Some(m) = &mut markers {
                 m.league_inputs.clear();
             }
@@ -346,14 +348,21 @@ mod tests {
     }
 
     #[test]
-    fn combo_trim_preserves_editable_inputs_and_aborts_empty_burn() {
+    fn combo_trim_without_casts_saves_without_rendering() {
         let dir = TestDir::new("clipline-library", "combo-trim");
         let source = dir.path().join("input.mp4");
         let bytes = video_only_mp4();
         std::fs::write(&source, &bytes).unwrap();
-        assert!(export_clip_file(source.clone(), 0., 0.5, None, true, None, dir.path(), Some((HashMap::new(), Default::default()))).is_err());
-        assert_eq!((std::fs::read_dir(dir.path()).unwrap().count(), std::fs::read(&source).unwrap()), (1, bytes));
+        let export = export_clip_file(source.clone(), 0., 0.5, None, true, None, dir.path(), Some((HashMap::new(), Default::default()))).unwrap();
+        assert!(Path::new(&export.path).is_file());
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    }
 
+    #[test]
+    fn combo_off_preserves_editable_inputs() {
+        let dir = TestDir::new("clipline-library", "combo-off");
+        let source = dir.path().join("input.mp4");
+        std::fs::write(&source, video_only_mp4()).unwrap();
         let mut log = clipline_events::MarkerLog::new();
         log.push_league_input(0.75, clipline_events::LeagueAction::Item { slot: 3, id: 3157 });
         write_marker_sidecar_atomically(&source, &log.clip_markers(0., 1.)).unwrap();

@@ -625,7 +625,7 @@ function renderDeclarativeCheckboxGroup(plugin, control, settings) {
       leagueComboChoices("Display corner", "combo_corner", [
         ["top_left", "Top left"], ["top_right", "Top right"],
         ["bottom_left", "Bottom left"], ["bottom_right", "Bottom right"],
-      ], "Applies to playback and clips exported with Burn in combo."),
+      ], "Applies to playback and trimmed clips when Combo is checked in the viewer."),
       leagueComboChoices("Background analysis", "combo_decoders", [
         [1, "Low · 1"], [2, "Balanced · 2"], [3, "Fast · 3"], [4, "Max · 4"],
       ], "More parallel decoders use more CPU. Analysis pauses during games and full-session recording."),

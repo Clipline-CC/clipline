@@ -155,9 +155,7 @@ fn trim_casts(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f6
         for (b, a) in g.iter().copied().zip(scan.group(&g, None)?) { by_block.insert(b, a); }
     }
     let casts: Vec<_> = by_block.into_values().flat_map(|a| a.casts).collect();
-    let visible = clipline_events::trim_combo(&casts, start, end);
-    if visible.is_empty() { return Err("No casts detected in this trim. Turn off combo burn-in to save this clip.".into()); }
-    Ok(visible)
+    Ok(clipline_events::trim_combo(&casts, start, end))
 }
 
 #[derive(Clone, PartialEq, Serialize)]
