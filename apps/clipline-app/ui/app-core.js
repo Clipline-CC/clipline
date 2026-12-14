@@ -88,6 +88,8 @@ var {
   settingDurationLabel,
   recordingQualityPreset,
   recordingQualitySummary,
+  normalizeVideoRateControl,
+  rateControlSummary,
   qualityIndexForBitrate,
   smoothnessPreset,
   smoothnessIndexForFps,

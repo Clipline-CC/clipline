@@ -301,6 +301,7 @@ function fillSettings(s) {
   $("set-backend").value = s.capture_backend || "auto";
   $("set-record-cursor-overlays").checked = !!s.record_cursor_overlays;
   $("set-encoder").value = s.video_encoder || "auto";
+  $("set-rate-control").value = normalizeVideoRateControl(s.video_rate_control);
   $("set-output-resolution").value = outputResolutionOption(s.output_resolution).id;
   $("set-bitrate").value = s.video_quality
     ? PlayerCore.qualityIndexForId(s.video_quality)
@@ -463,6 +464,7 @@ function readSettings() {
     buffer_seconds: replay,
     replay_window_s: replay,
     video_encoder: $("set-encoder").value,
+    video_rate_control: normalizeVideoRateControl($("set-rate-control").value),
     output_resolution: outputResolutionOption($("set-output-resolution").value).id,
     video_quality: recordingQualityPreset(Number($("set-bitrate").value)).id,
     bitrate_mbps: recordingQualityPreset(

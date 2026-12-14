@@ -208,6 +208,8 @@ impl AppSettings {
             replay_window_s: f64_field(object, "replay_window_s")
                 .map(|value| value.clamp(MIN_REPLAY_WINDOW_S, MAX_REPLAY_WINDOW_S))
                 .unwrap_or(defaults.replay_window_s),
+            video_rate_control: deserialize_field(object, "video_rate_control")
+                .unwrap_or(defaults.video_rate_control),
             video_quality,
             bitrate_mbps: legacy_bitrate_mbps,
             fps: integer_field(object, "fps")

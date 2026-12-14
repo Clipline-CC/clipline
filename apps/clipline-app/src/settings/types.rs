@@ -298,6 +298,14 @@ fn repair_exact_fps(value: i64) -> u32 {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum VideoRateControl {
+    #[default]
+    Variable,
+    Constant,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum VideoQuality {
     Compact,
     #[default]
@@ -321,6 +329,57 @@ impl VideoQuality {
             Self::Maximum => table[3],
         }
     }
+
+    /// Calibrated quality target on the 0..=100 Media Foundation scale for
+    /// quality-targeted VBR mode (empirically tuned on AMD RX 6700 XT).
+    pub fn vbr_quality(self) -> u8 {
+        match self {
+            Self::Compact => 35,
+            Self::Balanced => 50,
+            Self::Sharp => 68,
+            Self::Maximum => 85,
+        }
+    }
+}
+
+/// Map an Advanced-mode bitrate target + output bounds to a calibrated 0..=100
+/// VBR quality target so Variable mode still shrinks quiet scenes while
+/// honoring the user's chosen bitrate scale.
+pub(crate) fn vbr_quality_for_advanced(bitrate_mbps: f64, width: u32, height: u32) -> u8 {
+    let pixels = u64::from(width) * u64::from(height);
+    let bitrates = if pixels <= 854 * 480 {
+        [1.5, 3.0, 5.0, 8.0]
+    } else if pixels <= 1280 * 720 {
+        [2.5, 5.0, 8.0, 12.0]
+    } else if pixels <= 1920 * 1080 {
+        [4.0, 8.0, 16.0, 24.0]
+    } else {
+        [6.0, 12.0, 24.0, 40.0]
+    };
+    let qualities = [35.0_f64, 50.0, 68.0, 85.0];
+    let mbps = if bitrate_mbps.is_finite() {
+        bitrate_mbps
+    } else {
+        bitrates[1]
+    };
+    let raw = if mbps <= bitrates[0] {
+        let ratio = (mbps / bitrates[0]).clamp(0.0, 1.0);
+        20.0 + ratio * (qualities[0] - 20.0)
+    } else if mbps >= bitrates[3] {
+        let extra = ((mbps - bitrates[3]) / bitrates[3]).clamp(0.0, 1.0);
+        qualities[3] + extra * (95.0 - qualities[3])
+    } else {
+        let seg = if mbps <= bitrates[1] {
+            0
+        } else if mbps <= bitrates[2] {
+            1
+        } else {
+            2
+        };
+        let t = (mbps - bitrates[seg]) / (bitrates[seg + 1] - bitrates[seg]);
+        qualities[seg] + t * (qualities[seg + 1] - qualities[seg])
+    };
+    raw.round().clamp(20.0, 95.0) as u8
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

@@ -2038,6 +2038,8 @@ fn review_player_owns_all_controls() {
         "id=\"set-buffer\"",
         "id=\"set-encoder\"",
         "id=\"encoder-summary\"",
+        "id=\"set-rate-control\"",
+        "id=\"rate-control-summary\"",
         "id=\"set-output-resolution\"",
         "id=\"output-resolution-summary\"",
         "id=\"set-replay\"",
@@ -2213,6 +2215,12 @@ fn review_player_owns_all_controls() {
     assert!(
         html[fps_start..=fps_tag_end].contains("type=\"range\""),
         "smoothness must be a slider, not a dropdown"
+    );
+    assert!(
+        html.contains("data-settings-key=\"video_rate_control\"")
+            && main_js().contains("video_rate_control")
+            && main_js().contains("normalizeVideoRateControl"),
+        "recording tab must expose and persist variable/constant rate control"
     );
     assert!(
         html.contains("data-settings-key=\"advanced_recording\"")

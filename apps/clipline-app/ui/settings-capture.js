@@ -84,6 +84,7 @@ function syncRecordingFields() {
   const replay = Number($("set-replay").value);
   $("set-buffer").value = replay;
   const encoder = selectedVideoEncoder();
+  const rateControl = normalizeVideoRateControl($("set-rate-control").value);
   const outputResolution = outputResolutionOption($("set-output-resolution").value);
   const quality = recordingQualityPreset(Number($("set-bitrate").value), outputResolution.id);
   const smoothness = smoothnessPreset(Number($("set-fps").value));
@@ -92,6 +93,7 @@ function syncRecordingFields() {
   syncRangeProgress($("set-fps"));
   $("replay-summary").textContent = `Save Replay writes the last ${settingDurationLabel(replay)}.`;
   $("replay-summary").className = "setting-summary";
+  $("rate-control-summary").textContent = rateControlSummary(rateControl);
   const encoderSummary = $("encoder-summary");
   if (encoder.id === "auto") {
     encoderSummary.textContent =
@@ -106,7 +108,7 @@ function syncRecordingFields() {
     outputResolution.id === "source"
       ? "Uses the captured size, capped only when needed for encoder compatibility."
       : `${outputResolution.label} output, ${outputResolution.hint}.`;
-  $("quality-summary").textContent = recordingQualitySummary(quality);
+  $("quality-summary").textContent = recordingQualitySummary(quality, rateControl);
   $("fps-summary").textContent = `${smoothness.label} - ${smoothness.hint}.`;
   syncRecordingModeFields();
   syncReplayStorageFields();
@@ -129,9 +131,11 @@ function syncReplayStorageFields() {
   const fields = $("replay-disk-fields");
   fields.hidden = !enabled;
   const bitrate = currentRecordingBitrateMbps();
+  const rateControl = normalizeVideoRateControl($("set-rate-control").value);
   const gbPerHour = bitrate * 1_000_000 / 8 * 3600 / (1000 ** 3);
-  $("replay-disk-estimate").textContent =
-    `${bitrate} Mbps: about ${gbPerHour.toFixed(bitrate >= 40 ? 0 : 1)} GB/hour written while recording.`;
+  $("replay-disk-estimate").textContent = rateControl === "variable"
+    ? `Variable (~${bitrate} Mbps in action): usually well under ${gbPerHour.toFixed(bitrate >= 40 ? 0 : 1)} GB/hour while recording.`
+    : `${bitrate} Mbps: about ${gbPerHour.toFixed(bitrate >= 40 ? 0 : 1)} GB/hour written while recording.`;
   for (const id of ["set-replay-disk-dir", "choose-replay-cache-folder", "set-replay-disk-quota", "set-replay-disk-ack"]) {
     $(id).disabled = !enabled;
   }

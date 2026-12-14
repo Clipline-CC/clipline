@@ -617,6 +617,7 @@ for (const id of [
   "set-buffer",
   "set-replay",
   "set-encoder",
+  "set-rate-control",
   "set-output-resolution",
   "set-bitrate",
   "set-fps",

@@ -590,6 +590,31 @@ fn recording_quality_labels_include_bitrate_amounts() {
         ),
         "Sharp quality - more detail. 24 Mbps."
     );
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "PlayerCore.recordingQualitySummary(PlayerCore.recordingQualityPreset(1, '1080p'), 'variable')"
+        ),
+        "Balanced quality - good default. Variable bitrate (~8 Mbps in action, smaller on quiet scenes)."
+    );
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "PlayerCore.recordingQualitySummary(PlayerCore.recordingQualityPreset(1, '1080p'), 'constant')"
+        ),
+        "Balanced quality - good default. Constant 8 Mbps."
+    );
+    assert_eq!(eval(&mut ctx, "PlayerCore.normalizeVideoRateControl()"), "variable");
+    assert_eq!(eval(&mut ctx, "PlayerCore.normalizeVideoRateControl('variable')"), "variable");
+    assert_eq!(eval(&mut ctx, "PlayerCore.normalizeVideoRateControl('constant')"), "constant");
+    assert!(
+        eval(&mut ctx, "PlayerCore.rateControlSummary('variable')")
+            .contains("less disk space")
+    );
+    assert!(
+        eval(&mut ctx, "PlayerCore.rateControlSummary('constant')")
+            .contains("fixed bitrate")
+    );
 }
 
 #[test]

@@ -907,7 +907,11 @@ fn legacy_bitrate_migration_uses_output_resolution() {
     assert_eq!(settings.video_quality, VideoQuality::Balanced);
     assert_eq!(settings.bitrate_mbps, 5.0);
     assert_eq!(
-        settings.to_service_options(None).unwrap().bitrate_bps,
+        settings
+            .to_service_options(None)
+            .unwrap()
+            .rate_control
+            .nominal_bitrate_bps(),
         5_000_000
     );
 }
@@ -1430,7 +1434,7 @@ fn service_options_include_estimated_buffer_bytes() {
 
     assert_eq!(opts.replay_window_s, 60.0);
     assert_eq!(opts.fps, 60);
-    assert_eq!(opts.bitrate_bps, 12_000_000);
+    assert_eq!(opts.rate_control.nominal_bitrate_bps(), 12_000_000);
     assert_eq!(opts.video_encoder, VideoEncoder::Auto);
     assert_eq!(opts.output_resolution, OutputResolution::Source);
     assert_eq!(opts.disk_quota_bytes, Some(DEFAULT_DISK_QUOTA_BYTES));
@@ -1684,7 +1688,7 @@ fn service_options_include_output_resolution_choice() {
     let opts = settings.to_service_options(None).unwrap();
 
     assert_eq!(opts.output_resolution, OutputResolution::P720);
-    assert_eq!(opts.bitrate_bps, 8_000_000);
+    assert_eq!(opts.rate_control.nominal_bitrate_bps(), 8_000_000);
 }
 
 #[test]
@@ -1710,7 +1714,7 @@ fn advanced_recording_overrides_preset_service_values() {
     assert_eq!(opts.output_resolution, OutputResolution::P720);
     assert_eq!(bounds.width, 1600);
     assert_eq!(bounds.height, 900);
-    assert_eq!(opts.bitrate_bps, 13_500_000);
+    assert_eq!(opts.rate_control.nominal_bitrate_bps(), 13_500_000);
     assert_eq!(opts.fps, 75);
 }
 
@@ -3141,4 +3145,105 @@ fn installed_github_plugins_drop_path_traversal_and_malformed_hashes_per_record(
         .map(|r| r.producer_id.as_str())
         .collect();
     assert_eq!(ids, vec!["clipline_cs2", "second_tracker"]);
+}
+
+#[test]
+fn video_rate_control_defaults_to_variable_and_round_trips_constant() {
+    assert_eq!(
+        AppSettings::default().video_rate_control,
+        VideoRateControl::Variable
+    );
+    let dir = TestDir::new("clipline-settings", "rate-control-roundtrip");
+    let path = dir.path().join("settings.json");
+
+    // Legacy file without video_rate_control upgrades to Variable.
+    std::fs::write(
+        &path,
+        serde_json::json!({
+            "video_quality": "balanced",
+            "output_resolution": "1080p",
+            "bitrate_mbps": 8.0,
+            "fps": 60,
+            "hotkey": "F6"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let loaded = AppSettings::load_for_startup_from(&path);
+    assert_eq!(loaded.settings.video_rate_control, VideoRateControl::Variable);
+
+    // Invalid value repairs cleanly to Variable without warning/quarantine.
+    std::fs::write(
+        &path,
+        serde_json::json!({
+            "video_rate_control": "invalid_mode",
+            "hotkey": "F6"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let repaired = AppSettings::load_for_startup_from(&path);
+    assert_eq!(repaired.settings.video_rate_control, VideoRateControl::Variable);
+
+    // Saving Constant persists and loads back as Constant.
+    let constant = AppSettings {
+        video_rate_control: VideoRateControl::Constant,
+        ..AppSettings::default()
+    };
+    constant.save_to(&path).unwrap();
+    let loaded = AppSettings::load_from(&path).unwrap();
+    assert_eq!(loaded.video_rate_control, VideoRateControl::Constant);
+}
+
+#[test]
+fn service_options_maps_variable_and_constant_rate_control() {
+    let mut settings = AppSettings {
+        output_resolution: OutputResolution::P1080,
+        video_quality: VideoQuality::Balanced,
+        video_rate_control: VideoRateControl::Variable,
+        ..AppSettings::default()
+    };
+    let opts = settings.to_service_options(None).unwrap();
+    assert_eq!(
+        opts.rate_control,
+        clipline_capture::RateControl::Variable {
+            quality: 50,
+            max_bitrate_bps: 8_000_000,
+        }
+    );
+
+    settings.video_rate_control = VideoRateControl::Constant;
+    let opts = settings.to_service_options(None).unwrap();
+    assert_eq!(
+        opts.rate_control,
+        clipline_capture::RateControl::Constant {
+            bitrate_bps: 8_000_000,
+        }
+    );
+
+    // Advanced mode in Variable interpolates quality relative to output size.
+    settings.video_rate_control = VideoRateControl::Variable;
+    settings.advanced_recording = AdvancedRecordingSettings {
+        enabled: true,
+        output_width: 1920,
+        output_height: 1080,
+        bitrate_mbps: 16.0,
+        fps: 60,
+    };
+    let opts = settings.to_service_options(None).unwrap();
+    assert_eq!(
+        opts.rate_control,
+        clipline_capture::RateControl::Variable {
+            quality: 68,
+            max_bitrate_bps: 16_000_000,
+        }
+    );
+
+    settings.advanced_recording.bitrate_mbps = 2.0;
+    let low_opts = settings.to_service_options(None).unwrap();
+    let clipline_capture::RateControl::Variable { quality: low_q, .. } = low_opts.rate_control
+    else {
+        panic!("expected variable rate control");
+    };
+    assert!((20..35).contains(&low_q), "got {low_q}");
 }
