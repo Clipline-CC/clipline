@@ -1298,6 +1298,8 @@ input[type="range"]::-webkit-slider-runnable-track {
 }
 
 input[type="range"]::-webkit-slider-thumb {
+  /* Keep hover and drag repaints of the shadow off the track in WebView2. */
+  will-change: transform;
   width: 16px;
   height: 16px;
   margin-top: -5px;
@@ -2520,33 +2522,57 @@ button.primary.settings-save-glow::after {
   display: grid;
   gap: 12px;
   padding: 16px 0;
-  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
 
-.advanced-fields {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  padding-left: 23px;
-}
-
-.advanced-fields[hidden] { display: none; }
+.advanced-box[hidden] { display: none; }
 
 .settings-body:has(#settings-panel-recording:not([hidden])) {
-  scroll-padding-top: 84px;
+  scroll-padding-top: 106px;
 }
 
 .recording-mode-bar {
   position: sticky;
   top: -4px;
+  min-height: 85px;
   z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   background: var(--panel);
-  padding: 10px 0;
+  margin-inline: -26px;
+  padding: 10px 26px;
   border-bottom: 1px solid var(--line);
+}
+
+.clip-estimate {
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.clip-estimate b {
+  color: var(--accent-hover);
+  font: 600 15px/1.2 var(--font-display);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.recording-mode-bar .clip-estimate strong {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+  margin-right: 6px;
+}
+
+.recording-mode-bar .clip-estimate b { font-size: 20px; }
+.recording-mode-bar .clip-estimate span { display: block; margin-top: 2px; }
+
+.clip-estimate small:not(:empty) {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text);
 }
 
 .recording-mode-control {

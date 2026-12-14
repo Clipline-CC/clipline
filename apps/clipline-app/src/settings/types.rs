@@ -410,7 +410,10 @@ impl Default for ReplayStorageSettings {
     fn default() -> Self {
         Self {
             mode: ReplayStorageMode::Memory,
-            disk_dir: String::new(),
+            disk_dir: super::persistence::local_cache_base()
+                .join("replay-cache")
+                .display()
+                .to_string(),
             disk_quota_gb: default_replay_cache_quota_gb(),
             disk_acknowledged: false,
         }

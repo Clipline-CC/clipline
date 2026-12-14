@@ -295,30 +295,36 @@ const PlayerCore = (() => {
   const qualityBitrates = (outputResolution) =>
     QUALITY_BITRATES_MBPS[outputResolutionOption(outputResolution).id] || QUALITY_BITRATES_MBPS.source;
 
-  const recordingQualityPreset = (index, outputResolution = "source") => {
+  const recordingQualityPreset = (index, outputResolution = "source", fps = 60) => {
     const clamped = Math.max(0, Math.min(QUALITY_PRESETS.length - 1, Math.round(index || 0)));
-    return { ...QUALITY_PRESETS[clamped], bitrate: qualityBitrates(outputResolution)[clamped] };
+    // Keep legacy preset lookup at 60 FPS. Scale only the active Basic rate.
+    const base = qualityBitrates(outputResolution)[clamped];
+    return { ...QUALITY_PRESETS[clamped], bitrate: Math.max(1, base * fps / 60) };
   };
 
   const mbpsLabel = (mbps) => {
     const value = Number(mbps);
     if (!Number.isFinite(value)) return "0 Mbps";
-    return `${Number.isInteger(value) ? value.toFixed(0) : value.toFixed(1)} Mbps`;
+    return `${value} Mbps`;
   };
 
   const normalizeVideoRateControl = (mode) =>
     mode === "constant" ? "constant" : "variable";
 
-  const replaySizeSummary = (seconds, mbps, fps, rateControl) => {
+  const replaySizeSummary = (seconds, mbps, fps, rateControl, disk = false) => {
     const duration = settingDurationLabel(seconds);
     if (!(mbps >= 1 && mbps <= 100 && Number.isInteger(fps) && fps >= 1 && fps <= 240)) {
-      return "Enter a valid bitrate and FPS to see the estimate.";
+      return { size: "", detail: "Enter a valid bitrate and FPS to see the estimate.", buffer: "" };
     }
     // Mbps covers all frames in a second, including at higher frame rates.
-    const size = fmtBytes(seconds * mbps * 1_000_000 / 8);
+    const bytes = seconds * mbps * 1_000_000 / 8;
+    const size = `~${fmtBytes(bytes)}`;
+    // Match settings::estimated_buffer_bytes. The ring grows as frames arrive.
+    const budget = fmtBytes(Math.max(64 * 1024 * 1024, bytes * 2)).replace(".0 ", " ");
+    const buffer = disk ? "Replay buffer on disk" : `Replay RAM ${size} · ${budget} budget`;
     const caveat = normalizeVideoRateControl(rateControl) === "variable"
-      ? " Varies by scene." : "";
-    return `${duration} at ${fps} FPS · ~${size} of video.${caveat}`;
+      ? " · Varies by scene" : "";
+    return { size, detail: `${duration} at ${fps} FPS · Video only${caveat}`, buffer };
   };
 
   const rateControlSummary = (mode) =>

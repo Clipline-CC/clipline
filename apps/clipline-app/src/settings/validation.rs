@@ -178,7 +178,9 @@ impl AppSettings {
         if self.advanced_recording.enabled {
             self.advanced_recording.bitrate_mbps
         } else {
-            self.video_quality.bitrate_mbps(self.output_resolution)
+            // The preset table and legacy quality lookup use 60 FPS rates.
+            let base = self.video_quality.bitrate_mbps(self.output_resolution);
+            (base * f64::from(self.fps) / 60.0).max(MIN_BITRATE_MBPS)
         }
     }
 

@@ -319,6 +319,12 @@ impl AppSettings {
         {
             settings.bookmark_hotkey_secondary = None;
         }
+        // Older memory-only configurations saved an empty picker value.
+        if settings.replay_storage.mode == ReplayStorageMode::Memory
+            && settings.replay_storage.disk_dir.trim().is_empty()
+        {
+            settings.replay_storage.disk_dir = defaults.replay_storage.disk_dir;
+        }
         settings.buffer_seconds = super::compatibility_buffer_seconds(&settings);
         settings.bitrate_mbps = settings.effective_bitrate_mbps();
         if matches!(settings.capture_mode, CaptureMode::WindowTitle)

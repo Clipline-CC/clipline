@@ -592,7 +592,8 @@ $("elevation-dialog").addEventListener("cancel", (ev) => {
   ev.preventDefault();
 });
 $("elevation-dialog").addEventListener("close", () => maybeWarnElevatedGame(activeDetectedGame));
-$("set-replay-disk-enabled").addEventListener("change", syncReplayStorageFields);
+$("set-replay-memory").addEventListener("change", syncRecordingFields);
+$("set-replay-disk-enabled").addEventListener("change", syncRecordingFields);
 $("set-replay-disk-quota").addEventListener("input", syncReplayStorageFields);
 $("set-replay-disk-quota").addEventListener("change", syncReplayStorageFields);
 for (const id of ["cloud-default-visibility", "cloud-delete-local-after-upload"]) {
@@ -769,9 +770,13 @@ $("settings-save").addEventListener("click", async () => {
   try {
     // Build the payload inside the queue so it includes any rule an
     // in-flight Steam prompt Add is merging.
-    await queueSettingsWrite(async () => {
-      fillSettings(await invoke("save_settings", { settings: syncSettingsDraftFromForm() }));
+    const saved = await queueSettingsWrite(async () => {
+      const settings = syncSettingsDraftFromForm();
+      if (!validateReplayStorageForSave(settings.replay_storage)) return false;
+      fillSettings(await invoke("save_settings", { settings }));
+      return true;
     });
+    if (!saved) return;
     $("settings-status").textContent = "saved";
     await refresh();
   } catch (e) {

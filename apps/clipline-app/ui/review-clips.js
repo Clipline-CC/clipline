@@ -574,6 +574,7 @@ async function chooseReplayCacheFolder() {
     const selected = await invoke("choose_replay_cache_folder");
     if (selected) {
       $("set-replay-disk-dir").value = selected;
+      syncReplayStorageFields();
       syncSettingsDraftFromForm();
       $("settings-status").textContent = "replay cache folder selected - save to apply";
     }

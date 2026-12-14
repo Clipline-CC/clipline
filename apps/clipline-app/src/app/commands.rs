@@ -199,9 +199,8 @@ pub(crate) async fn choose_replay_cache_folder(
     let current_dir =
         crate::settings::normalize_replay_cache_dir(&settings.replay_storage.disk_dir)
             .ok()
-            .filter(|path| path.exists())
-            .or_else(|| settings.media_dir_path().ok())
-            .unwrap_or_else(service::default_clips_dir);
+            .filter(|path| path.is_dir())
+            .unwrap_or_else(crate::settings::persistence::local_cache_base);
 
     let Some(selected) = choose_folder_dialog("Choose Clipline Replay Cache Folder", current_dir).await? else {
         return Ok(None);
