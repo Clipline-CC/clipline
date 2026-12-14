@@ -4,6 +4,19 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-14) Nightly 1.1.4 published
+
+- [Nightly 1.1.4](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 22:11 UTC.
+  Both `nightly-v1.1.4` and the rolling tag pointed to `8d204ef4e86c540275c49fad32f5737f4ce2d288`
+  (#411). GitHub reported a tag creation rule bypass on the normal version tag push.
+- Includes variable bitrate recording (#405), League HUD fixes (#410) and FPS-aware Basic presets,
+  replay estimates and disk buffer controls (#409). Stable remains 1.1.2.
+- [Run 49399209776](https://github.com/Clipline-CC/clipline/actions/runs/49399209776) passed after Dain approved signing.
+  Both installation checks passed and all seven public downloads matched the signed build.
+  Both timestamped Authenticode signatures and updater manifests verified. Updater signatures rejected altered bytes.
+- WebView2 159.0.4402.55 is due for review January 13, 2027. All three Opus samples played to
+  completion in the isolated runtime. The app probe enabled H.264 and AV1 only.
+
 ## Checkpoint (2026-12-14) Variable bitrate recording, filler-NAL stripping, and longer GOPs
 
 - **Default quality-targeted VBR (`video_rate_control`):** Added `VideoRateControl` (`Variable` default, `Constant` opt-in) persisted on `AppSettings`, exposed as **Bitrate mode** in **Settings → Recording** (applies to both Basic and Advanced modes), and logged in support diagnostics. Existing settings files without `video_rate_control` upgrade seamlessly to `Variable`.
