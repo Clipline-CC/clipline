@@ -3,6 +3,7 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 pub(super) trait TimedFrameSource {
+    fn buffer_encoder_restart(&mut self) {}
     fn next_frame_timeout(&mut self, timeout: Duration) -> Result<Option<Frame>, CaptureError>;
     /// Pull sources that can immediately paint another copy need caller pacing.
     fn requires_cadence_wait(&self) -> bool {
@@ -70,6 +71,15 @@ impl LiveBackend {
 }
 
 impl TimedFrameSource for LiveBackend {
+    fn buffer_encoder_restart(&mut self) {
+        match self {
+            Self::Wgc(cap) => CaptureEngine::buffer_encoder_restart(cap),
+            Self::WgcWithOverlay(cap) => CaptureEngine::buffer_encoder_restart(cap),
+            Self::FullscreenFallback(cap) => cap.buffer_encoder_restart(),
+            Self::Dxgi(_) => {}
+        }
+    }
+
     fn next_frame_timeout(&mut self, timeout: Duration) -> Result<Option<Frame>, CaptureError> {
         match self {
             LiveBackend::Wgc(cap) => cap.next_frame_timeout(timeout),
@@ -175,6 +185,10 @@ impl<C> CadencedCapture<C> {
 }
 
 impl<C: TimedFrameSource> CaptureEngine for CadencedCapture<C> {
+    fn buffer_encoder_restart(&mut self) {
+        self.inner.buffer_encoder_restart();
+    }
+
     fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
         let now = Instant::now();
         let wall_remaining = self

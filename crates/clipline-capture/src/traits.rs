@@ -55,6 +55,8 @@ pub enum EncodeError {
 /// Pull-model capture source. `Ok(None)` means the source ended.
 pub trait CaptureEngine {
     fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError>;
+    /// Push sources can retain a bounded burst until the next capture pull.
+    fn buffer_encoder_restart(&mut self) {}
 }
 
 /// One encoded sample out of the encoder.
@@ -76,6 +78,10 @@ pub trait Encoder {
     fn finish(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
         Ok(Vec::new())
     }
+    /// Return outstanding packets and start the next input with a keyframe.
+    fn restart_gop(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
+        Err(EncodeError::Backend("encoder cannot restart a GOP".into()))
+    }
     /// How later frames whose shape differs from the fixed output are placed.
     /// Encoders without a BGRA→NV12 converter have nothing to place.
     fn set_video_fit(&mut self, _fit: crate::VideoFit) -> Result<(), EncodeError> {
@@ -94,6 +100,9 @@ impl Encoder for Box<dyn Encoder> {
     }
     fn finish(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
         (**self).finish()
+    }
+    fn restart_gop(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
+        (**self).restart_gop()
     }
     fn set_video_fit(&mut self, fit: crate::VideoFit) -> Result<(), EncodeError> {
         (**self).set_video_fit(fit)

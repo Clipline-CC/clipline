@@ -7,7 +7,7 @@ use clipline_buffer::{DiskReplayRing, DiskSegment, ReplayRing, Segment};
 use crate::traits::{CaptureError, EncodeError};
 
 pub(crate) const MAX_PENDING_GOP_BYTES: usize = 64 * 1024 * 1024;
-/// Normal replay GOPs are about 500 ms. This generous ceiling prevents a
+/// Normal recording GOPs are one or two seconds. This ceiling prevents a
 /// broken encoder from retaining an arbitrarily long video/audio segment.
 pub(crate) const MAX_PENDING_GOP_DURATION_S: f64 = 10.0;
 pub(crate) const FULL_SESSION_QUEUE_MAX_BYTES: usize = 128 * 1024 * 1024;
@@ -54,7 +54,12 @@ pub(crate) enum ReplayWindow<'a> {
 }
 
 impl ReplayWindow<'_> {
-    pub(crate) fn bounds(&self) -> Option<(f64, f64)> {
+    pub(crate) fn bounds(&self, tail: Option<(f64, f64)>) -> Option<(f64, f64)> {
+        let sealed = self.sealed_bounds();
+        Some((sealed.or(tail)?.0, tail.or(sealed)?.1))
+    }
+
+    fn sealed_bounds(&self) -> Option<(f64, f64)> {
         match self {
             Self::Memory(segments) => {
                 Some((segments.first()?.pts_start_s, segments.last()?.pts_end_s()))
@@ -99,18 +104,6 @@ impl ReplayStorage {
                     .map(|segment| (segment.pts_start_s, segment.pts_end_s())),
             ),
         }
-    }
-
-    pub(crate) fn save_window_bounds(
-        &self,
-        window_s: f64,
-        exclude_before_s: Option<f64>,
-    ) -> Option<(f64, f64)> {
-        self.save_window(window_s, exclude_before_s).bounds()
-    }
-
-    pub(crate) fn save_window_bytes(&self, window_s: f64, exclude_before_s: Option<f64>) -> usize {
-        self.save_window(window_s, exclude_before_s).bytes()
     }
 
     pub(crate) fn save_window(&self, window_s: f64, exclude_before_s: Option<f64>) -> ReplayWindow<'_> {

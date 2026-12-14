@@ -36,6 +36,21 @@ use super::recorder::Recorder;
 
 
     #[test]
+    fn replay_capacity_warning_requires_actual_early_eviction() {
+        let mut rec = Recorder::new(MockCapture::new(100, 30), MockEncoder::new(30, 30), 4096);
+        for _ in 0..45 {
+            assert!(rec.step().unwrap());
+        }
+        assert!(!rec.replay_window_shortened(5.0), "still filling");
+        assert!((rec.buffered_span_s() - 1.5).abs() < 1e-6);
+        for _ in 0..46 {
+            assert!(rec.step().unwrap());
+        }
+        assert!(rec.replay_window_shortened(5.0), "oldest GOP evicted");
+        assert!(!rec.replay_window_shortened(2.0), "requested window still fits");
+    }
+
+    #[test]
     fn pending_packets_are_byte_budgeted_when_keyframes_never_arrive() {
         let mut rec = Recorder::new(MockCapture::new(20, 30), NeverKeyframeEncoder::new(30), 512);
 

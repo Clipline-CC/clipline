@@ -301,6 +301,10 @@ impl OverlayCompositedCapture {
 }
 
 impl CaptureEngine for OverlayCompositedCapture {
+    fn buffer_encoder_restart(&mut self) {
+        self.game.buffer_encoder_restart();
+    }
+
     fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
         self.next_frame_timeout(DEFAULT_FRAME_TIMEOUT)
     }

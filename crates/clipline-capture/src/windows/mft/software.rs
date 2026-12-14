@@ -60,8 +60,10 @@ impl SoftwareMftH264Encoder {
         // SAFETY: activate is a valid IMFActivate returned by MFTEnumEx.
         let transform: IMFTransform = unsafe { activate.ActivateObject() }.map_err(backend)?;
         let activation = OwnedMftActivation(activate.clone());
-        if let Ok(attrs) = unsafe { transform.GetAttributes() } {
-            let _ = unsafe { attrs.SetUINT32(&MF_LOW_LATENCY, 1) };
+        if matches!(cfg.rate_control, RateControl::Constant { .. }) {
+            if let Ok(attrs) = unsafe { transform.GetAttributes() } {
+                let _ = unsafe { attrs.SetUINT32(&MF_LOW_LATENCY, 1) };
+            }
         }
 
         // Encoders are one-input/one-output. E_NOTIMPL leaves the documented
@@ -73,18 +75,14 @@ impl SoftwareMftH264Encoder {
         // The inbox software encoder reads these properties when the output
         // type is committed. Its B-frame default is zero, but set it
         // explicitly because clipline-mp4 intentionally has no ctts table.
-        if let Ok(codec_api) = transform.cast::<ICodecAPI>() {
-            let rc_mode = variant_u32(RATE_CONTROL_MODE_CBR);
-            let mean_bitrate = variant_u32(cfg.bitrate_bps);
-            let gop = variant_u32(crate::replay_gop_frames(cfg.fps));
-            let zero = variant_u32(0);
-            // SAFETY: these codec properties take VT_UI4 values.
-            unsafe {
-                let _ = codec_api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &rc_mode);
-                let _ = codec_api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &mean_bitrate);
-                let _ = codec_api.SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
-                let _ = codec_api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &zero);
-            }
+        let codec_api = transform.cast::<ICodecAPI>().map_err(backend)?;
+        apply_rate_control(&codec_api, cfg.rate_control)?;
+        let gop = variant_u32(cfg.gop_frames.max(1));
+        let zero = variant_u32(0);
+        // SAFETY: these codec properties take VT_UI4 values.
+        unsafe {
+            let _ = codec_api.SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
+            let _ = codec_api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &zero);
         }
 
         // Media Foundation encoder MFTs require the H.264 output type before
@@ -98,7 +96,7 @@ impl SoftwareMftH264Encoder {
                 .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
                 .map_err(backend)?;
             out_ty
-                .SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate_bps)
+                .SetUINT32(&MF_MT_AVG_BITRATE, cfg.rate_control.nominal_bitrate_bps())
                 .map_err(backend)?;
             out_ty
                 .SetUINT64(
@@ -424,6 +422,12 @@ impl Encoder for SoftwareMftH264Encoder {
         self.converter.set_fit(fit)
     }
 
+    fn restart_gop(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
+        let packets = self.finish()?;
+        common::restart_after_drain(&self.transform)?;
+        Ok(packets)
+    }
+
     fn finish(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
         let mut packets = self.submit_readback()?;
         // SAFETY: the input tail has been submitted and the transform is live.
@@ -471,7 +475,11 @@ mod tests {
             width: 640,
             height: 360,
             fps: 30,
-            bitrate_bps: 2_000_000,
+            gop_frames: crate::replay_gop_frames(30),
+            rate_control: RateControl::Variable {
+                quality: 50,
+                max_bitrate_bps: 2_000_000,
+            },
             encoder_backend: Some(EncoderBackend::MfSoftware),
         };
         let mut enc =
@@ -500,6 +508,9 @@ mod tests {
         let mut input_pts = Vec::new();
         let mut pts_s = 0.0;
         for i in 0..30 {
+            if i == 13 {
+                packets.extend(enc.restart_gop().unwrap());
+            }
             input_pts.push(pts_s);
             packets.extend(
                 enc.encode(&Frame {
@@ -518,6 +529,7 @@ mod tests {
 
         assert_eq!(packets.len(), input_pts.len(), "finish returns every frame");
         assert!(packets[0].is_keyframe, "stream starts with IDR");
+        assert!(packets[13].is_keyframe, "manual restart starts with IDR");
         assert!(packets[0].data.len() > 4);
         assert_ne!(
             &packets[0].data[..4],

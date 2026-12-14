@@ -306,8 +306,23 @@ const PlayerCore = (() => {
     return `${Number.isInteger(value) ? value.toFixed(0) : value.toFixed(1)} Mbps`;
   };
 
-  const recordingQualitySummary = (quality) =>
-    `${quality.label} quality - ${quality.hint}. ${mbpsLabel(quality.bitrate)}.`;
+  const normalizeVideoRateControl = (mode) =>
+    mode === "constant" ? "constant" : "variable";
+
+  const rateControlSummary = (mode) =>
+    normalizeVideoRateControl(mode) === "constant"
+      ? "The encoder aims for a steady target bitrate. Saved files can be smaller when padding is removed."
+      : "Quiet scenes usually use less space. Busy scenes can exceed the estimate and shorten the replay window.";
+
+  const recordingQualitySummary = (quality, rateControl = null) => {
+    if (rateControl === "variable") {
+      return `${quality.label} quality - ${quality.hint}. Variable bitrate (${mbpsLabel(quality.bitrate)} reference).`;
+    }
+    if (rateControl === "constant") {
+      return `${quality.label} quality - ${quality.hint}. Target bitrate of ${mbpsLabel(quality.bitrate)}.`;
+    }
+    return `${quality.label} quality - ${quality.hint}. ${mbpsLabel(quality.bitrate)}.`;
+  };
 
   const qualityIndexForBitrate = (mbps, outputResolution = "source") => {
     const bitrates = qualityBitrates(outputResolution);
@@ -4161,6 +4176,8 @@ const PlayerCore = (() => {
     settingDurationLabel,
     recordingQualityPreset,
     recordingQualitySummary,
+    normalizeVideoRateControl,
+    rateControlSummary,
     qualityIndexForBitrate,
     qualityIndexForId,
     smoothnessPreset,

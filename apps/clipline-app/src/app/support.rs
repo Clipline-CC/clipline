@@ -323,6 +323,7 @@ pub(super) fn safe_settings(settings: &AppSettings) -> serde_json::Value {
             "mic_channels": settings.audio.mic_channels,
         },
         "replay_window_s": settings.replay_window_s,
+        "video_rate_control": settings.video_rate_control,
         "video_quality": settings.video_quality,
         "bitrate_mbps": settings.bitrate_mbps,
         "fps": settings.fps,

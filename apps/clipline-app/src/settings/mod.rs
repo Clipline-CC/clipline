@@ -46,7 +46,7 @@ pub use persistence::{
 pub(crate) use persistence::{backup_installed_github_versions, plugins_dir};
 pub use types::{
     AdvancedRecordingSettings, AudioSettings, CaptureMode, CaptureRegionSettings,
-    CustomGameSettings, ReplayStorageSettings, VideoQuality,
+    CustomGameSettings, ReplayStorageSettings, VideoQuality, VideoRateControl,
 };
 #[cfg(test)]
 pub use types::ReplayStorageMode;
@@ -95,6 +95,8 @@ pub struct AppSettings {
     /// normalized whenever settings cross the persistence boundary.
     pub buffer_seconds: f64,
     pub replay_window_s: f64,
+    #[serde(default)]
+    pub video_rate_control: VideoRateControl,
     #[serde(default)]
     pub video_quality: VideoQuality,
     pub bitrate_mbps: f64,
@@ -182,6 +184,7 @@ impl Default for AppSettings {
             audio: AudioSettings::default(),
             buffer_seconds: 60.0,
             replay_window_s: 60.0,
+            video_rate_control: VideoRateControl::default(),
             video_quality: VideoQuality::Balanced,
             bitrate_mbps: 12.0,
             fps: 60,
@@ -284,7 +287,7 @@ impl AppSettings {
             auto_delete_when_over_quota: self.auto_delete_when_over_quota,
             recording_mode: RecordingMode::ReplaysOnly,
             fps: self.effective_fps(),
-            bitrate_bps: (self.effective_bitrate_mbps() * 1_000_000.0).round() as u32,
+            rate_control: self.effective_rate_control(),
             video_encoder: self.video_encoder,
             output_resolution: self.output_resolution,
             output_resolution_bounds: self.effective_output_resolution_bounds(),
@@ -305,6 +308,17 @@ impl AppSettings {
             self.advanced_recording.fps
         } else {
             self.fps
+        }
+    }
+
+    pub fn effective_rate_control(&self) -> clipline_capture::RateControl {
+        let bitrate_bps = (self.effective_bitrate_mbps() * 1_000_000.0).round() as u32;
+        match self.video_rate_control {
+            VideoRateControl::Constant => clipline_capture::RateControl::Constant { bitrate_bps },
+            VideoRateControl::Variable => clipline_capture::RateControl::Variable {
+                quality: self.video_quality.vbr_quality(),
+                max_bitrate_bps: bitrate_bps,
+            },
         }
     }
 

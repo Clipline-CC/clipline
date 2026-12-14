@@ -42,6 +42,7 @@ pub struct MockEncoder {
     gop_len: u64,
     fps: u32,
     count: u64,
+    force_keyframe: bool,
 }
 
 impl MockEncoder {
@@ -50,6 +51,7 @@ impl MockEncoder {
             gop_len,
             fps,
             count: 0,
+            force_keyframe: false,
         }
     }
 }
@@ -64,8 +66,13 @@ impl Encoder for MockEncoder {
             data,
             pts_s: frame.pts_s,
             duration_s: 1.0 / self.fps as f64,
-            is_keyframe: idx.is_multiple_of(self.gop_len),
+            is_keyframe: std::mem::take(&mut self.force_keyframe) || idx.is_multiple_of(self.gop_len),
         }])
+    }
+
+    fn restart_gop(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
+        self.force_keyframe = true;
+        Ok(Vec::new())
     }
 
     fn track_config(&self) -> VideoTrackConfig {
@@ -96,6 +103,10 @@ impl<C: CaptureEngine> LimitedCapture<C> {
 }
 
 impl<C: CaptureEngine> CaptureEngine for LimitedCapture<C> {
+    fn buffer_encoder_restart(&mut self) {
+        self.inner.buffer_encoder_restart();
+    }
+
     fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
         if self.remaining == 0 {
             return Ok(None);

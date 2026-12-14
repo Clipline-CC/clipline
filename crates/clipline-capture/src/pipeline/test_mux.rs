@@ -65,6 +65,22 @@ use super::seal::sealed_video_durations;
 
 
     #[test]
+    fn late_pre_roll_audio_does_not_change_the_number_of_packets_drained() {
+        let mut rec = Recorder::new(MockCapture::new(1, 30), MockEncoder::new(30, 30), usize::MAX);
+        rec.step().unwrap();
+        rec.pending_audio = vec![[0.0, 0.02, -0.02].into_iter().map(|pts_s| AudioPacket {
+            pts_s,
+            data: vec![1],
+            duration_s: 0.02,
+        }).collect()];
+        rec.pending_audio_bytes = 3;
+        rec.seal_pending(0.1).unwrap();
+        let segment = rec.ring().unwrap().segments().next().unwrap();
+        assert_eq!(segment.audio[0].samples.len(), 2);
+        assert_eq!(rec.pending_audio_bytes, 0);
+    }
+
+    #[test]
     fn failed_seal_preserves_pending_video_and_audio() {
         let mut recorder = Recorder::new(
             MockCapture::new(1, 30),

@@ -195,7 +195,7 @@ pub struct ServiceOptions {
     pub auto_delete_when_over_quota: bool,
     pub recording_mode: RecordingMode,
     pub fps: u32,
-    pub bitrate_bps: u32,
+    pub rate_control: clipline_capture::RateControl,
     pub video_encoder: VideoEncoder,
     pub output_resolution: OutputResolution,
     pub output_resolution_bounds: Option<OutputResolutionBounds>,
@@ -241,7 +241,10 @@ impl Default for ServiceOptions {
             auto_delete_when_over_quota: false,
             recording_mode: RecordingMode::ReplaysOnly,
             fps: 60,
-            bitrate_bps: 12_000_000,
+            rate_control: clipline_capture::RateControl::Variable {
+                quality: crate::settings::VideoQuality::Balanced.vbr_quality(),
+                max_bitrate_bps: 12_000_000,
+            },
             video_encoder: VideoEncoder::Auto,
             output_resolution: OutputResolution::Source,
             output_resolution_bounds: None,
@@ -574,6 +577,7 @@ fn run(
     // folder per detected match. Folders are created lazily at save time.
     let mut session = SessionTracker::new(local_session_label(false));
     let mut last_status = Instant::now();
+    let mut warned_short_replay = false;
     let mut full_session = begin_full_session_recording(
         &mut rec,
         &clips_dir,
@@ -724,6 +728,13 @@ fn run(
 
         if last_status.elapsed() >= Duration::from_secs(1) {
             last_status = Instant::now();
+            if !warned_short_replay && rec.replay_window_shortened(opts.replay_window_s) {
+                warned_short_replay = true;
+                warn_user(events, format!(
+                    "The replay buffer filled early. About {:.0} of {:.0} seconds are available. Try a larger disk cache or a lower recording resolution.",
+                    rec.buffered_span_s(), opts.replay_window_s,
+                ));
+            }
             if let Some(recording) = full_session.as_ref() {
                 let check = full_session_quota_check(
                     events,

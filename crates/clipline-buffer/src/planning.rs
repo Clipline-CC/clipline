@@ -90,7 +90,8 @@ pub(crate) fn replay_window_start_index<T: ReplayWindowSegment>(
         })?;
 
     if let Some(exclude) = exclude_before_s {
-        while start_idx < segments.len() && segments[start_idx].pts_end_s() <= exclude {
+        // A live save can end inside the GOP that was still being encoded.
+        while start_idx < segments.len() && segments[start_idx].pts_start_s() + 1e-9 < exclude {
             start_idx += 1;
         }
         while start_idx < segments.len() && !segments[start_idx].starts_with_keyframe() {

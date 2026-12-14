@@ -38,6 +38,8 @@ use crate::windows::window::{window_client_crop_state, WindowClientCrop};
 /// repeat the previous frame (encoder-side concern, milestone 4).
 const DEFAULT_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const FRAME_QUEUE_CAPACITY: usize = 1;
+const RESTART_MAX_FRAMES: usize = 32;
+const RESTART_MAX_BYTES: u64 = 192 * 1024 * 1024;
 
 #[derive(Clone)]
 enum FrameCopyMode {
@@ -279,6 +281,10 @@ impl WgcCapture {
 }
 
 impl CaptureEngine for WgcCapture {
+    fn buffer_encoder_restart(&mut self) {
+        self.rx.buffer_encoder_restart();
+    }
+
     fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
         self.next_frame_timeout(DEFAULT_FRAME_TIMEOUT)
     }
@@ -560,13 +566,51 @@ struct FrameQueueInner {
 
 struct FrameQueueState {
     queue: VecDeque<Result<QueuedFrame, CaptureError>>,
+    buffering: bool,
+    restart_frames: VecDeque<QueuedFrame>,
+    restart_bytes: u64,
     closed: bool,
+}
+
+impl QueuedFrame {
+    fn bytes(&self) -> u64 {
+        let (w, h) = d3d11::texture_size(&self.texture);
+        u64::from(w) * u64::from(h) * 4
+    }
+}
+
+impl FrameQueueState {
+    fn retain_before_restart(&mut self) {
+        let Some(Ok(previous)) = self.queue.front() else {
+            return;
+        };
+        let bytes = previous.bytes();
+        if self.restart_frames.len() >= RESTART_MAX_FRAMES
+            || self.restart_bytes + bytes > RESTART_MAX_BYTES
+        {
+            // Keep the start of the burst and use the normal slot for the newest frame.
+            self.buffering = false;
+        } else if let Some(Ok(previous)) = self.queue.pop_front() {
+            self.restart_bytes += bytes;
+            self.restart_frames.push_back(previous);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.queue.clear();
+        self.restart_frames.clear();
+        self.restart_bytes = 0;
+        self.buffering = false;
+    }
 }
 
 fn bounded_frame_channel(capacity: usize) -> (FrameSender, FrameReceiver) {
     let inner = Arc::new(FrameQueueInner {
         state: Mutex::new(FrameQueueState {
             queue: VecDeque::new(),
+            buffering: false,
+            restart_frames: VecDeque::new(),
+            restart_bytes: 0,
             closed: false,
         }),
         ready: Condvar::new(),
@@ -590,8 +634,11 @@ impl FrameSender {
             return;
         }
         if frame.is_err() {
-            state.queue.clear();
-        } else if state.queue.len() >= self.inner.capacity {
+            state.clear();
+        } else if state.buffering {
+            state.retain_before_restart();
+        }
+        if state.queue.len() >= self.inner.capacity {
             state.queue.pop_front();
         }
         state.queue.push_back(frame);
@@ -604,7 +651,7 @@ impl FrameSender {
             return;
         };
         state.closed = true;
-        state.queue.clear();
+        state.clear();
         self.inner.ready.notify_all();
     }
 }
@@ -616,6 +663,12 @@ impl Drop for FrameSender {
 }
 
 impl FrameReceiver {
+    fn buffer_encoder_restart(&self) {
+        if let Ok(mut state) = self.inner.state.lock() {
+            state.buffering = true;
+        }
+    }
+
     fn next_frame_timeout(
         &self,
         clock: RelativeClock,
@@ -645,6 +698,15 @@ impl FrameReceiver {
         loop {
             if state.closed {
                 return Err(RecvTimeoutError::Disconnected);
+            }
+            // Freeze the burst on the first pull so live arrivals cannot prolong it.
+            if state.buffering {
+                state.retain_before_restart();
+                state.buffering = false;
+            }
+            if let Some(frame) = state.restart_frames.pop_front() {
+                state.restart_bytes -= frame.bytes();
+                return Ok(Ok(frame));
             }
             if let Some(frame) = state.queue.pop_front() {
                 return Ok(frame);
@@ -1033,6 +1095,66 @@ mod tests {
     }
 
     #[test]
+    fn encoder_restart_retains_arrivals_in_order_then_resumes_latest_only() {
+        let (device, _) = crate::windows::d3d11::create_device_for_tests().unwrap();
+        let texture = d3d11::create_bgra_texture(&device, 2, 2).unwrap();
+        let (tx, rx) = bounded_frame_channel(FRAME_QUEUE_CAPACITY);
+        let send = |ticks_100ns| tx.send_drop_oldest(Ok(QueuedFrame {
+            texture: texture.clone(),
+            ticks_100ns,
+        }));
+        let pull = || rx.recv_timeout(Duration::ZERO).unwrap().unwrap().ticks_100ns;
+        rx.buffer_encoder_restart();
+        for tick in 1..=10 {
+            send(tick);
+        }
+        for tick in 1..=10 {
+            assert_eq!(pull(), tick);
+        }
+        send(11);
+        send(12);
+        assert_eq!(pull(), 12);
+    }
+
+    #[test]
+    fn restart_burst_catches_up_when_a_new_frame_arrives_between_every_pull() {
+        let (device, _) = crate::windows::d3d11::create_device_for_tests().unwrap();
+        let texture = d3d11::create_bgra_texture(&device, 2, 2).unwrap();
+        let (tx, rx) = bounded_frame_channel(FRAME_QUEUE_CAPACITY);
+        let send = |ticks_100ns| tx.send_drop_oldest(Ok(QueuedFrame {
+            texture: texture.clone(),
+            ticks_100ns,
+        }));
+        let pull = || rx.recv_timeout(Duration::ZERO).unwrap().unwrap().ticks_100ns;
+        rx.buffer_encoder_restart();
+        for tick in 1..=12 {
+            send(tick);
+        }
+        for tick in 1..=12 {
+            assert_eq!(pull(), tick);
+            send(tick + 12);
+        }
+        assert_eq!(pull(), 24);
+    }
+
+    #[test]
+    fn restart_backlog_is_bounded_and_keeps_the_latest_frame_on_overflow() {
+        let (device, _) = crate::windows::d3d11::create_device_for_tests().unwrap();
+        let texture = d3d11::create_bgra_texture(&device, 2, 2).unwrap();
+        let (tx, rx) = bounded_frame_channel(FRAME_QUEUE_CAPACITY);
+        rx.buffer_encoder_restart();
+        let last = RESTART_MAX_FRAMES as i64 + 10;
+        for ticks_100ns in 1..=last {
+            tx.send_drop_oldest(Ok(QueuedFrame { texture: texture.clone(), ticks_100ns }));
+        }
+        let pull = || rx.recv_timeout(Duration::ZERO).unwrap().unwrap().ticks_100ns;
+        for tick in 1..=RESTART_MAX_FRAMES as i64 {
+            assert_eq!(pull(), tick);
+        }
+        assert_eq!(pull(), last);
+    }
+
+    #[test]
     fn production_frame_queue_keeps_only_the_latest_frame() {
         let (device, _) = crate::windows::d3d11::create_device_for_tests().expect("device");
         let texture = crate::windows::d3d11::create_bgra_texture(&device, 2, 2).expect("texture");
@@ -1150,7 +1272,11 @@ mod tests {
             width: 640,
             height: 360,
             fps: 60,
-            bitrate_bps: 2_000_000,
+            gop_frames: crate::replay_gop_frames(60),
+            rate_control: crate::RateControl::Variable {
+                quality: 50,
+                max_bitrate_bps: 2_000_000,
+            },
             encoder_backend: Some(encoder_backend),
         };
         // Pull one frame to learn the capture size, then hand the engine on.

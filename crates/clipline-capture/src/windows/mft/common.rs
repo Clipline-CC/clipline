@@ -5,6 +5,22 @@ use super::*;
 pub(crate) const H264_PROFILE_HIGH: u32 = 100;
 pub(crate) const MFT_EVENT_TIMEOUT: Duration = Duration::from_secs(10);
 
+pub(super) fn restart_after_drain(transform: &IMFTransform) -> Result<(), EncodeError> {
+    use windows::Win32::Media::MediaFoundation::{
+        CODECAPI_AVEncVideoForceKeyFrame, MFT_MESSAGE_COMMAND_FLUSH,
+    };
+    // SAFETY: the transform is drained. Start a new stream with the negotiated types.
+    unsafe {
+        transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0).map_err(backend)?;
+        transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(backend)?;
+        // Some drivers rely on the stream reset alone. The recorder verifies the first packet.
+        if let Ok(api) = transform.cast::<ICodecAPI>() {
+            let _ = api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &variant_u32(1));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn take_and_clear_manually_drop_option<T>(slot: &mut ManuallyDrop<Option<T>>) -> Option<T> {
     // SAFETY: the value is immediately replaced with `None`, so the owner can
     // still drop its field without releasing the moved value a second time.
@@ -121,7 +137,9 @@ pub struct MftConfig {
     pub height: u32,
     /// Nominal fps for media types + first-frame duration fallback.
     pub fps: u32,
-    pub bitrate_bps: u32,
+    /// Keyframe interval in frames (1 s for replays, 2 s for full sessions).
+    pub gop_frames: u32,
+    pub rate_control: RateControl,
     /// None means automatic hardware H.264 selection.
     pub encoder_backend: Option<EncoderBackend>,
 }
@@ -221,6 +239,45 @@ pub(crate) fn variant_u32(value: u32) -> windows::Win32::System::Variant::VARIAN
 
 /// eAVEncCommonRateControlMode_CBR (codecapi.h).
 pub(crate) const RATE_CONTROL_MODE_CBR: u32 = 0;
+/// eAVEncCommonRateControlMode_Quality (codecapi.h).
+pub(crate) const RATE_CONTROL_MODE_QUALITY: u32 = 3;
+
+/// Configure ICodecAPI rate control before `SetOutputType`. Hardware MFTs
+/// (notably AMD's) ignore rate-control mode changes made after the output type
+/// is committed.
+pub(crate) fn apply_rate_control(
+    codec_api: &ICodecAPI,
+    rate_control: RateControl,
+) -> Result<(), EncodeError> {
+    set_rate_properties(rate_control, |property, value| {
+        // SAFETY: these codec properties take VT_UI4 values.
+        unsafe { codec_api.SetValue(property, &variant_u32(value)) }.map_err(|e| {
+            EncodeError::Backend(format!("MFT rejected {rate_control:?} ({property:?}): {e}"))
+        })
+    })
+}
+
+fn set_rate_properties(
+    rate_control: RateControl,
+    mut set: impl FnMut(&windows::core::GUID, u32) -> Result<(), EncodeError>,
+) -> Result<(), EncodeError> {
+    match rate_control {
+        RateControl::Constant { bitrate_bps } => {
+            set(&CODECAPI_AVEncCommonRateControlMode, RATE_CONTROL_MODE_CBR)?;
+            set(&CODECAPI_AVEncCommonMeanBitRate, bitrate_bps)?;
+        }
+        RateControl::Variable {
+            quality,
+            max_bitrate_bps,
+        } => {
+            set(&CODECAPI_AVEncCommonRateControlMode, RATE_CONTROL_MODE_QUALITY)?;
+            set(&CODECAPI_AVEncCommonQuality, u32::from(quality.clamp(1, 100)))?;
+            // Some quality-mode transforms only support the nominal media-type bitrate.
+            let _ = set(&CODECAPI_AVEncCommonMaxBitRate, max_bitrate_bps);
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn set_rec709_limited_attrs(
     media_type: &windows::Win32::Media::MediaFoundation::IMFMediaType,
@@ -253,6 +310,33 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::rc::Rc;
+
+    #[test]
+    fn variable_mode_rejects_an_encoder_that_refuses_mode_or_quality() {
+        let rate = RateControl::Variable { quality: 50, max_bitrate_bps: 8_000_000 };
+        for rejected in [CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncCommonQuality] {
+            let result = set_rate_properties(rate, |property, _| {
+                if *property == rejected {
+                    Err(EncodeError::Backend("unsupported".into()))
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn variable_mode_tolerates_an_unsupported_peak_hint() {
+        let rate = RateControl::Variable { quality: 50, max_bitrate_bps: 8_000_000 };
+        set_rate_properties(rate, |property, _| {
+            if *property == CODECAPI_AVEncCommonMaxBitRate {
+                Err(EncodeError::Backend("unsupported".into()))
+            } else {
+                Ok(())
+            }
+        }).unwrap();
+    }
 
     struct DropSpy(Rc<Cell<usize>>);
 

@@ -1,6 +1,6 @@
 //! `Encoder` backed by an `ffmpeg.exe` child process (ddoc §4).
 //!
-//! One long-lived child per recording: raw NV12 frames are piped to its
+//! A long-lived child per encoding interval: raw NV12 frames are piped to its
 //! stdin, the encoded elementary stream is read from stdout on a reader
 //! thread that frames it into access units (H.264/HEVC via Annex B start
 //! codes, AV1 via the IVF container) using the neutral `annexb`/`hevc`/
@@ -21,12 +21,12 @@ use std::time::{Duration, Instant};
 use clipline_mp4::{VideoCodecParams, VideoTrackConfig};
 
 use crate::app_control::AppControlBlock;
-use crate::ffmpeg::{ChildWait, VerifiedChild, encoder_name, wait_for_child};
+use crate::ffmpeg::{ChildWait, TestEncode, VerifiedChild, encoder_name, test_encode, wait_for_child};
 use crate::probe::{Codec, EncoderBackend};
 use crate::traits::{EncodeError, EncodedPacket, Encoder, Frame, FrameData};
 
 pub mod args;
-pub use args::backend_rate_control;
+pub use args::{backend_rate_control, backend_rate_control_for};
 mod reader;
 
 #[cfg(test)]
@@ -55,6 +55,7 @@ pub(crate) struct Spawned {
     pub(crate) codec_params: Arc<Mutex<Option<VideoCodecParams>>>,
 }
 pub struct FfmpegVideoEncoder {
+    command: Command,
     child: VerifiedChild,
     stdin: Option<ChildStdin>,
     rx: Receiver<ReaderMsg>,
@@ -83,7 +84,34 @@ enum FrameConverter {
     Cpu(CpuReadbackConverter),
 }
 
+fn recording_rate_args(
+    backend: EncoderBackend,
+    codec: Codec,
+    rate_control: crate::RateControl,
+    mut probe: impl FnMut(&[String]) -> TestEncode,
+) -> Result<Vec<String>, EncodeError> {
+    let args = backend_rate_control_for(backend, codec, rate_control);
+    let (EncoderBackend::Amf, crate::RateControl::Variable { max_bitrate_bps, .. }) =
+        (backend, rate_control)
+    else {
+        return Ok(args);
+    };
+    // Older FFmpeg builds expose AMF but lack QVBR. A successful spawn alone
+    // would commit the recorder to a child that exits on its first frame.
+    let mut legacy = vec!["-rc".into(), "vbr_peak".into()];
+    legacy.extend(args::bounded_vbr(max_bitrate_bps));
+    for flags in [args, legacy] {
+        match probe(&flags) {
+            TestEncode::Works => return Ok(flags),
+            TestEncode::Fails => continue,
+            TestEncode::Blocked(block) => return Err(EncodeError::Backend(block.to_string())),
+        }
+    }
+    Err(EncodeError::Backend(format!("AMF {codec:?} rejected both VBR modes")))
+}
+
 /// Spawn the ffmpeg child and its stdout reader thread.
+#[allow(clippy::too_many_arguments)]
 fn spawn_process(
     ffmpeg: &std::path::Path,
     backend: EncoderBackend,
@@ -91,12 +119,16 @@ fn spawn_process(
     width: u32,
     height: u32,
     fps: u32,
-    bitrate_bps: u32,
-) -> Result<Spawned, EncodeError> {
+    gop_frames: u32,
+    rate_control: crate::RateControl,
+) -> Result<(Command, Spawned), EncodeError> {
     let encoder = encoder_name(backend, codec).ok_or_else(|| {
         EncodeError::Backend(format!("no ffmpeg encoder for {backend:?}/{codec:?}"))
     })?;
-    let args = build_args(encoder, backend, codec, width, height, fps, bitrate_bps);
+    let rate_args = recording_rate_args(backend, codec, rate_control, |args| {
+        test_encode(ffmpeg, encoder, backend, args)
+    })?;
+    let args = build_args(encoder, codec, width, height, fps, gop_frames, rate_args);
     let mut command = Command::new(ffmpeg);
     command
         .args(&args)
@@ -104,7 +136,16 @@ fn spawn_process(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     crate::ffmpeg::suppress_console(&mut command);
-    let mut child = crate::ffmpeg::spawn_verified(&mut command).map_err(|e| {
+    let spawned = spawn_child(&mut command, codec, Arc::default())?;
+    Ok((command, spawned))
+}
+
+fn spawn_child(
+    command: &mut Command,
+    codec: Codec,
+    codec_params: Arc<Mutex<Option<VideoCodecParams>>>,
+) -> Result<Spawned, EncodeError> {
+    let mut child = crate::ffmpeg::spawn_verified(command).map_err(|e| {
         match crate::app_control::block_from_io_error(&e) {
             Some(block) => EncodeError::Backend(block.to_string()),
             None => EncodeError::Backend(format!("spawn ffmpeg: {e}")),
@@ -123,7 +164,6 @@ fn spawn_process(
         return Err(EncodeError::Backend("ffmpeg stdout missing".into()));
     };
 
-    let codec_params = Arc::new(Mutex::new(None));
     let (tx, rx) = std::sync::mpsc::channel();
     let reader_params = Arc::clone(&codec_params);
     let reader = match std::thread::Builder::new()
@@ -148,8 +188,15 @@ fn spawn_process(
     })
 }
 impl FfmpegVideoEncoder {
-    pub(crate) fn assemble(spawned: Spawned, codec: Codec, width: u32, height: u32, fps: u32) -> Self {
+    fn assemble(
+        (command, spawned): (Command, Spawned),
+        codec: Codec,
+        width: u32,
+        height: u32,
+        fps: u32,
+    ) -> Self {
         Self {
+            command,
             child: spawned.child,
             stdin: Some(spawned.stdin),
             rx: spawned.rx,
@@ -171,6 +218,7 @@ impl FfmpegVideoEncoder {
     /// Spawn an ffmpeg child encoding pre-NV12 CPU frames → `codec` on
     /// `backend`. `width`/`height` are the encode dimensions; CPU frames must
     /// already be NV12 at that size. `ffmpeg` is the located binary.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         ffmpeg: &std::path::Path,
         backend: EncoderBackend,
@@ -178,9 +226,19 @@ impl FfmpegVideoEncoder {
         width: u32,
         height: u32,
         fps: u32,
-        bitrate_bps: u32,
+        gop_frames: u32,
+        rate_control: crate::RateControl,
     ) -> Result<Self, EncodeError> {
-        let spawned = spawn_process(ffmpeg, backend, codec, width, height, fps, bitrate_bps)?;
+        let spawned = spawn_process(
+            ffmpeg,
+            backend,
+            codec,
+            width,
+            height,
+            fps,
+            gop_frames,
+            rate_control,
+        )?;
         Ok(Self::assemble(spawned, codec, width, height, fps))
     }
     /// Windows constructor for GPU capture: converts each BGRA `FrameData::Gpu`
@@ -199,13 +257,23 @@ impl FfmpegVideoEncoder {
         out_w: u32,
         out_h: u32,
         fps: u32,
-        bitrate_bps: u32,
+        gop_frames: u32,
+        rate_control: crate::RateControl,
     ) -> Result<Self, EncodeError> {
         crate::windows::d3d11::ensure_multithread_protected(device)
             .map_err(|e| EncodeError::Backend(format!("D3D11 multithread protection: {e}")))?;
         let converter = VideoConverter::new_with_crop(device, in_w, in_h, out_w, out_h, crop)
             .map_err(|e| EncodeError::Backend(format!("nv12 converter: {e}")))?;
-        let spawned = spawn_process(ffmpeg, backend, codec, out_w, out_h, fps, bitrate_bps)?;
+        let spawned = spawn_process(
+            ffmpeg,
+            backend,
+            codec,
+            out_w,
+            out_h,
+            fps,
+            gop_frames,
+            rate_control,
+        )?;
         let mut enc = Self::assemble(spawned, codec, out_w, out_h, fps);
         enc.converter = Some(FrameConverter::Gpu(converter));
         enc.device = Some(device.clone());
@@ -229,12 +297,22 @@ impl FfmpegVideoEncoder {
         out_w: u32,
         out_h: u32,
         fps: u32,
-        bitrate_bps: u32,
+        gop_frames: u32,
+        rate_control: crate::RateControl,
     ) -> Result<Self, EncodeError> {
         crate::windows::d3d11::ensure_multithread_protected(device)
             .map_err(|e| EncodeError::Backend(format!("D3D11 multithread protection: {e}")))?;
         let converter = CpuReadbackConverter::new(in_w, in_h, crop, out_w, out_h)?;
-        let spawned = spawn_process(ffmpeg, backend, codec, out_w, out_h, fps, bitrate_bps)?;
+        let spawned = spawn_process(
+            ffmpeg,
+            backend,
+            codec,
+            out_w,
+            out_h,
+            fps,
+            gop_frames,
+            rate_control,
+        )?;
         let mut enc = Self::assemble(spawned, codec, out_w, out_h, fps);
         enc.converter = Some(FrameConverter::Cpu(converter));
         enc.device = Some(device.clone());
@@ -471,6 +549,17 @@ impl Encoder for FfmpegVideoEncoder {
 
     fn finish(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
         self.finish_with_timeout(ENCODER_FLUSH_TIMEOUT)
+    }
+
+    fn restart_gop(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
+        // Raw stdin cannot signal an IDR. Spawn first so a launch failure leaves replay running.
+        let next = spawn_child(&mut self.command, self.codec, Arc::clone(&self.codec_params))?;
+        let tail = self.finish();
+        self.child = next.child;
+        self.stdin = Some(next.stdin);
+        self.rx = next.rx;
+        self.reader = Some(next.reader);
+        tail
     }
 
     fn set_video_fit(&mut self, fit: crate::VideoFit) -> Result<(), EncodeError> {

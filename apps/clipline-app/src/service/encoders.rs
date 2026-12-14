@@ -280,6 +280,35 @@ pub(super) fn ffmpeg_conversion_path(backend: EncoderBackend) -> FfmpegConversio
     }
 }
 
+impl ServiceOptions {
+    pub(crate) fn rate_control_for_output(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> clipline_capture::RateControl {
+        use clipline_capture::RateControl;
+        // Advanced bounds can exceed the capture size or have a different aspect ratio.
+        match (self.output_resolution_bounds, self.rate_control) {
+            (Some(_), RateControl::Variable { max_bitrate_bps, .. }) => RateControl::Variable {
+                quality: crate::settings::types::vbr_quality_for_advanced(
+                    f64::from(max_bitrate_bps) / 1_000_000.0,
+                    width,
+                    height,
+                ),
+                max_bitrate_bps,
+            },
+            _ => self.rate_control,
+        }
+    }
+}
+
+pub(super) fn encoder_gop_frames(fps: u32, mode: RecordingMode) -> u32 {
+    match mode {
+        RecordingMode::FullSession => clipline_capture::full_session_gop_frames(fps),
+        RecordingMode::ReplaysOnly => clipline_capture::replay_gop_frames(fps),
+    }
+}
+
 /// Construct one candidate encoder. MFT uses the zero-copy GPU H.264 path;
 /// FFmpeg hardware backends convert BGRA→NV12 on the GPU, while `MfSoftware`
 /// uses readback and CPU conversion so it works without a video processor.
@@ -294,13 +323,16 @@ pub(super) fn open_candidate(
     enc_h: u32,
     ffmpeg_path: Option<&std::path::Path>,
 ) -> Result<Box<dyn Encoder>, String> {
+    let gop_frames = encoder_gop_frames(opts.fps, opts.recording_mode);
+    let rate_control = opts.rate_control_for_output(enc_w, enc_h);
     match candidate.api {
         EncoderApi::Mft => {
             let cfg = MftConfig {
                 width: enc_w,
                 height: enc_h,
                 fps: opts.fps,
-                bitrate_bps: opts.bitrate_bps,
+                gop_frames,
+                rate_control,
                 encoder_backend: Some(candidate.backend),
             };
             match mft_encoder_path(candidate.backend) {
@@ -326,7 +358,8 @@ pub(super) fn open_candidate(
                     enc_w,
                     enc_h,
                     opts.fps,
-                    opts.bitrate_bps,
+                    gop_frames,
+                    rate_control,
                 ),
                 FfmpegConversionPath::Cpu => FfmpegVideoEncoder::new_cpu_on(
                     device,
@@ -339,7 +372,8 @@ pub(super) fn open_candidate(
                     enc_w,
                     enc_h,
                     opts.fps,
-                    opts.bitrate_bps,
+                    gop_frames,
+                    rate_control,
                 ),
             };
             encoder
@@ -369,6 +403,14 @@ mod tests {
             backend,
             codecs: vec![codec],
         }
+    }
+
+    #[test]
+    fn encoder_gop_uses_one_second_for_replays_and_two_seconds_for_full_sessions() {
+        assert_eq!(encoder_gop_frames(60, RecordingMode::ReplaysOnly), 60);
+        assert_eq!(encoder_gop_frames(60, RecordingMode::FullSession), 120);
+        assert_eq!(encoder_gop_frames(30, RecordingMode::ReplaysOnly), 30);
+        assert_eq!(encoder_gop_frames(30, RecordingMode::FullSession), 60);
     }
 
     #[test]

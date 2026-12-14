@@ -100,7 +100,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ffmpeg.display()
             );
             Box::new(FfmpegVideoEncoder::new_on(
-                &device, &ffmpeg, backend, codec, in_w, in_h, None, enc_w, enc_h, FPS, 12_000_000,
+                &device,
+                &ffmpeg,
+                backend,
+                codec,
+                in_w,
+                in_h,
+                None,
+                enc_w,
+                enc_h,
+                FPS,
+                clipline_capture::replay_gop_frames(FPS),
+                clipline_capture::RateControl::Variable {
+                    quality: 50,
+                    max_bitrate_bps: 12_000_000,
+                },
             )?)
         }
         None => {
@@ -108,7 +122,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 width: enc_w,
                 height: enc_h,
                 fps: FPS,
-                bitrate_bps: 12_000_000,
+                gop_frames: clipline_capture::replay_gop_frames(FPS),
+                rate_control: clipline_capture::RateControl::Variable {
+                    quality: 50,
+                    max_bitrate_bps: 12_000_000,
+                },
                 encoder_backend: None,
             };
             Box::new(MftH264Encoder::new(&device, in_w, in_h, cfg)?)
