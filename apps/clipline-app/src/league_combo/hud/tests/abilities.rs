@@ -1,6 +1,166 @@
 use super::*;
 use Rule::*;
 
+fn cooldown_flash(keys: &[LeagueInput], frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
+    let mut ready = rail(57);
+    paint_slot(&mut ready, 57, 0, BLUE, None);
+    let mut first = ready.clone();
+    paint_slot(&mut first, 57, 2, BLUE, None);
+    let mut bright = first.clone();
+    let pale = [115, 136, 152];
+    paint_slot(&mut bright, 57, 2, pale, None);
+    if shared { paint_slot(&mut bright, 57, 0, pale, None); }
+    let after = if returns { &first } else { &ready };
+    let phases = [(12, &ready[..]), (1, &first), (frames, &bright), (6, after)];
+    run_phases(Profile::default(), 0, keys, &phases).casts
+}
+
+#[test]
+fn shared_flash_preserves_the_first_blue_frame_without_retriggering_q() {
+    let keys = [press(0.1, E), press(0.3, E), press(0.35, Q)];
+    assert_eq!(cooldown_flash(&keys, 15, true, true), [press(0.2, E)]);
+}
+
+#[test]
+fn flash_cannot_borrow_a_later_press() {
+    for t in [0.21, 0.35] {
+        assert!(cooldown_flash(&[press(t, E)], 15, true, true).is_empty());
+    }
+}
+
+fn flash_then_cooldown(keys: &[LeagueInput], confirmed: bool) -> Vec<LeagueInput> {
+    let ready = rail(57);
+    let mut blue = ready.clone();
+    paint_slot(&mut blue, 57, 2, BLUE, None);
+    let mut bright = ready.clone();
+    for slot in [0, 2] { paint_slot(&mut bright, 57, slot, [115, 136, 152], None); }
+    let after = if confirmed { &blue } else { &ready };
+    let phases = [(12, &ready[..]), (1, &blue), (15, &bright), (3, after), (9, &ready), (3, &blue)];
+    run_phases(Profile::default(), 0, keys, &phases).casts
+}
+
+#[test]
+fn a_new_press_survives_a_flash_that_ends_ready() {
+    let keys = [press(0.1, E), press(31. / 60., E)];
+    assert_eq!(flash_then_cooldown(&keys, false), [press(40. / 60., E)]);
+}
+
+#[test]
+fn an_unconfirmed_flash_keeps_the_original_press_within_lookback() {
+    assert_eq!(flash_then_cooldown(&[press(0.18, E)], false), [press(40. / 60., E)]);
+    assert!(flash_then_cooldown(&[press(0.15, E)], false).is_empty());
+}
+
+#[test]
+fn a_confirmed_flash_consumes_the_original_press_once() {
+    assert_eq!(flash_then_cooldown(&[press(0.18, E)], true), [press(0.2, E)]);
+}
+
+#[test]
+fn flash_requires_another_bright_slot_and_a_prompt_return_to_blue() {
+    let keys = [press(0.1, E)];
+    assert!(cooldown_flash(&keys, 15, true, false).is_empty());
+    assert!(cooldown_flash(&keys, 3, false, true).is_empty());
+    assert!(cooldown_flash(&keys, 30, true, true).is_empty());
+}
+
+#[test]
+fn flash_confirmation_keeps_cast_order_and_owns_only_the_original_block() {
+    let ready = rail(57);
+    let mut first = ready.clone();
+    paint_slot(&mut first, 57, 2, BLUE, None);
+    let mut bright = first.clone();
+    for slot in [0, 2] { paint_slot(&mut bright, 57, slot, [115, 136, 152], None); }
+    paint_slot(&mut bright, 57, 1, BLUE, None);
+    let keys = [press(11.8, E), press(11.85, W)];
+    let scan = |block, lead| {
+        let phases = [(lead, &ready[..]), (1, &first), (15, &bright), (5, &first)];
+        run_phases(Profile::default(), block, &keys, &phases).casts
+    };
+    assert_eq!(scan(0, 714), [press(11.9, E), press(715. / 60., W)]);
+    assert!(scan(1, 54).is_empty());
+}
+
+#[test]
+fn ezreal_r_counts_the_cooldown_after_windup_across_a_block_boundary() {
+    let p = Profile::champion("Ezreal");
+    let keys = [press(10.98, R), press(10.98, Q)];
+    let flashes = [(3, 66, 90), (0, 66, 90)];
+    assert_eq!(run_scores(p, 1, &keys, &flashes), [press(12.1, R)]);
+}
+
+#[test]
+fn ezreal_r_rejects_stale_presses_and_spam_during_cooldown() {
+    let p = Profile::champion("Ezreal");
+    let keys = [press(0.1, R), press(1.6, R), press(1.7, R)];
+    assert!(run_scores(p, 0, &keys, &[(3, 90, 180)]).is_empty());
+}
+
+#[test]
+fn level_up_arrows_and_glow_keep_the_ready_frames_before_q() {
+    let ready = rail(57);
+    let mut obscured = ready.clone();
+    obscured[57 * WIDTH * 3..58 * WIDTH * 3].fill(120);
+    for x in (163..=211).step_by(3) {
+        obscured[(57 * WIDTH + x) * 3..][..3].copy_from_slice(&[97, 82, 42]);
+        obscured[(60 * WIDTH + x) * 3..][..3].fill(15);
+    }
+    for x in [162, 164, 182, 184] {
+        for y in 67..=79 {
+            obscured[(y * WIDTH + x) * 3..][..3].fill(120);
+        }
+    }
+    for x in [270, 289] {
+        for y in 67..=79 {
+            obscured[(y * WIDTH + x) * 3..][..3].fill(15);
+        }
+    }
+    assert_eq!(Layout::find(&obscured, None), None);
+    for x in [164, 182] {
+        for y in 67..=79 {
+            obscured[(y * WIDTH + x) * 3..][..3].copy_from_slice(&[30, 190, 200]);
+        }
+    }
+    let mut cd = ready.clone();
+    paint_slot(&mut cd, 57, 0, BLUE, None);
+    let phases = [(15, &ready[..]), (9, &obscured[..]), (5, &cd[..])];
+    let result = run_phases(Profile::default(), 0, &[press(0.2, Q)], &phases);
+    assert_eq!(result.casts, [press(0.4, Q)]);
+}
+
+#[test]
+fn buffered_tahm_q_still_needs_a_fresh_cooldown_within_its_window() {
+    let p = Profile::champion("Tahm Kench");
+    let keys = [press(0.2, Q), press(0.2, W), press(1.1, Q)];
+    let flashes = [(0, 60, 70), (1, 60, 70), (0, 120, 130)];
+    assert_eq!(run_scores(p, 0, &keys, &flashes), [press(1., Q)]);
+}
+
+fn shield_casts(block: u32, hold: usize, keys: &[LeagueInput]) -> Vec<LeagueInput> {
+    let ready = rail(57);
+    let mut shield = ready.clone();
+    paint_slot(&mut shield, 57, 2, [21, 33, 34], Some(12));
+    let mut cd = ready.clone();
+    paint_slot(&mut cd, 57, 2, BLUE, None);
+    let phases = [(12, &ready[..]), (hold, &shield[..]), (6, &cd[..])];
+    run_phases(Profile::champion("Tahm Kench"), block, keys, &phases).casts
+}
+
+#[test]
+fn shield_counts_once_at_activation_even_when_broken_early() {
+    for hold in [17, 77, 158, 166] {
+        let keys = [press(0.1, E), press(0.3, E), press(2.6, E)];
+        assert_eq!(shield_casts(0, hold, &keys), [press(0.2, E)]);
+    }
+}
+
+#[test]
+fn shield_requires_a_matching_start_and_timely_cooldown() {
+    assert!(shield_casts(0, 181, &[press(0.1, E)]).is_empty());
+    assert!(shield_casts(0, 90, &[press(1.5, E)]).is_empty());
+    assert!(shield_casts(1, 158, &[press(11.1, E)]).is_empty());
+}
+
 fn empty_mana_fist(top: i32) -> Vec<u8> {
     let mut armed = rail(top);
     paint_slot(&mut armed, top, 2, [54, 47, 48], None);
