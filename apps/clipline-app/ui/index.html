@@ -742,6 +742,10 @@
           <div class="settings-section" id="settings-panel-recording" data-section="recording" role="tabpanel" aria-labelledby="settings-tab-recording" hidden>
             <input id="set-buffer" type="hidden" value="60" />
             <div class="recording-mode-bar">
+              <div class="setting-info">
+                <strong>Estimated clip size</strong>
+                <output id="clip-size-estimate" class="setting-summary" for="set-replay set-output-resolution set-bitrate set-fps set-custom-bitrate set-custom-fps set-rate-control"></output>
+              </div>
               <div class="segmented-control recording-mode-control" role="radiogroup" aria-label="Recording settings mode">
                 <label>
                   <input id="recording-mode-basic" type="radio" name="recording-mode" value="basic" checked />

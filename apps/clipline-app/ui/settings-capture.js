@@ -91,8 +91,15 @@ function syncRecordingFields() {
   syncRangeProgress($("set-replay"));
   syncRangeProgress($("set-bitrate"));
   syncRangeProgress($("set-fps"));
+  const advanced = isAdvancedRecordingMode();
   $("replay-summary").textContent = `Save Replay writes the last ${settingDurationLabel(replay)}.`;
   $("replay-summary").className = "setting-summary";
+  $("clip-size-estimate").textContent = PlayerCore.replaySizeSummary(
+    replay,
+    advanced ? $("set-custom-bitrate").valueAsNumber : quality.bitrate,
+    advanced ? $("set-custom-fps").valueAsNumber : smoothness.fps,
+    rateControl,
+  );
   $("rate-control-summary").textContent = rateControlSummary(rateControl);
   const encoderSummary = $("encoder-summary");
   if (encoder.id === "auto") {

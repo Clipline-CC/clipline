@@ -2532,10 +2532,20 @@ button.primary.settings-save-glow::after {
 
 .advanced-fields[hidden] { display: none; }
 
+.settings-body:has(#settings-panel-recording:not([hidden])) {
+  scroll-padding-top: 84px;
+}
+
 .recording-mode-bar {
+  position: sticky;
+  top: -4px;
+  z-index: 1;
   display: flex;
-  justify-content: flex-end;
-  padding: 4px 0 16px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--panel);
+  padding: 10px 0;
   border-bottom: 1px solid var(--line);
 }
 

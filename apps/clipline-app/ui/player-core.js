@@ -309,6 +309,18 @@ const PlayerCore = (() => {
   const normalizeVideoRateControl = (mode) =>
     mode === "constant" ? "constant" : "variable";
 
+  const replaySizeSummary = (seconds, mbps, fps, rateControl) => {
+    const duration = settingDurationLabel(seconds);
+    if (!(mbps >= 1 && mbps <= 100 && Number.isInteger(fps) && fps >= 1 && fps <= 240)) {
+      return "Enter a valid bitrate and FPS to see the estimate.";
+    }
+    // Mbps covers all frames in a second, including at higher frame rates.
+    const size = fmtBytes(seconds * mbps * 1_000_000 / 8);
+    const caveat = normalizeVideoRateControl(rateControl) === "variable"
+      ? " Varies by scene." : "";
+    return `${duration} at ${fps} FPS · ~${size} of video.${caveat}`;
+  };
+
   const rateControlSummary = (mode) =>
     normalizeVideoRateControl(mode) === "constant"
       ? "The encoder aims for a steady target bitrate. Saved files can be smaller when padding is removed."
@@ -4174,6 +4186,7 @@ const PlayerCore = (() => {
     fmtTenths,
     fmtAgo,
     settingDurationLabel,
+    replaySizeSummary,
     recordingQualityPreset,
     recordingQualitySummary,
     normalizeVideoRateControl,

@@ -558,6 +558,31 @@ fn setting_duration_labels_are_human_readable() {
 }
 
 #[test]
+fn replay_size_uses_the_video_rate_for_the_whole_window() {
+    let mut ctx = player_core_context();
+    let basic = eval(
+        &mut ctx,
+        "PlayerCore.replaySizeSummary(30, PlayerCore.recordingQualityPreset(1, '1080p').bitrate, 60, 'variable')",
+    );
+    assert!(basic.contains("28.6 MB") && basic.contains("60 FPS") && basic.contains("scene"));
+    let faster = eval(
+        &mut ctx,
+        "PlayerCore.replaySizeSummary(30, 8, 120, 'constant')",
+    );
+    assert!(faster.contains("28.6 MB") && faster.contains("120 FPS") && !faster.contains("scene"));
+    let advanced = eval(
+        &mut ctx,
+        "PlayerCore.replaySizeSummary(120, 99.75, 120, 'constant')",
+    );
+    assert!(advanced.contains("1.4 GB") && advanced.contains("2 min"));
+    let editing = eval(
+        &mut ctx,
+        "PlayerCore.replaySizeSummary(30, NaN, 60, 'constant')",
+    );
+    assert!(!editing.contains("NaN") && !editing.contains("MB"));
+}
+
+#[test]
 fn recording_quality_labels_include_bitrate_amounts() {
     let mut ctx = player_core_context();
     assert_eq!(

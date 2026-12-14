@@ -46,8 +46,11 @@ function syncFirstRunRecordingFields() {
     resolution.id,
   );
   const smoothness = smoothnessPreset(Number($("first-run-fps").value));
-  $("first-run-replay-label").textContent =
-    `Save Replay writes the last ${settingDurationLabel(replay)}.`;
+  const advanced = firstRunAdvancedRecording();
+  $("first-run-replay-label").textContent = PlayerCore.replaySizeSummary(
+    replay, advanced?.bitrate_mbps ?? quality.bitrate, advanced?.fps ?? smoothness.fps,
+    currentSettings?.video_rate_control,
+  );
   $("first-run-resolution-label").textContent =
     `${resolution.label} output, ${resolution.hint}.`;
   $("first-run-quality-label").textContent = recordingQualitySummary(quality);
