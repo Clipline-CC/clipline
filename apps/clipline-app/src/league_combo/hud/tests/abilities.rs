@@ -1,6 +1,58 @@
 use super::*;
 use Rule::*;
 
+fn cooldown_flash(keys: &[LeagueInput], frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
+    let mut ready = rail(57);
+    paint_slot(&mut ready, 57, 0, BLUE, None);
+    let mut first = ready.clone();
+    paint_slot(&mut first, 57, 2, BLUE, None);
+    let mut bright = first.clone();
+    let pale = [115, 136, 152];
+    paint_slot(&mut bright, 57, 2, pale, None);
+    if shared { paint_slot(&mut bright, 57, 0, pale, None); }
+    let after = if returns { &first } else { &ready };
+    let phases = [(12, &ready[..]), (1, &first), (frames, &bright), (6, after)];
+    run_phases(Profile::default(), 0, keys, &phases).casts
+}
+
+#[test]
+fn shared_flash_preserves_the_first_blue_frame_without_retriggering_q() {
+    let keys = [press(0.1, E), press(0.3, E), press(0.35, Q)];
+    assert_eq!(cooldown_flash(&keys, 15, true, true), [press(0.2, E)]);
+}
+
+#[test]
+fn flash_cannot_borrow_a_later_press() {
+    for t in [0.21, 0.35] {
+        assert!(cooldown_flash(&[press(t, E)], 15, true, true).is_empty());
+    }
+}
+
+#[test]
+fn flash_requires_another_bright_slot_and_a_prompt_return_to_blue() {
+    let keys = [press(0.1, E)];
+    assert!(cooldown_flash(&keys, 15, true, false).is_empty());
+    assert!(cooldown_flash(&keys, 3, false, true).is_empty());
+    assert!(cooldown_flash(&keys, 30, true, true).is_empty());
+}
+
+#[test]
+fn flash_confirmation_keeps_cast_order_and_owns_only_the_original_block() {
+    let ready = rail(57);
+    let mut first = ready.clone();
+    paint_slot(&mut first, 57, 2, BLUE, None);
+    let mut bright = first.clone();
+    for slot in [0, 2] { paint_slot(&mut bright, 57, slot, [115, 136, 152], None); }
+    paint_slot(&mut bright, 57, 1, BLUE, None);
+    let keys = [press(11.8, E), press(11.85, W)];
+    let scan = |block, lead| {
+        let phases = [(lead, &ready[..]), (1, &first), (15, &bright), (5, &first)];
+        run_phases(Profile::default(), block, &keys, &phases).casts
+    };
+    assert_eq!(scan(0, 714), [press(11.9, E), press(715. / 60., W)]);
+    assert!(scan(1, 54).is_empty());
+}
+
 #[test]
 fn ezreal_r_counts_the_cooldown_after_windup_across_a_block_boundary() {
     let p = Profile::champion("Ezreal");

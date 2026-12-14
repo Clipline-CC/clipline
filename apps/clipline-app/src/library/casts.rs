@@ -666,7 +666,7 @@ mod tests {
         let p = Profile::champion("Tahm Kench");
         let (limit, _) = frame_limits(11., 24., &[press(E, 23.8)], p);
         assert!(limit > 16 * FPS);
-        assert_eq!(frame_limits(11., 24., &[press(W, 14.)], p), (3 * FPS + FPS / 2 + 3, 13 * FPS + 2));
+        assert_eq!(frame_limits(11., 24., &[press(W, 14.)], p), (3 * FPS + FPS / 2 + FPS / 3 + 3, 13 * FPS + 2));
     }
 
     #[test]

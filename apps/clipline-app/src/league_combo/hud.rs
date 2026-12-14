@@ -25,6 +25,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
 
 mod rules;
 mod charge;
+mod flash;
 pub(crate) use rules::Profile;
 use rules::Rule;
 
@@ -225,13 +226,15 @@ fn pixel(rgb: &[u8], x: usize, y: usize) -> [i32; 3] {
 #[derive(Clone, serde::Serialize, Default)]
 pub(crate) struct Analysis { pub calibrated: bool, pub casts: Vec<LeagueInput> }
 
+const SPELL_FLOOR: u8 = 55;
+
 #[derive(Clone, Copy, Default)]
 struct Signal { clear: u8, pending: Option<u8> }
 
 impl Signal {
     fn edge(&mut self, slot: usize, score: u8) -> bool { self.edge_after(slot, score, 6) }
     fn edge_after(&mut self, slot: usize, score: u8, clear_frames: u8) -> bool {
-        let (floor, peak) = if slot < 4 { (55, 62) } else { (36, 36) };
+        let (floor, peak) = if slot < 4 { (SPELL_FLOOR, 62) } else { (36, 36) };
         if score < floor {
             self.clear = if score < 36 { self.clear.saturating_add(1) } else { 0 };
             self.pending = None;
@@ -350,6 +353,7 @@ struct Trackers {
 
 #[derive(Default)]
 struct Spell {
+    flash: flash::Flash,
     pending_arm: Option<LeagueInput>,
     charge: charge::AutoCharge,
     pulse: Pulse,
@@ -454,7 +458,9 @@ impl<'a> Detector<'a> {
         for (i, stage) in stages.iter_mut().enumerate() {
             if !self.used[i] { continue; }
             let rule = self.profile.rule(i);
-            if rule == Rule::LeeRecast {
+            if rule.tracks_flash() {
+                self.t.spells[i].flash.observe(frame, scores[i], || l.shared_flash(rgb, i));
+            } else if rule == Rule::LeeRecast {
                 *stage = self.t.lee.observe(i, frame, l, rgb, scores[i]).map(|a| (a, self.latest[i].take()));
             } else if let Some(seconds) = rule.recast_seconds() {
                 let ready = if rule == Rule::GreenRecast { l.green_icon(rgb, i) } else { l.control_border(rgb, i) };
@@ -514,6 +520,10 @@ impl<'a> Detector<'a> {
                 if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
                 continue;
             }
+            let time = if i < 4 && self.t.spells[i].flash.paused.is_some() {
+                let Some(at) = self.t.spells[i].flash.confirmation_frame(frame) else { continue };
+                seek + at.saturating_sub(1) as f64 / FPS as f64
+            } else { time };
             let (input, action, pending) = if rule == Rule::LeeRecast || rule.recast_seconds().is_some() {
                 let Some(((a, p), prior)) = stages[i] else { continue };
                 let Some(inp) = prior.or_else(|| self.latest[i].take()) else { continue };
@@ -547,14 +557,15 @@ impl<'a> Detector<'a> {
         while let Some((input, rest)) = self.inputs.split_first() {
             if input.t_s > until { break; }
             self.inputs = rest;
-            if let Some(i) = slot(input.action) { self.latest[i] = Some(input); }
+            if let Some(i) = slot(input.action) {
+                if i < 4 && self.t.spells[i].flash.paused.is_some() { continue; }
+                self.latest[i] = Some(input);
+            }
         }
     }
 
     pub fn finish(mut self) -> Analysis {
-        if self.profile.0.iter().any(|r| r.confirm_frames() > 0 || matches!(r, Rule::Mega | Rule::Pulse | Rule::LeeRecast)) {
-            self.result.casts.sort_by(|a, b| a.t_s.total_cmp(&b.t_s).then_with(|| (b.action == LeagueAction::MegaW).cmp(&(a.action == LeagueAction::MegaW))));
-        }
+        self.result.casts.sort_by(|a, b| a.t_s.total_cmp(&b.t_s).then_with(|| (b.action == LeagueAction::MegaW).cmp(&(a.action == LeagueAction::MegaW))));
         self.result
     }
 }
@@ -589,11 +600,11 @@ mod tests {
         }
     }
     fn run_scores(profile: Profile, block: u32, inputs: &[LeagueInput], flashes: &[(usize, usize, usize)]) -> Vec<LeagueInput> {
-        let (mut d, l) = (Detector::new(block, inputs, profile), Layout::from_top(57));
+        let (mut d, l, rgb) = (Detector::new(block, inputs, profile), Layout::from_top(57), rail(57));
         for f in 0..200 {
             let mut s = [0; SLOTS];
             for &(sl, a, b) in flashes { if (a..b).contains(&f) { s[sl] = 80; } }
-            d.step(f, Some(l), s, &[]);
+            d.step(f, Some(l), s, &rgb);
         }
         d.finish().casts
     }

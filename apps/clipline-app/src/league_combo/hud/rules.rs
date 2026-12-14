@@ -34,6 +34,10 @@ pub(super) enum Rule {
 }
 
 impl Rule {
+    pub(super) fn tracks_flash(self) -> bool {
+        matches!(self, Self::Standard | Self::Buffered | Self::Windup | Self::Aim)
+    }
+
     /// Upper bound on the physical hold. The HUD must still confirm release.
     pub(super) fn release_limit(self) -> Option<f64> {
         match self {
@@ -145,7 +149,10 @@ impl Profile {
 
     #[cfg(windows)]
     pub(crate) fn confirm_frames(self, action: LeagueAction) -> usize {
-        slot(action).map_or(0, |i| self.rule(i).confirm_frames())
+        slot(action).filter(|&i| i < 4).map_or(0, |i| {
+            let rule = self.rule(i);
+            if rule.tracks_flash() { super::flash::MAX_GAP } else { rule.confirm_frames() }
+        })
     }
 
     pub(crate) fn release_limit(self, action: LeagueAction) -> Option<f64> {
