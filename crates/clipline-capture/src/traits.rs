@@ -55,6 +55,8 @@ pub enum EncodeError {
 /// Pull-model capture source. `Ok(None)` means the source ended.
 pub trait CaptureEngine {
     fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError>;
+    /// Push sources can retain a bounded burst until the next capture pull.
+    fn buffer_encoder_restart(&mut self) {}
 }
 
 /// One encoded sample out of the encoder.

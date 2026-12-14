@@ -103,6 +103,10 @@ impl<C: CaptureEngine> LimitedCapture<C> {
 }
 
 impl<C: CaptureEngine> CaptureEngine for LimitedCapture<C> {
+    fn buffer_encoder_restart(&mut self) {
+        self.inner.buffer_encoder_restart();
+    }
+
     fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
         if self.remaining == 0 {
             return Ok(None);

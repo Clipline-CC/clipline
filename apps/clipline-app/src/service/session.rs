@@ -197,6 +197,9 @@ pub(super) fn finish_full_session_recording(
             None
         }
         Ok(Some(summary)) => {
+            if let Some(error) = summary.tail_warning {
+                warn_user(ctx.events, format!("The last frames may be missing from this recording. {error}"));
+            }
             let seconds = if summary.duration_s.is_finite() {
                 summary.duration_s
             } else {

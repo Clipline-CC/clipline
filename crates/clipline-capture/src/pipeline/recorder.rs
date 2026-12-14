@@ -360,6 +360,7 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
     }
 
     fn restart_gop(&mut self) -> io::Result<()> {
+        self.capture.buffer_encoder_restart();
         for packet in self.encoder.restart_gop().map_err(io::Error::other)? {
             self.push_encoded_packet(packet).map_err(io::Error::other)?;
         }
@@ -367,22 +368,22 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         self.validate_pending_limits().map_err(io::Error::other)
     }
 
-    fn queue_session_tail(&mut self) -> io::Result<()> {
+    fn queue_session_tail(&mut self) -> io::Result<Option<io::Error>> {
         if self.full_session.as_ref().is_none_or(|sink| sink.send_error.is_some()) {
-            return Ok(());
+            return Ok(None);
         }
         // A short recording may still be entirely inside the encoder.
-        if self.last_input_pts_s.is_some_and(|pts| {
+        let needs_drain = self.last_input_pts_s.is_some_and(|pts| {
             self.pending.last().is_none_or(|last| last.pts_s + 1e-6 < pts)
-        }) {
-            self.restart_gop()?;
-        }
+        });
+        // A failed drain must not discard packets already available to the writer.
+        let drain_error = if needs_drain { self.restart_gop().err() } else { None };
         if !self.awaiting_session_keyframe {
             if let Some((_, end)) = self.pending_bounds() {
                 self.queue_full_session_segment(self.pending_segment(end)?);
             }
         }
-        Ok(())
+        Ok(drain_error)
     }
 
     pub fn finish_full_session(&mut self) -> io::Result<Option<FullSessionSummary>> {
@@ -394,12 +395,12 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         let end_s = sink.end_s;
         let send_error = sink.send_error.clone();
         finish_full_session_writer(sink)?;
-        tail_result?;
+        let drain_error = tail_result?;
         if let Some(error) = send_error {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, error));
         }
         let Some(start_s) = start_s else {
-            return Ok(None);
+            return drain_error.map_or(Ok(None), Err);
         };
         self.awaiting_session_keyframe = !self.pending.is_empty();
         let end_s = end_s.unwrap_or(start_s);
@@ -407,6 +408,7 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
             start_s,
             end_s,
             duration_s: end_s - start_s,
+            tail_warning: drain_error.map(|error| error.to_string()),
         }))
     }
 

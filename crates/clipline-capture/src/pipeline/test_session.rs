@@ -74,6 +74,36 @@ use super::session::{FullSessionTarget, SyncWriteSeek, try_reserve_queue_bytes, 
     }
 
     #[test]
+    fn failed_restart_keeps_the_encoded_part_of_a_short_recording() {
+        struct CannotRestart(OneFrameLatency);
+        impl Encoder for CannotRestart {
+            fn encode(&mut self, frame: &crate::traits::Frame)
+                -> Result<Vec<crate::traits::EncodedPacket>, crate::traits::EncodeError>
+            {
+                self.0.encode(frame)
+            }
+            fn track_config(&self) -> clipline_mp4::VideoTrackConfig {
+                self.0.track_config()
+            }
+        }
+        let dir = TestDir::new("clipline-pipeline", "failed-restart");
+        let path = dir.path().join("session.mp4");
+        let enc = CannotRestart(OneFrameLatency { inner: MockEncoder::new(60, 30), held: None });
+        let mut rec = Recorder::new(MockCapture::new(32, 30), enc, usize::MAX);
+        rec.start_full_session(std::fs::File::create(&path).unwrap()).unwrap();
+        for _ in 0..31 {
+            assert!(rec.step().unwrap());
+        }
+        let summary = rec.finish_full_session().unwrap().unwrap();
+        assert!(summary.tail_warning.unwrap().contains("cannot restart"));
+        assert!((summary.duration_s - 1.0).abs() < 1e-6);
+        let bytes = std::fs::read(path).unwrap();
+        assert!((clipline_mp4::walker::movie_duration_s(&bytes).unwrap() - 1.0).abs() < 1e-3);
+        assert!(rec.step().unwrap());
+        assert_eq!(rec.pending.len(), 31);
+    }
+
+    #[test]
     fn restarting_saves_a_single_frame_still_buffered_by_the_encoder() {
         let enc = OneFrameLatency { inner: MockEncoder::new(60, 30), held: None };
         let mut rec = Recorder::new(MockCapture::new(3, 30), enc, usize::MAX);

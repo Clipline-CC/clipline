@@ -64,6 +64,7 @@ pub struct FullSessionSummary {
     pub start_s: f64,
     pub end_s: f64,
     pub duration_s: f64,
+    pub tail_warning: Option<String>,
 }
 
 pub(crate) struct FullSessionSink {

@@ -136,6 +136,15 @@ pub struct FullscreenFallbackCapture {
 }
 
 impl FullscreenFallbackCapture {
+    pub fn buffer_encoder_restart(&mut self) {
+        use crate::traits::CaptureEngine;
+        match self.active.as_mut() {
+            Some(ActiveSource::Window(cap)) => cap.buffer_encoder_restart(),
+            Some(ActiveSource::CompositedWindow(cap)) => cap.buffer_encoder_restart(),
+            Some(ActiveSource::Display(..)) | None => {}
+        }
+    }
+
     pub fn for_window_on(
         device: ID3D11Device,
         hwnd: HWND,
