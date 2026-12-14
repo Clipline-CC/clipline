@@ -1,6 +1,6 @@
 //! `Encoder` backed by an `ffmpeg.exe` child process (ddoc §4).
 //!
-//! One long-lived child per recording: raw NV12 frames are piped to its
+//! A long-lived child per encoding interval: raw NV12 frames are piped to its
 //! stdin, the encoded elementary stream is read from stdout on a reader
 //! thread that frames it into access units (H.264/HEVC via Annex B start
 //! codes, AV1 via the IVF container) using the neutral `annexb`/`hevc`/
@@ -55,6 +55,7 @@ pub(crate) struct Spawned {
     pub(crate) codec_params: Arc<Mutex<Option<VideoCodecParams>>>,
 }
 pub struct FfmpegVideoEncoder {
+    command: Command,
     child: VerifiedChild,
     stdin: Option<ChildStdin>,
     rx: Receiver<ReaderMsg>,
@@ -120,7 +121,7 @@ fn spawn_process(
     fps: u32,
     gop_frames: u32,
     rate_control: crate::RateControl,
-) -> Result<Spawned, EncodeError> {
+) -> Result<(Command, Spawned), EncodeError> {
     let encoder = encoder_name(backend, codec).ok_or_else(|| {
         EncodeError::Backend(format!("no ffmpeg encoder for {backend:?}/{codec:?}"))
     })?;
@@ -135,7 +136,16 @@ fn spawn_process(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     crate::ffmpeg::suppress_console(&mut command);
-    let mut child = crate::ffmpeg::spawn_verified(&mut command).map_err(|e| {
+    let spawned = spawn_child(&mut command, codec, Arc::default())?;
+    Ok((command, spawned))
+}
+
+fn spawn_child(
+    command: &mut Command,
+    codec: Codec,
+    codec_params: Arc<Mutex<Option<VideoCodecParams>>>,
+) -> Result<Spawned, EncodeError> {
+    let mut child = crate::ffmpeg::spawn_verified(command).map_err(|e| {
         match crate::app_control::block_from_io_error(&e) {
             Some(block) => EncodeError::Backend(block.to_string()),
             None => EncodeError::Backend(format!("spawn ffmpeg: {e}")),
@@ -154,7 +164,6 @@ fn spawn_process(
         return Err(EncodeError::Backend("ffmpeg stdout missing".into()));
     };
 
-    let codec_params = Arc::new(Mutex::new(None));
     let (tx, rx) = std::sync::mpsc::channel();
     let reader_params = Arc::clone(&codec_params);
     let reader = match std::thread::Builder::new()
@@ -179,8 +188,15 @@ fn spawn_process(
     })
 }
 impl FfmpegVideoEncoder {
-    pub(crate) fn assemble(spawned: Spawned, codec: Codec, width: u32, height: u32, fps: u32) -> Self {
+    fn assemble(
+        (command, spawned): (Command, Spawned),
+        codec: Codec,
+        width: u32,
+        height: u32,
+        fps: u32,
+    ) -> Self {
         Self {
+            command,
             child: spawned.child,
             stdin: Some(spawned.stdin),
             rx: spawned.rx,
@@ -533,6 +549,17 @@ impl Encoder for FfmpegVideoEncoder {
 
     fn finish(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
         self.finish_with_timeout(ENCODER_FLUSH_TIMEOUT)
+    }
+
+    fn restart_gop(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
+        // Raw stdin cannot signal an IDR. Spawn first so a launch failure leaves replay running.
+        let next = spawn_child(&mut self.command, self.codec, Arc::clone(&self.codec_params))?;
+        let tail = self.finish();
+        self.child = next.child;
+        self.stdin = Some(next.stdin);
+        self.rx = next.rx;
+        self.reader = Some(next.reader);
+        tail
     }
 
     fn set_video_fit(&mut self, fit: crate::VideoFit) -> Result<(), EncodeError> {

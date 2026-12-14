@@ -40,19 +40,61 @@ use super::session::{FullSessionTarget, SyncWriteSeek, try_reserve_queue_bytes, 
         rec.start_full_session(io::Cursor::new(Vec::new())).unwrap();
         rec.run_to_end().unwrap();
         let second = rec.finish_full_session().unwrap().unwrap();
-        assert_eq!(second.start_s, 2.0);
+        assert!((second.start_s - 1.6).abs() < 1e-6);
         let (file, _) = rec.save_replay(io::Cursor::new(Vec::new()), 3.0, None).unwrap();
         assert!((clipline_mp4::walker::movie_duration_s(file.get_ref()).unwrap() - 3.0).abs() < 1e-3);
     }
 
     #[test]
-    fn stopping_again_before_a_fresh_keyframe_does_not_publish_a_duplicate_tail() {
+    fn short_restart_saves_only_new_frames_before_the_scheduled_keyframe() {
+        let dir = TestDir::new("clipline-pipeline", "short-restart");
+        let path = dir.path().join("restart.mp4");
+        let mut rec = Recorder::new(MockCapture::new(60, 30), MockEncoder::new(60, 30), usize::MAX)
+            .with_audio(Box::new(MockAudioSource::new(48_000, 20)));
+        rec.start_full_session(io::Cursor::new(Vec::new())).unwrap();
+        for _ in 0..12 {
+            assert!(rec.step().unwrap());
+        }
+        assert!(rec.finish_full_session().unwrap().is_some());
+        for _ in 0..9 {
+            assert!(rec.step().unwrap());
+        }
+        rec.start_full_session(std::fs::File::create(&path).unwrap()).unwrap();
+        for _ in 0..30 {
+            assert!(rec.step().unwrap());
+        }
+        let second = rec.finish_full_session().unwrap().unwrap();
+        assert!((second.start_s - 0.7).abs() < 1e-6);
+        assert!((second.duration_s - 1.0).abs() < 1e-6);
+        let bytes = std::fs::read(path).unwrap();
+        assert!((clipline_mp4::walker::movie_duration_s(&bytes).unwrap() - 1.0).abs() < 1e-3);
+        assert!(!bytes.windows(7).any(|w| w == b"F000020"));
+        assert!(bytes.windows(7).any(|w| w == b"F000021"));
+        assert!(bytes.windows(7).any(|w| w == b"F000050"));
+    }
+
+    #[test]
+    fn restarting_saves_a_single_frame_still_buffered_by_the_encoder() {
+        let enc = OneFrameLatency { inner: MockEncoder::new(60, 30), held: None };
+        let mut rec = Recorder::new(MockCapture::new(3, 30), enc, usize::MAX);
+        for i in 0..3 {
+            rec.start_full_session(io::Cursor::new(Vec::new())).unwrap();
+            assert!(rec.step().unwrap());
+            let summary = rec.finish_full_session().unwrap().unwrap();
+            assert!((summary.start_s - i as f64 / 30.0).abs() < 1e-6);
+            assert!((summary.duration_s - 1.0 / 30.0).abs() < 1e-6);
+        }
+        rec.finish_stream().unwrap();
+        assert!((rec.buffered_span_s() - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn restart_without_any_frames_does_not_duplicate_the_last_clip() {
         let mut rec = Recorder::new(MockCapture::new(30, 30), MockEncoder::new(30, 30), usize::MAX);
         rec.start_full_session(io::Cursor::new(Vec::new())).unwrap();
         assert!(rec.step().unwrap());
         assert!(rec.finish_full_session().unwrap().is_some());
         rec.start_full_session(io::Cursor::new(Vec::new())).unwrap();
-        assert!(rec.step().unwrap());
         assert!(rec.finish_full_session().unwrap().is_none());
     }
 
@@ -148,7 +190,7 @@ use super::session::{FullSessionTarget, SyncWriteSeek, try_reserve_queue_bytes, 
         rec.start_full_session(std::fs::File::create(&path).unwrap()).unwrap();
         rec.run_to_end().unwrap();
         // The first session already saved the keyframe at 1 s.
-        assert_eq!(rec.finish_full_session().unwrap().unwrap().start_s, 2.0);
+        assert!((rec.finish_full_session().unwrap().unwrap().start_s - 31.0 / 30.0).abs() < 1e-6);
         assert_eq!(
             first_opus_pre_skip(&std::fs::read(&path).unwrap()),
             super::storage::MID_STREAM_REPLAY_OPUS_PRE_SKIP

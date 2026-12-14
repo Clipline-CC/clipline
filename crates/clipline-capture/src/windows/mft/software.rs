@@ -422,6 +422,12 @@ impl Encoder for SoftwareMftH264Encoder {
         self.converter.set_fit(fit)
     }
 
+    fn restart_gop(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
+        let packets = self.finish()?;
+        common::restart_after_drain(&self.transform)?;
+        Ok(packets)
+    }
+
     fn finish(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
         let mut packets = self.submit_readback()?;
         // SAFETY: the input tail has been submitted and the transform is live.
@@ -502,6 +508,9 @@ mod tests {
         let mut input_pts = Vec::new();
         let mut pts_s = 0.0;
         for i in 0..30 {
+            if i == 13 {
+                packets.extend(enc.restart_gop().unwrap());
+            }
             input_pts.push(pts_s);
             packets.extend(
                 enc.encode(&Frame {
@@ -520,6 +529,7 @@ mod tests {
 
         assert_eq!(packets.len(), input_pts.len(), "finish returns every frame");
         assert!(packets[0].is_keyframe, "stream starts with IDR");
+        assert!(packets[13].is_keyframe, "manual restart starts with IDR");
         assert!(packets[0].data.len() > 4);
         assert_ne!(
             &packets[0].data[..4],

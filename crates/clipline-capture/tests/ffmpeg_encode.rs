@@ -69,6 +69,9 @@ fn encode_and_mux(
 
     let mut packets = Vec::new();
     for i in 0..FRAMES {
+        if i == 13 {
+            packets.extend(enc.restart_gop().expect("restart mid-GOP"));
+        }
         let frame = Frame {
             pts_s: i as f64 / FPS as f64,
             data: FrameData::Cpu(nv12_frame(i)),
@@ -90,6 +93,7 @@ fn encode_and_mux(
         packets[0].is_keyframe,
         "{backend:?}/{codec:?}: stream must open on a keyframe"
     );
+    assert!(packets[13].is_keyframe, "{backend:?}/{codec:?}: restart must open on a keyframe");
 
     let cfg = enc.track_config();
     match (&cfg.codec, codec) {

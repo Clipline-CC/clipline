@@ -5,6 +5,22 @@ use super::*;
 pub(crate) const H264_PROFILE_HIGH: u32 = 100;
 pub(crate) const MFT_EVENT_TIMEOUT: Duration = Duration::from_secs(10);
 
+pub(super) fn restart_after_drain(transform: &IMFTransform) -> Result<(), EncodeError> {
+    use windows::Win32::Media::MediaFoundation::{
+        CODECAPI_AVEncVideoForceKeyFrame, MFT_MESSAGE_COMMAND_FLUSH,
+    };
+    // SAFETY: the transform is drained. Start a new stream with the negotiated types.
+    unsafe {
+        transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0).map_err(backend)?;
+        transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(backend)?;
+        // Some drivers rely on the stream reset alone. The recorder verifies the first packet.
+        if let Ok(api) = transform.cast::<ICodecAPI>() {
+            let _ = api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &variant_u32(1));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn take_and_clear_manually_drop_option<T>(slot: &mut ManuallyDrop<Option<T>>) -> Option<T> {
     // SAFETY: the value is immediately replaced with `None`, so the owner can
     // still drop its field without releasing the moved value a second time.

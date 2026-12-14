@@ -577,6 +577,13 @@ impl Encoder for MftH264Encoder {
         Ok(())
     }
 
+    fn restart_gop(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
+        let packets = self.finish()?;
+        self.need_input_credits = 0;
+        common::restart_after_drain(&self.transform)?;
+        Ok(packets)
+    }
+
     fn finish(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
         // SAFETY: end-of-stream + drain message pair, then pump until
         // METransformDrainComplete.
@@ -791,6 +798,9 @@ mod tests {
             MftH264Encoder::new(&device, 640, 360, cfg).expect("validated hardware MFT opens");
         let mut packets = Vec::new();
         for i in 0..30 {
+            if i == 13 {
+                packets.extend(enc.restart_gop().unwrap());
+            }
             let tex = crate::windows::d3d11::create_bgra_texture(&device, 640, 360).unwrap();
             let frame = Frame {
                 pts_s: i as f64 / 30.0,
@@ -805,6 +815,7 @@ mod tests {
             packets.len()
         );
         assert!(packets[0].is_keyframe, "stream starts with IDR");
+        assert!(packets[13].is_keyframe, "manual restart starts with IDR");
         // AVCC: first 4 bytes are a NAL length, not an Annex B start code.
         let first = &packets[0].data;
         assert!(first.len() > 4);

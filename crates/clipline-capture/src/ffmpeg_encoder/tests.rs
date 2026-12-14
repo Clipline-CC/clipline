@@ -12,7 +12,7 @@ use super::args::{
 use super::reader::{
     ensure_all_output_pts_consumed, finish_unit, pop_output_pts, run_reader, ReaderMsg,
 };
-use super::{empty_params, FfmpegVideoEncoder, Spawned};
+use super::{empty_params, spawn_child, FfmpegVideoEncoder};
 use crate::RateControl;
 use crate::probe::{Codec, EncoderBackend};
 
@@ -53,29 +53,8 @@ use crate::probe::{Codec, EncoderBackend};
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         crate::ffmpeg::suppress_console(&mut command);
-        let mut child = crate::ffmpeg::spawn_verified(&mut command).expect("spawn stalled helper");
-        let stdin = child.stdin.take().expect("helper stdin");
-        let stdout = child.stdout.take().expect("helper stdout");
-        let codec_params = Arc::new(Mutex::new(None));
-        let reader_params = Arc::clone(&codec_params);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let reader = std::thread::spawn(move || {
-            run_reader(stdout, Codec::H264, reader_params, tx);
-        });
-
-        FfmpegVideoEncoder::assemble(
-            Spawned {
-                child,
-                stdin,
-                rx,
-                reader,
-                codec_params,
-            },
-            Codec::H264,
-            16,
-            16,
-            30,
-        )
+        let child = spawn_child(&mut command, Codec::H264, Arc::default()).expect("spawn helper");
+        FfmpegVideoEncoder::assemble((command, child), Codec::H264, 16, 16, 30)
     }
     #[test]
     fn encoder_flush_timeout_kills_before_joining_stdout_reader() {
@@ -296,6 +275,19 @@ use crate::probe::{Codec, EncoderBackend};
             message.contains(crate::app_control::BLOCKED_MESSAGE_PREFIX),
             "{message}"
         );
+    }
+
+    #[test]
+    fn restart_drains_the_old_child_and_starts_a_new_keyframe() {
+        use crate::traits::Encoder;
+        let mut encoder = helper_encoder_for_test("h264_tail");
+        encoder.pending_pts.extend([0.0, 1.0 / 30.0]);
+        let tail = encoder.restart_gop().unwrap();
+        assert_eq!(tail.len(), 2);
+        encoder.pending_pts.extend([0.2, 0.3]);
+        let fresh = encoder.finish().unwrap();
+        assert!(fresh[0].is_keyframe);
+        assert_eq!(fresh[0].pts_s, 0.2);
     }
 
     #[test]

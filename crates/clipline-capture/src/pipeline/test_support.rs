@@ -287,6 +287,11 @@ use std::sync::mpsc::{Receiver, Sender};
         ) -> Result<Vec<crate::traits::EncodedPacket>, crate::traits::EncodeError> {
             Ok(self.held.take().into_iter().collect())
         }
+
+        fn restart_gop(&mut self) -> Result<Vec<crate::traits::EncodedPacket>, crate::traits::EncodeError> {
+            self.inner.restart_gop()?;
+            self.finish()
+        }
     }
 
     /// Encoder echoing nominal durations while pts jitters (VRR-style):
