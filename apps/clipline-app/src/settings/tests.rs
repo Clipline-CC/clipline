@@ -826,7 +826,8 @@ fn load_heals_invalid_media_folder_without_resetting_settings() {
     let settings = AppSettings::load_from(&path).unwrap();
 
     assert_eq!(settings.media_dir, default_media_dir());
-    assert_eq!(settings.bitrate_mbps, 24.0);
+    assert_eq!(settings.video_quality, VideoQuality::Sharp);
+    assert_eq!(settings.bitrate_mbps, 36.0);
     assert_eq!(settings.fps, 90);
     assert_eq!(settings.disk_quota_gb, 6.0);
     assert_eq!(settings.hotkey, "Alt+F9");
@@ -996,7 +997,8 @@ fn load_migrates_invalid_legacy_hotkey_without_resetting_settings() {
     assert_eq!(settings.hotkey, "F6");
     assert_eq!(settings.capture_mode, CaptureMode::DisplayRegion);
     assert_eq!(settings.capture_region.width, 1280);
-    assert_eq!(settings.bitrate_mbps, 24.0);
+    assert_eq!(settings.video_quality, VideoQuality::Sharp);
+    assert_eq!(settings.bitrate_mbps, 36.0);
     assert_eq!(settings.fps, 90);
     assert_eq!(settings.disk_quota_gb, 6.0);
 }
@@ -1273,7 +1275,8 @@ fn load_tolerates_unknown_video_encoder_without_resetting_settings() {
     let settings = AppSettings::load_from(&path).unwrap();
 
     assert_eq!(settings.video_encoder, VideoEncoder::Auto);
-    assert_eq!(settings.bitrate_mbps, 24.0);
+    assert_eq!(settings.video_quality, VideoQuality::Sharp);
+    assert_eq!(settings.bitrate_mbps, 36.0);
     assert_eq!(settings.fps, 90);
     assert_eq!(settings.disk_quota_gb, 6.0);
     assert_eq!(settings.hotkey, "Alt+F9");
@@ -1342,7 +1345,7 @@ fn load_repairs_invalid_fields_without_resetting_valid_neighbors() {
     assert_eq!(settings.replay_window_s, 120.0);
     assert_eq!(settings.buffer_seconds, 120.0);
     assert_eq!(settings.video_quality, VideoQuality::Maximum);
-    assert_eq!(settings.bitrate_mbps, 40.0);
+    assert_eq!(settings.bitrate_mbps, 80.0);
     assert_eq!(settings.fps, 120);
     assert_eq!(settings.video_encoder, VideoEncoder::Auto);
     assert_eq!(settings.disk_quota_gb, 0.0);
@@ -1675,6 +1678,47 @@ fn experimental_hybrid_settings_load_as_auto() {
 
     assert_eq!(settings.capture_backend, CaptureBackend::Auto);
     assert_eq!(settings.fps, 60);
+}
+
+#[test]
+fn basic_fps_scales_encoder_and_buffer_from_the_same_rate() {
+    for fps in [30, 60, 90, 120] {
+        let mbps = f64::from(fps) * 8.0 / 60.0;
+        for video_rate_control in [VideoRateControl::Constant, VideoRateControl::Variable] {
+            let settings = AppSettings {
+                output_resolution: OutputResolution::P1080,
+                fps,
+                video_rate_control,
+                ..AppSettings::default()
+            };
+            let opts = settings.to_service_options(None).unwrap();
+            assert_eq!(opts.rate_control.nominal_bitrate_bps(), (mbps * 1e6) as u32);
+            assert_eq!(opts.buffer_bytes, estimated_buffer_bytes(opts.replay_window_s, mbps));
+        }
+    }
+}
+
+#[test]
+fn basic_fps_keeps_compact_480p_within_encoder_limits() {
+    let settings = AppSettings {
+        output_resolution: OutputResolution::P480,
+        video_quality: VideoQuality::Compact,
+        fps: 30,
+        ..AppSettings::default()
+    };
+    let opts = settings.to_service_options(None).unwrap();
+    assert_eq!(opts.rate_control.nominal_bitrate_bps(), 1_000_000);
+}
+
+#[test]
+fn basic_fps_preserves_legacy_quality_without_compounding_on_reload() {
+    let old = serde_json::json!({"fps": 120, "bitrate_mbps": 8.0, "output_resolution": "1080p"});
+    let settings = AppSettings::load_from_object(old.as_object().unwrap());
+    assert_eq!(settings.video_quality, VideoQuality::Balanced);
+    assert_eq!(settings.bitrate_mbps, 16.0);
+    let saved = serde_json::to_value(settings).unwrap();
+    let restored = AppSettings::load_from_object(saved.as_object().unwrap());
+    assert_eq!(restored.bitrate_mbps, 16.0);
 }
 
 #[test]
@@ -2352,6 +2396,25 @@ fn osu_api_settings_round_trip_without_secret() {
         round_trip.osu.last_connected_username.as_deref(),
         Some("Dain")
     );
+}
+
+#[test]
+fn unused_replay_cache_defaults_to_local_app_data_without_enabling_disk() {
+    let expected = super::persistence::local_cache_base().join("replay-cache");
+    let legacy = serde_json::json!({"replay_storage": {"mode": "memory", "disk_dir": " "}});
+    for settings in [AppSettings::default(), AppSettings::load_from_object(legacy.as_object().unwrap())] {
+        assert_eq!(settings.replay_storage.mode, ReplayStorageMode::Memory);
+        assert_eq!(PathBuf::from(settings.replay_storage.disk_dir), expected);
+        assert!(!settings.replay_storage.disk_acknowledged);
+    }
+}
+
+#[test]
+fn existing_replay_cache_selection_survives_memory_mode() {
+    let folder = std::env::temp_dir().join("custom-replays");
+    let saved = serde_json::json!({"replay_storage": {"mode": "memory", "disk_dir": folder}});
+    let settings = AppSettings::load_from_object(saved.as_object().unwrap());
+    assert_eq!(PathBuf::from(settings.replay_storage.disk_dir), folder);
 }
 
 #[test]

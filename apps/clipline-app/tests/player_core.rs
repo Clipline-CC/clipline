@@ -558,6 +558,73 @@ fn setting_duration_labels_are_human_readable() {
 }
 
 #[test]
+fn basic_fps_scales_the_estimate_once() {
+    let mut ctx = player_core_context();
+    assert_eq!(
+        eval_json(&mut ctx, r#"[30, 60, 90, 120].map(fps => {
+            const {bitrate} = PlayerCore.recordingQualityPreset(1, '1080p', fps);
+            return PlayerCore.replaySizeSummary(30, bitrate, fps, 'constant').size;
+        })"#),
+        r#"["~14.3 MB","~28.6 MB","~42.9 MB","~57.2 MB"]"#,
+    );
+}
+
+#[test]
+fn basic_fps_respects_minimum_and_displays_quarter_mbps() {
+    let mut ctx = player_core_context();
+    assert_eq!(eval(&mut ctx, "PlayerCore.recordingQualityPreset(0, '480p', 30).bitrate"), "1");
+    let label = eval(&mut ctx, "PlayerCore.recordingQualitySummary(PlayerCore.recordingQualityPreset(0, '720p', 30))");
+    assert!(label.contains("1.25 Mbps"), "{label}");
+}
+
+#[test]
+fn replay_size_uses_the_video_rate_for_the_whole_window() {
+    let mut ctx = player_core_context();
+    let basic = eval_json(
+        &mut ctx,
+        "PlayerCore.replaySizeSummary(30, PlayerCore.recordingQualityPreset(1, '1080p').bitrate, 60, 'variable')",
+    );
+    assert_eq!(basic, r#"{"size":"~28.6 MB","detail":"30 sec at 60 FPS · Video only · Varies by scene","buffer":"Replay RAM ~28.6 MB · 64 MB budget"}"#);
+    let faster = eval_json(
+        &mut ctx,
+        "PlayerCore.replaySizeSummary(30, 8, 120, 'constant')",
+    );
+    assert_eq!(faster, r#"{"size":"~28.6 MB","detail":"30 sec at 120 FPS · Video only","buffer":"Replay RAM ~28.6 MB · 64 MB budget"}"#);
+    let advanced = eval_json(
+        &mut ctx,
+        "PlayerCore.replaySizeSummary(120, 99.75, 120, 'constant')",
+    );
+    assert!(advanced.contains("1.4 GB") && advanced.contains("2 min"));
+    let editing = eval_json(
+        &mut ctx,
+        "PlayerCore.replaySizeSummary(30, NaN, 60, 'constant')",
+    );
+    assert_eq!(editing, r#"{"size":"","detail":"Enter a valid bitrate and FPS to see the estimate.","buffer":""}"#);
+}
+
+#[test]
+fn replay_ram_distinguishes_expected_video_from_buffer_headroom() {
+    let mut ctx = player_core_context();
+    assert_eq!(
+        eval(&mut ctx, "PlayerCore.replaySizeSummary(60, 8, 60, 'variable').buffer"),
+        "Replay RAM ~57.2 MB · 114.4 MB budget"
+    );
+    assert_eq!(
+        eval(&mut ctx, "PlayerCore.replaySizeSummary(120, 80, 120, 'constant').buffer"),
+        "Replay RAM ~1.1 GB · 2.2 GB budget"
+    );
+}
+
+#[test]
+fn disk_replay_does_not_claim_a_memory_buffer() {
+    let mut ctx = player_core_context();
+    assert_eq!(
+        eval(&mut ctx, "PlayerCore.replaySizeSummary(30, 8, 60, 'variable', true).buffer"),
+        "Replay buffer on disk"
+    );
+}
+
+#[test]
 fn recording_quality_labels_include_bitrate_amounts() {
     let mut ctx = player_core_context();
     assert_eq!(

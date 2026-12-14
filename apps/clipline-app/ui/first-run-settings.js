@@ -19,6 +19,13 @@ function firstRunRange(id) {
   return Number(input.dataset.savedValue ?? input.value);
 }
 
+function firstRunRecordingPreset() {
+  const resolution = outputResolutionOption($("first-run-resolution").value);
+  const smoothness = smoothnessPreset(Number($("first-run-fps").value));
+  const quality = recordingQualityPreset(Number($("first-run-quality").value), resolution.id, smoothness.fps);
+  return { resolution, quality, smoothness };
+}
+
 function validateFirstRunBasics() {
   const hotkey = $("first-run-hotkey").value.trim();
   if (!hotkey) return "Choose a replay button hotkey.";
@@ -108,12 +115,11 @@ function firstRunSettings() {
   };
   settings.buffer_seconds = settings.replay_window_s = firstRunRange("first-run-replay");
   if (!firstRunAdvancedRecording()) {
-    const resolution = outputResolutionOption($("first-run-resolution").value).id;
-    const quality = recordingQualityPreset(Number($("first-run-quality").value), resolution);
-    settings.output_resolution = resolution;
+    const { resolution, quality, smoothness } = firstRunRecordingPreset();
+    settings.output_resolution = resolution.id;
     settings.video_quality = quality.id;
     settings.bitrate_mbps = quality.bitrate;
-    settings.fps = smoothnessPreset(Number($("first-run-fps").value)).fps;
+    settings.fps = smoothness.fps;
   }
   if (firstRunRecommendation) settings.replay_storage.mode = "memory";
 

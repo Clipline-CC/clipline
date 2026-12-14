@@ -13,7 +13,8 @@ use crate::service::{
 };
 
 use super::persistence::{
-    bool_field, clamp_u32, deserialize_field, f64_field, i32_field, integer_field,
+    bool_field, clamp_u32, default_replay_cache_dir, deserialize_field, f64_field, i32_field,
+    integer_field, local_cache_base,
     normalize_replay_cache_dir, optional_string_field, replay_cache_quota_bytes_from_gb,
 };
 use super::validation::{
@@ -410,7 +411,7 @@ impl Default for ReplayStorageSettings {
     fn default() -> Self {
         Self {
             mode: ReplayStorageMode::Memory,
-            disk_dir: String::new(),
+            disk_dir: default_replay_cache_dir(&local_cache_base()),
             disk_quota_gb: default_replay_cache_quota_gb(),
             disk_acknowledged: false,
         }

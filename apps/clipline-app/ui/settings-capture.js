@@ -80,19 +80,37 @@ function syncCaptureBackendSummary() {
   }
 }
 
+function renderReplaySize(output, seconds, mbps, fps, rateControl, disk) {
+  const { size, detail, buffer } = PlayerCore.replaySizeSummary(seconds, mbps, fps, rateControl, disk);
+  output.querySelector("b").textContent = size;
+  output.querySelector("span").textContent = detail;
+  const ram = output.querySelector("small");
+  ram.textContent = buffer;
+  ram.title = disk
+    ? "Clipline stores replay footage on disk. Recording still uses RAM."
+    : "Estimated video in a full replay buffer. The budget allows for bitrate spikes. Audio and other app memory are excluded from the estimate.";
+}
+
 function syncRecordingFields() {
   const replay = Number($("set-replay").value);
   $("set-buffer").value = replay;
   const encoder = selectedVideoEncoder();
   const rateControl = normalizeVideoRateControl($("set-rate-control").value);
-  const outputResolution = outputResolutionOption($("set-output-resolution").value);
-  const quality = recordingQualityPreset(Number($("set-bitrate").value), outputResolution.id);
-  const smoothness = smoothnessPreset(Number($("set-fps").value));
+  const { resolution: outputResolution, quality, smoothness } = basicRecordingPreset();
   syncRangeProgress($("set-replay"));
   syncRangeProgress($("set-bitrate"));
   syncRangeProgress($("set-fps"));
+  const advanced = isAdvancedRecordingMode() ? readAdvancedRecordingSettings() : null;
   $("replay-summary").textContent = `Save Replay writes the last ${settingDurationLabel(replay)}.`;
   $("replay-summary").className = "setting-summary";
+  renderReplaySize(
+    $("clip-size-estimate"),
+    replay,
+    advanced?.bitrate_mbps ?? quality.bitrate,
+    advanced?.fps ?? smoothness.fps,
+    rateControl,
+    $("set-replay-disk-enabled").checked,
+  );
   $("rate-control-summary").textContent = rateControlSummary(rateControl);
   const encoderSummary = $("encoder-summary");
   if (encoder.id === "auto") {
@@ -126,10 +144,26 @@ function syncRecordingModeFields() {
   }
 }
 
+function validateReplayStorageForSave(storage) {
+  if (storage.mode !== "disk") return true;
+  const missingFolder = !storage.disk_dir.trim();
+  if (!missingFolder && storage.disk_acknowledged) return true;
+  if ($("settings-panel-recording").hidden) $("settings-tab-recording").click();
+  const field = $(missingFolder ? "choose-replay-cache-folder" : "set-replay-disk-ack");
+  $("replay-disk-fields").scrollIntoView({ block: "center" });
+  field.scrollIntoView({ block: "nearest" });
+  field.focus({ preventScroll: true });
+  showSettingsWarning(missingFolder
+    ? "Choose a replay cache folder."
+    : "Acknowledge SSD wear to use the disk buffer.");
+  return false;
+}
+
 function syncReplayStorageFields() {
   const enabled = $("set-replay-disk-enabled").checked;
   const fields = $("replay-disk-fields");
   fields.hidden = !enabled;
+  $("set-replay-disk-dir").title = $("set-replay-disk-dir").value;
   const bitrate = currentRecordingBitrateMbps();
   const rateControl = normalizeVideoRateControl($("set-rate-control").value);
   const gbPerHour = bitrate * 1_000_000 / 8 * 3600 / (1000 ** 3);

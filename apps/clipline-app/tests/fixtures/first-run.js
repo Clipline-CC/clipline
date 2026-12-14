@@ -36,6 +36,9 @@ const fields = {};
 for (const [, tag, attrs, id] of markup.matchAll(/<([\w-]+)\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
   fields[id] = new Element(tag, attrs);
 }
+for (const [, id, contents] of markup.matchAll(/<output[^>]* id="([^"]+)"[^>]*>([\s\S]*?)<\/output>/g)) {
+  for (const [, tag] of contents.matchAll(/<(b|span|small)>/g)) fields[id].append(new Element(tag));
+}
 for (const [, id, options] of markup.matchAll(/<select[^>]* id="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)) {
   for (const [, attrs, label] of options.matchAll(/<option([^>]*)>([^<]+)/g)) {
     const option = new Element("option", attrs);

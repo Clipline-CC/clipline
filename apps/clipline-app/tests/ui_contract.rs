@@ -3052,7 +3052,7 @@ fn settings_opens_as_popup_and_guards_unsaved_discard() {
         "if (!settingsDiscardWarningArmed || !allowDiscard)",
         "$(\"settings-close\").textContent = dirty ? \"Discard Changes\" : \"Close\"",
         "$(\"settings-save\").classList.toggle(\"settings-save-glow\"",
-        "$(\"settings-discard-warning\").textContent = \"Careful — your changes aren't saved.\"",
+        "showSettingsWarning(\"Careful — your changes aren't saved.\", { discard: true })",
         "$(\"rail-settings\").addEventListener(\"click\", () => {",
         "$(\"settings-close\").addEventListener(\"click\", requestSettingsClose)",
         "$(\"settings-page\").addEventListener(\"pointerdown\", (ev) => {",
@@ -4658,7 +4658,8 @@ fn settings_tabs_preserve_unsaved_draft_until_save() {
         "switching tabs must snapshot edits before the current section is hidden"
     );
     assert!(
-        save_handler.contains("settings: syncSettingsDraftFromForm()"),
+        save_handler.contains("const settings = syncSettingsDraftFromForm();")
+            && save_handler.contains("invoke(\"save_settings\", { settings })"),
         "Save Settings must submit the accumulated draft, not only the visible tab state"
     );
     assert!(
@@ -6043,7 +6044,9 @@ fn steam_launch_detection_wires_settings_checkbox_and_prompt() {
     // games list only after an in-flight add has merged its rule.
     for required in [
         "await queueSettingsWrite(async () => {\n        const saved = await invoke(\"add_prompted_steam_game\", { target });",
-        "await queueSettingsWrite(async () => {\n      fillSettings(await invoke(\"save_settings\", { settings: syncSettingsDraftFromForm() }));",
+        "await queueSettingsWrite(async () => {\n      const settings = syncSettingsDraftFromForm();",
+        "if (!validateReplayStorageForSave(settings.replay_storage)) return false;",
+        "fillSettings(await invoke(\"save_settings\", { settings }));",
         // Turning games-only on also turns Steam launch detection on.
         "if ($(\"set-games-pause-when-empty\").checked) $(\"set-games-auto-detect-steam\").checked = true;",
     ] {
@@ -7038,6 +7041,63 @@ fn first_run_detected_games_use_one_step_selection() {
 }
 
 #[test]
+fn recording_places_replay_storage_between_save_length_and_bitrate() {
+    let html = index_html();
+    let recording = html.split_once("id=\"settings-panel-recording\"").unwrap().1
+        .split_once("id=\"settings-panel-storage\"").unwrap().0;
+    let start = recording.find("id=\"set-replay\"").unwrap();
+    let end = recording.find("id=\"set-rate-control\"").unwrap();
+    let buffer = &recording[start..end];
+    for control in ["set-replay-memory", "set-replay-disk-enabled", "set-replay-disk-dir",
+        "choose-replay-cache-folder", "set-replay-disk-quota", "set-replay-disk-ack"] {
+        assert!(buffer.contains(&format!("id=\"{control}\"")), "missing {control}");
+    }
+}
+
+#[test]
+fn disk_replay_save_focuses_missing_input_without_arming_discard_or_saving() {
+    let mut ctx = boa_engine::Context::default();
+    let main = read_ui_js("main.js");
+    let save = &main[main.find("$(\"settings-save\").addEventListener").unwrap()..];
+    let handler = save.split_once("video.addEventListener").unwrap().0;
+    let script = [
+        read_ui_js("settings.js"),
+        read_ui_js("settings-capture.js"),
+        r#"
+        let focus, save, writes = 0, errors = 0;
+        const classes = new Set();
+        const fields = {};
+        const $ = id => fields[id] ??= {
+          classList: {remove: c => classes.delete(c), add: c => classes.add(c), toggle() {}},
+          focus() { focus = id; }, scrollIntoView() {}, addEventListener(_, fn) { save = fn; }
+        };
+        const storage = {mode:"disk", disk_dir:" ", disk_acknowledged:false};
+        syncSettingsDraftFromForm = () => ({hotkey:"F6", replay_storage:storage});
+        fillSettings = () => {};
+        const queueSettingsWrite = fn => fn();
+        const invoke = () => ++writes;
+        function clearError() {}
+        function setError() { errors++; }
+        function refresh() {}
+        "#.to_owned(),
+        handler.to_owned(),
+    ].join("\n");
+    ui_step(&mut ctx, &script, "true");
+    let result = r#"[writes, errors, focus, classes.has("settings-shake"),
+        $("settings-discard-warning").hidden, settingsDiscardWarningArmed]"#;
+    assert_eq!(
+        ui_step(&mut ctx, "save()", result),
+        serde_json::json!([0, 0, "choose-replay-cache-folder", true, false, false])
+    );
+    assert_eq!(
+        ui_step(&mut ctx, "storage.disk_dir = 'cache'; save()", result),
+        serde_json::json!([0, 0, "set-replay-disk-ack", true, false, false])
+    );
+    assert_eq!(ui_step(&mut ctx, "storage.disk_acknowledged = true; save()", "writes"), 1);
+    assert_eq!(ui_step(&mut ctx, "storage.mode = 'memory'; storage.disk_acknowledged = false; save()", "writes"), 2);
+}
+
+#[test]
 fn replayed_first_run_setup_is_cancelable_and_preserves_hidden_settings() {
     let html = index_html();
     let wizard = read_ui_js("first-run.js");
@@ -7077,9 +7137,12 @@ fn replayed_first_run_setup_is_cancelable_and_preserves_hidden_settings() {
             < main.find("checkForUpdates({ manual: false })"),
         "automatic update checks must be scheduled only after first-run setup closes"
     );
+    let draft = read_ui_js("first-run-settings.js");
     assert!(
-        wizard.contains("outputResolutionOption($(\"first-run-resolution\").value).id",),
-        "Review and field syncing must normalize output resolution consistently"
+        draft.contains("outputResolutionOption($(\"first-run-resolution\").value)")
+            && draft.contains("settings.output_resolution = resolution.id")
+            && wizard.matches("= firstRunRecordingPreset()").count() == 2,
+        "Review and field syncing must use the same normalized recording preset as save"
     );
     assert!(
         wizard.contains("renderFirstRunAudioDevices(settings.audio || defaultAudioSettings())")

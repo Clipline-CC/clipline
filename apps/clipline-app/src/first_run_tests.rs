@@ -70,6 +70,36 @@ fn fresh_setup_saves_before_starting_the_recorder() {
 }
 
 #[test]
+fn fps_changes_match_the_estimate_review_and_saved_preset() {
+    assert_eq!(
+        wizard(
+            r#"start(false);
+            field("resolution").value = "1080p";
+            field("quality").value = "1";
+            field("fps").value = "3";
+            field("fps").input();
+            globalThis.estimate = field("replay-label").querySelector("b").textContent;
+            await manualReview(); await click("finish");"#,
+            r#"[estimate, field("summary-quality").textContent, submitted.fps, submitted.bitrate_mbps].join()"#
+        ),
+        "~57.2 MB,Balanced (16 Mbps),120,16"
+    );
+}
+
+#[test]
+fn replay_setup_shows_disk_storage_until_recommendations_choose_memory() {
+    assert_eq!(
+        wizard(
+            r#"start(true, { replay_storage: {mode: "disk"} });
+            globalThis.before = field("replay-label").querySelector("small").textContent;
+            await click("auto-setup"); await click("back");"#,
+            r#"[before, field("replay-label").querySelector("small").textContent].join()"#
+        ),
+        "Replay buffer on disk,Replay RAM ~17.9 MB · 64 MB budget"
+    );
+}
+
+#[test]
 fn recommended_games_match_the_rows_after_back() {
     assert_eq!(
         wizard(

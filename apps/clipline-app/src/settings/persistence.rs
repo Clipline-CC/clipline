@@ -319,6 +319,12 @@ impl AppSettings {
         {
             settings.bookmark_hotkey_secondary = None;
         }
+        // Older memory-only configurations saved an empty picker value.
+        if settings.replay_storage.mode == ReplayStorageMode::Memory
+            && settings.replay_storage.disk_dir.trim().is_empty()
+        {
+            settings.replay_storage.disk_dir = defaults.replay_storage.disk_dir;
+        }
         settings.buffer_seconds = super::compatibility_buffer_seconds(&settings);
         settings.bitrate_mbps = settings.effective_bitrate_mbps();
         if matches!(settings.capture_mode, CaptureMode::WindowTitle)
@@ -546,6 +552,26 @@ pub fn local_cache_base() -> PathBuf {
 
 pub fn settings_path() -> PathBuf {
     config_base().join("settings.json")
+}
+
+pub(super) fn default_replay_cache_dir(base: &Path) -> String {
+    // A redirected profile must not block saving unrelated settings in Memory mode.
+    let path = base.join("replay-cache");
+    if require_local_path(&path).is_err() {
+        return String::new();
+    }
+    path.into_os_string().into_string().unwrap_or_default()
+}
+
+#[test]
+fn invalid_local_app_data_leaves_replay_cache_unselected() {
+    for base in [
+        "relative/Clipline",
+        r"\\server\profiles\Local\Clipline",
+        r"\\?\UNC\files\profiles",
+    ] {
+        assert!(default_replay_cache_dir(Path::new(base)).is_empty());
+    }
 }
 
 pub fn icon_cache_dir() -> PathBuf {

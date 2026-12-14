@@ -742,6 +742,11 @@
           <div class="settings-section" id="settings-panel-recording" data-section="recording" role="tabpanel" aria-labelledby="settings-tab-recording" hidden>
             <input id="set-buffer" type="hidden" value="60" />
             <div class="recording-mode-bar">
+              <output id="clip-size-estimate" class="clip-estimate" for="set-replay set-output-resolution set-bitrate set-fps set-custom-bitrate set-custom-fps set-rate-control set-replay-disk-enabled">
+                <strong>Estimated clip size</strong> <b></b>
+                <span></span>
+                <small></small>
+              </output>
               <div class="segmented-control recording-mode-control" role="radiogroup" aria-label="Recording settings mode">
                 <label>
                   <input id="recording-mode-basic" type="radio" name="recording-mode" value="basic" checked />
@@ -802,6 +807,48 @@
                 <span id="replay-summary" class="setting-summary"></span>
               </div>
             </div>
+            <div class="setting-row" data-settings-key="replay_storage.mode">
+              <div class="setting-info">
+                <strong>Replay buffer</strong>
+                <span>Memory avoids disk writes. Disk reduces RAM use by writing temporary replay files.</span>
+              </div>
+              <div class="segmented-control" role="radiogroup" aria-label="Replay buffer">
+                <label>
+                  <input id="set-replay-memory" type="radio" name="replay-storage" value="memory" checked />
+                  <span>Memory</span>
+                </label>
+                <label>
+                  <input id="set-replay-disk-enabled" type="radio" name="replay-storage" value="disk" />
+                  <span>Disk</span>
+                </label>
+              </div>
+            </div>
+            <div id="replay-disk-fields" class="advanced-box" data-settings-key="replay_storage.disk_dir replay_storage.disk_quota_gb replay_storage.disk_acknowledged" hidden>
+              <div class="setting-info">
+                <strong>Disk replay buffer (advanced)</strong>
+                <span>Only turn this on if you know what you're doing. Clipline will continuously write encoded replay data while recording. This can add significant SSD wear.</span>
+              </div>
+              <div class="setting-info">
+                <label for="set-replay-disk-dir"><strong>Replay cache folder</strong></label>
+                <span>Use a separate folder from saved clips.</span>
+                <div class="folder-control">
+                  <input id="set-replay-disk-dir" aria-label="Replay cache folder" spellcheck="false" readonly />
+                  <button id="choose-replay-cache-folder" type="button" aria-label="Choose replay cache folder">Choose Folder</button>
+                </div>
+              </div>
+              <div class="setting-row compact">
+                <div class="setting-info">
+                  <strong>Replay cache quota (GiB)</strong>
+                  <span>Hard cap for temporary replay cache files.</span>
+                </div>
+                <input id="set-replay-disk-quota" aria-label="Replay cache quota in GiB" type="number" min="0.25" step="0.25" />
+              </div>
+              <span id="replay-disk-estimate" class="setting-summary"></span>
+              <label class="check-line danger-check">
+                <input id="set-replay-disk-ack" type="checkbox" />
+                <span>I understand this continuously writes to disk and can shorten SSD life.</span>
+              </label>
+            </div>
             <div class="setting-row" data-settings-key="video_rate_control">
               <div class="setting-info">
                 <strong>Bitrate mode</strong>
@@ -851,7 +898,7 @@
             <div class="setting-row" data-settings-key="fps">
               <div class="setting-info">
                 <strong>Smoothness</strong>
-                <span>Higher FPS feels smoother and costs more performance.</span>
+                <span>Basic mode raises the bitrate at higher FPS to preserve detail. Smoother clips use more space and processing power.</span>
               </div>
               <div class="recording-control">
                 <input id="set-fps" type="range" min="0" max="3" step="1" />
@@ -887,7 +934,7 @@
               <div class="setting-row" data-settings-key="advanced_recording">
                 <div class="setting-info">
                   <strong>FPS</strong>
-                  <span>Frames per second for new recordings.</span>
+                  <span>Changing FPS keeps your bitrate and size estimate fixed. Higher FPS spreads the same bitrate across more frames.</span>
                 </div>
                 <input id="set-custom-fps" type="number" min="1" max="240" step="1" inputmode="numeric" />
               </div>
@@ -921,40 +968,6 @@
                 <input id="set-auto-delete-when-over-quota" type="checkbox" />
                 <span>Auto-delete oldest clips when over quota</span>
               </label>
-            </div>
-            <div class="advanced-box" data-settings-key="replay_storage.mode replay_storage.disk_dir replay_storage.disk_quota_gb replay_storage.disk_acknowledged">
-              <div class="setting-info">
-                <strong>Disk replay buffer (advanced)</strong>
-                <span>Only turn this on if you know what you're doing. Clipline will continuously write encoded replay data while recording. This can add significant SSD wear.</span>
-              </div>
-              <label class="check-line">
-                <input id="set-replay-disk-enabled" type="checkbox" />
-                <span>Store the replay buffer on disk instead of RAM</span>
-              </label>
-              <div id="replay-disk-fields" class="advanced-fields">
-                <div class="setting-row compact" data-settings-key="replay_storage.disk_dir">
-                  <div class="setting-info">
-                    <strong>Replay cache folder</strong>
-                    <span>Temporary rolling cache files. Use a separate folder from saved clips.</span>
-                  </div>
-                  <div class="folder-control">
-                    <input id="set-replay-disk-dir" aria-label="Replay cache folder" spellcheck="false" readonly />
-                    <button id="choose-replay-cache-folder" type="button" aria-label="Choose replay cache folder">Choose Folder</button>
-                  </div>
-                </div>
-                <div class="setting-row compact" data-settings-key="replay_storage.disk_quota_gb">
-                  <div class="setting-info">
-                    <strong>Replay cache quota (GiB)</strong>
-                    <span>Hard cap for temporary replay cache files.</span>
-                  </div>
-                  <input id="set-replay-disk-quota" aria-label="Replay cache quota in GiB" type="number" min="0.25" step="0.25" />
-                </div>
-                <span id="replay-disk-estimate" class="setting-summary"></span>
-                <label class="check-line danger-check">
-                  <input id="set-replay-disk-ack" type="checkbox" />
-                  <span>I understand this continuously writes to disk and can shorten SSD life.</span>
-                </label>
-              </div>
             </div>
             <h2 class="settings-group-title" id="settings-group-cloud" tabindex="-1">Cloud</h2>
             <div class="setting-row" data-settings-key="cloud.credential_target cloud.connected_user_id">
@@ -1069,7 +1082,7 @@
         <footer class="settings-actions">
           <button id="settings-save" type="button" class="primary">Save Settings</button>
           <button id="settings-close" type="button">Close</button>
-          <span id="settings-discard-warning" class="settings-discard-warning" hidden>Careful — your changes aren't saved.</span>
+          <span id="settings-discard-warning" class="settings-discard-warning" role="alert" hidden>Careful — your changes aren't saved.</span>
           <span id="settings-status" class="hint"></span>
         </footer>
         </div>
@@ -1229,7 +1242,10 @@
               <div class="first-run-control-stack">
                 <input id="first-run-replay" type="range" min="5" max="120" step="5" value="30" aria-label="Save length" />
                 <div class="first-run-scale"><span>5 sec</span><span>1 min</span><span>2 min</span></div>
-                <output id="first-run-replay-label">Save Replay writes the last 30 sec.</output>
+                <output id="first-run-replay-label" class="clip-estimate" for="first-run-replay first-run-resolution first-run-quality first-run-fps">
+                  <b></b> <span></span>
+                  <small></small>
+                </output>
               </div>
             </div>
             <p id="first-run-advanced-note" class="hint" hidden></p>
@@ -1255,7 +1271,7 @@
               </div>
             </div>
             <div class="first-run-row first-run-row-expanded" data-first-run-basic>
-              <div><strong>FPS</strong><span>Higher FPS feels smoother and costs more performance.</span></div>
+              <div><strong>FPS</strong><span>Higher FPS raises the bitrate automatically. Smoother clips use more space and processing power.</span></div>
               <div class="first-run-control-stack">
                 <input id="first-run-fps" type="range" min="0" max="3" step="1" value="1" aria-label="FPS" />
                 <div class="first-run-scale"><span>30 FPS</span><span>60 FPS</span><span>90 FPS</span><span>120 FPS</span></div>

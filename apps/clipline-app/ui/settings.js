@@ -210,10 +210,14 @@ function syncSettingsFooterForTab(dirty = settingsHaveUnsavedChanges()) {
 }
 
 function showSettingsDiscardWarning() {
-  settingsDiscardWarningArmed = true;
-  $("settings-discard-warning").textContent = "Careful — your changes aren't saved.";
+  showSettingsWarning("Careful — your changes aren't saved.", { discard: true });
+}
+
+function showSettingsWarning(message, { discard = false } = {}) {
+  settingsDiscardWarningArmed = discard;
+  $("settings-discard-warning").textContent = message;
   $("settings-discard-warning").hidden = false;
-  $("settings-save").classList.add("settings-save-glow");
+  $("settings-save").classList.toggle("settings-save-glow", discard);
   const shell = $("settings-popup-shell");
   shell.classList.remove("settings-shake");
   void shell.offsetWidth;
@@ -320,6 +324,7 @@ function fillSettings(s) {
   $("set-quota").value = s.disk_quota_gb;
   $("set-auto-delete-when-over-quota").checked = !!s.auto_delete_when_over_quota;
   $("set-media-dir").value = s.media_dir ?? "";
+  $("set-replay-memory").checked = replayStorage.mode !== "disk";
   $("set-replay-disk-enabled").checked = replayStorage.mode === "disk";
   $("set-replay-disk-dir").value = replayStorage.disk_dir || "";
   $("set-replay-disk-quota").value = replayStorage.disk_quota_gb ?? 2;
@@ -345,7 +350,6 @@ function fillSettings(s) {
   renderVideoEncoderSelect();
   syncAudioFields();
   syncRecordingFields();
-  syncReplayStorageFields();
   if (settingsOpen) renderSettingsGameLists();
   updateGameDetectionStatus();
   updateCaptureStatus();
@@ -429,6 +433,7 @@ function applyCursorOverlayChoice(saved) {
 
 function readSettings() {
   const replay = Number($("set-replay").value);
+  const { resolution, quality, smoothness } = basicRecordingPreset();
   const capture = selectedCaptureSettings();
   const source = settingsFormSource();
   const preserveLegacyWindow =
@@ -465,13 +470,10 @@ function readSettings() {
     replay_window_s: replay,
     video_encoder: $("set-encoder").value,
     video_rate_control: normalizeVideoRateControl($("set-rate-control").value),
-    output_resolution: outputResolutionOption($("set-output-resolution").value).id,
-    video_quality: recordingQualityPreset(Number($("set-bitrate").value)).id,
-    bitrate_mbps: recordingQualityPreset(
-      Number($("set-bitrate").value),
-      $("set-output-resolution").value
-    ).bitrate,
-    fps: smoothnessPreset(Number($("set-fps").value)).fps,
+    output_resolution: resolution.id,
+    video_quality: quality.id,
+    bitrate_mbps: quality.bitrate,
+    fps: smoothness.fps,
     advanced_recording: readAdvancedRecordingSettings(),
     disk_quota_gb: Number($("set-quota").value),
     auto_delete_when_over_quota: $("set-auto-delete-when-over-quota").checked,
@@ -547,10 +549,16 @@ function numberFieldValue(id, fallback, { integer = false } = {}) {
   return integer ? Math.round(value) : value;
 }
 
-function advancedRecordingFromPresetControls() {
-  const bounds = outputBoundsForResolution($("set-output-resolution").value);
-  const quality = recordingQualityPreset(Number($("set-bitrate").value), $("set-output-resolution").value);
+function basicRecordingPreset() {
+  const resolution = outputResolutionOption($("set-output-resolution").value);
   const smoothness = smoothnessPreset(Number($("set-fps").value));
+  const quality = recordingQualityPreset(Number($("set-bitrate").value), resolution.id, smoothness.fps);
+  return { resolution, quality, smoothness };
+}
+
+function advancedRecordingFromPresetControls() {
+  const { resolution, quality, smoothness } = basicRecordingPreset();
+  const bounds = outputBoundsForResolution(resolution.id);
   return {
     enabled: false,
     output_width: bounds.width,
@@ -576,13 +584,9 @@ function readAdvancedRecordingSettings() {
 }
 
 function currentRecordingBitrateMbps() {
-  if (isAdvancedRecordingMode()) {
-    return numberFieldValue(
-      "set-custom-bitrate",
-      recordingQualityPreset(Number($("set-bitrate").value), $("set-output-resolution").value).bitrate
-    );
-  }
-  return recordingQualityPreset(Number($("set-bitrate").value), $("set-output-resolution").value).bitrate;
+  return isAdvancedRecordingMode()
+    ? readAdvancedRecordingSettings().bitrate_mbps
+    : basicRecordingPreset().quality.bitrate;
 }
 
 function defaultReplayStorageSettings() {

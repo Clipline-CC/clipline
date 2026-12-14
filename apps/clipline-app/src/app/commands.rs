@@ -157,7 +157,9 @@ pub(crate) async fn choose_folder_dialog(
     // IPC keep flowing while the picker is open.
     tauri::async_runtime::spawn_blocking(move || {
         let mut dialog = rfd::FileDialog::new().set_title(title);
-        if current_dir.exists() {
+        if crate::settings::persistence::require_local_path(&current_dir).is_ok()
+            && current_dir.is_dir()
+        {
             dialog = dialog.set_directory(current_dir);
         }
         dialog.pick_folder()
@@ -199,9 +201,8 @@ pub(crate) async fn choose_replay_cache_folder(
     let current_dir =
         crate::settings::normalize_replay_cache_dir(&settings.replay_storage.disk_dir)
             .ok()
-            .filter(|path| path.exists())
-            .or_else(|| settings.media_dir_path().ok())
-            .unwrap_or_else(service::default_clips_dir);
+            .filter(|path| path.is_dir())
+            .unwrap_or_else(crate::settings::persistence::local_cache_base);
 
     let Some(selected) = choose_folder_dialog("Choose Clipline Replay Cache Folder", current_dir).await? else {
         return Ok(None);

@@ -40,14 +40,14 @@ function syncFirstRunAudioFields() {
 
 function syncFirstRunRecordingFields() {
   const replay = firstRunRange("first-run-replay");
-  const resolution = outputResolutionOption($("first-run-resolution").value);
-  const quality = recordingQualityPreset(
-    Number($("first-run-quality").value),
-    resolution.id,
+  const { resolution, quality, smoothness } = firstRunRecordingPreset();
+  const advanced = firstRunAdvancedRecording();
+  renderReplaySize(
+    $("first-run-replay-label"),
+    replay, advanced?.bitrate_mbps ?? quality.bitrate, advanced?.fps ?? smoothness.fps,
+    currentSettings?.video_rate_control,
+    !firstRunRecommendation && $("set-replay-disk-enabled").checked,
   );
-  const smoothness = smoothnessPreset(Number($("first-run-fps").value));
-  $("first-run-replay-label").textContent =
-    `Save Replay writes the last ${settingDurationLabel(replay)}.`;
   $("first-run-resolution-label").textContent =
     `${resolution.label} output, ${resolution.hint}.`;
   $("first-run-quality-label").textContent = recordingQualitySummary(quality);
@@ -349,14 +349,13 @@ async function applyFirstRunRecommendedSetup() {
       input.checked = true;
     }
     syncFirstRunAudioFields();
-    syncFirstRunRecordingFields();
-
     const detected = await detectFirstRunGames(true);
     firstRunRecommendation = {
       warning: detected
         ? ""
         : "Game detection could not finish. You can go Back and try it again, or continue without detected games.",
     };
+    syncFirstRunRecordingFields();
     showFirstRunStep(3);
   } finally {
     button.textContent = "Set this up for me";
@@ -364,11 +363,7 @@ async function applyFirstRunRecommendedSetup() {
 }
 
 function updateFirstRunReview() {
-  const quality = recordingQualityPreset(
-    Number($("first-run-quality").value),
-    outputResolutionOption($("first-run-resolution").value).id,
-  );
-  const smoothness = smoothnessPreset(Number($("first-run-fps").value));
+  const { quality, smoothness } = firstRunRecordingPreset();
   const supported = Array.from(
     document.querySelectorAll("[data-first-run-plugin]:checked"),
   ).map((input) => {
