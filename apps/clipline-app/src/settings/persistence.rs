@@ -554,6 +554,26 @@ pub fn settings_path() -> PathBuf {
     config_base().join("settings.json")
 }
 
+pub(super) fn default_replay_cache_dir(base: &Path) -> String {
+    // A redirected profile must not block saving unrelated settings in Memory mode.
+    let path = base.join("replay-cache");
+    if require_local_path(&path).is_err() {
+        return String::new();
+    }
+    path.into_os_string().into_string().unwrap_or_default()
+}
+
+#[test]
+fn invalid_local_app_data_leaves_replay_cache_unselected() {
+    for base in [
+        "relative/Clipline",
+        r"\\server\profiles\Local\Clipline",
+        r"\\?\UNC\files\profiles",
+    ] {
+        assert!(default_replay_cache_dir(Path::new(base)).is_empty());
+    }
+}
+
 pub fn icon_cache_dir() -> PathBuf {
     config_base().join("icons")
 }

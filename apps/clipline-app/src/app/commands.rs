@@ -157,7 +157,9 @@ pub(crate) async fn choose_folder_dialog(
     // IPC keep flowing while the picker is open.
     tauri::async_runtime::spawn_blocking(move || {
         let mut dialog = rfd::FileDialog::new().set_title(title);
-        if current_dir.exists() {
+        if crate::settings::persistence::require_local_path(&current_dir).is_ok()
+            && current_dir.is_dir()
+        {
             dialog = dialog.set_directory(current_dir);
         }
         dialog.pick_folder()
