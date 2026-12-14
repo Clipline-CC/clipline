@@ -699,11 +699,15 @@ impl FrameReceiver {
             if state.closed {
                 return Err(RecvTimeoutError::Disconnected);
             }
+            // Freeze the burst on the first pull so live arrivals cannot prolong it.
+            if state.buffering {
+                state.retain_before_restart();
+                state.buffering = false;
+            }
             if let Some(frame) = state.restart_frames.pop_front() {
                 state.restart_bytes -= frame.bytes();
                 return Ok(Ok(frame));
             }
-            state.buffering = false;
             if let Some(frame) = state.queue.pop_front() {
                 return Ok(frame);
             }
@@ -1110,6 +1114,27 @@ mod tests {
         send(11);
         send(12);
         assert_eq!(pull(), 12);
+    }
+
+    #[test]
+    fn restart_burst_catches_up_when_a_new_frame_arrives_between_every_pull() {
+        let (device, _) = crate::windows::d3d11::create_device_for_tests().unwrap();
+        let texture = d3d11::create_bgra_texture(&device, 2, 2).unwrap();
+        let (tx, rx) = bounded_frame_channel(FRAME_QUEUE_CAPACITY);
+        let send = |ticks_100ns| tx.send_drop_oldest(Ok(QueuedFrame {
+            texture: texture.clone(),
+            ticks_100ns,
+        }));
+        let pull = || rx.recv_timeout(Duration::ZERO).unwrap().unwrap().ticks_100ns;
+        rx.buffer_encoder_restart();
+        for tick in 1..=12 {
+            send(tick);
+        }
+        for tick in 1..=12 {
+            assert_eq!(pull(), tick);
+            send(tick + 12);
+        }
+        assert_eq!(pull(), 24);
     }
 
     #[test]
