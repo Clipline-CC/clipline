@@ -463,7 +463,8 @@ impl<'a> Detector<'a> {
                 let flash = &mut self.t.spells[i].flash;
                 flash.observe(frame, scores[i], || l.shared_flash(rgb, i));
                 if flash.paused == Some(frame) {
-                    self.flash_input[i] = self.latest[i].take();
+                    // A flash can end ready. Only consume the press on confirmation.
+                    self.flash_input[i] = self.latest[i];
                 }
             } else if rule == Rule::LeeRecast {
                 *stage = self.t.lee.observe(i, frame, l, rgb, scores[i]).map(|a| (a, self.latest[i].take()));
@@ -537,7 +538,11 @@ impl<'a> Detector<'a> {
             } else {
                 let activated = if rule == Rule::Transformation { swap } else { self.t.signals[i].edge(i, score) };
                 if !activated { continue; }
-                let candidate = if resuming { self.flash_input[i].take() } else { self.latest[i].take() };
+                let candidate = if resuming {
+                    let frozen = self.flash_input[i].take();
+                    if self.latest[i] == frozen { self.latest[i] = None; }
+                    frozen
+                } else { self.latest[i].take() };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
                 // Remember even unmatched edges during pre-roll so a late tap
                 // cannot claim the second flash when seeking into the next block.

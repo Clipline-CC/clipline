@@ -28,17 +28,32 @@ fn flash_cannot_borrow_a_later_press() {
     }
 }
 
-#[test]
-fn a_new_press_survives_a_flash_that_ends_ready() {
+fn flash_then_cooldown(keys: &[LeagueInput], confirmed: bool) -> Vec<LeagueInput> {
     let ready = rail(57);
     let mut blue = ready.clone();
     paint_slot(&mut blue, 57, 2, BLUE, None);
     let mut bright = ready.clone();
     for slot in [0, 2] { paint_slot(&mut bright, 57, slot, [115, 136, 152], None); }
-    let phases = [(12, &ready[..]), (1, &blue), (15, &bright), (12, &ready), (3, &blue)];
+    let after = if confirmed { &blue } else { &ready };
+    let phases = [(12, &ready[..]), (1, &blue), (15, &bright), (3, after), (9, &ready), (3, &blue)];
+    run_phases(Profile::default(), 0, keys, &phases).casts
+}
+
+#[test]
+fn a_new_press_survives_a_flash_that_ends_ready() {
     let keys = [press(0.1, E), press(31. / 60., E)];
-    let result = run_phases(Profile::default(), 0, &keys, &phases);
-    assert_eq!(result.casts, [press(40. / 60., E)]);
+    assert_eq!(flash_then_cooldown(&keys, false), [press(40. / 60., E)]);
+}
+
+#[test]
+fn an_unconfirmed_flash_keeps_the_original_press_within_lookback() {
+    assert_eq!(flash_then_cooldown(&[press(0.18, E)], false), [press(40. / 60., E)]);
+    assert!(flash_then_cooldown(&[press(0.15, E)], false).is_empty());
+}
+
+#[test]
+fn a_confirmed_flash_consumes_the_original_press_once() {
+    assert_eq!(flash_then_cooldown(&[press(0.18, E)], true), [press(0.2, E)]);
 }
 
 #[test]
