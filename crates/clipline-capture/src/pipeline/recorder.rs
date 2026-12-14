@@ -32,6 +32,8 @@ pub struct Recorder<C: CaptureEngine, E: Encoder> {
     encoder: E,
     pub(crate) ring: ReplayStorage,
     pub(crate) pending: Vec<EncodedPacket>,
+    /// A stopped session already includes part of this GOP. Only replay may reuse it.
+    pending_in_finished_session: bool,
     /// Encoded video payload held for the current unsealed GOP.
     pub(crate) pending_bytes: usize,
     /// Encoded audio payload held across all tracks for the current GOP.
@@ -71,6 +73,7 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
             encoder,
             ring: ReplayStorage::Memory(ReplayRing::with_retention(max_buffer_bytes, retention_s)),
             pending: Vec::new(),
+            pending_in_finished_session: false,
             pending_bytes: 0,
             pending_audio_bytes: 0,
             pending_byte_budget: pending_byte_budget(max_buffer_bytes),
@@ -109,6 +112,7 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
             encoder,
             ring,
             pending: Vec::new(),
+            pending_in_finished_session: false,
             pending_bytes: 0,
             pending_audio_bytes: 0,
             pending_byte_budget: pending_byte_budget(storage_max_bytes),
@@ -351,7 +355,9 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         // A manual stop leaves the replay encoder running with this GOP intact.
         let mut tail_result = Ok(());
         if let Some((_, end)) = self.pending_bounds() {
-            if self.full_session.as_ref().is_some_and(|sink| sink.send_error.is_none()) {
+            if !self.pending_in_finished_session
+                && self.full_session.as_ref().is_some_and(|sink| sink.send_error.is_none())
+            {
                 tail_result = self.pending_segment(end).map(|seg| self.queue_full_session_segment(seg));
             }
         }
@@ -369,6 +375,7 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         let Some(start_s) = start_s else {
             return Ok(None);
         };
+        self.pending_in_finished_session = !self.pending.is_empty();
         let end_s = end_s.unwrap_or(start_s);
         Ok(Some(FullSessionSummary {
             start_s,
@@ -529,7 +536,10 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
             pending.drain(..track.samples.len());
         }
         self.recount_pending_audio_bytes();
-        self.queue_full_session_segment(seg);
+        if !self.pending_in_finished_session {
+            self.queue_full_session_segment(seg);
+        }
+        self.pending_in_finished_session = false;
         Ok(())
     }
 

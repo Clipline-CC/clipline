@@ -26,6 +26,37 @@ use super::session::{FullSessionTarget, SyncWriteSeek, try_reserve_queue_bytes, 
     }
 
     #[test]
+    fn restarting_before_the_next_keyframe_keeps_replay_continuous_without_repeating_video() {
+        let mut rec = Recorder::new(MockCapture::new(90, 30), MockEncoder::new(30, 30), usize::MAX);
+        rec.start_full_session(io::Cursor::new(Vec::new())).unwrap();
+        for _ in 0..42 {
+            assert!(rec.step().unwrap());
+        }
+        let first = rec.finish_full_session().unwrap().unwrap();
+        assert!((first.end_s - 1.4).abs() < 1e-6);
+        for _ in 0..6 {
+            assert!(rec.step().unwrap());
+        }
+        rec.start_full_session(io::Cursor::new(Vec::new())).unwrap();
+        rec.run_to_end().unwrap();
+        let second = rec.finish_full_session().unwrap().unwrap();
+        assert_eq!(second.start_s, 2.0);
+        let (file, _) = rec.save_replay(io::Cursor::new(Vec::new()), 3.0, None).unwrap();
+        assert!((clipline_mp4::walker::movie_duration_s(file.get_ref()).unwrap() - 3.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn stopping_again_before_a_fresh_keyframe_does_not_publish_a_duplicate_tail() {
+        let mut rec = Recorder::new(MockCapture::new(30, 30), MockEncoder::new(30, 30), usize::MAX);
+        rec.start_full_session(io::Cursor::new(Vec::new())).unwrap();
+        assert!(rec.step().unwrap());
+        assert!(rec.finish_full_session().unwrap().is_some());
+        rec.start_full_session(io::Cursor::new(Vec::new())).unwrap();
+        assert!(rec.step().unwrap());
+        assert!(rec.finish_full_session().unwrap().is_none());
+    }
+
+    #[test]
     fn full_session_sink_keeps_segments_evicted_from_replay_ring() {
         let dir = TestDir::new("clipline-pipeline", "full-session");
         let path = dir.path().join("session.mp4");
@@ -116,7 +147,8 @@ use super::session::{FullSessionTarget, SyncWriteSeek, try_reserve_queue_bytes, 
 
         rec.start_full_session(std::fs::File::create(&path).unwrap()).unwrap();
         rec.run_to_end().unwrap();
-        assert_eq!(rec.finish_full_session().unwrap().unwrap().start_s, 1.0);
+        // The first session already saved the keyframe at 1 s.
+        assert_eq!(rec.finish_full_session().unwrap().unwrap().start_s, 2.0);
         assert_eq!(
             first_opus_pre_skip(&std::fs::read(&path).unwrap()),
             super::storage::MID_STREAM_REPLAY_OPUS_PRE_SKIP
