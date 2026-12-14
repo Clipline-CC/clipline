@@ -29,6 +29,19 @@ fn flash_cannot_borrow_a_later_press() {
 }
 
 #[test]
+fn a_new_press_survives_a_flash_that_ends_ready() {
+    let ready = rail(57);
+    let mut blue = ready.clone();
+    paint_slot(&mut blue, 57, 2, BLUE, None);
+    let mut bright = ready.clone();
+    for slot in [0, 2] { paint_slot(&mut bright, 57, slot, [115, 136, 152], None); }
+    let phases = [(12, &ready[..]), (1, &blue), (15, &bright), (12, &ready), (3, &blue)];
+    let keys = [press(0.1, E), press(31. / 60., E)];
+    let result = run_phases(Profile::default(), 0, &keys, &phases);
+    assert_eq!(result.casts, [press(40. / 60., E)]);
+}
+
+#[test]
 fn flash_requires_another_bright_slot_and_a_prompt_return_to_blue() {
     let keys = [press(0.1, E)];
     assert!(cooldown_flash(&keys, 15, true, false).is_empty());

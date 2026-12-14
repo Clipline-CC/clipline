@@ -411,6 +411,7 @@ pub(crate) struct Detector<'a> {
     t: Trackers,
     opened: [Option<usize>; 4],
     last_release_edge: [Option<usize>; 4],
+    flash_input: [Option<&'a LeagueInput>; 4],
     latest: [Option<&'a LeagueInput>; SLOTS],
     used: [bool; SLOTS],
     result: Analysis,
@@ -423,7 +424,7 @@ impl<'a> Detector<'a> {
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None,
             t: Trackers::default(), opened: [None; 4], last_release_edge: [None; 4],
-            latest: [None; SLOTS], used, result: Analysis::default(),
+            flash_input: [None; 4], latest: [None; SLOTS], used, result: Analysis::default(),
         }
     }
 
@@ -459,7 +460,11 @@ impl<'a> Detector<'a> {
             if !self.used[i] { continue; }
             let rule = self.profile.rule(i);
             if rule.tracks_flash() {
-                self.t.spells[i].flash.observe(frame, scores[i], || l.shared_flash(rgb, i));
+                let flash = &mut self.t.spells[i].flash;
+                flash.observe(frame, scores[i], || l.shared_flash(rgb, i));
+                if flash.paused == Some(frame) {
+                    self.flash_input[i] = self.latest[i].take();
+                }
             } else if rule == Rule::LeeRecast {
                 *stage = self.t.lee.observe(i, frame, l, rgb, scores[i]).map(|a| (a, self.latest[i].take()));
             } else if let Some(seconds) = rule.recast_seconds() {
@@ -520,7 +525,8 @@ impl<'a> Detector<'a> {
                 if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
                 continue;
             }
-            let time = if i < 4 && self.t.spells[i].flash.paused.is_some() {
+            let resuming = i < 4 && self.t.spells[i].flash.paused.is_some();
+            let time = if resuming {
                 let Some(at) = self.t.spells[i].flash.confirmation_frame(frame) else { continue };
                 seek + at.saturating_sub(1) as f64 / FPS as f64
             } else { time };
@@ -531,7 +537,7 @@ impl<'a> Detector<'a> {
             } else {
                 let activated = if rule == Rule::Transformation { swap } else { self.t.signals[i].edge(i, score) };
                 if !activated { continue; }
-                let candidate = self.latest[i].take();
+                let candidate = if resuming { self.flash_input[i].take() } else { self.latest[i].take() };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
                 // Remember even unmatched edges during pre-roll so a late tap
                 // cannot claim the second flash when seeking into the next block.
@@ -557,10 +563,7 @@ impl<'a> Detector<'a> {
         while let Some((input, rest)) = self.inputs.split_first() {
             if input.t_s > until { break; }
             self.inputs = rest;
-            if let Some(i) = slot(input.action) {
-                if i < 4 && self.t.spells[i].flash.paused.is_some() { continue; }
-                self.latest[i] = Some(input);
-            }
+            if let Some(i) = slot(input.action) { self.latest[i] = Some(input); }
         }
     }
 
