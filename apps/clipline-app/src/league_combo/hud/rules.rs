@@ -1,5 +1,5 @@
 //! Per-slot behavior. The CSV is compiled into Clipline, never loaded from a clip.
-use super::slot;
+use super::{slot, FPS};
 use clipline_events::LeagueAction;
 use std::{collections::BTreeMap, sync::OnceLock};
 
@@ -7,11 +7,14 @@ use std::{collections::BTreeMap, sync::OnceLock};
 pub(super) enum Rule {
     #[default]
     Standard,
+    Buffered,
+    Windup,
     Duration,
     Recast,
     Recast3,
     Empowered,
     Delayed,
+    ShieldDelay,
     Transformation,
     Release3,
     Release4,
@@ -31,6 +34,10 @@ pub(super) enum Rule {
 }
 
 impl Rule {
+    pub(super) fn tracks_flash(self) -> bool {
+        matches!(self, Self::Standard | Self::Buffered | Self::Windup | Self::Aim)
+    }
+
     /// Upper bound on the physical hold. The HUD must still confirm release.
     pub(super) fn release_limit(self) -> Option<f64> {
         match self {
@@ -43,18 +50,20 @@ impl Rule {
         }
     }
 
-    pub(crate) fn delayed(self) -> bool {
-        matches!(
-            self,
-            Self::Delayed | Self::BuffDelay | Self::FadeDelay | Self::HealDelay
-        )
+    pub(super) fn confirm_frames(self) -> usize {
+        match self {
+            Self::ShieldDelay => 3 * FPS,
+            Self::Delayed | Self::BuffDelay | Self::FadeDelay | Self::HealDelay => FPS * 3 / 2,
+            _ => 0,
+        }
     }
 
     pub(super) fn lookback(self, i: usize) -> f64 {
         match self {
             Self::LeeRecast if i == 2 => 0.65,
-            Self::HealDelay => 1.25,
+            Self::Windup | Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
+            Self::Buffered => 0.85,
             Self::Aim => 3.0,
             Self::AutoCharge2 => 2.75,
             _ => 0.5,
@@ -139,8 +148,11 @@ impl Profile {
     }
 
     #[cfg(windows)]
-    pub(crate) fn delayed(self, action: LeagueAction) -> bool {
-        slot(action).is_some_and(|i| self.rule(i).delayed())
+    pub(crate) fn confirm_frames(self, action: LeagueAction) -> usize {
+        slot(action).filter(|&i| i < 4).map_or(0, |i| {
+            let rule = self.rule(i);
+            if rule.tracks_flash() { super::flash::MAX_GAP } else { rule.confirm_frames() }
+        })
     }
 
     pub(crate) fn release_limit(self, action: LeagueAction) -> Option<f64> {

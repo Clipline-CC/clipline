@@ -3,7 +3,6 @@ use clipline_events::{LeagueAction, LeagueInput};
 
 pub(crate) const BLOCK: u32 = 12;
 pub(crate) const FPS: usize = 60;
-pub(crate) const CONFIRM_FRAMES: usize = FPS * 3 / 2;
 const WIDTH: usize = 480;
 const HEIGHT: usize = 108;
 pub(crate) const FRAME_BYTES: usize = WIDTH * HEIGHT * 3;
@@ -26,6 +25,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
 
 mod rules;
 mod charge;
+mod flash;
 pub(crate) use rules::Profile;
 use rules::Rule;
 
@@ -80,7 +80,11 @@ impl Layout {
             let supported = || {
                 if ![30, 49].iter().all(|&dx| l.divider(rgb, dx) >= 4) { return false; }
                 let intact = gaps.iter().filter(|&&h| h >= 4).count();
-                if obscured { return intact == 5 || (gold >= 12 && intact >= 4); }
+                if obscured {
+                    // Level-up arrows cover the rail while a glowing spell hides two dividers.
+                    return intact == 5 || (gold >= 12 && intact >= 4)
+                        || (intact == 3 && contrast >= 16 && l.glowing_spell(rgb));
+                }
                 intact >= 3 || (gold >= 32 && contrast >= 30 && tracking == Some(l) && intact == 2)
                     || (contrast >= 18 && total >= 8 && intact >= 1 && l.glowing_spell(rgb))
             };
@@ -116,16 +120,15 @@ impl Layout {
         hits.into_iter().filter(|&c| c >= 4).count() >= 3
     }
 
-    fn dimming(self, rgb: &[u8], i: usize) -> (bool, bool) {
+    fn dark_percent(self, rgb: &[u8], i: usize) -> usize {
         let (mut dark, mut teal, mut blue) = (0, 0, 0);
         let area = self.scan_box(rgb, CENTERS[i].0, CENTERS[i].1, 7, |_, _, [r, g, b]| {
             dark += usize::from(r < 40 && g < 55 && b < 62);
             teal += usize::from(g > r + 38 && b > r + 32 && g > 75);
             blue += usize::from(cooldown_blue(r, g, b));
         });
-        if teal * 10 >= area || blue * 10 >= area { return (false, false); }
-        let cov = 100 * dark / area;
-        ((48..80).contains(&cov), cov >= 85)
+        if teal * 10 >= area || blue * 10 >= area { return 0; }
+        100 * dark / area
     }
 
     fn iron_will(self, rgb: &[u8]) -> u8 {
@@ -223,13 +226,15 @@ fn pixel(rgb: &[u8], x: usize, y: usize) -> [i32; 3] {
 #[derive(Clone, serde::Serialize, Default)]
 pub(crate) struct Analysis { pub calibrated: bool, pub casts: Vec<LeagueInput> }
 
+const SPELL_FLOOR: u8 = 55;
+
 #[derive(Clone, Copy, Default)]
 struct Signal { clear: u8, pending: Option<u8> }
 
 impl Signal {
     fn edge(&mut self, slot: usize, score: u8) -> bool { self.edge_after(slot, score, 6) }
     fn edge_after(&mut self, slot: usize, score: u8, clear_frames: u8) -> bool {
-        let (floor, peak) = if slot < 4 { (55, 62) } else { (36, 36) };
+        let (floor, peak) = if slot < 4 { (SPELL_FLOOR, 62) } else { (36, 36) };
         if score < floor {
             self.clear = if score < 36 { self.clear.saturating_add(1) } else { 0 };
             self.pending = None;
@@ -348,6 +353,7 @@ struct Trackers {
 
 #[derive(Default)]
 struct Spell {
+    flash: flash::Flash,
     pending_arm: Option<LeagueInput>,
     charge: charge::AutoCharge,
     pulse: Pulse,
@@ -359,11 +365,11 @@ struct Spell {
 
 impl Spell {
     fn confirm_delay(&mut self, i: usize, rule: Rule, time: f64, input: &mut Option<&LeagueInput>, onset: bool, confirmed: bool) -> Option<LeagueInput> {
-        if self.delayed.as_ref().is_some_and(|p| time - p.t_s > CONFIRM_FRAMES as f64 / FPS as f64) {
+        if self.delayed.as_ref().is_some_and(|p| time - p.t_s > rule.confirm_frames() as f64 / FPS as f64) {
             self.delayed = None;
         }
         if confirmed && rule != Rule::HealDelay {
-            return self.delayed.take().filter(|p| rule == Rule::Delayed || time - p.t_s >= 0.35);
+            return self.delayed.take().filter(|p| matches!(rule, Rule::Delayed | Rule::ShieldDelay) || time - p.t_s >= 0.35);
         }
         if onset {
             let press = input.take().filter(|p| time - p.t_s <= rule.lookback(i));
@@ -405,6 +411,7 @@ pub(crate) struct Detector<'a> {
     t: Trackers,
     opened: [Option<usize>; 4],
     last_release_edge: [Option<usize>; 4],
+    flash_input: [Option<&'a LeagueInput>; 4],
     latest: [Option<&'a LeagueInput>; SLOTS],
     used: [bool; SLOTS],
     result: Analysis,
@@ -417,7 +424,7 @@ impl<'a> Detector<'a> {
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None,
             t: Trackers::default(), opened: [None; 4], last_release_edge: [None; 4],
-            latest: [None; SLOTS], used, result: Analysis::default(),
+            flash_input: [None; 4], latest: [None; SLOTS], used, result: Analysis::default(),
         }
     }
 
@@ -452,7 +459,14 @@ impl<'a> Detector<'a> {
         for (i, stage) in stages.iter_mut().enumerate() {
             if !self.used[i] { continue; }
             let rule = self.profile.rule(i);
-            if rule == Rule::LeeRecast {
+            if rule.tracks_flash() {
+                let flash = &mut self.t.spells[i].flash;
+                flash.observe(frame, scores[i], || l.shared_flash(rgb, i));
+                if flash.paused == Some(frame) {
+                    // A flash can end ready. Only consume the press on confirmation.
+                    self.flash_input[i] = self.latest[i];
+                }
+            } else if rule == Rule::LeeRecast {
                 *stage = self.t.lee.observe(i, frame, l, rgb, scores[i]).map(|a| (a, self.latest[i].take()));
             } else if let Some(seconds) = rule.recast_seconds() {
                 let ready = if rule == Rule::GreenRecast { l.green_icon(rgb, i) } else { l.control_border(rgb, i) };
@@ -488,7 +502,7 @@ impl<'a> Detector<'a> {
                 if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
                 continue;
             }
-            if rule.delayed() {
+            if rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {
@@ -497,8 +511,9 @@ impl<'a> Detector<'a> {
                     }
                     Rule::BuffDelay => (spell.supercharge(i, l, rgb), spell.confirm.edge(i, score)),
                     _ => {
-                        let (dim, dark) = l.dimming(rgb, i);
-                        let done = if rule == Rule::FadeDelay { if dark { 100 } else { 0 } } else { score };
+                        let dark = l.dark_percent(rgb, i);
+                        let dim = if rule == Rule::ShieldDelay { dark >= 75 } else { (48..80).contains(&dark) };
+                        let done = if rule == Rule::FadeDelay { if dark >= 85 { 100 } else { 0 } } else { score };
                         (spell.windup.edge(i, if dim { 100 } else { 0 }), spell.confirm.edge(i, done))
                     }
                 };
@@ -511,6 +526,11 @@ impl<'a> Detector<'a> {
                 if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
                 continue;
             }
+            let resuming = i < 4 && self.t.spells[i].flash.paused.is_some();
+            let time = if resuming {
+                let Some(at) = self.t.spells[i].flash.confirmation_frame(frame) else { continue };
+                seek + at.saturating_sub(1) as f64 / FPS as f64
+            } else { time };
             let (input, action, pending) = if rule == Rule::LeeRecast || rule.recast_seconds().is_some() {
                 let Some(((a, p), prior)) = stages[i] else { continue };
                 let Some(inp) = prior.or_else(|| self.latest[i].take()) else { continue };
@@ -518,7 +538,11 @@ impl<'a> Detector<'a> {
             } else {
                 let activated = if rule == Rule::Transformation { swap } else { self.t.signals[i].edge(i, score) };
                 if !activated { continue; }
-                let candidate = self.latest[i].take();
+                let candidate = if resuming {
+                    let frozen = self.flash_input[i].take();
+                    if self.latest[i] == frozen { self.latest[i] = None; }
+                    frozen
+                } else { self.latest[i].take() };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
                 // Remember even unmatched edges during pre-roll so a late tap
                 // cannot claim the second flash when seeking into the next block.
@@ -549,9 +573,7 @@ impl<'a> Detector<'a> {
     }
 
     pub fn finish(mut self) -> Analysis {
-        if self.profile.0.iter().any(|r| r.delayed() || matches!(r, Rule::Mega | Rule::Pulse | Rule::LeeRecast)) {
-            self.result.casts.sort_by(|a, b| a.t_s.total_cmp(&b.t_s).then_with(|| (b.action == LeagueAction::MegaW).cmp(&(a.action == LeagueAction::MegaW))));
-        }
+        self.result.casts.sort_by(|a, b| a.t_s.total_cmp(&b.t_s).then_with(|| (b.action == LeagueAction::MegaW).cmp(&(a.action == LeagueAction::MegaW))));
         self.result
     }
 }
@@ -586,11 +608,11 @@ mod tests {
         }
     }
     fn run_scores(profile: Profile, block: u32, inputs: &[LeagueInput], flashes: &[(usize, usize, usize)]) -> Vec<LeagueInput> {
-        let (mut d, l) = (Detector::new(block, inputs, profile), Layout::from_top(57));
+        let (mut d, l, rgb) = (Detector::new(block, inputs, profile), Layout::from_top(57), rail(57));
         for f in 0..200 {
             let mut s = [0; SLOTS];
             for &(sl, a, b) in flashes { if (a..b).contains(&f) { s[sl] = 80; } }
-            d.step(f, Some(l), s, &[]);
+            d.step(f, Some(l), s, &rgb);
         }
         d.finish().casts
     }
