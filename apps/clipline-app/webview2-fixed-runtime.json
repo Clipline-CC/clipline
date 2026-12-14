@@ -7,8 +7,8 @@
   "archive_url": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/23187849-6448-4ddb-a795-f73e2e5381e5/Microsoft.WebView2.FixedVersionRuntime.159.0.4402.55.x64.cab",
   "archive_size": 437491712,
   "archive_sha256": "959cd7b6a485455e48c4434c8a91d41d35d2f46412ab4c9a75def82320be3fe4",
-  "reviewed_on": "2026-12-13",
-  "review_due_on": "2027-01-12",
+  "reviewed_on": "2026-12-14",
+  "review_due_on": "2027-01-13",
   "max_review_age_days": 30,
   "source_url": "https://developer.microsoft.com/en-us/microsoft-edge/webview2/",
   "release_notes_url": "https://learn.microsoft.com/en-us/microsoft-edge/webview2/release-notes/"
