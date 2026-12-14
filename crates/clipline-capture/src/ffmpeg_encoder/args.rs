@@ -3,16 +3,14 @@ use crate::probe::{Codec, EncoderBackend};
 
 /// Build the ffmpeg argument vector: NV12 rawvideo in, elementary stream out,
 /// configurable GOP and rate control, no B-frames.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_args(
     encoder: &str,
-    backend: EncoderBackend,
     codec: Codec,
     width: u32,
     height: u32,
     fps: u32,
     gop_frames: u32,
-    rate_control: RateControl,
+    rate_args: Vec<String>,
 ) -> Vec<String> {
     let gop = gop_frames.max(1);
     let out_format = match codec {
@@ -45,7 +43,7 @@ pub(crate) fn build_args(
         "-bf".into(),
         "0".into(),
     ]);
-    a.extend(backend_rate_control_for(backend, codec, rate_control));
+    a.extend(rate_args);
     a.extend(rec709_limited_flags());
     a.extend(["-f".into(), out_format.into(), "pipe:1".into()]);
     a
@@ -121,13 +119,30 @@ pub fn backend_rate_control_for(
 ) -> Vec<String> {
     match rate_control {
         RateControl::Constant { bitrate_bps } => {
-            backend_rate_control(backend, bitrate_bps, u64::from(bitrate_bps) * 2)
+            let mut args = backend_rate_control(backend, bitrate_bps, u64::from(bitrate_bps) * 2);
+            if backend == EncoderBackend::SvtAv1 {
+                // SVT defaults to VBR with just -b:v. CBR requires low-delay prediction.
+                args.extend(["-svtav1-params".into(), "rc=2:pred-struct=1".into()]);
+            } else if backend == EncoderBackend::MfSoftware {
+                args.extend(["-rate_control".into(), "cbr".into()]);
+            }
+            args
         }
         RateControl::Variable {
             quality,
             max_bitrate_bps,
         } => backend_variable_rate_control(backend, codec, quality.clamp(1, 100), max_bitrate_bps),
     }
+}
+
+pub(super) fn bounded_vbr(max_bitrate_bps: u32) -> Vec<String> {
+    // Leave a quarter of the peak for bursts. QSV selects CBR if both rates match.
+    let peak = u64::from(max_bitrate_bps);
+    vec![
+        "-b:v".into(), (peak * 3 / 4).to_string(),
+        "-maxrate".into(), peak.to_string(),
+        "-bufsize".into(), (peak * 2).to_string(),
+    ]
 }
 
 fn backend_variable_rate_control(
@@ -180,14 +195,13 @@ fn backend_variable_rate_control(
             ]
         }
         EncoderBackend::QuickSync => {
-            // QSV ICQ (-global_quality without -b:v): lower is sharper.
-            let icq = (((100 - q) * 24 + 50) / 100 + 13).clamp(13, 42);
-            vec![s("-global_quality"), icq.to_string(), s("-low_power"), s("0")]
+            let mut args = bounded_vbr(max_bitrate_bps);
+            args.extend([s("-low_power"), s("0")]);
+            args
         }
         EncoderBackend::SvtAv1 => {
-            // SVT-AV1 -crf: lower is sharper (0..=63); rejects -maxrate/-bufsize.
-            let crf = (((100 - q) * 36 + 50) / 100 + 15).clamp(15, 55);
-            vec![s("-crf"), crf.to_string(), s("-preset"), s("8")]
+            // SVT accepts a VBR target but rejects -maxrate/-bufsize.
+            vec![s("-b:v"), max, s("-preset"), s("8")]
         }
         EncoderBackend::MfSoftware => vec![
             s("-hw_encoding"),
@@ -196,6 +210,8 @@ fn backend_variable_rate_control(
             s("quality"),
             s("-quality"),
             q.to_string(),
+            s("-maxrate"),
+            max,
         ],
     }
 }

@@ -229,32 +229,38 @@ pub(crate) const RATE_CONTROL_MODE_QUALITY: u32 = 3;
 /// Configure ICodecAPI rate control before `SetOutputType`. Hardware MFTs
 /// (notably AMD's) ignore rate-control mode changes made after the output type
 /// is committed.
-pub(crate) fn apply_rate_control(codec_api: &ICodecAPI, rate_control: RateControl) {
+pub(crate) fn apply_rate_control(
+    codec_api: &ICodecAPI,
+    rate_control: RateControl,
+) -> Result<(), EncodeError> {
+    set_rate_properties(rate_control, |property, value| {
+        // SAFETY: these codec properties take VT_UI4 values.
+        unsafe { codec_api.SetValue(property, &variant_u32(value)) }.map_err(|e| {
+            EncodeError::Backend(format!("MFT rejected {rate_control:?} ({property:?}): {e}"))
+        })
+    })
+}
+
+fn set_rate_properties(
+    rate_control: RateControl,
+    mut set: impl FnMut(&windows::core::GUID, u32) -> Result<(), EncodeError>,
+) -> Result<(), EncodeError> {
     match rate_control {
         RateControl::Constant { bitrate_bps } => {
-            let rc_mode = variant_u32(RATE_CONTROL_MODE_CBR);
-            let mean_bitrate = variant_u32(bitrate_bps);
-            // SAFETY: SetValue with VT_UI4 variants per codecapi contract.
-            unsafe {
-                let _ = codec_api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &rc_mode);
-                let _ = codec_api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &mean_bitrate);
-            }
+            set(&CODECAPI_AVEncCommonRateControlMode, RATE_CONTROL_MODE_CBR)?;
+            set(&CODECAPI_AVEncCommonMeanBitRate, bitrate_bps)?;
         }
         RateControl::Variable {
             quality,
             max_bitrate_bps,
         } => {
-            let rc_mode = variant_u32(RATE_CONTROL_MODE_QUALITY);
-            let quality = variant_u32(u32::from(quality.clamp(1, 100)));
-            let max_bitrate = variant_u32(max_bitrate_bps);
-            // SAFETY: SetValue with VT_UI4 variants per codecapi contract.
-            unsafe {
-                let _ = codec_api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &rc_mode);
-                let _ = codec_api.SetValue(&CODECAPI_AVEncCommonQuality, &quality);
-                let _ = codec_api.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &max_bitrate);
-            }
+            set(&CODECAPI_AVEncCommonRateControlMode, RATE_CONTROL_MODE_QUALITY)?;
+            set(&CODECAPI_AVEncCommonQuality, u32::from(quality.clamp(1, 100)))?;
+            // Some quality-mode transforms only support the nominal media-type bitrate.
+            let _ = set(&CODECAPI_AVEncCommonMaxBitRate, max_bitrate_bps);
         }
     }
+    Ok(())
 }
 
 pub(crate) fn set_rec709_limited_attrs(
@@ -288,6 +294,33 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::rc::Rc;
+
+    #[test]
+    fn variable_mode_rejects_an_encoder_that_refuses_mode_or_quality() {
+        let rate = RateControl::Variable { quality: 50, max_bitrate_bps: 8_000_000 };
+        for rejected in [CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncCommonQuality] {
+            let result = set_rate_properties(rate, |property, _| {
+                if *property == rejected {
+                    Err(EncodeError::Backend("unsupported".into()))
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn variable_mode_tolerates_an_unsupported_peak_hint() {
+        let rate = RateControl::Variable { quality: 50, max_bitrate_bps: 8_000_000 };
+        set_rate_properties(rate, |property, _| {
+            if *property == CODECAPI_AVEncCommonMaxBitRate {
+                Err(EncodeError::Backend("unsupported".into()))
+            } else {
+                Ok(())
+            }
+        }).unwrap();
+    }
 
     struct DropSpy(Rc<Cell<usize>>);
 

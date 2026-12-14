@@ -478,7 +478,7 @@ fn candidate_while_locked(path: &Path) -> CandidateRun {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TestEncode {
+pub(crate) enum TestEncode {
     Works,
     Fails,
     Blocked(AppControlBlock),
@@ -489,7 +489,12 @@ enum TestEncode {
 /// 640x360, not a tiny placeholder: AMF rejects very small resolutions
 /// (`Init() failed with error 5` at 128x72), which would wrongly drop a
 /// working H.264/HEVC encoder.
-fn test_encode(ffmpeg: &Path, encoder: &str, backend: EncoderBackend) -> TestEncode {
+pub(crate) fn test_encode(
+    ffmpeg: &Path,
+    encoder: &str,
+    backend: EncoderBackend,
+    rate_args: &[String],
+) -> TestEncode {
     let mut cmd = Command::new(ffmpeg);
     cmd.args([
         "-hide_banner",
@@ -507,7 +512,7 @@ fn test_encode(ffmpeg: &Path, encoder: &str, backend: EncoderBackend) -> TestEnc
     if backend == EncoderBackend::MfSoftware {
         cmd.args(["-hw_encoding", "0"]);
     }
-    cmd.args(["-f", "null", "-"]);
+    cmd.args(rate_args).args(["-f", "null", "-"]);
     match run_bounded(cmd) {
         ProbeRun::Exited(output) if output.status.success() => TestEncode::Works,
         ProbeRun::Blocked(block) => TestEncode::Blocked(block),
@@ -653,7 +658,7 @@ fn probe_ffmpeg(ffmpeg: &Path, vendors: Option<&[u32]>) -> FfmpegProbe {
             cmd.args(["-hide_banner", "-encoders"]);
             run_bounded(cmd)
         },
-        |name, backend| test_encode(ffmpeg, name, backend),
+        |name, backend| test_encode(ffmpeg, name, backend, &[]),
         vendors,
     )
 }

@@ -329,9 +329,8 @@ impl MftH264Encoder {
         // Rate control must be configured BEFORE the output type. AMD's MFT
         // otherwise ignores the mode change (and in CBR mode overshoots ~2x).
         // (GOP/B-frames are set after the output type, which they tolerate.)
-        if let Ok(codec_api) = transform.cast::<ICodecAPI>() {
-            apply_rate_control(&codec_api, cfg.rate_control);
-        }
+        let codec_api = transform.cast::<ICodecAPI>().map_err(backend)?;
+        apply_rate_control(&codec_api, cfg.rate_control)?;
 
         // Output type first (encoder MFTs require it before input).
         let out_ty = unsafe { MFCreateMediaType() }.map_err(backend)?;
@@ -399,14 +398,12 @@ impl MftH264Encoder {
 
         // GOP / B-frame knobs (best-effort — vendors vary). Rate control is
         // set earlier, before the output type. These tolerate being set here.
-        if let Ok(codec_api) = transform.cast::<ICodecAPI>() {
-            let gop = variant_u32(cfg.gop_frames.max(1));
-            let zero = variant_u32(0);
-            // SAFETY: SetValue with VT_UI4 variants per codecapi contract.
-            unsafe {
-                let _ = codec_api.SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
-                let _ = codec_api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &zero);
-            }
+        let gop = variant_u32(cfg.gop_frames.max(1));
+        let zero = variant_u32(0);
+        // SAFETY: SetValue with VT_UI4 variants per codecapi contract.
+        unsafe {
+            let _ = codec_api.SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
+            let _ = codec_api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &zero);
         }
 
         // SPS/PPS attempt #1: the negotiated output type's sequence header.

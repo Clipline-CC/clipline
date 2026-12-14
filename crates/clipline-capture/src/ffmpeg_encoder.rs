@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use clipline_mp4::{VideoCodecParams, VideoTrackConfig};
 
 use crate::app_control::AppControlBlock;
-use crate::ffmpeg::{ChildWait, VerifiedChild, encoder_name, wait_for_child};
+use crate::ffmpeg::{ChildWait, TestEncode, VerifiedChild, encoder_name, test_encode, wait_for_child};
 use crate::probe::{Codec, EncoderBackend};
 use crate::traits::{EncodeError, EncodedPacket, Encoder, Frame, FrameData};
 
@@ -83,6 +83,32 @@ enum FrameConverter {
     Cpu(CpuReadbackConverter),
 }
 
+fn recording_rate_args(
+    backend: EncoderBackend,
+    codec: Codec,
+    rate_control: crate::RateControl,
+    mut probe: impl FnMut(&[String]) -> TestEncode,
+) -> Result<Vec<String>, EncodeError> {
+    let args = backend_rate_control_for(backend, codec, rate_control);
+    let (EncoderBackend::Amf, crate::RateControl::Variable { max_bitrate_bps, .. }) =
+        (backend, rate_control)
+    else {
+        return Ok(args);
+    };
+    // Older FFmpeg builds expose AMF but lack QVBR. A successful spawn alone
+    // would commit the recorder to a child that exits on its first frame.
+    let mut legacy = vec!["-rc".into(), "vbr_peak".into()];
+    legacy.extend(args::bounded_vbr(max_bitrate_bps));
+    for flags in [args, legacy] {
+        match probe(&flags) {
+            TestEncode::Works => return Ok(flags),
+            TestEncode::Fails => continue,
+            TestEncode::Blocked(block) => return Err(EncodeError::Backend(block.to_string())),
+        }
+    }
+    Err(EncodeError::Backend(format!("AMF {codec:?} rejected both VBR modes")))
+}
+
 /// Spawn the ffmpeg child and its stdout reader thread.
 #[allow(clippy::too_many_arguments)]
 fn spawn_process(
@@ -98,16 +124,10 @@ fn spawn_process(
     let encoder = encoder_name(backend, codec).ok_or_else(|| {
         EncodeError::Backend(format!("no ffmpeg encoder for {backend:?}/{codec:?}"))
     })?;
-    let args = build_args(
-        encoder,
-        backend,
-        codec,
-        width,
-        height,
-        fps,
-        gop_frames,
-        rate_control,
-    );
+    let rate_args = recording_rate_args(backend, codec, rate_control, |args| {
+        test_encode(ffmpeg, encoder, backend, args)
+    })?;
+    let args = build_args(encoder, codec, width, height, fps, gop_frames, rate_args);
     let mut command = Command::new(ffmpeg);
     command
         .args(&args)

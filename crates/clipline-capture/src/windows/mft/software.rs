@@ -75,15 +75,14 @@ impl SoftwareMftH264Encoder {
         // The inbox software encoder reads these properties when the output
         // type is committed. Its B-frame default is zero, but set it
         // explicitly because clipline-mp4 intentionally has no ctts table.
-        if let Ok(codec_api) = transform.cast::<ICodecAPI>() {
-            apply_rate_control(&codec_api, cfg.rate_control);
-            let gop = variant_u32(cfg.gop_frames.max(1));
-            let zero = variant_u32(0);
-            // SAFETY: these codec properties take VT_UI4 values.
-            unsafe {
-                let _ = codec_api.SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
-                let _ = codec_api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &zero);
-            }
+        let codec_api = transform.cast::<ICodecAPI>().map_err(backend)?;
+        apply_rate_control(&codec_api, cfg.rate_control)?;
+        let gop = variant_u32(cfg.gop_frames.max(1));
+        let zero = variant_u32(0);
+        // SAFETY: these codec properties take VT_UI4 values.
+        unsafe {
+            let _ = codec_api.SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
+            let _ = codec_api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &zero);
         }
 
         // Media Foundation encoder MFTs require the H.264 output type before
