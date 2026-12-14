@@ -4,6 +4,18 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-14) Variable bitrate recording, filler-NAL stripping, and longer GOPs
+
+- **Default quality-targeted VBR (`video_rate_control`):** Added `VideoRateControl` (`Variable` default, `Constant` opt-in) persisted on `AppSettings`, exposed as **Bitrate mode** in **Settings → Recording** (applies to both Basic and Advanced modes), and logged in support diagnostics. Existing settings files without `video_rate_control` upgrade seamlessly to `Variable`.
+- **Encoder wiring (`clipline-capture`):**
+  - Added neutral `RateControl::{Variable { quality, max_bitrate_bps }, Constant { bitrate_bps }}`.
+  - **Media Foundation (`MftH264Encoder`, `SoftwareMftH264Encoder`):** `Variable` configures `eAVEncCommonRateControlMode_Quality (3)` + `CODECAPI_AVEncCommonQuality` (`Compact=35`, `Balanced=50`, `Sharp=68`, `Maximum=85`; Advanced interpolates from bitrate + output dimensions) + `CODECAPI_AVEncCommonMaxBitRate` before `SetOutputType`, without forcing `MF_LOW_LATENCY`. `Constant` retains strict CBR + `MF_LOW_LATENCY = 1`.
+  - **FFmpeg (`ffmpeg_encoder/args.rs`):** Added `backend_rate_control_for` keeping `backend_rate_control` (CBR) intact for share/combo exports. `Variable` maps AMF (`-rc qvbr -qvbr_quality_level`, higher = sharper, empirically calibrated on RX 6700 XT), NVENC (`-rc vbr -cq -b:v 0 -maxrate -tune hq`), QuickSync (`-global_quality -low_power 0`), SVT-AV1 (`-crf -preset 8`), and MF software (`-hw_encoding 0 -rate_control quality -quality`).
+- **Filler-NAL stripping & longer GOPs:**
+  - `annexb::h264_access_unit` and `annexb::annexb_to_avcc` now drop H.264 Filler Data NAL units (type `12`), matching HEVC (`hevc.rs`).
+  - Lengthened GOP from 0.5 s to **1 s** for replays (`replay_gop_frames`) and **2 s** for full sessions (`full_session_gop_frames`).
+- **Plan:** `docs/superpowers/plans/2026-12-14-variable-bitrate-recording.md`.
+
 ## Checkpoint (2026-12-13) Nightly 1.1.3 published
 
 - [Nightly 1.1.3](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 23:45 UTC.
