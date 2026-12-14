@@ -3,7 +3,6 @@ use clipline_events::{LeagueAction, LeagueInput};
 
 pub(crate) const BLOCK: u32 = 12;
 pub(crate) const FPS: usize = 60;
-pub(crate) const CONFIRM_FRAMES: usize = FPS * 3 / 2;
 const WIDTH: usize = 480;
 const HEIGHT: usize = 108;
 pub(crate) const FRAME_BYTES: usize = WIDTH * HEIGHT * 3;
@@ -80,7 +79,11 @@ impl Layout {
             let supported = || {
                 if ![30, 49].iter().all(|&dx| l.divider(rgb, dx) >= 4) { return false; }
                 let intact = gaps.iter().filter(|&&h| h >= 4).count();
-                if obscured { return intact == 5 || (gold >= 12 && intact >= 4); }
+                if obscured {
+                    // Level-up arrows cover the rail while a glowing spell hides two dividers.
+                    return intact == 5 || (gold >= 12 && intact >= 4)
+                        || (intact == 3 && contrast >= 16 && l.glowing_spell(rgb));
+                }
                 intact >= 3 || (gold >= 32 && contrast >= 30 && tracking == Some(l) && intact == 2)
                     || (contrast >= 18 && total >= 8 && intact >= 1 && l.glowing_spell(rgb))
             };
@@ -116,16 +119,15 @@ impl Layout {
         hits.into_iter().filter(|&c| c >= 4).count() >= 3
     }
 
-    fn dimming(self, rgb: &[u8], i: usize) -> (bool, bool) {
+    fn dark_percent(self, rgb: &[u8], i: usize) -> usize {
         let (mut dark, mut teal, mut blue) = (0, 0, 0);
         let area = self.scan_box(rgb, CENTERS[i].0, CENTERS[i].1, 7, |_, _, [r, g, b]| {
             dark += usize::from(r < 40 && g < 55 && b < 62);
             teal += usize::from(g > r + 38 && b > r + 32 && g > 75);
             blue += usize::from(cooldown_blue(r, g, b));
         });
-        if teal * 10 >= area || blue * 10 >= area { return (false, false); }
-        let cov = 100 * dark / area;
-        ((48..80).contains(&cov), cov >= 85)
+        if teal * 10 >= area || blue * 10 >= area { return 0; }
+        100 * dark / area
     }
 
     fn iron_will(self, rgb: &[u8]) -> u8 {
@@ -359,11 +361,11 @@ struct Spell {
 
 impl Spell {
     fn confirm_delay(&mut self, i: usize, rule: Rule, time: f64, input: &mut Option<&LeagueInput>, onset: bool, confirmed: bool) -> Option<LeagueInput> {
-        if self.delayed.as_ref().is_some_and(|p| time - p.t_s > CONFIRM_FRAMES as f64 / FPS as f64) {
+        if self.delayed.as_ref().is_some_and(|p| time - p.t_s > rule.confirm_frames() as f64 / FPS as f64) {
             self.delayed = None;
         }
         if confirmed && rule != Rule::HealDelay {
-            return self.delayed.take().filter(|p| rule == Rule::Delayed || time - p.t_s >= 0.35);
+            return self.delayed.take().filter(|p| matches!(rule, Rule::Delayed | Rule::ShieldDelay) || time - p.t_s >= 0.35);
         }
         if onset {
             let press = input.take().filter(|p| time - p.t_s <= rule.lookback(i));
@@ -488,7 +490,7 @@ impl<'a> Detector<'a> {
                 if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
                 continue;
             }
-            if rule.delayed() {
+            if rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {
@@ -497,8 +499,9 @@ impl<'a> Detector<'a> {
                     }
                     Rule::BuffDelay => (spell.supercharge(i, l, rgb), spell.confirm.edge(i, score)),
                     _ => {
-                        let (dim, dark) = l.dimming(rgb, i);
-                        let done = if rule == Rule::FadeDelay { if dark { 100 } else { 0 } } else { score };
+                        let dark = l.dark_percent(rgb, i);
+                        let dim = if rule == Rule::ShieldDelay { dark >= 75 } else { (48..80).contains(&dark) };
+                        let done = if rule == Rule::FadeDelay { if dark >= 85 { 100 } else { 0 } } else { score };
                         (spell.windup.edge(i, if dim { 100 } else { 0 }), spell.confirm.edge(i, done))
                     }
                 };
@@ -549,7 +552,7 @@ impl<'a> Detector<'a> {
     }
 
     pub fn finish(mut self) -> Analysis {
-        if self.profile.0.iter().any(|r| r.delayed() || matches!(r, Rule::Mega | Rule::Pulse | Rule::LeeRecast)) {
+        if self.profile.0.iter().any(|r| r.confirm_frames() > 0 || matches!(r, Rule::Mega | Rule::Pulse | Rule::LeeRecast)) {
             self.result.casts.sort_by(|a, b| a.t_s.total_cmp(&b.t_s).then_with(|| (b.action == LeagueAction::MegaW).cmp(&(a.action == LeagueAction::MegaW))));
         }
         self.result

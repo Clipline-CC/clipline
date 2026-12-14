@@ -13,11 +13,13 @@ function editor(source, cards) {
   const types = {
     "": ["Unreviewed", "Uses Standard until you choose a rule."],
     Standard: ["Standard", "A blue cooldown starts on each cast, including repeated casts like Riven Q."],
+    Buffered: ["Buffered", "Allow up to 0.85 seconds from the press to a fresh cooldown, like Tahm Kench Q after W."],
     Duration: ["Duration", "The gold border appears when the effect starts. Ignore expiry, like Braum E."],
     Recast: ["Recast · 5s", "Gold border, then a second press and cooldown before the five-second window ends."],
     Recast3: ["Recast · 3s", "Same gold border sequence with a three-second window."],
     Empowered: ["Empowered", "The icon turns dim gray while the next attack is armed. Needs a visible mana bar."],
     Delayed: ["Delayed", "The icon dims and cooldown follows within 1.5 seconds. Count the initial change."],
+    ShieldDelay: ["Shield delay", "The icon goes dark when the shield activates. Confirm with a cooldown within 3 seconds, like Tahm Kench E."],
     Transformation: ["Transformation", "At least two ability icons swap colors together. Uses the original spell artwork."],
     Release3: ["Release · 3s", "Record key-up before 3 seconds. Require a fresh blue cooldown, as for Pyke Q."],
     Release4: ["Release · 4s", "Use a 4-second limit for Varus Q, Pantheon Q and Poppy R. Ignore repeated flashes."],

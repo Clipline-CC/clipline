@@ -1,6 +1,71 @@
 use super::*;
 use Rule::*;
 
+#[test]
+fn level_up_arrows_and_glow_keep_the_ready_frames_before_q() {
+    let ready = rail(57);
+    let mut obscured = ready.clone();
+    obscured[57 * WIDTH * 3..58 * WIDTH * 3].fill(120);
+    for x in (163..=211).step_by(3) {
+        obscured[(57 * WIDTH + x) * 3..][..3].copy_from_slice(&[97, 82, 42]);
+        obscured[(60 * WIDTH + x) * 3..][..3].fill(15);
+    }
+    for x in [162, 164, 182, 184] {
+        for y in 67..=79 {
+            obscured[(y * WIDTH + x) * 3..][..3].fill(120);
+        }
+    }
+    for x in [270, 289] {
+        for y in 67..=79 {
+            obscured[(y * WIDTH + x) * 3..][..3].fill(15);
+        }
+    }
+    assert_eq!(Layout::find(&obscured, None), None);
+    for x in [164, 182] {
+        for y in 67..=79 {
+            obscured[(y * WIDTH + x) * 3..][..3].copy_from_slice(&[30, 190, 200]);
+        }
+    }
+    let mut cd = ready.clone();
+    paint_slot(&mut cd, 57, 0, BLUE, None);
+    let phases = [(15, &ready[..]), (9, &obscured[..]), (5, &cd[..])];
+    let result = run_phases(Profile::default(), 0, &[press(0.2, Q)], &phases);
+    assert_eq!(result.casts, [press(0.4, Q)]);
+}
+
+#[test]
+fn buffered_tahm_q_still_needs_a_fresh_cooldown_within_its_window() {
+    let p = Profile::champion("Tahm Kench");
+    let keys = [press(0.2, Q), press(0.2, W), press(1.1, Q)];
+    let flashes = [(0, 60, 70), (1, 60, 70), (0, 120, 130)];
+    assert_eq!(run_scores(p, 0, &keys, &flashes), [press(1., Q)]);
+}
+
+fn shield_casts(block: u32, hold: usize, keys: &[LeagueInput]) -> Vec<LeagueInput> {
+    let ready = rail(57);
+    let mut shield = ready.clone();
+    paint_slot(&mut shield, 57, 2, [21, 33, 34], Some(12));
+    let mut cd = ready.clone();
+    paint_slot(&mut cd, 57, 2, BLUE, None);
+    let phases = [(12, &ready[..]), (hold, &shield[..]), (6, &cd[..])];
+    run_phases(Profile::champion("Tahm Kench"), block, keys, &phases).casts
+}
+
+#[test]
+fn shield_counts_once_at_activation_even_when_broken_early() {
+    for hold in [17, 77, 158, 166] {
+        let keys = [press(0.1, E), press(0.3, E), press(2.6, E)];
+        assert_eq!(shield_casts(0, hold, &keys), [press(0.2, E)]);
+    }
+}
+
+#[test]
+fn shield_requires_a_matching_start_and_timely_cooldown() {
+    assert!(shield_casts(0, 181, &[press(0.1, E)]).is_empty());
+    assert!(shield_casts(0, 90, &[press(1.5, E)]).is_empty());
+    assert!(shield_casts(1, 158, &[press(11.1, E)]).is_empty());
+}
+
 fn empty_mana_fist(top: i32) -> Vec<u8> {
     let mut armed = rail(top);
     paint_slot(&mut armed, top, 2, [54, 47, 48], None);

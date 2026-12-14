@@ -1,6 +1,6 @@
 //! Local HUD cast analysis: on-demand preview, export, checkpoints and background worker.
 use super::*;
-use crate::league_combo::hud::{Analysis, Detector, Profile, BLOCK, CONFIRM_FRAMES, FPS, FRAME_BYTES};
+use crate::league_combo::hud::{Analysis, Detector, Profile, BLOCK, FPS, FRAME_BYTES};
 use crate::owned_file::sha256_hex;
 use clipline_events::LeagueInput;
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use tauri::Emitter;
 
-const VERSION: u32 = 1;
+// Glowing spell borders could interrupt calibration for any champion.
+const VERSION: u32 = 2;
 const CACHE_BLOCKS: usize = 64;
 
 pub(crate) type ComboBlocks = BTreeMap<u32, Analysis>;
@@ -224,15 +225,15 @@ impl<'a> Scan<'a> {
 struct Window<'a> { section: Section<'a>, start: usize, limit: usize, full: usize }
 
 fn frame_limits(seek: f64, end: f64, relevant: &[LeagueInput], profile: Profile) -> (usize, usize) {
-    let extra = if relevant.iter().any(|i| profile.delayed(i.action)
-        && i.t_s >= end - profile.lookback(Some(i.action)) - CONFIRM_FRAMES as f64 / FPS as f64
-    ) { CONFIRM_FRAMES } else { 0 };
-    let full = ((end - seek) as usize) * FPS + 2 + extra;
+    let mut extra = 0;
     let limit = relevant.iter().map(|i| {
-        let delay = if profile.delayed(i.action) { CONFIRM_FRAMES } else { 0 };
-        ((i.t_s + profile.lookback(Some(i.action)) - seek) * FPS as f64).ceil() as usize + 3 + delay
-    }).max().unwrap_or(full);
-    (limit.min(full), full)
+        let delay = profile.confirm_frames(i.action);
+        let latest = i.t_s + profile.lookback(Some(i.action));
+        if latest + delay as f64 / FPS as f64 >= end { extra = extra.max(delay); }
+        ((latest - seek) * FPS as f64).ceil() as usize + 3 + delay
+    }).max();
+    let full = ((end - seek) as usize) * FPS + 2 + extra;
+    (limit.unwrap_or(full).min(full), full)
 }
 
 fn decode_sections(ffmpeg: &Path, clip: &Path, sections: &[Section<'_>], profile: Profile, stop: &AtomicBool) -> Result<Vec<Analysis>, String> {
@@ -584,6 +585,19 @@ mod tests {
     }
 
     #[test]
+    fn old_calibration_results_are_reanalyzed_even_for_standard_spells() {
+        let dir = TestDir::new("combo", "calibration");
+        let clip = dir.path().join("game.mp4");
+        std::fs::write(&clip, b"fixture").unwrap();
+        let keys = [press(Q, 1.)];
+        let open = || Snapshot::open_in(dir.path(), &clip, &keys, Profile::default()).unwrap();
+        let mut old = open();
+        old.data.version = 1;
+        old.save(0, &Analysis { calibrated: true, casts: vec![] }).unwrap();
+        assert!(open().get(0).is_none());
+    }
+
+    #[test]
     fn recasts_survive_restart_but_not_video_replacement() {
         let dir = TestDir::new("combo", "casts");
         let clip = dir.path().join("game.mp4");
@@ -645,6 +659,14 @@ mod tests {
             },
         ).unwrap();
         assert!(!complete && !saved.path.exists());
+    }
+
+    #[test]
+    fn shield_confirmation_can_cross_the_end_of_a_block() {
+        let p = Profile::champion("Tahm Kench");
+        let (limit, _) = frame_limits(11., 24., &[press(E, 23.8)], p);
+        assert!(limit > 16 * FPS);
+        assert_eq!(frame_limits(11., 24., &[press(W, 14.)], p), (3 * FPS + FPS / 2 + 3, 13 * FPS + 2));
     }
 
     #[test]
