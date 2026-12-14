@@ -209,6 +209,14 @@ mod tests {
     }
 
     #[test]
+    fn smart_mode_skips_a_gop_partly_consumed_by_a_live_save() {
+        let mut ring = ReplayRing::new(usize::MAX);
+        ring.push(seg(0.0, 2.0, 10, true));
+        ring.push(seg(2.0, 2.0, 10, true));
+        assert_eq!(ring.save_window(6.0, Some(1.5))[0].pts_start_s, 2.0);
+    }
+
+    #[test]
     fn save_window_on_empty_ring_is_empty() {
         let ring = ReplayRing::new(100);
         assert!(ring.save_window(5.0, None).is_empty());

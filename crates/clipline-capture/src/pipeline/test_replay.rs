@@ -531,10 +531,10 @@ fn pcm_discontinuity_across_gop_boundary_preserves_audio_decode_times() {
             .expect("mid-recording save");
         assert!(!buf.is_empty());
         assert!(
-            (end - 1.0).abs() < 1e-6,
-            "one sealed GOP at save time (second pending)"
+            (end - 2.0).abs() < 1e-6,
+            "save includes the latest encoded frame"
         );
-        // Recording continues; smart mode skips the already-saved second.
+        // Recording continues; smart mode skips both saved seconds.
         for _ in 0..30 {
             assert!(rec.step().unwrap());
         }
@@ -554,6 +554,44 @@ fn pcm_discontinuity_across_gop_boundary_preserves_audio_decode_times() {
         assert_eq!(whole.ring().unwrap().len(), rec.ring().unwrap().len());
     }
 
+
+    #[test]
+    fn live_save_before_first_seal_is_repeatable_and_includes_audio() {
+        let mut rec = Recorder::new(MockCapture::new(60, 30), MockEncoder::new(60, 30), usize::MAX)
+            .with_audio(Box::new(MockAudioSource::new(48_000, 20)));
+        for _ in 0..15 {
+            assert!(rec.step().unwrap());
+        }
+        for _ in 0..2 {
+            let (file, end) = rec.save_replay(io::Cursor::new(Vec::new()), 10.0, None).unwrap();
+            assert!((end - 0.5).abs() < 1e-6);
+            assert!(!audio_fragment_timestamps(file.get_ref(), 2).is_empty());
+            assert_eq!(rec.save_window_bounds(10.0, Some(end)), None);
+            assert_eq!(rec.ring_len(), 0);
+        }
+        rec.run_to_end().unwrap();
+        assert_eq!(rec.ring().unwrap().segments().next().unwrap().samples.len(), 60);
+    }
+
+    #[test]
+    fn disk_save_counts_only_the_tail_when_it_covers_the_window() {
+        let dir = TestDir::new("clipline-pipeline", "live-tail");
+        let mut rec = Recorder::new_with_replay_storage(
+            MockCapture::new(90, 30), MockEncoder::new(30, 30),
+            ReplayStorageConfig::Disk {
+                max_bytes: usize::MAX, retention_s: 10.0, dir: dir.path().to_path_buf(),
+            },
+        ).unwrap();
+        for _ in 0..45 {
+            assert!(rec.step().unwrap());
+        }
+        let (start, end) = rec.save_window_bounds(0.25, None).unwrap();
+        assert_eq!(start, 1.0);
+        assert!((end - 1.5).abs() < 1e-6);
+        assert_eq!(rec.save_window_bytes(0.25, None), rec.pending_bytes);
+        let (file, _) = rec.save_replay(io::Cursor::new(Vec::new()), 0.25, None).unwrap();
+        assert!((clipline_mp4::walker::movie_duration_s(file.get_ref()).unwrap() - 0.5).abs() < 1e-3);
+    }
 
     #[test]
     fn save_window_bytes_measures_only_the_selected_encoded_segments() {

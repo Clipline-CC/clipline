@@ -10,6 +10,22 @@ use super::recorder::Recorder;
 use super::session::{FullSessionTarget, SyncWriteSeek, try_reserve_queue_bytes, write_full_session_segment};
 
     #[test]
+    fn stopping_a_live_session_keeps_the_unsealed_tail_in_both_outputs() {
+        let dir = TestDir::new("clipline-pipeline", "live-stop");
+        let path = dir.path().join("session.mp4");
+        let mut rec = Recorder::new(MockCapture::new(90, 30), MockEncoder::new(60, 30), usize::MAX);
+        rec.start_full_session(std::fs::File::create(&path).unwrap()).unwrap();
+        for _ in 0..45 {
+            assert!(rec.step().unwrap());
+        }
+        let summary = rec.finish_full_session().unwrap().unwrap();
+        assert!((summary.duration_s - 1.5).abs() < 1e-6);
+        assert_eq!(rec.pending.len(), 45);
+        rec.run_to_end().unwrap();
+        assert_eq!(rec.ring().unwrap().segments().next().unwrap().samples.len(), 60);
+    }
+
+    #[test]
     fn full_session_sink_keeps_segments_evicted_from_replay_ring() {
         let dir = TestDir::new("clipline-pipeline", "full-session");
         let path = dir.path().join("session.mp4");

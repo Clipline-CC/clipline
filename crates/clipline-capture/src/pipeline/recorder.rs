@@ -211,7 +211,56 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
     }
 
     pub fn buffered_span_s(&self) -> f64 {
-        self.ring.buffered_span_s()
+        let tail = self.pending_bounds().map_or(0.0, |(start, end)| end - start);
+        self.ring.buffered_span_s() + tail
+    }
+
+    /// Distinguish a buffer still filling from one that had to evict early.
+    pub fn replay_window_shortened(&self, window_s: f64) -> bool {
+        let Some(origin) = self.video_start_pts_s else {
+            return false;
+        };
+        self.save_window_bounds(window_s, None).is_some_and(|(start, end)| {
+            start > origin + 1e-6 && end - start + 1e-3 < window_s
+        })
+    }
+
+    fn pending_bounds(&self) -> Option<(f64, f64)> {
+        let last = self.pending.last()?;
+        Some((self.pending[0].pts_s, last.pts_s + last.duration_s))
+    }
+
+    fn pending_audio_until<'a>(
+        &self,
+        track: &'a [AudioPacket],
+        end: f64,
+    ) -> impl Iterator<Item = &'a AudioPacket> + Clone {
+        // Late audio can still include engine initialization before the first frame.
+        let start = self.video_start_pts_s.unwrap_or(self.pending[0].pts_s);
+        track.iter()
+            .filter(move |p| p.pts_s >= start - 1e-9)
+            .take_while(move |p| p.pts_s + p.duration_s <= end + 1e-9)
+    }
+
+    // Select against the latest encoded frame, even before the first GOP closes.
+    fn replay_window(
+        &self,
+        window_s: f64,
+        exclude_before_s: Option<f64>,
+    ) -> (ReplayWindow<'_>, Option<(f64, f64)>) {
+        let Some((start, end)) = self.pending_bounds() else {
+            return (self.ring.save_window(window_s, exclude_before_s), None);
+        };
+        if exclude_before_s.is_some_and(|cut| start + 1e-9 < cut) {
+            return (ReplayWindow::Memory(Vec::new()), None);
+        }
+        let remaining = window_s - (end - start);
+        let sealed = if remaining <= 1e-9 || exclude_before_s.is_some_and(|cut| cut >= start) {
+            ReplayWindow::Memory(Vec::new())
+        } else {
+            self.ring.save_window(remaining, exclude_before_s)
+        };
+        (sealed, Some((start, end)))
     }
 
     pub fn save_window_bounds(
@@ -219,13 +268,24 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         window_s: f64,
         exclude_before_s: Option<f64>,
     ) -> Option<(f64, f64)> {
-        self.ring.save_window_bounds(window_s, exclude_before_s)
+        let (window, tail) = self.replay_window(window_s, exclude_before_s);
+        window.bounds(tail)
     }
 
     /// Encoded payload bytes in the replay window that would be saved.
     /// Container tables and headers are not included.
     pub fn save_window_bytes(&self, window_s: f64, exclude_before_s: Option<f64>) -> usize {
-        self.ring.save_window_bytes(window_s, exclude_before_s)
+        let (window, tail) = self.replay_window(window_s, exclude_before_s);
+        let mut bytes = window.bytes();
+        if let Some((_, end)) = tail {
+            bytes += self.pending_bytes;
+            for track in &self.pending_audio {
+                bytes += self.pending_audio_until(track, end)
+                    .map(|p| p.data.len())
+                    .sum::<usize>();
+            }
+        }
+        bytes
     }
 
     pub fn encoder(&self) -> &E {
@@ -288,6 +348,13 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
     }
 
     pub fn finish_full_session(&mut self) -> io::Result<Option<FullSessionSummary>> {
+        // A manual stop leaves the replay encoder running with this GOP intact.
+        let mut tail_result = Ok(());
+        if let Some((_, end)) = self.pending_bounds() {
+            if self.full_session.as_ref().is_some_and(|sink| sink.send_error.is_none()) {
+                tail_result = self.pending_segment(end).map(|seg| self.queue_full_session_segment(seg));
+            }
+        }
         let Some(sink) = self.full_session.take() else {
             return Ok(None);
         };
@@ -295,6 +362,7 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         let end_s = sink.end_s;
         let send_error = sink.send_error.clone();
         finish_full_session_writer(sink)?;
+        tail_result?;
         if let Some(error) = send_error {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, error));
         }
@@ -322,8 +390,8 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         window_s: f64,
         exclude_before_s: Option<f64>,
     ) -> io::Result<(W, f64)> {
-        let window = self.ring.save_window(window_s, exclude_before_s);
-        let Some((timeline_origin_s, end_pts)) = window.bounds() else {
+        let (window, tail) = self.replay_window(window_s, exclude_before_s);
+        let Some((timeline_origin_s, end_pts)) = window.bounds(tail) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "no new footage in window",
@@ -371,6 +439,12 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
                 }
             }
         }
+        if tail.is_some() {
+            let segment = self.pending_segment(end_pts)?;
+            write_memory_replay_segment(
+                &mut writer, &segment, &video_cfg, &audio_cfgs, timeline_origin_s,
+            )?;
+        }
         Ok((writer.finalize()?, end_pts))
     }
 
@@ -379,7 +453,7 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         (first_pts_start_s - origin).abs() <= 1e-9
     }
 
-    pub(crate) fn seal_pending(&mut self, boundary_pts_s: f64) -> Result<(), PipelineError> {
+    fn pending_segment(&self, boundary_pts_s: f64) -> io::Result<Arc<Segment>> {
         let pts_start_s = self.pending[0].pts_s;
         let starts_with_keyframe = self.pending[0].is_keyframe;
         let video_timescale = self.encoder.track_config().timescale;
@@ -392,13 +466,10 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         // Compute before taking pending state: a validation failure must not
         // silently discard video while leaving its audio behind.
         let durations = sealed_video_durations(&self.pending, boundary_pts_s, video_timescale)?;
-        let sealed_video_bytes = self.pending_bytes;
-        let packets = std::mem::take(&mut self.pending);
-        self.pending_bytes = 0;
         let duration_s: f64 = durations.iter().sum();
-        let mut data = Vec::with_capacity(sealed_video_bytes);
-        let mut samples = Vec::with_capacity(packets.len());
-        for (p, d) in packets.into_iter().zip(durations) {
+        let mut data = Vec::with_capacity(self.pending_bytes);
+        let mut samples = Vec::with_capacity(self.pending.len());
+        for (p, d) in self.pending.iter().zip(durations) {
             samples.push(SampleInfo {
                 size: p.data.len() as u32,
                 duration_s: d,
@@ -407,29 +478,21 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
             data.extend_from_slice(&p.data);
         }
 
-        // Audio captured before the first video packet is engine-init
-        // lead-in: drop it, or video plays early by that offset. Opus packets
-        // are indivisible, so a packet straddling the origin is dropped too.
-        let timeline_start = self.video_start_pts_s.unwrap_or(pts_start_s);
-        drop_audio_before_timeline(&mut self.pending_audio, timeline_start);
         // Audio packets ending at or before the boundary belong to this GOP.
         let mut audio = Vec::with_capacity(self.pending_audio.len());
-        for pending in &mut self.pending_audio {
-            let split = pending
-                .iter()
-                .position(|p| p.pts_s + p.duration_s > boundary_pts_s + 1e-9)
-                .unwrap_or(pending.len());
-            let selected_bytes = pending[..split].iter().fold(0usize, |total, packet| {
-                total.saturating_add(packet.data.len())
+        for pending in &self.pending_audio {
+            let selected = self.pending_audio_until(pending, boundary_pts_s);
+            let (count, selected_bytes) = selected.clone().fold((0, 0usize), |(count, bytes), p| {
+                (count + 1, bytes.saturating_add(p.data.len()))
             });
             let mut track = TrackSamples {
                 pts_start_s: None,
                 discontinuities: Vec::new(),
                 data: Vec::with_capacity(selected_bytes),
-                samples: Vec::with_capacity(split),
+                samples: Vec::with_capacity(count),
             };
             let mut next_pts_s: Option<f64> = None;
-            for p in pending.drain(..split) {
+            for p in selected {
                 track.pts_start_s.get_or_insert(p.pts_s);
                 if next_pts_s.is_some_and(|next| (p.pts_s - next).abs() > 1e-9) {
                     track.discontinuities.push((track.samples.len(), p.pts_s));
@@ -444,25 +507,29 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
             }
             audio.push(track);
         }
-        self.recount_pending_audio_bytes();
-        self.pending_video_frames = 0;
-
-        let seg = Arc::new(Segment {
+        Ok(Arc::new(Segment {
             starts_with_keyframe,
             pts_start_s,
             duration_s,
             data,
             samples,
             audio,
-        });
-        let queue_full_session = self
-            .full_session
-            .as_ref()
-            .is_some_and(|sink| sink.send_error.is_none());
+        }))
+    }
+
+    pub(crate) fn seal_pending(&mut self, boundary_pts_s: f64) -> Result<(), PipelineError> {
+        let seg = self.pending_segment(boundary_pts_s)?;
         self.ring.push(Arc::clone(&seg))?;
-        if queue_full_session {
-            self.queue_full_session_segment(seg);
+        let start = self.video_start_pts_s.unwrap_or(seg.pts_start_s);
+        drop_audio_before_timeline(&mut self.pending_audio, start);
+        self.pending.clear();
+        self.pending_bytes = 0;
+        self.pending_video_frames = 0;
+        for (pending, track) in self.pending_audio.iter_mut().zip(&seg.audio) {
+            pending.drain(..track.samples.len());
         }
+        self.recount_pending_audio_bytes();
+        self.queue_full_session_segment(seg);
         Ok(())
     }
 

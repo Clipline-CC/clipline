@@ -577,6 +577,7 @@ fn run(
     // folder per detected match. Folders are created lazily at save time.
     let mut session = SessionTracker::new(local_session_label(false));
     let mut last_status = Instant::now();
+    let mut warned_short_replay = false;
     let mut full_session = begin_full_session_recording(
         &mut rec,
         &clips_dir,
@@ -727,6 +728,13 @@ fn run(
 
         if last_status.elapsed() >= Duration::from_secs(1) {
             last_status = Instant::now();
+            if !warned_short_replay && rec.replay_window_shortened(opts.replay_window_s) {
+                warned_short_replay = true;
+                warn_user(events, format!(
+                    "The replay buffer filled early. About {:.0} of {:.0} seconds are available. Try a larger disk cache or a lower recording resolution.",
+                    rec.buffered_span_s(), opts.replay_window_s,
+                ));
+            }
             if let Some(recording) = full_session.as_ref() {
                 let check = full_session_quota_check(
                     events,
