@@ -49,6 +49,8 @@ webview2-com = "0.38"
 # `Interface::cast` is called against a different COM type system.
 windows-core = "0.61"
 windows = { version = "0.61", features = [
+    "Data_Xml_Dom",
+    "UI_Notifications",
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_UI_Shell",

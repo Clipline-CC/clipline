@@ -160,6 +160,10 @@ pub enum Event {
     },
     /// Saved-media tree changed outside a normal save (auto-delete).
     LibraryChanged,
+    EncoderTimeout {
+        title: &'static str,
+        message: String,
+    },
     Error {
         message: String,
     },
@@ -494,7 +498,17 @@ fn run(
         opts.output_resolution_bounds,
     );
 
-    let (mut encoder, active) = build_encoder(&device, &opts, in_w, in_h, enc_w, enc_h, events, attempt)?;
+    let (mut encoder, active) = match build_encoder(
+        &device, &opts, in_w, in_h, enc_w, enc_h, events, attempt,
+    ) {
+        Err(error) if attempt.recovering() => {
+            tracing::warn!(event = "encoder_recovery_failed", %error);
+            recovery::alert(events, "Recording stopped.", "No replacement encoder could start.");
+            send_stopped(events);
+            return Ok(RunEnd::Stopped);
+        }
+        result => result?,
+    };
     encoder
         .set_video_fit(video_fit)
         .map_err(|e| format!("init: {e}"))?;

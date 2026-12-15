@@ -1,6 +1,15 @@
 //! Bounded restarts on the same recorder thread and command channel.
 use super::*;
 
+pub(super) fn alert(events: &Sender<Event>, status: &str, detail: &str) {
+    let _ = events.send(Event::EncoderTimeout {
+        title: "Video encoder timed out",
+        message: format!(
+            "{status} Lower in-game graphics or switch encoders in Settings → Recording. {detail}"
+        ),
+    });
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Attempt {
     resizes: u32,
@@ -9,6 +18,10 @@ pub(super) struct Attempt {
 }
 
 impl Attempt {
+    pub(super) fn recovering(self) -> bool {
+        self.timeouts > 0
+    }
+
     pub(super) fn first(self) -> bool {
         self.resizes == 0 && self.timeouts == 0
     }
@@ -63,27 +76,27 @@ pub(super) fn record_until_stopped(
                 }
                 attempt.timeouts += 1;
                 let action = match attempt.timeouts {
-                    1 => "Restarting recording",
+                    1 => "Restarting recording automatically.",
                     2 => {
                         attempt.excluded = Some(active);
-                        "Trying another encoder"
+                        "Trying a different encoder automatically."
                     }
                     _ => {
-                        return Err(
-                            "Recording stopped after the video encoder repeatedly timed out."
-                                .into(),
+                        alert(
+                            events,
+                            "Recording stopped.",
+                            "The encoder timed out repeatedly.",
                         );
+                        send_stopped(events);
+                        return Ok(());
                     }
                 };
                 let detail = if full_session {
-                    "The replay buffer will reset and recording will continue in a new file."
+                    "The replay buffer resets. Recording resumes in a new file."
                 } else {
-                    "The replay buffer will reset."
+                    "The replay buffer resets."
                 };
-                warn_user(
-                    events,
-                    format!("Video encoder timed out. {action}. {detail}"),
-                );
+                alert(events, action, detail);
                 full_session
             }
         };
@@ -105,6 +118,36 @@ mod tests {
         backend: EncoderBackend::Amf,
         codec: Codec::H264,
     };
+
+    #[test]
+    fn alert_explains_recovery_and_offers_both_mitigations() {
+        let (tx, rx) = mpsc::channel();
+        let (_send, commands) = mpsc::channel();
+        record_until_stopped(ServiceOptions::default(), &tx, &commands, |_, attempt| {
+            if attempt.first() {
+                return Ok(RunEnd::InputTimeout {
+                    active: AMD,
+                    full_session: true,
+                });
+            }
+            Ok(RunEnd::Stopped)
+        })
+        .unwrap();
+        let Event::EncoderTimeout { title, message } = rx.try_recv().unwrap() else {
+            panic!("expected a dedicated timeout alert");
+        };
+        assert_eq!(title, "Video encoder timed out");
+        for detail in [
+            "automatically",
+            "graphics",
+            "switch encoders",
+            "new file",
+            "replay buffer",
+        ] {
+            assert!(message.contains(detail), "{message}");
+        }
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn stop_during_finalization_cancels_recovery() {
@@ -206,10 +249,10 @@ mod tests {
 
     #[test]
     fn repeated_timeouts_are_bounded_even_after_a_resize() {
-        let (tx, _rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         let mut attempts = 0;
         let (_send, commands) = mpsc::channel();
-        let err = record_until_stopped(ServiceOptions::default(), &tx, &commands, |_, _| {
+        record_until_stopped(ServiceOptions::default(), &tx, &commands, |_, _| {
             attempts += 1;
             assert!(attempts <= 4);
             if attempts == 1 {
@@ -222,9 +265,22 @@ mod tests {
                 full_session: false,
             })
         })
-        .unwrap_err();
+        .unwrap();
         assert_eq!(attempts, 4);
-        assert!(err.contains("timed out"));
+        let alerts: Vec<_> = rx.try_iter().collect();
+        assert!(
+            matches!(&alerts[1], Event::EncoderTimeout { message, .. } if message.contains("different encoder"))
+        );
+        assert!(
+            matches!(&alerts[2], Event::EncoderTimeout { message, .. } if message.contains("Recording stopped"))
+        );
+        assert!(matches!(
+            alerts.last(),
+            Some(Event::Status {
+                recording: false,
+                ..
+            })
+        ));
     }
 
     #[test]
