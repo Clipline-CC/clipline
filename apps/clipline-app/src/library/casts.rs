@@ -22,7 +22,14 @@ pub(crate) struct ComboProgress { name: String, done: usize, total: usize, phase
 pub(crate) struct ComboJobs(Mutex<Queue>);
 
 #[derive(Default)]
-struct Queue { pending: VecDeque<String>, active: Option<String>, priority: bool, running: bool, progress: Option<ComboProgress> }
+struct Queue {
+    pending: VecDeque<String>,
+    active: Option<String>,
+    priority: bool,
+    running: bool,
+    progress: Option<ComboProgress>,
+    updates: HashMap<String, tokio::sync::oneshot::Sender<Result<ComboBlocks, String>>>,
+}
 
 impl Queue {
     fn add(&mut self, path: &str, priority: bool) {
@@ -64,24 +71,28 @@ pub async fn league_casts(path: String, block: u32, settings: tauri::State<'_, S
     let media_dir = settings.media_dir();
     tauri::async_runtime::spawn_blocking(move || {
         let clip = validate_clip_path_in_root(&clips_dir(&media_dir)?, &path)?;
-        let (inputs, profile) = read_inputs(&clip)?;
-        if let Some(hit) = Snapshot::open(&clip, &inputs, profile).and_then(|s| s.get(block)) { return Ok(hit); }
+        let (inputs, champion) = read_inputs(&clip)?;
+        let profile = Profile::champion(&champion);
+        if let Some(saved) = Snapshot::open(&clip, &inputs, &champion) {
+            if let Some(hit) = saved.get(block) { return Ok(hit); }
+            if saved.outdated() { return Ok(Analysis::default()); }
+        }
         Scan::new(&clip, &inputs, profile).analyze(block)
     }).await.map_err(|e| format!("Combo review failed ({e})"))?
 }
 
-fn read_inputs(clip: &Path) -> Result<(Vec<LeagueInput>, Profile), String> {
-    match util::read_markers_checked(clip)? { Some(m) => parse_inputs(m), None => Ok((Vec::new(), Profile::default())) }
+fn read_inputs(clip: &Path) -> Result<(Vec<LeagueInput>, String), String> {
+    let Some(m) = util::read_markers_checked(clip)? else { return Ok(Default::default()) };
+    validate_inputs(&m.league_inputs)?;
+    Ok((m.league_inputs, m.player_summary.map_or_else(String::new, |p| p.champion_name)))
 }
 
-fn parse_inputs(m: ClipMarkers) -> Result<(Vec<LeagueInput>, Profile), String> {
-    validate_inputs(&m.league_inputs)?;
-    let p = profile_for(&m);
-    Ok((m.league_inputs, p))
+fn champion(m: &ClipMarkers) -> &str {
+    m.player_summary.as_ref().map_or("", |p| &p.champion_name)
 }
 
 pub(super) fn profile_for(m: &ClipMarkers) -> Profile {
-    Profile::champion(m.player_summary.as_ref().map_or("", |p| &p.champion_name))
+    Profile::champion(champion(m))
 }
 
 fn validate_inputs(inputs: &[LeagueInput]) -> Result<(), String> {
@@ -103,12 +114,11 @@ fn candidates(inputs: &[LeagueInput], profile: Profile) -> Vec<u32> {
     (0..=end.min(86400 / BLOCK - 1)).filter(|&b| has_candidates(inputs, b, profile)).collect()
 }
 
-pub(super) fn stored_casts(clip: &Path, markers: &ClipMarkers) -> ComboBlocks {
+pub(super) fn stored_casts(clip: &Path, markers: &ClipMarkers) -> (ComboBlocks, bool) {
     let inputs = &markers.league_inputs;
-    if validate_inputs(inputs).is_err() { return ComboBlocks::new(); }
-    let profile = profile_for(markers);
-    let Some(file) = Snapshot::open(clip, inputs, profile) else { return ComboBlocks::new() };
-    candidates(inputs, profile).into_iter().filter_map(|b| file.get(b).map(|a| (b, a))).collect()
+    if validate_inputs(inputs).is_err() { return Default::default(); }
+    let Some(file) = Snapshot::open(clip, inputs, champion(markers)) else { return Default::default() };
+    (file.blocks(), file.outdated())
 }
 
 fn pair_blocks(blocks: &[u32], pair: bool) -> VecDeque<Vec<u32>> {
@@ -122,23 +132,30 @@ fn pair_blocks(blocks: &[u32], pair: bool) -> VecDeque<Vec<u32>> {
 }
 
 pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
-    let (inputs, profile) = read_inputs(clip)?;
+    let (inputs, champion) = read_inputs(clip)?;
+    let scan = Scan::new(clip, &inputs, Profile::champion(&champion));
+    let saved = Snapshot::open(clip, &inputs, &champion);
+    trim_casts(&scan, saved.as_ref(), start, end)
+}
+
+fn trim_casts(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
     let first = ((start - f64::from(BLOCK)).max(0.0) / f64::from(BLOCK)).floor() as u32;
     let last = (end / f64::from(BLOCK)).ceil() as u32;
-    let blocks: Vec<_> = (first..last.min(86400 / BLOCK)).filter(|&b| has_candidates(&inputs, b, profile)).collect();
-    let (saved, scan) = (Snapshot::open(clip, &inputs, profile), Scan::new(clip, &inputs, profile));
+    let frozen = saved.is_some_and(Snapshot::outdated);
     let mut missing = Vec::new();
     let mut by_block = BTreeMap::new();
-    for &b in &blocks {
-        if let Some(hit) = saved.as_ref().and_then(|s| s.get(b)) { by_block.insert(b, hit); } else { missing.push(b); }
+    for b in first..last.min(86400 / BLOCK) {
+        if let Some(hit) = saved.and_then(|s| s.get(b)) {
+            by_block.insert(b, hit);
+        } else if !frozen && has_candidates(scan.inputs, b, scan.profile) {
+            missing.push(b);
+        }
     }
     for g in pair_blocks(&missing, true) {
         for (b, a) in g.iter().copied().zip(scan.group(&g, None)?) { by_block.insert(b, a); }
     }
     let casts: Vec<_> = by_block.into_values().flat_map(|a| a.casts).collect();
-    let visible = clipline_events::trim_combo(&casts, start, end);
-    if visible.is_empty() { return Err("No casts detected in this trim. Turn off combo burn-in to save this clip.".into()); }
-    Ok(visible)
+    Ok(clipline_events::trim_combo(&casts, start, end))
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -292,28 +309,79 @@ fn read_frames(mut stream: impl Read, windows: &[Window<'_>], limit: usize, prof
 }
 
 #[derive(Serialize, Deserialize)]
-struct Checkpoint { version: u32, fingerprint: String, blocks: BTreeMap<u32, SavedBlock> }
+struct Checkpoint {
+    version: u32,
+    fingerprint: String,
+    // Older files folded the detector rules into the source fingerprint.
+    rules: Option<String>,
+    blocks: BTreeMap<u32, SavedBlock>,
+}
 #[derive(Serialize, Deserialize)]
 struct SavedBlock { calibrated: bool, casts: Vec<SavedCast> }
 #[derive(Serialize, Deserialize)]
 struct SavedCast { frame: u32, source: usize, alternate: bool }
 
-struct Snapshot<'a> { path: PathBuf, clip: &'a Path, video: VideoStamp, inputs: &'a [LeagueInput], profile: Profile, data: Checkpoint }
+struct Snapshot<'a> {
+    path: PathBuf,
+    clip: &'a Path,
+    video: VideoStamp,
+    inputs: &'a [LeagueInput],
+    profile: Profile,
+    data: Checkpoint,
+    replacement: Option<Checkpoint>,
+    updating: bool,
+}
 
 impl<'a> Snapshot<'a> {
-    fn open(clip: &'a Path, inputs: &'a [LeagueInput], profile: Profile) -> Option<Self> {
-        Self::open_in(&crate::settings::persistence::local_cache_base().join("combo-analysis"), clip, inputs, profile)
+    fn open(clip: &'a Path, inputs: &'a [LeagueInput], champion: &str) -> Option<Self> {
+        Self::open_in(&crate::settings::persistence::local_cache_base().join("combo-analysis"), clip, inputs, champion)
     }
-    fn open_in(root: &Path, clip: &'a Path, inputs: &'a [LeagueInput], profile: Profile) -> Option<Self> {
+
+    fn open_in(root: &Path, clip: &'a Path, inputs: &'a [LeagueInput], champion: &str) -> Option<Self> {
         if inputs.is_empty() { return None; }
         let (video, id) = (stamp(clip)?, sha256_hex(clip.canonicalize().ok()?.as_os_str().as_encoded_bytes()));
         let path = root.join(format!("{id}.json"));
-        let fingerprint = sha256_hex(&serde_json::to_vec(&(&id, &video, profile.cache_key(), inputs)).ok()?);
-        let data = util::read_json_sidecar::<Checkpoint>(&path).ok().flatten()
-            .filter(|f| f.version == VERSION && f.fingerprint == fingerprint)
-            .unwrap_or_else(|| Checkpoint { version: VERSION, fingerprint, blocks: BTreeMap::new() });
-        Some(Self { path, clip, video, inputs, profile, data })
+        let profile = Profile::champion(champion);
+        let rules = profile.cache_key();
+        let digest = |key: &str| serde_json::to_vec(&(&id, &video, key, inputs)).ok().map(|b| sha256_hex(&b));
+        let fingerprint = digest(&format!("champion:{}", Profile::champion_key(champion)))?;
+        let mut data = Checkpoint { version: VERSION, fingerprint, rules: Some(rules.clone()), blocks: BTreeMap::new() };
+        let mut replacement = None;
+        if let Some(saved) = util::read_json_sidecar::<Checkpoint>(&path).ok().flatten()
+            .filter(|s| (1..=VERSION).contains(&s.version))
+        {
+            let (same_source, same_rules) = match &saved.rules {
+                Some(key) => (saved.fingerprint == data.fingerprint, *key == rules),
+                None => {
+                    let legacy = Profile::legacy_rules(champion, saved.version).cache_key();
+                    let matches = saved.fingerprint == digest(&legacy)?
+                        || (saved.version == 1 && saved.fingerprint == digest(Profile::original_key(champion))?);
+                    (matches, legacy == rules)
+                }
+            };
+            if same_source {
+                if saved.version != VERSION || !same_rules {
+                    replacement = Some(std::mem::replace(&mut data, saved));
+                } else {
+                    data.blocks = saved.blocks;
+                }
+            }
+        }
+        Some(Self { path, clip, video, inputs, profile, data, replacement, updating: false })
     }
+
+    fn outdated(&self) -> bool { self.replacement.is_some() }
+
+    fn begin_update(&mut self) -> Result<(), String> {
+        self.data = self.replacement.take().ok_or("No combo update available.")?;
+        self.updating = true;
+        Ok(())
+    }
+
+    fn blocks(&self) -> ComboBlocks {
+        self.data.blocks.keys().filter_map(|&b| self.get(b).map(|a| (b, a))).collect()
+    }
+
     fn get(&self, block: u32) -> Option<Analysis> {
         let saved = self.data.blocks.get(&block)?;
         if block >= 86400 / BLOCK || (!saved.calibrated && !saved.casts.is_empty()) || saved.casts.len() > self.inputs.len() { return None; }
@@ -338,6 +406,13 @@ impl<'a> Snapshot<'a> {
         }).collect::<Result<_, _>>()?;
         self.data.blocks.insert(block, SavedBlock { calibrated: result.calibrated, casts });
         if self.get(block).is_none() { return Err("Invalid analysis block".into()); }
+        // A requested refresh builds in memory. Readers keep seeing the previous
+        // checkpoint until every block succeeds, including across pauses or exit.
+        if self.updating { return Ok(()); }
+        self.persist()
+    }
+
+    fn persist(&self) -> Result<(), String> {
         let bytes = serde_json::to_vec(&self.data).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > util::MAX_JSON_SIDECAR_BYTES { return Err("Analysis too large".into()); }
         std::fs::create_dir_all(self.path.parent().unwrap()).map_err(|e| e.to_string())?;
@@ -359,6 +434,7 @@ fn fill_blocks(
     mut report: impl FnMut(&'static str, usize, usize),
     scan: impl Fn(&[u32], &AtomicBool) -> Result<Vec<Analysis>, String> + Sync,
 ) -> Result<bool, String> {
+    if saved.outdated() { return Ok(false); }
     let total = blocks.len();
     let mut remaining: Vec<_> = blocks.iter().copied().filter(|&b| saved.get(b).is_none()).collect();
     if remaining.is_empty() {
@@ -440,6 +516,7 @@ fn fill_blocks(
         }
         remaining.retain(|&b| saved.get(b).is_none());
     }
+    if saved.updating { saved.persist()?; }
     report("complete", total, total);
     Ok(true)
 }
@@ -454,6 +531,28 @@ pub(crate) fn queue_combo_analysis<'a, R: Runtime>(
     for p in paths {
         q.add(p, priority);
     }
+    start_worker(app, &mut q);
+}
+
+#[tauri::command]
+pub(crate) async fn update_combo_analysis<R: Runtime>(app: AppHandle<R>, path: String) -> Result<ComboBlocks, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let jobs = app.state::<ComboJobs>();
+        let mut q = jobs.lock();
+        if q.updates.contains_key(&path) { return Err("Update already queued.".into()); }
+        // An automatic pass for this path could already be finishing. Ensure
+        // the worker sees the explicit request even in that case.
+        q.pending.retain(|p| p != &path);
+        q.pending.push_front(path.clone());
+        q.priority = true;
+        q.updates.insert(path, tx);
+        start_worker(&app, &mut q);
+    }
+    rx.await.map_err(|_| "Combo update interrupted.".to_string())?
+}
+
+fn start_worker<R: Runtime>(app: &AppHandle<R>, q: &mut Queue) {
     if q.running || q.pending.is_empty() {
         return;
     }
@@ -464,27 +563,32 @@ pub(crate) fn queue_combo_analysis<'a, R: Runtime>(
         .spawn(move || {
             let jobs = app.state::<ComboJobs>();
             jobs.drain(|path| {
-                if analyze_clip(&app, &jobs, path).is_err() {
+                let update = jobs.lock().updates.remove(path);
+                let result = analyze_clip(&app, &jobs, path, update.is_some());
+                if result.is_err() {
                     tracing::warn!(event = "combo_analysis_incomplete");
                     let progress = jobs.lock().progress.take();
                     if let Some(p) = progress {
                         let _ = app.emit("combo-analysis", ComboProgress { phase: "failed", ..p });
                     }
                 }
+                if let Some(tx) = update { let _ = tx.send(result); }
             });
         })
         .is_err()
     {
         q.running = false;
+        q.updates.clear();
         tracing::warn!(event = "combo_worker_unavailable");
     }
 }
 
-fn analyze_clip<R: Runtime>(app: &AppHandle<R>, jobs: &ComboJobs, path: &str) -> Result<(), String> {
+fn analyze_clip<R: Runtime>(app: &AppHandle<R>, jobs: &ComboJobs, path: &str, update: bool) -> Result<ComboBlocks, String> {
     let storage = app.state::<StorageSettings>();
     let media = storage.media_dir();
     let clip = validate_clip_path(&media, path)?;
-    let Some(markers) = util::read_markers_checked(&clip)? else { return Ok(()) };
+    let skipped = || if update { Err("Combo analysis unavailable.".into()) } else { Ok(ComboBlocks::new()) };
+    let Some(markers) = util::read_markers_checked(&clip)? else { return skipped() };
     let name: String = markers
         .player_summary
         .as_ref()
@@ -495,15 +599,24 @@ fn analyze_clip<R: Runtime>(app: &AppHandle<R>, jobs: &ComboJobs, path: &str) ->
         .chars()
         .take(64)
         .collect();
-    let (inputs, profile) = parse_inputs(markers)?;
-    let Some(mut saved) = Snapshot::open(&clip, &inputs, profile) else { return Ok(()) };
+    let inputs = &markers.league_inputs;
+    validate_inputs(inputs)?;
+    let profile = profile_for(&markers);
+    let Some(mut saved) = Snapshot::open(&clip, inputs, champion(&markers)) else { return skipped() };
+    if update {
+        saved.begin_update()?;
+    } else if saved.outdated() {
+        return skipped();
+    }
     let (blocks, runtime, scan) =
-        (candidates(&inputs, profile), app.state::<crate::app::RuntimeState>(), Scan::new(&clip, &inputs, profile));
+        (candidates(inputs, profile), app.state::<crate::app::RuntimeState>(), Scan::new(&clip, inputs, profile));
     let completed = fill_blocks(
         &mut saved,
         &blocks,
         || {
-            if jobs.lock().priority || storage.media_dir() != media || !clip.is_file() {
+            // Finish an explicit update before switching clips. Its interim work
+            // lives only in memory so the old file stays readable.
+            if (!update && jobs.lock().priority) || storage.media_dir() != media || !clip.is_file() {
                 return None;
             }
             let inner = runtime.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -523,186 +636,14 @@ fn analyze_clip<R: Runtime>(app: &AppHandle<R>, jobs: &ComboJobs, path: &str) ->
         |g, stop| scan.group(g, Some(stop)),
     )?;
     if !completed {
+        if update { return Err("Combo update interrupted.".into()); }
         jobs.lock().yield_to_priority();
     } else {
         tracing::info!(event = "combo_analysis_ready", blocks = blocks.len());
     }
-    Ok(())
+    Ok(if update { saved.blocks() } else { ComboBlocks::new() })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use clipline_events::LeagueAction::{self, *};
-    use clipline_test_utils::TestDir;
-
-    fn press(action: LeagueAction, t_s: f64) -> LeagueInput { LeagueInput { t_s, action, binding: "Shift+Q".into() } }
-
-    #[test]
-    fn auto_charge_end_survives_idle_tail_and_checkpoint_reload() {
-        let dir = TestDir::new("combo", "casts");
-        let clip = dir.path().join("game.mp4");
-        std::fs::write(&clip, b"fixture").unwrap();
-        let profile = Profile::champion("Galio");
-        let keys = [press(W, 10.4)];
-        assert_eq!(candidates(&keys, profile), [0, 1]);
-        let seek = profile.seek(12.);
-        let (limit, _) = frame_limits(seek, 24., &keys, profile);
-        assert!(limit >= ((12.5 - seek) * FPS as f64) as usize + 2);
-        let cast = press(W, 12.5);
-        let mut saved = Snapshot::open_in(dir.path(), &clip, &keys, profile).unwrap();
-        saved.save(1, &Analysis { calibrated: true, casts: vec![cast.clone()] }).unwrap();
-        let reopened = Snapshot::open_in(dir.path(), &clip, &keys, profile).unwrap();
-        assert_eq!(reopened.get(1).unwrap().casts, [cast]);
-        assert!(Snapshot::open_in(dir.path(), &clip, &keys, Profile::default()).unwrap().get(1).is_none());
-    }
-
-    #[test]
-    fn worker_allows_priority_and_status_updates_during_analysis() {
-        let jobs = ComboJobs::default();
-        for path in ["a", "b"] { jobs.lock().add(path, false); }
-        let mut seen = Vec::new();
-        jobs.drain(|path| {
-            let mut q = jobs.0.try_lock().expect("analysis must release the queue");
-            assert_eq!(q.active.as_deref(), Some(path));
-            if path == "a" { q.add("c", true); }
-            seen.push(path.to_owned());
-        });
-        assert_eq!(seen, ["a", "c", "b"]);
-        assert!(!jobs.lock().running);
-    }
-
-    #[test]
-    fn cached_half_of_pair_is_not_decoded_twice() {
-        let dir = TestDir::new("combo", "casts");
-        let clip = dir.path().join("game.mp4");
-        std::fs::write(&clip, b"fixture").unwrap();
-        let (cache, calls) = (AnalysisCache::default(), AtomicU64::new(0));
-        let pair = [Section { block: 31, inputs: &[] }, Section { block: 32, inputs: &[] }];
-        cache.resolve(&clip, &pair[1..], Profile::default(), |_| { calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis { calibrated: true, casts: vec![] }]) }).unwrap();
-        let res = cache.resolve(&clip, &pair, Profile::default(), |m| { assert_eq!(m.len(), 1); calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis::default()]) }).unwrap();
-        assert!(!res[0].calibrated && res[1].calibrated && calls.load(Ordering::SeqCst) == 2);
-    }
-
-    #[test]
-    fn old_calibration_results_are_reanalyzed_even_for_standard_spells() {
-        let dir = TestDir::new("combo", "calibration");
-        let clip = dir.path().join("game.mp4");
-        std::fs::write(&clip, b"fixture").unwrap();
-        let keys = [press(Q, 1.)];
-        let open = || Snapshot::open_in(dir.path(), &clip, &keys, Profile::default()).unwrap();
-        let mut old = open();
-        old.data.version = 1;
-        old.save(0, &Analysis { calibrated: true, casts: vec![] }).unwrap();
-        assert!(open().get(0).is_none());
-    }
-
-    #[test]
-    fn recasts_survive_restart_but_not_video_replacement() {
-        let dir = TestDir::new("combo", "casts");
-        let clip = dir.path().join("game.mp4");
-        std::fs::write(&clip, b"fixture").unwrap();
-        let keys = [press(Q, 1.), press(Q, 14.), press(Q, 26.)];
-        let mut s = Snapshot::open_in(dir.path(), &clip, &keys, Profile::champion("LeeSin")).unwrap();
-        let cast = LeagueInput { action: RecastQ, ..press(Q, 1.25) };
-        s.save(0, &Analysis { calibrated: true, casts: vec![cast.clone()] }).unwrap();
-        assert!(!std::fs::read_to_string(&s.path).unwrap().contains("Shift+Q"));
-        assert_eq!(Snapshot::open_in(dir.path(), &clip, &keys, Profile::champion("LeeSin")).unwrap().get(0).unwrap().casts, [cast]);
-        std::fs::write(&clip, b"changed").unwrap();
-        assert!(Snapshot::open_in(dir.path(), &clip, &keys, Profile::champion("LeeSin")).unwrap().get(0).is_none());
-    }
-
-    #[test]
-    fn priority_resumes_interrupted_clip_first() {
-        let mut q = Queue::default();
-        for p in ["a", "b", "c"] { q.add(p, false); }
-        assert_eq!(q.next().as_deref(), Some("a"));
-        q.add("c", true); assert!(q.yield_to_priority());
-        assert_eq!((q.next().as_deref(), q.next().as_deref()), (Some("c"), Some("a")));
-    }
-
-    #[test]
-    fn speed_change_replans_only_remaining_blocks() {
-        let dir = TestDir::new("combo", "casts");
-        let clip = dir.path().join("game.mp4");
-        std::fs::write(&clip, b"fixture").unwrap();
-        let keys = [press(Q, 1.), press(Q, 14.), press(Q, 26.)];
-        let (workers, seen) = (std::cell::Cell::new(1), Mutex::new(Vec::new()));
-        let mut saved = Snapshot::open_in(dir.path(), &clip, &keys, Profile::default()).unwrap();
-        assert!(fill_blocks(&mut saved, &[0, 1, 2], || Some(workers.get()), |_, d, _| if d == 1 { workers.set(2); }, |g, _| {
-            seen.lock().unwrap().push(g.to_vec()); Ok(vec![Analysis::default(); g.len()])
-        }).unwrap());
-        let seen = seen.lock().unwrap();
-        assert!(seen.first() == Some(&vec![0]) && seen.last() == Some(&vec![1, 2]) && seen.iter().filter(|g| g.contains(&0)).count() == 1);
-    }
-
-    #[test]
-    fn interrupted_decode_never_writes_a_checkpoint() {
-        let dir = TestDir::new("combo", "casts");
-        let clip = dir.path().join("game.mp4");
-        std::fs::write(&clip, b"fixture").unwrap();
-        let keys = [press(Q, 1.), press(Q, 14.), press(Q, 26.)];
-        let mut saved = Snapshot::open_in(dir.path(), &clip, &keys, Profile::default()).unwrap();
-        let started = AtomicBool::new(false);
-        let complete = fill_blocks(
-            &mut saved, &[0],
-            || (!started.load(Ordering::SeqCst)).then_some(1),
-            |phase, _, _| assert_ne!(phase, "complete"),
-            |_, stop| {
-                started.store(true, Ordering::SeqCst);
-                let start = Instant::now();
-                while !stop.load(Ordering::Relaxed) {
-                    assert!(start.elapsed() < Duration::from_secs(3));
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err("interrupted".into())
-            },
-        ).unwrap();
-        assert!(!complete && !saved.path.exists());
-    }
-
-    #[test]
-    fn shield_confirmation_can_cross_the_end_of_a_block() {
-        let p = Profile::champion("Tahm Kench");
-        let (limit, _) = frame_limits(11., 24., &[press(E, 23.8)], p);
-        assert!(limit > 16 * FPS);
-        assert_eq!(frame_limits(11., 24., &[press(W, 14.)], p), (3 * FPS + FPS / 2 + FPS / 3 + 3, 13 * FPS + 2));
-    }
-
-    #[test]
-    fn idle_tail_includes_delayed_cast() {
-        assert_eq!(frame_limits(8., 24., &[press(W, 14.)], Profile::champion("LeeSin")), (6 * FPS + FPS / 2 + 3, 16 * FPS + 2));
-    }
-
-    #[test]
-    fn partial_frame_is_an_error() {
-        assert!(read_frames(&[0; 32][..], &[], 1, Profile::default()).is_err());
-    }
-
-    #[test]
-    fn empty_blocks_skip_the_decoder() {
-        assert!(Scan::new(Path::new("absent.mp4"), &[], Profile::default()).analyze(2).unwrap().casts.is_empty());
-    }
-
-    #[test]
-    #[ignore = "compare cold analysis with a prepared CLIPLINE_TEST_LEAGUE_VIDEO"]
-    fn benchmark_local_combo() {
-        clipline_capture::ffmpeg::set_candidate_check(crate::ffmpeg_runtime::candidate_allowed);
-        let path = PathBuf::from(std::env::var_os("CLIPLINE_TEST_LEAGUE_VIDEO").unwrap()).canonicalize().unwrap();
-        let (inputs, profile) = read_inputs(&path).unwrap();
-        let (saved, blocks, scan) = (Snapshot::open(&path, &inputs, profile).unwrap(), candidates(&inputs, profile), Scan::new(&path, &inputs, profile));
-        let dir = TestDir::new("combo", "benchmark");
-        let mut trial = Snapshot::open_in(dir.path(), &path, &inputs, profile).unwrap();
-        let workers = std::env::var("CLIPLINE_TEST_DECODERS").map(|n| n.parse::<usize>().unwrap()).unwrap_or(1);
-        let start = Instant::now();
-        fill_blocks(&mut trial, &blocks, || Some(workers), |_, _, _| {}, |g, stop| scan.group(g, Some(stop))).unwrap();
-        let mut count = 0;
-        for &b in &blocks {
-            let (got, exp) = (trial.get(b).unwrap(), saved.get(b).expect("prepare first"));
-            assert_eq!((got.calibrated, got.casts.len()), (exp.calibrated, exp.casts.len()), "block {b}");
-            for (c, e) in got.casts.iter().zip(&exp.casts) { assert_eq!((c.action, &c.binding), (e.action, &e.binding)); assert!((c.t_s - e.t_s).abs() < 1e-6); }
-            count += got.casts.len();
-        }
-        println!("{} blocks, {count} casts in {:?}", blocks.len(), start.elapsed());
-    }
-}
+#[path = "casts/tests.rs"]
+mod tests;

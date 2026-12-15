@@ -12,7 +12,7 @@ async function exportRangeAsClip(startS, endS, {
   const lifecycleWork = captureForegroundWork();
   if (!lifecycleWork) return;
   const sourceGeneration = reviewSourceGeneration;
-  const combo = typeof LeagueCombo !== "undefined" && button && button === $("export-clip")
+  const combo = includeMarkers && typeof LeagueCombo !== "undefined"
     ? LeagueCombo.selection(sourceClip) : null;
   const workIsCurrent = () => reviewAsyncWorkStillCurrent(lifecycleWork, sourceClip.path, sourceGeneration);
   clearError();

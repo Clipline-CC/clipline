@@ -50,6 +50,7 @@ function player() {
       style: {}, dataset: {}, textContent: "", checked: false, disabled: false,
       getContext: () => ctx, setAttribute() {},
       addEventListener(n, f) { ls[n] = f; },
+      click() { return ls.click(); },
       change(v) { this.checked = v; ls.change(); },
     };
     return el;
@@ -66,21 +67,21 @@ function player() {
     clipsCache: [], invalidateLocalClipsRefresh() {},
     invoke(name, args) {
       if (name === "export_clip") { exports.push(args); return Promise.resolve({path: "out.mp4"}); }
-      assert.equal(name, "league_casts");
-      return new Promise((resolve, reject) => requests.push({...args, resolve, reject}));
+      assert.ok(["league_casts", "update_combo_analysis"].includes(name));
+      return new Promise((resolve, reject) => requests.push({...(name === "league_casts" ? {} : {name}), ...args, resolve, reject}));
     },
   };
   vm.runInNewContext(scripts, env);
   return {
-    $, requests, exports, positions, video: env.video, mode: $("show-combo"), burn: $("burn-combo"), core: env.core,
+    $, requests, exports, positions, video: env.video, mode: $("show-combo"), core: env.core,
     corner: v => env.combo.setCorner(v),
     visible: () => $("combo-strip").hidden ? [] : [...drawn],
     open(c, t = 0) { time = t; env.currentClip = c; env.combo.open(c); },
     seek(t) { time = t; env.combo.paint(t); },
-    update(c, b) { env.currentClip = c; env.combo.update(c, b); },
+    update(c, b, older) { env.currentClip = c; env.combo.update(c, b, older); },
     progress: v => env.combo.progress(v),
     async finish(i, casts = [], calibrated = true) { requests[i].resolve({casts, calibrated}); await tick(); },
-    export: () => env.exportRangeAsClip(0, 5, {button: $("export-clip")}),
+    export: (options = {button: $("export-clip")}) => env.exportRangeAsClip(0, 5, options),
   };
 }
 
@@ -103,6 +104,51 @@ test("saved checkpoints render in all corners without decoding", async () => {
   assert.equal(p.requests.length, 0);
 });
 
+test("older casts stay usable through seeking and refresh only on request", async () => {
+  const p = player(), clip = local([press(1), press(1.1, "w"), press(61)]);
+  const button = p.$("update-combo");
+  p.open({path: clip.path, has_combo: true}, 1.5);
+  p.update(clip, {0: {calibrated: true, casts: [press(1)]}}, true);
+  assert.equal(button.hidden, false);
+  assert.deepEqual(p.visible(), ["Q"]);
+  p.seek(61.1);
+  assert.deepEqual(p.visible(), []);
+  p.seek(1.5);
+  assert.equal(p.requests.length, 0);
+  button.click();
+  button.click();
+  assert.equal(button.disabled, true);
+  assert.equal(p.requests.length, 1);
+  assert.equal(p.requests[0].name, "update_combo_analysis");
+  assert.equal(p.requests[0].path, clip.path);
+  assert.deepEqual(p.visible(), ["Q"]);
+  p.requests[0].resolve({0: {calibrated: true, casts: [press(1.1, "w")]}});
+  await tick();
+  assert.equal(button.hidden, true);
+  assert.equal(p.mode.checked, true);
+  assert.deepEqual(p.visible(), ["W"]);
+});
+
+test("a failed update can be retried and a late result cannot replace another clip", async () => {
+  const p = player(), clip = local([press(1)]);
+  const button = p.$("update-combo");
+  p.open({path: clip.path, has_combo: true}, 1.5);
+  p.update(clip, {0: {calibrated: true, casts: [press(1)]}}, true);
+  button.click();
+  p.requests[0].reject(new Error("private path"));
+  await tick();
+  assert.equal(button.disabled, false);
+  assert.deepEqual(p.visible(), ["Q"]);
+  button.click();
+  const next = local([press(1, "e")], "next.mp4");
+  p.open({path: next.path, has_combo: true}, 1.5);
+  p.update(next, {0: {calibrated: true, casts: [press(1, "e")]}});
+  p.requests[1].resolve({0: {calibrated: true, casts: [press(1)]}});
+  await tick();
+  assert.equal(button.hidden, true);
+  assert.deepEqual(p.visible(), ["E"]);
+});
+
 test("old completion cannot hide a new job", async () => {
   const p = player();
   const box = p.$("combo-analysis"), bar = p.$("combo-analysis-bar");
@@ -120,6 +166,7 @@ test("old completion cannot hide a new job", async () => {
 test("combo checkbox replaces the recording counter", () => {
   const html = ui("index.html");
   assert.match(html, /<input type="checkbox" id="show-combo" checked/);
+  assert.doesNotMatch(html, /burn-combo|Burn in combo/i);
   assert.equal(html.includes("rail-combo"), false);
 });
 
@@ -156,7 +203,6 @@ test("cloud clips skip analysis", () => {
 test("burn snapshots both Gnar forms before switching clips", async () => {
   const p = player();
   p.open(local([press(1, "q"), {...press(2, "w"), binding: "M4"}], "gnar.mp4", "Gnar"));
-  p.burn.checked = true;
   const pending = p.export();
   p.mode.change(false);
   p.open(local([press(1, "e")], "other.mp4"));
@@ -167,9 +213,20 @@ test("burn snapshots both Gnar forms before switching clips", async () => {
 test("burn includes Lee Sin recast tiles", async () => {
   const p = player();
   p.open(local([press(1, "q")], "lee.mp4", "Lee Sin"));
-  p.burn.checked = true;
   await p.export();
   assert.deepEqual(Object.keys(p.exports[0].comboTiles).sort(), ["q", "recastq"]);
+});
+
+test("Combo applies to successive trims and group trims but excludes play exports", async () => {
+  const p = player();
+  p.open(local([press(1)]));
+  await p.export();
+  await p.export({group: "Highlights"});
+  await p.export({includeMarkers: false, title: "Play"});
+  assert.deepEqual(p.exports.map(e => !!e.comboTiles), [true, true, false]);
+  p.mode.change(false);
+  await p.export({group: "Highlights"});
+  assert.equal("comboTiles" in p.exports[3], false);
 });
 
 test("switching clips waits for the old request and discards its response", async () => {
@@ -183,14 +240,11 @@ test("switching clips waits for the old request and discards its response", asyn
   assert.deepEqual(Object.keys(p.requests[1]).sort(), ["block","path","reject","resolve"]);
 });
 
-test("Off clears burn and stops prefetch when a request finishes", async () => {
+test("Combo off skips burn-in and stops prefetch when a request finishes", async () => {
   const p = player();
   p.open(local([press(1), press(13)]),1.3);
-  p.burn.checked = true;
   p.mode.change(false);
   await p.finish(0, [press(1.1)]);
-  assert.equal(p.burn.disabled, true);
-  assert.equal(p.burn.checked, false);
   assert.deepEqual(p.visible(), []);
   assert.equal(p.requests.length, 1);
   await p.export();

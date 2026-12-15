@@ -28,7 +28,7 @@ pub async fn get_clip_markers<R: Runtime>(
         let root = clips_dir(&media_dir)?;
         let target = validate_clip_path_in_root(&root, &path)?;
         let detail = load_clip_markers_detail_with_cache(&target, image_cache.as_deref());
-        if detail.as_ref().is_some_and(|d| !d.markers.league_inputs.is_empty()) {
+        if detail.as_ref().is_some_and(|d| !d.combo_outdated && !d.markers.league_inputs.is_empty()) {
             queue_combo_analysis(&app, [path.as_str()], true);
         }
         if let (Some(detail_ref), Some(cache)) = (detail.as_ref(), prefetch_cache) {
@@ -93,9 +93,11 @@ pub(crate) fn load_clip_markers_detail_with_cache(
         }
         _ => None,
     };
+    let (combo_blocks, combo_outdated) = casts::stored_casts(clip_path, &markers);
     Some(ClipMarkersDetail {
         combo_lookback_s: (!markers.league_inputs.is_empty()).then(|| casts::profile_for(&markers).lookback(None)),
-        combo_blocks: casts::stored_casts(clip_path, &markers),
+        combo_blocks,
+        combo_outdated,
         markers,
         plugin_data_v1,
     })

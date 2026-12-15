@@ -5020,16 +5020,13 @@ button.primary.settings-save-glow::after {
 }
 #combo-strip { position: absolute; pointer-events: none; transition: translate .2s ease; }
 .stage:not(.idle) #combo-strip:not([data-edge="top"]) { translate: 0 -56px; }
-.combo-option { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; cursor: pointer; }
-.combo-option[hidden], #combo-strip[hidden] { display: none; }
-.combo-option input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
-#combo-toggle { align-self: center; cursor: default; }
-#combo-toggle label { color: var(--muted); cursor: pointer; }
+#combo-toggle { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+#combo-toggle[hidden], #combo-strip[hidden] { display: none; }
+#show-combo { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 #combo-toggle label:has(#show-combo[aria-busy="true"]) { filter: grayscale(1); opacity: .6; }
 #combo-status { color: var(--muted); font-size: 11.5px; }
 #combo-status:empty { display: none; }
 #combo-status[data-warning="true"] { color: var(--warn); }
-#combo-burn-option:has(input:disabled) { color: var(--muted); cursor: default; }
 #group-preload-video {
   position: absolute;
   inset: 0;
@@ -5069,9 +5066,10 @@ button.primary.settings-save-glow::after {
 
 /* ---- control deck ---- */
 .deck {
+  --deck-gap: 10px;
   display: grid;
-  gap: 10px;
-  padding: 12px 16px 14px;
+  gap: var(--deck-gap);
+  padding: 12px 16px var(--deck-gap);
   border-top: 1px solid var(--line);
   background: var(--panel);
 }
@@ -5419,11 +5417,11 @@ button.primary.settings-save-glow::after {
 .timeline-footer-row {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   gap: 6px 12px;
   min-width: 0;
   min-height: 34px;
-  padding-top: 8px;
+  padding-top: var(--deck-gap);
   border-top: 1px solid var(--line);
 }
 .footer-icon-button {
@@ -5535,9 +5533,10 @@ button.primary.settings-save-glow::after {
 .timeline-marker-actions button svg { width: 18px; height: 18px; }
 .timeline-marker-actions button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 #timeline-markers-visibility[aria-pressed="true"] .eye-slash { display: none; }
+#combo-toggle label,
 .audio-track-panel summary,
 .timeline-marker-panel summary {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
   cursor: pointer;

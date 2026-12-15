@@ -837,7 +837,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
   if (clip && clip.path && !clip.cloud && typeof invoke === "function") {
     invoke("prefetch_clip_images", { path: clip.path }).catch(() => {});
   }
-  if (clip && clip.path && (clip.has_combo || clip.plugin_summary?.has_detail) && !clip._pluginDetailLoaded) {
+  if (clip && clip.path && (clip.has_combo || (clip.plugin_summary?.has_detail && !clip._pluginDetailLoaded))) {
     const openGen = reviewOpenGeneration;
     const requestedPath = clip.path;
     invoke("get_clip_markers", { path: requestedPath })
@@ -847,7 +847,7 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
         if (detail) {
           if (detail.markers) clip.markers = detail.markers;
           clip.combo_lookback_s = detail.combo_lookback_s;
-          if (typeof LeagueCombo !== "undefined") LeagueCombo.update(clip, detail.combo_blocks);
+          if (typeof LeagueCombo !== "undefined") LeagueCombo.update(clip, detail.combo_blocks, detail.combo_outdated);
           clip.plugin_data_v1 = detail.plugin_data_v1 || null;
           cachedReviewTimelineData = null;
           renderReviewSideRail(clip);

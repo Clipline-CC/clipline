@@ -1,0 +1,256 @@
+use super::*;
+use clipline_events::LeagueAction::{self, *};
+use clipline_test_utils::TestDir;
+
+fn press(action: LeagueAction, t_s: f64) -> LeagueInput { LeagueInput { t_s, action, binding: "Shift+Q".into() } }
+
+#[test]
+fn auto_charge_end_survives_idle_tail_and_checkpoint_reload() {
+    let dir = TestDir::new("combo", "casts");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let profile = Profile::champion("Galio");
+    let keys = [press(W, 10.4)];
+    assert_eq!(candidates(&keys, profile), [0, 1]);
+    let seek = profile.seek(12.);
+    let (limit, _) = frame_limits(seek, 24., &keys, profile);
+    assert!(limit >= ((12.5 - seek) * FPS as f64) as usize + 2);
+    let cast = press(W, 12.5);
+    let mut saved = Snapshot::open_in(dir.path(), &clip, &keys, "Galio").unwrap();
+    saved.save(1, &Analysis { calibrated: true, casts: vec![cast.clone()] }).unwrap();
+    let reopened = Snapshot::open_in(dir.path(), &clip, &keys, "Galio").unwrap();
+    assert_eq!(reopened.get(1).unwrap().casts, [cast]);
+    assert!(Snapshot::open_in(dir.path(), &clip, &keys, "").unwrap().get(1).is_none());
+}
+
+#[test]
+fn worker_allows_priority_and_status_updates_during_analysis() {
+    let jobs = ComboJobs::default();
+    for path in ["a", "b"] { jobs.lock().add(path, false); }
+    let mut seen = Vec::new();
+    jobs.drain(|path| {
+        let mut q = jobs.0.try_lock().expect("analysis must release the queue");
+        assert_eq!(q.active.as_deref(), Some(path));
+        if path == "a" { q.add("c", true); }
+        seen.push(path.to_owned());
+    });
+    assert_eq!(seen, ["a", "c", "b"]);
+    assert!(!jobs.lock().running);
+}
+
+#[test]
+fn cached_half_of_pair_is_not_decoded_twice() {
+    let dir = TestDir::new("combo", "casts");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let (cache, calls) = (AnalysisCache::default(), AtomicU64::new(0));
+    let pair = [Section { block: 31, inputs: &[] }, Section { block: 32, inputs: &[] }];
+    cache.resolve(&clip, &pair[1..], Profile::default(), |_| { calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis { calibrated: true, casts: vec![] }]) }).unwrap();
+    let res = cache.resolve(&clip, &pair, Profile::default(), |m| { assert_eq!(m.len(), 1); calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis::default()]) }).unwrap();
+    assert!(!res[0].calibrated && res[1].calibrated && calls.load(Ordering::SeqCst) == 2);
+}
+
+#[test]
+fn older_results_survive_open_and_automatic_analysis_even_when_partial() {
+    let dir = TestDir::new("combo", "calibration");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let keys = [press(Q, 1.), press(W, 14.)];
+    let open = || Snapshot::open_in(dir.path(), &clip, &keys, "").unwrap();
+    let mut old = open();
+    old.data.version = 1;
+    old.save(0, &Analysis { calibrated: true, casts: vec![keys[0].clone()] }).unwrap();
+    let before = std::fs::read(&old.path).unwrap();
+    let mut saved = open();
+    assert_eq!(saved.get(0).unwrap().casts, keys[..1]);
+    assert!(!fill_blocks(&mut saved, &[0, 1], || Some(1), |_, _, _| panic!("unexpected work"),
+        |_, _| panic!("unexpected decode")).unwrap());
+    assert_eq!(std::fs::read(&old.path).unwrap(), before);
+}
+
+#[test]
+fn legacy_profile_digests_still_require_the_same_recording_and_inputs() {
+    let dir = TestDir::new("combo", "legacy");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let keys = [press(Q, 1.)];
+    let id = sha256_hex(clip.canonicalize().unwrap().as_os_str().as_encoded_bytes());
+    for (champion, version, key) in [
+        ("Lee Sin", 1, "LeeSin"),
+        ("Ezreal", 1, "Standard"),
+        ("Tahm Kench", 1, "Standard"),
+        ("Ezreal", 2, "[Standard, Standard, Standard, Windup]"),
+    ] {
+        let open = || Snapshot::open_in(dir.path(), &clip, &keys, champion).unwrap();
+        let path = open().path;
+        let bytes = serde_json::to_vec(&(&id, stamp(&clip).unwrap(), key, keys.as_slice())).unwrap();
+        let fixture = serde_json::json!({
+            "version": version, "fingerprint": sha256_hex(&bytes),
+            "blocks": {"0": {"calibrated": true, "casts": [{"frame": 60, "source": 0, "alternate": false}]}}
+        });
+        std::fs::write(&path, fixture.to_string()).unwrap();
+        assert_eq!(open().outdated(), version < VERSION);
+        assert_eq!(open().get(0).unwrap().casts, keys);
+        let changed = [press(W, 1.)];
+        assert!(Snapshot::open_in(dir.path(), &clip, &changed, champion).unwrap().get(0).is_none());
+    }
+}
+
+#[test]
+fn burn_in_uses_only_the_older_saved_casts_even_with_missing_blocks() {
+    let dir = TestDir::new("combo", "trim");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let keys = [press(Q, 1.), press(W, 14.)];
+    let open = || Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();
+    let mut old = open();
+    old.data.rules = Some("older rules".into());
+    old.save(0, &Analysis { calibrated: true, casts: vec![press(Q, 1.25)] }).unwrap();
+    let saved = open();
+    assert!(saved.outdated());
+    let scan = Scan::new(&clip, &keys, saved.profile);
+    assert_eq!(trim_casts(&scan, Some(&saved), 0.5, 16.).unwrap(), [press(Q, 0.75)]);
+    assert!(scan.ffmpeg.get().is_none());
+}
+
+#[test]
+fn failed_update_preserves_disk_results_until_a_successful_retry() {
+    let dir = TestDir::new("combo", "update");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let keys = [press(Q, 1.), press(W, 14.)];
+    let open = || Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();
+    let mut old = open();
+    old.data.version = 1;
+    old.save(0, &Analysis { calibrated: true, casts: vec![keys[0].clone()] }).unwrap();
+    let original = std::fs::read(&old.path).unwrap();
+    let mut trial = open();
+    trial.begin_update().unwrap();
+    let run = |s: &mut Snapshot<'_>, fail| fill_blocks(s, &[0, 1], || Some(1), |_, _, _| {}, |g, _| {
+        if fail && g == [1] { return Err("decode failed".into()); }
+        let mut cast = keys[g[0] as usize].clone();
+        cast.t_s += 0.25;
+        Ok(vec![Analysis { calibrated: true, casts: vec![cast] }])
+    });
+    assert_eq!(run(&mut trial, true).unwrap_err(), "decode failed");
+    assert_eq!(trial.get(0).unwrap().casts, [press(Q, 1.25)]);
+    assert_eq!(std::fs::read(&old.path).unwrap(), original);
+    let mut retry = open();
+    retry.begin_update().unwrap();
+    assert!(run(&mut retry, false).unwrap());
+    let mut updated = open();
+    assert!(!updated.outdated());
+    assert_eq!(updated.get(0).unwrap().casts, [press(Q, 1.25)]);
+    assert_eq!(updated.get(1).unwrap().casts, [press(W, 14.25)]);
+    assert!(updated.begin_update().is_err());
+}
+
+#[test]
+fn recasts_survive_restart_but_not_video_replacement() {
+    let dir = TestDir::new("combo", "casts");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let keys = [press(Q, 1.), press(Q, 14.), press(Q, 26.)];
+    let mut s = Snapshot::open_in(dir.path(), &clip, &keys, "LeeSin").unwrap();
+    let cast = LeagueInput { action: RecastQ, ..press(Q, 1.25) };
+    s.save(0, &Analysis { calibrated: true, casts: vec![cast.clone()] }).unwrap();
+    assert!(!std::fs::read_to_string(&s.path).unwrap().contains("Shift+Q"));
+    assert_eq!(Snapshot::open_in(dir.path(), &clip, &keys, "LeeSin").unwrap().get(0).unwrap().casts, [cast]);
+    std::fs::write(&clip, b"changed").unwrap();
+    assert!(Snapshot::open_in(dir.path(), &clip, &keys, "LeeSin").unwrap().get(0).is_none());
+}
+
+#[test]
+fn priority_resumes_interrupted_clip_first() {
+    let mut q = Queue::default();
+    for p in ["a", "b", "c"] { q.add(p, false); }
+    assert_eq!(q.next().as_deref(), Some("a"));
+    q.add("c", true); assert!(q.yield_to_priority());
+    assert_eq!((q.next().as_deref(), q.next().as_deref()), (Some("c"), Some("a")));
+}
+
+#[test]
+fn speed_change_replans_only_remaining_blocks() {
+    let dir = TestDir::new("combo", "casts");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let keys = [press(Q, 1.), press(Q, 14.), press(Q, 26.)];
+    let (workers, seen) = (std::cell::Cell::new(1), Mutex::new(Vec::new()));
+    let mut saved = Snapshot::open_in(dir.path(), &clip, &keys, "").unwrap();
+    assert!(fill_blocks(&mut saved, &[0, 1, 2], || Some(workers.get()), |_, d, _| if d == 1 { workers.set(2); }, |g, _| {
+        seen.lock().unwrap().push(g.to_vec()); Ok(vec![Analysis::default(); g.len()])
+    }).unwrap());
+    let seen = seen.lock().unwrap();
+    assert!(seen.first() == Some(&vec![0]) && seen.last() == Some(&vec![1, 2]) && seen.iter().filter(|g| g.contains(&0)).count() == 1);
+}
+
+#[test]
+fn interrupted_decode_never_writes_a_checkpoint() {
+    let dir = TestDir::new("combo", "casts");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let keys = [press(Q, 1.), press(Q, 14.), press(Q, 26.)];
+    let mut saved = Snapshot::open_in(dir.path(), &clip, &keys, "").unwrap();
+    let started = AtomicBool::new(false);
+    let complete = fill_blocks(
+        &mut saved, &[0],
+        || (!started.load(Ordering::SeqCst)).then_some(1),
+        |phase, _, _| assert_ne!(phase, "complete"),
+        |_, stop| {
+            started.store(true, Ordering::SeqCst);
+            let start = Instant::now();
+            while !stop.load(Ordering::Relaxed) {
+                assert!(start.elapsed() < Duration::from_secs(3));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err("interrupted".into())
+        },
+    ).unwrap();
+    assert!(!complete && !saved.path.exists());
+}
+
+#[test]
+fn shield_confirmation_can_cross_the_end_of_a_block() {
+    let p = Profile::champion("Tahm Kench");
+    let (limit, _) = frame_limits(11., 24., &[press(E, 23.8)], p);
+    assert!(limit > 16 * FPS);
+    assert_eq!(frame_limits(11., 24., &[press(W, 14.)], p), (3 * FPS + FPS / 2 + FPS / 3 + 3, 13 * FPS + 2));
+}
+
+#[test]
+fn idle_tail_includes_delayed_cast() {
+    assert_eq!(frame_limits(8., 24., &[press(W, 14.)], Profile::champion("LeeSin")), (6 * FPS + FPS / 2 + 3, 16 * FPS + 2));
+}
+
+#[test]
+fn partial_frame_is_an_error() {
+    assert!(read_frames(&[0; 32][..], &[], 1, Profile::default()).is_err());
+}
+
+#[test]
+fn empty_blocks_skip_the_decoder() {
+    assert!(Scan::new(Path::new("absent.mp4"), &[], Profile::default()).analyze(2).unwrap().casts.is_empty());
+}
+
+#[test]
+#[ignore = "compare cold analysis with a prepared CLIPLINE_TEST_LEAGUE_VIDEO"]
+fn benchmark_local_combo() {
+    clipline_capture::ffmpeg::set_candidate_check(crate::ffmpeg_runtime::candidate_allowed);
+    let path = PathBuf::from(std::env::var_os("CLIPLINE_TEST_LEAGUE_VIDEO").unwrap()).canonicalize().unwrap();
+    let (inputs, champion) = read_inputs(&path).unwrap();
+    let profile = Profile::champion(&champion);
+    let (saved, blocks, scan) = (Snapshot::open(&path, &inputs, &champion).unwrap(), candidates(&inputs, profile), Scan::new(&path, &inputs, profile));
+    let dir = TestDir::new("combo", "benchmark");
+    let mut trial = Snapshot::open_in(dir.path(), &path, &inputs, &champion).unwrap();
+    let workers = std::env::var("CLIPLINE_TEST_DECODERS").map(|n| n.parse::<usize>().unwrap()).unwrap_or(1);
+    let start = Instant::now();
+    fill_blocks(&mut trial, &blocks, || Some(workers), |_, _, _| {}, |g, stop| scan.group(g, Some(stop))).unwrap();
+    let mut count = 0;
+    for &b in &blocks {
+        let (got, exp) = (trial.get(b).unwrap(), saved.get(b).expect("prepare first"));
+        assert_eq!((got.calibrated, got.casts.len()), (exp.calibrated, exp.casts.len()), "block {b}");
+        for (c, e) in got.casts.iter().zip(&exp.casts) { assert_eq!((c.action, &c.binding), (e.action, &e.binding)); assert!((c.t_s - e.t_s).abs() < 1e-6); }
+        count += got.casts.len();
+    }
+    println!("{} blocks, {count} casts in {:?}", blocks.len(), start.elapsed());
+}
