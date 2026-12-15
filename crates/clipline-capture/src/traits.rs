@@ -48,6 +48,10 @@ impl CaptureError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum EncodeError {
+    /// The live encoder stopped accepting frames. Final drain errors are
+    /// separate and must never cause a recorder restart.
+    #[error("encoder failed: timed out waiting for the next input request")]
+    InputTimeout,
     #[error("encoder failed: {0}")]
     Backend(String),
 }

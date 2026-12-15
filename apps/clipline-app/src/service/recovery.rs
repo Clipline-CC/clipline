@@ -1,0 +1,242 @@
+//! Bounded restarts on the same recorder thread and command channel.
+use super::*;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Attempt {
+    resizes: u32,
+    timeouts: u8,
+    excluded: Option<EncoderCandidate>,
+}
+
+impl Attempt {
+    pub(super) fn first(self) -> bool {
+        self.resizes == 0 && self.timeouts == 0
+    }
+
+    pub(super) fn allow_resize(self) -> bool {
+        // A startup resize discards footage. Never do that to a resumed session.
+        self.timeouts == 0 && self.resizes < startup_resize::MAX_STARTUP_RESTARTS
+    }
+
+    pub(super) fn accepts(self, candidate: EncoderCandidate) -> bool {
+        self.excluded != Some(candidate)
+    }
+}
+
+pub(super) fn record_until_stopped(
+    mut opts: ServiceOptions,
+    events: &Sender<Event>,
+    commands: &Receiver<Cmd>,
+    mut record: impl FnMut(ServiceOptions, Attempt) -> Result<RunEnd, String>,
+) -> Result<(), String> {
+    let mut attempt = Attempt::default();
+    loop {
+        let resume_full = match record(opts.clone(), attempt)? {
+            RunEnd::Stopped => return Ok(()),
+            RunEnd::StartupResize { full_session } => {
+                attempt.resizes += 1;
+                full_session
+            }
+            RunEnd::InputTimeout {
+                active,
+                mut full_session,
+            } => {
+                // Finalizing the old file can take seconds. Do not reopen a
+                // stopped source or attach old commands to the new timeline.
+                loop {
+                    match commands.try_recv() {
+                        Ok(Cmd::Stop { announce }) => {
+                            if announce {
+                                send_stopped(events);
+                            }
+                            return Ok(());
+                        }
+                        Ok(Cmd::StartFullSession) => full_session = true,
+                        Ok(Cmd::StopFullSession) => full_session = false,
+                        Ok(Cmd::Save | Cmd::Bookmark { .. }) => warn_user(
+                            events,
+                            "Could not save while the video encoder was restarting.".into(),
+                        ),
+                        Err(TryRecvError::Disconnected) => return Ok(()),
+                        Err(TryRecvError::Empty) => break,
+                    }
+                }
+                attempt.timeouts += 1;
+                let action = match attempt.timeouts {
+                    1 => "Restarting recording",
+                    2 => {
+                        attempt.excluded = Some(active);
+                        "Trying another encoder"
+                    }
+                    _ => {
+                        return Err(
+                            "Recording stopped after the video encoder repeatedly timed out."
+                                .into(),
+                        );
+                    }
+                };
+                let detail = if full_session {
+                    "The replay buffer will reset and recording will continue in a new file."
+                } else {
+                    "The replay buffer will reset."
+                };
+                warn_user(
+                    events,
+                    format!("Video encoder timed out. {action}. {detail}"),
+                );
+                full_session
+            }
+        };
+        opts.recover_abandoned_recordings = false;
+        opts.recording_mode = if resume_full {
+            RecordingMode::FullSession
+        } else {
+            RecordingMode::ReplaysOnly
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AMD: EncoderCandidate = EncoderCandidate {
+        api: EncoderApi::Mft,
+        backend: EncoderBackend::Amf,
+        codec: Codec::H264,
+    };
+
+    #[test]
+    fn stop_during_finalization_cancels_recovery() {
+        let (tx, rx) = mpsc::channel();
+        let (send, commands) = mpsc::channel();
+        record_until_stopped(ServiceOptions::default(), &tx, &commands, |_, attempt| {
+            assert!(attempt.first());
+            send.send(Cmd::Stop { announce: true }).unwrap();
+            Ok(RunEnd::InputTimeout {
+                active: AMD,
+                full_session: true,
+            })
+        })
+        .unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Event::Status {
+                recording: false,
+                ..
+            })
+        ));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn stopping_full_session_during_recovery_resumes_only_replays() {
+        let (tx, _rx) = mpsc::channel();
+        let (send, commands) = mpsc::channel();
+        record_until_stopped(
+            ServiceOptions::default(),
+            &tx,
+            &commands,
+            |opts, attempt| {
+                if attempt.first() {
+                    send.send(Cmd::StopFullSession).unwrap();
+                    return Ok(RunEnd::InputTimeout {
+                        active: AMD,
+                        full_session: true,
+                    });
+                }
+                assert_eq!(opts.recording_mode, RecordingMode::ReplaysOnly);
+                Ok(RunEnd::Stopped)
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn input_timeout_retries_then_skips_only_the_failed_api() {
+        let (tx, rx) = mpsc::channel();
+        let mut attempts = 0;
+        let (_send, commands) = mpsc::channel();
+        record_until_stopped(
+            ServiceOptions::default(),
+            &tx,
+            &commands,
+            |opts, attempt| {
+                attempts += 1;
+                if attempts > 1 {
+                    assert!(!opts.recover_abandoned_recordings);
+                    assert!(!attempt.allow_resize());
+                }
+                match attempts {
+                    1 => Ok(RunEnd::InputTimeout {
+                        active: AMD,
+                        full_session: true,
+                    }),
+                    2 => {
+                        assert_eq!(opts.recording_mode, RecordingMode::FullSession);
+                        assert!(attempt.accepts(AMD));
+                        Ok(RunEnd::InputTimeout {
+                            active: AMD,
+                            full_session: false,
+                        })
+                    }
+                    3 => {
+                        assert_eq!(opts.recording_mode, RecordingMode::ReplaysOnly);
+                        assert!(!attempt.accepts(AMD));
+                        assert!(attempt.accepts(EncoderCandidate {
+                            api: EncoderApi::Ffmpeg,
+                            ..AMD
+                        }));
+                        Ok(RunEnd::Stopped)
+                    }
+                    _ => panic!("restarted after stop"),
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(attempts, 3);
+        assert!(!rx.try_iter().any(|e| matches!(
+            e,
+            Event::Status {
+                recording: false,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn repeated_timeouts_are_bounded_even_after_a_resize() {
+        let (tx, _rx) = mpsc::channel();
+        let mut attempts = 0;
+        let (_send, commands) = mpsc::channel();
+        let err = record_until_stopped(ServiceOptions::default(), &tx, &commands, |_, _| {
+            attempts += 1;
+            assert!(attempts <= 4);
+            if attempts == 1 {
+                return Ok(RunEnd::StartupResize {
+                    full_session: false,
+                });
+            }
+            Ok(RunEnd::InputTimeout {
+                active: AMD,
+                full_session: false,
+            })
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 4);
+        assert!(err.contains("timed out"));
+    }
+
+    #[test]
+    fn other_failures_never_restart_the_recorder() {
+        let (tx, _rx) = mpsc::channel();
+        let mut attempts = 0;
+        let (_send, commands) = mpsc::channel();
+        let result = record_until_stopped(ServiceOptions::default(), &tx, &commands, |_, _| {
+            attempts += 1;
+            Err("finish failed".into())
+        });
+        assert_eq!(result, Err("finish failed".into()));
+        assert_eq!(attempts, 1);
+    }
+}

@@ -15,7 +15,7 @@ use clipline_capture::probe::{
     EncoderPreference,
 };
 use clipline_capture::traits::{
-    AudioSource, CaptureEngine, CaptureError, Encoder, Frame, FrameData,
+    AudioSource, CaptureEngine, CaptureError, EncodeError, Encoder, Frame, FrameData,
 };
 use clipline_capture::windows::nv12::CropRect;
 use clipline_capture::windows::wasapi::WasapiChannelMode;
@@ -60,6 +60,8 @@ mod config;
 mod encoders;
 #[path = "service/replay.rs"]
 mod replay;
+#[path = "service/recovery.rs"]
+mod recovery;
 #[path = "service/session.rs"]
 mod session;
 #[path = "service/startup_resize.rs"]
@@ -343,10 +345,8 @@ pub(crate) fn spawn(opts: ServiceOptions) -> Result<SpawnedRecorder, String> {
         .name("clipline-recorder".into())
         .spawn(move || {
             let _completion = guard;
-            let mut opts = opts;
-            let mut restarts = 0;
             // Plugin session & off-loop save finalizer live OUTSIDE the
-            // StartupResize restart loop so the worker process, committed JS
+            // recorder restart loop so the worker process, committed JS
             // state, open intervals, and pending saves survive startup resizes
             // and finish cleanly before `RecorderCompletion` resolves.
             let plugin_controller = opts.active_game.as_ref().and_then(|game| {
@@ -366,38 +366,12 @@ pub(crate) fn spawn(opts: ServiceOptions) -> Result<SpawnedRecorder, String> {
             });
             let mut save_finalizer = crate::plugin_driver::SaveFinalizer::spawn();
 
-            loop {
-                let can_restart = restarts < startup_resize::MAX_STARTUP_RESTARTS;
-                let first_run = restarts == 0;
-                match run(
-                    opts.clone(),
-                    &cmd_rx,
-                    &event_tx,
-                    can_restart,
-                    first_run,
-                    plugin_controller.as_ref(),
-                    &save_finalizer,
-                ) {
-                    Ok(RunEnd::Stopped) => break,
-                    Ok(RunEnd::StartupResize { full_session }) => {
-                        restarts += 1;
-                        // Recovery already ran for this process; a restart
-                        // must never treat its own files as abandoned.
-                        opts.recover_abandoned_recordings = false;
-                        // Keep a full session the user started or stopped
-                        // during startup in the state they left it.
-                        opts.recording_mode = if full_session {
-                            RecordingMode::FullSession
-                        } else {
-                            RecordingMode::ReplaysOnly
-                        };
-                    }
-                    Err(e) => {
-                        let _ = event_tx.send(Event::Error { message: e });
-                        send_stopped(&event_tx);
-                        break;
-                    }
-                }
+            let result = recovery::record_until_stopped(opts, &event_tx, &cmd_rx, |opts, attempt| {
+                run(opts, &cmd_rx, &event_tx, attempt, plugin_controller.as_ref(), &save_finalizer)
+            });
+            if let Err(message) = result {
+                let _ = event_tx.send(Event::Error { message });
+                send_stopped(&event_tx);
             }
 
             // Close ingress and give the driver a bounded drain before waiting
@@ -422,18 +396,18 @@ enum RunEnd {
     /// The source resized during startup: record again at the new size,
     /// with a full session if one was running.
     StartupResize { full_session: bool },
+    InputTimeout { active: EncoderCandidate, full_session: bool },
 }
 
 fn run(
     mut opts: ServiceOptions,
     cmd_rx: &Receiver<Cmd>,
     events: &Sender<Event>,
-    can_restart: bool,
-    // False for a startup-resize restart: its setup warnings were shown once.
-    announce_setup: bool,
+    attempt: recovery::Attempt,
     plugin_controller: Option<&crate::plugin_driver::PluginSessionController>,
     save_finalizer: &crate::plugin_driver::SaveFinalizer,
 ) -> Result<RunEnd, String> {
+    let announce_setup = attempt.first();
     let (clips_dir, fell_back) = clips_dir_resolved(&opts.media_dir, default_clips_dir)?;
     let _ = events.send(Event::MediaRootResolved {
         path: clips_dir.display().to_string(),
@@ -520,7 +494,7 @@ fn run(
         opts.output_resolution_bounds,
     );
 
-    let (mut encoder, active) = build_encoder(&device, &opts, in_w, in_h, enc_w, enc_h, events)?;
+    let (mut encoder, active) = build_encoder(&device, &opts, in_w, in_h, enc_w, enc_h, events, attempt)?;
     encoder
         .set_video_fit(video_fit)
         .map_err(|e| format!("init: {e}"))?;
@@ -532,7 +506,7 @@ fn run(
     let mut startup_resize = startup_resize::StartupResizeWatch::new(
         (in_w, in_h),
         Instant::now(),
-        can_restart && video_fit == VideoFit::Stretch,
+        attempt.allow_resize() && video_fit == VideoFit::Stretch,
     );
     // `encoder_label` intentionally shows only backend and codec, so an MFT and
     // an FFmpeg path render identically ("AMD AMF · H.264"). Log the API too:
@@ -596,7 +570,7 @@ fn run(
         combo.as_ref().map(|c| c.status),
     );
 
-    loop {
+    let timed_out = loop {
         let mut resized_to = None;
         let step = rec.step_with_frame(|frame| {
             if !startup_resize.is_armed() {
@@ -612,11 +586,22 @@ fn run(
         // Restart only after this iteration's commands: a Save, Stop or
         // full-session change queued meanwhile applies to this recording.
         let restart_at = resized_to;
-        match step {
-            Ok(true) => {}
-            Ok(false) => break,
+        let input_timeout = match step {
+            Ok(true) => false,
+            Ok(false) => break false,
             // Idle screen: WGC delivers nothing — keep serving commands.
-            Err(PipelineError::Capture(CaptureError::Timeout(_))) => {}
+            Err(PipelineError::Capture(CaptureError::Timeout(_))) => false,
+            Err(PipelineError::Encode(EncodeError::InputTimeout)) => {
+                tracing::warn!(
+                    event = "recorder_encoder_timeout",
+                    api = ?active.api, backend = ?active.backend, codec = ?active.codec,
+                    capture = capture_backend_status(), width = enc_w, height = enc_h,
+                    fps = opts.fps, elapsed_s = recording_t0.elapsed().as_secs(),
+                    full_session = full_session.is_some(),
+                    device_error = ?d3d11::device_removed_reason(&device),
+                );
+                true
+            }
             Err(e) => {
                 let primary = format!("recording: {e}");
                 return Err(finalize_runtime_failure(primary, || {
@@ -635,7 +620,7 @@ fn run(
                     )
                 }));
             }
-        }
+        };
 
         // Cap per-tick poller/plugin message draining so telemetry bursts can
         // never stall video capture.
@@ -1067,6 +1052,11 @@ fn run(
             }
         }
 
+        // Honor queued saves, stop and mode changes on the original timeline.
+        // A simultaneous resize must never discard a timed-out session.
+        if input_timeout {
+            break true;
+        }
         if let Some((width, height)) = restart_at {
             tracing::info!(
                 event = "recording_restarted_for_startup_resize",
@@ -1081,7 +1071,8 @@ fn run(
                 full_session: full_session_running,
             });
         }
-    }
+    };
+    let resume_full = full_session.is_some();
     if let Some(err) = shutdown_recorder(
         &mut rec,
         &mut full_session,
@@ -1096,6 +1087,9 @@ fn run(
         },
     ) {
         return Err(err);
+    }
+    if timed_out {
+        return Ok(RunEnd::InputTimeout { active, full_session: resume_full });
     }
     send_stopped(events);
     Ok(RunEnd::Stopped)

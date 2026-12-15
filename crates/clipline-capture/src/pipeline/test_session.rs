@@ -10,6 +10,43 @@ use super::recorder::Recorder;
 use super::session::{FullSessionTarget, SyncWriteSeek, try_reserve_queue_bytes, write_full_session_segment};
 
     #[test]
+    fn input_timeout_preserves_completed_output_in_session_and_replay() {
+        use crate::traits::{EncodeError, EncodedPacket, Frame};
+
+        struct Stalled(OneFrameLatency);
+        impl Encoder for Stalled {
+            fn encode(&mut self, frame: &Frame) -> Result<Vec<EncodedPacket>, EncodeError> {
+                if frame.pts_s >= 1.5 {
+                    return Err(EncodeError::InputTimeout);
+                }
+                self.0.encode(frame)
+            }
+
+            fn track_config(&self) -> clipline_mp4::VideoTrackConfig {
+                self.0.track_config()
+            }
+
+            fn finish(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
+                self.0.finish()
+            }
+        }
+
+        let encoder = Stalled(OneFrameLatency { inner: MockEncoder::new(30, 30), held: None });
+        let mut rec = Recorder::new(MockCapture::new(60, 30), encoder, usize::MAX);
+        rec.start_full_session(io::Cursor::new(Vec::new())).unwrap();
+        assert!(matches!(
+            rec.run_to_end(),
+            Err(crate::PipelineError::Encode(EncodeError::InputTimeout))
+        ));
+        rec.finish_stream().unwrap();
+        let summary = rec.finish_full_session().unwrap().unwrap();
+        assert!((summary.duration_s - 1.5).abs() < 1e-6);
+        let (replay, _) = rec.save_replay(io::Cursor::new(Vec::new()), 30.0, None).unwrap();
+        let duration = clipline_mp4::walker::movie_duration_s(replay.get_ref()).unwrap();
+        assert!((duration - summary.duration_s).abs() < 1e-3);
+    }
+
+    #[test]
     fn stopping_a_live_session_keeps_the_unsealed_tail_in_both_outputs() {
         let dir = TestDir::new("clipline-pipeline", "live-stop");
         let path = dir.path().join("session.mp4");

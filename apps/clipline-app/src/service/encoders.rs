@@ -183,6 +183,7 @@ pub(super) fn build_encoder(
     enc_w: u32,
     enc_h: u32,
     events: &Sender<Event>,
+    attempt: recovery::Attempt,
 ) -> Result<(Box<dyn Encoder>, EncoderCandidate), String> {
     let preference = opts.video_encoder.preference();
     let vendors = ffmpeg::adapter_vendors();
@@ -199,6 +200,7 @@ pub(super) fn build_encoder(
                 .clone()
         },
     )
+    .filter(|candidate| attempt.accepts(*candidate))
     .peekable();
     if candidates.peek().is_none() {
         return Err("init: no usable video encoder found on this system".into());
