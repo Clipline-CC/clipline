@@ -4,6 +4,13 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-14) Nightly 1.1.5 published
+
+- [Nightly 1.1.5](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped December 14 at 9:46 PM Eastern (December 15, 02:46 UTC). It includes the combo and viewer changes in #413. Stable remains at 1.1.2.
+- Both `nightly-v1.1.5` and the rolling tag pointed to `d43f8387040449648172ff85309d9c630a3f8e25` (#414). GitHub reported a tag creation rule bypass on the normal version tag push.
+- [Run 49444519948](https://github.com/Clipline-CC/clipline/actions/runs/49444519948) passed after Dain approved signing. Both installation checks passed. All seven public downloads matched the signed build. Both timestamped Authenticode signatures and updater manifests verified, and the updater signatures rejected altered bytes.
+- WebView2 159.0.4402.55 was rechecked and remains due for review January 13, 2027. All three Opus samples played through the final frame in the isolated runtime. The app probe enabled H.264 and AV1.
+
 ## Checkpoint (2026-12-14) Opt-in combo updates
 
 - The viewer's **Combo** checkbox controls both playback and burn-in for **Create clip** and **Add to group** in Trim. Unchecked trims keep editable inputs. Ranges without detected casts skip rendering. Play exports stay unchanged.
