@@ -4918,12 +4918,12 @@ fn timeline_view_and_trim_controls_are_wired() {
     );
     assert!(
         timeline_preference.contains("$(\"trim-mode-label\")")
-            && timeline_preference.contains("textContent = simpleTrimMode ? \"Done\" : \"Trim\"")
+            && timeline_preference.contains("textContent = simpleTrimMode ? \"Close\" : \"Trim\"")
             && timeline_preference
-                .contains("toggle.title = simpleTrimMode ? \"Done trimming (Esc)\" : \"Trim this clip (I / O)\"")
+                .contains("toggle.title = simpleTrimMode ? \"Close trim mode (Esc)\" : \"Trim this clip (I / O)\"")
             && timeline_preference
-                .contains("setAttribute(\"aria-label\", simpleTrimMode ? \"Done trimming\" : \"Trim\")"),
-        "the scissors toggle must read Done in trim mode and Trim when idle"
+                .contains("setAttribute(\"aria-label\", simpleTrimMode ? \"Close trim mode\" : \"Trim\")"),
+        "the scissors toggle must read Close in trim mode and Trim when idle"
     );
     assert!(
         css.contains(".deck:not(.simple-trim-active) #export-clip")

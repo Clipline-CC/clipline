@@ -140,10 +140,10 @@ function applyTimelineEditorPreference({ paint = true } = {}) {
   toggle.hidden = group;
   toggle.classList.toggle("active", simpleTrimMode);
   toggle.setAttribute("aria-pressed", String(simpleTrimMode));
-  toggle.title = simpleTrimMode ? "Done trimming (Esc)" : "Trim this clip (I / O)";
-  toggle.setAttribute("aria-label", simpleTrimMode ? "Done trimming" : "Trim");
+  toggle.title = simpleTrimMode ? "Close trim mode (Esc)" : "Trim this clip (I / O)";
+  toggle.setAttribute("aria-label", simpleTrimMode ? "Close trim mode" : "Trim");
   const trimLabel = $("trim-mode-label");
-  if (trimLabel) trimLabel.textContent = simpleTrimMode ? "Done" : "Trim";
+  if (trimLabel) trimLabel.textContent = simpleTrimMode ? "Close" : "Trim";
 
   $("timeline").title = simpleTrimMode
     ? "Drag the handles to trim · drag the selection to slide · click to seek"
@@ -157,7 +157,7 @@ function timelineZoomEnabled() {
   return simpleTrimMode || Boolean(activeGroup());
 }
 
-// The in/out the user last had open for this clip. Leaving Trim mode (Esc, Done)
+// The in/out the user last had open for this clip. Leaving Trim mode (Esc, Close)
 // must not throw the selection away; the next entry brings it back.
 var rememberedTrim = null;
 
