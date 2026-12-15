@@ -78,9 +78,9 @@ pub(crate) fn export_clip_file(
             let actions = casts::for_trim(&source, info.aligned_start_s, info.aligned_end_s)?;
             if !actions.is_empty() {
                 combo_export::burn(&tmp, &actions, tiles, corner)?;
-            }
-            if let Some(m) = &mut markers {
-                m.league_inputs.clear();
+                if let Some(m) = &mut markers {
+                    m.league_inputs.clear();
+                }
             }
         }
         Ok::<_, String>(markers.filter(has_marker_sidecar_content))
@@ -348,13 +348,22 @@ mod tests {
     }
 
     #[test]
-    fn combo_trim_without_casts_saves_without_rendering() {
+    fn combo_trim_without_casts_preserves_inputs_without_rendering() {
         let dir = TestDir::new("clipline-library", "combo-trim");
         let source = dir.path().join("input.mp4");
         let bytes = video_only_mp4();
         std::fs::write(&source, &bytes).unwrap();
+        // A carried input is inside the strip's two-second window but too
+        // early to nominate a new cast in this video's first block.
+        let mut log = clipline_events::MarkerLog::new();
+        log.push_league_input(1., clipline_events::LeagueAction::Q);
+        let markers = crop_markers(&log.clip_markers(0., 3.), 2., 3.);
+        assert_eq!(markers.league_inputs[0].t_s, -1.);
+        write_marker_sidecar_atomically(&source, &markers).unwrap();
         let export = export_clip_file(source.clone(), 0., 0.5, None, true, None, dir.path(), Some((HashMap::new(), Default::default()))).unwrap();
         assert!(Path::new(&export.path).is_file());
+        let saved = util::read_markers_checked(Path::new(&export.path)).unwrap().expect("editable inputs");
+        assert_eq!(saved.league_inputs, markers.league_inputs);
         assert_eq!(std::fs::read(&source).unwrap(), bytes);
     }
 
