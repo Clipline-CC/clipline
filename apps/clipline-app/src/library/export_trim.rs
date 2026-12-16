@@ -17,7 +17,12 @@ pub async fn export_clip<R: Runtime>(
     let combo = combo_tiles.map(|tiles| {
         let runtime = app.state::<crate::app::RuntimeState>();
         let inner = runtime.0.lock().unwrap_or_else(|e| e.into_inner());
-        (tiles, inner.settings.league.combo_corner)
+        let league = &inner.settings.league;
+        combo_export::Overlay {
+            tiles,
+            corner: league.combo_corner,
+            size_percent: league.combo_size_percent,
+        }
     });
     tauri::async_runtime::spawn_blocking(move || {
         let scope_root = clips_dir(&media_dir)?;
@@ -55,7 +60,7 @@ pub(crate) fn export_clip_file(
     include_markers: bool,
     group: Option<String>,
     media_root: &Path,
-    combo: Option<(crate::combo_frames::Tiles, crate::settings::league::ComboCorner)>,
+    combo: Option<combo_export::Overlay>,
 ) -> Result<ExportedClipInfo, String> {
     let tmp = unique_temp_export_path(&source)?;
     let info = match trim_keyframe_aligned_file(&source, &tmp, start_s, end_s) {
@@ -74,10 +79,10 @@ pub(crate) fn export_clip_file(
             info.aligned_end_s,
             include_markers,
         )?;
-        if let Some((tiles, corner)) = combo {
+        if let Some(overlay) = combo {
             let actions = casts::for_trim(&source, info.aligned_start_s, info.aligned_end_s)?;
             if !actions.is_empty() {
-                combo_export::burn(&tmp, &actions, tiles, corner)?;
+                combo_export::burn(&tmp, &actions, overlay)?;
                 if let Some(m) = &mut markers {
                     m.league_inputs.clear();
                 }
@@ -360,7 +365,8 @@ mod tests {
         let markers = crop_markers(&log.clip_markers(0., 3.), 2., 3.);
         assert_eq!(markers.league_inputs[0].t_s, -1.);
         write_marker_sidecar_atomically(&source, &markers).unwrap();
-        let export = export_clip_file(source.clone(), 0., 0.5, None, true, None, dir.path(), Some((HashMap::new(), Default::default()))).unwrap();
+        let overlay = combo_export::Overlay { tiles: HashMap::new(), corner: Default::default(), size_percent: 100 };
+        let export = export_clip_file(source.clone(), 0., 0.5, None, true, None, dir.path(), Some(overlay)).unwrap();
         assert!(Path::new(&export.path).is_file());
         let saved = util::read_markers_checked(Path::new(&export.path)).unwrap().expect("editable inputs");
         assert_eq!(saved.league_inputs, markers.league_inputs);
