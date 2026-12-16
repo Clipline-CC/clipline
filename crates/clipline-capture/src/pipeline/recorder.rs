@@ -157,7 +157,17 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         };
         observe(&frame);
         self.poll_audio_until(frame.pts_s)?;
-        for pkt in self.encoder.encode(&frame)? {
+        let packets = match self.encoder.encode(&frame) {
+            Ok(packets) => packets,
+            Err(EncodeError::InputTimeout) => {
+                // The service can save a replay before shutdown. Include output
+                // collected while waiting for input, but never count this frame.
+                self.drain_encoder()?;
+                return Err(EncodeError::InputTimeout.into());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        for pkt in packets {
             self.push_encoded_packet(pkt)?;
         }
         self.last_input_pts_s = Some(frame.pts_s);
@@ -165,12 +175,17 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         Ok(true)
     }
 
-    /// End of stream: drain the encoder, drain audio to the final GOP's
-    /// end, seal the trailing partial GOP.
-    pub fn finish_stream(&mut self) -> Result<(), PipelineError> {
+    fn drain_encoder(&mut self) -> Result<(), PipelineError> {
         for pkt in self.encoder.finish()? {
             self.push_encoded_packet(pkt)?;
         }
+        Ok(())
+    }
+
+    /// End of stream: drain the encoder, drain audio to the final GOP's
+    /// end, seal the trailing partial GOP.
+    pub fn finish_stream(&mut self) -> Result<(), PipelineError> {
+        self.drain_encoder()?;
         self.last_input_pts_s = None;
         if self.pending.is_empty()
             && self.video_start_pts_s.is_none()

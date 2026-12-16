@@ -38,6 +38,10 @@ use super::session::{FullSessionTarget, SyncWriteSeek, try_reserve_queue_bytes, 
             rec.run_to_end(),
             Err(crate::PipelineError::Encode(EncodeError::InputTimeout))
         ));
+        // The recorder services Save Replay before shutting down this stream.
+        let (queued, _) = rec.save_replay(io::Cursor::new(Vec::new()), 30.0, None).unwrap();
+        let queued_s = clipline_mp4::walker::movie_duration_s(queued.get_ref()).unwrap();
+        assert!((queued_s - 1.5).abs() < 1e-3, "saved {queued_s}s before shutdown");
         rec.finish_stream().unwrap();
         let summary = rec.finish_full_session().unwrap().unwrap();
         assert!((summary.duration_s - 1.5).abs() < 1e-6);
