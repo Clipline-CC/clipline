@@ -99,6 +99,9 @@ pub struct CloudSettings {
     pub public_url: Option<String>,
     #[serde(default)]
     pub connected_user_id: Option<String>,
+    /// Fingerprint of the server and user that own retained uploads while signed out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disconnected_upload_owner: Option<String>,
     #[serde(default)]
     pub connected_username: Option<String>,
     #[serde(default)]
@@ -123,6 +126,7 @@ impl Default for CloudSettings {
             host_url: String::new(),
             public_url: None,
             connected_user_id: None,
+            disconnected_upload_owner: None,
             connected_username: None,
             connected_display_name: None,
             credential_target: None,
