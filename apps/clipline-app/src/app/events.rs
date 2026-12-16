@@ -131,6 +131,26 @@ impl RuntimeState {
     }
 }
 
+// Tray-only capture has no webview. Keep WinRT on the UI thread and never
+// open a window over the game.
+fn notify_background<R: Runtime>(handle: &AppHandle<R>, title: &'static str, message: String) {
+    let app = handle.clone();
+    if let Err(error) = handle.run_on_main_thread(move || {
+        if app.get_webview_window(MAIN_WINDOW_LABEL)
+            .is_some_and(|window| window.is_focused().unwrap_or(false))
+        {
+            return;
+        }
+        if let Err(error) = crate::windows::encoder_alert::show(
+            &app.config().identifier, title, &message,
+        ) {
+            tracing::warn!(event = "encoder_notification_failed", %error);
+        }
+    }) {
+        tracing::warn!(event = "encoder_notification_dispatch_failed", %error);
+    }
+}
+
 pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<Event>, generation: u64) {
     std::thread::spawn(move || {
         let mut was_recording = false;
@@ -196,6 +216,11 @@ pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<E
                 Event::StorageQuotaFull { .. } => handle.emit("storage-quota-full", &event),
                 Event::BookmarkAdded { .. } => handle.emit("bookmark-added", &event),
                 Event::LibraryChanged => handle.emit("library-changed", ()),
+                Event::EncoderTimeout { title, message } => {
+                    tracing::warn!(event = "encoder_timeout_alert", %message);
+                    notify_background(&handle, title, message.clone());
+                    handle.emit("encoder-timeout", &event)
+                }
                 Event::Error { message } => handle.emit("error", message.clone()),
             };
             if let Event::BookmarkAdded { .. } = &event {

@@ -74,7 +74,7 @@ function player() {
   vm.runInNewContext(scripts, env);
   return {
     $, requests, exports, positions, video: env.video, mode: $("show-combo"), core: env.core,
-    corner: v => env.combo.setCorner(v),
+    display: (corner, percent) => env.combo.setDisplay(corner, percent),
     visible: () => $("combo-strip").hidden ? [] : [...drawn],
     open(c, t = 0) { time = t; env.currentClip = c; env.combo.open(c); },
     seek(t) { time = t; env.combo.paint(t); },
@@ -85,6 +85,26 @@ function player() {
   };
 }
 
+test("resizing a paused combo preserves the corner and reuses saved casts", () => {
+  const p = player(), clip = local([press(1)]);
+  Object.assign(p.video, {videoWidth: 1600, videoHeight: 900, clientWidth: 800, clientHeight: 600});
+  p.open({path: clip.path, has_combo: true}, 1.5);
+  p.update(clip, {0: {calibrated: true, casts: [press(1)]}});
+  const style = p.$("combo-strip").style;
+  assert.equal(style.width, "272px");
+  for (const percent of [50, 75, 100, 125]) {
+    p.display("bottom_right", percent);
+    assert.equal(parseFloat(style.width), 272 * percent / 100);
+    assert.equal(style.right, "9.6px");
+    assert.equal(style.bottom, "90.75px");
+    assert.deepEqual(p.visible(), ["Q"]);
+  }
+  Object.assign(p.video, {videoWidth: 3200, videoHeight: 800});
+  p.display("top_left", 75);
+  assert.equal(style.width, "108px"); // Height-limited ultrawide video.
+  assert.equal(p.requests.length, 0);
+});
+
 test("saved checkpoints render in all corners without decoding", async () => {
   const p = player();
   Object.assign(p.video, {videoWidth: 1600, videoHeight: 900, clientWidth: 800, clientHeight: 600});
@@ -92,7 +112,7 @@ test("saved checkpoints render in all corners without decoding", async () => {
   p.open({path: clip.path, has_combo: true}, 1.6);
   p.update(clip, {0: {calibrated: true, casts: [press(1), press(1.1, "w")]}, 5: {calibrated: true, casts: [press(61.1, "e")]}});
   for (const c of ["top_right", "bottom_right", "top_left", "bottom_left"]) {
-    p.corner(c);
+    p.display(c);
     const right = c.endsWith("right"), top = c.startsWith("top"), s = p.$("combo-strip").style;
     assert.equal(s[right ? "right" : "left"], "9.6px");
     assert.equal(s[top ? "top" : "bottom"], "90.75px");

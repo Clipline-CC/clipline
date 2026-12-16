@@ -9004,17 +9004,21 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
             $("game-plugin-settings-tabs").children[3].dispatch("click");
             const recording = document.querySelector('[data-league-mode-record="record_combo_inputs"]');
             const corner = document.querySelector('[data-combo-corner="top_right"]');
+            const size = document.querySelector('[data-combo-size-percent="75"]');
             const budget = document.querySelector('[data-combo-decoders="3"]');
             if (!recording.checked || !document.querySelector('[data-combo-corner="bottom_left"]').checked ||
+                !document.querySelector('[data-combo-size-percent="100"]').checked ||
                 !document.querySelector('[data-combo-decoders="1"]').checked) throw Error("combo defaults");
             recording.checked = false;
             recording.dispatch("change");
-            corner.checked = budget.checked = true;
+            corner.checked = budget.checked = size.checked = true;
             corner.dispatch("change");
+            size.dispatch("change");
             budget.dispatch("change");
             $("game-plugin-settings-tabs").children[0].dispatch("click");
             $("game-plugin-settings-tabs").children[3].dispatch("click");
             if (!document.querySelector('[data-combo-corner="top_right"]').checked ||
+                !document.querySelector('[data-combo-size-percent="75"]').checked || settingsDraft.league.combo_size_percent !== 75 ||
                 !document.querySelector('[data-combo-decoders="3"]').checked ||
                 document.querySelector('[data-league-mode-record="record_combo_inputs"]').checked ||
                 settingsDraft.league.combo_decoders !== 3 || settingsDraft.league.record_replay) throw Error("combo draft");

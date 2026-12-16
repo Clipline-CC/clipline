@@ -33,6 +33,7 @@ function defaultLeagueModeSettings() {
     record_combo_inputs: true,
     combo_overrides: {},
     combo_corner: "bottom_left",
+    combo_size_percent: 100,
     combo_decoders: 1,
   };
 }
@@ -284,7 +285,7 @@ function fillSettings(s) {
     },
   };
   leagueModeSettings = { ...league };
-  if (typeof LeagueCombo !== "undefined") LeagueCombo.setCorner(league.combo_corner);
+  if (typeof LeagueCombo !== "undefined") LeagueCombo.setDisplay(league.combo_corner, league.combo_size_percent);
   settingsDraft = cloneSettings(currentSettings);
   const display = primaryDisplay();
   regionState = s.capture_region ?? { display_id: null, x: 0, y: 0, width: 1920, height: 1080 };

@@ -20,6 +20,13 @@ pub struct MftH264Encoder {
     sps_pps: Option<(Vec<u8>, Vec<u8>)>,
     cfg: MftConfig,
     prev_pts_s: Option<f64>,
+    // On input timeout return already collected packets at finish, without
+    // waiting on another callback from the same stalled transform.
+    stalled_tail: Option<Vec<EncodedPacket>>,
+}
+
+fn next_input_deadline(start: Instant, progress: Instant) -> Instant {
+    (progress + MFT_EVENT_TIMEOUT).min(start + 2 * MFT_EVENT_TIMEOUT)
 }
 
 #[derive(Default)]
@@ -203,10 +210,7 @@ pub(crate) fn hardware_backend_can_encode(
         return false;
     };
     let encoded = probe_hardware_backend(device, backend);
-    let removed = !encoded && {
-        // SAFETY: The device is still held by a live COM reference.
-        unsafe { device.GetDeviceRemovedReason() }.is_err()
-    };
+    let removed = !encoded && crate::windows::d3d11::device_removed_reason(device).is_some();
     if removed {
         // A removed device cannot validate subsequent vendors.
         *shared_device = None;
@@ -439,6 +443,7 @@ impl MftH264Encoder {
             sps_pps,
             cfg,
             prev_pts_s: None,
+            stalled_tail: None,
         })
     }
 
@@ -488,7 +493,9 @@ impl MftH264Encoder {
 
     /// Pump pending events. If `block`, wait until a NeedInput credit is banked.
     fn pump(&mut self, packets: &mut Vec<EncodedPacket>, block: bool) -> Result<(), EncodeError> {
-        let deadline = block.then(|| Instant::now() + MFT_EVENT_TIMEOUT);
+        let start = Instant::now();
+        let mut deadline = block.then(|| start + MFT_EVENT_TIMEOUT);
+        let mut last_progress = start;
         loop {
             match self.events.next(deadline)? {
                 Some(MftEventKind::NeedInput) => {
@@ -497,7 +504,19 @@ impl MftH264Encoder {
                         return Ok(());
                     }
                 }
-                Some(MftEventKind::HaveOutput) => packets.extend(self.drain_one()?),
+                Some(MftEventKind::HaveOutput) => {
+                    packets.extend(self.drain_one()?);
+                    if block {
+                        // ProcessOutput is synchronous. Even if it consumed the
+                        // first wait, give the next subscription time to fire.
+                        last_progress = Instant::now();
+                        let limit = next_input_deadline(start, last_progress);
+                        if last_progress >= limit {
+                            break;
+                        }
+                        deadline = Some(limit);
+                    }
+                }
                 Some(MftEventKind::DrainComplete) => {
                     return Err(mft_unexpected_event_error(
                         METransformDrainComplete.0 as u32,
@@ -505,10 +524,18 @@ impl MftH264Encoder {
                 }
                 Some(MftEventKind::Other(ty)) => return Err(mft_unexpected_event_error(ty)),
                 Some(MftEventKind::Error) => unreachable!("callback converts MEError to Err"),
-                None if block => return Err(mft_event_timeout_error("an encoder event")),
+                None if block => break,
                 None => return Ok(()),
             }
         }
+        tracing::warn!(
+            event = "mft_input_timeout",
+            elapsed_ms = start.elapsed().as_millis() as u64,
+            idle_ms = last_progress.elapsed().as_millis() as u64,
+            packets = packets.len(),
+        );
+        self.stalled_tail = Some(std::mem::take(packets));
+        Err(EncodeError::InputTimeout)
     }
 }
 
@@ -517,6 +544,7 @@ impl Encoder for MftH264Encoder {
         let FrameData::Gpu(bgra) = &frame.data else {
             return Err(EncodeError::Backend("MFT encoder needs GPU frames".into()));
         };
+        let start = Instant::now();
         let nv12 = if self.pool_output {
             self.converter.convert(bgra)
         } else {
@@ -550,14 +578,26 @@ impl Encoder for MftH264Encoder {
         };
 
         let mut packets = Vec::new();
+        let prepared = Instant::now();
         while self.need_input_credits == 0 {
             self.pump(&mut packets, true)?;
         }
+        let ready = Instant::now();
         self.need_input_credits -= 1;
         // SAFETY: ProcessInput after a NeedInput event, per async MFT contract.
         unsafe { self.transform.ProcessInput(self.input_id, &sample, 0) }.map_err(backend)?;
+        let submitted = Instant::now();
         // Opportunistically collect whatever is already done.
         self.pump(&mut packets, false)?;
+        if start.elapsed() >= Duration::from_millis(500) {
+            tracing::warn!(
+                event = "mft_slow_frame",
+                prepare_ms = (prepared - start).as_millis() as u64,
+                wait_input_ms = (ready - prepared).as_millis() as u64,
+                submit_ms = (submitted - ready).as_millis() as u64,
+                output_ms = submitted.elapsed().as_millis() as u64,
+            );
+        }
         Ok(packets)
     }
 
@@ -578,6 +618,9 @@ impl Encoder for MftH264Encoder {
     }
 
     fn restart_gop(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
+        if self.stalled_tail.is_some() {
+            return self.finish();
+        }
         let packets = self.finish()?;
         self.need_input_credits = 0;
         common::restart_after_drain(&self.transform)?;
@@ -585,6 +628,9 @@ impl Encoder for MftH264Encoder {
     }
 
     fn finish(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
+        if let Some(tail) = &mut self.stalled_tail {
+            return Ok(std::mem::take(tail));
+        }
         // SAFETY: end-of-stream + drain message pair, then pump until
         // METransformDrainComplete.
         unsafe {
@@ -680,6 +726,16 @@ mod tests {
         fn GetShutdownStatus(&self) -> windows::core::Result<MFSHUTDOWN_STATUS> {
             Err(E_NOTIMPL.into())
         }
+    }
+
+    #[test]
+    fn draining_output_does_not_use_up_the_next_event_wait() {
+        let start = Instant::now();
+        let drained_at = start + MFT_EVENT_TIMEOUT;
+        let deadline = next_input_deadline(start, drained_at);
+        assert!(deadline > drained_at);
+        assert!(deadline <= start + 2 * MFT_EVENT_TIMEOUT);
+        assert_eq!(next_input_deadline(start, deadline), start + 2 * MFT_EVENT_TIMEOUT);
     }
 
     #[test]

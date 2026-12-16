@@ -435,7 +435,7 @@ impl RuntimeState {
         if generation != inner.recording_generation
             && matches!(
                 event,
-                Event::Status { .. } | Event::Error { .. } | Event::BookmarkAdded { .. }
+                Event::Status { .. } | Event::Error { .. } | Event::EncoderTimeout { .. } | Event::BookmarkAdded { .. }
             )
         {
             return false;
@@ -491,7 +491,7 @@ impl RuntimeState {
             Event::StorageQuotaFull { .. } => {}
             Event::BookmarkAdded { .. } => {}
             Event::LibraryChanged => {}
-            Event::Error { .. } => inner.recent_recorder_error = true,
+            Event::Error { .. } | Event::EncoderTimeout { .. } => inner.recent_recorder_error = true,
             Event::MediaRootResolved { .. } => {}
         }
     }

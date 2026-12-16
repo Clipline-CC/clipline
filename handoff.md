@@ -4,6 +4,14 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-15) Live encoder timeout recovery
+
+- Big Walk on Nightly 1.1.5 stopped recording twice after AMD H.264 MFT input timeouts. The same error was logged on 1.0.15 before VBR. Some shorter gaps coincided with high GPU 3D usage. The trigger for the long stalls remains unconfirmed.
+- The recorder now finalizes completed footage, rebuilds the replay buffer and continues an active full session in a new file. One retry is followed by one attempt excluding the stalled encoder candidate. Stop and quota still take precedence. The user's encoder preference is unchanged.
+- A dedicated `encoder-timeout` event bypasses the generic network timeout message. The in-app alert links to the encoder selector. When Clipline is in the background, Windows also receives a notification with the same recovery status and advice. Slow frames alone stay in diagnostics.
+- Replay saves queued at timeout include output already collected by the encoder. Saves and bookmarks requested while the replacement starts are rejected so they cannot capture a different timeline. Explicit encoder fallback keeps the recovery advice and settings shortcut.
+- On a repeat, compare `mft_slow_frame`, `mft_input_timeout`, `recorder_encoder_timeout` and `encoder_selected` in the local log. The UI label can stay the same when the API changes from MFT to FFmpeg. A hardware timeout under load still needs live validation.
+
 ## Checkpoint (2026-12-14) Nightly 1.1.5 published
 
 - [Nightly 1.1.5](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped December 14 at 9:46 PM Eastern (December 15, 02:46 UTC). It includes the combo and viewer changes in #413. Stable remains at 1.1.2.
@@ -123,7 +131,7 @@
 
 ## Checkpoint (2026-12-12) League combo strip
 
-- **League of Legends → Combo** configures combo input recording (defaults on, preserving saved opt-outs), display corner (`bottom_left` default), local background decoder preset (1–4, default Low/1), and optional per-action binding overrides (validated in Rust on save).
+- **League of Legends → Combo** configures combo input recording (defaults on, preserving saved opt-outs), display corner (`bottom_left` default), combo size (50%, 75%, 100% default, 125%), local background decoder preset (1–4, default Low/1), and optional per-action binding overrides (validated in Rust on save). Playback and new trims use the saved size without reanalyzing clips.
 - `clipline-lol::bindings` loads the newest valid `Config/PersistedSettings.json` or `Config/input.ini` (global + champion sections + manual overrides), and `league_combo.rs` + `windows/league_combo.rs` sample only resolved ability/summoner/usable-item/trinket controls at 4 ms while League has focus (best-effort chat filter, no attacks). Practice Tool dummy error objects on `items` deserialize as empty.
 - `league_combo/hud.rs` detects confirmed casts locally from the bottom HUD rail and cooldown transitions, including champion profiles for Neeko, Lee Sin (Q/W/E recasts + energy spend), Rakan (Q launch/heal, E dashes, R border), Kai'Sa (E buff + delayed confirm), Twitch (Q dim/camo), Gnar (Mega form + Wallop ordering), and Viktor (E aim lookback, R storm border). Scoped CommunityDragon allowlist in `image_proxy.rs` permits only the 6 Mega Gnar / Lee Sin recast sprites.
 - `library/casts.rs` provides on-demand preview, trim analysis, RAM cache, versioned atomic checkpoints in `%LOCALAPPDATA%/Clipline/combo-analysis` (bump `VERSION` when detection changes), and a background worker queue with priority preemption, active-game/full-session pausing, paired-block decoding when `combo_decoders > 1`, and title-bar progress.
