@@ -4,6 +4,14 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-16) Shared recast detection
+
+[Plan](docs/superpowers/plans/2026-12-16-recast-windows.md). The shared tracker in `hud/recast.rs` handles gold, green, muted timer, projectile timer and hit-gated cues. Each profile defines its follow-up interval, input freshness and decode pre-roll. The ability editor exposes these rules. Lee Sin still uses energy and alternate artwork. Existing results remain available until **Update combos**.
+
+- Vel'Koz Q uses a brief pale timer on launch. The full game went from 14 detections to 77 launches and 12 manual splits. Check 1:23.73 and 1:24.45. The short replay showed two launches and one split.
+- Thresh Q starts cooling down on throw. A gold border on hit opens the follow-up window. The detector kept 37 throws and 10 follow-ups and dropped a false second Q at 8:01.27 during stun. Flay's cooldown typically appeared 0.54–0.59 seconds after input. Buffered raised E from 4 to 25 detections.
+- Lissandra's 94 E events and all 235 events in 62 Rakan blocks matched the prior detector. Closely timed collisions and presses near automatic expiry remain ambiguous. These are HUD estimates.
+
 ## Checkpoint (2026-12-16) Lissandra E
 
 [Plan](docs/superpowers/plans/2026-12-16-lissandra-e.md). The Lissandra E preset detects the muted claw and short countdown at launch. A fresh E input followed by an early cooldown can confirm a teleport. The detector also accepts a direct transition from a saturated ready claw to a full cooldown, as seen at 9:11. Both stages use the E tile. The profile key changes only for Lissandra. Choose **Update combos** on older recordings.

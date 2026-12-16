@@ -407,6 +407,94 @@ fn duration_and_standard_can_share_a_frame_without_double_counting() {
 }
 
 #[test]
+fn flay_accepts_the_delayed_cooldown_but_not_an_old_tap() {
+    let profile = Profile::champion("Thresh");
+    let (ready, mut blue) = (rail(57), rail(57));
+    paint_slot(&mut blue, 57, 2, BLUE, None);
+    let phases = [(60, &ready[..]), (5, &blue)];
+    assert_eq!(run_phases(profile, 0, &[press(0.42, E)], &phases).casts, [press(1., E)]);
+    assert!(run_phases(profile, 0, &[press(0.1, E)], &phases).casts.is_empty());
+}
+
+#[test]
+fn plasma_fission_counts_the_launch_even_when_the_split_is_automatic() {
+    let profile = Profile::champion("Vel'Koz");
+    let (ready, mut timer, mut blue) = (rail(57), rail(57), rail(57));
+    paint_slot(&mut timer, 57, 0, [115, 132, 147], None);
+    paint_slot(&mut blue, 57, 0, BLUE, None);
+    // The launch can flash blue for two frames before the short timer.
+    let phases = [(28, &ready[..]), (2, &blue), (6, &timer), (45, &ready), (6, &blue)];
+    let keys = [press(0.15, Q), press(0.3, Q), press(1.3, Q)];
+    assert_eq!(run_phases(profile, 0, &keys, &phases).casts, [press(0.5, Q)]);
+}
+
+#[test]
+fn plasma_fission_needs_another_press_for_a_manual_split() {
+    let profile = Profile::champion("Vel'Koz");
+    let (ready, mut timer, mut blue) = (rail(57), rail(57), rail(57));
+    paint_slot(&mut timer, 57, 0, [115, 132, 147], None);
+    paint_slot(&mut blue, 57, 0, BLUE, None);
+    let phases = [(30, &ready[..]), (6, &timer), (24, &ready), (10, &blue)];
+    let keys = [press(0.15, Q), press(0.9, Q), press(0.97, Q)];
+    assert_eq!(run_phases(profile, 0, &keys, &phases).casts, [press(0.5, Q), press(1., Q)]);
+    assert_eq!(run_phases(profile, 0, &keys[..1], &phases).casts, [press(0.5, Q)]);
+    assert!(run_phases(profile, 0, &keys[1..], &phases).casts.is_empty());
+}
+
+#[test]
+fn plasma_fission_rejects_launch_spam_but_keeps_a_late_split() {
+    let profile = Profile::champion("Vel'Koz");
+    let (ready, mut timer, mut blue) = (rail(57), rail(57), rail(57));
+    paint_slot(&mut timer, 57, 0, [115, 132, 147], None);
+    paint_slot(&mut blue, 57, 0, BLUE, None);
+    for (delay, tap, split) in [(6, 0.51, false), (43, 1.22, true)] {
+        let keys = [press(0.15, Q), press(tap, Q)];
+        let phases = [(30, &ready[..]), (6, &timer), (delay, &ready), (6, &blue)];
+        let mut expected = vec![press(0.5, Q)];
+        if split { expected.push(press(79. / FPS as f64, Q)); }
+        assert_eq!(run_phases(profile, 0, &keys, &phases).casts, expected);
+    }
+}
+
+#[test]
+fn a_shared_rail_flash_cannot_launch_a_projectile() {
+    let (ready, mut flash) = (rail(57), rail(57));
+    for slot in [0, 1, 2, 3] { paint_slot(&mut flash, 57, slot, [115, 132, 147], None); }
+    let phases = [(30, &ready[..]), (6, &flash), (30, &ready)];
+    assert!(run_phases(Profile::champion("Vel'Koz"), 0, &[press(0.15, Q)], &phases).casts.is_empty());
+}
+
+#[test]
+fn death_sentence_needs_a_hit_before_the_follow_up_and_ignores_expiry() {
+    let profile = Profile::champion("Thresh");
+    let (ready, mut hit, mut blue) = (rail(57), rail(57), rail(57));
+    paint_border(&mut hit, 57, 0, 4);
+    paint_slot(&mut blue, 57, 0, BLUE, None);
+    for (icon, frames, follow) in [(&hit, 48, true), (&ready, 48, false), (&hit, 90, false)] {
+        let end = 1. + frames as f64 / FPS as f64;
+        let keys = [press(0.1, Q), press(0.22, Q), press(end - 0.1, Q)];
+        let phases = [(12, &ready[..]), (48, &blue), (frames, icon), (10, &blue)];
+        let mut expected = vec![press(0.2, Q)];
+        if follow { expected.push(press(end, Q)); }
+        assert_eq!(run_phases(profile, 0, &keys, &phases).casts, expected);
+    }
+}
+
+#[test]
+fn a_hook_hit_before_the_block_boundary_allows_only_a_fresh_follow_up() {
+    let profile = Profile::champion("Thresh");
+    let (ready, mut hit, mut blue) = (rail(57), rail(57), rail(57));
+    paint_border(&mut hit, 57, 0, 4);
+    paint_slot(&mut blue, 57, 0, BLUE, None);
+    // Throw at 10.5, hit at 11.25, follow at 12.25.
+    let before = ((10.5 - profile.seek(12.)) * FPS as f64) as usize;
+    let phases = [(before, &ready[..]), (45, &blue), (60, &hit), (5, &blue)];
+    let keys = [press(10.4, Q), press(12.15, Q)];
+    assert_eq!(run_phases(profile, 1, &keys, &phases).casts, [press(12.25, Q)]);
+    assert!(run_phases(profile, 1, &keys[..1], &phases).casts.is_empty());
+}
+
+#[test]
 fn glacial_path_launch_and_teleport_are_separate_casts_across_blocks() {
     let profile = Profile::champion("Lissandra");
     let (ready, timer, blue) = claw_phases();

@@ -25,7 +25,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
 
 mod rules;
 mod charge;
-mod glacial_path;
+mod recast;
 mod flash;
 pub(crate) use rules::Profile;
 use rules::Rule;
@@ -430,7 +430,7 @@ pub(crate) struct Detector<'a> {
     layout: Option<Layout>,
     missed_frames: usize,
     t: Trackers,
-    opened: [Option<usize>; 4],
+    recasts: [recast::Stage; 4],
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
     latest: [Option<&'a LeagueInput>; SLOTS],
@@ -444,7 +444,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), opened: [None; 4], last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], latest: [None; SLOTS], used, result: Analysis::default(),
         }
     }
@@ -493,24 +493,10 @@ impl<'a> Detector<'a> {
                 }
             } else if rule == Rule::LeeRecast {
                 *stage = self.t.lee.observe(i, frame, l, rgb, scores[i]).map(|a| (a, self.latest[i].take()));
-            } else if rule == Rule::GlacialPath {
-                if self.claw_edge(i, frame, time, l, rgb, scores[i]) {
+            } else if let Some(window) = rule.recast() {
+                let cue = window.sample(l, rgb, i, scores[i], &mut self.t.spells[i], &mut self.t.signals[i]);
+                if window.triggered(&mut self.recasts[i], frame, cue, self.latest[i].map(|p| time - p.t_s)) {
                     *stage = Some(((SPELLS[i], false), self.latest[i].take()));
-                }
-            } else if let Some(seconds) = rule.recast_seconds() {
-                let ready = if rule == Rule::GreenRecast { l.green_icon(rgb, i) } else { l.control_border(rgb, i) };
-                let opened = self.t.spells[i].windup.edge(i, if ready { 100 } else { 0 });
-                let cooldown = self.t.signals[i].edge(i, if scores[i] >= 36 { 100 } else { 0 });
-                // A cooldown at the very end of the recast window is automatic expiry.
-                let triggered = if cooldown {
-                    self.opened[i].take().is_some_and(|s| frame - s < seconds * FPS - 6)
-                } else if opened && self.opened[i].is_none_or(|s| frame - s > seconds * FPS) {
-                    self.opened[i] = Some(frame);
-                    true
-                } else { false };
-                if triggered {
-                    let prior = self.latest[i].take().filter(|p| time - p.t_s <= rule.lookback(i));
-                    *stage = Some(((SPELLS[i], false), prior));
                 }
             }
         }
@@ -560,7 +546,7 @@ impl<'a> Detector<'a> {
                 let Some(at) = self.t.spells[i].flash.confirmation_frame(frame) else { continue };
                 seek + at.saturating_sub(1) as f64 / FPS as f64
             } else { time };
-            let (input, action, pending) = if rule == Rule::LeeRecast || rule.recast_seconds().is_some() {
+            let (input, action, pending) = if rule == Rule::LeeRecast || rule.recast().is_some() {
                 let Some(((a, p), prior)) = stages[i] else { continue };
                 let Some(inp) = prior.or_else(|| self.latest[i].take()) else { continue };
                 (inp, a, p)

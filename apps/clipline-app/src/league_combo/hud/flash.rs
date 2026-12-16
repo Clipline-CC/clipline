@@ -27,15 +27,20 @@ impl Flash {
 }
 
 impl Layout {
+    pub(super) fn pale_icon(self, rgb: &[u8], i: usize) -> bool {
+        let (x, y) = CENTERS[i];
+        let mut count = 0;
+        let area = self.scan_box(rgb, x, y, 7, |_, _, [r, g, b]| {
+            count += usize::from((60..=165).contains(&r) && g >= r + 10 && b >= g + 8 && b >= r + 25);
+        });
+        count * 100 >= area * 45
+    }
+
+    pub(super) fn other_pale_icon(self, rgb: &[u8], slot: usize) -> bool {
+        (0..4).any(|i| i != slot && self.pale_icon(rgb, i))
+    }
+
     pub(super) fn shared_flash(self, rgb: &[u8], slot: usize) -> bool {
-        let pale = |i: usize| {
-            let (x, y) = CENTERS[i];
-            let mut count = 0;
-            let area = self.scan_box(rgb, x, y, 7, |_, _, [r, g, b]| {
-                count += usize::from((60..=165).contains(&r) && g >= r + 10 && b >= g + 8 && b >= r + 25);
-            });
-            count * 100 >= area * 45
-        };
-        pale(slot) && (0..4).any(|i| i != slot && pale(i))
+        self.pale_icon(rgb, slot) && self.other_pale_icon(rgb, slot)
     }
 }

@@ -18,6 +18,10 @@ function editor(source, cards) {
     Duration: ["Duration", "The gold border appears when the effect starts. Ignore expiry, like Braum E."],
     Recast: ["Recast · 5s", "Gold border, then a second press and cooldown before the five-second window ends."],
     Recast3: ["Recast · 3s", "Same gold border sequence with a three-second window."],
+    TimerRecast: ["Projectile recast", "A brief timer marks launch. Count a second press only when cooldown starts before automatic expiry, like Vel'Koz Q."],
+    HitRecast: ["Recast on hit", "Cooldown starts on launch. A gold border on hit opens a short follow-up window, like Thresh Q."],
+    GlacialPath: ["Muted timer recast", "A countdown over muted blue artwork opens the second cast, like Lissandra E."],
+    GreenRecast: ["Green recast", "A green icon opens a five-second window for the second cast, like Rakan E."],
     Empowered: ["Empowered", "The icon turns dim gray while the next attack is armed. Needs a visible mana bar."],
     Delayed: ["Delayed", "The icon dims and cooldown follows within 1.5 seconds. Count the initial change."],
     ShieldDelay: ["Shield delay", "The icon goes dark when the shield activates. Confirm with a cooldown within 3 seconds, like Tahm Kench E."],
@@ -29,8 +33,7 @@ function editor(source, cards) {
     AutoCharge2: ["Auto charge · 2s", "Follow the gold border until it ends, including automatic release after two seconds. Experimental for Galio W."],
   };
   const presets = {
-    GlacialPath: "Claw launch and teleport",
-    Mega: "Mega form", LeeRecast: "Energy recast", GreenRecast: "Green recast", BuffDelay: "Buff delay",
+    Mega: "Mega form", LeeRecast: "Energy recast", BuffDelay: "Buff delay",
     HealDelay: "Heal delay", FadeDelay: "Fade delay", Aim: "Aimed cast", Pulse: "Reposition", Purple: "Purple icon",
   };
   const key = cards ? "clipline.abilityReview.v1" : "clipline.abilityDraft.v1";
