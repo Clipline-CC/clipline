@@ -1,6 +1,97 @@
 use super::*;
 use Rule::*;
 
+#[test]
+fn vayne_tumble_counts_arming_once_even_when_the_hit_is_delayed() {
+    let (ready, mut armed, mut spent) = (rail(57), rail(57), rail(57));
+    paint_border(&mut armed, 57, 0, 3);
+    paint_slot(&mut spent, 57, 0, BLUE, None);
+    let keys = [press(0.1, Q), press(0.3, Q), press(1.15, Q), press(2.05, Q)];
+    let phases = [(12, &ready[..]), (60, &armed), (36, &spent), (18, &ready), (4, &armed)];
+    let result = run_phases(Profile::champion("Vayne"), 0, &keys, &phases);
+    assert_eq!(result.casts, [press(0.2, Q), press(2.1, Q)]);
+}
+
+fn obscured_hud() -> Vec<u8> {
+    let mut rgb = rail(57);
+    rgb[57 * WIDTH * 3..58 * WIDTH * 3].fill(10);
+    let (x, y) = Layout::from_top(57).center(-80, 14);
+    rgb[(y * WIDTH + x) * 3..][..3].copy_from_slice(&[20, 170, 20]);
+    rgb
+}
+
+#[test]
+fn a_missing_rail_preserves_a_recent_layout_with_visible_health_and_dividers() {
+    let (ready, dim, mut cast) = (rail(57), obscured_hud(), obscured_hud());
+    paint_slot(&mut cast, 57, 3, BLUE, None);
+    let keys = [press(0.5, R)];
+    let phases = [(15, &ready[..]), (18, &dim), (3, &cast)];
+    assert_eq!(run_phases(Profile::default(), 0, &keys, &phases).casts, [press(0.55, R)]);
+    assert!(!run_phases(Profile::default(), 0, &keys, &phases[1..]).calibrated);
+}
+
+#[test]
+fn a_missing_rail_cannot_keep_an_old_layout_indefinitely_or_on_black_frames() {
+    let (ready, dim, mut cast) = (rail(57), obscured_hud(), obscured_hud());
+    paint_slot(&mut cast, 57, 3, BLUE, None);
+    for (frames, gap) in [(135, dim), (15, vec![0; FRAME_BYTES])] {
+        let keys = [press((frames + 14) as f64 / FPS as f64, R)];
+        let phases = [(15, &ready[..]), (frames, &gap), (3, &cast)];
+        assert!(run_phases(Profile::default(), 0, &keys, &phases).casts.is_empty());
+    }
+}
+
+#[test]
+fn summoner_timer_digits_can_obscure_blue_but_color_alone_is_insufficient() {
+    for (i, action) in [(4, D), (5, F)] {
+        let ready = rail(57);
+        let (x, y) = Layout::from_top(57).center(CENTERS[i].0, CENTERS[i].1);
+        let keys = [press(0.15, action), press(0.24, action)];
+        let run = |frame: &[u8]| run_phases(Profile::default(), 0, &keys, &[(12, &ready), (12, frame)]).casts;
+        let mut cast = ready.clone();
+        for row in y - 4..y {
+            for col in x - 5..=x + 5 {
+                cast[(row * WIDTH + col) * 3..][..3].copy_from_slice(&BLUE);
+            }
+        }
+        assert!(run(&cast).is_empty());
+        for row in y..y + 4 {
+            for col in (x - 5..=x + 5).step_by(2) {
+                cast[(row * WIDTH + col) * 3..][..3].fill(220);
+            }
+        }
+        assert_eq!(run(&cast), [press(0.2, action)]);
+    }
+}
+
+#[test]
+fn one_unconfirmed_summoner_frame_does_not_block_the_real_cooldown() {
+    let mut signal = Signal::default();
+    let hits: Vec<_> = [0, 0, 0, 0, 0, 0, 100, 28, 28, 43, 43, 28, 43, 43]
+        .into_iter().enumerate().filter_map(|(f, score)| signal.edge(5, score).then_some(f)).collect();
+    assert_eq!(hits, [10]);
+}
+
+#[test]
+fn flash_starts_on_the_first_timer_even_when_pixel_counts_fluctuate() {
+    let ready = rail(57);
+    let (x, y) = Layout::from_top(57).center(39, 39);
+    // Lucian and Twisted Fate both show 2:57 before the blue fill settles.
+    for (blue, white) in [(50, 10), (57, 8)] {
+        let mut timer = ready.clone();
+        for n in 0..blue + white {
+            let pos = (y - 3 + n / 10) * WIDTH + x - 5 + n % 10;
+            let color = if n < blue { BLUE } else { [220; 3] };
+            timer[pos * 3..][..3].copy_from_slice(&color);
+        }
+        let mut first = timer.clone();
+        first[(y * WIDTH + x + 5) * 3..][..3].copy_from_slice(&BLUE);
+        let phases = [(12, &ready[..]), (1, &first), (12, &timer)];
+        let result = run_phases(Profile::default(), 0, &[press(0.15, F)], &phases);
+        assert_eq!(result.casts, [press(0.2, F)]);
+    }
+}
+
 fn cooldown_flash(keys: &[LeagueInput], frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
     let mut ready = rail(57);
     paint_slot(&mut ready, 57, 0, BLUE, None);

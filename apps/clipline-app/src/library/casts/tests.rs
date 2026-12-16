@@ -58,10 +58,11 @@ fn older_results_survive_open_and_automatic_analysis_even_when_partial() {
     let keys = [press(Q, 1.), press(W, 14.)];
     let open = || Snapshot::open_in(dir.path(), &clip, &keys, "").unwrap();
     let mut old = open();
-    old.data.version = 1;
+    old.data.version = 2;
     old.save(0, &Analysis { calibrated: true, casts: vec![keys[0].clone()] }).unwrap();
     let before = std::fs::read(&old.path).unwrap();
     let mut saved = open();
+    assert!(saved.outdated());
     assert_eq!(saved.get(0).unwrap().casts, keys[..1]);
     assert!(!fill_blocks(&mut saved, &[0, 1], || Some(1), |_, _, _| panic!("unexpected work"),
         |_, _| panic!("unexpected decode")).unwrap());
@@ -80,6 +81,7 @@ fn legacy_profile_digests_still_require_the_same_recording_and_inputs() {
         ("Ezreal", 1, "Standard"),
         ("Tahm Kench", 1, "Standard"),
         ("Ezreal", 2, "[Standard, Standard, Standard, Windup]"),
+        ("Vayne", 2, "Standard"),
     ] {
         let open = || Snapshot::open_in(dir.path(), &clip, &keys, champion).unwrap();
         let path = open().path;

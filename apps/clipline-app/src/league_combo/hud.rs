@@ -55,6 +55,11 @@ impl Layout {
     fn divider(self, rgb: &[u8], dx: i32) -> usize {
         self.vertical_hits(rgb, dx, |[r, g, b]| r < 34 && g < 45 && b < 51)
     }
+    fn still_visible(self, rgb: &[u8]) -> bool {
+        (self.has_health(rgb) || self.has_mana(rgb))
+            && [-78, -56, -34, -12, 10, 30, 49].into_iter()
+                .filter(|&dx| self.divider(rgb, dx) >= 4).count() >= 3
+    }
     fn glowing_spell(self, rgb: &[u8]) -> bool {
         CENTERS[..4].iter().any(|&(x, _)| [x - 9, x + 9].into_iter().all(|e| self.vertical_hits(rgb, e, |[r, g, b]| g > 90 && g > r + 30 && b > r + 30) >= 4))
     }
@@ -202,12 +207,19 @@ impl Layout {
         let ((x, y), r_units) = (self.center(dx, dy), match index { 0..=3 => 7, 4..=5 => 6, _ => 5 });
         let r = self.scaled(r_units) as usize;
         let ((tx, ty), clone) = ((3 * r / 4, r / 2), rule == Rule::Purple);
-        let (mut purple, mut blue, mut t_blue) = (0, 0, 0);
+        let (mut purple, mut blue, mut t_blue, mut digits) = (0, 0, 0, 0);
         let area = self.scan_box(rgb, dx, dy, r_units, |col, row, [r, g, b]| {
             if clone { purple += usize::from(r > g + 35 && b > g + 55 && b > 105); }
             else if cooldown_blue(r, g, b) { blue += 1; t_blue += usize::from(row.abs_diff(y) <= ty && col.abs_diff(x) <= tx); }
+            else if matches!(index, 4 | 5) && row.abs_diff(y) <= ty {
+                let low = r.min(g).min(b);
+                digits += usize::from(low > 120 && r.max(g).max(b) - low < 90);
+            }
         });
         if clone { return if purple * 4 >= area { 100 } else { 0 }; }
+        // Three-digit summoner timers cover much of the small blue cooldown.
+        // Require both the blue background and bright central digits for this path.
+        if blue * 4 >= area && digits * 25 >= area { return 100; }
         let full = 100 * blue / area;
         if index >= 4 || (blue < area / 2 && (index != 3 || full < 45)) { return full as u8; }
         let masked = 100 * (blue - t_blue) / (area - (2 * tx + 1) * (2 * ty + 1));
@@ -237,6 +249,9 @@ impl Signal {
         let (floor, peak) = if slot < 4 { (SPELL_FLOOR, 62) } else { (36, 36) };
         if score < floor {
             self.clear = if score < 36 { self.clear.saturating_add(1) } else { 0 };
+            // A summoner timer can flicker for one frame before settling.
+            // Keep the preceding clear run until a second frame confirms it.
+            if matches!(slot, 4 | 5) && self.pending.is_some() { self.clear = clear_frames; }
             self.pending = None;
             return false;
         }
@@ -408,6 +423,7 @@ pub(crate) struct Detector<'a> {
     start: f64,
     frame: usize,
     layout: Option<Layout>,
+    missed_frames: usize,
     t: Trackers,
     opened: [Option<usize>; 4],
     last_release_edge: [Option<usize>; 4],
@@ -422,15 +438,19 @@ impl<'a> Detector<'a> {
         let mut used = [false; SLOTS];
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
-            profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None,
+            profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
             t: Trackers::default(), opened: [None; 4], last_release_edge: [None; 4],
             flash_input: [None; 4], latest: [None; SLOTS], used, result: Analysis::default(),
         }
     }
 
     pub fn observe(&mut self, rgb: &[u8]) {
-        let layout = if self.frame.is_multiple_of(15) || self.layout.is_none() {
-            Layout::find(rgb, self.layout.filter(|_| self.t.spells.iter().any(|s| s.delayed.is_some())))
+        let layout = if self.frame.is_multiple_of(15) || self.layout.is_none() || self.missed_frames > 0 {
+            let found = Layout::find(rgb, self.layout.filter(|_| self.t.spells.iter().any(|s| s.delayed.is_some())));
+            // Effects can hide the top rail mid-cast. Recheck every frame during
+            // a short gap and never establish a new layout from dividers alone.
+            self.missed_frames = if found.is_some() { 0 } else { self.missed_frames + 1 };
+            found.or_else(|| self.layout.filter(|l| self.missed_frames <= 2 * FPS && l.still_visible(rgb)))
         } else { self.layout };
         let mut scores = [0; SLOTS];
         if let Some(g) = layout {

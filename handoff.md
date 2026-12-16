@@ -4,6 +4,14 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-16) Vayne and summoner detection
+
+[Plan](docs/superpowers/plans/2026-12-16-vayne-hud.md) on `fix/league-vayne-hud`. Tumble uses the existing Duration rule to detect its gold border at activation. The HUD detector can retain a calibrated layout for up to two seconds while health or mana and three dividers remain visible. D and F also recognize a partial blue cooldown with bright timer digits. Two consecutive frames and a matching input are still required. Detector version 3 leaves previous results available until the user chooses **Update combos**.
+
+Replayed a shared 36-second Vayne export using the full session's input timings. At the estimated recording start of 29:24.10, the detector reported 12 Tumbles from 32 presses, R at 1.40s, E at 8.77s, Barrier at 13.25s and Flash at 15.57s. Q, R and Flash were consistent across seven nearby alignments. One missed Barrier. Verify against the original recording if available. The export has its old combo strip baked in.
+
+Compared 399 selected 12-second blocks across 38 local recordings, including all blocks containing D or F presses. Detections rose from 1,538 to 1,549. There were 12 additions, 33 timing changes and one removal, a Rakan D press with 32 seconds still on cooldown. Workspace tests, Clippy with warnings denied and 33 Node tests passed. No recordings or marker files are included.
+
 ## Checkpoint (2026-12-15) Nightly 1.1.6 published
 
 - [Nightly 1.1.6](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped December 15 at 10:07 PM Eastern (December 16, 03:07 UTC). It includes League combo sizing (#416), encoder timeout recovery and alerts (#417), and Cloud processing checks (#418). Stable remains at 1.1.2.
