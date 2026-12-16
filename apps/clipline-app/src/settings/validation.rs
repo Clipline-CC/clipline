@@ -52,6 +52,9 @@ impl AppSettings {
             return Err("select a display for full-display capture".into());
         }
         self.validate_games()?;
+        if !matches!(self.league.combo_size_percent, 50 | 75 | 100 | 125) {
+            return Err("Choose a combo size of 50%, 75%, 100% or 125%.".into());
+        }
         if !(1..=4).contains(&self.league.combo_decoders) {
             return Err("Choose between one and four combo decoders.".into());
         }

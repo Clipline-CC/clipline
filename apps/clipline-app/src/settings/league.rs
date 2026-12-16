@@ -35,6 +35,10 @@ fn single_decoder() -> u8 {
     1
 }
 
+fn default_combo_size_percent() -> u8 {
+    100
+}
+
 /// Categories and combo recording default on unless explicitly disabled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeagueModeSettings {
@@ -42,6 +46,8 @@ pub struct LeagueModeSettings {
     pub record_combo_inputs: bool,
     #[serde(default)]
     pub combo_corner: ComboCorner,
+    #[serde(default = "default_combo_size_percent")]
+    pub combo_size_percent: u8,
     #[serde(default = "single_decoder")]
     pub combo_decoders: u8,
     /// Omitted actions follow League's bindings. Overrides never enable recording.
@@ -73,6 +79,7 @@ impl Default for LeagueModeSettings {
         Self {
             record_combo_inputs: true,
             combo_corner: ComboCorner::default(),
+            combo_size_percent: default_combo_size_percent(),
             combo_decoders: single_decoder(),
             combo_overrides: Default::default(),
             record_ranked_solo_duo: true,
@@ -136,6 +143,7 @@ mod tests {
     #[test]
     fn combo_settings_defaults_round_trip_and_validation() {
         let legacy: LeagueModeSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.combo_size_percent, 100);
         assert!(legacy.record_combo_inputs && legacy.combo_corner == ComboCorner::BottomLeft && legacy.combo_decoders == 1);
 
         let dir = TestDir::new("clipline-settings", "league-combo");
@@ -143,6 +151,7 @@ mod tests {
         let mut s = AppSettings::default();
         s.league.record_combo_inputs = false;
         s.league.combo_corner = ComboCorner::TopRight;
+        s.league.combo_size_percent = 75;
         s.league.combo_decoders = 3;
         s.league.combo_overrides = Overrides::from([("q".into(), "Q, Ctrl+Shift+M4".into()), ("vision".into(), "off".into())]);
         s.save_to(&path).unwrap();
@@ -161,5 +170,14 @@ mod tests {
         assert!(dup.validate().is_err());
         dup.league.combo_overrides = Overrides::from([("attack".into(), "A".into())]);
         assert!(dup.save_to(&path).is_err());
+    }
+
+    #[test]
+    fn combo_size_accepts_only_display_presets() {
+        let mut settings = AppSettings::default();
+        for percent in [0, 49, 50, 75, 99, 100, 125, 126, u8::MAX] {
+            settings.league.combo_size_percent = percent;
+            assert_eq!(settings.validate().is_ok(), matches!(percent, 50 | 75 | 100 | 125));
+        }
     }
 }
