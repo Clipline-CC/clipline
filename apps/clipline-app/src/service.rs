@@ -584,6 +584,7 @@ fn run(
         combo.as_ref().map(|c| c.status),
     );
 
+    let mut setup_commands = attempt.setup_commands(cmd_rx, events);
     let timed_out = loop {
         let mut resized_to = None;
         let step = rec.step_with_frame(|frame| {
@@ -850,7 +851,7 @@ fn run(
         }
 
         loop {
-            match cmd_rx.try_recv() {
+            match setup_commands.pop_front().map_or_else(|| cmd_rx.try_recv(), Ok) {
                 Ok(Cmd::Save) => {
                     let replay_payload_bytes =
                         u64::try_from(rec.save_window_bytes(opts.replay_window_s, None))

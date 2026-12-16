@@ -34,6 +34,43 @@ impl Attempt {
     pub(super) fn accepts(self, candidate: EncoderCandidate) -> bool {
         self.excluded != Some(candidate)
     }
+
+    /// Close the gap between the post-shutdown drain and the first frame
+    /// of the replacement recorder. Keep controls in order for normal handling.
+    pub(super) fn setup_commands(
+        self,
+        commands: &Receiver<Cmd>,
+        events: &Sender<Event>,
+    ) -> std::collections::VecDeque<Cmd> {
+        let mut pending = std::collections::VecDeque::new();
+        if self.recovering() {
+            let mut rejected = false;
+            for cmd in commands.try_iter() {
+                match cmd {
+                    Cmd::Save | Cmd::Bookmark { .. } => rejected = true,
+                    control => pending.push_back(control),
+                }
+            }
+            if rejected {
+                alert(events, "Recording restarted.", "A replay or bookmark requested during restart could not be saved.");
+            }
+        }
+        pending
+    }
+
+    pub(super) fn report_fallback(
+        self,
+        events: &Sender<Event>,
+        requested: &str,
+        selected: &str,
+        reason: &str,
+    ) {
+        if self.recovering() {
+            alert(events, &format!("Switching to {selected}."), "The replay buffer resets.");
+        } else {
+            warn_user(events, format!("{requested} encoder unavailable ({reason}); using {selected} instead"));
+        }
+    }
 }
 
 pub(super) fn record_until_stopped(
@@ -118,6 +155,41 @@ mod tests {
         backend: EncoderBackend::Amf,
         codec: Codec::H264,
     };
+
+    #[test]
+    fn replacement_setup_rejects_old_timeline_commands_and_preserves_controls() {
+        let (events, alerts) = mpsc::channel();
+        let (send, commands) = mpsc::channel();
+        send.send(Cmd::Save).unwrap();
+        send.send(Cmd::StartFullSession).unwrap();
+        send.send(Cmd::Bookmark { pressed_at: Instant::now() }).unwrap();
+        send.send(Cmd::StopFullSession).unwrap();
+        send.send(Cmd::Stop { announce: true }).unwrap();
+        let attempt = Attempt { timeouts: 1, ..Attempt::default() };
+        let mut pending = attempt.setup_commands(&commands, &events);
+        assert!(matches!(pending.pop_front(), Some(Cmd::StartFullSession)));
+        assert!(matches!(pending.pop_front(), Some(Cmd::StopFullSession)));
+        assert!(matches!(pending.pop_front(), Some(Cmd::Stop { announce: true })));
+        assert!(pending.is_empty());
+        assert!(matches!(alerts.try_recv(), Ok(Event::EncoderTimeout { .. })));
+        send.send(Cmd::Save).unwrap();
+        assert!(matches!(commands.try_recv(), Ok(Cmd::Save)));
+    }
+
+    #[test]
+    fn explicit_fallback_keeps_timeout_guidance_only_during_recovery() {
+        let (events, alerts) = mpsc::channel();
+        Attempt::default().report_fallback(&events, "AMD", "software", "unavailable");
+        assert!(matches!(alerts.try_recv(), Ok(Event::Error { .. })));
+        let retry = Attempt { timeouts: 2, ..Attempt::default() };
+        retry.report_fallback(&events, "AMD", "software", "unavailable");
+        let Event::EncoderTimeout { message, .. } = alerts.try_recv().unwrap() else {
+            panic!("recovery must retain the settings shortcut");
+        };
+        assert!(message.contains("software") && message.contains("graphics"));
+        assert!(!message.contains("unavailable"));
+        assert!(alerts.try_recv().is_err());
+    }
 
     #[test]
     fn alert_explains_recovery_and_offers_both_mitigations() {

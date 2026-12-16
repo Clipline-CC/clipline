@@ -234,13 +234,11 @@ pub(super) fn build_encoder(
                         } else {
                             last_err.clone()
                         };
-                        warn_user(
+                        attempt.report_fallback(
                             events,
-                            format!(
-                                "{:?} encoder unavailable ({reason}); using {} instead",
-                                opts.video_encoder,
-                                encoder_label(candidate)
-                            ),
+                            &format!("{:?}", opts.video_encoder),
+                            &encoder_label(candidate),
+                            &reason,
                         );
                     }
                 }
