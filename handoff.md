@@ -4,6 +4,13 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-15) Nightly 1.1.6 published
+
+- [Nightly 1.1.6](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped December 15 at 10:07 PM Eastern (December 16, 03:07 UTC). It includes League combo sizing (#416), encoder timeout recovery and alerts (#417), and Cloud processing checks (#418). Stable remains at 1.1.2.
+- Both `nightly-v1.1.6` and the rolling tag pointed to `454a672138d1936dadea3e960c909080e6271b35` (#419). GitHub reported a tag creation rule bypass on the normal version tag push.
+- [Run 49702838815](https://github.com/Clipline-CC/clipline/actions/runs/49702838815) passed after Dain approved signing. Both installer checks passed and all seven public assets matched the signed build. Both Authenticode signatures and timestamps verified. Both updater manifests verified and the signatures rejected altered bytes.
+- The next WebView2 review is due January 14, 2027. The staged 159.0.4402.55 runtime played all 45 frames of each Opus sample. The app probe enabled H.264 and AV1.
+
 ## Checkpoint (2026-12-15) Live encoder timeout recovery
 
 - Big Walk on Nightly 1.1.5 stopped recording twice after AMD H.264 MFT input timeouts. The same error was logged on 1.0.15 before VBR. Some shorter gaps coincided with high GPU 3D usage. The trigger for the long stalls remains unconfirmed.
