@@ -37,6 +37,30 @@ fn processing_does_not_offer_a_link_before_cloud_reports_ready() {
             remote_url: 'https://example.test/c/not-ready', upload_status: 'uploaded_processing' };
         CloudCore.shareUrl(pending)
     "#), "");
+    assert_eq!(eval(&mut ctx, r#"
+        CloudCore.processing({...pending, error: 'cloud upload completed, but checking cloud processing failed: HTTP client error'})
+            && !CloudCore.processing({...pending, error: 'visibility update failed'})
+    "#), "true");
+}
+
+#[test]
+fn retry_with_different_audio_replaces_the_same_path_before_late_completion() {
+    let mut ctx = context();
+    let result = eval(&mut ctx, concat!(include_str!("../ui/gallery-window-core.js"), "\n",
+        include_str!("../ui/cloud.js"), r#"
+        const failed = {local_clip_id:'old', remote_clip_id:'first', path:'C:/Clips/ONE.mp4', upload_status:'failed'};
+        const currentSettings = {cloud:{host_url:'host', uploads:{old:failed, other:{path:'C:/clips/two.mp4'}}}};
+        const retry = {local_clip_id:'retry', remote_clip_id:'second', path:'c:/clips/one.mp4',
+            upload_status:'uploaded_processing', updated_at_unix:5};
+        const currentClip = null, cloudClipsLoaded = false, cloudClipsLoading = false;
+        let cloudClipsCache = [];
+        const renderClips = () => {}, syncUploadClipButton = () => {};
+        upsertCloudUploadRecord(retry);
+        applyCloudUploadSettlement({account_key:cloudAccountKey(), record:{...retry,
+            upload_status:'uploaded_public', visibility:'unlisted', remote_url:'https://example.test/second'}});
+        JSON.stringify([Object.keys(currentSettings.cloud.uploads), cloudShareUrl(cloudUploadRecordForPath(failed.path))])
+    "#));
+    assert_eq!(result, r#"[["other","retry"],"https://example.test/second"]"#);
 }
 
 #[test]

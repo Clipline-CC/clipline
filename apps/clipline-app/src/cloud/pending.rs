@@ -12,10 +12,11 @@ pub(super) fn wake() {
 pub(super) fn needs_check(record: &CloudUploadRecord) -> bool {
     record.remote_clip_id.as_deref().is_some_and(|id| !id.is_empty())
         && matches!(record.upload_status.as_str(), "processing" | "uploaded_processing")
-        // Older builds stored the interactive timeout as an error. Leave
-        // unrelated errors (e.g. a failed visibility change) intact.
+        // Recheck legacy readiness errors once with typed classification.
+        // New permanent errors and visibility failures don't match.
         && record.error.as_deref().is_none_or(|error| {
             error.starts_with("cloud upload completed, but cloud processing did not become ready within ")
+                || error.starts_with("cloud upload completed, but checking cloud processing failed:")
         })
 }
 
@@ -25,7 +26,15 @@ async fn check_record(
     record: &CloudUploadRecord,
 ) -> Option<CloudUploadRecord> {
     let id = record.remote_clip_id.as_deref()?;
-    let clip = bounded_cloud_get_clip(client, token, id).await.ok()?;
+    let clip = match bounded_cloud_get_clip(client, token, id).await {
+        Ok(clip) => clip,
+        Err(error) if retryable_readiness(&error) => return None,
+        Err(error) => {
+            let mut updated = record.clone();
+            mark_readiness_error(&mut updated, error);
+            return Some(updated);
+        }
+    };
     if clip.id != id || !matches!(clip.status.as_str(), "ready" | "failed") {
         return None;
     }
@@ -110,12 +119,14 @@ mod tests {
     }
 
     #[test]
-    fn startup_resumes_interrupted_waits_and_legacy_timeouts_only() {
+    fn startup_resumes_interrupted_waits_and_legacy_readiness_errors_only() {
         let mut record = pending();
         record.error = Some(
             "cloud upload completed, but cloud processing did not become ready within 30 seconds"
                 .into(),
         );
+        assert!(needs_check(&record));
+        record.error = Some("cloud upload completed, but checking cloud processing failed: HTTP client error".into());
         assert!(needs_check(&record));
         record.error = Some("visibility update failed".into());
         assert!(!needs_check(&record));
@@ -156,6 +167,41 @@ mod tests {
         );
         assert_eq!(result.visibility, "unlisted");
         assert!(!needs_check(&result));
+    }
+
+    #[tokio::test]
+    async fn interrupted_interactive_check_resumes_without_changing_private_visibility() {
+        let server = MockServer::start();
+        let client = test_cloud_client(&server);
+        let mut unavailable = server.mock(|when, then| {
+            when.method(GET);
+            then.status(503);
+        });
+        let result = wait_for_ready_clip_with_policy(&client, "token", "remote", 3, Duration::ZERO).await;
+        assert!(matches!(result, Ok(ReadyClipOutcome::Pending)));
+        unavailable.assert_calls(1);
+        unavailable.delete();
+        server.mock(|when, then| {
+            when.method(GET);
+            then.status(200).json_body_obj(&clip_detail("remote", "private", "ready", None));
+        });
+        let result = check_record(&client, "token", &pending()).await.unwrap();
+        assert_eq!(result.upload_status, "uploaded_private");
+        assert!(result.remote_url.is_none());
+    }
+
+    #[tokio::test]
+    async fn forbidden_status_does_not_retry_or_erase_the_remote_identity() {
+        let server = MockServer::start();
+        let client = test_cloud_client(&server);
+        server.mock(|when, then| {
+            when.method(GET);
+            then.status(403);
+        });
+        assert!(wait_for_ready_clip_with_policy(&client, "token", "remote", 3, Duration::ZERO).await.is_err());
+        let result = check_record(&client, "token", &pending()).await.unwrap();
+        assert!(result.error.is_some() && !needs_check(&result));
+        assert_eq!(result.remote_clip_id.as_deref(), Some("remote"));
     }
 
     #[tokio::test]

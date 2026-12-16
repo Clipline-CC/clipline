@@ -59,7 +59,9 @@ var CloudCore = (() => {
   );
 
   const processing = (record) => ["processing", "uploaded_processing"].includes(record?.upload_status)
-    && (!record.error || record.error.startsWith("cloud upload completed, but cloud processing did not become ready within "));
+    && (!record.error
+      || record.error.startsWith("cloud upload completed, but cloud processing did not become ready within ")
+      || record.error.startsWith("cloud upload completed, but checking cloud processing failed:"));
 
   const uploadBusy = (record) => processing(record)
     || ["queued", "uploading", "retrying"].includes(record?.upload_status);

@@ -222,8 +222,8 @@ pub async fn upload_clip_to_cloud<R: Runtime>(
                 local_deleted: false,
             });
         }
-        Ok(ReadyClipOutcome::TimedOut) => {
-            mark_ready_timeout(&mut record);
+        Ok(ReadyClipOutcome::Pending) => {
+            mark_processing_pending(&mut record);
             persist_post_upload_record(&app, &state, &cloud, &record, progress.file_size_bytes)?;
             pending::wake();
             return Ok(CloudUploadResult {
@@ -233,13 +233,7 @@ pub async fn upload_clip_to_cloud<R: Runtime>(
             });
         }
         Err(error) => {
-            mark_post_upload_problem(
-                &mut record,
-                format!(
-                    "cloud upload completed, but checking cloud processing failed: {}; the local clip was preserved",
-                    cloud_error(error)
-                ),
-            );
+            mark_readiness_error(&mut record, error);
             persist_post_upload_record(&app, &state, &cloud, &record, progress.file_size_bytes)?;
             return Ok(CloudUploadResult {
                 record,
@@ -352,11 +346,19 @@ pub async fn upload_clip_to_cloud<R: Runtime>(
     })
 }
 
-pub(crate) fn mark_ready_timeout(record: &mut CloudUploadRecord) {
+fn mark_processing_pending(record: &mut CloudUploadRecord) {
     record.upload_status = "uploaded_processing".to_string();
     record.error = None;
     record.remote_url = None;
     record.updated_at_unix = unix_now();
+}
+
+pub(super) fn mark_readiness_error(record: &mut CloudUploadRecord, error: CloudApiError) {
+    record.remote_url = None;
+    mark_post_upload_problem(
+        record,
+        format!("Cloud received the upload, but checking its status failed ({error}). The local clip was preserved."),
+    );
 }
 
 pub(crate) fn mark_post_upload_problem(record: &mut CloudUploadRecord, message: String) {
@@ -573,7 +575,7 @@ mod tests {
         let mut record = upload_record("local", "D:\\Videos\\clip.mp4", "processing", 10);
         record.remote_clip_id = Some("remote-1".into());
 
-        mark_ready_timeout(&mut record);
+        mark_processing_pending(&mut record);
 
         assert_eq!(record.upload_status, "uploaded_processing");
         assert_eq!(record.remote_clip_id.as_deref(), Some("remote-1"));

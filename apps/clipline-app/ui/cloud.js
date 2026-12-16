@@ -507,7 +507,16 @@ function clipUploadDefaultTitle(clip) {
 function upsertCloudUploadRecord(record) {
   if (!record || !record.local_clip_id) return;
   const cloud = cloudSettings();
-  cloud.uploads = { ...(cloud.uploads || {}), [record.local_clip_id]: record };
+  const uploads = { ...cloud.uploads };
+  // A different audio selection changes the ID. Match Rust's one record per path.
+  if (record.path && !uploads[record.local_clip_id]) {
+    const key = GalleryWindowCore.clipPathKey(record.path);
+    for (const [id, previous] of Object.entries(uploads)) {
+      if (key && GalleryWindowCore.clipPathKey(previous.path) === key) delete uploads[id];
+    }
+  }
+  uploads[record.local_clip_id] = record;
+  cloud.uploads = uploads;
   if (currentSettings) currentSettings.cloud = cloud;
 }
 

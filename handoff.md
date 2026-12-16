@@ -15,6 +15,7 @@
 
 - A Big Walk trim finished processing after the desktop's 30 readiness checks. The desktop now shows “Uploaded — processing” and keeps the remote ID and local file.
 - A single native task checks pending transfers at launch and after upload or reconnect. It uses read-only status requests, backs off to five minutes, and sleeps when idle. It recognizes the old timeout message and skips unrelated errors. A confirmed failure enables retry.
+- After sign-out, a server and user fingerprint protects retained uploads on reconnect. Changing audio on retry replaces the prior attempt for that path. Temporary readiness errors continue in the background. Permission errors stop automatic checks.
 - The gallery and viewer enable sharing only for ready, shareable clips. Late completion offers Copy link without overwriting the clipboard, reapplying visibility or deleting the local clip.
 
 ## Checkpoint (2026-12-14) Opt-in combo updates

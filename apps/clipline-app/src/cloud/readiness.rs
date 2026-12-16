@@ -1,6 +1,19 @@
 //! Post-upload readiness polling and cloud page URLs.
 use super::*;
 
+pub(super) fn retryable_readiness(error: &CloudApiError) -> bool {
+    match error {
+        CloudApiError::Http(err) => err.is_timeout() || err.is_connect() || err.is_request() || err.is_body(),
+        CloudApiError::Api { status, message } => {
+            matches!(status.as_u16(), 404 | 408 | 425 | 429 | 500 | 502 | 503 | 504)
+                // The bounded JSON reader preserves the HTTP status if the
+                // connection drops after headers, unlike malformed JSON.
+                || (status.is_success() && message.starts_with("read get cloud clip response:"))
+        }
+        _ => false,
+    }
+}
+
 pub(crate) async fn wait_for_ready_clip(
     client: &CloudClient,
     token: &str,
@@ -32,13 +45,15 @@ pub(crate) async fn wait_for_ready_clip_with_policy(
                 status: reqwest::StatusCode::NOT_FOUND,
                 ..
             }) => {}
+            // Hand transient failures to the same backed-off checks as slow processing.
+            Err(error) if retryable_readiness(&error) => return Ok(ReadyClipOutcome::Pending),
             Err(error) => return Err(error),
         }
         if attempt + 1 < attempts && !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
     }
-    Ok(ReadyClipOutcome::TimedOut)
+    Ok(ReadyClipOutcome::Pending)
 }
 
 pub(crate) async fn verify_ready_cloud_media(
@@ -116,7 +131,7 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(matches!(outcome, ReadyClipOutcome::TimedOut));
+        assert!(matches!(outcome, ReadyClipOutcome::Pending));
         request.assert_calls(3);
     }
 
