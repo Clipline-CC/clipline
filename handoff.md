@@ -4,6 +4,12 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-16) Lissandra E
+
+[Plan](docs/superpowers/plans/2026-12-16-lissandra-e.md). The Lissandra E preset detects the muted claw and short countdown at launch. A fresh E input followed by an early cooldown can confirm a teleport. The detector also accepts a direct transition from a saturated ready claw to a full cooldown, as seen at 9:11. Both stages use the E tile. The profile key changes only for Lissandra. Choose **Update combos** on older recordings.
+
+The 22-minute VOD had 204 E presses. A local replay of the detector reported 56 launches and 38 teleports, up from 33 total E detections. The other 184 events matched the saved results. Spot checks include 1:33 for both stages, 2:11 for expiry, 12:49 for a rejected late tap and 20:35 for back-to-back casts. The teleport window is conservative near expiry and has only been checked against one game.
+
 ## Checkpoint (2026-12-16) Vayne and summoner detection
 
 [Plan](docs/superpowers/plans/2026-12-16-vayne-hud.md) on `fix/league-vayne-hud`. Tumble uses the existing Duration rule to detect its gold border at activation. The HUD detector can retain a calibrated layout for up to two seconds while health or mana and three dividers remain visible. D and F also recognize a partial blue cooldown with bright timer digits. Two consecutive frames and a matching input are still required. Detector version 3 leaves previous results available until the user chooses **Update combos**.

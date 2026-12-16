@@ -29,6 +29,7 @@ function editor(source, cards) {
     AutoCharge2: ["Auto charge · 2s", "Follow the gold border until it ends, including automatic release after two seconds. Experimental for Galio W."],
   };
   const presets = {
+    GlacialPath: "Claw launch and teleport",
     Mega: "Mega form", LeeRecast: "Energy recast", GreenRecast: "Green recast", BuffDelay: "Buff delay",
     HealDelay: "Heal delay", FadeDelay: "Fade delay", Aim: "Aimed cast", Pulse: "Reposition", Purple: "Purple icon",
   };

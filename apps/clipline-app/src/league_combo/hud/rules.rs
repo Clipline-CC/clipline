@@ -23,6 +23,7 @@ pub(super) enum Rule {
     AutoCharge2,
     // Variants with specific visual evidence or dedicated artwork.
     GreenRecast,
+    GlacialPath,
     LeeRecast,
     Mega,
     BuffDelay,
@@ -74,6 +75,7 @@ impl Rule {
         match self {
             Self::Recast | Self::GreenRecast => Some(5),
             Self::Recast3 => Some(3),
+            Self::GlacialPath => Some(2),
             _ => None,
         }
     }

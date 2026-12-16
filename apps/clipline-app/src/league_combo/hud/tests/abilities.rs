@@ -407,6 +407,59 @@ fn duration_and_standard_can_share_a_frame_without_double_counting() {
 }
 
 #[test]
+fn glacial_path_launch_and_teleport_are_separate_casts_across_blocks() {
+    let profile = Profile::champion("Lissandra");
+    let (ready, timer, blue) = claw_phases();
+    let keys = [press(11.35, E), press(11.52, E), press(12.12, E), press(12.25, E)];
+    for (block, expected) in [(0, 11.5), (1, 12.25)] {
+        let before = ((11.5 - profile.seek(f64::from(block * BLOCK))) * FPS as f64) as usize;
+        let phases = [(before, &ready[..]), (30, &timer), (15, &ready), (12, &blue)];
+        assert_eq!(run_phases(profile, block, &keys, &phases).casts, [press(expected, E)]);
+    }
+}
+
+fn claw_phases() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let ready = rail(57);
+    let (mut timer, mut blue) = (ready.clone(), ready.clone());
+    // The short timer leaves the muted claw visible underneath white digits.
+    paint_slot(&mut timer, 57, 2, [56, 72, 96], None);
+    paint_slot(&mut timer, 57, 2, [18, 26, 36], Some(3));
+    paint_slot(&mut timer, 57, 2, [190; 3], Some(2));
+    paint_slot(&mut blue, 57, 2, BLUE, None);
+    (ready, timer, blue)
+}
+
+#[test]
+fn glacial_path_needs_a_new_press_and_an_early_cooldown_for_teleport() {
+    let (ready, timer, blue) = claw_phases();
+    for (delay, tap) in [(15, 0.35), (80, 1.97)] {
+        let keys = [press(0.1, E), press(tap, E)];
+        let phases = [(12, &ready[..]), (30, &timer), (delay, &ready), (12, &blue)];
+        let result = run_phases(Profile::champion("Lissandra"), 0, &keys, &phases);
+        assert_eq!(result.casts, [press(0.2, E)]);
+    }
+}
+
+#[test]
+fn a_ready_claw_that_goes_straight_to_full_cooldown_counts_once() {
+    let (mut ready, _, blue) = claw_phases();
+    paint_slot(&mut ready, 57, 2, [30, 70, 146], None);
+    let phases = [(12, &ready[..]), (20, &blue)];
+    let result = run_phases(Profile::champion("Lissandra"), 0, &[press(0.1, E), press(0.3, E)], &phases);
+    assert_eq!(result.casts, [press(0.2, E)]);
+}
+
+#[test]
+fn a_blue_lockout_or_a_timer_without_input_cannot_start_glacial_path() {
+    let (ready, timer, blue) = claw_phases();
+    for frame in [&ready, &timer] {
+        let phases = [(12, &ready[..]), (30, frame), (15, &ready), (12, &blue)];
+        let result = run_phases(Profile::champion("Lissandra"), 0, &[press(0.9, E)], &phases);
+        assert!(result.casts.is_empty());
+    }
+}
+
+#[test]
 fn gold_recasts_can_overlap_without_counting_expiry_or_changing_art() {
     let profile = Profile([Recast3, Standard, Standard, Recast]);
     let ready = rail(57);

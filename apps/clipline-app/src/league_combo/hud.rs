@@ -25,6 +25,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
 
 mod rules;
 mod charge;
+mod glacial_path;
 mod flash;
 pub(crate) use rules::Profile;
 use rules::Rule;
@@ -164,9 +165,7 @@ impl Layout {
         green * 3 >= area
     }
 
-    fn empowered(self, rgb: &[u8], i: usize) -> bool {
-        // Power Fist dims to warm gray before the hit. Reject the bright ready
-        // icon, red CC cross and blue cooldown by their mean color.
+    fn icon_color(self, rgb: &[u8], i: usize) -> ([i32; 3], i32, i32) {
         let (mut r, mut g, mut b, mut white) = (0, 0, 0, 0);
         let (dx, dy) = CENTERS[i];
         let area = self.scan_box(rgb, dx, dy, 7, |_, _, [red, green, blue]| {
@@ -175,7 +174,13 @@ impl Layout {
             b += blue;
             white += i32::from(red.min(green).min(blue) > 120);
         }) as i32;
-        let (r, g, b) = (r / area, g / area, b / area);
+        ([r / area, g / area, b / area], white, area)
+    }
+
+    fn empowered(self, rgb: &[u8], i: usize) -> bool {
+        // Power Fist dims to warm gray before the hit. Reject the bright ready
+        // icon, red CC cross and blue cooldown by their mean color.
+        let ([r, g, b], white, area) = self.icon_color(rgb, i);
         // The last fraction of cooldown can be equally dark but still has white digits.
         white * 20 < area && (32..=58).contains(&g) && (0..=24).contains(&(r - g)) && b <= g + 12
     }
@@ -488,6 +493,10 @@ impl<'a> Detector<'a> {
                 }
             } else if rule == Rule::LeeRecast {
                 *stage = self.t.lee.observe(i, frame, l, rgb, scores[i]).map(|a| (a, self.latest[i].take()));
+            } else if rule == Rule::GlacialPath {
+                if self.claw_edge(i, frame, time, l, rgb, scores[i]) {
+                    *stage = Some(((SPELLS[i], false), self.latest[i].take()));
+                }
             } else if let Some(seconds) = rule.recast_seconds() {
                 let ready = if rule == Rule::GreenRecast { l.green_icon(rgb, i) } else { l.control_border(rgb, i) };
                 let opened = self.t.spells[i].windup.edge(i, if ready { 100 } else { 0 });
