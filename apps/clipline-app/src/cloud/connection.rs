@@ -169,6 +169,20 @@ fn select_account(cloud: &mut CloudSettings, host: &str, user: &str) {
     };
     if !same_account {
         cloud.uploads.clear();
+    } else if cloud.connected_user_id.is_none() {
+        // A transfer that finished while signed out couldn't persist its remote ID.
+        // It may be on the server already, so only offer a manual retry.
+        for record in cloud.uploads.values_mut() {
+            if record.remote_clip_id.is_none()
+                && matches!(record.upload_status.as_str(), "queued" | "retrying" | "uploading")
+            {
+                record.upload_status = "failed".into();
+                record.error = Some(
+                    "Sign-out interrupted upload tracking. Check Cloud for this clip before retrying."
+                        .into(),
+                );
+            }
+        }
     }
     cloud.host_url = host.into();
     cloud.connected_user_id = Some(user.into());
@@ -419,6 +433,21 @@ mod tests {
             assert!(!loaded.connected());
             select_account(&mut loaded, host, id);
             assert_eq!(loaded.uploads.values().any(pending::needs_check), keep);
+        }
+    }
+
+    #[test]
+    fn reconnect_allows_retry_when_sign_out_interrupted_upload_tracking() {
+        for status in ["queued", "retrying", "uploading"] {
+            let mut cloud = CloudSettings::default();
+            select_account(&mut cloud, "https://one.example", "user");
+            replace_upload_record(&mut cloud, upload_record("local", "one.mp4", status, 10));
+            disconnect_account(&mut cloud);
+            select_account(&mut cloud, "https://one.example", "user");
+            let record = &cloud.uploads["local"];
+            assert_eq!(record.upload_status, "failed");
+            assert!(record.error.as_deref().unwrap().contains("Check Cloud"));
+            assert!(!pending::needs_check(record));
         }
     }
 

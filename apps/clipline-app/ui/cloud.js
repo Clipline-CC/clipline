@@ -787,7 +787,8 @@ function openUploadDialog(clip) {
   $("upload-title").value = clipUploadDefaultTitle(clip);
   $("upload-description").value = "";
   $("upload-visibility").value = cloudSettings().default_visibility || DEFAULT_UPLOAD_VISIBILITY;
-  $("upload-dialog-status").textContent = "";
+  const previous = clipCloudRecord(clip);
+  $("upload-dialog-status").textContent = previous?.upload_status === "failed" ? previous.error || "" : "";
   $("upload-confirm").disabled = false;
   $("upload-cancel").disabled = false;
   renderUploadAudioTracks(clip);
