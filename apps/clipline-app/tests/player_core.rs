@@ -8061,6 +8061,22 @@ fn space_and_enter_defer_to_the_focused_control() {
 }
 
 #[test]
+fn encoder_timeout_alert_keeps_recovery_advice_and_links_to_the_encoder() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes(r#"
+      var window = { setTimeout() {}, clearTimeout() {} };
+      var elements = {}, opened;
+      var $ = id => elements[id] ??= {};
+      function openSettingsTab(tab, opts) { opened = [tab, opts.scrollTo]; }
+    "#)).unwrap();
+    ctx.eval(Source::from_bytes(include_str!("../ui/feedback.js"))).unwrap();
+    eval(&mut ctx, r#"showEncoderTimeout({title: "Video encoder timed out", message: "Restarting automatically."})"#);
+    assert_eq!(eval(&mut ctx, r#"$("error").textContent"#), "Video encoder timed out. Restarting automatically.");
+    assert_eq!(eval(&mut ctx, r#"$("error-action").onclick(); opened.join(",")"#), "settings-tab-recording,set-encoder");
+    assert_eq!(eval(&mut ctx, r#"explainError("request timed out").message.includes("connection")"#), "true");
+}
+
+#[test]
 fn errors_raised_while_a_modal_dialog_is_open_are_shown_inside_it_and_do_not_expire_behind_the_scrim() {
     let mut ctx = player_core_context();
     ctx.eval(Source::from_bytes(r#"

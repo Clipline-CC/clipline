@@ -3,6 +3,16 @@ const ERROR_TOAST_MS = 12000;
 let visibleErrorSource = "";
 let errorToastTimer = 0;
 
+function showEncoderTimeout({ title, message }) {
+  setError("", {
+    message: `${title}. ${message}`,
+    action: {
+      label: "Recording settings",
+      run: () => openSettingsTab("settings-tab-recording", { scrollTo: "set-encoder" }),
+    },
+  });
+}
+
 function explainError(detail) {
   if (/^(?:Connect Clipline Cloud before uploading\.|Clip name cannot be empty\.|You can add up to \d+ playback sources\.|Choose a specific output device before adding another source\.|No additional playback devices are available\.)$/.test(detail)) {
     return { message: detail };

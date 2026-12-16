@@ -25,6 +25,12 @@ pub fn create_device() -> WinResult<(ID3D11Device, ID3D11DeviceContext)> {
     create_device_with(D3D_DRIVER_TYPE_HARDWARE)
 }
 
+/// Report the driver's removal code, if any, when diagnosing an encoder stall.
+pub fn device_removed_reason(device: &ID3D11Device) -> Option<i32> {
+    // SAFETY: the borrowed device is live for the duration of this query.
+    unsafe { device.GetDeviceRemovedReason() }.err().map(|e| e.code().0)
+}
+
 /// WARP (software) device — headless-safe, used by tests.
 #[cfg(test)]
 pub(crate) fn create_device_for_tests() -> WinResult<(ID3D11Device, ID3D11DeviceContext)> {

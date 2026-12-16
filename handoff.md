@@ -4,6 +4,14 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-15) Live encoder timeout recovery
+
+- Big Walk on Nightly 1.1.5 stopped recording twice after AMD H.264 MFT input timeouts. The same error was logged on 1.0.15 before VBR. Some shorter gaps coincided with high GPU 3D usage. The trigger for the long stalls remains unconfirmed.
+- The recorder now finalizes completed footage, rebuilds the replay buffer and continues an active full session in a new file. One retry is followed by one attempt excluding the stalled encoder candidate. Stop and quota still take precedence. The user's encoder preference is unchanged.
+- A dedicated `encoder-timeout` event bypasses the generic network timeout message. The in-app alert links to the encoder selector. When Clipline is in the background, Windows also receives a notification with the same recovery status and advice. Slow frames alone stay in diagnostics.
+- Replay saves queued at timeout include output already collected by the encoder. Saves and bookmarks requested while the replacement starts are rejected so they cannot capture a different timeline. Explicit encoder fallback keeps the recovery advice and settings shortcut.
+- On a repeat, compare `mft_slow_frame`, `mft_input_timeout`, `recorder_encoder_timeout` and `encoder_selected` in the local log. The UI label can stay the same when the API changes from MFT to FFmpeg. A hardware timeout under load still needs live validation.
+
 ## Checkpoint (2026-12-14) Nightly 1.1.5 published
 
 - [Nightly 1.1.5](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped December 14 at 9:46 PM Eastern (December 15, 02:46 UTC). It includes the combo and viewer changes in #413. Stable remains at 1.1.2.

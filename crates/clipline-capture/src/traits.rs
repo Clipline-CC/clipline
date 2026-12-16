@@ -48,6 +48,10 @@ impl CaptureError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum EncodeError {
+    /// The live encoder stopped accepting frames. Final drain errors are
+    /// separate and must never cause a recorder restart.
+    #[error("encoder failed: timed out waiting for the next input request")]
+    InputTimeout,
     #[error("encoder failed: {0}")]
     Backend(String),
 }
@@ -74,7 +78,8 @@ pub trait Encoder {
     /// Track parameters for muxing the produced stream.
     fn track_config(&self) -> VideoTrackConfig;
     /// Drain any internally buffered packets at end of stream. Called by
-    /// the pipeline after the capture source ends.
+    /// the pipeline after the capture source ends. After InputTimeout, return
+    /// already collected packets without waiting, then nothing on shutdown.
     fn finish(&mut self) -> Result<Vec<EncodedPacket>, EncodeError> {
         Ok(Vec::new())
     }
