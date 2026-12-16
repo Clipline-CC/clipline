@@ -4,11 +4,16 @@ use crate::combo_frames::{write_overlay, Tiles};
 use crate::settings::league::ComboCorner;
 use clipline_events::LeagueInput;
 
+pub(crate) struct Overlay {
+    pub tiles: Tiles,
+    pub corner: ComboCorner,
+    pub size_percent: u8,
+}
+
 pub(super) fn burn(
     input: &Path,
     actions: &[LeagueInput],
-    tiles: Tiles,
-    corner: ComboCorner,
+    Overlay { tiles, corner, size_percent }: Overlay,
 ) -> Result<(), String> {
     let staging = compilation::CompilationTemps::create(input)?;
     let (overlay, encoded) = (staging.0.join("combo.apng"), staging.0.join("render.mp4"));
@@ -21,7 +26,8 @@ pub(super) fn burn(
         return Err("No H.264 encoder is available for combo burn-in.".into());
     }
     let (x, y) = (if corner.right() { "W*0.988-w" } else { "W*0.012" }, if corner.top() { "H*0.035" } else { "H*0.965-h" });
-    let filter = format!("[1:v][0:v]scale=w='min(rw*0.34,rh*0.72)':h=-2[strip];[0:v][strip]overlay=x={x}:y={y}[v]");
+    // Match league-combo.js: scale the fitted strip, keeping corner margins fixed.
+    let filter = format!("[1:v][0:v]scale=w='min(rw*0.34,rh*0.72)*{size_percent}/100':h=-2[strip];[0:v][strip]overlay=x={x}:y={y}[v]");
     run_ffmpeg_fallback(&ffmpeg, &encoded, share_export_timeout(input), encoders, "combo burn-in", || false, |(enc, backend)| {
         let mut args: Vec<String> = [
             "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -64,28 +70,36 @@ mod tests {
         write_marker_sidecar_atomically(&input, &log.clip_markers(0., 4.)).unwrap();
         let tiles = HashMap::from([("q".into(), STANDARD.encode(vec![255; 96 * 96 * 4]))]);
         let original = std::fs::read(&input).unwrap();
-        let failed = export_clip_file(input.clone(), 0., 4., None, true, None, dir.path(), Some((Tiles::new(), ComboCorner::BottomLeft)));
+        let missing = Overlay { tiles: Tiles::new(), corner: ComboCorner::BottomLeft, size_percent: 100 };
+        let failed = export_clip_file(input.clone(), 0., 4., None, true, None, dir.path(), Some(missing));
         assert!(failed.err().unwrap().contains("Missing combo artwork"));
         assert_eq!(std::fs::read(&input).unwrap(), original);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
-        for corner in [ComboCorner::BottomLeft, ComboCorner::BottomRight, ComboCorner::TopLeft, ComboCorner::TopRight] {
-            let export = export_clip_file(input.clone(), 0., 4., None, true, None, dir.path(), Some((tiles.clone(), corner))).unwrap();
+        for (corner, size_percent) in [
+            (ComboCorner::BottomLeft, 100), (ComboCorner::BottomRight, 50),
+            (ComboCorner::TopLeft, 75), (ComboCorner::TopRight, 125),
+        ] {
+            let overlay = Overlay { tiles: tiles.clone(), corner, size_percent };
+            let export = export_clip_file(input.clone(), 0., 4., None, true, None, dir.path(), Some(overlay)).unwrap();
             assert!(export.markers.is_none_or(|m| m.league_inputs.is_empty()));
             assert_eq!(clipline_mp4::media_track_counts_file(Path::new(&export.path)).unwrap().audio, 2);
             // Decode once per corner. Three taps should yield one rising, then fading icon.
-            let (x, inside, outside) = if corner.right() { (888, 30, 5) } else { (36, 0, 60) };
-            let y = if corner.top() { 12 } else { 456 };
+            let (x, inside) = if corner.right() { (864, 70) } else { (0, 30) };
+            let (y, row) = if corner.top() { (0, 32) } else { (444, 64) };
             let sample = dir.path().join("corner.raw");
             let mut cmd = Command::new(&ffmpeg);
             cmd.args(["-loglevel", "error", "-nostdin", "-y", "-i", &export.path, "-vf",
-                &format!("crop=64:40:{x}:{y},format=gray"), "-f", "rawvideo"]).arg(&sample).stderr(Stdio::piped());
+                &format!("crop=96:96:{x}:{y},format=gray"), "-f", "rawvideo"]).arg(&sample).stderr(Stdio::piped());
             suppress_console(&mut cmd);
             assert!(run_export_ffmpeg(&mut cmd, Duration::from_secs(30), "probe", || false).unwrap().status.success());
             let pixels = std::fs::read(sample).unwrap();
-            let frames = pixels.as_chunks::<{64 * 40}>().0;
-            let level = |n: usize| frames[n][32 * 64 + inside];
-            let edge = |n: usize| frames[n].as_chunks::<64>().0.iter().position(|row| row[inside] > 128).unwrap();
-            assert!(frames.iter().all(|f| f[32 * 64 + outside] < 64));
+            let frames = pixels.as_chunks::<{96 * 96}>().0;
+            let level = |n: usize| frames[n][row * 96 + inside];
+            let edge = |n: usize| frames[n].as_chunks::<96>().0.iter().position(|row| row[inside] > 128).unwrap();
+            // The first tile omits the 17px arrow from its 96px canvas.
+            let width = frames[30].as_chunks::<96>().0[row].iter().filter(|&&v| v > 128).count();
+            let expected = 960. * 0.34 * f64::from(size_percent) / 100. / 6. * 79. / 96.;
+            assert!((width as f64 - expected).abs() < 3., "{corner:?} {size_percent}% measured {width}px");
             assert!(level(18) < 30 && edge(24) > edge(26) && edge(26) >= edge(30));
             assert!(level(30) > 225 && (70..=185).contains(&level(80)) && level(87) < 30);
         }

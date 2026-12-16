@@ -5,7 +5,10 @@ const LeagueCombo = (() => {
   const updateButton = $("update-combo"), updates = new Set();
   let analyzing = false, active = null, right = false, top = false, progressGen = 0;
 
-  function setCorner(corner) {
+  let sizePercent = 100;
+
+  function setDisplay(corner, percent = 100) {
+    sizePercent = percent;
     right = corner === "top_right" || corner === "bottom_right";
     top = corner === "top_left" || corner === "top_right";
     position();
@@ -16,7 +19,7 @@ const LeagueCombo = (() => {
     if (!active || !video.videoWidth || !video.videoHeight) return;
     const scale = Math.min(video.clientWidth / video.videoWidth, video.clientHeight / video.videoHeight);
     const w = video.videoWidth * scale, h = video.videoHeight * scale;
-    strip.style.width = Math.min(w * .34, h * .72) + "px";
+    strip.style.width = Math.min(w * .34, h * .72) * sizePercent / 100 + "px";
     strip.dataset.edge = top ? "top" : "bottom";
     strip.style[right ? "left" : "right"] = strip.style[top ? "bottom" : "top"] = "";
     strip.style[right ? "right" : "left"] = ((video.clientWidth - w) / 2 + w * .012) + "px";
@@ -255,5 +258,5 @@ const LeagueCombo = (() => {
   });
   video.addEventListener("loadedmetadata", position);
   new ResizeObserver(position).observe(video);
-  return {open, update: (c, s, old) => open(c, reviewPlayheadTime(), true, s, old), paint, selection, progress, setCorner};
+  return {open, update: (c, s, old) => open(c, reviewPlayheadTime(), true, s, old), paint, selection, progress, setDisplay};
 })();

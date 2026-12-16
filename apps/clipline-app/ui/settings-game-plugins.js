@@ -625,7 +625,10 @@ function renderDeclarativeCheckboxGroup(plugin, control, settings) {
       leagueComboChoices("Display corner", "combo_corner", [
         ["top_left", "Top left"], ["top_right", "Top right"],
         ["bottom_left", "Bottom left"], ["bottom_right", "Bottom right"],
-      ], "Applies to playback and trimmed clips when Combo is checked in the viewer."),
+      ], "Position the strip in the video frame."),
+      leagueComboChoices("Combo size", "combo_size_percent",
+        [50, 75, 100, 125].map(percent => [percent, percent + "%"]),
+        "Size and corner apply to playback and trims when Combo is checked. 100% is the original size."),
       leagueComboChoices("Background analysis", "combo_decoders", [
         [1, "Low · 1"], [2, "Balanced · 2"], [3, "Fast · 3"], [4, "Max · 4"],
       ], "More parallel decoders use more CPU. Analysis pauses during games and full-session recording."),
@@ -656,7 +659,7 @@ function leagueComboChoices(title, key, options, description) {
     input.name = "league-" + key;
     input.value = String(value);
     input.checked = selected === value;
-    input.dataset[key === "combo_corner" ? "comboCorner" : "comboDecoders"] = String(value);
+    input.dataset[key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase())] = String(value);
     input.addEventListener("change", () => {
       if (!input.checked) return;
       leagueModeSettings = { ...leagueModeSettings, [key]: value };
@@ -1293,7 +1296,7 @@ function renderGamePlugins() {
     if (gamePluginSettingsTabDescriptors(plugin).some((tab) =>
       Array.isArray(tab.controls) && tab.controls.some(hasLeagueComboInputs)
     )) {
-      row.dataset.settingsKey += " league.record_combo_inputs league.combo_overrides league.combo_corner league.combo_decoders";
+      row.dataset.settingsKey += " league.record_combo_inputs league.combo_overrides league.combo_corner league.combo_size_percent league.combo_decoders";
     }
 
     const enabled = document.createElement("label");
