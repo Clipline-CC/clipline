@@ -87,8 +87,9 @@ function cloudClipCard(entry) {
 
   const localState = document.createElement("div");
   localState.className = "cloud-local-state";
-  localState.textContent = entry.remote_url || "No public share link";
-  localState.title = entry.remote_url || "This clip is not publicly shareable.";
+  localState.textContent = CloudCore.processing(entry)
+    ? "Waiting for Cloud" : cloudShareUrl(entry) || "No public share link";
+  localState.title = localState.textContent;
 
   meta.append(nameRow, info, localState);
   thumb.appendChild(play);
@@ -399,8 +400,7 @@ function clipCard(c) {
   el.tabIndex = -1;
   el.setAttribute("role", "button");
   const cloudRecord = clipCloudRecord(c);
-  const uploadBusy = cloudRecord
-    && ["queued", "uploading", "processing", "retrying"].includes(cloudRecord.upload_status);
+  const uploadBusy = CloudCore.uploadBusy(cloudRecord);
 
   const kind = clipKind(c);
   const markers = clipMarkers(c);
@@ -522,7 +522,7 @@ function clipCard(c) {
   if (uploadBusy) {
     const spinner = document.createElement("span");
     spinner.className = "clip-upload-spinner";
-    spinner.title = "Uploading clip";
+    spinner.title = CloudCore.processing(cloudRecord) ? "Uploaded — processing" : "Uploading clip";
     nameRow.appendChild(spinner);
   }
   const cloudVisibility = cloudVisibilityEl(cloudRecord);

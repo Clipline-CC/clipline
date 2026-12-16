@@ -97,6 +97,9 @@ pub async fn sync_cloud_clip_status(
             let mut updated = record.clone();
             apply_remote_clip_to_record(&mut updated, &clip);
             let current = persist_record_sync(&state, &cloud, &record, Some(&updated))?;
+            if current.as_ref().is_some_and(pending::needs_check) {
+                pending::wake();
+            }
             Ok(CloudClipStatusSyncResult {
                 path: request.path,
                 record: current,
@@ -139,7 +142,7 @@ pub(crate) fn apply_remote_clip_to_record(
 ) {
     record.visibility = clip.visibility.clone();
     record.remote_clip_id = Some(clip.id.clone());
-    record.remote_url = if clip.visibility == "private" {
+    record.remote_url = if clip.status != "ready" || clip.visibility == "private" {
         None
     } else {
         clip.public_url.clone()
@@ -161,7 +164,7 @@ pub(crate) fn cloud_library_clip_from_summary(
             .map(|record| record.path.clone())
             .unwrap_or_default(),
         title: clip.title.clone(),
-        remote_url: if clip.visibility == "private" {
+        remote_url: if clip.status != "ready" || clip.visibility == "private" {
             String::new()
         } else {
             clip.public_url.clone().unwrap_or_default()

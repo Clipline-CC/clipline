@@ -374,7 +374,7 @@ function cloudStatusLabel(status) {
   switch (status) {
     case "processing":
     case "uploaded_processing":
-      return "processing";
+      return "Uploaded — processing";
     case "uploaded_private":
       return "private";
     case "uploaded_public":
@@ -421,7 +421,7 @@ async function openCloudEntryInApp(entry) {
     openClip({
       ...clip,
       cloud_remote_clip_id: entry.remote_clip_id,
-      cloud_remote_url: entry.remote_url,
+      cloud_remote_url: cloudShareUrl(entry),
       cloud_visibility: entry.visibility,
     });
   } catch (e) {
@@ -547,6 +547,49 @@ function removeCloudUploadRecordForPath(path) {
   return true;
 }
 
+var processingStatusId = null;
+
+function applyCloudUploadSettlement({ account_key: accountKey, record }) {
+  if (accountKey !== cloudAccountKey() || !record?.remote_clip_id) return;
+  const current = cloudUploadRecordForPath(record.path);
+  if (!CloudCore.processing(current) || current.local_clip_id !== record.local_clip_id
+      || current.remote_clip_id !== record.remote_clip_id) return;
+  applyCloudClipSyncResult({ path: record.path, record }, {
+    expectedRecord: current,
+    expectedUpdatedAtUnix: current.updated_at_unix,
+  });
+}
+
+function finishCloudProcessing(record) {
+  const id = record.remote_clip_id;
+  const accountKey = cloudAccountKey();
+  if (currentClip?.cloud_remote_clip_id === id) {
+    currentClip.cloud_remote_url = cloudShareUrl(record);
+    currentClip.cloud_visibility = record.visibility;
+  }
+  cloudClipsCache = cloudClipsCache.map((entry) => entry.remote_clip_id === id
+    ? { ...entry, ...record } : entry);
+  if (cloudClipsLoading || (cloudClipsLoaded && !cloudClipsCache.some(entry => entry.remote_clip_id === id))) {
+    loadCloudClips({ force: true });
+  }
+  if (record.error) setError(record.error);
+  if (processingStatusId !== id || deckStatusAccountKey !== accountKey
+      || $("deck-status").textContent !== "Uploaded — processing") return;
+  processingStatusId = null;
+  if (record.error) {
+    setDeckStatus("");
+    return;
+  }
+  const message = record.visibility === "private" ? "Cloud upload ready — private" : "Cloud upload ready";
+  setDeckStatus(message, { transient: true, accountKey });
+  if (cloudShareUrl(record)) {
+    setDeckStatusAction("Copy link", () => {
+      const latest = cloudUploadRecordForPath(record.path);
+      if (accountKey === cloudAccountKey() && latest?.remote_clip_id === id) copyCloudUrl(latest);
+    });
+  }
+}
+
 function applyCloudClipSyncResult(
   result,
   { expectedRecord = null, expectedLocalClipId = "", expectedUpdatedAtUnix = 0 } = {},
@@ -565,6 +608,9 @@ function applyCloudClipSyncResult(
   if (result.removed) changed = removeCloudUploadRecordForPath(result.path);
   if (result.record) {
     upsertCloudUploadRecord(result.record);
+    if (CloudCore.processing(current) && !CloudCore.processing(result.record)) {
+      finishCloudProcessing(result.record);
+    }
     changed = true;
   }
   if (changed) {
@@ -813,17 +859,18 @@ async function uploadClipToCloud(clip, request = {}) {
       upsertCloudUploadRecord(result.record);
       if (result.record.upload_status === "uploaded_private") {
         setDeckStatus("Cloud upload ready — private", { transient: true });
-      } else if (result.record.remote_url && result.record.upload_status === "uploaded_processing") {
-        setDeckStatus("Cloud upload processing; link available", { transient: true });
-      } else if (result.record.remote_url && result.record.upload_status.startsWith("uploaded_")) {
+      } else if (cloudShareUrl(result.record)) {
         setDeckStatus("Cloud upload ready", { transient: true });
       } else if (result.record.upload_status === "uploaded_public") {
         setDeckStatus("Cloud upload ready; public link unavailable", { transient: true });
       } else if (result.record.upload_status === "failed") {
         setDeckStatus("");
         setError(result.record.error || "cloud upload failed");
+      } else if (CloudCore.processing(result.record)) {
+        processingStatusId = result.record.remote_clip_id;
+        setDeckStatus("Uploaded — processing", { accountKey });
       } else {
-        setDeckStatus("Cloud upload processing", { accountKey });
+        setDeckStatus("");
       }
     }
     const uploadStatus = result?.record?.upload_status || "";
@@ -855,7 +902,8 @@ async function uploadClipToCloud(clip, request = {}) {
       accountKey,
       error: result?.record?.error || "",
       notice: uploadStatus === "uploaded_processing"
-        ? "Cloud upload processing"
+        && refreshCompleted && CloudCore.processing(clipCloudRecord(clip))
+        ? "Uploaded — processing"
         : uploadFinished
           ? completionParts.join(" · ")
           : "",

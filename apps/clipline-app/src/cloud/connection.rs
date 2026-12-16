@@ -145,6 +145,7 @@ pub async fn cloud_connect<R: Runtime>(
             tracing::warn!(event = "cloud_old_credential_reconcile_failed", error = %error);
         }
 
+        pending::wake();
         Ok(connection_status(&settings.cloud))
     })
     .await

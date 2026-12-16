@@ -442,10 +442,21 @@ listen("cloud-upload-progress", (e) => {
     setDeckStatus(total > 0
       ? `Cloud upload ${Math.round((done / total) * 100)}%`
       : "Cloud upload in progress", { accountKey: progress.account_key });
-  } else if (progress.upload_status === "processing") {
-    setDeckStatus("Cloud upload processing", { accountKey: progress.account_key });
+  } else if (CloudCore.processing(progress)) {
+    processingStatusId = progress.remote_clip_id;
+    setDeckStatus("Uploaded — processing", { accountKey: progress.account_key });
   }
-  if (update.renderRequired) renderClips();
+  if (update.renderRequired) {
+    renderClips();
+    syncUploadClipButton();
+  }
+});
+
+listen("cloud-upload-settled", async (e) => {
+  // A startup check may finish after get_settings snapshots its uploads but
+  // before the initial settings and plugin requests have all returned.
+  if (!currentSettings && foregroundBootPromise) await foregroundBootPromise;
+  if (currentSettings) applyCloudUploadSettlement(e.payload);
 });
 
 /* ---- wiring ---- */

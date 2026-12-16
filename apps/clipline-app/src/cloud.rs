@@ -77,6 +77,8 @@ mod upload_request;
 mod records;
 #[path = "cloud/readiness.rs"]
 mod readiness;
+#[path = "cloud/pending.rs"]
+mod pending;
 
 #[path = "cloud/test_support.rs"]
 #[cfg(test)]
@@ -93,6 +95,7 @@ pub(crate) use upload_command::*;
 pub(crate) use upload_request::*;
 pub(crate) use records::*;
 pub(crate) use readiness::*;
+pub(crate) use pending::spawn_pending_upload_checks;
 
 #[cfg(test)]
 pub(crate) use test_support::*;
