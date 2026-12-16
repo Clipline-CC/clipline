@@ -105,7 +105,7 @@ pub struct CloudUploadResult {
 pub(crate) enum ReadyClipOutcome {
     Ready(ClipDetailResponse),
     Failed(ClipDetailResponse),
-    TimedOut,
+    Pending,
 }
 
 #[derive(Debug, Serialize)]

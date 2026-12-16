@@ -2851,7 +2851,7 @@ fn cloud_upload_completion_preserves_equivalent_paths_and_reports_local_deletion
             && upload.contains("const uploadStatus = result?.record?.upload_status || \"\";")
             && upload
                 .contains("[\"uploaded_private\", \"uploaded_public\"].includes(uploadStatus)")
-            && upload.contains("? \"Cloud upload processing\"")
+            && upload.contains("? \"Uploaded — processing\"")
             && upload.contains("const completionParts = [\"Cloud upload finished\"];")
             && upload.contains("completionParts.push(\"local copy deleted\");")
             && upload.contains("? completionParts.join(\" · \")"),
@@ -2928,10 +2928,9 @@ fn local_library_cards_show_cloud_upload_activity() {
     let card = js_function_body(&library, "clipCard");
 
     assert!(
-        card.contains("const uploadBusy = cloudRecord")
-            && card.contains("[\"queued\", \"uploading\", \"processing\", \"retrying\"]")
+        card.contains("const uploadBusy = CloudCore.uploadBusy(cloudRecord)")
             && card.contains("spinner.className = \"clip-upload-spinner\";")
-            && card.contains("spinner.title = \"Uploading clip\";")
+            && card.contains("spinner.title = CloudCore.processing(cloudRecord) ? \"Uploaded — processing\" : \"Uploading clip\";")
             && css.contains(".clip-upload-spinner")
             && css.contains("@keyframes clip-upload-spin"),
         "busy local cloud uploads should render a labelled spinner beside the clip title"
@@ -5453,7 +5452,7 @@ fn library_has_cloud_source_tab() {
         "showCloudClipContextMenu(ev, entry)",
         "$(\"clip-menu-open-cloud-page\").disabled = !entry.remote_clip_id",
         "$(\"clip-menu-copy-cloud-link\").hidden = !cloudShareUrl(entry)",
-        "entry.remote_url || \"No public share link\"",
+        "cloudShareUrl(entry) || \"No public share link\"",
         "session: entry.remote_clip_id",
         "Open cloud page — no public share link",
         "$(\"cloud-gallery-grid\")",
@@ -6166,6 +6165,8 @@ fn account_switch_clears_only_stale_upload_deck_status() {
                     var syncSettingsDirtyState = () => {{}};
                     var clearCloudPosterCache = () => {{}};
                     var renderClips = () => {{}};
+                    var buttonUpdates = 0;
+                    var syncUploadClipButton = () => {{ buttonUpdates++; }};
                     uploadClipToCloud({{path: 'a.mp4'}}, {{title: 'A'}})
                         .then(() => {{ completed = true; }});
                     "#,
@@ -6194,7 +6195,7 @@ fn account_switch_clears_only_stale_upload_deck_status() {
                     onProgress({payload: {account_key: cloudAccountKey(),
                         local_clip_id: 'b', upload_status: 'uploading',
                         received_size_bytes: 50, file_size_bytes: 100}});
-                    if ($('deck-status').textContent !== 'Cloud upload 50%')
+                    if ($('deck-status').textContent !== 'Cloud upload 50%' || buttonUpdates !== 1)
                         throw new Error('B progress must own the newer status');
                     resetCloudClipsCache();
                     "#,
@@ -6294,7 +6295,7 @@ fn deck_status_success_toasts_auto_clear() {
         "setDeckStatus(\"Renaming clip…\")",
         "setDeckStatus(\"Creating clip…\")",
         "setDeckStatus(\"Uploading to cloud…\", { accountKey })",
-        "setDeckStatus(\"Cloud upload processing\", { accountKey })",
+        "setDeckStatus(\"Uploaded — processing\", { accountKey })",
     ] {
         assert!(
             js.contains(required),
@@ -7866,11 +7867,11 @@ fn cloud_byte_progress_does_not_unconditionally_rebuild_the_gallery() {
 
     assert!(
         handler.contains("const update = upsertCloudProgress(progress)")
-            && handler.contains("if (update.renderRequired) renderClips()"),
+            && handler.replace('\r', "").contains("if (update.renderRequired) {\n    renderClips()"),
         "gallery rebuilding must be conditional on meaningful upload-record transitions"
     );
     let condition = handler
-        .find("if (update.renderRequired) renderClips()")
+        .find("if (update.renderRequired) {")
         .expect("conditional gallery render");
     let percentage = handler
         .find("received_size_bytes")

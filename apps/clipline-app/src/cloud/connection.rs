@@ -115,11 +115,8 @@ pub async fn cloud_connect<R: Runtime>(
             delete_credential_if_present,
             || {
                 state.update_cloud(|cloud| {
-                    let identity_changed = cloud.host_url != host_url
-                        || cloud.connected_user_id.as_deref() != Some(me.user.id.as_str());
-                    cloud.host_url = host_url.clone();
+                    select_account(cloud, &host_url, &me.user.id);
                     cloud.public_url = Some(public_url.clone());
-                    cloud.connected_user_id = Some(me.user.id.clone());
                     cloud.connected_username = Some(me.user.username.clone());
                     cloud.connected_display_name = me
                         .user
@@ -135,9 +132,6 @@ pub async fn cloud_connect<R: Runtime>(
                     }
                     cloud.credential_cleanup_targets.retain(|old| old != &target);
                     cloud.default_visibility = visibility.clone();
-                    if identity_changed {
-                        cloud.uploads.clear();
-                    }
                 })
             },
         )?;
@@ -145,6 +139,7 @@ pub async fn cloud_connect<R: Runtime>(
             tracing::warn!(event = "cloud_old_credential_reconcile_failed", error = %error);
         }
 
+        pending::wake();
         Ok(connection_status(&settings.cloud))
     })
     .await
@@ -162,18 +157,54 @@ pub async fn cloud_disconnect<R: Runtime>(
     .map_err(|error| format!("cloud disconnect task: {error}"))?
 }
 
+fn upload_owner(host: &str, user: &str) -> String {
+    sha256_hex(format!("{host}\0{user}").as_bytes())
+}
+
+fn select_account(cloud: &mut CloudSettings, host: &str, user: &str) {
+    let previous = cloud.disconnected_upload_owner.take();
+    let same_account = match &cloud.connected_user_id {
+        Some(id) => cloud.host_url == host && id == user,
+        None => previous.is_some_and(|owner| owner == upload_owner(host, user)),
+    };
+    if !same_account {
+        cloud.uploads.clear();
+    } else if cloud.connected_user_id.is_none() {
+        // A transfer that finished while signed out couldn't persist its remote ID.
+        // It may be on the server already, so only offer a manual retry.
+        for record in cloud.uploads.values_mut() {
+            if record.remote_clip_id.is_none()
+                && matches!(record.upload_status.as_str(), "queued" | "retrying" | "uploading")
+            {
+                record.upload_status = "failed".into();
+                record.error = Some(
+                    "Sign-out interrupted upload tracking. Check Cloud for this clip before retrying."
+                        .into(),
+                );
+            }
+        }
+    }
+    cloud.host_url = host.into();
+    cloud.connected_user_id = Some(user.into());
+}
+
+fn disconnect_account(cloud: &mut CloudSettings) {
+    if let Some(id) = cloud.connected_user_id.take() {
+        cloud.disconnected_upload_owner = (!cloud.uploads.is_empty())
+            .then(|| upload_owner(&cloud.host_url, &id));
+    }
+    cloud.connected_username = None;
+    cloud.connected_display_name = None;
+    if let Some(target) = cloud.credential_target.clone() {
+        cloud.credential_cleanup_targets.push(target);
+    }
+}
+
 fn cloud_disconnect_blocking(state: &RuntimeState) -> Result<CloudConnectionStatus, String> {
     let _connection = CLOUD_CONNECTION_LOCK
         .lock()
         .map_err(|_| "cloud connection lock poisoned")?;
-    let settings = state.update_cloud(|cloud| {
-        cloud.connected_user_id = None;
-        cloud.connected_username = None;
-        cloud.connected_display_name = None;
-        if let Some(target) = cloud.credential_target.clone() {
-            cloud.credential_cleanup_targets.push(target);
-        }
-    })?;
+    let settings = state.update_cloud(disconnect_account)?;
     if let Err(error) = reconcile_cloud_credential_cleanup(state) {
         tracing::warn!(event = "cloud_disconnected_credential_reconcile_failed", error = %error);
     }
@@ -379,6 +410,54 @@ pub(crate) fn cloud_error_is_not_found(error: &CloudApiError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnect_keeps_uploads_only_for_their_verified_owner() {
+        let mut cloud = CloudSettings {
+            host_url: "https://one.example".into(),
+            connected_user_id: Some("user".into()),
+            ..CloudSettings::default()
+        };
+        let mut record = upload_record("local", "one.mp4", "uploaded_processing", 10);
+        record.remote_clip_id = Some("remote".into());
+        replace_upload_record(&mut cloud, record);
+        disconnect_account(&mut cloud);
+        disconnect_account(&mut cloud);
+        let saved = serde_json::to_string(&cloud).unwrap();
+        for (host, id, keep) in [
+            ("https://one.example", "user", true),
+            ("https://two.example", "user", false),
+            ("https://one.example", "other", false),
+        ] {
+            let mut loaded: CloudSettings = serde_json::from_str(&saved).unwrap();
+            assert!(!loaded.connected());
+            select_account(&mut loaded, host, id);
+            assert_eq!(loaded.uploads.values().any(pending::needs_check), keep);
+        }
+    }
+
+    #[test]
+    fn reconnect_allows_retry_when_sign_out_interrupted_upload_tracking() {
+        for status in ["queued", "retrying", "uploading"] {
+            let mut cloud = CloudSettings::default();
+            select_account(&mut cloud, "https://one.example", "user");
+            replace_upload_record(&mut cloud, upload_record("local", "one.mp4", status, 10));
+            disconnect_account(&mut cloud);
+            select_account(&mut cloud, "https://one.example", "user");
+            let record = &cloud.uploads["local"];
+            assert_eq!(record.upload_status, "failed");
+            assert!(record.error.as_deref().unwrap().contains("Check Cloud"));
+            assert!(!pending::needs_check(record));
+        }
+    }
+
+    #[test]
+    fn legacy_signed_out_records_have_no_verified_owner() {
+        let mut cloud = CloudSettings { host_url: "https://one.example".into(), ..Default::default() };
+        replace_upload_record(&mut cloud, upload_record("local", "one.mp4", "uploaded_processing", 10));
+        select_account(&mut cloud, "https://one.example", "user");
+        assert!(cloud.uploads.is_empty());
+    }
 
     #[test]
     fn cloud_connect_uses_the_settings_default_only_when_visibility_is_omitted() {

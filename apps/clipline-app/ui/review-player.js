@@ -31,12 +31,12 @@ function syncUploadClipButton() {
   if (group) {
     const compilation = groupCompilationClip(group);
     const record = compilation ? clipCloudRecord(compilation) : null;
-    const busy = record && ["queued", "uploading", "processing", "retrying"].includes(record.upload_status);
+    const busy = CloudCore.uploadBusy(record);
     const uploaded = cloudRecordUploaded(record);
     const shareable = !!cloudShareUrl(record);
     btn.hidden = !cloudUploadControlVisible(uploaded);
     btn.disabled = busy || (uploaded ? !record.remote_clip_id : !cloudConnected());
-    btn.title = shareable
+    btn.title = CloudCore.processing(record) ? "Uploaded — processing" : shareable
       ? "Copy group cloud link"
       : uploaded ? "Open group cloud page — no public share link" : "Upload group compilation to Clipline Cloud";
     btn.setAttribute("aria-label", btn.title);
@@ -70,11 +70,11 @@ function syncUploadClipButton() {
     return;
   }
   const record = clip ? clipCloudRecord(clip) : null;
-  const busy = record && ["queued", "uploading", "processing", "retrying"].includes(record.upload_status);
+  const busy = CloudCore.uploadBusy(record);
   const uploaded = cloudRecordUploaded(record);
   const shareable = !!cloudShareUrl(record);
   btn.hidden = !cloudUploadControlVisible(uploaded);
-  btn.title = shareable
+  btn.title = CloudCore.processing(record) ? "Uploaded — processing" : shareable
     ? "Copy cloud link"
     : uploaded ? "Open cloud page — no public share link" : "Upload to Clipline Cloud";
   btn.setAttribute("aria-label", btn.title);

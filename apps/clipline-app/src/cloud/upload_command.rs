@@ -4,15 +4,26 @@ use super::*;
 static ACTIVE_UPLOAD_COMMANDS: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 
 /// One command owns a clip through payload preparation, processing and cleanup.
-struct UploadCommandGuard((String, String));
+pub(super) struct UploadCommandGuard((String, String));
 
 impl UploadCommandGuard {
-    fn acquire(account: &CloudSettings, path: &Path) -> Result<Self, String> {
+    fn key(account: &CloudSettings, path: &Path) -> (String, String) {
         let path = path.to_string_lossy();
-        let key = (
+        (
             cloud_account_key(account),
             windows_clip_path_key(&path).unwrap_or_else(|| path.into_owned()),
-        );
+        )
+    }
+
+    pub(super) fn active(account: &CloudSettings, path: &str) -> bool {
+        ACTIVE_UPLOAD_COMMANDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&Self::key(account, Path::new(path)))
+    }
+
+    fn acquire(account: &CloudSettings, path: &Path) -> Result<Self, String> {
+        let key = Self::key(account, path);
         let mut active = ACTIVE_UPLOAD_COMMANDS
             .lock()
             .map_err(|_| "upload command lock poisoned")?;
@@ -211,9 +222,10 @@ pub async fn upload_clip_to_cloud<R: Runtime>(
                 local_deleted: false,
             });
         }
-        Ok(ReadyClipOutcome::TimedOut) => {
-            mark_ready_timeout(&mut record);
+        Ok(ReadyClipOutcome::Pending) => {
+            mark_processing_pending(&mut record);
             persist_post_upload_record(&app, &state, &cloud, &record, progress.file_size_bytes)?;
+            pending::wake();
             return Ok(CloudUploadResult {
                 record,
                 clip: None,
@@ -221,13 +233,7 @@ pub async fn upload_clip_to_cloud<R: Runtime>(
             });
         }
         Err(error) => {
-            mark_post_upload_problem(
-                &mut record,
-                format!(
-                    "cloud upload completed, but checking cloud processing failed: {}; the local clip was preserved",
-                    cloud_error(error)
-                ),
-            );
+            mark_readiness_error(&mut record, error);
             persist_post_upload_record(&app, &state, &cloud, &record, progress.file_size_bytes)?;
             return Ok(CloudUploadResult {
                 record,
@@ -340,13 +346,19 @@ pub async fn upload_clip_to_cloud<R: Runtime>(
     })
 }
 
-pub(crate) fn mark_ready_timeout(record: &mut CloudUploadRecord) {
+fn mark_processing_pending(record: &mut CloudUploadRecord) {
     record.upload_status = "uploaded_processing".to_string();
-    record.error = Some(format!(
-        "cloud upload completed, but cloud processing did not become ready within {} seconds; the local clip was preserved and a public share link will remain unavailable until a later status refresh",
-        READY_POLL_ATTEMPTS as u64 * READY_POLL_DELAY.as_secs()
-    ));
+    record.error = None;
+    record.remote_url = None;
     record.updated_at_unix = unix_now();
+}
+
+pub(super) fn mark_readiness_error(record: &mut CloudUploadRecord, error: CloudApiError) {
+    record.remote_url = None;
+    mark_post_upload_problem(
+        record,
+        format!("Cloud received the upload, but checking its status failed ({error}). The local clip was preserved."),
+    );
 }
 
 pub(crate) fn mark_post_upload_problem(record: &mut CloudUploadRecord, message: String) {
@@ -563,18 +575,12 @@ mod tests {
         let mut record = upload_record("local", "D:\\Videos\\clip.mp4", "processing", 10);
         record.remote_clip_id = Some("remote-1".into());
 
-        mark_ready_timeout(&mut record);
+        mark_processing_pending(&mut record);
 
         assert_eq!(record.upload_status, "uploaded_processing");
         assert_eq!(record.remote_clip_id.as_deref(), Some("remote-1"));
         assert_eq!(record.remote_url, None);
-        assert!(
-            record
-                .error
-                .as_deref()
-                .is_some_and(|error| error.contains("processing") && !error.contains("retry the upload")),
-            "timeout should explain that cloud processing is still pending without forcing a reupload"
-        );
+        assert_eq!(record.error, None, "an accepted upload is still processing");
     }
 
     #[test]

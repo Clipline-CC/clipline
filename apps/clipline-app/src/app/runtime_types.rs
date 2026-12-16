@@ -223,6 +223,7 @@ pub(crate) fn preserve_backend_owned_settings_fields(settings: &mut AppSettings,
     settings.cloud.host_url = backend.cloud.host_url.clone();
     settings.cloud.public_url = backend.cloud.public_url.clone();
     settings.cloud.connected_user_id = backend.cloud.connected_user_id.clone();
+    settings.cloud.disconnected_upload_owner = backend.cloud.disconnected_upload_owner.clone();
     settings.cloud.connected_username = backend.cloud.connected_username.clone();
     settings.cloud.connected_display_name = backend.cloud.connected_display_name.clone();
     settings.cloud.credential_target = backend.cloud.credential_target.clone();
@@ -345,6 +346,7 @@ mod tests {
         frontend.cloud.host_url = "https://stale.example.com".into();
         frontend.cloud.public_url = Some("https://stale-public.example.com".into());
         frontend.cloud.connected_user_id = Some("stale-user".into());
+        frontend.cloud.disconnected_upload_owner = Some("stale-owner".into());
         frontend.cloud.connected_username = Some("stale-name".into());
         frontend.cloud.connected_display_name = Some("Stale".into());
         frontend.cloud.credential_target = Some("stale-target".into());
@@ -377,6 +379,7 @@ mod tests {
         preserve_backend_owned_settings_fields(&mut frontend, &backend);
 
         assert_eq!(frontend.cloud.host_url, backend.cloud.host_url);
+        assert_eq!(frontend.cloud.disconnected_upload_owner, backend.cloud.disconnected_upload_owner);
         assert_eq!(frontend.cloud.public_url, backend.cloud.public_url);
         assert_eq!(
             frontend.cloud.connected_user_id,

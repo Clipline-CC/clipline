@@ -1087,7 +1087,7 @@ function showClipContextMenu(ev, clip) {
   cloudContextTarget = null;
   gamePlayContextTarget = null;
   const record = clipCloudRecord(clip);
-  const busy = record && ["queued", "uploading", "processing", "retrying"].includes(record.upload_status);
+  const busy = CloudCore.uploadBusy(record);
   const uploaded = cloudRecordUploaded(record);
   const shareable = !!cloudShareUrl(record);
   $("clip-menu-select").hidden = false;
@@ -1100,7 +1100,8 @@ function showClipContextMenu(ev, clip) {
   $("clip-menu-remove-group").hidden = true;
   const upload = $("clip-menu-upload");
   upload.hidden = !cloudUploadControlVisible(uploaded);
-  upload.textContent = shareable ? "Copy cloud link" : uploaded ? "Open cloud page" : "Upload";
+  upload.textContent = CloudCore.processing(record) ? "Uploaded — processing"
+    : shareable ? "Copy cloud link" : uploaded ? "Open cloud page" : "Upload";
   upload.disabled = busy || (uploaded ? !record.remote_clip_id : !cloudConnected());
   $("clip-menu-rename").hidden = false;
   $("clip-menu-rename-file").hidden = false;

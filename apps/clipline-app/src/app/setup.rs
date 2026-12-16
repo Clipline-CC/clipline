@@ -412,6 +412,7 @@ pub fn run() {
                 let _ = app.handle().emit("error", message);
             }
             spawn_update_poller(app.handle().clone());
+            crate::cloud::spawn_pending_upload_checks(app.handle().clone());
 
             // Keep release builds in sync with the user's setting. Debug builds
             // share settings and registry state with installed builds, so cargo

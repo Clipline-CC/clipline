@@ -1326,7 +1326,11 @@ fn cloud_review_download_cannot_replace_a_newer_open_request() {
         rejects.push(reject);
       });
     "#)).unwrap();
-    for source in [include_str!("../ui/feedback.js"), include_str!("../ui/cloud.js")] {
+    for source in [
+        include_str!("../ui/feedback.js"),
+        include_str!("../ui/cloud-core.js"),
+        include_str!("../ui/cloud.js"),
+    ] {
         ctx.eval(Source::from_bytes(source)).unwrap();
     }
     eval(&mut ctx, r#"

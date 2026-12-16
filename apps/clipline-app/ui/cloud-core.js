@@ -58,8 +58,16 @@ var CloudCore = (() => {
     && String(record.upload_status || "").startsWith("uploaded_")
   );
 
+  const processing = (record) => ["processing", "uploaded_processing"].includes(record?.upload_status)
+    && (!record.error
+      || record.error.startsWith("cloud upload completed, but cloud processing did not become ready within ")
+      || record.error.startsWith("cloud upload completed, but checking cloud processing failed:"));
+
+  const uploadBusy = (record) => processing(record)
+    || ["queued", "uploading", "retrying"].includes(record?.upload_status);
+
   const shareUrl = (record) => {
-    if (!recordUploaded(record) || String(record.visibility || "") === "private") return "";
+    if (!record?.remote_clip_id || record.upload_status !== "uploaded_public" || record.visibility === "private") return "";
     return String(record.remote_url || "");
   };
 
@@ -111,9 +119,11 @@ var CloudCore = (() => {
     createRequestGate,
     mergeBackendCloudSettings,
     plainHttpConfirmed,
+    processing,
     recordUploaded,
     reconcileUploadProgress,
     shareUrl,
+    uploadBusy,
   };
 })();
 
