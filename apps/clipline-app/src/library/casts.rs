@@ -9,8 +9,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use tauri::Emitter;
 
-// Glowing spell borders could interrupt calibration for any champion.
-const VERSION: u32 = 2;
+// HUD continuity and summoner timer detection affect every champion.
+const VERSION: u32 = 3;
 const CACHE_BLOCKS: usize = 64;
 
 pub(crate) type ComboBlocks = BTreeMap<u32, Analysis>;

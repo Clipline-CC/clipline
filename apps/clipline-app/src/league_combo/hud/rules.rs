@@ -12,6 +12,8 @@ pub(super) enum Rule {
     Duration,
     Recast,
     Recast3,
+    TimerRecast,
+    HitRecast,
     Empowered,
     Delayed,
     ShieldDelay,
@@ -23,6 +25,7 @@ pub(super) enum Rule {
     AutoCharge2,
     // Variants with specific visual evidence or dedicated artwork.
     GreenRecast,
+    GlacialPath,
     LeeRecast,
     Mega,
     BuffDelay,
@@ -67,14 +70,6 @@ impl Rule {
             Self::Aim => 3.0,
             Self::AutoCharge2 => 2.75,
             _ => 0.5,
-        }
-    }
-
-    pub(super) fn recast_seconds(self) -> Option<usize> {
-        match self {
-            Self::Recast | Self::GreenRecast => Some(5),
-            Self::Recast3 => Some(3),
-            _ => None,
         }
     }
 }
@@ -206,7 +201,7 @@ impl Profile {
             .map(|&r| match r {
                 Rule::LeeRecast => 4,
                 Rule::AutoCharge2 => 3,
-                _ => r.recast_seconds().unwrap_or(1),
+                _ => r.recast().map_or(1, |window| window.preroll),
             })
             .max()
             .unwrap_or(1);

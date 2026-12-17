@@ -588,6 +588,9 @@ fn run(
     let timed_out = loop {
         let mut resized_to = None;
         let step = rec.step_with_frame(|frame| {
+            if let Some(recorder) = &mut combo {
+                recorder.observe(&device, frame);
+            }
             if !startup_resize.is_armed() {
                 return;
             }

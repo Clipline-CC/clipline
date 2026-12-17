@@ -1,6 +1,97 @@
 use super::*;
 use Rule::*;
 
+#[test]
+fn vayne_tumble_counts_arming_once_even_when_the_hit_is_delayed() {
+    let (ready, mut armed, mut spent) = (rail(57), rail(57), rail(57));
+    paint_border(&mut armed, 57, 0, 3);
+    paint_slot(&mut spent, 57, 0, BLUE, None);
+    let keys = [press(0.1, Q), press(0.3, Q), press(1.15, Q), press(2.05, Q)];
+    let phases = [(12, &ready[..]), (60, &armed), (36, &spent), (18, &ready), (4, &armed)];
+    let result = run_phases(Profile::champion("Vayne"), 0, &keys, &phases);
+    assert_eq!(result.casts, [press(0.2, Q), press(2.1, Q)]);
+}
+
+fn obscured_hud() -> Vec<u8> {
+    let mut rgb = rail(57);
+    rgb[57 * WIDTH * 3..58 * WIDTH * 3].fill(10);
+    let (x, y) = Layout::from_top(57).center(-80, 14);
+    rgb[(y * WIDTH + x) * 3..][..3].copy_from_slice(&[20, 170, 20]);
+    rgb
+}
+
+#[test]
+fn a_missing_rail_preserves_a_recent_layout_with_visible_health_and_dividers() {
+    let (ready, dim, mut cast) = (rail(57), obscured_hud(), obscured_hud());
+    paint_slot(&mut cast, 57, 3, BLUE, None);
+    let keys = [press(0.5, R)];
+    let phases = [(15, &ready[..]), (18, &dim), (3, &cast)];
+    assert_eq!(run_phases(Profile::default(), 0, &keys, &phases).casts, [press(0.55, R)]);
+    assert!(!run_phases(Profile::default(), 0, &keys, &phases[1..]).calibrated);
+}
+
+#[test]
+fn a_missing_rail_cannot_keep_an_old_layout_indefinitely_or_on_black_frames() {
+    let (ready, dim, mut cast) = (rail(57), obscured_hud(), obscured_hud());
+    paint_slot(&mut cast, 57, 3, BLUE, None);
+    for (frames, gap) in [(135, dim), (15, vec![0; FRAME_BYTES])] {
+        let keys = [press((frames + 14) as f64 / FPS as f64, R)];
+        let phases = [(15, &ready[..]), (frames, &gap), (3, &cast)];
+        assert!(run_phases(Profile::default(), 0, &keys, &phases).casts.is_empty());
+    }
+}
+
+#[test]
+fn summoner_timer_digits_can_obscure_blue_but_color_alone_is_insufficient() {
+    for (i, action) in [(4, D), (5, F)] {
+        let ready = rail(57);
+        let (x, y) = Layout::from_top(57).center(CENTERS[i].0, CENTERS[i].1);
+        let keys = [press(0.15, action), press(0.24, action)];
+        let run = |frame: &[u8]| run_phases(Profile::default(), 0, &keys, &[(12, &ready), (12, frame)]).casts;
+        let mut cast = ready.clone();
+        for row in y - 4..y {
+            for col in x - 5..=x + 5 {
+                cast[(row * WIDTH + col) * 3..][..3].copy_from_slice(&BLUE);
+            }
+        }
+        assert!(run(&cast).is_empty());
+        for row in y..y + 4 {
+            for col in (x - 5..=x + 5).step_by(2) {
+                cast[(row * WIDTH + col) * 3..][..3].fill(220);
+            }
+        }
+        assert_eq!(run(&cast), [press(0.2, action)]);
+    }
+}
+
+#[test]
+fn one_unconfirmed_summoner_frame_does_not_block_the_real_cooldown() {
+    let mut signal = Signal::default();
+    let hits: Vec<_> = [0, 0, 0, 0, 0, 0, 100, 28, 28, 43, 43, 28, 43, 43]
+        .into_iter().enumerate().filter_map(|(f, score)| signal.edge(5, score).then_some(f)).collect();
+    assert_eq!(hits, [10]);
+}
+
+#[test]
+fn flash_starts_on_the_first_timer_even_when_pixel_counts_fluctuate() {
+    let ready = rail(57);
+    let (x, y) = Layout::from_top(57).center(39, 39);
+    // Lucian and Twisted Fate both show 2:57 before the blue fill settles.
+    for (blue, white) in [(50, 10), (57, 8)] {
+        let mut timer = ready.clone();
+        for n in 0..blue + white {
+            let pos = (y - 3 + n / 10) * WIDTH + x - 5 + n % 10;
+            let color = if n < blue { BLUE } else { [220; 3] };
+            timer[pos * 3..][..3].copy_from_slice(&color);
+        }
+        let mut first = timer.clone();
+        first[(y * WIDTH + x + 5) * 3..][..3].copy_from_slice(&BLUE);
+        let phases = [(12, &ready[..]), (1, &first), (12, &timer)];
+        let result = run_phases(Profile::default(), 0, &[press(0.15, F)], &phases);
+        assert_eq!(result.casts, [press(0.2, F)]);
+    }
+}
+
 fn cooldown_flash(keys: &[LeagueInput], frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
     let mut ready = rail(57);
     paint_slot(&mut ready, 57, 0, BLUE, None);
@@ -313,6 +404,147 @@ fn duration_and_standard_can_share_a_frame_without_double_counting() {
         &[(12, &ready), (12, &active), (8, &blue)],
     );
     assert_eq!(result.casts, [press(0.2, Q), press(0.2, E), press(0.4, W)]);
+}
+
+#[test]
+fn flay_accepts_the_delayed_cooldown_but_not_an_old_tap() {
+    let profile = Profile::champion("Thresh");
+    let (ready, mut blue) = (rail(57), rail(57));
+    paint_slot(&mut blue, 57, 2, BLUE, None);
+    let phases = [(60, &ready[..]), (5, &blue)];
+    assert_eq!(run_phases(profile, 0, &[press(0.42, E)], &phases).casts, [press(1., E)]);
+    assert!(run_phases(profile, 0, &[press(0.1, E)], &phases).casts.is_empty());
+}
+
+#[test]
+fn plasma_fission_counts_the_launch_even_when_the_split_is_automatic() {
+    let profile = Profile::champion("Vel'Koz");
+    let (ready, mut timer, mut blue) = (rail(57), rail(57), rail(57));
+    paint_slot(&mut timer, 57, 0, [115, 132, 147], None);
+    paint_slot(&mut blue, 57, 0, BLUE, None);
+    // The launch can flash blue for two frames before the short timer.
+    let phases = [(28, &ready[..]), (2, &blue), (6, &timer), (45, &ready), (6, &blue)];
+    let keys = [press(0.15, Q), press(0.3, Q), press(1.3, Q)];
+    assert_eq!(run_phases(profile, 0, &keys, &phases).casts, [press(0.5, Q)]);
+}
+
+#[test]
+fn plasma_fission_needs_another_press_for_a_manual_split() {
+    let profile = Profile::champion("Vel'Koz");
+    let (ready, mut timer, mut blue) = (rail(57), rail(57), rail(57));
+    paint_slot(&mut timer, 57, 0, [115, 132, 147], None);
+    paint_slot(&mut blue, 57, 0, BLUE, None);
+    let phases = [(30, &ready[..]), (6, &timer), (24, &ready), (10, &blue)];
+    let keys = [press(0.15, Q), press(0.9, Q), press(0.97, Q)];
+    assert_eq!(run_phases(profile, 0, &keys, &phases).casts, [press(0.5, Q), press(1., Q)]);
+    assert_eq!(run_phases(profile, 0, &keys[..1], &phases).casts, [press(0.5, Q)]);
+    assert!(run_phases(profile, 0, &keys[1..], &phases).casts.is_empty());
+}
+
+#[test]
+fn plasma_fission_rejects_launch_spam_but_keeps_a_late_split() {
+    let profile = Profile::champion("Vel'Koz");
+    let (ready, mut timer, mut blue) = (rail(57), rail(57), rail(57));
+    paint_slot(&mut timer, 57, 0, [115, 132, 147], None);
+    paint_slot(&mut blue, 57, 0, BLUE, None);
+    for (delay, tap, split) in [(6, 0.51, false), (43, 1.22, true)] {
+        let keys = [press(0.15, Q), press(tap, Q)];
+        let phases = [(30, &ready[..]), (6, &timer), (delay, &ready), (6, &blue)];
+        let mut expected = vec![press(0.5, Q)];
+        if split { expected.push(press(79. / FPS as f64, Q)); }
+        assert_eq!(run_phases(profile, 0, &keys, &phases).casts, expected);
+    }
+}
+
+#[test]
+fn a_shared_rail_flash_cannot_launch_a_projectile() {
+    let (ready, mut flash) = (rail(57), rail(57));
+    for slot in [0, 1, 2, 3] { paint_slot(&mut flash, 57, slot, [115, 132, 147], None); }
+    let phases = [(30, &ready[..]), (6, &flash), (30, &ready)];
+    assert!(run_phases(Profile::champion("Vel'Koz"), 0, &[press(0.15, Q)], &phases).casts.is_empty());
+}
+
+#[test]
+fn death_sentence_needs_a_hit_before_the_follow_up_and_ignores_expiry() {
+    let profile = Profile::champion("Thresh");
+    let (ready, mut hit, mut blue) = (rail(57), rail(57), rail(57));
+    paint_border(&mut hit, 57, 0, 4);
+    paint_slot(&mut blue, 57, 0, BLUE, None);
+    for (icon, frames, follow) in [(&hit, 48, true), (&ready, 48, false), (&hit, 90, false)] {
+        let end = 1. + frames as f64 / FPS as f64;
+        let keys = [press(0.1, Q), press(0.22, Q), press(end - 0.1, Q)];
+        let phases = [(12, &ready[..]), (48, &blue), (frames, icon), (10, &blue)];
+        let mut expected = vec![press(0.2, Q)];
+        if follow { expected.push(press(end, Q)); }
+        assert_eq!(run_phases(profile, 0, &keys, &phases).casts, expected);
+    }
+}
+
+#[test]
+fn a_hook_hit_before_the_block_boundary_allows_only_a_fresh_follow_up() {
+    let profile = Profile::champion("Thresh");
+    let (ready, mut hit, mut blue) = (rail(57), rail(57), rail(57));
+    paint_border(&mut hit, 57, 0, 4);
+    paint_slot(&mut blue, 57, 0, BLUE, None);
+    // Throw at 10.5, hit at 11.25, follow at 12.25.
+    let before = ((10.5 - profile.seek(12.)) * FPS as f64) as usize;
+    let phases = [(before, &ready[..]), (45, &blue), (60, &hit), (5, &blue)];
+    let keys = [press(10.4, Q), press(12.15, Q)];
+    assert_eq!(run_phases(profile, 1, &keys, &phases).casts, [press(12.25, Q)]);
+    assert!(run_phases(profile, 1, &keys[..1], &phases).casts.is_empty());
+}
+
+#[test]
+fn glacial_path_launch_and_teleport_are_separate_casts_across_blocks() {
+    let profile = Profile::champion("Lissandra");
+    let (ready, timer, blue) = claw_phases();
+    let keys = [press(11.35, E), press(11.52, E), press(12.12, E), press(12.25, E)];
+    for (block, expected) in [(0, 11.5), (1, 12.25)] {
+        let before = ((11.5 - profile.seek(f64::from(block * BLOCK))) * FPS as f64) as usize;
+        let phases = [(before, &ready[..]), (30, &timer), (15, &ready), (12, &blue)];
+        assert_eq!(run_phases(profile, block, &keys, &phases).casts, [press(expected, E)]);
+    }
+}
+
+fn claw_phases() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let ready = rail(57);
+    let (mut timer, mut blue) = (ready.clone(), ready.clone());
+    // The short timer leaves the muted claw visible underneath white digits.
+    paint_slot(&mut timer, 57, 2, [56, 72, 96], None);
+    paint_slot(&mut timer, 57, 2, [18, 26, 36], Some(3));
+    paint_slot(&mut timer, 57, 2, [190; 3], Some(2));
+    paint_slot(&mut blue, 57, 2, BLUE, None);
+    (ready, timer, blue)
+}
+
+#[test]
+fn glacial_path_needs_a_new_press_and_an_early_cooldown_for_teleport() {
+    let (ready, timer, blue) = claw_phases();
+    for (delay, tap) in [(15, 0.35), (80, 1.97)] {
+        let keys = [press(0.1, E), press(tap, E)];
+        let phases = [(12, &ready[..]), (30, &timer), (delay, &ready), (12, &blue)];
+        let result = run_phases(Profile::champion("Lissandra"), 0, &keys, &phases);
+        assert_eq!(result.casts, [press(0.2, E)]);
+    }
+}
+
+#[test]
+fn a_ready_claw_that_goes_straight_to_full_cooldown_counts_once() {
+    let (mut ready, _, blue) = claw_phases();
+    paint_slot(&mut ready, 57, 2, [30, 70, 146], None);
+    let phases = [(12, &ready[..]), (20, &blue)];
+    let result = run_phases(Profile::champion("Lissandra"), 0, &[press(0.1, E), press(0.3, E)], &phases);
+    assert_eq!(result.casts, [press(0.2, E)]);
+}
+
+#[test]
+fn a_blue_lockout_or_a_timer_without_input_cannot_start_glacial_path() {
+    let (ready, timer, blue) = claw_phases();
+    for frame in [&ready, &timer] {
+        let phases = [(12, &ready[..]), (30, frame), (15, &ready), (12, &blue)];
+        let result = run_phases(Profile::champion("Lissandra"), 0, &[press(0.9, E)], &phases);
+        assert!(result.casts.is_empty());
+    }
 }
 
 #[test]

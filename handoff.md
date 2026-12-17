@@ -4,6 +4,42 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-16) Visual League chat guard
+
+[Plan](docs/superpowers/plans/2026-12-16-league-visual-chat.md). For focused League combo capture, the recorder samples the existing video roughly eight times a second. A GPU thumbnail probe uses nonblocking D3D11 readback. Only a timestamp and the detector state reach the input sampler. The detector searches for the input bar and channel selector without OCR or saved snapshots.
+
+Enter and slash still protect the gap between frames and serve as a fallback when the probe is unavailable. A detected input box pauses capture even if the opening key was missed. Two frames showing that the observed panel has disappeared can clear a stuck pause. An unrecognized layout alone cannot clear keyboard suppression. Pending inputs retain their original timestamps and may be omitted at a recording or replay boundary before the next check.
+
+Local checks covered the K'Sante question at 0:31, later messages at 5:49 and 5:52, and the death recap. Try sending a question in Practice Tool, then cast Q. Move the chat panel and repeat. Older recordings with missing inputs cannot be restored by reanalysis.
+
+## Checkpoint (2026-12-16) League chat submission
+
+[Plan](docs/superpowers/plans/2026-12-16-league-chat-submit.md). The K'Sante recording has a gap in gameplay inputs from 0:30 to 5:58. The sampler stayed in chat suppression after the chat box disappeared. A held slash key could override Enter when sending a question. The recording cannot confirm exact key overlap. Slash now opens chat on the press edge, and Enter held across a focus change cannot clear suppression. Esc clears it explicitly.
+
+The player harness displayed all 262 saved casts. Reanalysis cannot restore missing inputs. For a live check, submit a question while holding the slash key, release it, then cast Q and verify the strip. No recording or input data is included.
+
+## Checkpoint (2026-12-16) Shared recast detection
+
+[Plan](docs/superpowers/plans/2026-12-16-recast-windows.md). The shared tracker in `hud/recast.rs` handles gold, green, muted timer, projectile timer and hit-gated cues. Each profile defines its follow-up interval, input freshness and decode pre-roll. The ability editor exposes these rules. Lee Sin still uses energy and alternate artwork. Existing results remain available until **Update combos**.
+
+- Vel'Koz Q uses a brief pale timer on launch. The full game went from 14 detections to 77 launches and 12 manual splits. Check 1:23.73 and 1:24.45. The short replay showed two launches and one split.
+- Thresh Q starts cooling down on throw. A gold border on hit opens the follow-up window. The detector kept 37 throws and 10 follow-ups and dropped a false second Q at 8:01.27 during stun. Flay's cooldown typically appeared 0.54–0.59 seconds after input. Buffered raised E from 4 to 25 detections.
+- Lissandra's 94 E events and all 235 events in 62 Rakan blocks matched the prior detector. Closely timed collisions and presses near automatic expiry remain ambiguous. These are HUD estimates.
+
+## Checkpoint (2026-12-16) Lissandra E
+
+[Plan](docs/superpowers/plans/2026-12-16-lissandra-e.md). The Lissandra E preset detects the muted claw and short countdown at launch. A fresh E input followed by an early cooldown can confirm a teleport. The detector also accepts a direct transition from a saturated ready claw to a full cooldown, as seen at 9:11. Both stages use the E tile. The profile key changes only for Lissandra. Choose **Update combos** on older recordings.
+
+The 22-minute VOD had 204 E presses. A local replay of the detector reported 56 launches and 38 teleports, up from 33 total E detections. The other 184 events matched the saved results. Spot checks include 1:33 for both stages, 2:11 for expiry, 12:49 for a rejected late tap and 20:35 for back-to-back casts. The teleport window is conservative near expiry and has only been checked against one game.
+
+## Checkpoint (2026-12-16) Vayne and summoner detection
+
+[Plan](docs/superpowers/plans/2026-12-16-vayne-hud.md) on `fix/league-vayne-hud`. Tumble uses the existing Duration rule to detect its gold border at activation. The HUD detector can retain a calibrated layout for up to two seconds while health or mana and three dividers remain visible. D and F also recognize a partial blue cooldown with bright timer digits. Two consecutive frames and a matching input are still required. Detector version 3 leaves previous results available until the user chooses **Update combos**.
+
+Replayed a shared 36-second Vayne export using the full session's input timings. At the estimated recording start of 29:24.10, the detector reported 12 Tumbles from 32 presses, R at 1.40s, E at 8.77s, Barrier at 13.25s and Flash at 15.57s. Q, R and Flash were consistent across seven nearby alignments. One missed Barrier. Verify against the original recording if available. The export has its old combo strip baked in.
+
+Compared 399 selected 12-second blocks across 38 local recordings, including all blocks containing D or F presses. Detections rose from 1,538 to 1,549. There were 12 additions, 33 timing changes and one removal, a Rakan D press with 32 seconds still on cooldown. Workspace tests, Clippy with warnings denied and 33 Node tests passed. No recordings or marker files are included.
+
 ## Checkpoint (2026-12-15) Nightly 1.1.6 published
 
 - [Nightly 1.1.6](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped December 15 at 10:07 PM Eastern (December 16, 03:07 UTC). It includes League combo sizing (#416), encoder timeout recovery and alerts (#417), and Cloud processing checks (#418). Stable remains at 1.1.2.
