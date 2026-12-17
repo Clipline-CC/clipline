@@ -4,6 +4,12 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-16) League chat submission
+
+[Plan](docs/superpowers/plans/2026-12-16-league-chat-submit.md). The K'Sante recording has a gap in gameplay inputs from 0:30 to 5:58. The sampler stayed in chat suppression after the chat box disappeared. A held slash key could override Enter when sending a question. The recording cannot confirm exact key overlap. Slash now opens chat on the press edge, and Enter held across a focus change cannot clear suppression. Esc clears it explicitly.
+
+The player harness displayed all 262 saved casts. Reanalysis cannot restore missing inputs. For a live check, submit a question while holding the slash key, release it, then cast Q and verify the strip. No recording or input data is included.
+
 ## Checkpoint (2026-12-16) Shared recast detection
 
 [Plan](docs/superpowers/plans/2026-12-16-recast-windows.md). The shared tracker in `hud/recast.rs` handles gold, green, muted timer, projectile timer and hit-gated cues. Each profile defines its follow-up interval, input freshness and decode pre-roll. The ability editor exposes these rules. Lee Sin still uses energy and alternate artwork. Existing results remain available until **Update combos**.

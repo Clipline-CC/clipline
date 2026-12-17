@@ -39,10 +39,16 @@ impl Combo {
     ) -> &'static str {
         let prev = std::mem::replace(&mut self.previous, sample);
         let Some(now) = &self.previous else { self.charging.clear(); return "focus" };
-        if now.escape { self.chatting = false; }
-        else if now.slash { self.chatting = true; }
-        else if now.enter && !prev.as_ref().is_some_and(|s| s.enter) { self.chatting = !self.chatting; }
-        if self.chatting || now.system || now.escape || now.enter {
+        if now.escape {
+            self.chatting = false;
+        } else if now.slash && !prev.as_ref().is_some_and(|s| s.slash) {
+            // Holding the slash key after typing '?' must not swallow the Enter that sends it.
+            self.chatting = true;
+        } else if now.enter && !prev.as_ref().is_some_and(|s| s.enter) {
+            // Enter held on focus regain is not evidence that chat was closed.
+            self.chatting = prev.is_none() || !self.chatting;
+        }
+        if self.chatting || now.system || now.escape || now.enter || now.slash {
             self.charging.clear();
             return if self.chatting { "chat" } else { "ready" };
         }
@@ -349,6 +355,35 @@ mod tests {
             assert!(record("Vi", [(0., Some(Sample::default())), (0.1, Some(press(b'Q'))), (0.3, gap),
                          (0.4, Some(Sample::default()))]).is_empty());
         }
+    }
+
+    #[test]
+    fn chat_submit_while_slash_is_held_resumes_on_the_next_fresh_press() {
+        let inputs = record("KSante", [
+            (0., Some(Sample::default())),
+            (0.1, Some(Sample { enter: true, ..Default::default() })),
+            (0.2, Some(press(b'Q'))),
+            (0.3, Some(Sample { slash: true, ..Default::default() })),
+            (0.4, Some(Sample { enter: true, slash: true, ..Default::default() })),
+            (0.5, Some(Sample { slash: true, ..press(b'E') })),
+            (0.6, Some(press(b'E'))),
+            (0.7, Some(press(b'Q'))),
+        ]);
+        assert_eq!(inputs, [LeagueInput { t_s: 0.7, action: LeagueAction::Q, binding: "Q".into() }]);
+    }
+
+    #[test]
+    fn chat_stays_private_across_focus_loss_with_enter_held() {
+        let inputs = record("KSante", [
+            (0., Some(Sample::default())),
+            (0.1, Some(Sample { slash: true, ..Default::default() })),
+            (0.2, Some(press(b'Q'))),
+            (0.3, None),
+            (0.4, Some(Sample { enter: true, ..Default::default() })),
+            (0.5, Some(Sample::default())),
+            (330., Some(press(b'E'))),
+        ]);
+        assert!(inputs.is_empty());
     }
 
     #[test]
