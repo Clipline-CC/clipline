@@ -42,6 +42,11 @@ impl Guard {
             return;
         }
         self.last_frame = Some(at);
+        // Keep post-submit casts private until the next frame confirms or
+        // rejects the first observation of the panel disappearing.
+        if view == View::Closing {
+            return;
+        }
         if view == View::Clear {
             // Give the game time to paint a just-opened chat box.
             while self.pending.front().is_some_and(|i| i.t_s + 0.04 <= at) {
@@ -83,6 +88,7 @@ impl Guard {
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(super) enum View {
     Open,
+    Closing,
     Clear,
     Unknown,
 }
@@ -114,9 +120,13 @@ impl Detector {
             // disappear on consecutive frames before reporting it closed.
             let start = row * w + left * w / old_width;
             let end = row * w + right * w / old_width;
-            let gone = !filled(&y[start..end], 2);
-            if !std::mem::replace(&mut self.missing, gone) || !gone {
+            if filled(&y[start..end], 2) {
+                self.missing = false;
                 return View::Unknown;
+            }
+            if !self.missing {
+                self.missing = true;
+                return View::Closing;
             }
             self.bar = None;
         }
@@ -328,6 +338,42 @@ mod tests {
         assert!(gate.keys(&idle, Some(&idle), 9.));
     }
 
+    fn submit_then_cast() -> (Detector, Guard) {
+        let mut detector = Detector::default();
+        let mut gate = Guard::default();
+        let open = detector.observe(&scene(23, 309, 14, true), W, H);
+        gate.frame(0.9, open, |_| unreachable!());
+        let enter = Sample {
+            enter: true,
+            ..Default::default()
+        };
+        assert!(!gate.keys(&enter, Some(&Sample::default()), 0.95));
+        assert!(!gate.keys(&Sample::default(), Some(&enter), 0.98));
+        gate.input(tap(), |_| unreachable!());
+        let first = detector.observe(&vec![95; W * H * 3 / 2], W, H);
+        gate.frame(1.1, first, |_| unreachable!());
+        (detector, gate)
+    }
+
+    #[test]
+    fn confirmed_close_keeps_the_cast_immediately_after_submit() {
+        let (mut detector, mut gate) = submit_then_cast();
+        let mut saved = Vec::new();
+        let second = detector.observe(&vec![95; W * H * 3 / 2], W, H);
+        gate.frame(1.2, second, |input| saved.push(input));
+        assert_eq!(saved, [tap()]);
+    }
+
+    #[test]
+    fn reappearing_or_obscured_chat_discards_the_unconfirmed_cast() {
+        for selector in [true, false] {
+            let (mut detector, mut gate) = submit_then_cast();
+            let view = detector.observe(&scene(23, 309, 14, selector), W, H);
+            gate.frame(1.2, view, |_| unreachable!());
+            gate.frame(1.5, View::Clear, |_| unreachable!());
+        }
+    }
+
     #[test]
     fn resizing_after_chat_at_the_bottom_right_requires_two_clear_frames() {
         let mut detector = Detector::default();
@@ -336,7 +382,7 @@ mod tests {
             View::Open
         );
         let narrow = vec![95; 400 * H * 3 / 2];
-        assert_eq!(detector.observe(&narrow, 400, H), View::Unknown);
+        assert_eq!(detector.observe(&narrow, 400, H), View::Closing);
         assert_eq!(detector.observe(&narrow, 400, H), View::Clear);
     }
 
@@ -374,14 +420,14 @@ mod tests {
         let bar = scene(23, 309, 14, true);
         let clear = vec![95; bar.len()];
         assert_eq!(detector.observe(&bar, W, H), View::Open);
-        assert_eq!(detector.observe(&clear, W, H), View::Unknown);
+        assert_eq!(detector.observe(&clear, W, H), View::Closing);
         assert_eq!(detector.observe(&[], W, H), View::Unknown);
-        assert_eq!(detector.observe(&clear, W, H), View::Unknown);
+        assert_eq!(detector.observe(&clear, W, H), View::Closing);
         assert_eq!(
             detector.observe(&scene(23, 309, 14, false), W, H),
             View::Unknown
         );
-        assert_eq!(detector.observe(&clear, W, H), View::Unknown);
+        assert_eq!(detector.observe(&clear, W, H), View::Closing);
         assert_eq!(detector.observe(&clear, W, H), View::Clear);
     }
 }
