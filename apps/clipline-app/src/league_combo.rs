@@ -3,6 +3,7 @@ use clipline_events::{LeagueAction, LeagueInput, PlayerItem};
 use clipline_lol::bindings::{Bindings, Key, Modifiers, Slot};
 
 pub(crate) mod hud;
+mod chat;
 
 #[derive(Default)]
 pub(crate) struct Sample {
@@ -17,14 +18,15 @@ pub(crate) struct Sample {
 #[derive(Default)]
 struct Combo {
     previous: Option<Sample>,
-    chatting: bool,
+    chat: chat::Guard,
     profile: hud::Profile,
     charging: Vec<(Key, LeagueInput)>,
 }
 
 impl Combo {
     #[cfg(windows)]
-    fn reset_edges(&mut self) {
+    fn reset_edges(&mut self, time: f64) {
+        self.chat.lost_focus(time);
         self.charging.clear();
         self.previous = None;
     }
@@ -38,19 +40,15 @@ impl Combo {
         mut emit: impl FnMut(LeagueInput),
     ) -> &'static str {
         let prev = std::mem::replace(&mut self.previous, sample);
-        let Some(now) = &self.previous else { self.charging.clear(); return "focus" };
-        if now.escape {
-            self.chatting = false;
-        } else if now.slash && !prev.as_ref().is_some_and(|s| s.slash) {
-            // Holding the slash key after typing '?' must not swallow the Enter that sends it.
-            self.chatting = true;
-        } else if now.enter && !prev.as_ref().is_some_and(|s| s.enter) {
-            // Enter held on focus regain is not evidence that chat was closed.
-            self.chatting = prev.is_none() || !self.chatting;
-        }
-        if self.chatting || now.system || now.escape || now.enter || now.slash {
+        let Some(now) = &self.previous else {
+            self.chat.lost_focus(t_s);
             self.charging.clear();
-            return if self.chatting { "chat" } else { "ready" };
+            return "focus";
+        };
+        let chatting = self.chat.keys(now, prev.as_ref(), t_s);
+        if chatting || now.system || now.escape || now.enter || now.slash {
+            self.charging.clear();
+            return if chatting { "chat" } else { "ready" };
         }
         let Some(last) = prev else { return "ready" };
         // The stored timestamp is the release candidate. A timeout can show a
@@ -59,7 +57,7 @@ impl Combo {
             let Some(limit) = self.profile.release_limit(input.action) else { return false };
             if t_s >= input.t_s + limit { return false; }
             if now.held.contains(key) { return true; }
-            emit(LeagueInput { t_s, ..input.clone() });
+            self.chat.input(LeagueInput { t_s, ..input.clone() }, &mut emit);
             false
         });
         for &(shortcut, slot) in &bindings.0 {
@@ -77,7 +75,7 @@ impl Combo {
             if self.profile.release_limit(action).is_some() {
                 self.charging.push((shortcut.key, input));
             } else {
-                emit(input);
+                self.chat.input(input, &mut emit);
             }
         }
         "ready"
@@ -89,6 +87,7 @@ mod sampler {
     use super::*;
     use crate::{service::{CaptureSource, ServiceOptions}, windows::league_combo::GameWindow};
     use clipline_events::{MarkerLog, PlayerSummary};
+    use clipline_capture::{Frame, FrameData, windows::{ID3D11Device, d3d11, nv12::thumbnail::ThumbnailProbe}};
     use clipline_lol::bindings::{config_dir, Overrides, Profiles};
     use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
     use std::{sync::mpsc::{self, Receiver, Sender, SyncSender}, thread::{self, JoinHandle}, time::{Duration, Instant}};
@@ -100,10 +99,19 @@ mod sampler {
     pub(crate) struct Status { state: &'static str, count: usize, dropped: usize }
 
     struct Live { updated: Instant, champion: String, items: Vec<PlayerItem> }
+    enum Signal { Player(Option<Live>), Chat(f64, chat::View) }
     enum Update { State(&'static str), Input(LeagueInput) }
 
+    #[derive(Default)]
+    struct Visual {
+        probe: ThumbnailProbe,
+        detector: chat::Detector,
+        next: f64,
+    }
+
     pub(crate) struct Recorder {
-        live: Option<Sender<Option<Live>>>,
+        live: Option<Sender<Signal>>,
+        visual: Option<Visual>,
         updates: Receiver<Update>,
         overflow: Arc<AtomicUsize>,
         thread: Option<JoinHandle<()>>,
@@ -132,12 +140,32 @@ mod sampler {
                     .map_err(|e| tracing::warn!(event = "combo_sampler_start_failed", error = %e)).ok()
             });
             let state = if thread.is_some() { "waiting" } else { "unavailable" };
-            Some(Self { live: Some(live), updates, overflow, thread, status: Status { state, count: 0, dropped: 0 } })
+            Some(Self { live: Some(live), visual: Some(Visual::default()), updates, overflow, thread, status: Status { state, count: 0, dropped: 0 } })
         }
 
         pub fn update(&self, summary: Option<&PlayerSummary>) {
             if let Some(tx) = &self.live {
-                let _ = tx.send(summary.map(|p| Live { updated: Instant::now(), champion: p.champion_name.clone(), items: p.items.clone() }));
+                let _ = tx.send(Signal::Player(summary.map(|p| Live { updated: Instant::now(), champion: p.champion_name.clone(), items: p.items.clone() })));
+            }
+        }
+
+        pub fn observe(&mut self, device: &ID3D11Device, frame: &Frame) {
+            if !matches!(self.status.state, "ready" | "chat") { return; }
+            let (Some(visual), Some(tx), FrameData::Gpu(texture)) = (&mut self.visual, &self.live, &frame.data) else { return };
+            let result = (|| {
+                if let Some(t) = visual.probe.poll()? {
+                    let view = visual.detector.observe(t.nv12, t.width, t.height);
+                    let _ = tx.send(Signal::Chat(t.pts_s, view));
+                }
+                if frame.pts_s < visual.next { return Ok(()); }
+                visual.next = frame.pts_s + 0.12;
+                let (w, h) = d3d11::texture_size(texture);
+                let width = (w * 432 / h.max(1)).clamp(100, 1280) & !1;
+                visual.probe.submit(device, texture, frame.pts_s, (width, 432))
+            })();
+            if let Err(error) = result {
+                tracing::debug!(event = "combo_chat_probe_unavailable", %error);
+                self.visual = None;
             }
         }
 
@@ -170,7 +198,7 @@ mod sampler {
 
     fn run(
         origin: Instant,
-        updates: Receiver<Option<Live>>,
+        updates: Receiver<Signal>,
         out: SyncSender<Update>,
         overflow: &AtomicUsize,
         mut profiles: Profiles,
@@ -179,15 +207,26 @@ mod sampler {
     ) {
         let (mut live, mut combo, mut bindings, mut keys, mut state, mut focused): (Option<Live>, _, _, Vec<Key>, _, _) =
             (None, Combo::default(), Bindings(Vec::new()), Vec::new(), "waiting", false);
+        let emit = |i| {
+            if let Err(mpsc::TrySendError::Full(_)) = out.try_send(Update::Input(i)) {
+                overflow.fetch_add(1, Ordering::Relaxed);
+            }
+        };
         loop {
             loop {
                 match updates.try_recv() {
-                    Ok(Some(next)) => {
+                    Ok(Signal::Chat(at, view)) => {
+                        let now = origin.elapsed().as_secs_f64();
+                        if combo.previous.is_some() && (0.0..0.5).contains(&(now - at)) {
+                            combo.chat.frame(at, view, emit);
+                        }
+                    }
+                    Ok(Signal::Player(Some(next))) => {
                         let changed = live.as_ref().is_none_or(|p| p.champion != next.champion);
                         if profiles.refresh() || changed {
                             let resolved = Bindings::resolve(profiles.profile(), &next.champion, &manual);
                             if changed || bindings != resolved {
-                                combo.reset_edges();
+                                combo.reset_edges(origin.elapsed().as_secs_f64());
                                 combo.profile = hud::Profile::champion(&next.champion);
                                 bindings = resolved;
                                 keys.clear();
@@ -197,24 +236,19 @@ mod sampler {
                         }
                         live = Some(next);
                     }
-                    Ok(None) => { live = None; combo = Combo::default(); }
+                    Ok(Signal::Player(None)) => { live = None; combo = Combo::default(); }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => return,
                 }
             }
             let next = match live.as_ref() {
                 None => "waiting",
-                Some(d) if d.updated.elapsed() >= MAX_AGE => { combo.reset_edges(); "stale" }
+                Some(d) if d.updated.elapsed() >= MAX_AGE => { combo.reset_edges(origin.elapsed().as_secs_f64()); "stale" }
                 Some(_) if keys.is_empty() => "unbound",
                 Some(d) => {
                     let snap = sample(&keys);
                     focused |= snap.is_some();
-                    combo.update(snap, &bindings, &d.items, origin.elapsed().as_secs_f64(), |i| {
-                        // Report outside the bounded queue so even a saturated channel can signal loss.
-                        if let Err(mpsc::TrySendError::Full(_)) = out.try_send(Update::Input(i)) {
-                            overflow.fetch_add(1, Ordering::Relaxed);
-                        }
-                    })
+                    combo.update(snap, &bindings, &d.items, origin.elapsed().as_secs_f64(), emit)
                 }
             };
             if state != next && out.try_send(Update::State(next)).is_ok() {
@@ -234,10 +268,10 @@ mod sampler {
             let (tx, rx) = mpsc::channel();
             let (out, updates) = mpsc::sync_channel(1);
             let mut recorder = Recorder {
-                live: None, thread: None, updates, overflow: Arc::default(),
+                live: None, visual: None, thread: None, updates, overflow: Arc::default(),
                 status: Status { state: "waiting", count: 0, dropped: 0 },
             };
-            tx.send(Some(Live { updated: Instant::now(), champion: "Ezreal".into(), items: vec![] })).unwrap();
+            tx.send(Signal::Player(Some(Live { updated: Instant::now(), champion: "Ezreal".into(), items: vec![] }))).unwrap();
             // The first state update fills the only slot. Both taps must still be sampled.
             let mut tx = Some(tx);
             let mut tick = 0;
@@ -266,7 +300,7 @@ mod sampler {
                     Some(Sample { held: if matches!(tick, 2 | 4) { vec![Key::Character(b'Q')] } else { vec![] }, ..Default::default() })
                 });
             });
-            tx.send(Some(Live { updated: Instant::now(), champion: "Ezreal".into(), items: vec![] })).unwrap();
+            tx.send(Signal::Player(Some(Live { updated: Instant::now(), champion: "Ezreal".into(), items: vec![] }))).unwrap();
             let mut taps = vec![];
             while taps.len() < 2 {
                 if let Update::Input(i) = ev.recv_timeout(Duration::from_secs(2)).unwrap() { taps.push(i); }
@@ -276,7 +310,7 @@ mod sampler {
             assert!(taps[0].t_s < taps[1].t_s && taps[1].binding == "Q");
 
             let ((tx, rx), (out, ev)) = (mpsc::channel(), mpsc::sync_channel(4));
-            tx.send(Some(Live { updated: Instant::now() - MAX_AGE, champion: "Ezreal".into(), items: vec![] })).unwrap();
+            tx.send(Signal::Player(Some(Live { updated: Instant::now() - MAX_AGE, champion: "Ezreal".into(), items: vec![] }))).unwrap();
             let w = thread::spawn(move || run(Instant::now(), rx, out, &AtomicUsize::default(), Profiles::new(None), Default::default(), |_| panic!("stale")));
             assert!(matches!(ev.recv_timeout(Duration::from_secs(2)), Ok(Update::State("stale"))));
             drop(tx);

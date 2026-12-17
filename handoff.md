@@ -4,6 +4,14 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-16) Visual League chat guard
+
+[Plan](docs/superpowers/plans/2026-12-16-league-visual-chat.md). For focused League combo capture, the recorder samples the existing video roughly eight times a second. A GPU thumbnail probe uses nonblocking D3D11 readback. Only a timestamp and the detector state reach the input sampler. The detector searches for the input bar and channel selector without OCR or saved snapshots.
+
+Enter and slash still protect the gap between frames and serve as a fallback when the probe is unavailable. A detected input box pauses capture even if the opening key was missed. Two frames showing that the observed panel has disappeared can clear a stuck pause. An unrecognized layout alone cannot clear keyboard suppression. Pending inputs retain their original timestamps and may be omitted at a recording or replay boundary before the next check.
+
+Local checks covered the K'Sante question at 0:31, later messages at 5:49 and 5:52, and the death recap. Try sending a question in Practice Tool, then cast Q. Move the chat panel and repeat. Older recordings with missing inputs cannot be restored by reanalysis.
+
 ## Checkpoint (2026-12-16) League chat submission
 
 [Plan](docs/superpowers/plans/2026-12-16-league-chat-submit.md). The K'Sante recording has a gap in gameplay inputs from 0:30 to 5:58. The sampler stayed in chat suppression after the chat box disappeared. A held slash key could override Enter when sending a question. The recording cannot confirm exact key overlap. Slash now opens chat on the press edge, and Enter held across a focus change cannot clear suppression. Esc clears it explicitly.

@@ -28,6 +28,8 @@ use crate::traits::EncodeError;
 use crate::video_layout::{VideoFit, destination_rect};
 use crate::windows::d3d11;
 
+pub mod thumbnail;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CropRect {
     pub x: u32,
@@ -647,15 +649,27 @@ impl<T> ReadbackRing<T> {
     }
 
     pub(crate) fn take(&mut self) -> WinResult<Option<ReadbackFrame<'_, T>>> {
+        self.map_next(false)
+    }
+
+    fn map_next(&mut self, nonblocking: bool) -> WinResult<Option<ReadbackFrame<'_, T>>> {
+        use windows::Win32::Graphics::{Direct3D11::D3D11_MAP_FLAG_DO_NOT_WAIT, Dxgi::DXGI_ERROR_WAS_STILL_DRAWING};
         let Some((index, metadata)) = self.pending.pop_front() else {
             return Ok(None);
         };
         let slot = self.slots[index].as_ref().expect("pending staging slot");
         let context = self.context.as_ref().expect("pending readback context");
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let flags = if nonblocking { D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32 } else { 0 };
         // SAFETY: this is a CPU-readable staging resource. The guard unmaps
         // it on all paths after Map succeeds.
-        unsafe { context.Map(&slot.resource, 0, D3D11_MAP_READ, 0, Some(&mut mapped))? };
+        if let Err(e) = unsafe { context.Map(&slot.resource, 0, D3D11_MAP_READ, flags, Some(&mut mapped)) } {
+            if nonblocking && e.code() == DXGI_ERROR_WAS_STILL_DRAWING {
+                self.pending.push_front((index, metadata));
+                return Ok(None);
+            }
+            return Err(e);
+        }
         let _map = D3d11ReadMap::new(context, &slot.resource);
         let pitch = mapped.RowPitch as usize;
         let (row_bytes, rows, packed_len) = if slot.format == DXGI_FORMAT_NV12 {
