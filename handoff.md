@@ -4,6 +4,13 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-16) Nightly 1.1.7 published
+
+- [Nightly 1.1.7](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped December 16 at 11:43 PM Eastern (December 17, 04:43 UTC). It includes improved League cast and recast detection and recovery after chat closes (#421). Stable remains at 1.1.2.
+- Both `nightly-v1.1.7` and the rolling tag pointed to `2a591a5b717e97d3259874d3c9835f427b89ab9d` (#422). GitHub reported a tag creation rule bypass on the normal version tag push.
+- [Run 49973779694](https://github.com/Clipline-CC/clipline/actions/runs/49973779694) passed after Dain approved signing. Both installation checks passed. All seven public downloads matched the signed build. Both installers passed Authenticode and timestamp checks. Both updater manifests verified and the signatures rejected altered bytes.
+- WebView2 159.0.4402.55 is due for review January 15, 2027. All 45 frames of each Opus sample played in the staged runtime. The app probe enabled H.264 and AV1.
+
 ## Checkpoint (2026-12-16) Visual League chat guard
 
 [Plan](docs/superpowers/plans/2026-12-16-league-visual-chat.md). For focused League combo capture, the recorder samples the existing video roughly eight times a second. A GPU thumbnail probe uses nonblocking D3D11 readback. Only a timestamp and the detector state reach the input sampler. The detector searches for the input bar and channel selector without OCR or saved snapshots.
