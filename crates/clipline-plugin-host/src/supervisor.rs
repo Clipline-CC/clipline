@@ -554,7 +554,7 @@ pub struct PluginSupervisor {
     worker: Option<LiveWorker>,
     session_generation: u64,
     next_req_id: u64,
-    committed_state_json: Option<String>,
+    committed_state_json: Option<Box<RawValue>>,
     pending_telemetry_dropped: bool,
     failure_timestamps: VecDeque<Instant>,
     breaker_tripped: bool,
@@ -617,7 +617,7 @@ impl PluginSupervisor {
     }
 
     pub fn committed_state_json(&self) -> Option<&str> {
-        self.committed_state_json.as_deref()
+        self.committed_state_json.as_deref().map(RawValue::get)
     }
 
     pub fn status(&self) -> SupervisorStatus {
@@ -677,7 +677,7 @@ impl PluginSupervisor {
         };
 
         let live = LiveWorker::start(spawned, self.log_callback.clone());
-        let init_result = (|| -> Result<String, SupervisorError> {
+        let init_result = (|| -> Result<Box<RawValue>, SupervisorError> {
             let hello_line = live.recv_line_until(deadline, None, self.cancelled.as_deref())?;
             let hello: WorkerMessage = serde_json::from_str(&hello_line)
                 .map_err(|e| SupervisorError::Protocol(format!("parse hello: {e}")))?;
@@ -718,7 +718,7 @@ impl PluginSupervisor {
                     )
                     .map_err(SupervisorError::Protocol)?;
                     self.emit_console_entries(console);
-                    Ok(initial_state.get().to_string())
+                    Ok(initial_state.to_owned())
                 }
             }
         })();
@@ -759,14 +759,8 @@ impl PluginSupervisor {
         self.next_req_id = self.next_req_id.wrapping_add(1).max(1);
         let req_id = self.next_req_id;
         let gen = self.session_generation;
-        let state_str = self
-            .committed_state_json
-            .clone()
-            .unwrap_or_else(|| "{}".to_string());
+        let state_raw = self.committed_state_json.clone().expect("validated worker state");
         let effective_dropped = telemetry_dropped || self.pending_telemetry_dropped;
-
-        let state_raw = RawValue::from_string(state_str)
-            .map_err(|e| SupervisorError::Protocol(format!("invalid committed state: {e}")))?;
         let event_raw = RawValue::from_string(event_json.to_string())
             .map_err(|e| SupervisorError::Protocol(format!("invalid event_json: {e}")))?;
 
@@ -789,7 +783,7 @@ impl PluginSupervisor {
                 .timeouts
                 .step_cpu_timeout
                 .and_then(|limit| live.handle.query_cpu_time().map(|start| (start, limit)));
-            (|| -> Result<SupervisedStepOutput, SupervisorError> {
+            (|| -> Result<_, SupervisorError> {
                 live.send_frame(step_bytes, MAX_STEP_FRAME_BYTES)
                     .map_err(SupervisorError::StepFailed)?;
                 let reply_line =
@@ -817,26 +811,24 @@ impl PluginSupervisor {
                         Err(SupervisorError::StepFailed(message.clone()))
                     }
                     _ => {
-                        let (next_state, outputs, console) =
-                            validate_step_result(&reply, req_id, gen)
-                                .map_err(SupervisorError::Protocol)?;
-                        self.emit_console_entries(console);
-                        Ok(SupervisedStepOutput {
-                            state_json: next_state.get().to_string(),
-                            outputs: outputs.to_vec(),
-                            console: console.to_vec(),
-                        })
+                        validate_step_result(&reply, req_id, gen).map_err(SupervisorError::Protocol)?;
+                        let WorkerMessage::Result { state_json, outputs, console, .. } = reply else {
+                            unreachable!("validated step result")
+                        };
+                        self.emit_console_entries(&console);
+                        Ok((state_json, outputs, console))
                     }
                 }
             })()
         };
 
         match step_res {
-            Ok(out) => {
+            Ok((state, outputs, console)) => {
                 // Single atomic commit point after full validation!
-                self.committed_state_json = Some(out.state_json.clone());
+                let state_json = state.get().to_owned();
+                self.committed_state_json = Some(state);
                 self.pending_telemetry_dropped = false;
-                Ok(out)
+                Ok(SupervisedStepOutput { state_json, outputs, console })
             }
             Err(err) => {
                 // Kill worker, skip poison event (committed_state_json untouched),

@@ -240,11 +240,10 @@ impl OverlayCompositedCapture {
     }
 
     fn current_inputs(&self) -> CompositeInputs {
-        let overlay = self.overlay.as_ref();
+        let Some(overlay) = self.overlay.as_ref() else { return CompositeInputs::default() };
         CompositeInputs {
-            overlay: overlay
-                .map(|session| (session.hwnd, session.generation, session.held().version)),
-            overlay_bounds: overlay.and_then(|session| session.bounds),
+            overlay: Some((overlay.hwnd, overlay.generation, overlay.held().version)),
+            overlay_bounds: overlay.bounds,
             target: window::window_client_screen_rect(as_hwnd(self.game_hwnd)),
         }
     }

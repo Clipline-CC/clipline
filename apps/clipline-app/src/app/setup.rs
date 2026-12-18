@@ -338,15 +338,23 @@ pub fn run() {
         .setup(move |app| {
             // Single-instance has already rejected a duplicate launch, and
             // nothing can record until setup returns.
-            let recovery_warnings = service::recover_media_at_launch(&media_dir_for_setup);
+            let recovery_warnings = std::thread::scope(|scope| {
+                let recovery = std::thread::Builder::new()
+                    .name("media-recovery".into())
+                    .spawn_scoped(scope, || service::recover_media_at_launch(&media_dir_for_setup));
+                if let Err(error) = crate::ffmpeg_install::recover_interrupted_upgrade() {
+                    log_diagnostic(format!("FFmpeg upgrade recovery: {error}"));
+                }
+                configure_bundled_ffmpeg(app);
+                match recovery {
+                    Ok(worker) => worker.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                    Err(_) => service::recover_media_at_launch(&media_dir_for_setup),
+                }
+            });
             for warning in &recovery_warnings {
                 log_diagnostic(format!("recording recovery: {warning}"));
             }
             app.state::<StartupWarnings>().extend(recovery_warnings);
-            if let Err(error) = crate::ffmpeg_install::recover_interrupted_upgrade() {
-                log_diagnostic(format!("FFmpeg upgrade recovery: {error}"));
-            }
-            configure_bundled_ffmpeg(app);
             {
                 let plugin_app = app.handle().clone();
                 let runtime_state = app.state::<RuntimeState>();

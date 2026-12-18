@@ -206,6 +206,7 @@ pub struct LoopbackAssembler {
     late_recovery_fade_remaining_pairs: usize,
     buffered: VecDeque<f32>, // interleaved stereo
     frames_popped: u64,
+    spare_frame: Vec<f32>,
 }
 
 impl LoopbackAssembler {
@@ -307,6 +308,12 @@ impl LoopbackAssembler {
         self.synthesized_since_real = false;
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn recycle_frame(&mut self, mut samples: Vec<f32>) {
+        samples.clear();
+        self.spare_frame = samples;
+    }
+
     /// One 20 ms frame once enough samples are buffered.
     pub fn pop_frame(&mut self) -> Option<PcmFrame> {
         if self.buffered.len() < FRAME_LEN {
@@ -322,7 +329,8 @@ impl LoopbackAssembler {
         }
         let anchor = self.anchors.front()?;
         let pts = anchor.pts_s + (pair_index - anchor.pair_index) as f64 / SAMPLE_RATE;
-        let frame: Vec<f32> = self.buffered.drain(..FRAME_LEN).collect();
+        let mut frame = std::mem::take(&mut self.spare_frame);
+        frame.extend(self.buffered.drain(..FRAME_LEN));
         self.frames_popped += 1;
         Some((pts, frame))
     }
@@ -517,6 +525,19 @@ mod tests {
 
     fn pairs(n: usize, v: f32) -> Vec<f32> {
         vec![v; n * 2]
+    }
+
+    #[test]
+    fn reuses_encoded_frame_without_repeating_samples() {
+        let mut asm = LoopbackAssembler::new();
+        asm.push_chunk(0., &pairs(960, 0.5));
+        let (_, first) = asm.pop_frame().unwrap();
+        let original = first.as_ptr();
+        asm.recycle_frame(first);
+        asm.push_chunk(0.02, &pairs(960, 0.25));
+        let (_, second) = asm.pop_frame().unwrap();
+        assert_eq!(second.as_ptr(), original);
+        assert_eq!(second, pairs(960, 0.25));
     }
 
     #[test]
