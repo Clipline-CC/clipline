@@ -65,10 +65,11 @@ pub(crate) fn read_audio_metadata_checked(path: &Path) -> Result<Option<AudioSid
 /// `selected_audio_track_ids`) when an unfamiliar legacy marker kind prevents
 /// full typed deserialization.
 pub(crate) fn read_markers_or_audio_fallback(path: &Path) -> Option<ClipMarkers> {
-    if let Some(markers) = read_markers_raw(path) {
+    let bytes = read_sidecar_bytes_bounded(&path.with_extension("markers.json")).ok()??;
+    if let Ok(markers) = serde_json::from_slice(&bytes) {
         return Some(markers);
     }
-    let audio = read_audio_metadata_checked(path).ok().flatten()?;
+    let audio = clipline_events::extract_audio_metadata(&bytes).ok()?;
     if audio.audio_tracks.is_empty() && audio.selected_audio_track_ids.is_none() {
         return None;
     }

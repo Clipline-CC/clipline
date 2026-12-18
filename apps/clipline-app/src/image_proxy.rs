@@ -687,7 +687,7 @@ impl ImageProxyCache {
         if let Ok(read_dir) = fs::read_dir(&dir) {
             for entry in read_dir.flatten() {
                 let path = entry.path();
-                let Ok(meta) = fs::symlink_metadata(&path) else {
+                let Ok(meta) = entry.metadata() else {
                     continue;
                 };
                 if is_link_or_reparse_point(&meta) {
@@ -768,10 +768,13 @@ impl ImageProxyCache {
     /// Used by `scan.rs` / `get_clip_markers` to decide whether an uninstalled
     /// producer's normalized `https://` reference can still render locally.
     pub(crate) fn contains_cached(&self, scope: &str, normalized_url: &str) -> bool {
-        let key = cache_key(scope, normalized_url);
+        self.contains_key(&cache_key(scope, normalized_url))
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
         self.index
             .lock()
-            .map(|lru| lru.entries.contains_key(&key))
+            .map(|lru| lru.entries.contains_key(key))
             .unwrap_or(false)
     }
 
@@ -780,12 +783,7 @@ impl ImageProxyCache {
     /// integrity and exact MIME type.
     pub(crate) fn read_cached(&self, scope: &str, normalized_url: &str) -> Option<CachedImage> {
         let key = cache_key(scope, normalized_url);
-        let in_index = self
-            .index
-            .lock()
-            .map(|lru| lru.entries.contains_key(&key))
-            .unwrap_or(false);
-        if !in_index {
+        if !self.contains_key(&key) {
             return None;
         }
 
@@ -1124,11 +1122,8 @@ impl ImageProxyCache {
             let Some((_, normalized_url)) = normalize_remote_image_url(&raw_url) else {
                 continue;
             };
-            if self.contains_cached(&scope, &normalized_url) {
-                continue;
-            }
             let key = cache_key(&scope, &normalized_url);
-            if self.is_negatively_cached(&key) || !queued.insert(key) {
+            if self.contains_key(&key) || self.is_negatively_cached(&key) || !queued.insert(key) {
                 continue;
             }
             claimed.push((scope, normalized_url));
@@ -1519,13 +1514,13 @@ fn collect_clip_remote_image_urls_with_registry(
 
 /// Collect ONLY gallery-card remote image URLs for cold-cache library backfill
 /// (champion square for League, first play cover for osu!, card icon_ref for plugins).
-pub(crate) fn collect_gallery_card_remote_image_url(
+fn collect_gallery_card_remote_image_url(
     markers: &ClipMarkers,
+    config: &std::cell::OnceCell<Option<LeagueDataDragonConfig>>,
 ) -> Option<(String, String)> {
-    if let (Some(summary), Some(dd)) = (
-        markers.player_summary.as_ref(),
-        current_league_data_dragon_config(),
-    ) {
+    if let Some((summary, dd)) = markers.player_summary.as_ref().and_then(|summary| {
+        Some((summary, config.get_or_init(current_league_data_dragon_config).as_ref()?))
+    }) {
         let champ_key = data_dragon_champion_key(&summary.champion_name, &dd.champion_aliases);
         if !champ_key.is_empty() && champ_key.bytes().all(|b| b.is_ascii_alphanumeric()) {
             let url = format!(
@@ -1599,10 +1594,11 @@ pub(crate) fn collect_gallery_backfill_urls_for_clips(
                 .map(|pres| (plugin.id.as_str(), pres))
         })
         .collect();
+    let config = std::cell::OnceCell::new();
     let mut backfill_candidates = Vec::new();
     for clip in clips {
         if let Some(markers) = clip.markers.as_ref() {
-            if let Some(pair) = collect_gallery_card_remote_image_url(markers) {
+            if let Some(pair) = collect_gallery_card_remote_image_url(markers, &config) {
                 backfill_candidates.push(pair);
             }
         }
