@@ -4,6 +4,14 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-18) Replay and library performance
+
+[Plan](docs/superpowers/plans/2026-12-18-recording-library-performance.md). F6 snapshots the selected GOPs and pending tail. One ordered finalizer checks quota, resolves filenames, muxes and publishes. It accepts one waiting save and warns on overflow. Disk replay uses a bounded writer and keeps files referenced by outstanding saves alive across eviction and recorder shutdown. Prolonged disk stalls can still back up capture. Full-session quota checks remain independent.
+
+Gallery refreshes coalesce, reuse unchanged non-plugin marker summaries within a 16 MiB source-byte budget and retry osu! jobs only when a pending file is present. Completed and outdated combo checkpoints are skipped on subsequent scans until source or checkpoint stamps change. Opening a clip and explicit updates still consult the checkpoint. Storage accounting retains its own inventory. Startup still finishes recovery before enabling capture. Overlay, log-path and focus guards stay in place.
+
+The opt-in `benchmark_gallery_marker_reads` test uses `CLIPLINE_BENCH_LIBRARY`. On 171 local clips in a debug build, ten warm passes had median marker times of 181 ms uncached and 20 ms cached. The first cache fill took 222 ms. These timings exclude the UI and storage inventory. The live window Save then Stop test passed on AMD AMF H.264 with memory and disk replay. The blocked-save test matched immediate MP4 bytes after another 150 frames and recorder shutdown.
+
 ## Checkpoint (2026-12-16) Nightly 1.1.7 published
 
 - [Nightly 1.1.7](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped December 16 at 11:43 PM Eastern (December 17, 04:43 UTC). It includes improved League cast and recast detection and recovery after chat closes (#421). Stable remains at 1.1.2.
