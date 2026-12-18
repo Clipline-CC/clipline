@@ -46,7 +46,7 @@ use ingress::{
 pub(crate) use ingress::PluginIngressHandle;
 mod save_finalizer;
 pub(crate) use save_finalizer::{
-    await_and_attach_plugin_data, PendingReplayFinalize, SaveFinalizer,
+    await_and_attach_plugin_data, PendingReplayFinalize, SaveFinalizer, SaveOutcome,
 };
 
 pub(crate) const MAX_PLUGIN_INGRESS_QUEUE: usize = 64;

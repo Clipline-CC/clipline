@@ -188,28 +188,26 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
         disk_quota_bytes: None,
         ..ServiceOptions::default()
     };
-    finalizer
-        .enqueue(PendingReplayFinalize {
-            pending_mp4_path: pending_mp4,
-            final_mp4_path: final_mp4.clone(),
-            seconds: end_s,
-            clip_markers: ClipMarkers {
-                recording_start_s: 0.0,
-                duration_s: end_s,
-                markers: Vec::new(),
-                plays: Vec::new(),
-                player_summary: None,
-                league_inputs: Vec::new(),
-                bookmarks: Vec::new(),
-                audio_tracks: Vec::new(),
-                selected_audio_track_ids: None,
-                plugin_data: None,
-            },
-            plugin_flush: Some(flush),
-            clips_dir: media.clone(),
-            opts,
-            events: events_tx,
-        })
+    let job = PendingReplayFinalize {
+        clip_markers: ClipMarkers {
+            recording_start_s: 0.0,
+            duration_s: end_s,
+            markers: Vec::new(),
+            plays: Vec::new(),
+            player_summary: None,
+            league_inputs: Vec::new(),
+            bookmarks: Vec::new(),
+            audio_tracks: Vec::new(),
+            selected_audio_track_ids: None,
+            plugin_data: None,
+        },
+        plugin_flush: Some(flush),
+        clips_dir: media.clone(),
+        opts,
+        events: events_tx,
+    };
+    let target = final_mp4.clone();
+    finalizer.enqueue(move || job.publish(&pending_mp4, &target))
         .expect("enqueue save");
     finalizer.finish_all();
 
@@ -622,28 +620,26 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
         auto_delete_when_over_quota: true,
         ..ServiceOptions::default()
     };
-    finalizer
-        .enqueue(PendingReplayFinalize {
-            pending_mp4_path: pending1,
-            final_mp4_path: final1.clone(),
-            seconds: 6.0,
-            clip_markers: ClipMarkers {
-                recording_start_s: 4.0,
-                duration_s: 6.0,
-                markers: Vec::new(),
-                plays: Vec::new(),
-                player_summary: None,
-                league_inputs: Vec::new(),
-                bookmarks: Vec::new(),
-                audio_tracks: Vec::new(),
-                selected_audio_track_ids: None,
-                plugin_data: None,
-            },
-            plugin_flush: Some(save1_flush),
-            clips_dir: media.clone(),
-            opts,
-            events: ev_tx,
-        })
+    let job = PendingReplayFinalize {
+        clip_markers: ClipMarkers {
+            recording_start_s: 4.0,
+            duration_s: 6.0,
+            markers: Vec::new(),
+            plays: Vec::new(),
+            player_summary: None,
+            league_inputs: Vec::new(),
+            bookmarks: Vec::new(),
+            audio_tracks: Vec::new(),
+            selected_audio_track_ids: None,
+            plugin_data: None,
+        },
+        plugin_flush: Some(save1_flush),
+        clips_dir: media.clone(),
+        opts,
+        events: ev_tx,
+    };
+    let target = final1.clone();
+    finalizer.enqueue(move || job.publish(&pending1, &target))
         .expect("enqueue save");
 
     // Check Save 2 independently!
@@ -664,7 +660,7 @@ fn overlapping_saves_queued_observations_pruning_and_scan_race_protection() {
     finalizer.finish_all();
     let updates = finalizer.drain_storage_updates();
     assert_eq!(updates.len(), 1, "SaveFinalizer must feed StorageStatus back");
-    assert_eq!(updates[0].clip_count, 1);
+    assert!(matches!(&updates[0], SaveOutcome::Saved(status) if status.clip_count == 1));
     assert!(ev_rx.try_iter().any(|e| matches!(e, Event::Saved { .. })));
 
     // Library scan now sees Save 1 WITH its complete sidecar!
@@ -1387,32 +1383,30 @@ fn save_finalizer_flush_timeout_writes_partial_true_with_producer_attribution() 
     };
     let (ev_tx, _ev_rx) = mpsc::channel();
     let mut finalizer = SaveFinalizer::spawn();
-    finalizer
-        .enqueue(PendingReplayFinalize {
-            pending_mp4_path: pending_mp4,
-            final_mp4_path: final_mp4.clone(),
-            seconds: 10.0,
-            clip_markers: ClipMarkers {
-                recording_start_s: 0.0,
-                duration_s: 10.0,
-                markers: Vec::new(),
-                plays: Vec::new(),
-                player_summary: None,
-                league_inputs: Vec::new(),
-                bookmarks: Vec::new(),
-                audio_tracks: Vec::new(),
-                selected_audio_track_ids: None,
-                plugin_data: None,
-            },
-            plugin_flush: Some(flush),
-            clips_dir: media.clone(),
-            opts: ServiceOptions {
-                media_dir: media.clone(),
-                disk_quota_bytes: None,
-                ..ServiceOptions::default()
-            },
-            events: ev_tx,
-        })
+    let job = PendingReplayFinalize {
+        clip_markers: ClipMarkers {
+            recording_start_s: 0.0,
+            duration_s: 10.0,
+            markers: Vec::new(),
+            plays: Vec::new(),
+            player_summary: None,
+            league_inputs: Vec::new(),
+            bookmarks: Vec::new(),
+            audio_tracks: Vec::new(),
+            selected_audio_track_ids: None,
+            plugin_data: None,
+        },
+        plugin_flush: Some(flush),
+        clips_dir: media.clone(),
+        opts: ServiceOptions {
+            media_dir: media.clone(),
+            disk_quota_bytes: None,
+            ..ServiceOptions::default()
+        },
+        events: ev_tx,
+    };
+    let target = final_mp4.clone();
+    finalizer.enqueue(move || job.publish(&pending_mp4, &target))
         .expect("enqueue timeout job");
     finalizer.finish_all();
 
@@ -1994,4 +1988,23 @@ function createPlugin(ctx) {
         logs.iter().any(|l| l.message == "volunteer-step:1"),
         "expected step console log after shutdown, got {logs:?}"
     );
+}
+
+#[test]
+fn saturated_replay_queue_rejects_excess_and_drains_accepted_jobs() {
+    let mut finalizer = SaveFinalizer::spawn();
+    let (started, wait) = mpsc::channel();
+    let (resume, blocked) = mpsc::channel();
+    finalizer.enqueue(move || {
+        started.send(()).unwrap();
+        blocked.recv().unwrap();
+        SaveOutcome::Failed
+    }).unwrap();
+    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (done, received) = mpsc::channel();
+    finalizer.enqueue(move || { done.send(()).unwrap(); SaveOutcome::Failed }).unwrap();
+    assert!(finalizer.enqueue(|| SaveOutcome::Failed).is_err());
+    resume.send(()).unwrap();
+    finalizer.finish_all();
+    received.try_recv().unwrap();
 }

@@ -497,10 +497,6 @@ pub(super) fn full_session_quota_check(
     }
 }
 
-pub(super) fn unique_media_path(session_dir: &Path, prefix: &str) -> PathBuf {
-    unique_media_path_at(session_dir, prefix, unix_now_u64())
-}
-
 pub(super) fn unique_media_path_at(session_dir: &Path, prefix: &str, stamp: u64) -> PathBuf {
     for attempt in 0u32..1024 {
         let name = if attempt == 0 {
@@ -718,31 +714,33 @@ pub(super) fn emit_saved_clip(
     status
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_saved_clip_public(
+pub(crate) fn emit_saved_replay(
     events: &Sender<Event>,
     clips_dir: &Path,
     path: &Path,
     seconds: f64,
     markers: usize,
-    full_session: bool,
-    recording_start_unix: Option<i64>,
-    recording_end_unix: Option<i64>,
     opts: &ServiceOptions,
-) -> StorageStatus {
-    emit_saved_clip(
-        events,
-        clips_dir,
-        path,
-        seconds,
+) -> SaveOutcome {
+    let status = emit_saved_clip(
+        events, clips_dir, path, seconds,
         SavedClipMeta {
             markers,
-            full_session,
-            recording_start_unix,
-            recording_end_unix,
+            full_session: false,
+            recording_start_unix: None,
+            recording_end_unix: None,
         },
         opts,
-    )
+    );
+    let (status, blocked) = reconcile_storage_quota(
+        events, clips_dir, status, 0, opts.auto_delete_when_over_quota,
+    );
+    if let Some(event) = blocked {
+        let _ = events.send(event);
+        SaveOutcome::QuotaBlocked
+    } else {
+        SaveOutcome::Saved(status)
+    }
 }
 
 pub(super) fn pending_replay_path(final_path: &Path) -> PathBuf {
@@ -758,10 +756,9 @@ pub(super) fn pending_replay_path(final_path: &Path) -> PathBuf {
 /// - Startup recovery (`recover_recording_files`) safely publishes completed
 ///   pending replays if the app crashes before finalization completes.
 pub(super) fn save_to_pending_path(
-    rec: &Recorder<impl CaptureEngine, impl Encoder>,
+    snapshot: clipline_capture::pipeline::ReplaySnapshot,
     final_path: &Path,
     pending_path: &Path,
-    window_s: f64,
     active_game: Option<&ActiveGame>,
     league_queue: Option<&LeagueQueue>,
 ) -> Result<(f64, f64), String> {
@@ -770,21 +767,19 @@ pub(super) fn save_to_pending_path(
     if let Some(session_dir) = final_path.parent() {
         write_session_game_meta(session_dir, active_game, league_queue);
     }
-    let saved_from = rec
-        .save_window_bounds(window_s, None)
-        .map(|(start, _)| start);
+    let (start, end) = snapshot.bounds();
     let result = (|| {
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(pending_path)
             .map_err(|e| format!("create {pending_path:?}: {e}"))?;
-        let saved = rec.save_replay(file, window_s, None);
+        let saved = snapshot.write(file);
         if saved.is_err() {
             let _ = std::fs::remove_file(pending_path);
         }
-        let (_, end) = saved.map_err(|e| format!("save: {e}"))?;
-        Ok((end, end - saved_from.unwrap_or(end)))
+        saved.map_err(|e| format!("save: {e}"))?;
+        Ok((end, end - start))
     })();
     if result.is_err() && marker_created {
         let _ = remove_clip_ownership_marker(final_path);
@@ -800,28 +795,8 @@ pub(super) fn save(
     active_game: Option<&ActiveGame>,
     league_queue: Option<&LeagueQueue>,
 ) -> Result<(f64, f64), String> {
-    let marker_created = ensure_session_clip_owned(path)
-        .map_err(|e| format!("mark Clipline-owned clip {path:?}: {e}"))?;
-    if let Some(session_dir) = path.parent() {
-        write_session_game_meta(session_dir, active_game, league_queue);
-    }
-    let saved_from = rec
-        .save_window_bounds(window_s, None)
-        .map(|(start, _)| start);
-    let result = (|| {
-        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)
-            .map_err(|e| format!("create {path:?}: {e}"))?;
-        let saved = rec.save_replay(file, window_s, None);
-        if saved.is_err() {
-            let _ = std::fs::remove_file(path);
-        }
-        let (_, end) = saved.map_err(|e| format!("save: {e}"))?;
-        Ok((end, end - saved_from.unwrap_or(end)))
-    })();
-    if result.is_err() && marker_created {
-        let _ = remove_clip_ownership_marker(path);
-    }
-    result
+    let snapshot = rec.snapshot_replay(window_s, None).map_err(|e| e.to_string())?;
+    save_to_pending_path(snapshot, path, path, active_game, league_queue)
 }
 
 pub(super) fn crop_for_region(

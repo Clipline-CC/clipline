@@ -85,7 +85,8 @@ pub(crate) use self::encoders::ffmpeg_capabilities_cached;
 pub use self::encoders::refresh_ffmpeg_encoder_capabilities;
 pub use self::replay::DEFAULT_DISK_QUOTA_BYTES;
 pub(crate) use self::replay::quota_block_after_recheck;
-pub(crate) use self::session::emit_saved_clip_public;
+pub(crate) use self::session::emit_saved_replay;
+use crate::plugin_driver::SaveOutcome;
 
 pub enum Cmd {
     Save,
@@ -811,16 +812,9 @@ fn run(
 
         // Feed completed off-loop replay save storage statuses back into the
         // capture loop's quota-reconciliation state without blocking capture.
-        for status in save_finalizer.drain_storage_updates() {
-            let inventory_known = status.clip_count > 0;
-            let (status, blocked) = reconcile_storage_quota(
-                events,
-                &clips_dir,
-                status,
-                0,
-                opts.auto_delete_when_over_quota,
-            );
-            if inventory_known {
+        for outcome in save_finalizer.drain_storage_updates() {
+            if let SaveOutcome::Saved(status) = &outcome {
+                if status.clip_count == 0 { continue; }
                 match full_session.as_ref() {
                     Some(recording) => {
                         if let Ok(metadata) = std::fs::metadata(&recording.temp_path) {
@@ -833,8 +827,7 @@ fn run(
                     }
                 }
             }
-            if let Some(event) = blocked {
-                let _ = events.send(event);
+            if matches!(outcome, SaveOutcome::QuotaBlocked) {
                 let _ = shutdown_recorder(
                     &mut rec,
                     &mut full_session,
@@ -856,85 +849,35 @@ fn run(
         loop {
             match setup_commands.pop_front().map_or_else(|| cmd_rx.try_recv(), Ok) {
                 Ok(Cmd::Save) => {
-                    let replay_payload_bytes =
-                        u64::try_from(rec.save_window_bytes(opts.replay_window_s, None))
-                            .unwrap_or(u64::MAX);
-                    if replay_payload_bytes > 0 {
-                        let required_bytes =
-                            replay_payload_bytes.saturating_add(REPLAY_SAVE_QUOTA_RESERVE_BYTES);
-                        if let Some(event) = storage_quota_full_event(
-                            events,
-                            &clips_dir,
-                            opts.disk_quota_bytes,
-                            required_bytes,
-                            opts.auto_delete_when_over_quota,
-                        ) {
-                            let _ = events.send(event);
-                            let _ = shutdown_recorder(
-                                &mut rec,
-                                &mut full_session,
-                                RecorderFinishContext {
-                                    marker_log: &marker_log,
-                                    player_summary: player_summary.full_session_summary(),
-                                    audio_tracks: &audio_track_metadata,
-                                    clips_dir: &clips_dir,
-                                    opts: &opts,
-                                    events,
-                                    plugin_controller,
-                                },
-                            );
-                            send_stopped(events);
-                            return Ok(RunEnd::Stopped);
-                        }
-                    }
-                    let session_dir = clips_dir.join(session.current());
-                    let path = unique_media_path(&session_dir, "clip");
-                    let pending_path = pending_replay_path(&path);
-                    match save_to_pending_path(
-                        &rec,
-                        &path,
-                        &pending_path,
-                        opts.replay_window_s,
-                        opts.active_game.as_ref(),
-                        league_queue.as_ref(),
-                    ) {
-                        Ok((end, seconds)) => {
-                            let start_s = end - seconds;
-                            let mut clip_markers = marker_log.clip_markers(start_s, end);
-                            clip_markers.markers.retain(|m| is_review_event(&m.event));
-                            clip_markers.player_summary =
-                                player_summary.active_replay_summary().cloned();
-                            clip_markers.audio_tracks = audio_track_metadata.clone();
-                            let plugin_flush = plugin_controller.map(|controller| {
-                                controller.request_save_flush(
-                                    start_s,
-                                    end,
-                                    crate::plugin_driver::DEFAULT_SAVE_FLUSH_DEADLINE,
-                                    false,
-                                )
-                            });
-                            if save_finalizer
-                                .enqueue(crate::plugin_driver::PendingReplayFinalize {
-                                    pending_mp4_path: pending_path.clone(),
-                                    final_mp4_path: path.clone(),
-                                    seconds,
-                                    clip_markers,
-                                    plugin_flush,
-                                    clips_dir: clips_dir.clone(),
-                                    opts: opts.clone(),
-                                    events: events.clone(),
-                                })
-                                .is_err()
-                            {
-                                let _ = std::fs::remove_file(&pending_path);
-                                cleanup_discarded_session(&path, &clips_dir);
-                                warn_user(events, "save finalizer unavailable".into());
-                            }
-                        }
+                    let snapshot = match rec.snapshot_replay(opts.replay_window_s, None) {
+                        Ok(snapshot) => snapshot,
                         Err(e) => {
-                            let _ = events.send(Event::Error { message: e });
-                            cleanup_discarded_session(&path, &clips_dir);
+                            let _ = events.send(Event::Error { message: format!("save: {e}") });
+                            continue;
                         }
+                    };
+                    let (start_s, end) = snapshot.bounds();
+                    let mut clip_markers = marker_log.clip_markers(start_s, end);
+                    clip_markers.markers.retain(|m| is_review_event(&m.event));
+                    clip_markers.player_summary = player_summary.active_replay_summary().cloned();
+                    clip_markers.audio_tracks = audio_track_metadata.clone();
+                    let plugin_flush = plugin_controller.map(|controller| controller.request_save_flush(
+                        start_s, end, crate::plugin_driver::DEFAULT_SAVE_FLUSH_DEADLINE, false,
+                    ));
+                    let session_dir = clips_dir.join(session.current());
+                    let stamp = unix_now_u64();
+                    let queue = league_queue.clone();
+                    let job = crate::plugin_driver::PendingReplayFinalize {
+                        clip_markers,
+                        plugin_flush,
+                        clips_dir: clips_dir.clone(),
+                        opts: opts.clone(),
+                        events: events.clone(),
+                    };
+                    if save_finalizer.enqueue(move || {
+                        write_replay(snapshot, job, &session_dir, stamp, queue.as_ref())
+                    }).is_err() {
+                        warn_user(events, "Replay not saved. The save queue is busy or unavailable.".into());
                     }
                 }
                 Ok(Cmd::Bookmark { pressed_at }) => {

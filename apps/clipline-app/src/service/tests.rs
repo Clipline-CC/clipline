@@ -1634,6 +1634,37 @@ fn clips_dir_resolved_with_probe(
     }
 
     #[test]
+    fn queued_replays_recheck_quota_after_the_previous_publication() {
+        let dir = TestDir::new("clipline-service", "queued-quota");
+        let root = dir.path();
+        let mut rec = Recorder::new(MockCapture::new(60, 30), MockEncoder::new(30, 30), usize::MAX);
+        rec.run_to_end().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let save_one = || {
+            let snapshot = rec.snapshot_replay(2., None).unwrap();
+            let (start, end) = snapshot.bounds();
+            let pending = crate::plugin_driver::PendingReplayFinalize {
+                clips_dir: root.into(),
+                opts: ServiceOptions {
+                    disk_quota_bytes: Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + snapshot.bytes() as u64),
+                    auto_delete_when_over_quota: false,
+                    ..ServiceOptions::default()
+                },
+                events: tx.clone(),
+                clip_markers: MarkerLog::new().clip_markers(start, end),
+                plugin_flush: None,
+            };
+            write_replay(snapshot, pending, &root.join("session"), 1234567890, None)
+        };
+        assert!(matches!(save_one(), SaveOutcome::Saved(_)));
+        assert!(matches!(save_one(), SaveOutcome::QuotaBlocked));
+        assert!(matches!(rx.try_recv(), Ok(Event::Saved { .. })));
+        assert!(matches!(rx.try_recv(), Ok(Event::StorageQuotaFull { .. })));
+        assert_eq!(storage_status(root, None).unwrap().clip_count, 1);
+        assert!(!root.join("session/clip_1234567890_1.clipline.json").exists());
+    }
+
+    #[test]
     fn manual_replay_save_does_not_shrink_after_previous_save() {
         let dir = TestDir::new("clipline-service", "manual-save-window");
         let mut rec = Recorder::new(
@@ -2380,6 +2411,57 @@ fn clips_dir_resolved_with_probe(
             eprintln!("skipping device test (CI or pre-Windows 11 fallback capture)");
         }
         skip
+    }
+
+    #[test]
+    fn replay_save_survives_immediate_stop_on_a_live_window() {
+        if device_tests_skipped() { return; }
+        let _device = device_test_lock();
+        let window = ProbeWindow::open(960, 540);
+        for disk in [false, true] {
+            let media = TestDir::new("clipline-service", "live-replay");
+            let cache = TestDir::new("clipline-service", "live-replay-cache");
+            let rec = spawn(ServiceOptions {
+                capture_source: CaptureSource::WindowHandle {
+                    hwnd: window.hwnd, title: "Clipline resize probe".into(),
+                },
+                audio: AudioOptions { output_enabled: false, ..AudioOptions::default() },
+                replay_storage: if disk {
+                    ReplayStorageOptions::Disk { dir: cache.path().into(), quota_bytes: 512 << 20 }
+                } else { ReplayStorageOptions::Memory },
+                media_dir: media.path().into(),
+                recover_abandoned_recordings: false,
+                ..ServiceOptions::default()
+            }).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                match rec.events.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap() {
+                    Event::Status { segments, encoder, .. } if segments > 0 => {
+                        eprintln!("disk={disk} encoder={encoder} sealed={segments}");
+                        break;
+                    }
+                    Event::Error { message } if !message.starts_with("saving recordings to a temporary folder") => panic!("{message}"),
+                    _ => (),
+                }
+            }
+            rec.commands.send(Cmd::Save).unwrap();
+            rec.commands.send(Cmd::Stop { announce: true }).unwrap();
+            assert!(rec.completion.wait(Duration::from_secs(15)));
+            let mut saved = 0;
+            for event in rec.events.try_iter() {
+                match event {
+                    Event::Saved { path, seconds, .. } => {
+                        let bytes = std::fs::read(path).unwrap();
+                        let duration = clipline_mp4::walker::movie_duration_s(&bytes).unwrap();
+                        assert!(seconds > 0. && (seconds - duration).abs() < 0.05);
+                        saved += 1;
+                    }
+                    Event::Error { message } if !message.starts_with("saving recordings to a temporary folder") => panic!("{message}"),
+                    _ => (),
+                }
+            }
+            assert_eq!(saved, 1);
+        }
     }
 
     #[test]

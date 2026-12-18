@@ -4,6 +4,34 @@ use clipline_storage::is_link_or_reparse_point;
 
 pub const DEFAULT_DISK_QUOTA_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 
+/// Called serially on the finalizer. Resolve same-second names and recheck
+/// space only after the preceding save has published or rolled back.
+pub(super) fn write_replay(
+    snapshot: clipline_capture::pipeline::ReplaySnapshot,
+    job: crate::plugin_driver::PendingReplayFinalize,
+    session_dir: &Path,
+    stamp: u64,
+    queue: Option<&LeagueQueue>,
+) -> SaveOutcome {
+    let required = (snapshot.bytes() as u64).saturating_add(REPLAY_SAVE_QUOTA_RESERVE_BYTES);
+    if let Some(event) = storage_quota_full_event(
+        &job.events, &job.clips_dir, job.opts.disk_quota_bytes, required, job.opts.auto_delete_when_over_quota,
+    ) {
+        let _ = job.events.send(event);
+        return SaveOutcome::QuotaBlocked;
+    }
+    let path = unique_media_path_at(session_dir, "clip", stamp);
+    let pending = pending_replay_path(&path);
+    if let Err(message) = save_to_pending_path(
+        snapshot, &path, &pending, job.opts.active_game.as_ref(), queue,
+    ) {
+        let _ = job.events.send(Event::Error { message });
+        cleanup_discarded_session(&path, &job.clips_dir);
+        return SaveOutcome::Failed;
+    }
+    job.publish(&pending, &path)
+}
+
 pub(super) fn quota_would_be_exceeded(
     total_bytes: u64,
     quota_bytes: Option<u64>,
@@ -74,7 +102,7 @@ pub(super) fn make_room_for_quota(
     clips_dir: &Path,
     quota_bytes: Option<u64>,
     required_bytes: u64,
-    protect: Option<&Path>,
+    before_bytes: Option<u64>,
 ) -> Option<(StorageStatus, usize)> {
     let Some(quota) = quota_bytes else {
         return storage_status_or_warn(clips_dir, None).map(|status| (status, 0));
@@ -82,11 +110,11 @@ pub(super) fn make_room_for_quota(
     let Some(target) = quota.checked_sub(required_bytes) else {
         return storage_status_or_warn(clips_dir, quota_bytes).map(|status| (status, 0));
     };
-    let before_bytes = storage_status_or_warn(clips_dir, quota_bytes).map(|status| status.total_bytes);
+    let before_bytes = before_bytes.or_else(|| storage_status_or_warn(clips_dir, quota_bytes).map(|s| s.total_bytes));
     let mut deleted_clips = match crate::gc::enforce_quota_with_clip_policy(
         clips_dir,
         Some(target),
-        protect,
+        None,
     ) {
         Ok(report) => report.deleted_clips,
         Err(error) => {
@@ -119,6 +147,7 @@ pub(super) fn storage_quota_full_event(
     required_bytes: u64,
     auto_delete: bool,
 ) -> Option<Event> {
+    quota_bytes?;
     let status = storage_status_or_warn(clips_dir, quota_bytes)?;
     reconcile_storage_quota(events, clips_dir, status, required_bytes, auto_delete).1
 }
@@ -131,7 +160,7 @@ pub(super) fn reconcile_storage_quota(
     auto_delete: bool,
 ) -> (StorageStatus, Option<Event>) {
     check_storage_quota(status, required_bytes, auto_delete, |status| {
-        make_room_for_quota(events, clips_dir, status.quota_bytes, required_bytes, None)
+        make_room_for_quota(events, clips_dir, status.quota_bytes, required_bytes, Some(status.total_bytes))
             .map(|(cleaned, _)| cleaned)
     })
 }
