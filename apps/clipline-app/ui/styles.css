@@ -1366,6 +1366,25 @@ label span { white-space: nowrap; }
   border-bottom: 1px solid var(--line);
   user-select: none;
 }
+.christmas .titlebar::before {
+  content: "";
+  flex: 1;
+  height: 100%;
+  pointer-events: none;
+  background: url("assets/christmas-lights.svg") repeat-x;
+  mask-image: linear-gradient(to left, transparent, black 48px);
+}
+.christmas .brand { position: relative; }
+.christmas .brand::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  width: 36px;
+  height: 20px;
+  top: -12px;
+  left: -8px;
+  background: url("assets/santa-hat.svg") no-repeat;
+}
 #combo-analysis { display: flex; align-items: center; gap: 10px; min-width: 0; margin: 0 16px; color: var(--muted); font-size: 12px; pointer-events: none; }
 #combo-analysis[hidden] { display: none; }
 #combo-analysis-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
