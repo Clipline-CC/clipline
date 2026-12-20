@@ -65,6 +65,24 @@ pub fn enforce_quota_with_policy_and_cleanup(
     policy: impl Fn(&Path) -> ClipGcPolicy,
     cleanup: impl Fn(&Path, &Path) -> io::Result<bool>,
 ) -> io::Result<GcReport> {
+    enforce_with_space(dir, quota_bytes, protect, policy, cleanup, None)
+}
+
+/// Physical storage is independent of the logical library quota.
+pub struct DriveSpace<'a> {
+    pub needed: u64,
+    pub free: &'a dyn Fn() -> io::Result<u64>,
+    pub allocated: fn(&Path) -> io::Result<u64>,
+}
+
+pub fn enforce_with_space(
+    dir: &Path,
+    quota_bytes: Option<u64>,
+    protect: Option<&Path>,
+    policy: impl Fn(&Path) -> ClipGcPolicy,
+    cleanup: impl Fn(&Path, &Path) -> io::Result<bool>,
+    drive: Option<DriveSpace<'_>>,
+) -> io::Result<GcReport> {
     let Some(quota) = quota_bytes else {
         return Ok(GcReport {
             protected_floor: None,
@@ -121,10 +139,34 @@ pub fn enforce_quota_with_policy_and_cleanup(
             .then_with(|| a.path.file_name().cmp(&b.path.file_name()))
     });
 
-    let canonical_root = dir.canonicalize()?;
     let mut clip_count = clips.iter().filter(|(_, clip)| !clip.recording).count();
+    // For early reclamation, plan only the smallest eligible prefix that
+    // can provide the missing allocation. Never chase a moving target.
+    if let Some(space) = &drive {
+        let mut remaining = space.needed.saturating_sub((space.free)()?);
+        let mut count = 0;
+        for (policy, clip) in &clips {
+            if remaining == 0 { break; }
+            count += 1;
+            if clip.can_delete(policy.protected) {
+                for file in std::iter::once(&clip.path).chain(&clip.sidecars) {
+                    remaining = remaining.saturating_sub((space.allocated)(file)?);
+                }
+            }
+        }
+        if remaining != 0 {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        clips.truncate(count);
+    }
+
+    let canonical_root = dir.canonicalize()?;
     for (policy, clip) in clips {
-        if total_bytes <= quota {
+        if let Some(space) = &drive {
+            if (space.free)()? >= space.needed {
+                break;
+            }
+        } else if total_bytes <= quota {
             break;
         }
         if !clip.can_delete(policy.protected) {
@@ -187,6 +229,32 @@ fn write_owned(dir: &TestDir, relative: &str, bytes: usize) -> PathBuf {
     let path = dir.write(relative, bytes);
     mark_owned(&path);
     path
+}
+
+#[test]
+fn tight_drive_uses_allocated_space_and_stops_after_the_first_sufficient_clip() {
+    let dir = TestDir::new("clipline-storage", "physical-quota");
+    let first = write_owned(&dir, "a.mp4", 192);
+    let second = write_owned(&dir, "b.mp4", 192);
+    let free = || Ok(if first.exists() { 0 } else { 384 });
+    let report = enforce_with_space(
+        dir.path(), Some(256), None, |_| ClipGcPolicy::default(), |_, _| Ok(false),
+        Some(DriveSpace { needed: 256, free: &free, allocated: |_| Ok(192) }),
+    ).unwrap();
+    assert_eq!(report.deleted_clips, 1);
+    assert!(!first.exists() && second.exists());
+}
+
+#[test]
+fn tight_drive_preserves_clips_when_allocated_space_cannot_cover_the_shortfall() {
+    let dir = TestDir::new("clipline-storage", "physical-floor");
+    let old = write_owned(&dir, "a.mp4", 1024);
+    let result = enforce_with_space(
+        dir.path(), Some(800), None, |_| ClipGcPolicy::default(), |_, _| Ok(false),
+        Some(DriveSpace { needed: 256, free: &|| Ok(0), allocated: |_| Ok(64) }),
+    );
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
+    assert!(old.exists());
 }
 
 #[test]

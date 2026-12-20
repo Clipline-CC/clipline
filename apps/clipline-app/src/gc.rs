@@ -48,6 +48,18 @@ pub(crate) fn enforce_quota_with_clip_policy(
     enforce_quota_locked(&guard, dir, quota_bytes, protect)
 }
 
+pub(crate) fn reclaim_replay_space(
+    _guard: &MutexGuard<'_, ()>,
+    dir: &Path,
+    target: u64,
+    drive: clipline_storage::DriveSpace<'_>,
+) -> io::Result<clipline_storage::GcReport> {
+    clipline_storage::enforce_with_space(
+        dir, Some(target), None, clip_gc_policy,
+        library::cleanup_session_after_clip_unlocked, Some(drive),
+    )
+}
+
 pub(crate) fn enforce_quota_locked(
     _guard: &MutexGuard<'_, ()>,
     dir: &Path,

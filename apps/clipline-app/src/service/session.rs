@@ -832,7 +832,7 @@ pub(super) fn save_to_pending_path(
         // pays for preallocation, and failed reservations use normal rollback.
         let saved = (|| {
             if let Some(len) = reserve_mp4 {
-                file.set_len(len)?;
+                crate::windows::reserve_replay_space(&file, len)?;
             }
             snapshot.write(file)
         })();

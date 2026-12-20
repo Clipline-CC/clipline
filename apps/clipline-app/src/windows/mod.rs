@@ -504,6 +504,41 @@ fn classify_shell_result(result: isize, context: &str) -> Result<(), String> {
     }
 }
 
+pub(crate) fn reserve_replay_space(file: &std::fs::File, len: u64) -> std::io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        SetFileInformationByHandle, FileAllocationInfo, FILE_ALLOCATION_INFO,
+    };
+    let info = FILE_ALLOCATION_INFO {
+        AllocationSize: len.try_into().map_err(|_| std::io::ErrorKind::InvalidInput)?,
+    };
+    // SAFETY: the fresh output handle is writable and the input structure
+    // matches FileAllocationInfo. Allocation does not advance logical EOF.
+    if unsafe {
+        SetFileInformationByHandle(file.as_raw_handle(), FileAllocationInfo,
+            (&info as *const FILE_ALLOCATION_INFO).cast(), size_of::<FILE_ALLOCATION_INFO>() as u32)
+    } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(crate) fn reclaimable_file_bytes(path: &Path) -> std::io::Result<u64> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandleEx, FileStandardInfo, FILE_STANDARD_INFO, FILE_READ_ATTRIBUTES,
+    };
+    let file = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    let mut info = FILE_STANDARD_INFO::default();
+    // SAFETY: the handle and the matching output buffer remain live for this call.
+    if unsafe {
+        GetFileInformationByHandleEx(file.as_raw_handle(), FileStandardInfo,
+            (&mut info as *mut FILE_STANDARD_INFO).cast(), size_of::<FILE_STANDARD_INFO>() as u32)
+    } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(if info.NumberOfLinks == 1 { info.AllocationSize.max(0) as u64 } else { 0 })
+}
+
 pub(crate) fn volume_cluster_bytes(path: &Path) -> std::io::Result<u64> {
     use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceW, GetVolumePathNameW};
     let path = wide_null(path.as_os_str());

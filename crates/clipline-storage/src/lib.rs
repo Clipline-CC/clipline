@@ -26,6 +26,7 @@ pub use ownership::{
 };
 pub(crate) use ownership::SESSION_META_FILE;
 pub use quota::{
+    DriveSpace, enforce_with_space,
     ClipGcPolicy, GcReport, enforce_quota, enforce_quota_with_policy,
     enforce_quota_with_policy_and_cleanup,
 };

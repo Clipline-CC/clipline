@@ -15,13 +15,13 @@ pub(super) fn write_replay(
 ) -> SaveOutcome {
     let path = unique_media_path_at(session_dir, "clip", stamp);
     let payload = snapshot.bytes() as u64;
-    let mut free = available_space_bytes(&job.clips_dir).ok();
+    let initial_free = available_space_bytes(&job.clips_dir).ok();
     let mut reserve_mp4 = None;
     // On a tight drive, measure the muxed MP4 and fitted markers before
     // authorizing any permanent deletion. Normal saves only mux once.
     let overhead = REPLAY_SAVE_QUOTA_RESERVE_BYTES + crate::util::MAX_JSON_SIDECAR_BYTES;
     let (bytes, allocated) = if job.opts.auto_delete_when_over_quota && job.opts.disk_quota_bytes.is_some()
-        && free.is_some_and(|n| n < payload.saturating_add(overhead)) {
+        && initial_free.is_some_and(|n| n < payload.saturating_add(overhead)) {
         crate::plugin_driver::await_and_attach_plugin_data(&mut job.clip_markers, job.plugin_flush.take());
         let size = prepare_clip_markers(&job.events, &mut job.clip_markers, &path)
             .and_then(|(_, markers)| {
@@ -31,7 +31,6 @@ pub(super) fn write_replay(
             });
         match size {
             Ok((mp4, markers, cluster)) => {
-                free = available_space_bytes(&job.clips_dir).ok();
                 reserve_mp4 = Some(mp4);
                 let logical = mp4.saturating_add(markers).saturating_add(b"{}".len() as u64);
                 let allocated = replay_allocation(mp4, markers, cluster,
@@ -45,6 +44,12 @@ pub(super) fn write_replay(
         }
     } else {
         (payload, payload)
+    };
+    // Only a measured replay may enter the early reclamation path.
+    let free = || if reserve_mp4.is_some() {
+        available_space_bytes(&job.clips_dir).ok()
+    } else {
+        initial_free
     };
     if let Some(event) = replay_preflight(&job, bytes, allocated, free) {
         let blocked = matches!(event, Event::StorageQuotaFull { .. });
@@ -85,12 +90,12 @@ pub(super) fn replay_preflight(
     job: &crate::plugin_driver::PendingReplayFinalize,
     payload_bytes: u64,
     allocated_bytes: u64,
-    free_bytes: Option<u64>,
+    free_bytes: impl Fn() -> Option<u64>,
 ) -> Option<Event> {
     let disk_full = Event::ReplayNotSaved { message: REPLAY_DISK_FULL };
-    let shortfall = free_bytes.map_or(0, |free| allocated_bytes.saturating_sub(free));
+    let tight = free_bytes().is_some_and(|n| n < allocated_bytes);
     let Some(limit) = job.opts.disk_quota_bytes else {
-        return (shortfall > 0).then_some(disk_full);
+        return tight.then_some(disk_full);
     };
     let required = payload_bytes.saturating_add(REPLAY_SAVE_QUOTA_RESERVE_BYTES);
     if !job.opts.auto_delete_when_over_quota || payload_bytes > limit {
@@ -100,31 +105,25 @@ pub(super) fn replay_preflight(
             }
             return Some(event);
         }
-        return (shortfall > 0).then_some(disk_full);
+        return tight.then_some(disk_full);
     }
-    if shortfall == 0 {
+    if !tight {
         return None;
     }
 
-    // Both limits must be exceeded. The collector checks protected bytes
-    // against the stricter target before removing even the first clip.
     let guard = crate::gc::lock_clip_mutations();
-    let root = &job.clips_dir;
-    let Some(status) = storage_status_or_warn(root, Some(limit)) else {
-        return Some(disk_full);
+    let drive = clipline_storage::DriveSpace {
+        needed: allocated_bytes,
+        free: &|| free_bytes().ok_or_else(|| std::io::Error::other("cannot check replay drive")),
+        allocated: crate::windows::reclaimable_file_bytes,
     };
-    let quota_target = limit - payload_bytes;
-    if status.total_bytes <= quota_target || shortfall > status.total_bytes {
-        return Some(disk_full);
-    }
-    let target = quota_target.min(status.total_bytes - shortfall);
-    match crate::gc::enforce_quota_locked(&guard, root, Some(target), None) {
+    let target = limit - payload_bytes;
+    match crate::gc::reclaim_replay_space(&guard, &job.clips_dir, target, drive) {
         Ok(report) => {
             if report.deleted_clips > 0 {
                 let _ = job.events.send(Event::LibraryChanged);
             }
-            // A refusal at the stricter drive-space target need not block recording.
-            if report.protected_floor.unwrap_or(report.status.total_bytes) > quota_target {
+            if report.protected_floor.is_some() {
                 return Some(Event::StorageQuotaFull {
                     total_bytes: report.status.total_bytes,
                     quota_bytes: limit,
@@ -132,12 +131,13 @@ pub(super) fn replay_preflight(
                     replay_rejected: true,
                 });
             }
-            (report.freed_bytes < shortfall ||
-                available_space_bytes(root).is_ok_and(|free| free < allocated_bytes)).then_some(disk_full)
+            free_bytes().is_none_or(|free| free < allocated_bytes).then_some(disk_full)
         }
         Err(error) => {
-            tracing::warn!(event = "storage_quota_auto_delete_failed", %error);
-            let _ = job.events.send(Event::LibraryChanged);
+            if error.kind() != std::io::ErrorKind::StorageFull {
+                tracing::warn!(event = "storage_quota_auto_delete_failed", %error);
+                let _ = job.events.send(Event::LibraryChanged);
+            }
             Some(disk_full)
         }
     }
