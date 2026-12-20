@@ -85,7 +85,7 @@ pub(crate) use self::encoders::ffmpeg_capabilities_cached;
 pub use self::encoders::refresh_ffmpeg_encoder_capabilities;
 pub use self::replay::DEFAULT_DISK_QUOTA_BYTES;
 pub(crate) use self::replay::quota_block_after_recheck;
-pub(crate) use self::session::emit_saved_replay;
+pub(crate) use self::session::publish_replay;
 use crate::plugin_driver::SaveOutcome;
 
 pub enum Cmd {
@@ -145,6 +145,8 @@ pub enum Event {
         game_process: Option<GameProcess>,
     },
     StorageQuotaFull {
+        #[serde(skip)]
+        replay_rejected: bool,
         total_bytes: u64,
         quota_bytes: u64,
         required_bytes: u64,

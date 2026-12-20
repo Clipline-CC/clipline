@@ -226,22 +226,17 @@ pub(super) fn finish_full_session_recording(
                     Some(flush),
                 );
             }
-            // Publish the pending `.mp4.recording` and its atomic `.markers.json`
-            // together under one `gc::lock_clip_mutations()` guard so no Library
-            // scan or rename can observe a sidecar-less `.mp4`, then drop the
-            // guard BEFORE `emit_saved_clip` (which acquires it via quota GC).
-            let markers = {
-                let _guard = crate::gc::lock_clip_mutations();
-                if !rename_finalized_session(&recording, ctx.events) {
-                    drop(_guard);
-                    cleanup_discarded_session(&recording.temp_path, ctx.clips_dir);
-                    return None;
-                }
-                write_clip_markers_sidecar(ctx.events, &mut clip, &recording.final_path)
-            };
+            let guard = crate::gc::lock_clip_mutations();
+            if !rename_finalized_session(&recording, ctx.events) {
+                drop(guard);
+                cleanup_discarded_session(&recording.temp_path, ctx.clips_dir);
+                return None;
+            }
+            let markers = write_clip_markers_sidecar(ctx.events, &mut clip, &recording.final_path);
+            let status = saved_clip_status(&guard, ctx.events, ctx.clips_dir, &recording.final_path, ctx.opts);
             Some(emit_saved_clip(
                 ctx.events,
-                ctx.clips_dir,
+                status,
                 &recording.final_path,
                 seconds,
                 SavedClipMeta {
@@ -658,47 +653,34 @@ pub(super) struct SavedClipMeta {
     pub(super) recording_end_unix: Option<i64>,
 }
 
-pub(super) fn emit_saved_clip(
+fn saved_clip_status(
+    guard: &std::sync::MutexGuard<'_, ()>,
     events: &Sender<Event>,
     clips_dir: &Path,
+    path: &Path,
+    opts: &ServiceOptions,
+) -> StorageStatus {
+    let quota = opts.disk_quota_bytes;
+    if opts.auto_delete_when_over_quota {
+        match crate::gc::enforce_quota_locked(guard, clips_dir, quota, Some(path)) {
+            Ok(report) => return report.status,
+            Err(e) => warn_user(events, format!("storage cleanup: {e}")),
+        }
+    }
+    storage_status(clips_dir, quota).unwrap_or_else(|error| {
+        warn_user(events, format!("storage status: {error}"));
+        StorageStatus { clip_count: 0, total_bytes: 0, quota_bytes: quota }
+    })
+}
+
+fn emit_saved_clip(
+    events: &Sender<Event>,
+    status: StorageStatus,
     path: &Path,
     seconds: f64,
     meta: SavedClipMeta,
     opts: &ServiceOptions,
 ) -> StorageStatus {
-    let fallback_status = || StorageStatus {
-        clip_count: 0,
-        total_bytes: 0,
-        quota_bytes: opts.disk_quota_bytes,
-    };
-    let status = if opts.auto_delete_when_over_quota {
-        match crate::gc::enforce_quota_with_clip_policy(
-            clips_dir,
-            opts.disk_quota_bytes,
-            Some(path),
-        ) {
-            Ok(report) => report.status,
-            Err(e) => {
-                warn_user(events, format!("storage cleanup: {e}"));
-                match storage_status(clips_dir, opts.disk_quota_bytes) {
-                    Ok(status) => status,
-                    Err(status_error) => {
-                        warn_user(events, format!("storage status: {status_error}"));
-                        fallback_status()
-                    }
-                }
-            }
-        }
-    } else {
-        match storage_status(clips_dir, opts.disk_quota_bytes) {
-            Ok(status) => status,
-            Err(e) => {
-                warn_user(events, format!("storage status: {e}"));
-                fallback_status()
-            }
-        }
-    };
-
     let _ = events.send(Event::Saved {
         path: path.display().to_string(),
         seconds,
@@ -714,16 +696,55 @@ pub(super) fn emit_saved_clip(
     status
 }
 
-pub(crate) fn emit_saved_replay(
+/// Keep publication, protected quota GC and the decision to announce or roll
+/// back under one lock. The full session can grow while the replay is muxed.
+pub(crate) fn publish_replay(
     events: &Sender<Event>,
     clips_dir: &Path,
+    pending: &Path,
     path: &Path,
-    seconds: f64,
-    markers: usize,
+    clip: &mut clipline_events::ClipMarkers,
     opts: &ServiceOptions,
 ) -> SaveOutcome {
-    let status = emit_saved_clip(
-        events, clips_dir, path, seconds,
+    let guard = crate::gc::lock_clip_mutations();
+    if let Err(error) = std::fs::rename(pending, path) {
+        warn_user(events, format!("publish finalized clip {pending:?} -> {path:?}: {error}"));
+        if delete_with_retry(pending).is_ok() {
+            let _ = remove_clip_ownership_marker(path);
+        }
+        return SaveOutcome::Failed;
+    }
+    let markers = write_clip_markers_sidecar(events, clip, path);
+    let status = saved_clip_status(&guard, events, clips_dir, path, opts);
+    if let Some(quota_bytes) = status.quota_bytes.filter(|&quota| status.total_bytes > quota) {
+        if let Err(error) = delete_with_retry(path) {
+            // Keep ownership and markers intact if the MP4 could not be removed.
+            warn_user(events, format!("Could not roll back over-quota replay {path:?}: {error}"));
+            let _ = events.send(Event::LibraryChanged);
+        } else {
+            if clipline_events::has_marker_sidecar_content(clip) {
+                if let Err(error) = delete_with_retry(&path.with_extension("markers.json")) {
+                    warn_user(events, format!("remove replay markers for {path:?}: {error}"));
+                }
+            }
+            let _ = remove_clip_ownership_marker(path);
+            if let Some(dir) = path.parent() {
+                let _ = crate::library::cleanup_session_after_clip_unlocked(dir, clips_dir);
+            }
+        }
+        // Rechecks need the bytes of the refused save, not an already-removed file in usage.
+        let total_bytes = storage_status_or_warn(clips_dir, Some(quota_bytes))
+            .map_or(status.total_bytes, |current| current.total_bytes);
+        let _ = events.send(Event::StorageQuotaFull {
+            total_bytes,
+            quota_bytes,
+            required_bytes: status.total_bytes.saturating_sub(total_bytes),
+            replay_rejected: true,
+        });
+        return SaveOutcome::QuotaBlocked;
+    }
+    SaveOutcome::Saved(emit_saved_clip(
+        events, status, path, clip.duration_s,
         SavedClipMeta {
             markers,
             full_session: false,
@@ -731,16 +752,7 @@ pub(crate) fn emit_saved_replay(
             recording_end_unix: None,
         },
         opts,
-    );
-    let (status, blocked) = reconcile_storage_quota(
-        events, clips_dir, status, 0, opts.auto_delete_when_over_quota,
-    );
-    if let Some(event) = blocked {
-        let _ = events.send(event);
-        SaveOutcome::QuotaBlocked
-    } else {
-        SaveOutcome::Saved(status)
-    }
+    ))
 }
 
 pub(super) fn pending_replay_path(final_path: &Path) -> PathBuf {

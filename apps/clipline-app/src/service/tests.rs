@@ -157,6 +157,7 @@ fn clips_dir_resolved_with_probe(
                 total_bytes: 95,
                 quota_bytes: 100,
                 required_bytes: 6,
+                replay_rejected: false,
             })
         ));
         assert_eq!(check.new_baseline_bytes, None);
@@ -1634,6 +1635,45 @@ fn clips_dir_resolved_with_probe(
     }
 
     #[test]
+    fn replay_that_no_longer_fits_is_never_announced() {
+        for auto_delete in [false, true] {
+            let dir = TestDir::new("clipline-service", "pending-quota");
+            let root = dir.path();
+            let path = root.join("clip_1234567890.mp4");
+            let pending = pending_replay_path(&path);
+            ensure_clip_owned(&path).unwrap();
+            std::fs::write(&pending, [0; 800]).unwrap();
+            let active = root.join("session_1234567890.mp4");
+            ensure_clip_owned(&active).unwrap();
+            let active = pending_replay_path(&active);
+            std::fs::write(&active, [0; 300]).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let mut log = MarkerLog::new();
+            log.push_bookmark(1.);
+            let job = crate::plugin_driver::PendingReplayFinalize {
+                clips_dir: root.into(),
+                opts: ServiceOptions {
+                    disk_quota_bytes: Some(1000),
+                    auto_delete_when_over_quota: auto_delete,
+                    ..ServiceOptions::default()
+                },
+                events: tx,
+                clip_markers: log.clip_markers(0., 2.),
+                plugin_flush: None,
+            };
+            assert!(matches!(job.publish(&pending, &path), SaveOutcome::QuotaBlocked));
+            assert!(matches!(rx.try_recv(), Ok(Event::StorageQuotaFull {
+                total_bytes: 300, required_bytes: 800.., replay_rejected: true, ..
+            })));
+            assert!(rx.try_recv().is_err());
+            assert!(!path.exists() && !pending.exists());
+            assert!(!path.with_extension("markers.json").exists());
+            assert!(!clip_ownership_marker_path(&path).unwrap().exists());
+            assert_eq!(std::fs::metadata(active).unwrap().len(), 300);
+        }
+    }
+
+    #[test]
     fn queued_replays_recheck_quota_after_the_previous_publication() {
         let dir = TestDir::new("clipline-service", "queued-quota");
         let root = dir.path();
@@ -1659,7 +1699,7 @@ fn clips_dir_resolved_with_probe(
         assert!(matches!(save_one(), SaveOutcome::Saved(_)));
         assert!(matches!(save_one(), SaveOutcome::QuotaBlocked));
         assert!(matches!(rx.try_recv(), Ok(Event::Saved { .. })));
-        assert!(matches!(rx.try_recv(), Ok(Event::StorageQuotaFull { .. })));
+        assert!(matches!(rx.try_recv(), Ok(Event::StorageQuotaFull { replay_rejected: true, .. })));
         assert_eq!(storage_status(root, None).unwrap().clip_count, 1);
         assert!(!root.join("session/clip_1234567890_1.clipline.json").exists());
     }

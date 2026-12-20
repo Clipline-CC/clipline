@@ -684,6 +684,7 @@ mod tests {
         let state = RuntimeState::new(AppSettings::default(), None);
         let mut inner = state.0.lock().unwrap();
         inner.quota_blocked = Some(Event::StorageQuotaFull {
+            replay_rejected: false,
             total_bytes: 10,
             quota_bytes: 10,
             required_bytes: 1,
@@ -854,6 +855,7 @@ mod tests {
         let mut inner = state.0.lock().unwrap();
         inner.recording_generation = 5;
         inner.quota_blocked = Some(Event::StorageQuotaFull {
+            replay_rejected: false,
             total_bytes: 12,
             quota_bytes: 10,
             required_bytes: 3,

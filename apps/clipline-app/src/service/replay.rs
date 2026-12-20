@@ -14,9 +14,12 @@ pub(super) fn write_replay(
     queue: Option<&LeagueQueue>,
 ) -> SaveOutcome {
     let required = (snapshot.bytes() as u64).saturating_add(REPLAY_SAVE_QUOTA_RESERVE_BYTES);
-    if let Some(event) = storage_quota_full_event(
+    if let Some(mut event) = storage_quota_full_event(
         &job.events, &job.clips_dir, job.opts.disk_quota_bytes, required, job.opts.auto_delete_when_over_quota,
     ) {
+        if let Event::StorageQuotaFull { replay_rejected, .. } = &mut event {
+            *replay_rejected = true;
+        }
         let _ = job.events.send(event);
         return SaveOutcome::QuotaBlocked;
     }
@@ -49,6 +52,7 @@ pub(super) fn storage_quota_event_for_usage(
 ) -> Option<Event> {
     quota_would_be_exceeded(total_bytes, quota_bytes, required_bytes).then(|| {
         Event::StorageQuotaFull {
+            replay_rejected: false,
             total_bytes,
             quota_bytes: quota_bytes.expect("a quota is present when capacity is exceeded"),
             required_bytes,

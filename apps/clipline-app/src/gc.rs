@@ -44,6 +44,16 @@ pub(crate) fn enforce_quota_with_clip_policy(
     quota_bytes: Option<u64>,
     protect: Option<&Path>,
 ) -> io::Result<clipline_storage::GcReport> {
+    let guard = lock_clip_mutations();
+    enforce_quota_locked(&guard, dir, quota_bytes, protect)
+}
+
+pub(crate) fn enforce_quota_locked(
+    _guard: &MutexGuard<'_, ()>,
+    dir: &Path,
+    quota_bytes: Option<u64>,
+    protect: Option<&Path>,
+) -> io::Result<clipline_storage::GcReport> {
     enforce_quota_with_clip_policy_using(dir, quota_bytes, protect, clip_gc_policy)
 }
 
@@ -53,7 +63,6 @@ fn enforce_quota_with_clip_policy_using(
     protect: Option<&Path>,
     policy: impl Fn(&Path) -> clipline_storage::ClipGcPolicy,
 ) -> io::Result<clipline_storage::GcReport> {
-    let _guard = lock_clip_mutations();
     let report = clipline_storage::enforce_quota_with_policy_and_cleanup(
         dir,
         quota_bytes,
@@ -177,6 +186,7 @@ mod tests {
         let (continue_tx, continue_rx) = mpsc::channel();
         let gc_root = dir.path().to_path_buf();
         let gc = std::thread::spawn(move || {
+            let _guard = lock_clip_mutations();
             enforce_quota_with_clip_policy_using(&gc_root, Some(0), None, |path| {
                 let policy = clipline_storage::ClipGcPolicy {
                     protected: library::is_favorite_clip(path),
