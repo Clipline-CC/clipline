@@ -1665,7 +1665,7 @@ fn clips_dir_resolved_with_probe(
             let before = storage_status(root, None).unwrap().total_bytes;
             // At preflight deleting the old clip would make the replay fit.
             if auto_delete {
-                assert!(replay_preflight(&job, 800, None).is_none());
+                assert!(replay_preflight(&job, 800, 800, None).is_none());
                 assert!(old.exists(), "an estimate must never delete an older replay");
             }
             ensure_clip_owned(&path).unwrap();
@@ -1703,9 +1703,9 @@ fn clips_dir_resolved_with_probe(
             clip_markers: MarkerLog::new().clip_markers(0., 2.),
             plugin_flush: None,
         };
-        assert!(matches!(replay_preflight(&job, 500, Some(100)), Some(Event::ReplayNotSaved { .. })));
+        assert!(matches!(replay_preflight(&job, 500, 500, Some(100)), Some(Event::ReplayNotSaved { .. })));
         assert_eq!(std::fs::read(old).unwrap(), [7; 800]);
-        assert!(replay_preflight(&job, 500, Some(500)).is_none());
+        assert!(replay_preflight(&job, 500, 500, Some(500)).is_none());
     }
 
     #[test]
@@ -1732,11 +1732,11 @@ fn clips_dir_resolved_with_probe(
             plugin_flush: None,
         };
         // Only 802 bytes can be reclaimed. The active recording is protected.
-        assert!(replay_preflight(&job, 950, Some(100)).is_some());
+        assert!(matches!(replay_preflight(&job, 500, 950, Some(100)), Some(Event::ReplayNotSaved { .. })));
         assert!(old.exists());
-        assert!(replay_preflight(&job, 500, Some(600)).is_none());
+        assert!(replay_preflight(&job, 500, 500, Some(600)).is_none());
         assert!(old.exists());
-        assert!(replay_preflight(&job, 500, Some(100)).is_none());
+        assert!(replay_preflight(&job, 500, 500, Some(100)).is_none());
         assert!(!old.exists());
         assert!(active.exists());
         assert!(matches!(rx.try_recv(), Ok(Event::LibraryChanged)));
@@ -1784,9 +1784,9 @@ fn clips_dir_resolved_with_probe(
             clip_markers: MarkerLog::new().clip_markers(0., 2.),
             plugin_flush: None,
         };
-        assert!(matches!(replay_preflight(&job, 500, Some(100)), Some(Event::StorageQuotaFull { .. })));
+        assert!(matches!(replay_preflight(&job, 500, 500, Some(100)), Some(Event::StorageQuotaFull { .. })));
         job.opts.disk_quota_bytes = Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + 500);
-        assert!(replay_preflight(&job, 500, Some(600)).is_none());
+        assert!(replay_preflight(&job, 500, 500, Some(600)).is_none());
     }
 
     #[test]
@@ -1808,7 +1808,7 @@ fn clips_dir_resolved_with_probe(
             clip_markers: MarkerLog::new().clip_markers(0., 2.),
             plugin_flush: None,
         };
-        assert!(replay_preflight(&job, 900, Some(2000)).is_none());
+        assert!(replay_preflight(&job, 900, 900, Some(2000)).is_none());
         assert!(old.exists());
         let path = root.join("clip_1234567890.mp4");
         ensure_clip_owned(&path).unwrap();

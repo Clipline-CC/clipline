@@ -16,20 +16,27 @@ pub(super) fn write_replay(
     let path = unique_media_path_at(session_dir, "clip", stamp);
     let payload = snapshot.bytes() as u64;
     let mut free = available_space_bytes(&job.clips_dir).ok();
+    let mut reserve_mp4 = None;
     // On a tight drive, measure the muxed MP4 and fitted markers before
     // authorizing any permanent deletion. Normal saves only mux once.
     let overhead = REPLAY_SAVE_QUOTA_RESERVE_BYTES + crate::util::MAX_JSON_SIDECAR_BYTES;
-    let bytes = if job.opts.auto_delete_when_over_quota && job.opts.disk_quota_bytes.is_some()
+    let (bytes, allocated) = if job.opts.auto_delete_when_over_quota && job.opts.disk_quota_bytes.is_some()
         && free.is_some_and(|n| n < payload.saturating_add(overhead)) {
         crate::plugin_driver::await_and_attach_plugin_data(&mut job.clip_markers, job.plugin_flush.take());
         let size = prepare_clip_markers(&job.events, &mut job.clip_markers, &path)
-            .and_then(|(_, markers)| snapshot.mp4_len().map(|len| {
-                len.saturating_add(markers.len() as u64).saturating_add(b"{}".len() as u64)
-            }));
+            .and_then(|(_, markers)| {
+                let mp4 = snapshot.mp4_len()?;
+                let cluster = crate::windows::volume_cluster_bytes(&job.clips_dir)?;
+                Ok((mp4, markers.len() as u64, cluster))
+            });
         match size {
-            Ok(bytes) => {
+            Ok((mp4, markers, cluster)) => {
                 free = available_space_bytes(&job.clips_dir).ok();
-                bytes
+                reserve_mp4 = Some(mp4);
+                let logical = mp4.saturating_add(markers).saturating_add(b"{}".len() as u64);
+                let allocated = replay_allocation(mp4, markers, cluster,
+                    !session_dir.exists(), job.opts.active_game.is_some());
+                (logical, allocated)
             }
             Err(error) => {
                 let _ = job.events.send(replay_write_error(&path, error));
@@ -37,22 +44,30 @@ pub(super) fn write_replay(
             }
         }
     } else {
-        payload
+        (payload, payload)
     };
-    if let Some(event) = replay_preflight(&job, bytes, free) {
+    if let Some(event) = replay_preflight(&job, bytes, allocated, free) {
         let blocked = matches!(event, Event::StorageQuotaFull { .. });
         let _ = job.events.send(event);
         return if blocked { SaveOutcome::QuotaBlocked } else { SaveOutcome::Failed };
     }
     let pending = pending_replay_path(&path);
     if let Err(error) = save_to_pending_path(
-        snapshot, &path, &pending, job.opts.active_game.as_ref(), queue,
+        snapshot, &path, &pending, job.opts.active_game.as_ref(), queue, reserve_mp4,
     ) {
         let _ = job.events.send(replay_write_error(&pending, error));
         cleanup_discarded_session(&path, &job.clips_dir);
         return SaveOutcome::Failed;
     }
     job.publish(&pending, &path)
+}
+
+fn replay_allocation(mp4: u64, markers: u64, cluster: u64, new_dir: bool, game_meta: bool) -> u64 {
+    // The ownership document, new session folder and game metadata each need their own unit.
+    mp4.div_ceil(cluster)
+        .saturating_add(markers.div_ceil(cluster))
+        .saturating_add(1 + u64::from(new_dir) + u64::from(game_meta))
+        .saturating_mul(cluster)
 }
 
 const REPLAY_DISK_FULL: &str =
@@ -69,10 +84,11 @@ pub(super) fn replay_write_error(path: &Path, error: std::io::Error) -> Event {
 pub(super) fn replay_preflight(
     job: &crate::plugin_driver::PendingReplayFinalize,
     payload_bytes: u64,
+    allocated_bytes: u64,
     free_bytes: Option<u64>,
 ) -> Option<Event> {
     let disk_full = Event::ReplayNotSaved { message: REPLAY_DISK_FULL };
-    let shortfall = free_bytes.map_or(0, |free| payload_bytes.saturating_sub(free));
+    let shortfall = free_bytes.map_or(0, |free| allocated_bytes.saturating_sub(free));
     let Some(limit) = job.opts.disk_quota_bytes else {
         return (shortfall > 0).then_some(disk_full);
     };
@@ -107,7 +123,8 @@ pub(super) fn replay_preflight(
             if report.deleted_clips > 0 {
                 let _ = job.events.send(Event::LibraryChanged);
             }
-            if report.status.total_bytes > quota_target {
+            // A refusal at the stricter drive-space target need not block recording.
+            if report.protected_floor.unwrap_or(report.status.total_bytes) > quota_target {
                 return Some(Event::StorageQuotaFull {
                     total_bytes: report.status.total_bytes,
                     quota_bytes: limit,
@@ -116,7 +133,7 @@ pub(super) fn replay_preflight(
                 });
             }
             (report.freed_bytes < shortfall ||
-                available_space_bytes(root).is_ok_and(|free| free < payload_bytes)).then_some(disk_full)
+                available_space_bytes(root).is_ok_and(|free| free < allocated_bytes)).then_some(disk_full)
         }
         Err(error) => {
             tracing::warn!(event = "storage_quota_auto_delete_failed", %error);
@@ -487,6 +504,15 @@ pub(super) fn available_space_bytes(path: &Path) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_space_rounds_each_replay_file_independently() {
+        let cluster = 128 * 1024;
+        let mp4 = 80 * cluster - cluster / 2;
+        // MP4, ownership document, markers, new session directory and game metadata.
+        assert_eq!(replay_allocation(mp4, 2048, cluster, true, true), 84 * cluster);
+        assert_eq!(replay_allocation(mp4, 0, cluster, false, false), 81 * cluster);
+    }
 
     #[test]
     fn volume_filling_during_muxing_reports_replay_failure() {

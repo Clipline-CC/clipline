@@ -816,6 +816,7 @@ pub(super) fn save_to_pending_path(
     pending_path: &Path,
     active_game: Option<&ActiveGame>,
     league_queue: Option<&LeagueQueue>,
+    reserve_mp4: Option<u64>,
 ) -> std::io::Result<(f64, f64)> {
     let marker_created = ensure_session_clip_owned(final_path)?;
     if let Some(session_dir) = final_path.parent() {
@@ -827,7 +828,14 @@ pub(super) fn save_to_pending_path(
             .write(true)
             .create_new(true)
             .open(pending_path)?;
-        let saved = snapshot.write(file);
+        // Reserve the measured MP4 before muxing. Only the low-space path
+        // pays for preallocation, and failed reservations use normal rollback.
+        let saved = (|| {
+            if let Some(len) = reserve_mp4 {
+                file.set_len(len)?;
+            }
+            snapshot.write(file)
+        })();
         if saved.is_err() {
             let _ = std::fs::remove_file(pending_path);
         }
@@ -849,7 +857,7 @@ pub(super) fn save(
     league_queue: Option<&LeagueQueue>,
 ) -> Result<(f64, f64), String> {
     let snapshot = rec.snapshot_replay(window_s, None).map_err(|e| e.to_string())?;
-    save_to_pending_path(snapshot, path, path, active_game, league_queue).map_err(|e| e.to_string())
+    save_to_pending_path(snapshot, path, path, active_game, league_queue, None).map_err(|e| e.to_string())
 }
 
 pub(super) fn crop_for_region(

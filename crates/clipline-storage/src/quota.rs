@@ -11,6 +11,8 @@ use crate::storage_status;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GcReport {
+    /// Present when the collector refused to start because protected files alone exceed the target.
+    pub protected_floor: Option<u64>,
     pub deleted_clips: usize,
     pub freed_bytes: u64,
     pub cleanup_errors: Vec<String>,
@@ -65,6 +67,7 @@ pub fn enforce_quota_with_policy_and_cleanup(
 ) -> io::Result<GcReport> {
     let Some(quota) = quota_bytes else {
         return Ok(GcReport {
+            protected_floor: None,
             deleted_clips: 0,
             freed_bytes: 0,
             cleanup_errors: Vec::new(),
@@ -80,6 +83,7 @@ pub fn enforce_quota_with_policy_and_cleanup(
 
     if total_bytes <= quota {
         return Ok(GcReport {
+            protected_floor: None,
             deleted_clips,
             freed_bytes,
             cleanup_errors,
@@ -101,6 +105,7 @@ pub fn enforce_quota_with_policy_and_cleanup(
     if undeletable_bytes > quota {
         let clips = clips.into_iter().map(|(_, clip)| clip).collect::<Vec<_>>();
         return Ok(GcReport {
+            protected_floor: Some(undeletable_bytes),
             deleted_clips,
             freed_bytes,
             cleanup_errors,
@@ -149,6 +154,7 @@ pub fn enforce_quota_with_policy_and_cleanup(
     }
 
     Ok(GcReport {
+        protected_floor: None,
         deleted_clips,
         freed_bytes,
         cleanup_errors,

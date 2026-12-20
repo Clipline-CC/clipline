@@ -504,6 +504,26 @@ fn classify_shell_result(result: isize, context: &str) -> Result<(), String> {
     }
 }
 
+pub(crate) fn volume_cluster_bytes(path: &Path) -> std::io::Result<u64> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceW, GetVolumePathNameW};
+    let path = wide_null(path.as_os_str());
+    let mut root = vec![0u16; 32768];
+    let (mut sectors, mut bytes, mut free, mut total) = (0, 0, 0, 0);
+    // SAFETY: both paths are terminated wide strings and all outputs live through the calls.
+    unsafe {
+        if GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), root.len() as u32) == 0
+            || GetDiskFreeSpaceW(root.as_ptr(), &mut sectors, &mut bytes, &mut free, &mut total) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    let cluster = u64::from(sectors) * u64::from(bytes);
+    if cluster == 0 {
+        return Err(std::io::Error::other("invalid allocation unit on replay drive"));
+    }
+    Ok(cluster)
+}
+
 pub(crate) fn available_space_bytes(path: &Path, context: &str) -> Result<u64, String> {
     let path = if path.as_os_str().is_empty() {
         OsStr::new(".")
