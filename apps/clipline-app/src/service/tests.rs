@@ -1641,12 +1641,13 @@ fn clips_dir_resolved_with_probe(
             let root = dir.path();
             let path = root.join("clip_1234567890.mp4");
             let pending = pending_replay_path(&path);
-            ensure_clip_owned(&path).unwrap();
-            std::fs::write(&pending, [0; 800]).unwrap();
+            let old = root.join("clip_1234567889.mp4");
+            ensure_clip_owned(&old).unwrap();
+            std::fs::write(&old, [7; 100]).unwrap();
             let active = root.join("session_1234567890.mp4");
             ensure_clip_owned(&active).unwrap();
             let active = pending_replay_path(&active);
-            std::fs::write(&active, [0; 300]).unwrap();
+            std::fs::write(&active, [0; 150]).unwrap();
             let (tx, rx) = mpsc::channel();
             let mut log = MarkerLog::new();
             log.push_bookmark(1.);
@@ -1661,16 +1662,57 @@ fn clips_dir_resolved_with_probe(
                 clip_markers: log.clip_markers(0., 2.),
                 plugin_flush: None,
             };
+            let before = storage_status(root, None).unwrap().total_bytes;
+            // At preflight deleting the old clip would make the replay fit.
+            if auto_delete {
+                assert!(replay_preflight(&job, 800).is_none());
+                assert!(old.exists(), "an estimate must never delete an older replay");
+            }
+            ensure_clip_owned(&path).unwrap();
+            std::fs::write(&pending, [0; 800]).unwrap();
+            std::fs::write(&active, [0; 300]).unwrap();
             assert!(matches!(job.publish(&pending, &path), SaveOutcome::QuotaBlocked));
             assert!(matches!(rx.try_recv(), Ok(Event::StorageQuotaFull {
-                total_bytes: 300, required_bytes: 800.., replay_rejected: true, ..
-            })));
+                total_bytes, required_bytes: 800.., replay_rejected: true, ..
+            }) if total_bytes == before + 150));
             assert!(rx.try_recv().is_err());
             assert!(!path.exists() && !pending.exists());
             assert!(!path.with_extension("markers.json").exists());
             assert!(!clip_ownership_marker_path(&path).unwrap().exists());
+            assert_eq!(std::fs::read(old).unwrap(), [7; 100]);
             assert_eq!(std::fs::metadata(active).unwrap().len(), 300);
         }
+    }
+
+    #[test]
+    fn replay_auto_delete_uses_the_finished_size() {
+        let dir = TestDir::new("clipline-service", "replay-auto-delete");
+        let root = dir.path();
+        let old = root.join("clip_1234567889.mp4");
+        ensure_clip_owned(&old).unwrap();
+        std::fs::write(&old, [0; 300]).unwrap();
+        let (events, rx) = mpsc::channel();
+        let job = crate::plugin_driver::PendingReplayFinalize {
+            clips_dir: root.into(),
+            opts: ServiceOptions {
+                disk_quota_bytes: Some(1000),
+                auto_delete_when_over_quota: true,
+                ..ServiceOptions::default()
+            },
+            events,
+            clip_markers: MarkerLog::new().clip_markers(0., 2.),
+            plugin_flush: None,
+        };
+        assert!(replay_preflight(&job, 900).is_none());
+        assert!(old.exists());
+        let path = root.join("clip_1234567890.mp4");
+        ensure_clip_owned(&path).unwrap();
+        let pending = pending_replay_path(&path);
+        std::fs::write(&pending, [1; 800]).unwrap();
+        assert!(matches!(job.publish(&pending, &path), SaveOutcome::Saved(_)));
+        assert!(!old.exists());
+        assert_eq!(std::fs::read(path).unwrap(), [1; 800]);
+        assert!(matches!(rx.try_recv(), Ok(Event::Saved { storage_over_quota: false, .. })));
     }
 
     #[test]

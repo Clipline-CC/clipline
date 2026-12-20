@@ -14,12 +14,7 @@ pub(super) fn write_replay(
     queue: Option<&LeagueQueue>,
 ) -> SaveOutcome {
     let required = (snapshot.bytes() as u64).saturating_add(REPLAY_SAVE_QUOTA_RESERVE_BYTES);
-    if let Some(mut event) = storage_quota_full_event(
-        &job.events, &job.clips_dir, job.opts.disk_quota_bytes, required, job.opts.auto_delete_when_over_quota,
-    ) {
-        if let Event::StorageQuotaFull { replay_rejected, .. } = &mut event {
-            *replay_rejected = true;
-        }
+    if let Some(event) = replay_preflight(&job, required) {
         let _ = job.events.send(event);
         return SaveOutcome::QuotaBlocked;
     }
@@ -33,6 +28,26 @@ pub(super) fn write_replay(
         return SaveOutcome::Failed;
     }
     job.publish(&pending, &path)
+}
+
+pub(super) fn replay_preflight(
+    job: &crate::plugin_driver::PendingReplayFinalize,
+    required_bytes: u64,
+) -> Option<Event> {
+    let quota_bytes = job.opts.disk_quota_bytes?;
+    // Only the locked publication step knows whether deleting older clips
+    // can actually make space after the active recording has grown.
+    if job.opts.auto_delete_when_over_quota && required_bytes <= quota_bytes {
+        return None;
+    }
+    let status = storage_status_or_warn(&job.clips_dir, Some(quota_bytes))?;
+    quota_would_be_exceeded(status.total_bytes, Some(quota_bytes), required_bytes)
+        .then_some(Event::StorageQuotaFull {
+            total_bytes: status.total_bytes,
+            quota_bytes,
+            required_bytes,
+            replay_rejected: true,
+        })
 }
 
 pub(super) fn quota_would_be_exceeded(
