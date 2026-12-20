@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 
 use crate::segment::{SampleInfo, Segment};
@@ -19,11 +19,57 @@ pub struct DiskReplayRing {
 }
 
 #[derive(Debug)]
-struct RunDir(PathBuf);
+struct RunDir {
+    path: PathBuf,
+    budget: Mutex<Budget>,
+    changed: Condvar,
+}
+
+#[derive(Debug)]
+struct Budget {
+    free: usize,
+    pending: usize,
+    waiting: bool,
+    unlink_failed: bool,
+}
+
+impl RunDir {
+    // Only the serial writer can wait. A synchronous caller may itself own the pin.
+    fn reserve(&self, bytes: usize, wait: bool) -> io::Result<()> {
+        let mut budget = self.budget.lock().unwrap();
+        while bytes > budget.free {
+            if budget.unlink_failed {
+                return Err(io::Error::other("could not release replay cache space"));
+            }
+            if !wait {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "replay cache is pinned",
+                ));
+            }
+            budget.waiting = true;
+            self.changed.notify_all();
+            budget = self.changed.wait(budget).unwrap();
+            budget.waiting = false;
+        }
+        budget.free -= bytes;
+        Ok(())
+    }
+
+    fn release(&self, bytes: usize, removed: bool) {
+        let mut budget = self.budget.lock().unwrap();
+        if removed {
+            budget.free += bytes;
+        } else {
+            budget.unlink_failed = true;
+        }
+        self.changed.notify_all();
+    }
+}
 
 impl Drop for RunDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.path);
     }
 }
 
@@ -32,7 +78,6 @@ pub struct DiskSegment {
     pub starts_with_keyframe: bool,
     pub pts_start_s: f64,
     pub duration_s: f64,
-    byte_len: usize,
     payload: Arc<DiskPayload>,
 }
 
@@ -40,7 +85,8 @@ pub struct DiskSegment {
 #[derive(Debug)]
 struct DiskPayload {
     path: PathBuf,
-    _run: Arc<RunDir>,
+    run: Arc<RunDir>,
+    bytes: usize,
     ready: OnceLock<io::Result<()>>,
     video_len: usize,
     samples: Vec<SampleInfo>,
@@ -84,7 +130,16 @@ impl DiskReplayRing {
         Ok(Self {
             max_bytes,
             retention_s,
-            dir: Arc::new(RunDir(dir)),
+            dir: Arc::new(RunDir {
+                path: dir,
+                budget: Mutex::new(Budget {
+                    free: max_bytes,
+                    pending: 0,
+                    waiting: false,
+                    unlink_failed: false,
+                }),
+                changed: Condvar::new(),
+            }),
             writer: None,
             segments: VecDeque::new(),
             bytes: 0,
@@ -99,15 +154,34 @@ impl DiskReplayRing {
     /// Persist a borrowed segment so another immutable consumer can retain
     /// the same payload without a deep clone.
     pub fn push_ref(&mut self, seg: &Segment) -> io::Result<()> {
-        let stored = self.describe(seg);
+        let stored = self.describe(seg)?;
         let evict = self.eviction_count(&stored);
-        persist(seg, &stored.payload.path)?;
-        let mut owner = OwnedFile::new(stored.payload.path.clone());
+        let reclaimable: usize = self
+            .segments
+            .iter()
+            .take(evict)
+            .filter(|s| Arc::strong_count(&s.payload) == 1)
+            .map(DiskSegment::byte_len)
+            .sum();
+        if stored.byte_len()
+            > self
+                .dir
+                .budget
+                .lock()
+                .unwrap()
+                .free
+                .saturating_add(reclaimable)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "replay cache is pinned",
+            ));
+        }
         for _ in 0..evict {
             DiskSegment::remove_unpinned(self.segments.front_mut().unwrap())?;
-            self.bytes -= self.segments.pop_front().unwrap().byte_len;
+            self.bytes -= self.segments.pop_front().unwrap().byte_len();
         }
-        owner.disarm();
+        stored.persist(seg, false)?;
         let _ = stored.payload.ready.set(Ok(()));
         self.insert(stored);
         Ok(())
@@ -117,16 +191,17 @@ impl DiskReplayRing {
     /// backpressure instead of allowing the disk cache to grow in RAM.
     pub fn push_shared(&mut self, seg: Arc<Segment>) -> io::Result<()> {
         if self.writer.is_none() {
-            self.writer = Some(DiskWriter::spawn()?);
+            self.writer = Some(DiskWriter::spawn(self.dir.clone())?);
         }
         self.check_writer()?;
-        let stored = self.describe(&seg);
+        let stored = self.describe(&seg)?;
         let count = self.eviction_count(&stored);
         let evicted = self.segments.drain(..count).collect::<Vec<_>>();
         for old in &evicted {
-            self.bytes -= old.byte_len;
+            self.bytes -= old.byte_len();
         }
         let writer = self.writer.as_ref().unwrap();
+        self.dir.budget.lock().unwrap().pending += 1;
         writer.send(DiskWrite {
             stored: stored.clone(),
             seg,
@@ -143,8 +218,11 @@ impl DiskReplayRing {
         }
     }
 
-    fn describe(&self, seg: &Segment) -> DiskSegment {
-        let path = self.dir.0.join(format!("seg_{:08}.bin", self.next_id));
+    fn describe(&self, seg: &Segment) -> io::Result<DiskSegment> {
+        if seg.byte_len() > self.max_bytes {
+            return Err(io::Error::other("segment exceeds replay cache quota"));
+        }
+        let path = self.dir.path.join(format!("seg_{:08}.bin", self.next_id));
         let mut offset = seg.data.len();
         let mut audio = Vec::with_capacity(seg.audio.len());
         for track in &seg.audio {
@@ -157,20 +235,20 @@ impl DiskReplayRing {
             });
             offset += track.data.len();
         }
-        DiskSegment {
+        Ok(DiskSegment {
             starts_with_keyframe: seg.starts_with_keyframe,
             pts_start_s: seg.pts_start_s,
             duration_s: seg.duration_s,
-            byte_len: seg.byte_len(),
             payload: Arc::new(DiskPayload {
                 path,
-                _run: self.dir.clone(),
+                run: self.dir.clone(),
+                bytes: offset,
                 ready: OnceLock::new(),
                 video_len: seg.data.len(),
                 samples: seg.samples.clone(),
                 audio,
             }),
-        }
+        })
     }
 
     fn eviction_count(&self, stored: &DiskSegment) -> usize {
@@ -184,7 +262,7 @@ impl DiskReplayRing {
     }
 
     fn insert(&mut self, stored: DiskSegment) {
-        self.bytes = self.bytes.saturating_add(stored.byte_len);
+        self.bytes = self.bytes.saturating_add(stored.byte_len());
         self.segments.push_back(stored);
         self.next_id += 1;
     }
@@ -254,18 +332,22 @@ impl Drop for DiskWrite {
             .payload
             .ready
             .get_or_init(|| Err(io::Error::other("replay disk writer stopped")));
+        let run = &self.stored.payload.run;
+        run.budget.lock().unwrap().pending -= 1;
+        run.changed.notify_all();
     }
 }
 
 #[derive(Debug)]
 struct DiskWriter {
+    run: Arc<RunDir>,
     tx: Option<mpsc::SyncSender<DiskWrite>>,
     worker: Option<thread::JoinHandle<()>>,
     failure: Arc<OnceLock<String>>,
 }
 
 impl DiskWriter {
-    fn spawn() -> io::Result<Self> {
+    fn spawn(run: Arc<RunDir>) -> io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel::<DiskWrite>(1);
         let failure = Arc::new(OnceLock::new());
         let error = failure.clone();
@@ -273,11 +355,12 @@ impl DiskWriter {
             .name("replay-disk".into())
             .spawn(move || {
                 for mut job in rx {
+                    // Drop our references before waiting for the last snapshot.
                     let result = job
                         .evicted
-                        .iter_mut()
-                        .try_for_each(DiskSegment::remove_unpinned)
-                        .and_then(|_| persist(&job.seg, &job.stored.payload.path));
+                        .drain(..)
+                        .try_for_each(|mut old| old.remove_unpinned())
+                        .and_then(|_| job.stored.persist(&job.seg, true));
                     if let Err(e) = &result {
                         let _ = error.set(e.to_string());
                     }
@@ -289,6 +372,7 @@ impl DiskWriter {
                 }
             })?;
         Ok(Self {
+            run,
             tx: Some(tx),
             worker: Some(worker),
             failure,
@@ -310,6 +394,18 @@ impl DiskWriter {
 impl Drop for DiskWriter {
     fn drop(&mut self) {
         self.tx.take();
+        // A caller may hold a snapshot until after shutdown. In that case
+        // the writer and snapshots keep the run directory alive themselves.
+        let budget = self.run.budget.lock().unwrap();
+        let budget = self
+            .run
+            .changed
+            .wait_while(budget, |b| b.pending > 0 && !b.waiting)
+            .unwrap();
+        if budget.waiting {
+            return;
+        }
+        drop(budget);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -342,20 +438,37 @@ impl Drop for OwnedFile {
 impl Drop for DiskPayload {
     fn drop(&mut self) {
         if matches!(self.ready.get(), Some(Ok(()))) {
-            let _ = fs::remove_file(&self.path);
+            let result = fs::remove_file(&self.path);
+            self.run.release(
+                self.bytes,
+                result.is_ok() || result.is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
+            );
         }
     }
 }
 
 impl DiskSegment {
-    fn remove_unpinned(segment: &mut Self) -> io::Result<()> {
-        let Some(segment) = Arc::get_mut(&mut segment.payload) else {
+    fn persist(&self, seg: &Segment, wait: bool) -> io::Result<()> {
+        let payload = &self.payload;
+        payload.run.reserve(payload.bytes, wait)?;
+        if let Err(error) = persist(seg, &payload.path) {
+            payload
+                .run
+                .release(payload.bytes, !payload.path.with_extension("tmp").exists());
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn remove_unpinned(&mut self) -> io::Result<()> {
+        let Some(segment) = Arc::get_mut(&mut self.payload) else {
             return Ok(());
         };
         match fs::remove_file(&segment.path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => {
                 segment.ready.take();
+                segment.run.release(segment.bytes, true);
                 Ok(())
             }
         }
@@ -366,7 +479,7 @@ impl DiskSegment {
     }
 
     pub fn byte_len(&self) -> usize {
-        self.byte_len
+        self.payload.bytes
     }
 
     pub fn video_track(&self) -> DiskTrackRef<'_> {
@@ -398,7 +511,7 @@ impl DiskSegment {
             return Err(io::Error::new(e.kind(), e.to_string()));
         }
         let file = File::open(&self.payload.path)?;
-        if file.metadata()?.len() < self.byte_len as u64 {
+        if file.metadata()?.len() < self.byte_len() as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 format!("replay segment {:?} is truncated", self.payload.path),
@@ -446,7 +559,7 @@ mod tests {
     fn cloned_disk_segment_keeps_only_its_payload_alive() {
         let dir = TestDir::new("clipline-disk-ring", "pin");
         let run = dir.path().join("run");
-        let mut ring = DiskReplayRing::new(150, run.clone()).unwrap();
+        let mut ring = DiskReplayRing::with_retention(300, 0., run.clone()).unwrap();
         ring.push(seg(0., 1., 100, true)).unwrap();
         let pinned: DiskSegment = ring.segments().next().unwrap().clone();
         ring.push(seg(1., 1., 100, true)).unwrap();
@@ -458,6 +571,74 @@ mod tests {
         assert!(!run.join("seg_00000001.bin").exists());
         drop(pinned);
         assert!(!run.exists());
+    }
+
+    #[test]
+    fn pinned_files_count_toward_the_disk_limit() {
+        let dir = TestDir::new("clipline-disk-ring", "pinned-budget");
+        let mut ring = DiskReplayRing::new(300, dir.path().into()).unwrap();
+        ring.push(seg(0., 1., 100, true)).unwrap();
+        let pinned = ring.snapshot(1., None);
+        ring.push_shared(Arc::new(seg(1., 1., 100, true))).unwrap();
+        ring.segments().last().unwrap().open_payload().unwrap();
+        ring.push_shared(Arc::new(seg(2., 1., 100, true))).unwrap();
+        let next = ring.segments().last().unwrap().clone();
+        let budget = ring.dir.budget.lock().unwrap();
+        let (budget, _) = ring
+            .dir
+            .changed
+            .wait_timeout_while(budget, std::time::Duration::from_secs(2), |b| {
+                !b.waiting && b.pending != 0
+            })
+            .unwrap();
+        assert!(budget.waiting);
+        drop(budget);
+        let usage = || {
+            fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().metadata().unwrap().len())
+                .sum::<u64>()
+        };
+        assert_eq!(usage(), 300);
+        assert!(!next.path().exists());
+        drop(pinned);
+        next.open_payload().unwrap();
+        assert_eq!(usage(), 300);
+    }
+
+    #[test]
+    fn shutdown_does_not_join_a_writer_waiting_for_an_outstanding_save() {
+        let dir = TestDir::new("clipline-disk-ring", "pinned-shutdown");
+        let mut ring = DiskReplayRing::new(150, dir.path().into()).unwrap();
+        ring.push(seg(0., 1., 100, true)).unwrap();
+        let pin = ring.snapshot(1., None);
+        ring.push_shared(Arc::new(seg(1., 1., 100, true))).unwrap();
+        let later = ring.snapshot(1., None);
+        let (tx, rx) = mpsc::channel();
+        let join = thread::spawn(move || {
+            drop(ring);
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        drop(pin);
+        later[0].open_payload().unwrap();
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn synchronous_push_does_not_wait_on_its_own_pin_or_discard_the_ring() {
+        let dir = TestDir::new("clipline-disk-ring", "pinned-sync");
+        let mut ring = DiskReplayRing::new(150, dir.path().into()).unwrap();
+        ring.push(seg(0., 1., 100, true)).unwrap();
+        let pin = ring.snapshot(1., None);
+        assert_eq!(
+            ring.push(seg(1., 1., 100, true)).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(ring.len(), 1);
+        drop(pin);
+        ring.push(seg(1., 1., 100, true)).unwrap();
+        assert_eq!(ring.bytes(), 150);
     }
 
     #[test]
