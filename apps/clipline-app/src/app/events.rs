@@ -164,9 +164,6 @@ pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<E
                 };
                 if let Event::StorageQuotaFull { total_bytes, quota_bytes, required_bytes, .. } = &outcome {
                     tracing::warn!(event = "storage_quota_blocked", total_bytes, quota_bytes, required_bytes);
-                } else if let Event::Error { message } = &outcome {
-                    tracing::warn!(event = "replay_quota_rejected", %message);
-                    notify_background(&handle, "Replay not saved", message.clone());
                 }
                 outcome
             } else {
@@ -207,6 +204,11 @@ pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<E
                 Event::Status { .. } => handle.emit("status", &event),
                 Event::Saved { .. } => handle.emit("saved", &event),
                 Event::StorageQuotaFull { .. } => handle.emit("storage-quota-full", &event),
+                Event::ReplayNotSaved { message } => {
+                    tracing::warn!(event = "replay_rejected", %message);
+                    notify_background(&handle, "Replay not saved", (*message).into());
+                    handle.emit("error", message)
+                }
                 Event::BookmarkAdded { .. } => handle.emit("bookmark-added", &event),
                 Event::LibraryChanged => handle.emit("library-changed", ()),
                 Event::EncoderTimeout { title, message } => {

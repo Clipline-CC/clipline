@@ -14,9 +14,11 @@ pub(super) fn write_replay(
     queue: Option<&LeagueQueue>,
 ) -> SaveOutcome {
     let required = (snapshot.bytes() as u64).saturating_add(REPLAY_SAVE_QUOTA_RESERVE_BYTES);
-    if let Some(event) = replay_preflight(&job, required) {
+    let free = available_space_bytes(&job.clips_dir).ok();
+    if let Some(event) = replay_preflight(&job, required, free) {
+        let blocked = matches!(event, Event::StorageQuotaFull { .. });
         let _ = job.events.send(event);
-        return SaveOutcome::QuotaBlocked;
+        return if blocked { SaveOutcome::QuotaBlocked } else { SaveOutcome::Failed };
     }
     let path = unique_media_path_at(session_dir, "clip", stamp);
     let pending = pending_replay_path(&path);
@@ -33,7 +35,15 @@ pub(super) fn write_replay(
 pub(super) fn replay_preflight(
     job: &crate::plugin_driver::PendingReplayFinalize,
     required_bytes: u64,
+    free_bytes: Option<u64>,
 ) -> Option<Event> {
+    // The quota policy cannot guarantee free space on the volume. Keep the
+    // last good clips when we cannot stage a replacement safely.
+    if free_bytes.is_some_and(|free| free < required_bytes) {
+        return Some(Event::ReplayNotSaved {
+            message: "Replay not saved. Not enough disk space on the library drive. Free up space and try again.",
+        });
+    }
     let quota_bytes = job.opts.disk_quota_bytes?;
     // Only the locked publication step knows whether deleting older clips
     // can actually make space after the active recording has grown.

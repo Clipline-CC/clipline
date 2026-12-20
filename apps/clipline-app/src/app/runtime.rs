@@ -410,8 +410,8 @@ impl RuntimeState {
         if self.accept_service_quota(generation, &event) {
             Some(event)
         } else if matches!(event, Event::StorageQuotaFull { replay_rejected: true, .. }) {
-            Some(Event::Error {
-                message: "Replay not saved. The library storage quota was reached.".into(),
+            Some(Event::ReplayNotSaved {
+                message: "Replay not saved. The library storage quota was reached.",
             })
         } else {
             None
@@ -502,7 +502,7 @@ impl RuntimeState {
                     over_quota: *storage_over_quota,
                 });
             }
-            Event::StorageQuotaFull { .. } => {}
+            Event::StorageQuotaFull { .. } | Event::ReplayNotSaved { .. } => {}
             Event::BookmarkAdded { .. } => {}
             Event::LibraryChanged => {}
             Event::Error { .. } | Event::EncoderTimeout { .. } => inner.recent_recorder_error = true,
@@ -1208,7 +1208,7 @@ mod tests {
             quota_bytes: 100,
             required_bytes: 10,
         };
-        assert!(matches!(state.route_quota(generation, event), Some(Event::Error { .. })));
+        assert!(matches!(state.route_quota(generation, event), Some(Event::ReplayNotSaved { .. })));
         let inner = state.0.lock().unwrap();
         assert!(inner.quota_blocked.is_none());
         assert!(!inner.recent_recorder_error);

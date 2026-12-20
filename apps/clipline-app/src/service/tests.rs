@@ -1665,7 +1665,7 @@ fn clips_dir_resolved_with_probe(
             let before = storage_status(root, None).unwrap().total_bytes;
             // At preflight deleting the old clip would make the replay fit.
             if auto_delete {
-                assert!(replay_preflight(&job, 800).is_none());
+                assert!(replay_preflight(&job, 800, None).is_none());
                 assert!(old.exists(), "an estimate must never delete an older replay");
             }
             ensure_clip_owned(&path).unwrap();
@@ -1682,6 +1682,29 @@ fn clips_dir_resolved_with_probe(
             assert_eq!(std::fs::read(old).unwrap(), [7; 100]);
             assert_eq!(std::fs::metadata(active).unwrap().len(), 300);
         }
+    }
+
+    #[test]
+    fn low_drive_space_preserves_eligible_clips_and_reports_the_failed_save() {
+        let dir = TestDir::new("clipline-service", "replay-low-space");
+        let old = dir.path().join("clip_1234567889.mp4");
+        ensure_clip_owned(&old).unwrap();
+        std::fs::write(&old, [7; 800]).unwrap();
+        let (events, _) = mpsc::channel();
+        let job = crate::plugin_driver::PendingReplayFinalize {
+            clips_dir: dir.path().into(),
+            opts: ServiceOptions {
+                disk_quota_bytes: Some(1000),
+                auto_delete_when_over_quota: true,
+                ..ServiceOptions::default()
+            },
+            events,
+            clip_markers: MarkerLog::new().clip_markers(0., 2.),
+            plugin_flush: None,
+        };
+        assert!(matches!(replay_preflight(&job, 500, Some(100)), Some(Event::ReplayNotSaved { .. })));
+        assert_eq!(std::fs::read(old).unwrap(), [7; 800]);
+        assert!(replay_preflight(&job, 500, Some(500)).is_none());
     }
 
     #[test]
@@ -1703,7 +1726,7 @@ fn clips_dir_resolved_with_probe(
             clip_markers: MarkerLog::new().clip_markers(0., 2.),
             plugin_flush: None,
         };
-        assert!(replay_preflight(&job, 900).is_none());
+        assert!(replay_preflight(&job, 900, Some(2000)).is_none());
         assert!(old.exists());
         let path = root.join("clip_1234567890.mp4");
         ensure_clip_owned(&path).unwrap();

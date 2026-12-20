@@ -151,6 +151,7 @@ pub enum Event {
         quota_bytes: u64,
         required_bytes: u64,
     },
+    ReplayNotSaved { message: &'static str },
     /// A user-placed bookmark landed on the recording timeline, `t_s` seconds
     /// from the start of this recorder run — the marker log's own origin, not
     /// an offset in any clip. `session_t_s` is that bookmark's position inside

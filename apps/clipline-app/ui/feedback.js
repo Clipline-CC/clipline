@@ -19,7 +19,7 @@ function explainError(detail) {
   }
   if (/storage quota|disk full|not enough (?:free )?disk space|os error 112/i.test(detail)) {
     return {
-      message: "There isn’t enough room to finish this action.",
+      message: detail.startsWith("Replay not saved.") ? detail : "There isn’t enough room to finish this action.",
       action: { label: "Storage settings", run: openStorageSettings },
     };
   }

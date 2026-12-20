@@ -8081,6 +8081,16 @@ fn encoder_timeout_alert_keeps_recovery_advice_and_links_to_the_encoder() {
 }
 
 #[test]
+fn failed_replay_warning_identifies_the_save_and_offers_storage_settings() {
+    let mut ctx = player_core_context();
+    ctx.eval(Source::from_bytes("function openStorageSettings() {}")).unwrap();
+    ctx.eval(Source::from_bytes(include_str!("../ui/feedback.js"))).unwrap();
+    let alert = r#"explainError("Replay not saved. Not enough disk space on the library drive.")"#;
+    assert_eq!(eval(&mut ctx, &format!("{alert}.message.startsWith('Replay not saved.')")), "true");
+    assert_eq!(eval(&mut ctx, &format!("{alert}.action.run === openStorageSettings")), "true");
+}
+
+#[test]
 fn errors_raised_while_a_modal_dialog_is_open_are_shown_inside_it_and_do_not_expire_behind_the_scrim() {
     let mut ctx = player_core_context();
     ctx.eval(Source::from_bytes(r#"
