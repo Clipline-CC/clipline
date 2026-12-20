@@ -4,6 +4,13 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Checkpoint (2026-12-20) Nightly 1.1.8 published
+
+- [Nightly 1.1.8](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped December 20 at 23:04 UTC. It includes December decorations (#424) and the replay and library improvements (#425). Stable remains at 1.1.2.
+- Both `nightly-v1.1.8` and the rolling tag pointed to `da1a9c99740f1df083bea47cb44cc416c3981930` (#426). GitHub reported a tag creation rule bypass on the normal version tag push.
+- [Run 50689133194](https://github.com/Clipline-CC/clipline/actions/runs/50689133194) passed after Dain approved signing. Both installation checks passed. All seven public downloads matched the signed build. Both installers passed Authenticode and timestamp checks. Both updater manifests and signatures verified, and the signatures rejected altered bytes.
+- Standalone now bundles WebView2 159.0.4402.72, due for review January 19, 2027. The staged runtime played all 45 frames of each H.264, HEVC and AV1 sample with Opus. The app probe enabled H.264 and AV1.
+
 ## Checkpoint (2026-12-18) Replay and library performance
 
 [Plan](docs/superpowers/plans/2026-12-18-recording-library-performance.md). F6 snapshots the selected GOPs and pending tail. One ordered finalizer checks quota, resolves filenames, muxes and publishes. It accepts one waiting save and warns on overflow. Disk replay uses a bounded writer and keeps files referenced by outstanding saves alive across eviction and recorder shutdown. Prolonged disk stalls can still back up capture. Full-session quota checks remain independent.
