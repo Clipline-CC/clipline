@@ -404,7 +404,21 @@ impl RuntimeState {
         true
     }
 
-    pub(crate) fn accept_service_quota(&self, generation: u64, event: &Event) -> bool {
+    // A completed save belongs to the user even after its recorder retires.
+    // A late rejection must not quota-lock the replacement recorder.
+    pub(crate) fn route_quota(&self, generation: u64, event: Event) -> Option<Event> {
+        if self.accept_service_quota(generation, &event) {
+            Some(event)
+        } else if matches!(event, Event::StorageQuotaFull { replay_rejected: true, .. }) {
+            Some(Event::ReplayNotSaved {
+                message: "Replay not saved. The library storage quota was reached.",
+            })
+        } else {
+            None
+        }
+    }
+
+    fn accept_service_quota(&self, generation: u64, event: &Event) -> bool {
         let Event::StorageQuotaFull {
             total_bytes,
             quota_bytes,
@@ -488,7 +502,7 @@ impl RuntimeState {
                     over_quota: *storage_over_quota,
                 });
             }
-            Event::StorageQuotaFull { .. } => {}
+            Event::StorageQuotaFull { .. } | Event::ReplayNotSaved { .. } => {}
             Event::BookmarkAdded { .. } => {}
             Event::LibraryChanged => {}
             Event::Error { .. } | Event::EncoderTimeout { .. } => inner.recent_recorder_error = true,
@@ -1144,6 +1158,7 @@ mod tests {
         let state = RuntimeState::with_sender(tx, AppSettings::default(), None);
         let generation = state.0.lock().unwrap().recording_generation;
         let event = Event::StorageQuotaFull {
+            replay_rejected: false,
             total_bytes: 100,
             quota_bytes: 100,
             required_bytes: 10,
@@ -1167,6 +1182,7 @@ mod tests {
             .unwrap();
         inner.recording_desired = true;
         inner.quota_blocked = Some(Event::StorageQuotaFull {
+            replay_rejected: false,
             total_bytes: 100,
             quota_bytes: 100,
             required_bytes: 1,
@@ -1176,6 +1192,26 @@ mod tests {
 
         assert!(prepared.replacement.is_none());
         assert!(!prepared.waiting_for_game);
+    }
+
+    #[test]
+    fn retired_replay_quota_rejection_warns_without_blocking_the_next_recorder() {
+        let (tx, _rx) = mpsc::channel();
+        let state = RuntimeState::with_sender(tx, AppSettings::default(), None);
+        let generation = state.0.lock().unwrap().recording_generation;
+        assert!(state.accept_service_status(generation, false));
+        let (tx, _rx) = mpsc::channel();
+        RuntimeState::install_recording_sender(&mut state.0.lock().unwrap(), tx);
+        let event = Event::StorageQuotaFull {
+            replay_rejected: true,
+            total_bytes: 100,
+            quota_bytes: 100,
+            required_bytes: 10,
+        };
+        assert!(matches!(state.route_quota(generation, event), Some(Event::ReplayNotSaved { .. })));
+        let inner = state.0.lock().unwrap();
+        assert!(inner.quota_blocked.is_none());
+        assert!(!inner.recent_recorder_error);
     }
 
     #[test]
@@ -1189,6 +1225,7 @@ mod tests {
             RuntimeState::install_recording_sender(&mut inner, new_tx);
         }
         let event = Event::StorageQuotaFull {
+            replay_rejected: false,
             total_bytes: 100,
             quota_bytes: 100,
             required_bytes: 1,

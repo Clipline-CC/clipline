@@ -355,7 +355,7 @@ fn pcm_discontinuity_across_gop_boundary_preserves_audio_decode_times() {
         };
 
         assert_eq!(selected.len(), 2);
-        assert_eq!(selected[0] as *const Segment, retained);
+        assert_eq!(std::sync::Arc::as_ptr(&selected[0]), retained);
     }
 
 
@@ -743,3 +743,32 @@ fn pcm_discontinuity_across_gop_boundary_preserves_audio_decode_times() {
             assert_eq!(segment.audio[0].data, data);
         }
     }
+
+#[test]
+fn delayed_save_survives_eviction_and_recorder_shutdown() {
+    let dir = TestDir::new("clipline-pipeline", "slow-save");
+    let run = dir.path().join("run");
+    for config in [
+        ReplayStorageConfig::Memory { max_bytes: usize::MAX, retention_s: 1. },
+        ReplayStorageConfig::Disk { max_bytes: usize::MAX, retention_s: 1., dir: run.clone() },
+    ] {
+        let mut rec = Recorder::new_with_replay_storage(
+            MockCapture::new(200, 30), MockEncoder::new(30, 30), config,
+        ).unwrap();
+        for _ in 0..50 { assert!(rec.step().unwrap()); }
+        let snapshot = rec.snapshot_replay(10., None).unwrap();
+        let expected = rec.save_replay(io::Cursor::new(Vec::new()), 10., None).unwrap();
+        assert_eq!(snapshot.mp4_len().unwrap(), expected.0.get_ref().len() as u64);
+        let (resume, blocked) = std::sync::mpsc::channel();
+        let slow = std::thread::spawn(move || {
+            blocked.recv().unwrap();
+            snapshot.write(io::Cursor::new(Vec::new())).unwrap()
+        });
+        for _ in 50..200 { assert!(rec.step().unwrap()); }
+        assert!(rec.save_window_bounds(10., None).unwrap().0 > expected.1);
+        drop(rec);
+        resume.send(()).unwrap();
+        assert_eq!(slow.join().unwrap(), expected);
+        assert!(!run.exists());
+    }
+}

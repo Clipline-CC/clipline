@@ -158,25 +158,14 @@ pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<E
             if let Event::Status { recording, .. } = &event {
                 was_recording |= *recording;
             }
-            if let Event::StorageQuotaFull {
-                total_bytes,
-                quota_bytes,
-                required_bytes,
-            } = &event
-            {
-                if !handle
-                    .state::<RuntimeState>()
-                    .accept_service_quota(generation, &event)
-                {
+            let event = if matches!(event, Event::StorageQuotaFull { .. }) {
+                let Some(outcome) = handle.state::<RuntimeState>().route_quota(generation, event) else {
                     continue;
+                };
+                if let Event::StorageQuotaFull { total_bytes, quota_bytes, required_bytes, .. } = &outcome {
+                    tracing::warn!(event = "storage_quota_blocked", total_bytes, quota_bytes, required_bytes);
                 }
-                // The webview is destroyed while trayed; leave a trail.
-                tracing::warn!(
-                    event = "storage_quota_blocked",
-                    total_bytes,
-                    quota_bytes,
-                    required_bytes,
-                );
+                outcome
             } else {
                 if let Event::Error { message } = &event {
                     tracing::warn!(event = "recorder_error", message = %message);
@@ -187,7 +176,8 @@ pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<E
                 {
                     continue;
                 }
-            }
+                event
+            };
             if matches!(&event, Event::MediaRootResolved { .. })
                 && !handle.state::<RuntimeState>().accept_service_media_root(
                     generation,
@@ -214,6 +204,11 @@ pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<E
                 Event::Status { .. } => handle.emit("status", &event),
                 Event::Saved { .. } => handle.emit("saved", &event),
                 Event::StorageQuotaFull { .. } => handle.emit("storage-quota-full", &event),
+                Event::ReplayNotSaved { message } => {
+                    tracing::warn!(event = "replay_rejected", %message);
+                    notify_background(&handle, "Replay not saved", (*message).into());
+                    handle.emit("error", message)
+                }
                 Event::BookmarkAdded { .. } => handle.emit("bookmark-added", &event),
                 Event::LibraryChanged => handle.emit("library-changed", ()),
                 Event::EncoderTimeout { title, message } => {

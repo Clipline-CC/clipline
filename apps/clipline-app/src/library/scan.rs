@@ -186,7 +186,7 @@ fn is_valid_sidecar_facet(producer_id: &str, facet: &clipline_events::StoredFace
 }
 
 fn project_plugin_preview_ticks(v1: &clipline_events::PluginDataV1) -> Vec<PluginPreviewTick> {
-    let mut indexed: Vec<(usize, u8, f64, String)> = v1
+    let mut indexed: Vec<(usize, u8, f64, &str)> = v1
         .markers
         .iter()
         .enumerate()
@@ -202,8 +202,7 @@ fn project_plugin_preview_ticks(v1: &clipline_events::PluginDataV1) -> Vec<Plugi
                         "kill" | "assist" | "death" | "spree" | "objective" | "structure" | "info"
                     )
                 })
-                .unwrap_or("info")
-                .to_owned();
+                .unwrap_or("info");
             (idx, m.importance, m.t_s, category)
         })
         .collect();
@@ -223,7 +222,7 @@ fn project_plugin_preview_ticks(v1: &clipline_events::PluginDataV1) -> Vec<Plugi
         .map(|(_, _, t_s, category)| PluginPreviewTick {
             // Round to 0.01s to keep IPC JSON compact.
             t_s: (t_s * 100.0).round() / 100.0,
-            category,
+            category: category.to_owned(),
         })
         .collect()
 }
@@ -298,17 +297,19 @@ pub async fn list_clips<R: Runtime>(
         .map(|s| Arc::clone(&*s));
     tauri::async_runtime::spawn_blocking(move || {
         let dir = clips_dir(&media_dir)?;
-        let retry_root = dir.clone();
-        let enrichment_app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(e) =
-                crate::osu_api::retry_pending_enrichment(&enrichment_app, retry_root).await
-            {
-                tracing::warn!(event = "library_osu_enrichment_retry_failed", error = %e);
-            }
-        });
         let scope_root = dir.clone();
-        let mut scan = list_clips_from_dir_with_cache(dir, image_cache.as_deref())?;
+        let (mut scan, pending) = list_clips_from_dir_with_cache(dir, image_cache.as_deref())?;
+        if pending {
+            let retry_root = scope_root.clone();
+            let enrichment_app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) =
+                    crate::osu_api::retry_pending_enrichment(&enrichment_app, retry_root).await
+                {
+                    tracing::warn!(event = "library_osu_enrichment_retry_failed", error = %e);
+                }
+            });
+        }
         let canonical_scope_root = canonical_media_root(&scope_root)?;
         retain_available_clips(&mut scan, |path| {
             allow_local_clip_asset_from_canonical_root(&app, &canonical_scope_root, path)
@@ -336,38 +337,64 @@ pub async fn list_clips<R: Runtime>(
 
 #[cfg(test)]
 pub(crate) fn list_clips_from_dir(dir: PathBuf) -> Result<LocalClipScan, String> {
-    list_clips_from_dir_with_cache(dir, None)
+    Ok(list_clips_from_dir_with_cache(dir, None)?.0)
 }
 
-pub(crate) fn list_clips_from_dir_with_cache(
+#[derive(Default)]
+struct ScanCache {
+    entries: HashMap<PathBuf, (VideoStamp, ClipMarkers, bool)>,
+    bytes: u64,
+    pending: bool,
+}
+
+impl ScanCache {
+    fn markers(&mut self, path: &Path) -> (Option<ClipMarkers>, bool) {
+        let sidecar = path.with_extension("markers.json");
+        let key = stamp(&sidecar);
+        if let Some((saved, markers, combo)) = self.entries.get(path) {
+            if Some(saved) == key.as_ref() { return (Some(markers.clone()), *combo); }
+        }
+        if let Some((old, _, _)) = self.entries.remove(path) { self.bytes -= old.size; }
+        let Some(mut markers) = read_scan_markers(path) else { return (None, false) };
+        let combo = !markers.league_inputs.is_empty();
+        markers.league_inputs = Vec::new();
+        let Some(key) = key else { return (Some(markers), combo) };
+        // Keep input histories and opaque plugin payloads out of the gallery cache.
+        if markers.plugin_data.is_none() && self.bytes + key.size <= 16 * 1024 * 1024
+            && stamp(&sidecar).as_ref() == Some(&key)
+        {
+            self.bytes += key.size;
+            self.entries.insert(path.into(), (key, markers.clone(), combo));
+        }
+        (Some(markers), combo)
+    }
+}
+
+fn list_clips_from_dir_with_cache(
     dir: PathBuf,
     image_cache: Option<&crate::image_proxy::ImageProxyCache>,
-) -> Result<LocalClipScan, String> {
-    list_clips_from_dir_with_recovery_and_cache(
-        dir,
-        image_cache,
-        |d, session, clips| push_clips_from_with_cache(d, session, clips, image_cache),
-    )
+) -> Result<(LocalClipScan, bool), String> {
+    static CACHE: OnceLock<Mutex<ScanCache>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    cache.pending = false;
+    let scan = list_clips_from_dir_with_recovery(dir, |d, session, clips| {
+        push_clips_from_with_cache(d, session, clips, image_cache, &mut cache)
+    })?;
+    let present: HashSet<_> = scan.clips.iter().map(|c| Path::new(&c.path)).collect();
+    cache.entries.retain(|p, _| present.contains(p.as_path()));
+    cache.bytes = cache.entries.values().map(|(key, _, _)| key.size).sum();
+    Ok((scan, cache.pending))
 }
 
-#[cfg(test)]
 fn list_clips_from_dir_with_recovery(
     dir: PathBuf,
-    read_child: impl FnMut(&Path, Option<String>, &mut Vec<ClipInfo>) -> Result<(), String>,
-) -> Result<LocalClipScan, String> {
-    list_clips_from_dir_with_recovery_and_cache(dir, None, read_child)
-}
-
-fn list_clips_from_dir_with_recovery_and_cache(
-    dir: PathBuf,
-    image_cache: Option<&crate::image_proxy::ImageProxyCache>,
-    read_child: impl FnMut(&Path, Option<String>, &mut Vec<ClipInfo>) -> Result<(), String>,
+    read_dir: impl FnMut(&Path, Option<String>, &mut Vec<ClipInfo>) -> Result<(), String>,
 ) -> Result<LocalClipScan, String> {
     // Match export publication so reservations and partial sidecars stay hidden.
     let mut scan = {
         let _guard = crate::gc::lock_clip_mutations();
         groups::recover_group_order_transaction_unlocked(&dir)?;
-        list_clips_from_dir_with_child_reader_and_cache(dir, image_cache, read_child)?
+        list_clips_from_dir_with_child_reader(dir, read_dir)?
     };
     for clip in &mut scan.clips {
         clip.markers =
@@ -390,22 +417,13 @@ fn retain_available_clips(
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn list_clips_from_dir_with_child_reader(
+fn list_clips_from_dir_with_child_reader(
     dir: PathBuf,
-    read_child: impl FnMut(&Path, Option<String>, &mut Vec<ClipInfo>) -> Result<(), String>,
-) -> Result<LocalClipScan, String> {
-    list_clips_from_dir_with_child_reader_and_cache(dir, None, read_child)
-}
-
-pub(crate) fn list_clips_from_dir_with_child_reader_and_cache(
-    dir: PathBuf,
-    image_cache: Option<&crate::image_proxy::ImageProxyCache>,
     mut read_child: impl FnMut(&Path, Option<String>, &mut Vec<ClipInfo>) -> Result<(), String>,
 ) -> Result<LocalClipScan, String> {
     let mut clips = Vec::new();
     let mut warnings = Vec::new();
-    push_clips_from_with_cache(&dir, None, &mut clips, image_cache)?;
+    read_child(&dir, None, &mut clips)?;
     for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
         let entry = match entry {
             Ok(entry) => entry,
@@ -445,14 +463,15 @@ pub(crate) fn push_clips_from(
     session: Option<String>,
     clips: &mut Vec<ClipInfo>,
 ) -> Result<(), String> {
-    push_clips_from_with_cache(dir, session, clips, None)
+    push_clips_from_with_cache(dir, session, clips, None, &mut ScanCache::default())
 }
 
-pub(crate) fn push_clips_from_with_cache(
+fn push_clips_from_with_cache(
     dir: &Path,
     session: Option<String>,
     clips: &mut Vec<ClipInfo>,
     image_cache: Option<&crate::image_proxy::ImageProxyCache>,
+    cache: &mut ScanCache,
 ) -> Result<(), String> {
     // One game tag per session folder, shared by every clip inside it.
     let session_game: Option<ClipGame> = util::read_json_sidecar(&dir.join("clipline-session.json"))
@@ -461,6 +480,8 @@ pub(crate) fn push_clips_from_with_cache(
         let Ok(entry) = entry else { continue };
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("mp4") {
+            cache.pending |= path.as_os_str().as_encoded_bytes()
+                .ends_with(clipline_storage::OSU_ENRICHMENT_SUFFIX.as_bytes());
             continue;
         }
         let meta = entry.metadata().ok();
@@ -476,7 +497,7 @@ pub(crate) fn push_clips_from_with_cache(
         let size_mb = meta
             .map(|m| m.len() as f64 / (1024.0 * 1024.0))
             .unwrap_or(0.0);
-        let raw_markers = read_scan_markers(&path);
+        let (raw_markers, has_combo) = cache.markers(&path);
         let clip_metadata = read_clip_metadata(&path).unwrap_or_default();
         let duration_s = raw_markers
             .as_ref()
@@ -490,13 +511,11 @@ pub(crate) fn push_clips_from_with_cache(
         // Prefer the session sidecar; fall back to the game named in markers
         // (legacy events or `plugin_data` v1 game attribution) before stripping
         // raw `plugin_data` from the gallery summary payload.
-        let game = session_game
-            .clone()
-            .or_else(|| game_from_markers(raw_markers.as_ref()));
         let plugin_summary = summarize_plugin_data_with_cache(raw_markers.as_ref(), image_cache);
-        let has_combo = raw_markers.as_ref().is_some_and(|m| !m.league_inputs.is_empty());
+        let game = session_game.clone().or_else(|| {
+            game_from_markers(raw_markers.as_ref(), plugin_summary.as_ref(), has_combo)
+        });
         let markers = raw_markers.map(|mut m| {
-            m.league_inputs = Vec::new();
             m.plugin_data = None;
             m
         });
@@ -535,11 +554,13 @@ fn read_scan_markers(path: &Path) -> Option<ClipMarkers> {
 /// Fall back to the game named in a clip's markers when its session folder has
 /// no game sidecar (clips recorded before session tagging existed, or
 /// standalone plugin clips moved away from `clipline-session.json`).
-pub(crate) fn game_from_markers(markers: Option<&ClipMarkers>) -> Option<ClipGame> {
+fn game_from_markers(
+    markers: Option<&ClipMarkers>,
+    summary: Option<&PluginClipSummary>,
+    has_combo: bool,
+) -> Option<ClipGame> {
     let markers = markers?;
-    if let clipline_events::ParsedPluginData::V1(data) =
-        clipline_events::parse_plugin_data(markers.plugin_data.as_deref())
-    {
+    if let Some(data) = summary {
         let key = data.game_key.trim();
         let name = data.game_name.trim();
         if !key.is_empty() && !name.is_empty() {
@@ -550,7 +571,7 @@ pub(crate) fn game_from_markers(markers: Option<&ClipMarkers>) -> Option<ClipGam
             });
         }
     }
-    if !markers.league_inputs.is_empty() {
+    if has_combo {
         return Some(ClipGame {
             id: crate::game_plugins::LEAGUE_OF_LEGENDS_ID.into(),
             name: "League of Legends".into(),
@@ -606,6 +627,46 @@ mod tests {
     use clipline_events::ClipMarkers;
 
     #[test]
+    #[ignore = "requires CLIPLINE_BENCH_LIBRARY pointing to local media"]
+    fn benchmark_gallery_marker_reads() {
+        let root = PathBuf::from(std::env::var_os("CLIPLINE_BENCH_LIBRARY").unwrap());
+        let mut clips = Vec::new();
+        let sessions = std::fs::read_dir(&root).unwrap().flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path());
+        for dir in std::iter::once(root.clone()).chain(sessions) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                if entry.path().extension().is_some_and(|ext| ext == "mp4") { clips.push(entry.path()); }
+            }
+        }
+        let mut cache = ScanCache::default();
+        for round in 0..=10 {
+            let start = Instant::now();
+            let uncached = clips.iter().filter_map(|p| read_scan_markers(p)).count();
+            let uncached_ms = start.elapsed().as_secs_f64() * 1000.;
+            let start = Instant::now();
+            let cached = clips.iter().filter_map(|p| cache.markers(p).0).count();
+            assert_eq!(uncached, cached);
+            eprintln!("round={round} clips={} entries={} uncached_ms={uncached_ms:.2} cached_ms={:.2}",
+                clips.len(), cache.entries.len(), start.elapsed().as_secs_f64() * 1000.);
+        }
+    }
+
+    #[test]
+    fn refresh_reuses_only_unchanged_gallery_markers() {
+        let dir = TestDir::new("clipline-library", "cached-markers");
+        let clip = dir.path().join("clip.mp4");
+        let sidecar = clip.with_extension("markers.json");
+        let mut cache = ScanCache::default();
+        std::fs::write(&sidecar, r#"{"duration_s":1,"recording_start_s":0,"markers":[]}"#).unwrap();
+        assert_eq!(cache.markers(&clip).0.unwrap().duration_s, 1.);
+        assert_eq!(cache.entries.len(), 1);
+        std::fs::write(&sidecar, r#"{"duration_s":123,"recording_start_s":0,"markers":[]}"#).unwrap();
+        assert_eq!(cache.markers(&clip).0.unwrap().duration_s, 123.);
+        std::fs::remove_file(&sidecar).unwrap();
+        assert!(cache.markers(&clip).0.is_none());
+    }
+
+    #[test]
     fn library_scoping_omits_a_clip_deleted_after_the_scan() {
         let dir = TestDir::new("clipline-library", "scan-vanished-clip");
         let keep = dir.path().join("keep.mp4");
@@ -649,6 +710,7 @@ mod tests {
                 let root = dir.path();
                 let scan = scope.spawn(move || {
                     list_clips_from_dir_with_recovery(root.to_path_buf(), |path, session, clips| {
+                        if session.is_none() { return push_clips_from(path, session, clips); }
                         // Recovery has completed; stop before enumerating this
                         // session so an export can try to reserve its final MP4.
                         scanning_tx.send(()).unwrap();

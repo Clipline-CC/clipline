@@ -85,12 +85,17 @@ impl ReplayRing {
     /// `exclude_before_s` is the smart no-overlap mode: footage at or
     /// before that point (the previous save's end) is never re-included.
     pub fn save_window(&self, window_s: f64, exclude_before_s: Option<f64>) -> Vec<&Segment> {
-        let Some(idx) =
-            crate::planning::replay_window_start_index(&self.segments, window_s, exclude_before_s)
-        else {
-            return Vec::new();
-        };
-        self.segments.iter().skip(idx).map(Arc::as_ref).collect()
+        self.window(window_s, exclude_before_s).map(Arc::as_ref).collect()
+    }
+
+    pub fn snapshot(&self, window_s: f64, exclude_before_s: Option<f64>) -> Vec<Arc<Segment>> {
+        self.window(window_s, exclude_before_s).cloned().collect()
+    }
+
+    fn window(&self, window_s: f64, exclude_before_s: Option<f64>) -> impl Iterator<Item = &Arc<Segment>> {
+        let idx = crate::planning::replay_window_start_index(&self.segments, window_s, exclude_before_s)
+            .unwrap_or(self.len());
+        self.segments.iter().skip(idx)
     }
 }
 

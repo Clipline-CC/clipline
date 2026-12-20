@@ -5,9 +5,8 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::TrySendError;
 
 use clipline_buffer::{DiskReplayRing, ReplayRing, SampleInfo, Segment, TrackSamples};
-use clipline_mp4::{HybridMp4Writer, TrackConfig};
 
-use super::mux::{write_disk_replay_segment, write_memory_replay_segment};
+use super::snapshot::ReplaySnapshot;
 use super::seal::{drop_audio_before_timeline, sealed_video_durations};
 use super::session::{
     FullSessionSegment, FullSessionSink, FullSessionSummary, FullSessionTarget,
@@ -152,6 +151,7 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         &mut self,
         mut observe: impl FnMut(&crate::traits::Frame),
     ) -> Result<bool, PipelineError> {
+        if let ReplayStorage::Disk(ring) = &self.ring { ring.check_writer()?; }
         let Some(frame) = self.capture.next_frame()? else {
             return Ok(false);
         };
@@ -271,7 +271,7 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         &self,
         window_s: f64,
         exclude_before_s: Option<f64>,
-    ) -> (ReplayWindow<'_>, Option<(f64, f64)>) {
+    ) -> (ReplayWindow, Option<(f64, f64)>) {
         let Some((start, end)) = self.pending_bounds() else {
             return (self.ring.save_window(window_s, exclude_before_s), None);
         };
@@ -440,6 +440,11 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
         window_s: f64,
         exclude_before_s: Option<f64>,
     ) -> io::Result<(W, f64)> {
+        self.snapshot_replay(window_s, exclude_before_s)?.write(w)
+    }
+
+    /// Freeze the hotkey instant without reading payload files or muxing.
+    pub fn snapshot_replay(&self, window_s: f64, exclude_before_s: Option<f64>) -> io::Result<ReplaySnapshot> {
         let (window, tail) = self.replay_window(window_s, exclude_before_s);
         let Some((timeline_origin_s, end_pts)) = window.bounds(tail) else {
             return Err(io::Error::new(
@@ -460,42 +465,14 @@ impl<C: CaptureEngine, E: Encoder> Recorder<C, E> {
                 cfg
             })
             .collect();
-        let mut track_cfgs = vec![TrackConfig::Video(video_cfg.clone())];
-        for cfg in &audio_cfgs {
-            track_cfgs.push(TrackConfig::Audio(cfg.clone()));
-        }
-        let mut writer = HybridMp4Writer::new_multi(w, track_cfgs)?;
-        match window {
-            ReplayWindow::Memory(segments) => {
-                for segment in segments {
-                    write_memory_replay_segment(
-                        &mut writer,
-                        segment,
-                        &video_cfg,
-                        &audio_cfgs,
-                        timeline_origin_s,
-                    )?;
-                }
-            }
-            ReplayWindow::Disk(segments) => {
-                for segment in segments {
-                    write_disk_replay_segment(
-                        &mut writer,
-                        segment,
-                        &video_cfg,
-                        &audio_cfgs,
-                        timeline_origin_s,
-                    )?;
-                }
-            }
-        }
-        if tail.is_some() {
-            let segment = self.pending_segment(end_pts)?;
-            write_memory_replay_segment(
-                &mut writer, &segment, &video_cfg, &audio_cfgs, timeline_origin_s,
-            )?;
-        }
-        Ok((writer.finalize()?, end_pts))
+        Ok(ReplaySnapshot {
+            window,
+            tail: tail.map(|_| self.pending_segment(end_pts)).transpose()?,
+            timeline_origin_s,
+            end_pts,
+            video_cfg,
+            audio_cfgs,
+        })
     }
 
     fn replay_starts_at_stream_origin(&self, first_pts_start_s: f64) -> bool {

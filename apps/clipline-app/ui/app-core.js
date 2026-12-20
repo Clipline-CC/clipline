@@ -677,13 +677,32 @@ function requestWindowRefresh() {
   return request.refreshNow;
 }
 
+var activeLibraryRefresh = null;
+var queuedLibraryRefresh = null;
+
 async function refresh() {
   const work = captureForegroundWork();
   if (!work) {
     requestWindowRefresh();
     return false;
   }
-  await Promise.all([refreshClips(null, work), refreshStorage(work)]);
+  // A mutation during a scan needs a fresh read. Collapse the burst into one trailing pass.
+  if (activeLibraryRefresh) {
+    if (!queuedLibraryRefresh) {
+      localClipsRequestGate.invalidate();
+      queuedLibraryRefresh = activeLibraryRefresh.then(() => {
+        queuedLibraryRefresh = null;
+        return refresh();
+      });
+    }
+    return queuedLibraryRefresh;
+  }
+  activeLibraryRefresh = Promise.allSettled([refreshClips(null, work), refreshStorage(work)]);
+  const results = await activeLibraryRefresh;
+  activeLibraryRefresh = null;
+  if (queuedLibraryRefresh) return queuedLibraryRefresh;
+  const failed = results.find(result => result.status === "rejected");
+  if (failed) throw failed.reason;
   const completed = isForegroundWorkCurrent(work);
   if (completed) flushDeferredPostRefreshFeedback();
   return completed;

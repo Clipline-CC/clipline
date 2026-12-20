@@ -5276,10 +5276,12 @@ fn gallery_renders_one_bounded_page_for_local_and_cloud_sources() {
     );
 
     let local = js_function_body(&library, "renderClips");
+    let local_page = js_function_body(&library, "renderLocalPage");
+    assert!(js_function_body(&library, "changeGalleryPage").contains("renderLocalPage("));
     assert!(
-        local.contains("GalleryWindowCore.windowGroups(groups, galleryPageState)")
-            && local.contains("for (const group of page.groups)")
-            && local.contains("for (const c of group.items)"),
+        local_page.contains("GalleryWindowCore.windowGroups(groups, galleryPageState)")
+            && local_page.contains("for (const group of page.groups)")
+            && local_page.contains("for (const c of group.items)"),
         "local rendering must only create cards from the current grouped page"
     );
     let cloud = js_function_body(&library, "renderCloudClips");
@@ -5301,7 +5303,7 @@ fn gallery_renders_one_bounded_page_for_local_and_cloud_sources() {
         "pagination must show only the page and name the range's unit in its tooltip and aria-label"
     );
     assert!(
-        local.contains("syncGalleryPagination(page);")
+        local_page.contains("syncGalleryPagination(page);")
             && cloud.contains("syncGalleryPagination(page, \"clip\");")
             && local.contains("$(\"gallery-count\").title")
             && cloud.contains("$(\"gallery-count\").title"),
@@ -11343,7 +11345,7 @@ fn gallery_cards_are_keyboard_reachable_with_one_roving_tab_stop() {
     assert!(delete.contains("deleteClip(card.dataset.clipPath)"), "Delete reuses the confirm-dialog path");
     assert!(delete.contains("bulkDeleteSelected()"));
     assert!(gallery.contains("grid.addEventListener(\"keydown\", onGalleryGridKeydown)"));
-    assert!(js_function_body(&gallery, "renderClips").contains("finishGalleryRender(root)"));
+    assert!(js_function_body(&gallery, "renderLocalPage").contains("finishGalleryRender(root)"));
 }
 
 #[test]

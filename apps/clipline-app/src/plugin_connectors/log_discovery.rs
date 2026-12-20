@@ -157,7 +157,7 @@ pub(super) fn newest_matching(directory: &Path, globs: &[String]) -> io::Result<
             continue;
         }
         let path = entry.path();
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
+        let Ok(metadata) = entry.metadata() else {
             continue;
         };
         if is_link_or_reparse_point(&metadata) || !metadata.is_file() {

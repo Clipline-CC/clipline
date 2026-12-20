@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -64,7 +64,6 @@ impl Batch {
 }
 
 struct TailReader {
-    file: File,
     identity: Handle,
     offset: u64,
     pending: Vec<u8>,
@@ -75,13 +74,13 @@ struct TailReader {
 impl TailReader {
     #[cfg(test)]
     fn open(path: &Path, backscan: u32) -> io::Result<Self> {
-        let (file, identity) = open_verified(path)?;
-        Self::new(file, identity, Some(backscan))
+        Self::new(open_verified(path)?, Some(backscan))
     }
 
-    fn new(mut file: File, identity: Handle, backscan: Option<u32>) -> io::Result<Self> {
+    fn new(mut identity: Handle, backscan: Option<u32>) -> io::Result<Self> {
+        let file = identity.as_file_mut();
         let mut sample = Vec::new();
-        (&mut file).take(512).read_to_end(&mut sample)?;
+        file.take(512).read_to_end(&mut sample)?;
         if sample.starts_with(&[0xFF, 0xFE])
             || sample.starts_with(&[0xFE, 0xFF])
             || sample.contains(&0)
@@ -102,7 +101,6 @@ impl TailReader {
         };
         file.seek(SeekFrom::Start(offset))?;
         Ok(Self {
-            file,
             identity,
             offset,
             pending: Vec::new(),
@@ -112,9 +110,12 @@ impl TailReader {
     }
 
     fn drain(&mut self, prefixes: &[String], batch: &mut Batch) -> io::Result<bool> {
-        let len = self.file.metadata()?.len();
+        let len = self.identity.as_file().metadata()?.len();
         if len < self.offset || !self.checkpoint_matches()? {
             self.seek(0)?;
+        } else if len == self.offset {
+            // Check the tail even at the same length to detect truncate-and-rewrite.
+            return Ok(true);
         }
         if len.saturating_sub(self.offset) > MAX_READ_PER_POLL {
             self.seek(len - MAX_READ_PER_POLL)?;
@@ -125,7 +126,7 @@ impl TailReader {
         let mut buffer = [0; 8192];
         while self.offset < end {
             let max = (end - self.offset).min(buffer.len() as u64) as usize;
-            let n = self.file.read(&mut buffer[..max])?;
+            let n = self.identity.as_file_mut().read(&mut buffer[..max])?;
             if n == 0 {
                 return Ok(true);
             }
@@ -143,11 +144,11 @@ impl TailReader {
                 .extend_from_slice(&bytes[n.saturating_sub(32)..]);
             self.feed(bytes, prefixes, batch);
         }
-        Ok(self.file.metadata()?.len() <= self.offset)
+        Ok(self.identity.as_file().metadata()?.len() <= self.offset)
     }
 
     fn seek(&mut self, offset: u64) -> io::Result<()> {
-        self.file.seek(SeekFrom::Start(offset))?;
+        self.identity.as_file_mut().seek(SeekFrom::Start(offset))?;
         self.offset = offset;
         self.pending.clear();
         self.checkpoint.clear();
@@ -161,10 +162,10 @@ impl TailReader {
         }
         let mut sample = [0; 32];
         let sample = &mut sample[..self.checkpoint.len()];
-        self.file
+        self.identity.as_file_mut()
             .seek(SeekFrom::Start(self.offset - sample.len() as u64))?;
-        let read = self.file.read_exact(sample);
-        self.file.seek(SeekFrom::Start(self.offset))?;
+        let read = self.identity.as_file_mut().read_exact(sample);
+        self.identity.as_file_mut().seek(SeekFrom::Start(self.offset))?;
         match read {
             Ok(()) => Ok(sample == self.checkpoint),
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
@@ -217,7 +218,7 @@ fn unsupported_encoding() -> io::Error {
     )
 }
 
-fn open_verified(path: &Path) -> io::Result<(File, Handle)> {
+fn open_verified(path: &Path) -> io::Result<Handle> {
     if !log_discovery::verified_path(path)?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -257,7 +258,7 @@ fn open_verified(path: &Path) -> io::Result<(File, Handle)> {
             "Log file resolved outside the confirmed path",
         ));
     }
-    let identity = Handle::from_file(file.try_clone()?)?;
+    let identity = Handle::from_file(file)?;
     #[cfg(not(windows))]
     if Handle::from_path(path)? != identity {
         return Err(io::Error::new(
@@ -265,7 +266,7 @@ fn open_verified(path: &Path) -> io::Result<(File, Handle)> {
             "Log file changed during opening",
         ));
     }
-    Ok((file, identity))
+    Ok(identity)
 }
 
 /// The confirmed path as the kernel reports an opened handle's path, without
@@ -345,13 +346,13 @@ impl TailPoller {
         let backscan = self.initial.then_some(self.spec.backscan_bytes);
         self.initial = false;
         let replacement = match next {
-            Ok(Some((file, identity)))
+            Ok(Some(identity))
                 if self
                     .reader
                     .as_ref()
                     .is_none_or(|current| current.identity != identity) =>
             {
-                Some((file, identity))
+                Some(identity)
             }
             Ok(Some(_)) => None,
             Ok(None) if self.reader.is_some() => None,
@@ -364,7 +365,7 @@ impl TailPoller {
             Err(error) if error.kind() == io::ErrorKind::NotFound && self.reader.is_some() => None,
             Err(error) => return Err(error),
         };
-        if let Some((file, identity)) = replacement {
+        if let Some(identity) = replacement {
             if let Some(reader) = &mut self.reader {
                 // The share-delete handle can still contain final lines from
                 // the former file after the game has renamed it.
@@ -378,7 +379,7 @@ impl TailPoller {
                     return Ok(false);
                 }
             }
-            self.reader = Some(TailReader::new(file, identity, backscan)?);
+            self.reader = Some(TailReader::new(identity, backscan)?);
         }
         self.reader
             .as_mut()

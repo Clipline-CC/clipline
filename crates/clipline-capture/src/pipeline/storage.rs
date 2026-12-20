@@ -48,12 +48,13 @@ pub(crate) enum ReplayStorage {
     Disk(DiskReplayRing),
 }
 
-pub(crate) enum ReplayWindow<'a> {
-    Memory(Vec<&'a Segment>),
-    Disk(Vec<&'a DiskSegment>),
+#[derive(Clone)]
+pub(crate) enum ReplayWindow {
+    Memory(Vec<Arc<Segment>>),
+    Disk(Vec<DiskSegment>),
 }
 
-impl ReplayWindow<'_> {
+impl ReplayWindow {
     pub(crate) fn bounds(&self, tail: Option<(f64, f64)>) -> Option<(f64, f64)> {
         let sealed = self.sealed_bounds();
         Some((sealed.or(tail)?.0, tail.or(sealed)?.1))
@@ -106,19 +107,19 @@ impl ReplayStorage {
         }
     }
 
-    pub(crate) fn save_window(&self, window_s: f64, exclude_before_s: Option<f64>) -> ReplayWindow<'_> {
+    pub(crate) fn save_window(&self, window_s: f64, exclude_before_s: Option<f64>) -> ReplayWindow {
         match self {
             Self::Memory(ring) => {
-                ReplayWindow::Memory(ring.save_window(window_s, exclude_before_s))
+                ReplayWindow::Memory(ring.snapshot(window_s, exclude_before_s))
             }
-            Self::Disk(ring) => ReplayWindow::Disk(ring.save_window(window_s, exclude_before_s)),
+            Self::Disk(ring) => ReplayWindow::Disk(ring.snapshot(window_s, exclude_before_s)),
         }
     }
 
     pub(crate) fn push(&mut self, segment: Arc<Segment>) -> io::Result<()> {
         match self {
             Self::Memory(ring) => ring.push_shared(segment),
-            Self::Disk(ring) => ring.push_ref(&segment)?,
+            Self::Disk(ring) => ring.push_shared(segment)?,
         }
         Ok(())
     }

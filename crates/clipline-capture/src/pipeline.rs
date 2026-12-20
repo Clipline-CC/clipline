@@ -3,6 +3,8 @@ pub mod recorder;
 pub mod seal;
 pub mod session;
 pub mod storage;
+mod snapshot;
+pub use snapshot::ReplaySnapshot;
 
 #[cfg(test)]
 mod test_gop;

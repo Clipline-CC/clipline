@@ -256,3 +256,20 @@ fn benchmark_local_combo() {
     }
     println!("{} blocks, {count} casts in {:?}", blocks.len(), start.elapsed());
 }
+
+#[test]
+fn completed_analysis_requires_unchanged_source_markers_and_checkpoint() {
+    let dir = TestDir::new("combo", "completed");
+    let clip = dir.path().join("clip.mp4");
+    let markers = clip.with_extension("markers.json");
+    let checkpoint = dir.path().join("saved.json");
+    for file in [&clip, &markers, &checkpoint] { std::fs::write(file, "1").unwrap(); }
+    for file in [&clip, &markers, &checkpoint] {
+        let done = Completed::read(&clip, &checkpoint).unwrap();
+        assert!(done.current(&clip));
+        std::fs::write(file, "changed").unwrap();
+        assert!(!done.current(&clip));
+    }
+    std::fs::remove_file(&checkpoint).unwrap();
+    assert!(Completed::read(&clip, &checkpoint).is_none());
+}

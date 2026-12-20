@@ -616,6 +616,7 @@ impl WasapiLoopback {
                 .opus
                 .encode_frame(&frame)
                 .map_err(|e| CaptureError::DeviceLost(format!("opus encode: {e}")))?;
+            self.pcm.assembler.recycle_frame(frame);
             self.queue.push(AudioPacket {
                 data,
                 pts_s,

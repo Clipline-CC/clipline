@@ -24,6 +24,8 @@ pub(crate) struct ComboJobs(Mutex<Queue>);
 #[derive(Default)]
 struct Queue {
     pending: VecDeque<String>,
+    queued: HashSet<String>,
+    completed: HashMap<String, Completed>,
     active: Option<String>,
     priority: bool,
     running: bool,
@@ -34,17 +36,29 @@ struct Queue {
 impl Queue {
     fn add(&mut self, path: &str, priority: bool) {
         if self.active.as_deref() == Some(path) { return; }
-        if priority { self.pending.retain(|p| p != path); self.pending.push_front(path.into()); self.priority = true; }
-        else if !self.pending.iter().any(|p| p == path) { self.pending.push_back(path.into()); }
+        let new = self.queued.insert(path.into());
+        if priority {
+            if !new { self.pending.retain(|p| p != path); }
+            self.pending.push_front(path.into());
+            self.priority = true;
+        } else if new {
+            self.pending.push_back(path.into());
+        }
     }
     fn next(&mut self) -> Option<String> {
         self.active = self.pending.pop_front();
+        if let Some(p) = &self.active { self.queued.remove(p); }
         self.priority = false;
         self.running = self.active.is_some();
         self.active.clone()
     }
     fn yield_to_priority(&mut self) -> bool {
-        if self.priority { if let Some(a) = self.active.take() { self.pending.insert(1, a); } return true; }
+        if self.priority {
+            if let Some(a) = self.active.take() {
+                if self.queued.insert(a.clone()) { self.pending.insert(1, a); }
+            }
+            return true;
+        }
         false
     }
 }
@@ -159,9 +173,9 @@ fn trim_casts(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f6
 }
 
 #[derive(Clone, PartialEq, Serialize)]
-struct VideoStamp { size: u64, modified: std::time::SystemTime, created: Option<std::time::SystemTime> }
+pub(super) struct VideoStamp { pub(super) size: u64, modified: std::time::SystemTime, created: Option<std::time::SystemTime> }
 
-fn stamp(path: &Path) -> Option<VideoStamp> {
+pub(super) fn stamp(path: &Path) -> Option<VideoStamp> {
     let m = std::fs::metadata(path).ok()?;
     Some(VideoStamp { size: m.len(), modified: m.modified().ok()?, created: m.created().ok() })
 }
@@ -438,7 +452,7 @@ fn fill_blocks(
     let total = blocks.len();
     let mut remaining: Vec<_> = blocks.iter().copied().filter(|&b| saved.get(b).is_none()).collect();
     if remaining.is_empty() {
-        return Ok(false);
+        return Ok(!saved.updating);
     }
     let (mut done, mut paused) = (total - remaining.len(), false);
     while done < total {
@@ -521,16 +535,50 @@ fn fill_blocks(
     Ok(true)
 }
 
+#[derive(Clone)]
+struct Completed {
+    video: VideoStamp,
+    markers: VideoStamp,
+    checkpoint: PathBuf,
+    saved: VideoStamp,
+}
+
+impl Completed {
+    fn read(clip: &Path, checkpoint: &Path) -> Option<Self> {
+        Some(Self {
+            video: stamp(clip)?,
+            markers: stamp(&clip.with_extension("markers.json"))?,
+            checkpoint: checkpoint.into(),
+            saved: stamp(checkpoint)?,
+        })
+    }
+
+    fn current(&self, clip: &Path) -> bool {
+        stamp(clip).as_ref() == Some(&self.video)
+            && stamp(&clip.with_extension("markers.json")).as_ref() == Some(&self.markers)
+            && stamp(&self.checkpoint).as_ref() == Some(&self.saved)
+    }
+}
+
 pub(crate) fn queue_combo_analysis<'a, R: Runtime>(
     app: &AppHandle<R>,
     paths: impl IntoIterator<Item = &'a str>,
     priority: bool,
 ) {
     let Some(jobs) = app.try_state::<ComboJobs>() else { return };
-    let mut q = jobs.lock();
-    for p in paths {
-        q.add(p, priority);
+    let paths: Vec<_> = paths.into_iter().collect();
+    let mut todo = Vec::new();
+    if !priority {
+        let present: HashSet<_> = paths.iter().copied().collect();
+        jobs.lock().completed.retain(|p, _| present.contains(p.as_str()));
     }
+    for p in paths {
+        let done = jobs.lock().completed.get(p).cloned();
+        if !priority && done.is_some_and(|d| d.current(Path::new(p))) { continue; }
+        todo.push(p);
+    }
+    let mut q = jobs.lock();
+    for p in todo { q.add(p, priority); }
     start_worker(app, &mut q);
 }
 
@@ -544,6 +592,7 @@ pub(crate) async fn update_combo_analysis<R: Runtime>(app: AppHandle<R>, path: S
         // An automatic pass for this path could already be finishing. Ensure
         // the worker sees the explicit request even in that case.
         q.pending.retain(|p| p != &path);
+        q.queued.insert(path.clone());
         q.pending.push_front(path.clone());
         q.priority = true;
         q.updates.insert(path, tx);
@@ -588,6 +637,7 @@ fn analyze_clip<R: Runtime>(app: &AppHandle<R>, jobs: &ComboJobs, path: &str, up
     let media = storage.media_dir();
     let clip = validate_clip_path(&media, path)?;
     let skipped = || if update { Err("Combo analysis unavailable.".into()) } else { Ok(ComboBlocks::new()) };
+    let before = stamp(&clip.with_extension("markers.json"));
     let Some(markers) = util::read_markers_checked(&clip)? else { return skipped() };
     let name: String = markers
         .player_summary
@@ -603,9 +653,17 @@ fn analyze_clip<R: Runtime>(app: &AppHandle<R>, jobs: &ComboJobs, path: &str, up
     validate_inputs(inputs)?;
     let profile = profile_for(&markers);
     let Some(mut saved) = Snapshot::open(&clip, inputs, champion(&markers)) else { return skipped() };
+    let remember = |saved: &Snapshot<'_>| {
+        if let Some(done) = Completed::read(&clip, &saved.path) {
+            if done.video == saved.video && Some(&done.markers) == before.as_ref() {
+                jobs.lock().completed.insert(path.into(), done);
+            }
+        }
+    };
     if update {
         saved.begin_update()?;
     } else if saved.outdated() {
+        remember(&saved);
         return skipped();
     }
     let (blocks, runtime, scan) =
@@ -639,7 +697,7 @@ fn analyze_clip<R: Runtime>(app: &AppHandle<R>, jobs: &ComboJobs, path: &str, up
         if update { return Err("Combo update interrupted.".into()); }
         jobs.lock().yield_to_priority();
     } else {
-        tracing::info!(event = "combo_analysis_ready", blocks = blocks.len());
+        remember(&saved);
     }
     Ok(if update { saved.blocks() } else { ComboBlocks::new() })
 }

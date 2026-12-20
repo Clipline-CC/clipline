@@ -650,6 +650,8 @@ function syncGalleryPagination(info, unit = "card") {
   );
 }
 
+var localPageGroups = null;
+
 function changeGalleryPage(delta) {
   const requested = galleryPageState.page + delta;
   const next = GalleryWindowCore.setPage(
@@ -659,7 +661,13 @@ function changeGalleryPage(delta) {
   );
   if (next.page === galleryPageState.page) return;
   galleryPageState = next;
-  renderClips();
+  if (gallerySource === "local" && localPageGroups && !gallerySearchRenderTimer
+      && captureForegroundWork() && !$("gallery-view").hidden) {
+    beginBoundedGalleryRender();
+    renderLocalPage($("gallery-grid"), localPageGroups);
+  } else {
+    renderClips();
+  }
   galleryScrollRoot().scrollTop = 0;
 }
 
@@ -740,6 +748,7 @@ function clearGalleryFilters() {
 }
 
 function renderClips() {
+  localPageGroups = null;
   clearTimeout(gallerySearchRenderTimer);
   gallerySearchRenderTimer = 0;
   if (!captureForegroundWork()) {
@@ -807,8 +816,7 @@ function renderClips() {
     identity,
     total: items.length,
   });
-  const page = GalleryWindowCore.windowGroups(groups, galleryPageState);
-  syncGalleryPagination(page);
+  if (!items.length) syncGalleryPagination(GalleryWindowCore.windowGroups(groups, galleryPageState));
   const visibleClips = GalleryWindowCore.countLocalClips(filtered, matchingGroups);
   // The header counts clips (group members individually); the pagination bar
   // counts cards. The tooltip names the unit so the two never read as a conflict.
@@ -838,6 +846,13 @@ function renderClips() {
     ));
     return;
   }
+  localPageGroups = groups;
+  renderLocalPage(root, groups);
+}
+
+function renderLocalPage(root, groups) {
+  const page = GalleryWindowCore.windowGroups(groups, galleryPageState);
+  syncGalleryPagination(page);
   for (const group of page.groups) {
     if (group.label !== null) {
       const head = document.createElement("div");

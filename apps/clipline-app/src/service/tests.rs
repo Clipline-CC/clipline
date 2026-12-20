@@ -157,6 +157,7 @@ fn clips_dir_resolved_with_probe(
                 total_bytes: 95,
                 quota_bytes: 100,
                 required_bytes: 6,
+                replay_rejected: false,
             })
         ));
         assert_eq!(check.new_baseline_bytes, None);
@@ -1634,6 +1635,235 @@ fn clips_dir_resolved_with_probe(
     }
 
     #[test]
+    fn replay_that_no_longer_fits_is_never_announced() {
+        for auto_delete in [false, true] {
+            let dir = TestDir::new("clipline-service", "pending-quota");
+            let root = dir.path();
+            let path = root.join("clip_1234567890.mp4");
+            let pending = pending_replay_path(&path);
+            let old = root.join("clip_1234567889.mp4");
+            ensure_clip_owned(&old).unwrap();
+            std::fs::write(&old, [7; 100]).unwrap();
+            let active = root.join("session_1234567890.mp4");
+            ensure_clip_owned(&active).unwrap();
+            let active = pending_replay_path(&active);
+            std::fs::write(&active, [0; 150]).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let mut log = MarkerLog::new();
+            log.push_bookmark(1.);
+            let job = crate::plugin_driver::PendingReplayFinalize {
+                clips_dir: root.into(),
+                opts: ServiceOptions {
+                    disk_quota_bytes: Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + 1000),
+                    auto_delete_when_over_quota: auto_delete,
+                    ..ServiceOptions::default()
+                },
+                events: tx,
+                clip_markers: log.clip_markers(0., 2.),
+                plugin_flush: None,
+            };
+            let before = storage_status(root, None).unwrap().total_bytes;
+            // At preflight deleting the old clip would make the replay fit.
+            if auto_delete {
+                assert!(replay_preflight(&job, 800, 800, || None).is_none());
+                assert!(old.exists(), "an estimate must never delete an older replay");
+            }
+            ensure_clip_owned(&path).unwrap();
+            std::fs::write(&pending, [0; 800]).unwrap();
+            let grown = REPLAY_SAVE_QUOTA_RESERVE_BYTES + 300;
+            std::fs::OpenOptions::new().write(true).open(&active).unwrap().set_len(grown).unwrap();
+            assert!(matches!(job.publish(&pending, &path), SaveOutcome::QuotaBlocked));
+            assert!(matches!(rx.try_recv(), Ok(Event::StorageQuotaFull {
+                total_bytes, required_bytes: 800.., replay_rejected: true, ..
+            }) if total_bytes == before + grown - 150));
+            assert!(rx.try_recv().is_err());
+            assert!(!path.exists() && !pending.exists());
+            assert!(!path.with_extension("markers.json").exists());
+            assert!(!clip_ownership_marker_path(&path).unwrap().exists());
+            assert_eq!(std::fs::read(old).unwrap(), [7; 100]);
+            assert_eq!(std::fs::metadata(active).unwrap().len(), grown);
+        }
+    }
+
+    #[test]
+    fn low_drive_space_preserves_eligible_clips_and_reports_the_failed_save() {
+        let dir = TestDir::new("clipline-service", "replay-low-space");
+        let old = dir.path().join("clip_1234567889.mp4");
+        ensure_clip_owned(&old).unwrap();
+        std::fs::write(&old, [7; 800]).unwrap();
+        let (events, _) = mpsc::channel();
+        let job = crate::plugin_driver::PendingReplayFinalize {
+            clips_dir: dir.path().into(),
+            opts: ServiceOptions {
+                disk_quota_bytes: Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + 1000),
+                auto_delete_when_over_quota: true,
+                ..ServiceOptions::default()
+            },
+            events,
+            clip_markers: MarkerLog::new().clip_markers(0., 2.),
+            plugin_flush: None,
+        };
+        assert!(matches!(replay_preflight(&job, 500, 500, || Some(100)), Some(Event::ReplayNotSaved { .. })));
+        assert_eq!(std::fs::read(old).unwrap(), [7; 800]);
+        assert!(replay_preflight(&job, 500, 500, || Some(500)).is_none());
+    }
+
+    #[test]
+    fn reserving_replay_space_does_not_extend_recoverable_eof() {
+        let dir = TestDir::new("clipline-service", "replay-reservation");
+        let pending = dir.path().join("clip_1234567890.mp4.recording");
+        let file = std::fs::File::create(&pending).unwrap();
+        crate::windows::reserve_replay_space(&file, 128 * 1024).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), 0);
+        drop(file);
+        assert_eq!(std::fs::metadata(pending).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn early_reclamation_needs_both_limits_and_enough_unprotected_bytes() {
+        let dir = TestDir::new("clipline-service", "early-reclamation");
+        let root = dir.path();
+        let old = root.join("clip_1234567889.mp4");
+        ensure_clip_owned(&old).unwrap();
+        std::fs::write(&old, [7; 128 * 1024]).unwrap();
+        let active = root.join("session_1234567890.mp4");
+        ensure_clip_owned(&active).unwrap();
+        let active = pending_replay_path(&active);
+        std::fs::File::create(&active).unwrap().set_len(REPLAY_SAVE_QUOTA_RESERVE_BYTES).unwrap();
+        let (events, rx) = mpsc::channel();
+        let job = crate::plugin_driver::PendingReplayFinalize {
+            clips_dir: root.into(),
+            opts: ServiceOptions {
+                disk_quota_bytes: Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + 128 * 1024 + 100),
+                auto_delete_when_over_quota: true,
+                ..ServiceOptions::default()
+            },
+            events,
+            clip_markers: MarkerLog::new().clip_markers(0., 2.),
+            plugin_flush: None,
+        };
+        // The old clip cannot satisfy a 2 MiB physical shortfall. The active recording is protected.
+        assert!(matches!(replay_preflight(&job, 500, 2 * 1024 * 1024, || Some(100)), Some(Event::ReplayNotSaved { .. })));
+        assert!(old.exists());
+        assert!(replay_preflight(&job, 500, 500, || Some(600)).is_none());
+        assert!(old.exists());
+        assert!(replay_preflight(&job, 500, 500, || Some(if old.exists() { 100 } else { 1000 })).is_none());
+        assert!(!old.exists());
+        assert!(active.exists());
+        assert!(matches!(rx.try_recv(), Ok(Event::LibraryChanged)));
+    }
+
+    #[test]
+    fn failed_replay_sidecar_never_announces_a_bookmarkless_save() {
+        let dir = TestDir::new("clipline-service", "replay-sidecar-failure");
+        let path = dir.path().join("clip_1234567890.mp4");
+        ensure_clip_owned(&path).unwrap();
+        let pending = pending_replay_path(&path);
+        std::fs::write(&pending, [0; 800]).unwrap();
+        let collision = path.with_extension("markers.json");
+        std::fs::create_dir(&collision).unwrap();
+        let mut log = MarkerLog::new();
+        log.push_bookmark(1.);
+        let (events, rx) = mpsc::channel();
+        let job = crate::plugin_driver::PendingReplayFinalize {
+            clips_dir: dir.path().into(),
+            opts: ServiceOptions::default(),
+            events,
+            clip_markers: log.clip_markers(0., 2.),
+            plugin_flush: None,
+        };
+        assert!(matches!(job.publish(&pending, &path), SaveOutcome::Failed));
+        assert!(matches!(rx.try_recv(), Ok(Event::Error { .. })));
+        assert!(rx.try_recv().is_err());
+        assert!(!path.exists() && !pending.exists());
+        assert!(collision.is_dir());
+        assert!(!clip_ownership_marker_path(&path).unwrap().exists());
+    }
+
+    #[test]
+    fn library_quota_precedes_drive_space_but_only_quota_needs_the_reserve() {
+        let dir = TestDir::new("clipline-service", "quota-precedence");
+        let (events, _) = mpsc::channel();
+        let mut job = crate::plugin_driver::PendingReplayFinalize {
+            clips_dir: dir.path().into(),
+            opts: ServiceOptions {
+                disk_quota_bytes: Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + 499),
+                auto_delete_when_over_quota: false,
+                ..ServiceOptions::default()
+            },
+            events,
+            clip_markers: MarkerLog::new().clip_markers(0., 2.),
+            plugin_flush: None,
+        };
+        assert!(matches!(replay_preflight(&job, 500, 500, || Some(100)), Some(Event::StorageQuotaFull { .. })));
+        job.opts.disk_quota_bytes = Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + 500);
+        assert!(replay_preflight(&job, 500, 500, || Some(600)).is_none());
+    }
+
+    #[test]
+    fn replay_auto_delete_uses_the_finished_size() {
+        let dir = TestDir::new("clipline-service", "replay-auto-delete");
+        let root = dir.path();
+        let old = root.join("clip_1234567889.mp4");
+        ensure_clip_owned(&old).unwrap();
+        std::fs::write(&old, [0; 300]).unwrap();
+        let (events, rx) = mpsc::channel();
+        let job = crate::plugin_driver::PendingReplayFinalize {
+            clips_dir: root.into(),
+            opts: ServiceOptions {
+                disk_quota_bytes: Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + 1000),
+                auto_delete_when_over_quota: true,
+                ..ServiceOptions::default()
+            },
+            events,
+            clip_markers: MarkerLog::new().clip_markers(0., 2.),
+            plugin_flush: None,
+        };
+        assert!(replay_preflight(&job, 900, 900, || Some(2000)).is_none());
+        assert!(old.exists());
+        let path = root.join("clip_1234567890.mp4");
+        ensure_clip_owned(&path).unwrap();
+        let pending = pending_replay_path(&path);
+        let finished_bytes = REPLAY_SAVE_QUOTA_RESERVE_BYTES + 800;
+        std::fs::File::create(&pending).unwrap().set_len(finished_bytes).unwrap();
+        assert!(matches!(job.publish(&pending, &path), SaveOutcome::Saved(_)));
+        assert!(!old.exists());
+        assert_eq!(std::fs::metadata(path).unwrap().len(), finished_bytes);
+        assert!(matches!(rx.try_recv(), Ok(Event::Saved { storage_over_quota: false, .. })));
+    }
+
+    #[test]
+    fn queued_replays_recheck_quota_after_the_previous_publication() {
+        let dir = TestDir::new("clipline-service", "queued-quota");
+        let root = dir.path();
+        let mut rec = Recorder::new(MockCapture::new(60, 30), MockEncoder::new(30, 30), usize::MAX);
+        rec.run_to_end().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let save_one = || {
+            let snapshot = rec.snapshot_replay(2., None).unwrap();
+            let (start, end) = snapshot.bounds();
+            let pending = crate::plugin_driver::PendingReplayFinalize {
+                clips_dir: root.into(),
+                opts: ServiceOptions {
+                    disk_quota_bytes: Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + snapshot.bytes() as u64),
+                    auto_delete_when_over_quota: false,
+                    ..ServiceOptions::default()
+                },
+                events: tx.clone(),
+                clip_markers: MarkerLog::new().clip_markers(start, end),
+                plugin_flush: None,
+            };
+            write_replay(snapshot, pending, &root.join("session"), 1234567890, None)
+        };
+        assert!(matches!(save_one(), SaveOutcome::Saved(_)));
+        assert!(matches!(save_one(), SaveOutcome::QuotaBlocked));
+        assert!(matches!(rx.try_recv(), Ok(Event::Saved { .. })));
+        assert!(matches!(rx.try_recv(), Ok(Event::StorageQuotaFull { replay_rejected: true, .. })));
+        assert_eq!(storage_status(root, None).unwrap().clip_count, 1);
+        assert!(!root.join("session/clip_1234567890_1.clipline.json").exists());
+    }
+
+    #[test]
     fn manual_replay_save_does_not_shrink_after_previous_save() {
         let dir = TestDir::new("clipline-service", "manual-save-window");
         let mut rec = Recorder::new(
@@ -2380,6 +2610,57 @@ fn clips_dir_resolved_with_probe(
             eprintln!("skipping device test (CI or pre-Windows 11 fallback capture)");
         }
         skip
+    }
+
+    #[test]
+    fn replay_save_survives_immediate_stop_on_a_live_window() {
+        if device_tests_skipped() { return; }
+        let _device = device_test_lock();
+        let window = ProbeWindow::open(960, 540);
+        for disk in [false, true] {
+            let media = TestDir::new("clipline-service", "live-replay");
+            let cache = TestDir::new("clipline-service", "live-replay-cache");
+            let rec = spawn(ServiceOptions {
+                capture_source: CaptureSource::WindowHandle {
+                    hwnd: window.hwnd, title: "Clipline resize probe".into(),
+                },
+                audio: AudioOptions { output_enabled: false, ..AudioOptions::default() },
+                replay_storage: if disk {
+                    ReplayStorageOptions::Disk { dir: cache.path().into(), quota_bytes: 512 << 20 }
+                } else { ReplayStorageOptions::Memory },
+                media_dir: media.path().into(),
+                recover_abandoned_recordings: false,
+                ..ServiceOptions::default()
+            }).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                match rec.events.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap() {
+                    Event::Status { segments, encoder, .. } if segments > 0 => {
+                        eprintln!("disk={disk} encoder={encoder} sealed={segments}");
+                        break;
+                    }
+                    Event::Error { message } if !message.starts_with("saving recordings to a temporary folder") => panic!("{message}"),
+                    _ => (),
+                }
+            }
+            rec.commands.send(Cmd::Save).unwrap();
+            rec.commands.send(Cmd::Stop { announce: true }).unwrap();
+            assert!(rec.completion.wait(Duration::from_secs(15)));
+            let mut saved = 0;
+            for event in rec.events.try_iter() {
+                match event {
+                    Event::Saved { path, seconds, .. } => {
+                        let bytes = std::fs::read(path).unwrap();
+                        let duration = clipline_mp4::walker::movie_duration_s(&bytes).unwrap();
+                        assert!(seconds > 0. && (seconds - duration).abs() < 0.05);
+                        saved += 1;
+                    }
+                    Event::Error { message } if !message.starts_with("saving recordings to a temporary folder") => panic!("{message}"),
+                    _ => (),
+                }
+            }
+            assert_eq!(saved, 1);
+        }
     }
 
     #[test]
