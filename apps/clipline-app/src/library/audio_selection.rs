@@ -67,7 +67,7 @@ pub(crate) fn set_clip_audio_selection_file(
     if bytes.len() as u64 > util::MAX_JSON_SIDECAR_BYTES {
         return Err("sidecar exceeds size limit".into());
     }
-    write_marker_sidecar_bytes_atomically(source, &bytes)?;
+    write_marker_sidecar_bytes_atomically(source, &bytes).map_err(|e| e.to_string())?;
     Ok(audio_track_ids)
 }
 
@@ -76,24 +76,18 @@ pub(crate) fn write_marker_sidecar_atomically(
     markers: &ClipMarkers,
 ) -> Result<(), String> {
     let bytes = util::serialize_json_sidecar(markers)?;
-    write_marker_sidecar_bytes_atomically(source, &bytes)
+    write_marker_sidecar_bytes_atomically(source, &bytes).map_err(|e| e.to_string())
 }
 
-fn write_marker_sidecar_bytes_atomically(source: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_marker_sidecar_bytes_atomically(source: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let target = source.with_extension("markers.json");
-    let tmp = crate::settings::persistence::sibling_tmp_path(&target)?;
+    let tmp = crate::settings::persistence::sibling_tmp_path(&target).map_err(std::io::Error::other)?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(|error| format!("create marker sidecar: {error}"))?;
-        file.write_all(bytes)
-            .map_err(|error| format!("write marker sidecar: {error}"))?;
-        file.sync_all()
-            .map_err(|error| format!("sync marker sidecar: {error}"))?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
         crate::windows::replace_file(&tmp, &target)
-            .map_err(|error| format!("publish marker sidecar: {error}"))
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(tmp);

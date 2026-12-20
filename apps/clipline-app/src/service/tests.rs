@@ -1709,6 +1709,67 @@ fn clips_dir_resolved_with_probe(
     }
 
     #[test]
+    fn early_reclamation_needs_both_limits_and_enough_unprotected_bytes() {
+        let dir = TestDir::new("clipline-service", "early-reclamation");
+        let root = dir.path();
+        let old = root.join("clip_1234567889.mp4");
+        ensure_clip_owned(&old).unwrap();
+        std::fs::write(&old, [7; 800]).unwrap();
+        let active = root.join("session_1234567890.mp4");
+        ensure_clip_owned(&active).unwrap();
+        let active = pending_replay_path(&active);
+        std::fs::File::create(&active).unwrap().set_len(REPLAY_SAVE_QUOTA_RESERVE_BYTES).unwrap();
+        let (events, rx) = mpsc::channel();
+        let job = crate::plugin_driver::PendingReplayFinalize {
+            clips_dir: root.into(),
+            opts: ServiceOptions {
+                disk_quota_bytes: Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + 1000),
+                auto_delete_when_over_quota: true,
+                ..ServiceOptions::default()
+            },
+            events,
+            clip_markers: MarkerLog::new().clip_markers(0., 2.),
+            plugin_flush: None,
+        };
+        // Only 802 bytes can be reclaimed. The active recording is protected.
+        assert!(replay_preflight(&job, 950, Some(100)).is_some());
+        assert!(old.exists());
+        assert!(replay_preflight(&job, 500, Some(600)).is_none());
+        assert!(old.exists());
+        assert!(replay_preflight(&job, 500, Some(100)).is_none());
+        assert!(!old.exists());
+        assert!(active.exists());
+        assert!(matches!(rx.try_recv(), Ok(Event::LibraryChanged)));
+    }
+
+    #[test]
+    fn failed_replay_sidecar_never_announces_a_bookmarkless_save() {
+        let dir = TestDir::new("clipline-service", "replay-sidecar-failure");
+        let path = dir.path().join("clip_1234567890.mp4");
+        ensure_clip_owned(&path).unwrap();
+        let pending = pending_replay_path(&path);
+        std::fs::write(&pending, [0; 800]).unwrap();
+        let collision = path.with_extension("markers.json");
+        std::fs::create_dir(&collision).unwrap();
+        let mut log = MarkerLog::new();
+        log.push_bookmark(1.);
+        let (events, rx) = mpsc::channel();
+        let job = crate::plugin_driver::PendingReplayFinalize {
+            clips_dir: dir.path().into(),
+            opts: ServiceOptions::default(),
+            events,
+            clip_markers: log.clip_markers(0., 2.),
+            plugin_flush: None,
+        };
+        assert!(matches!(job.publish(&pending, &path), SaveOutcome::Failed));
+        assert!(matches!(rx.try_recv(), Ok(Event::Error { .. })));
+        assert!(rx.try_recv().is_err());
+        assert!(!path.exists() && !pending.exists());
+        assert!(collision.is_dir());
+        assert!(!clip_ownership_marker_path(&path).unwrap().exists());
+    }
+
+    #[test]
     fn library_quota_precedes_drive_space_but_only_quota_needs_the_reserve() {
         let dir = TestDir::new("clipline-service", "quota-precedence");
         let (events, _) = mpsc::channel();

@@ -48,6 +48,7 @@ pub(crate) enum ReplayStorage {
     Disk(DiskReplayRing),
 }
 
+#[derive(Clone)]
 pub(crate) enum ReplayWindow {
     Memory(Vec<Arc<Segment>>),
     Disk(Vec<DiskSegment>),

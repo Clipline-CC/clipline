@@ -758,6 +758,7 @@ fn delayed_save_survives_eviction_and_recorder_shutdown() {
         for _ in 0..50 { assert!(rec.step().unwrap()); }
         let snapshot = rec.snapshot_replay(10., None).unwrap();
         let expected = rec.save_replay(io::Cursor::new(Vec::new()), 10., None).unwrap();
+        assert_eq!(snapshot.mp4_len().unwrap(), expected.0.get_ref().len() as u64);
         let (resume, blocked) = std::sync::mpsc::channel();
         let slow = std::thread::spawn(move || {
             blocked.recv().unwrap();

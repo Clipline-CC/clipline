@@ -502,7 +502,7 @@ pub(super) fn unique_media_path_at(session_dir: &Path, prefix: &str, stamp: u64)
         let candidate = session_dir.join(name);
         let marker_exists =
             clip_ownership_marker_path(&candidate).is_ok_and(|marker| marker.exists());
-        if !candidate.exists() && !marker_exists {
+        if !candidate.exists() && !marker_exists && !candidate.with_extension("markers.json").exists() {
             return candidate;
         }
     }
@@ -621,6 +621,32 @@ pub(super) fn write_clip_markers_sidecar(
     clip: &mut clipline_events::ClipMarkers,
     path: &Path,
 ) -> usize {
+    match try_write_clip_markers(events, clip, path) {
+        Ok(markers) => markers,
+        Err(error) => {
+            warn_user(events, format!("write marker sidecar for {path:?}: {error}"));
+            0
+        }
+    }
+}
+
+fn try_write_clip_markers(
+    events: &Sender<Event>,
+    clip: &mut clipline_events::ClipMarkers,
+    path: &Path,
+) -> std::io::Result<usize> {
+    let (count, bytes) = prepare_clip_markers(events, clip, path)?;
+    if !bytes.is_empty() {
+        crate::library::write_marker_sidecar_bytes_atomically(path, &bytes)?;
+    }
+    Ok(count)
+}
+
+pub(super) fn prepare_clip_markers(
+    events: &Sender<Event>,
+    clip: &mut clipline_events::ClipMarkers,
+    path: &Path,
+) -> std::io::Result<(usize, Vec<u8>)> {
     let budget = clipline_events::PluginDataBudget {
         max_total_sidecar_bytes: crate::util::MAX_JSON_SIDECAR_BYTES as usize,
         ..clipline_events::PluginDataBudget::default()
@@ -638,12 +664,10 @@ pub(super) fn write_clip_markers_sidecar(
     // total; interval-only or plugin-only clips still satisfy has_marker_sidecar_content.
     let markers = clip.markers.len() + clip.bookmarks.len() + plugin_markers;
     if !clipline_events::has_marker_sidecar_content(clip) {
-        return 0;
+        return Ok((0, Vec::new()));
     }
-    if let Err(e) = crate::library::write_marker_sidecar_atomically(path, clip) {
-        warn_user(events, format!("write marker sidecar for {path:?}: {e}"));
-    }
-    markers
+    let bytes = crate::util::serialize_json_sidecar(clip).map_err(std::io::Error::other)?;
+    Ok((markers, bytes))
 }
 
 pub(super) struct SavedClipMeta {
@@ -707,14 +731,33 @@ pub(crate) fn publish_replay(
     opts: &ServiceOptions,
 ) -> SaveOutcome {
     let guard = crate::gc::lock_clip_mutations();
+    // Stage markers while the MP4 is still hidden. A failed sidecar must
+    // never produce a successful save with missing bookmarks.
+    let staged = if path.exists() || path.with_extension("markers.json").exists() {
+        Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "replay target already exists"))
+    } else {
+        try_write_clip_markers(events, clip, path)
+    };
+    let markers = match staged {
+        Ok(count) => count,
+        Err(error) => {
+            if delete_with_retry(pending).is_ok() {
+                let _ = remove_clip_ownership_marker(path);
+            }
+            let _ = events.send(replay_write_error(&path.with_extension("markers.json"), error));
+            return SaveOutcome::Failed;
+        }
+    };
     if let Err(error) = std::fs::rename(pending, path) {
-        warn_user(events, format!("publish finalized clip {pending:?} -> {path:?}: {error}"));
         if delete_with_retry(pending).is_ok() {
+            if clipline_events::has_marker_sidecar_content(clip) {
+                let _ = delete_with_retry(&path.with_extension("markers.json"));
+            }
             let _ = remove_clip_ownership_marker(path);
         }
+        let _ = events.send(replay_write_error(path, error));
         return SaveOutcome::Failed;
     }
-    let markers = write_clip_markers_sidecar(events, clip, path);
     let status = saved_clip_status(&guard, events, clips_dir, path, opts);
     if let Some(quota_bytes) = status.quota_bytes.filter(|&quota| status.total_bytes > quota) {
         if let Err(error) = delete_with_retry(path) {
