@@ -1495,6 +1495,7 @@ function syncMemoryPolling() {
 
 function syncWindowFocus() {
   document.body.classList.toggle("window-unfocused", document.hidden || !document.hasFocus());
+  document.body.classList.toggle("christmas", new Date().getMonth() === 11);
 }
 
 reportFrontendReady();

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="31" viewBox="0 0 400 31">
+  <defs>
+    <filter id="glow" x="-250%" y="-200%" width="600%" height="500%">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+    <g id="light">
+      <circle cy="7" r="5" fill="currentColor" opacity=".55" filter="url(#glow)"/>
+      <rect x="-2.5" y="-1" width="5" height="5" rx="1" fill="#42564b"/>
+      <ellipse cy="8" rx="3.2" ry="5" fill="currentColor"/>
+      <ellipse cx="-.9" cy="7" rx="1" ry="2.6" fill="#fff" opacity=".72"/>
+    </g>
+  </defs>
+  <path d="M0 -2Q100 26 200 -2Q300 26 400 -2" fill="none" stroke="#405446" stroke-width="1.6"/>
+  <use href="#light" transform="translate(20 3) rotate(16)" color="#ff605b"/>
+  <use href="#light" transform="translate(60 10) rotate(6)" color="#ffc35b"/>
+  <use href="#light" transform="translate(100 12) rotate(-5)" color="#57dda3"/>
+  <use href="#light" transform="translate(140 10) rotate(-12)" color="#ffe5a1"/>
+  <use href="#light" transform="translate(180 3) rotate(-18)" color="#76bcff"/>
+  <use href="#light" transform="translate(220 3) rotate(12)" color="#ffc35b"/>
+  <use href="#light" transform="translate(260 10) rotate(9)" color="#ff605b"/>
+  <use href="#light" transform="translate(300 12)" color="#ffe5a1"/>
+  <use href="#light" transform="translate(340 10) rotate(-6)" color="#57dda3"/>
+  <use href="#light" transform="translate(380 3) rotate(-14)" color="#ffc35b"/>
+</svg>
