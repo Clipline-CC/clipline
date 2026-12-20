@@ -1654,7 +1654,7 @@ fn clips_dir_resolved_with_probe(
             let job = crate::plugin_driver::PendingReplayFinalize {
                 clips_dir: root.into(),
                 opts: ServiceOptions {
-                    disk_quota_bytes: Some(1000),
+                    disk_quota_bytes: Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + 1000),
                     auto_delete_when_over_quota: auto_delete,
                     ..ServiceOptions::default()
                 },
@@ -1670,17 +1670,18 @@ fn clips_dir_resolved_with_probe(
             }
             ensure_clip_owned(&path).unwrap();
             std::fs::write(&pending, [0; 800]).unwrap();
-            std::fs::write(&active, [0; 300]).unwrap();
+            let grown = REPLAY_SAVE_QUOTA_RESERVE_BYTES + 300;
+            std::fs::OpenOptions::new().write(true).open(&active).unwrap().set_len(grown).unwrap();
             assert!(matches!(job.publish(&pending, &path), SaveOutcome::QuotaBlocked));
             assert!(matches!(rx.try_recv(), Ok(Event::StorageQuotaFull {
                 total_bytes, required_bytes: 800.., replay_rejected: true, ..
-            }) if total_bytes == before + 150));
+            }) if total_bytes == before + grown - 150));
             assert!(rx.try_recv().is_err());
             assert!(!path.exists() && !pending.exists());
             assert!(!path.with_extension("markers.json").exists());
             assert!(!clip_ownership_marker_path(&path).unwrap().exists());
             assert_eq!(std::fs::read(old).unwrap(), [7; 100]);
-            assert_eq!(std::fs::metadata(active).unwrap().len(), 300);
+            assert_eq!(std::fs::metadata(active).unwrap().len(), grown);
         }
     }
 
@@ -1694,7 +1695,7 @@ fn clips_dir_resolved_with_probe(
         let job = crate::plugin_driver::PendingReplayFinalize {
             clips_dir: dir.path().into(),
             opts: ServiceOptions {
-                disk_quota_bytes: Some(1000),
+                disk_quota_bytes: Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + 1000),
                 auto_delete_when_over_quota: true,
                 ..ServiceOptions::default()
             },
@@ -1708,6 +1709,26 @@ fn clips_dir_resolved_with_probe(
     }
 
     #[test]
+    fn library_quota_precedes_drive_space_but_only_quota_needs_the_reserve() {
+        let dir = TestDir::new("clipline-service", "quota-precedence");
+        let (events, _) = mpsc::channel();
+        let mut job = crate::plugin_driver::PendingReplayFinalize {
+            clips_dir: dir.path().into(),
+            opts: ServiceOptions {
+                disk_quota_bytes: Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + 499),
+                auto_delete_when_over_quota: false,
+                ..ServiceOptions::default()
+            },
+            events,
+            clip_markers: MarkerLog::new().clip_markers(0., 2.),
+            plugin_flush: None,
+        };
+        assert!(matches!(replay_preflight(&job, 500, Some(100)), Some(Event::StorageQuotaFull { .. })));
+        job.opts.disk_quota_bytes = Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + 500);
+        assert!(replay_preflight(&job, 500, Some(600)).is_none());
+    }
+
+    #[test]
     fn replay_auto_delete_uses_the_finished_size() {
         let dir = TestDir::new("clipline-service", "replay-auto-delete");
         let root = dir.path();
@@ -1718,7 +1739,7 @@ fn clips_dir_resolved_with_probe(
         let job = crate::plugin_driver::PendingReplayFinalize {
             clips_dir: root.into(),
             opts: ServiceOptions {
-                disk_quota_bytes: Some(1000),
+                disk_quota_bytes: Some(REPLAY_SAVE_QUOTA_RESERVE_BYTES + 1000),
                 auto_delete_when_over_quota: true,
                 ..ServiceOptions::default()
             },
@@ -1731,10 +1752,11 @@ fn clips_dir_resolved_with_probe(
         let path = root.join("clip_1234567890.mp4");
         ensure_clip_owned(&path).unwrap();
         let pending = pending_replay_path(&path);
-        std::fs::write(&pending, [1; 800]).unwrap();
+        let finished_bytes = REPLAY_SAVE_QUOTA_RESERVE_BYTES + 800;
+        std::fs::File::create(&pending).unwrap().set_len(finished_bytes).unwrap();
         assert!(matches!(job.publish(&pending, &path), SaveOutcome::Saved(_)));
         assert!(!old.exists());
-        assert_eq!(std::fs::read(path).unwrap(), [1; 800]);
+        assert_eq!(std::fs::metadata(path).unwrap().len(), finished_bytes);
         assert!(matches!(rx.try_recv(), Ok(Event::Saved { storage_over_quota: false, .. })));
     }
 

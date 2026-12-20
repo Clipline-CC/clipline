@@ -773,9 +773,8 @@ pub(super) fn save_to_pending_path(
     pending_path: &Path,
     active_game: Option<&ActiveGame>,
     league_queue: Option<&LeagueQueue>,
-) -> Result<(f64, f64), String> {
-    let marker_created = ensure_session_clip_owned(final_path)
-        .map_err(|e| format!("mark Clipline-owned clip {final_path:?}: {e}"))?;
+) -> std::io::Result<(f64, f64)> {
+    let marker_created = ensure_session_clip_owned(final_path)?;
     if let Some(session_dir) = final_path.parent() {
         write_session_game_meta(session_dir, active_game, league_queue);
     }
@@ -784,13 +783,12 @@ pub(super) fn save_to_pending_path(
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(pending_path)
-            .map_err(|e| format!("create {pending_path:?}: {e}"))?;
+            .open(pending_path)?;
         let saved = snapshot.write(file);
         if saved.is_err() {
             let _ = std::fs::remove_file(pending_path);
         }
-        saved.map_err(|e| format!("save: {e}"))?;
+        saved?;
         Ok((end, end - start))
     })();
     if result.is_err() && marker_created {
@@ -808,7 +806,7 @@ pub(super) fn save(
     league_queue: Option<&LeagueQueue>,
 ) -> Result<(f64, f64), String> {
     let snapshot = rec.snapshot_replay(window_s, None).map_err(|e| e.to_string())?;
-    save_to_pending_path(snapshot, path, path, active_game, league_queue)
+    save_to_pending_path(snapshot, path, path, active_game, league_queue).map_err(|e| e.to_string())
 }
 
 pub(super) fn crop_for_region(

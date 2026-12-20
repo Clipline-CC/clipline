@@ -13,51 +13,54 @@ pub(super) fn write_replay(
     stamp: u64,
     queue: Option<&LeagueQueue>,
 ) -> SaveOutcome {
-    let required = (snapshot.bytes() as u64).saturating_add(REPLAY_SAVE_QUOTA_RESERVE_BYTES);
     let free = available_space_bytes(&job.clips_dir).ok();
-    if let Some(event) = replay_preflight(&job, required, free) {
+    if let Some(event) = replay_preflight(&job, snapshot.bytes() as u64, free) {
         let blocked = matches!(event, Event::StorageQuotaFull { .. });
         let _ = job.events.send(event);
         return if blocked { SaveOutcome::QuotaBlocked } else { SaveOutcome::Failed };
     }
     let path = unique_media_path_at(session_dir, "clip", stamp);
     let pending = pending_replay_path(&path);
-    if let Err(message) = save_to_pending_path(
+    if let Err(error) = save_to_pending_path(
         snapshot, &path, &pending, job.opts.active_game.as_ref(), queue,
     ) {
-        let _ = job.events.send(Event::Error { message });
+        let _ = job.events.send(replay_write_error(&pending, error));
         cleanup_discarded_session(&path, &job.clips_dir);
         return SaveOutcome::Failed;
     }
     job.publish(&pending, &path)
 }
 
+const REPLAY_DISK_FULL: &str =
+    "Replay not saved. Not enough disk space on the library drive. Free up space and try again.";
+
+fn replay_write_error(path: &Path, error: std::io::Error) -> Event {
+    if error.kind() == std::io::ErrorKind::StorageFull {
+        Event::ReplayNotSaved { message: REPLAY_DISK_FULL }
+    } else {
+        Event::Error { message: format!("save replay {path:?}: {error}") }
+    }
+}
+
 pub(super) fn replay_preflight(
     job: &crate::plugin_driver::PendingReplayFinalize,
-    required_bytes: u64,
+    payload_bytes: u64,
     free_bytes: Option<u64>,
 ) -> Option<Event> {
-    // The quota policy cannot guarantee free space on the volume. Keep the
-    // last good clips when we cannot stage a replacement safely.
-    if free_bytes.is_some_and(|free| free < required_bytes) {
-        return Some(Event::ReplayNotSaved {
-            message: "Replay not saved. Not enough disk space on the library drive. Free up space and try again.",
-        });
+    // Quota locks take priority. Only publication can safely delete older clips.
+    let required = payload_bytes.saturating_add(REPLAY_SAVE_QUOTA_RESERVE_BYTES);
+    let quota = job.opts.disk_quota_bytes;
+    if quota.is_some_and(|limit| !job.opts.auto_delete_when_over_quota || required > limit) {
+        if let Some(mut event) = storage_quota_full_event(&job.events, &job.clips_dir, quota, required, false) {
+            if let Event::StorageQuotaFull { replay_rejected, .. } = &mut event {
+                *replay_rejected = true;
+            }
+            return Some(event);
+        }
     }
-    let quota_bytes = job.opts.disk_quota_bytes?;
-    // Only the locked publication step knows whether deleting older clips
-    // can actually make space after the active recording has grown.
-    if job.opts.auto_delete_when_over_quota && required_bytes <= quota_bytes {
-        return None;
-    }
-    let status = storage_status_or_warn(&job.clips_dir, Some(quota_bytes))?;
-    quota_would_be_exceeded(status.total_bytes, Some(quota_bytes), required_bytes)
-        .then_some(Event::StorageQuotaFull {
-            total_bytes: status.total_bytes,
-            quota_bytes,
-            required_bytes,
-            replay_rejected: true,
-        })
+    // Container overhead varies. Let the writer try if the samples alone fit.
+    free_bytes.filter(|&free| free < payload_bytes)
+        .map(|_| Event::ReplayNotSaved { message: REPLAY_DISK_FULL })
 }
 
 pub(super) fn quota_would_be_exceeded(
@@ -421,6 +424,13 @@ pub(super) fn available_space_bytes(path: &Path) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_filling_during_muxing_reports_replay_failure() {
+        let error = std::io::Error::from_raw_os_error(112); // ERROR_DISK_FULL
+        assert!(matches!(replay_write_error(Path::new("clip.mp4"), error),
+            Event::ReplayNotSaved { message: REPLAY_DISK_FULL }));
+    }
 
     #[test]
     fn quota_recovery_continues_after_cleanup_and_uses_the_cleaned_inventory() {
