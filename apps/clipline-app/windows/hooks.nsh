@@ -222,7 +222,9 @@ Var CliplineOtherStartup
   clipline_cleanup_result:
     Pop $0
     ${If} $0 != "0"
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Clipline cleanup failed ($0). Some data may remain."
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Clipline cleanup failed ($0). Quit both versions from the tray and retry uninstalling."
+      SetErrorLevel 1
+      Abort
     ${EndIf}
 
   clipline_cleanup_done:

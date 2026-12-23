@@ -16,31 +16,37 @@ fn main() {
 }
 
 #[cfg(windows)]
-fn main() {
+fn main() -> std::process::ExitCode {
     // Before any child process exists: ffmpeg children inherit this, so a DLL
     // blocked by Smart App Control or WDAC exits with a classifiable NTSTATUS
     // instead of raising a modal "Bad Image" dialog per child.
     windows::suppress_critical_error_dialogs();
-    if uninstall::run_if_requested() {
-        return;
+    if let Some(status) = uninstall::run_if_requested() {
+        return status;
     }
     if let Err(error) = windows::wait_for_elevation_parent_from_args() {
         eprintln!("administrator restart handoff: {error}");
-        return;
+        return std::process::ExitCode::FAILURE;
     }
     clipline_capture::ffmpeg::set_candidate_check(ffmpeg_runtime::candidate_allowed);
     ipc::run();
+    std::process::ExitCode::SUCCESS
 }
 
 // Each shell handles repeat launches itself. This separate lock prevents the
 // other shell from recording into the same library or changing its settings.
 #[cfg(windows)]
-fn acquire_recorder() -> Option<std::fs::File> {
+fn lock_recorder() -> std::io::Result<std::fs::File> {
     let dir = settings::persistence::local_cache_base();
-    let result = std::fs::create_dir_all(&dir)
-        .and_then(|()| std::fs::File::create(dir.join("recorder.lock")))
-        .and_then(|file| file.try_lock().map(|()| file).map_err(Into::into));
-    match result {
+    std::fs::create_dir_all(&dir)?;
+    let file = std::fs::File::create(dir.join("recorder.lock"))?;
+    file.try_lock()?;
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn acquire_recorder() -> Option<std::fs::File> {
+    match lock_recorder() {
         Ok(file) => Some(file),
         Err(error) => {
             let message = if error.kind() == std::io::ErrorKind::WouldBlock {

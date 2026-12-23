@@ -106,37 +106,44 @@ where
     })
 }
 
-fn dispatch_cleanup(
+fn dispatch_cleanup<Guard>(
     request: CleanupRequest,
+    lock_recorder: impl FnOnce() -> std::io::Result<Guard>,
     mut delete_autostart: impl FnMut(&str) -> Result<(), String>,
     remove_data: impl FnOnce(bool),
-) {
+) -> std::io::Result<()> {
+    // A blocked removal must leave both the profile and startup registration intact.
+    if let CleanupRequest::RemoveData { delete_recordings } = request {
+        let _recorder = lock_recorder()?;
+        remove_data(delete_recordings);
+    }
     // Remove only this installation's startup entries even if the other shell
     // is running or the user keeps all shared data.
     for name in AUTOSTART_NAMES {
         let _ = delete_autostart(name);
     }
-    if let CleanupRequest::RemoveData { delete_recordings } = request {
-        remove_data(delete_recordings);
-    }
+    Ok(())
 }
 
 #[cfg(windows)]
-pub(crate) fn run_if_requested() -> bool {
-    let Some(request) = cleanup_request(std::env::args()) else {
-        return false;
-    };
-    dispatch_cleanup(request, crate::windows::delete_autostart_value, remove_data);
-    true
+pub(crate) fn run_if_requested() -> Option<std::process::ExitCode> {
+    let request = cleanup_request(std::env::args())?;
+    Some(match dispatch_cleanup(
+        request,
+        crate::lock_recorder,
+        crate::windows::delete_autostart_value,
+        remove_data,
+    ) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Cannot lock Clipline's recording profile for cleanup: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    })
 }
 
 #[cfg(windows)]
 fn remove_data(delete_recordings: bool) {
-    // Hold the same profile lock as both recorders from reading settings through
-    // the last deletion. Cleanup never recursively removes the lock's directory.
-    let Some(_recorder) = crate::acquire_recorder() else {
-        return;
-    };
     let plan = build_cleanup_plan(&CleanupLayout::system(), delete_recordings);
     let swept =
         crate::windows::credential_targets_with_prefixes(&CREDENTIAL_PREFIXES).unwrap_or_default();
@@ -565,13 +572,27 @@ mod tests {
         let mut startup = Vec::new();
         dispatch_cleanup(
             request,
+            || -> std::io::Result<()> { panic!("keep-data must not require the profile lock") },
             |name| {
                 startup.push(name.to_owned());
                 Ok(())
             },
             |_| panic!("must not touch shared data"),
-        );
+        )
+        .unwrap();
         assert_eq!(startup, ["clipline-app", "Clipline"]);
+    }
+
+    #[test]
+    fn busy_profile_fails_uninstall_before_deleting_data_or_registration() {
+        let error = dispatch_cleanup(
+            CleanupRequest::RemoveData { delete_recordings: true },
+            || Err::<(), _>(std::io::ErrorKind::WouldBlock.into()),
+            |_| panic!("must preserve startup when uninstall is blocked"),
+            |_| panic!("must preserve shared data while recording"),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
     }
 
     #[cfg(feature = "electron")]
