@@ -8,7 +8,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::Path;
 
-/// Path, size and modification time of every MP4 that needed no recovery.
+/// Path, size and file times of every MP4 that needed no recovery.
 /// Losing this file, or a changed hash function, only repeats the checks.
 #[derive(Default)]
 pub struct CheckedMp4s {
@@ -40,7 +40,10 @@ impl CheckedMp4s {
     /// `None` for a file without a modification time: always check it.
     pub(crate) fn key(path: &Path, meta: &Metadata) -> Option<u64> {
         let mut hasher = DefaultHasher::new();
-        (path, meta.len(), meta.modified().ok()?).hash(&mut hasher);
+        // A restored copy can keep both size and modification time, even
+        // when its final header flip was lost. Use the creation time too
+        // where the directory entry supplies it, without reopening the file.
+        (path, meta.len(), meta.modified().ok()?, meta.created().ok()).hash(&mut hasher);
         Some(hasher.finish())
     }
 

@@ -451,6 +451,44 @@ fn write_bytes(dir: &TestDir, relative: &str, bytes: &[u8]) -> PathBuf {
     path
 }
 
+#[cfg(windows)]
+#[test]
+fn recovery_rechecks_a_replaced_mp4_with_preserved_size_and_mtime() {
+    use std::os::windows::fs::FileTimesExt;
+    use std::time::Duration;
+
+    let dir = TestDir::new("clipline-storage", "replaced-mp4");
+    let state = dir.path().join("checked.bin");
+    let complete = hybrid_recording(2, true);
+    let path = write_bytes(&dir, "session_1.mp4", &complete);
+    mark_owned(&path);
+    let original = fs::metadata(&path).unwrap();
+    let mut checked = CheckedMp4s::default();
+    recover_recording_files(dir.path(), &mut checked, finalize_with_mp4).unwrap();
+    checked.save(&state).unwrap();
+
+    // A backup taken after the final moov landed but before the header flip
+    // has exactly the finished file's size. Restore it with its old mtime.
+    let mut interrupted = hybrid_recording(2, false);
+    interrupted.extend_from_slice(&complete[interrupted.len()..]);
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, interrupted).unwrap();
+    let times = fs::FileTimes::new()
+        .set_modified(original.modified().unwrap())
+        .set_created(original.created().unwrap() - Duration::from_secs(3600));
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(times)
+        .unwrap();
+
+    let mut next = CheckedMp4s::load(&state);
+    let report = recover_recording_files(dir.path(), &mut next, finalize_with_mp4).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), complete);
+    assert_eq!(report.repaired, [path]);
+}
+
 #[test]
 fn recovery_finalizes_interrupted_recordings_before_renaming_them() {
     let dir = TestDir::new("clipline-storage", "finalize-interrupted-recording");
