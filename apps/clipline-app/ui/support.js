@@ -183,7 +183,7 @@ $("support-open-logs").addEventListener("click", async () => {
 $("support-copy-id").addEventListener("click", async () => {
   if (!submittedSupportReportId) return;
   try {
-    await navigator.clipboard.writeText(submittedSupportReportId);
+    await invoke("copy_text_to_clipboard", { text: submittedSupportReportId });
     supportSetStatus("Report ID copied.");
   } catch (error) {
     supportSetStatus(`Could not copy automatically. Report ID: ${submittedSupportReportId}`, true);

@@ -956,7 +956,7 @@ fn windows_uninstaller_runs_cleanup_helper_only_for_interactive_removal() {
         "${Silent}",
         "$PassiveMode",
         "$UpdateMode",
-        "taskkill.exe\" /F /IM ${MAINBINARYNAME}.exe",
+        "--uninstall-cleanup --keep-data",
         "nsExec::ExecToLog",
         "--uninstall-cleanup",
         "--delete-recordings",
@@ -2320,7 +2320,7 @@ fn review_player_owns_all_controls() {
             && styles_css().contains(".audio-track-label")
             && styles_css().contains(".upload-audio-section[hidden] { display: none; }")
             && main_js().contains("listen(\"cloud-upload-progress\"")
-            && main_js().contains("navigator.clipboard.writeText(record.remote_url)")
+            && main_js().contains("invoke(\"copy_text_to_clipboard\", { text: record.remote_url })")
             && main_js().contains("syncUploadClipButton();")
             && main_js().contains("Connect Clipline Cloud before uploading.")
             && main_js().contains("function clipCloudVisibility(record)")
