@@ -168,7 +168,10 @@ async function shell(action, value) {
     case 'autostart': {
       const options = { name: 'Clipline', path: process.execPath, args: ['--autostart'] };
       if (value !== null) app.setLoginItemSettings({ ...options, openAtLogin: value });
-      return app.getLoginItemSettings(options).openAtLogin;
+      // openAtLogin only checks the AppUserModelID. launchItems is filtered
+      // by executable path and includes our shared, explicitly named Run entry.
+      return app.getLoginItemSettings(options).launchItems.some(item =>
+        item.scope === 'user' && item.name === options.name && item.enabled);
     }
     case 'elevate': {
       const args = `${app.isPackaged ? '' : `"${app.getAppPath()}" `}--wait-for-clipline=${process.pid}:`;
