@@ -3118,6 +3118,26 @@ fn timeline_view_window_maps_positions_and_pointer() {
 }
 
 #[test]
+fn playhead_repaints_only_when_a_difference_would_show() {
+    let mut ctx = player_core_context();
+    let mut delay = |current: &str, rate: &str, span: &str, pixel_ratio: u32| {
+        eval_json(&mut ctx, &format!(
+            "Math.round(PlayerCore.playheadPaintDelayMs({{current:{current},rate:{rate},width:1000,span:{span},pixelRatio:{pixel_ratio}}}))"
+        ))
+    };
+    // Short or zoomed-in views move fast: every 60 Hz frame, but no more.
+    assert_eq!(delay("1", "1", "9", 1), "12");
+    // A quarter pixel of a two-minute clip takes 30 ms, half that at 2x or 2x DPI.
+    assert_eq!(delay("1", "1", "120", 1), "30");
+    assert_eq!(delay("1", "2", "120", 1), "15");
+    assert_eq!(delay("1", "1", "120", 2), "15");
+    // The readout rounds, so it changes at x.x5 however slowly the playhead moves.
+    assert_eq!(delay("1", "1", "3600", 1), "50");
+    assert_eq!(delay("1.03", "1", "3600", 1), "20");
+    assert_eq!(delay("1", "2", "3600", 1), "25");
+}
+
+#[test]
 fn quick_trim_range_centers_on_playhead_and_clamps_to_clip() {
     let mut ctx = player_core_context();
 
@@ -3331,6 +3351,41 @@ fn timeline_drag_context() -> Context {
     let end = main[start..].find("document.addEventListener(\"keydown\", (ev) => {").unwrap() + start;
     ctx.eval(Source::from_bytes(&main[start..end])).unwrap();
     ctx
+}
+
+#[test]
+fn playhead_waits_between_paints_without_leaking_work_across_pause_or_combo_playback() {
+    let mut ctx = timeline_drag_context();
+    ctx.eval(Source::from_bytes(r#"
+        var {fmtTenths, percentForView} = PlayerCore;
+        var devicePixelRatio = 1, timers = new Map();
+        var setTimeout = cb => { timers.set(++frameId, cb); return frameId; };
+        var clearTimeout = id => timers.delete(id);
+        var flushTimers = () => {
+            const pending = [...timers.values()];
+            timers.clear();
+            for (const cb of pending) cb();
+        };
+        fields['time-readout'] = new Node();
+        fields['combo-toggle'] = {hidden: true};
+        fields['show-combo'] = {checked: true};
+        zoomSpan = 0;
+        video.playbackRate = 1;
+        video.paused = false;
+        startPlayheadLoop();
+        advance(16);
+        startPlayheadLoop();
+    "#)).unwrap();
+    let state = "[fields['time-readout'].textContent, timers.size, frames.size]";
+    assert_eq!(eval_json(&mut ctx, state), r#"["1:00.0 / 2:00.0",1,0]"#);
+    eval(&mut ctx, "video.currentTime = 61; flushTimers(); advance(50);");
+    assert_eq!(eval_json(&mut ctx, state), r#"["1:01.0 / 2:00.0",1,0]"#);
+    eval(&mut ctx, "video.paused = true; stopPlayheadLoop(); flushTimers();");
+    assert_eq!(eval_json(&mut ctx, state), r#"["1:01.0 / 2:00.0",0,0]"#);
+    eval(&mut ctx, "fields['combo-toggle'].hidden = false; video.paused = false; startPlayheadLoop(); advance(16);");
+    assert_eq!(eval_json(&mut ctx, state), r#"["1:01.0 / 2:00.0",0,1]"#);
+    eval(&mut ctx, "stopPlayheadLoop();");
+    assert_eq!(eval_json(&mut ctx, state), r#"["1:01.0 / 2:00.0",0,0]"#);
 }
 
 #[test]

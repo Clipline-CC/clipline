@@ -1,15 +1,15 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use tauri::{
-    AppHandle, Manager, Runtime,
-};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
+use global_hotkey::hotkey::HotKey as Shortcut;
 
-use crate::settings::{
-    is_global_shortcut_hotkey, parse_hotkey, AppSettings,
-};
+#[cfg(feature = "tauri-shell")]
+use tauri::Manager;
+#[cfg(feature = "tauri-shell")]
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use super::*;
+use crate::ipc::AppHandle;
+use crate::settings::{is_global_shortcut_hotkey, parse_hotkey, AppSettings};
 
 pub(crate) static HOTKEY_SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 static CAPTURE_REQUEST: AtomicU64 = AtomicU64::new(0);
@@ -31,7 +31,7 @@ fn is_current_capture_request(request: u64) -> bool {
 pub(crate) fn sync_global_hotkeys<E>(
     old: &[Shortcut],
     new: &[Shortcut],
-    is_registered: impl Fn(Shortcut) -> bool,
+    is_registered: impl Fn(Shortcut) -> Result<bool, E>,
     mut register: impl FnMut(Shortcut) -> Result<(), E>,
     mut unregister: impl FnMut(Shortcut) -> Result<(), E>,
 ) -> Result<Vec<String>, String>
@@ -40,52 +40,52 @@ where
 {
     let mut warnings = Vec::new();
     let mut added = Vec::new();
-    for shortcut in new {
-        if is_registered(*shortcut) {
-            continue;
-        }
-        match register(*shortcut) {
-            Ok(()) => added.push(*shortcut),
-            Err(e) if old.contains(shortcut) => {
-                warnings.push(format!("global save hotkey still unavailable: {e}"));
-            }
-            Err(e) => {
-                for shortcut in added {
-                    let _ = unregister(shortcut);
-                }
-                return Err(format!("register hotkey: {e}"));
-            }
-        }
-    }
     let mut removed = Vec::new();
-    for shortcut in old {
-        if new.contains(shortcut) || !is_registered(*shortcut) {
-            continue;
-        }
-        if let Err(e) = unregister(*shortcut) {
-            let mut rollback_errors = Vec::new();
-            for shortcut in removed.into_iter().rev() {
-                if let Err(rollback) = register(shortcut) {
-                    rollback_errors.push(format!("re-register {shortcut}: {rollback}"));
+    let registered = |shortcut| {
+        is_registered(shortcut).map_err(|e| format!("query hotkey {shortcut}: {e}"))
+    };
+    let result = (|| {
+        for &shortcut in new {
+            if registered(shortcut)? {
+                continue;
+            }
+            match register(shortcut) {
+                Ok(()) => added.push(shortcut),
+                Err(e) if old.contains(&shortcut) => {
+                    warnings.push(format!("global save hotkey still unavailable: {e}"));
                 }
+                Err(e) => return Err(format!("register hotkey: {e}")),
             }
-            for shortcut in added {
-                if let Err(rollback) = unregister(shortcut) {
-                    rollback_errors.push(format!("unregister {shortcut}: {rollback}"));
-                }
-            }
-            let mut message = format!("replace hotkey: {e}");
-            if !rollback_errors.is_empty() {
-                message.push_str(&format!(
-                    "; rollback incomplete: {}",
-                    rollback_errors.join(", ")
-                ));
-            }
-            return Err(message);
         }
-        removed.push(*shortcut);
-    }
-    Ok(warnings)
+        for &shortcut in old {
+            if new.contains(&shortcut) || !registered(shortcut)? {
+                continue;
+            }
+            unregister(shortcut).map_err(|e| format!("replace hotkey: {e}"))?;
+            removed.push(shortcut);
+        }
+        Ok(warnings)
+    })();
+    result.map_err(|mut message| {
+        let mut rollback_errors = Vec::new();
+        for shortcut in removed.into_iter().rev() {
+            if let Err(rollback) = register(shortcut) {
+                rollback_errors.push(format!("re-register {shortcut}: {rollback}"));
+            }
+        }
+        for shortcut in added {
+            if let Err(rollback) = unregister(shortcut) {
+                rollback_errors.push(format!("unregister {shortcut}: {rollback}"));
+            }
+        }
+        if !rollback_errors.is_empty() {
+            message.push_str(&format!(
+                "; rollback incomplete: {}",
+                rollback_errors.join(", ")
+            ));
+        }
+        message
+    })
 }
 
 pub(crate) fn parse_global_hotkey(raw: &str) -> Result<Option<Shortcut>, String> {
@@ -121,8 +121,8 @@ pub(crate) fn effective_global_hotkeys(
     }
 }
 
-fn apply_hotkey_capture_active<R: Runtime>(
-    app: &AppHandle<R>,
+fn apply_hotkey_capture_active(
+    app: &AppHandle,
     active: bool,
     request: u64,
 ) -> Result<(), String> {
@@ -139,6 +139,9 @@ fn apply_hotkey_capture_active<R: Runtime>(
         sync_global_hotkeys(
             &old,
             &new,
+            #[cfg(feature = "tauri-shell")]
+            |shortcut| Ok(shortcuts.is_registered(shortcut)),
+            #[cfg(not(feature = "tauri-shell"))]
             |shortcut| shortcuts.is_registered(shortcut),
             |shortcut| shortcuts.register(shortcut),
             |shortcut| shortcuts.unregister(shortcut),
@@ -165,10 +168,10 @@ pub(crate) fn commit_hotkey_capture_pause<T>(
     }
 }
 
-pub(crate) fn resume_hotkeys_after_ui_gone<R: Runtime>(app: &AppHandle<R>) {
+pub(crate) fn resume_hotkeys_after_ui_gone(app: &AppHandle) {
     let request = next_capture_request();
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         if let Err(error) = apply_hotkey_capture_active(&app, false, request) {
             tracing::warn!(event = "hotkey_capture_resume_failed", error = %error);
             log_diagnostic(format!("resume hotkeys after UI gone: {error}"));
@@ -176,13 +179,13 @@ pub(crate) fn resume_hotkeys_after_ui_gone<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
-#[tauri::command]
-pub(crate) async fn set_hotkey_capture_active<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub(crate) async fn set_hotkey_capture_active(
+    app: AppHandle,
     active: bool,
 ) -> Result<(), String> {
     let request = next_capture_request();
-    tauri::async_runtime::spawn_blocking(move || apply_hotkey_capture_active(&app, active, request))
+    crate::ipc::async_runtime::spawn_blocking(move || apply_hotkey_capture_active(&app, active, request))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -213,7 +216,7 @@ mod tests {
         let result = sync_global_hotkeys(
             &[old_shortcut],
             &[new_shortcut],
-            |_| false,
+            |_| Ok(false),
             |shortcut| {
                 registered.push(shortcut);
                 Ok::<_, &'static str>(())
@@ -276,7 +279,7 @@ mod tests {
         let result = sync_global_hotkeys(
             &[shortcut],
             &[shortcut],
-            |_| false,
+            |_| Ok(false),
             |shortcut| {
                 registered.push(shortcut);
                 Err::<(), _>("still owned by another app")
@@ -300,7 +303,7 @@ mod tests {
         let result = sync_global_hotkeys(
             &[primary],
             &[primary, secondary],
-            |shortcut| shortcut == primary,
+            |shortcut| Ok(shortcut == primary),
             |shortcut| {
                 registered.push(shortcut);
                 Ok::<_, &'static str>(())
@@ -325,7 +328,7 @@ mod tests {
         let result = sync_global_hotkeys(
             &[removed],
             &[secondary],
-            |shortcut| shortcut == removed,
+            |shortcut| Ok(shortcut == removed),
             |_| Ok::<_, &'static str>(()),
             |shortcut| {
                 unregistered.push(shortcut);
@@ -342,6 +345,27 @@ mod tests {
     }
 
     #[test]
+    fn registration_query_failure_rolls_back_new_shortcuts() {
+        let old = parse_hotkey("Alt+F10").unwrap();
+        let new = parse_hotkey("Ctrl+F8").unwrap();
+        let mut unregistered = Vec::new();
+        let error = sync_global_hotkeys(
+            &[old],
+            &[new],
+            |key| if key == old { Err("IPC disconnected") } else { Ok(false) },
+            |_| Ok(()),
+            |key| {
+                unregistered.push(key);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+
+        assert!(error.contains("IPC disconnected"));
+        assert_eq!(unregistered, [new]);
+    }
+
+    #[test]
     fn sync_global_hotkeys_restores_earlier_removals_when_a_later_one_fails() {
         let first = parse_hotkey("Alt+F10").unwrap();
         let second = parse_hotkey("Ctrl+F8").unwrap();
@@ -351,7 +375,7 @@ mod tests {
         let result = sync_global_hotkeys(
             &[first, second],
             &[],
-            |_| true,
+            |_| Ok(true),
             |shortcut| {
                 registered.push(shortcut);
                 Ok::<_, &'static str>(())
@@ -379,7 +403,7 @@ mod tests {
         let error = sync_global_hotkeys(
             &[first, second],
             &[],
-            |_| true,
+            |_| Ok(true),
             |_| Err::<(), _>("restore failed"),
             |shortcut| {
                 if shortcut == second {
@@ -405,7 +429,7 @@ mod tests {
         let result = sync_global_hotkeys(
             &[primary, secondary],
             &[primary],
-            |_| true,
+            |_| Ok(true),
             |shortcut| {
                 registered.push(shortcut);
                 Ok::<_, &'static str>(())

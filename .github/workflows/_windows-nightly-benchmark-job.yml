@@ -407,7 +407,7 @@ jobs:
             -Tag "nightly-v$version" `
             -Commit $env:BENCHMARK_COMMIT `
             -Repository $env:GITHUB_REPOSITORY `
-            -ReleaseDirectory dist `
+            -TauriBenchmark -ReleaseDirectory dist `
             -NotesPath $notes
 
       - name: Record package sizes

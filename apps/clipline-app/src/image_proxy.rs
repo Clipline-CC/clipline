@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{watch, Semaphore};
 
 pub(crate) const IMAGE_PROXY_SCHEME: &str = "clipline-img";
+#[cfg(feature = "tauri-shell")]
 pub(crate) const IMAGE_PROXY_ALLOW_ORIGIN: &str = "http://tauri.localhost";
 pub(crate) const IMAGE_CACHE_UPDATED_EVENT: &str = "image-cache-updated";
 
@@ -102,6 +103,18 @@ impl ProxyHttpResponse {
         }
     }
 
+    #[cfg(not(feature = "tauri-shell"))]
+    fn into_ipc_response(self) -> serde_json::Value {
+        use base64::Engine;
+        serde_json::json!({
+            "status": self.status,
+            "contentType": self.content_type,
+            "cacheControl": self.cache_control,
+            "body": base64::engine::general_purpose::STANDARD.encode(self.body),
+        })
+    }
+
+    #[cfg(feature = "tauri-shell")]
     pub(crate) fn into_tauri_http_response(self) -> tauri::http::Response<Vec<u8>> {
         // Unconditional `Access-Control-Allow-Origin: http://tauri.localhost`
         // with NO `Vary: Origin` so WebView2's HTTP cache does not split
@@ -120,6 +133,15 @@ impl ProxyHttpResponse {
                     .expect("fallback 500 response")
             })
     }
+}
+
+#[cfg(not(feature = "tauri-shell"))]
+pub(crate) async fn image_response(app: &crate::ipc::AppHandle, uri: &str) -> serde_json::Value {
+    let cache = app.state::<Arc<ImageProxyCache>>();
+    match parse_proxy_request("GET", uri) {
+        Ok(request) => cache.handle_request(request).await,
+        Err(status) => ProxyHttpResponse::error(status),
+    }.into_ipc_response()
 }
 
 /// Normalize and strictly validate a remote HTTPS image URL.
@@ -1142,8 +1164,8 @@ impl ImageProxyCache {
 
 /// Spawn non-blocking background prefetch for a clip's remote images and emit
 /// `image-cache-updated` if at least one new image was cached.
-pub(crate) fn spawn_prefetch_for_markers<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub(crate) fn spawn_prefetch_for_markers(
+    app: crate::ipc::AppHandle,
     cache: Arc<ImageProxyCache>,
     markers: &ClipMarkers,
 ) {
@@ -1151,9 +1173,10 @@ pub(crate) fn spawn_prefetch_for_markers<R: tauri::Runtime>(
     if urls.is_empty() {
         return;
     }
-    tauri::async_runtime::spawn(async move {
+    crate::ipc::async_runtime::spawn(async move {
         let cached = cache.prefetch_pairs(urls).await;
         if cached > 0 {
+            #[cfg(feature = "tauri-shell")]
             use tauri::Emitter as _;
             let _ = app.emit(IMAGE_CACHE_UPDATED_EVENT, cached);
         }
@@ -1191,8 +1214,8 @@ pub(crate) fn collect_remote_image_urls_for_enriched_osu_clips(
 }
 
 /// Spawn non-blocking background prefetch for completed osu! enrichment clips.
-pub(crate) fn spawn_prefetch_for_enriched_osu_clips<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub(crate) fn spawn_prefetch_for_enriched_osu_clips(
+    app: crate::ipc::AppHandle,
     cache: Arc<ImageProxyCache>,
     per_clip_plays: Vec<Vec<clipline_events::ClipPlay>>,
 ) {
@@ -1200,9 +1223,10 @@ pub(crate) fn spawn_prefetch_for_enriched_osu_clips<R: tauri::Runtime>(
     if urls.is_empty() {
         return;
     }
-    tauri::async_runtime::spawn(async move {
+    crate::ipc::async_runtime::spawn(async move {
         let cached = cache.prefetch_pairs(urls).await;
         if cached > 0 {
+            #[cfg(feature = "tauri-shell")]
             use tauri::Emitter as _;
             let _ = app.emit(IMAGE_CACHE_UPDATED_EVENT, cached);
         }
@@ -1212,8 +1236,8 @@ pub(crate) fn spawn_prefetch_for_enriched_osu_clips<R: tauri::Runtime>(
 /// Spawn non-blocking low-priority gallery backfill after library scan,
 /// emitting a single debounced `image-cache-updated` event when newly cached
 /// artwork arrives.
-pub(crate) fn spawn_gallery_backfill<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub(crate) fn spawn_gallery_backfill(
+    app: crate::ipc::AppHandle,
     cache: Arc<ImageProxyCache>,
     candidates: Vec<(String, String)>,
 ) {
@@ -1221,7 +1245,7 @@ pub(crate) fn spawn_gallery_backfill<R: tauri::Runtime>(
     if claimed.is_empty() {
         return;
     }
-    tauri::async_runtime::spawn(async move {
+    crate::ipc::async_runtime::spawn(async move {
         let mut total_cached = 0usize;
         let mut since_emit = 0usize;
         let mut last_emit = Instant::now();
@@ -1239,6 +1263,7 @@ pub(crate) fn spawn_gallery_backfill<R: tauri::Runtime>(
                     total_cached += 1;
                     since_emit += 1;
                     if since_emit >= 6 || last_emit.elapsed() >= Duration::from_millis(400) {
+                        #[cfg(feature = "tauri-shell")]
                         use tauri::Emitter as _;
                         let _ = app.emit(IMAGE_CACHE_UPDATED_EVENT, since_emit);
                         since_emit = 0;
@@ -1249,6 +1274,7 @@ pub(crate) fn spawn_gallery_backfill<R: tauri::Runtime>(
         }
         cache.release_backfill_pairs(&claimed);
         if since_emit > 0 || (total_cached > 0 && since_emit > 0) {
+            #[cfg(feature = "tauri-shell")]
             use tauri::Emitter as _;
             let _ = app.emit(IMAGE_CACHE_UPDATED_EVENT, since_emit);
         }
@@ -1759,21 +1785,35 @@ mod tests {
         assert_eq!(parse_proxy_request("GET", "clipline-img://localhost/img?scope=osu&mode=fetch&url=http%3A%2F%2Fclipline-img.localhost%2Fimg"), Err(400));
         assert_eq!(parse_proxy_request("GET", "clipline-img://localhost/img?scope=osu&mode=fetch&url=https%3A%2F%2F127.0.0.1%2Fa.png"), Err(400));
 
-        // Verify exact headers on 200 and error responses (unconditional ACAO, NO Vary: Origin!).
-        let ok_resp = ProxyHttpResponse::ok("image/png", vec![1, 2, 3]).into_tauri_http_response();
-        assert_eq!(ok_resp.status().as_u16(), 200);
-        assert_eq!(ok_resp.headers().get("Content-Type").unwrap(), "image/png");
-        assert_eq!(ok_resp.headers().get("Cache-Control").unwrap(), "private, max-age=86400");
-        assert_eq!(ok_resp.headers().get("X-Content-Type-Options").unwrap(), "nosniff");
-        assert_eq!(ok_resp.headers().get("Access-Control-Allow-Origin").unwrap(), "http://tauri.localhost");
-        assert!(ok_resp.headers().get("Vary").is_none(), "must NOT send Vary: Origin");
+        #[cfg(feature = "tauri-shell")]
+        {
+            // Verify exact headers on 200 and error responses (unconditional ACAO, NO Vary: Origin!).
+            let ok_resp = ProxyHttpResponse::ok("image/png", vec![1, 2, 3]).into_tauri_http_response();
+            assert_eq!(ok_resp.status().as_u16(), 200);
+            assert_eq!(ok_resp.headers().get("Content-Type").unwrap(), "image/png");
+            assert_eq!(ok_resp.headers().get("Cache-Control").unwrap(), "private, max-age=86400");
+            assert_eq!(ok_resp.headers().get("X-Content-Type-Options").unwrap(), "nosniff");
+            assert_eq!(ok_resp.headers().get("Access-Control-Allow-Origin").unwrap(), "http://tauri.localhost");
+            assert!(ok_resp.headers().get("Vary").is_none(), "must NOT send Vary: Origin");
 
-        let err_resp = ProxyHttpResponse::error(404).into_tauri_http_response();
-        assert_eq!(err_resp.status().as_u16(), 404);
-        assert_eq!(err_resp.headers().get("Cache-Control").unwrap(), "no-store");
-        assert_eq!(err_resp.headers().get("X-Content-Type-Options").unwrap(), "nosniff");
-        assert_eq!(err_resp.headers().get("Access-Control-Allow-Origin").unwrap(), "http://tauri.localhost");
-        assert!(err_resp.headers().get("Vary").is_none());
+            let err_resp = ProxyHttpResponse::error(404).into_tauri_http_response();
+            assert_eq!(err_resp.status().as_u16(), 404);
+            assert_eq!(err_resp.headers().get("Cache-Control").unwrap(), "no-store");
+            assert_eq!(err_resp.headers().get("X-Content-Type-Options").unwrap(), "nosniff");
+            assert_eq!(err_resp.headers().get("Access-Control-Allow-Origin").unwrap(), "http://tauri.localhost");
+            assert!(err_resp.headers().get("Vary").is_none());
+        }
+        #[cfg(not(feature = "tauri-shell"))]
+        {
+            let ok = ProxyHttpResponse::ok("image/png", vec![1, 2, 3]).into_ipc_response();
+            assert_eq!(ok["status"], 200);
+            assert_eq!(ok["contentType"], "image/png");
+            assert_eq!(ok["cacheControl"], "private, max-age=86400");
+            assert_eq!(ok["body"], "AQID");
+            let missing = ProxyHttpResponse::error(404).into_ipc_response();
+            assert_eq!(missing["status"], 404);
+            assert_eq!(missing["cacheControl"], "no-store");
+        }
     }
 
     #[tokio::test]

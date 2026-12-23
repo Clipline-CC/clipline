@@ -45,7 +45,7 @@ async fn check_record(
 
 // Only a terminal response may change local state. Never resume the original
 // command's visibility update, clipboard action or local cleanup.
-async fn check_pending<R: Runtime>(app: &AppHandle<R>) -> bool {
+async fn check_pending(app: &AppHandle) -> bool {
     let state = app.state::<RuntimeState>();
     let cloud = state.settings().cloud;
     if !cloud.connected() || !cloud.uploads.values().any(needs_check) {
@@ -88,8 +88,8 @@ async fn check_pending<R: Runtime>(app: &AppHandle<R>) -> bool {
     retry
 }
 
-pub(crate) fn spawn_pending_upload_checks<R: Runtime>(app: AppHandle<R>) {
-    tauri::async_runtime::spawn(async move {
+pub(crate) fn spawn_pending_upload_checks(app: AppHandle) {
+    crate::ipc::async_runtime::spawn(async move {
         let mut delay = FIRST_CHECK;
         loop {
             if check_pending(&app).await {

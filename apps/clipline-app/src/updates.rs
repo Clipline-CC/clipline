@@ -3,8 +3,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(feature = "tauri-shell", test))]
 pub const NIGHTLY_UPDATE_ENDPOINT: &str =
     "https://github.com/Clipline-CC/clipline/releases/download/nightly/latest.json";
+#[cfg(any(feature = "tauri-shell", test))]
 pub const STABLE_UPDATE_ENDPOINT: &str =
     "https://github.com/Clipline-CC/clipline/releases/latest/download/latest.json";
 
@@ -12,8 +14,10 @@ pub const STABLE_UPDATE_ENDPOINT: &str =
 // Evergreen runtime system-wide. They must update into the standalone
 // installer: the regular one would run the WebView2 bootstrapper on a machine
 // whose owner chose not to have WebView2 installed.
+#[cfg(any(feature = "tauri-shell", test))]
 pub const NIGHTLY_STANDALONE_UPDATE_ENDPOINT: &str =
     "https://github.com/Clipline-CC/clipline/releases/download/nightly/latest-standalone.json";
+#[cfg(any(feature = "tauri-shell", test))]
 pub const STABLE_STANDALONE_UPDATE_ENDPOINT: &str =
     "https://github.com/Clipline-CC/clipline/releases/latest/download/latest-standalone.json";
 
@@ -50,6 +54,15 @@ impl UpdateChannel {
         }
     }
 
+    #[cfg(feature = "electron")]
+    pub fn electron_endpoint(self) -> &'static str {
+        match self {
+            Self::Stable => "https://github.com/Clipline-CC/clipline/releases/latest/download/latest-electron.json",
+            Self::Nightly => "https://github.com/Clipline-CC/clipline/releases/download/nightly/latest-electron.json",
+        }
+    }
+
+    #[cfg(any(feature = "tauri-shell", test))]
     /// `standalone` is whether this build bundles a fixed WebView2 runtime
     /// (derived from the Tauri config baked into the binary, so an installed
     /// app keeps its variant across updates).

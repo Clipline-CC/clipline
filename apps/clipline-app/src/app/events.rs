@@ -1,12 +1,11 @@
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
-use tauri::{
-    AppHandle, Emitter, Manager, Runtime, WindowEvent,
-};
-
+#[cfg(feature = "tauri-shell")]
+use tauri::{Emitter, Manager, WindowEvent};
 
 use crate::games::DetectedGame;
+use crate::ipc::{async_runtime, AppHandle};
 use crate::service::Event;
 use crate::settings::GameRecordingMode;
 use crate::webview_args::{should_trim_on_transition, should_trim_process_memory};
@@ -87,10 +86,12 @@ impl GameDetectionEvent {
     }
 }
 
+#[cfg(feature = "tauri-shell")]
 pub(crate) fn should_log_window_event(event: &WindowEvent) -> bool {
     !matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
 }
 
+#[cfg(feature = "tauri-shell")]
 pub(crate) fn should_reconcile_native_window_event(event: &WindowEvent) -> bool {
     matches!(event, WindowEvent::Focused(_) | WindowEvent::Resized(_))
 }
@@ -133,7 +134,8 @@ impl RuntimeState {
 
 // Tray-only capture has no webview. Keep WinRT on the UI thread and never
 // open a window over the game.
-fn notify_background<R: Runtime>(handle: &AppHandle<R>, title: &'static str, message: String) {
+#[cfg(feature = "tauri-shell")]
+fn notify_background(handle: &AppHandle, title: &'static str, message: String) {
     let app = handle.clone();
     if let Err(error) = handle.run_on_main_thread(move || {
         if app.get_webview_window(MAIN_WINDOW_LABEL)
@@ -151,7 +153,16 @@ fn notify_background<R: Runtime>(handle: &AppHandle<R>, title: &'static str, mes
     }
 }
 
-pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<Event>, generation: u64) {
+#[cfg(not(feature = "tauri-shell"))]
+fn notify_background(handle: &AppHandle, title: &'static str, message: String) {
+    // Electron checks focus in the main process before showing a notification.
+    let alert = serde_json::json!({"title": title, "message": message});
+    if let Err(error) = handle.shell("notify", alert) {
+        tracing::warn!(event = "encoder_notification_dispatch_failed", %error);
+    }
+}
+
+pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generation: u64) {
     std::thread::spawn(move || {
         let mut was_recording = false;
         for event in event_rx {
@@ -229,7 +240,7 @@ pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<E
                 {
                     let prefetch_app = handle.clone();
                     let clip_path = std::path::PathBuf::from(path);
-                    tauri::async_runtime::spawn_blocking(move || {
+                    async_runtime::spawn_blocking(move || {
                         if let Some(markers) = crate::util::read_markers_or_audio_fallback(&clip_path) {
                             crate::image_proxy::spawn_prefetch_for_markers(
                                 prefetch_app,
@@ -276,7 +287,7 @@ pub(crate) fn pump_events<R: Runtime>(handle: AppHandle<R>, event_rx: Receiver<E
                         let media_root = handle
                             .state::<crate::library::StorageSettings>()
                             .media_dir();
-                        tauri::async_runtime::spawn(async move {
+                        async_runtime::spawn(async move {
                             if let Err(e) =
                                 crate::osu_api::retry_pending_enrichment(&app, media_root).await
                             {
@@ -462,6 +473,7 @@ mod tests {
         assert!(!unknown_clipline.elevated_hotkeys_blocked);
     }
 
+    #[cfg(feature = "tauri-shell")]
     #[test]
     fn diagnostic_window_event_filter_drops_move_and_resize_noise() {
         assert!(!should_log_window_event(&WindowEvent::Moved(

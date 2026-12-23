@@ -1,5 +1,7 @@
 //! Local HUD cast analysis: on-demand preview, export, checkpoints and background worker.
 use super::*;
+#[cfg(feature = "tauri-shell")]
+use tauri::Emitter;
 use crate::league_combo::hud::{Analysis, Detector, Profile, BLOCK, FPS, FRAME_BYTES};
 use crate::owned_file::sha256_hex;
 use clipline_events::LeagueInput;
@@ -7,8 +9,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use tauri::Emitter;
-
 // HUD continuity and summoner timer detection affect every champion.
 const VERSION: u32 = 3;
 const CACHE_BLOCKS: usize = 64;
@@ -77,13 +77,13 @@ impl ComboJobs {
     }
 }
 
-#[tauri::command]
-pub(crate) fn combo_analysis_status(jobs: tauri::State<'_, ComboJobs>) -> Option<ComboProgress> { jobs.lock().progress.clone() }
+#[crate::ipc::command]
+pub(crate) fn combo_analysis_status(jobs: crate::ipc::State<'_, ComboJobs>) -> Option<ComboProgress> { jobs.lock().progress.clone() }
 
-#[tauri::command]
-pub async fn league_casts(path: String, block: u32, settings: tauri::State<'_, StorageSettings>) -> Result<Analysis, String> {
+#[crate::ipc::command]
+pub async fn league_casts(path: String, block: u32, settings: crate::ipc::State<'_, StorageSettings>) -> Result<Analysis, String> {
     let media_dir = settings.media_dir();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let clip = validate_clip_path_in_root(&clips_dir(&media_dir)?, &path)?;
         let (inputs, champion) = read_inputs(&clip)?;
         let profile = Profile::champion(&champion);
@@ -175,9 +175,21 @@ fn trim_casts(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f6
 #[derive(Clone, PartialEq, Serialize)]
 pub(super) struct VideoStamp { pub(super) size: u64, modified: std::time::SystemTime, created: Option<std::time::SystemTime> }
 
-pub(super) fn stamp(path: &Path) -> Option<VideoStamp> {
-    let m = std::fs::metadata(path).ok()?;
+pub(super) fn stamp_of(m: &std::fs::Metadata) -> Option<VideoStamp> {
     Some(VideoStamp { size: m.len(), modified: m.modified().ok()?, created: m.created().ok() })
+}
+
+pub(super) fn stamp(path: &Path) -> Option<VideoStamp> {
+    match crate::windows::plain_file(path) {
+        Ok(Some(file)) => {
+            return Some(VideoStamp {
+                size: file.size, modified: file.modified, created: Some(file.created),
+            })
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        _ => {}
+    }
+    stamp_of(&std::fs::metadata(path).ok()?)
 }
 
 #[derive(Clone, Copy)]
@@ -560,8 +572,8 @@ impl Completed {
     }
 }
 
-pub(crate) fn queue_combo_analysis<'a, R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn queue_combo_analysis<'a>(
+    app: &AppHandle,
     paths: impl IntoIterator<Item = &'a str>,
     priority: bool,
 ) {
@@ -582,8 +594,8 @@ pub(crate) fn queue_combo_analysis<'a, R: Runtime>(
     start_worker(app, &mut q);
 }
 
-#[tauri::command]
-pub(crate) async fn update_combo_analysis<R: Runtime>(app: AppHandle<R>, path: String) -> Result<ComboBlocks, String> {
+#[crate::ipc::command]
+pub(crate) async fn update_combo_analysis(app: AppHandle, path: String) -> Result<ComboBlocks, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     {
         let jobs = app.state::<ComboJobs>();
@@ -601,7 +613,7 @@ pub(crate) async fn update_combo_analysis<R: Runtime>(app: AppHandle<R>, path: S
     rx.await.map_err(|_| "Combo update interrupted.".to_string())?
 }
 
-fn start_worker<R: Runtime>(app: &AppHandle<R>, q: &mut Queue) {
+fn start_worker(app: &AppHandle, q: &mut Queue) {
     if q.running || q.pending.is_empty() {
         return;
     }
@@ -632,7 +644,7 @@ fn start_worker<R: Runtime>(app: &AppHandle<R>, q: &mut Queue) {
     }
 }
 
-fn analyze_clip<R: Runtime>(app: &AppHandle<R>, jobs: &ComboJobs, path: &str, update: bool) -> Result<ComboBlocks, String> {
+fn analyze_clip(app: &AppHandle, jobs: &ComboJobs, path: &str, update: bool) -> Result<ComboBlocks, String> {
     let storage = app.state::<StorageSettings>();
     let media = storage.media_dir();
     let clip = validate_clip_path(&media, path)?;

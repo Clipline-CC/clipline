@@ -5,7 +5,9 @@ use clipline_plugin_protocol::{
     CanonicalLogFileTail, CanonicalLoopbackHttpPush, CanonicalTelemetry,
 };
 use serde::Serialize;
-use tauri::{Manager, State, WebviewWindow};
+use crate::ipc::{State, WebviewWindow};
+#[cfg(feature = "tauri-shell")]
+use tauri::Manager;
 
 use super::{RuntimeInner, RuntimeState};
 use crate::game_plugins;
@@ -99,7 +101,7 @@ fn connection_status(
     })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(super) fn plugin_connection_status(
     state: State<'_, RuntimeState>,
     producer_id: String,
@@ -108,7 +110,7 @@ pub(super) fn plugin_connection_status(
     connection_status(&inner, &producer_id)
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(super) async fn plugin_connection_copy_token(
     window: WebviewWindow,
     producer_id: String,
@@ -128,7 +130,7 @@ pub(super) async fn plugin_connection_copy_token(
     crate::library::copy_text_to_clipboard(token, window).await
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(super) fn plugin_connection_rotate_token(
     state: State<'_, RuntimeState>,
     producer_id: String,
@@ -142,7 +144,7 @@ pub(super) fn plugin_connection_rotate_token(
     connection_status(&inner, &producer_id)
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(super) fn plugin_connection_rebind(
     state: State<'_, RuntimeState>,
     producer_id: String,
@@ -195,8 +197,8 @@ fn log_spec(producer: &str) -> Result<CanonicalLogFileTail, String> {
     }
 }
 
-fn detected_logs(app: &tauri::AppHandle, spec: &CanonicalLogFileTail) -> Vec<LogSourceCandidateDto> {
-    log_discovery::discover(&spec.known_locations, app.path().document_dir().ok())
+fn detected_logs(spec: &CanonicalLogFileTail) -> Vec<LogSourceCandidateDto> {
+    log_discovery::discover(&spec.known_locations, dirs::document_dir())
         .into_iter()
         .filter_map(|candidate| {
             let path = candidate.path.into_os_string().into_string().ok()?;
@@ -208,9 +210,9 @@ fn detected_logs(app: &tauri::AppHandle, spec: &CanonicalLogFileTail) -> Vec<Log
         .collect()
 }
 
-fn log_source_status(app: &tauri::AppHandle, producer: &str) -> Result<LogSourceStatus, String> {
+fn log_source_status(app: &crate::ipc::AppHandle, producer: &str) -> Result<LogSourceStatus, String> {
     let spec = log_spec(producer)?;
-    let candidates = detected_logs(app, &spec);
+    let candidates = detected_logs(&spec);
     let state = app.state::<RuntimeState>();
     let inner = state.0.lock().map_err(|_| "runtime state lock poisoned")?;
     Ok(LogSourceStatus {
@@ -233,7 +235,7 @@ enum LogPathChange {
 }
 
 fn change_log_source(
-    app: &tauri::AppHandle,
+    app: &crate::ipc::AppHandle,
     producer: &str,
     change: LogPathChange,
 ) -> Result<LogSourceStatus, String> {
@@ -242,7 +244,7 @@ fn change_log_source(
         let spec = log_spec(producer)?;
         let path = match change {
             LogPathChange::Detect(candidate) => {
-                if !detected_logs(app, &spec)
+                if !detected_logs(&spec)
                     .iter()
                     .any(|item| item.path == candidate)
                 {
@@ -291,36 +293,36 @@ fn change_log_source(
     log_source_status(app, producer)
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(super) async fn plugin_log_source_status(
-    app: tauri::AppHandle,
+    app: crate::ipc::AppHandle,
     producer_id: String,
 ) -> Result<LogSourceStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || log_source_status(&app, &producer_id))
+    crate::ipc::async_runtime::spawn_blocking(move || log_source_status(&app, &producer_id))
         .await
         .map_err(|error| error.to_string())?
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(super) async fn plugin_log_source_confirm(
-    app: tauri::AppHandle,
+    app: crate::ipc::AppHandle,
     producer_id: String,
     path: String,
 ) -> Result<LogSourceStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         change_log_source(&app, &producer_id, LogPathChange::Detect(path))
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(super) async fn plugin_log_source_browse(
-    app: tauri::AppHandle,
+    app: crate::ipc::AppHandle,
     producer_id: String,
     folder: bool,
 ) -> Result<Option<LogSourceStatus>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         log_spec(&producer_id)?;
         let dialog = rfd::FileDialog::new();
         let selected = if folder {
@@ -336,12 +338,12 @@ pub(super) async fn plugin_log_source_browse(
     .map_err(|error| error.to_string())?
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(super) async fn plugin_log_source_clear(
-    app: tauri::AppHandle,
+    app: crate::ipc::AppHandle,
     producer_id: String,
 ) -> Result<LogSourceStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         change_log_source(&app, &producer_id, LogPathChange::Clear)
     })
     .await

@@ -4,6 +4,16 @@ version = "1.1.8"
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["tauri-shell"]
+tauri-shell = [
+    "dep:tauri", "dep:tauri-runtime", "dep:tauri-build", "dep:webview2-com",
+    "dep:tauri-plugin-autostart", "dep:tauri-plugin-global-shortcut",
+    "dep:tauri-plugin-single-instance", "dep:tauri-plugin-updater",
+    "windows/Data_Xml_Dom", "windows/UI_Notifications",
+]
+electron = ["dep:clipline-ipc", "dep:minisign-verify", "dep:semver"]
+
 # Platform-neutral: time_format is compiled and tested on every CI OS.
 [dependencies]
 jiff = "1"
@@ -30,27 +40,30 @@ serde_json = { workspace = true }
 sha2 = "0.11"
 tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
 tokio-util = { version = "0.7", features = ["io", "rt"] }
+clipline-ipc = { path = "../../crates/clipline-ipc", optional = true }
+global-hotkey = "0.8"
+dirs = "6"
+minisign-verify = { version = "0.2.5", optional = true }
+semver = { version = "1", optional = true }
 # Pinned to 2.11.x, not open 2.x: `app.rs` reaches through `PlatformWebview`
 # into `ICoreWebView2Controller`, so Tauri's COM types must stay aligned with
 # the webview2-com pin below. A routine minor bump could silently change them.
-tauri = { version = "~2.11", features = ["tray-icon", "protocol-asset"] }
-tauri-runtime = "~2.11"
-tauri-plugin-autostart = "2"
-tauri-plugin-global-shortcut = "2"
-tauri-plugin-single-instance = "2"
+tauri = { version = "~2.11", optional = true, features = ["tray-icon", "protocol-asset"] }
+tauri-runtime = { version = "~2.11", optional = true }
+tauri-plugin-autostart = { version = "2", optional = true }
+tauri-plugin-global-shortcut = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
 # Without the default `zip` feature: Clipline ships the NSIS setup.exe, never a
 # zip-wrapped update, and that feature pulls zip 4 (RUSTSEC-2026-0367..0369).
-tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
+tauri-plugin-updater = { version = "2", optional = true, default-features = false, features = ["rustls-tls"] }
 # Pinned to the version Tauri 2.11 already resolves, so `PlatformWebview::controller`
 # hands back the same `ICoreWebView2Controller` type and no second COM binding
 # enters the dependency tree.
-webview2-com = "0.38"
+webview2-com = { version = "0.38", optional = true }
 # Must match the windows-core that webview2-com-sys 0.38 resolves (0.61), or
 # `Interface::cast` is called against a different COM type system.
 windows-core = "0.61"
 windows = { version = "0.61", features = [
-    "Data_Xml_Dom",
-    "UI_Notifications",
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_UI_Shell",
@@ -89,7 +102,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", optional = true }
 
 [dev-dependencies]
 clipline-lol = { path = "../../crates/clipline-lol" }

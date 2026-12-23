@@ -22,6 +22,7 @@ fn main() {
     println!("cargo:rustc-env=CLIPLINE_DEFAULT_UPDATE_CHANNEL={default_channel}");
 
     // The Tauri context only exists for Windows builds (see Cargo.toml).
+    #[cfg(feature = "tauri-shell")]
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         tauri_build::build();
     }

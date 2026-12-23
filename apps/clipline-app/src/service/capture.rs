@@ -57,6 +57,15 @@ impl LiveBackend {
         }
     }
 
+    pub(super) fn set_recording_fps(&mut self, fps: u32) {
+        match self {
+            Self::Wgc(cap) => cap.set_recording_fps(fps),
+            Self::WgcWithOverlay(cap) => cap.set_recording_fps(fps),
+            Self::FullscreenFallback(cap) => cap.set_recording_fps(fps),
+            Self::Dxgi(_) => {}
+        }
+    }
+
     pub(super) fn diagnostic_label(&self) -> Box<dyn Fn() -> &'static str> {
         match self {
             Self::Wgc(_) => Box::new(|| "windows_graphics_capture"),

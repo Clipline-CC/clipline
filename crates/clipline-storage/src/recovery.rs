@@ -5,6 +5,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::checked::CheckedMp4s;
 use crate::empty_sessions::{
     remove_emptied_session_dir_after_clip_in_root, sweep_emptied_session_dirs,
 };
@@ -47,8 +48,10 @@ pub enum RecordingFinalization {
 /// interrupted recording in place; each owned `.recording` goes through it
 /// before being published under its final name, and owned `.mp4` files go
 /// through it so recordings earlier builds published unfinished get repaired.
+/// `checked` skips `.mp4` files an earlier run found complete.
 pub fn recover_recording_files(
     dir: &Path,
+    checked: &mut CheckedMp4s,
     mut finalize: impl FnMut(&Path) -> io::Result<RecordingFinalization>,
 ) -> io::Result<RecordingRecoveryReport> {
     let mut report = RecordingRecoveryReport {
@@ -69,14 +72,18 @@ pub fn recover_recording_files(
             if !meta.is_file()
                 || is_cloud_placeholder(&meta)
                 || meta.file_type().is_symlink()
-                || !is_managed_clip_with(&path, has_ownership_sidecar)
             {
+                continue;
+            }
+            let key = if recording { None } else { CheckedMp4s::key(&path, &meta) };
+            if checked.reuse(key) || !is_managed_clip_with(&path, has_ownership_sidecar) {
                 continue;
             }
             if !recording {
                 match finalize(&path) {
                     Ok(RecordingFinalization::Finalized) => report.repaired.push(path),
-                    Ok(_) => {}
+                    Ok(RecordingFinalization::Unchanged) => checked.insert(key),
+                    Ok(RecordingFinalization::NoMedia) => {}
                     Err(error) => report.unfinalized.push((path, error.to_string())),
                 }
                 continue;
@@ -265,7 +272,7 @@ fn recover_recording_files_renames_non_empty_and_deletes_empty() {
     mark_owned(&recording);
     mark_owned(&empty);
 
-    let report = recover_recording_files(dir.path(), finalize_with_mp4).unwrap();
+    let report = recover_recording_files(dir.path(), &mut CheckedMp4s::default(), finalize_with_mp4).unwrap();
 
     assert_eq!(report.deleted_empty, 1);
     assert!(!recording.exists());
@@ -287,7 +294,7 @@ fn recovery_ignores_unmarked_recording_files() {
     let owned = dir.write("2026-07-18 12-00/session_1.mp4.recording", 10);
     dir.write("2026-07-18 12-00/session_1.clipline.json", 2);
 
-    let report = recover_recording_files(dir.path(), finalize_with_mp4).unwrap();
+    let report = recover_recording_files(dir.path(), &mut CheckedMp4s::default(), finalize_with_mp4).unwrap();
 
         assert!(unrelated.exists());
         assert!(!owned.exists());
@@ -305,7 +312,7 @@ fn recovery_ignores_unmarked_recording_files() {
         let dir = TestDir::new("clipline-storage", "recovery-marker-order");
         let recording = dir.write("clip_1234567890.mp4.recording", 20);
         let marker = clip_ownership_marker_path(&recording).unwrap();
-        let report = recover_recording_files(dir.path(), |path| {
+        let report = recover_recording_files(dir.path(), &mut CheckedMp4s::default(), |path| {
             assert_eq!(path, recording);
             assert!(!marker.exists());
             Err(io::Error::other("finalize failed"))
@@ -321,7 +328,7 @@ fn recovery_adopts_unmarked_legacy_clipline_recording() {
     let dir = TestDir::new("clipline-storage", "legacy-recording-recovery");
     let recording = dir.write("2026-07-20 01-31/session_1784525638.mp4.recording", 10);
 
-    let report = recover_recording_files(dir.path(), finalize_with_mp4).unwrap();
+    let report = recover_recording_files(dir.path(), &mut CheckedMp4s::default(), finalize_with_mp4).unwrap();
 
     let recovered = dir.path().join("2026-07-20 01-31/session_1784525638.mp4");
     assert!(!recording.exists());
@@ -336,7 +343,7 @@ fn recovery_handles_mixed_case_recording_suffixes() {
     let recording = dir.write("Session.MP4.RECORDING", 10);
     dir.write("Session.clipline.json", 2);
 
-    let report = recover_recording_files(dir.path(), finalize_with_mp4).unwrap();
+    let report = recover_recording_files(dir.path(), &mut CheckedMp4s::default(), finalize_with_mp4).unwrap();
 
     assert!(!recording.exists());
     assert_eq!(report.recovered, vec![dir.path().join("Session.MP4")]);
@@ -350,13 +357,53 @@ fn recovery_moves_ownership_marker_to_a_unique_destination() {
     mark_owned(&recording);
     dir.write("session.mp4", 5);
 
-    let report = recover_recording_files(dir.path(), finalize_with_mp4).unwrap();
+    let report = recover_recording_files(dir.path(), &mut CheckedMp4s::default(), finalize_with_mp4).unwrap();
 
     let recovered = dir.path().join("session_recovered.mp4");
     assert_eq!(report.recovered, vec![recovered.clone()]);
     assert!(recovered.exists());
     assert!(recovered.with_extension("clipline.json").exists());
     assert!(!dir.path().join("session.clipline.json").exists());
+}
+
+#[test]
+fn a_later_run_checks_only_new_changed_and_failed_mp4s() {
+    let dir = TestDir::new("clipline-storage", "checked-mp4s");
+    let state = dir.path().join("state/checked.bin");
+    let media = dir.path().join("media");
+    let clip = |name: &str, bytes: usize| write_owned(&dir, &format!("media/session/{name}"), bytes);
+    let run = || {
+        let mut checked = CheckedMp4s::load(&state);
+        let mut seen = Vec::new();
+        recover_recording_files(&media, &mut checked, |path| {
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            let failed = name == "bad.mp4";
+            seen.push(name);
+            if failed { Err(io::Error::other("in use")) } else { Ok(RecordingFinalization::Unchanged) }
+        })
+        .unwrap();
+        checked.save(&state).unwrap();
+        seen.sort();
+        seen
+    };
+    clip("a.mp4", 10);
+    clip("b.mp4", 10);
+    clip("bad.mp4", 10);
+    assert_eq!(run(), ["a.mp4", "b.mp4", "bad.mp4"]);
+    assert_eq!(run(), ["bad.mp4"], "a failure is retried, finished clips are not");
+
+    clip("b.mp4", 11);
+    clip("new.mp4", 10);
+    assert_eq!(run(), ["b.mp4", "bad.mp4", "new.mp4"]);
+    // A recording from a crash is never skipped, whatever its history.
+    clip("a.mp4.recording", 10);
+    assert_eq!(run(), ["a.mp4.recording", "bad.mp4"]);
+
+    std::fs::write(&state, b"damaged").unwrap();
+    let checked = run();
+    for name in ["a_recovered.mp4", "b.mp4", "bad.mp4", "new.mp4"] {
+        assert!(checked.iter().any(|item| item == name), "not rechecked: {name}");
+    }
 }
 
 /// The finalizer the app supplies.
@@ -414,7 +461,7 @@ fn recovery_finalizes_interrupted_recordings_before_renaming_them() {
     );
     mark_owned(&recording);
 
-    let report = recover_recording_files(dir.path(), finalize_with_mp4).unwrap();
+    let report = recover_recording_files(dir.path(), &mut CheckedMp4s::default(), finalize_with_mp4).unwrap();
 
     let recovered = dir.path().join("2026-09-30 18-02/session_1.mp4");
     assert_eq!(report.recovered, vec![recovered.clone()]);
@@ -428,7 +475,7 @@ fn recovery_deletes_interrupted_recordings_that_hold_no_media() {
     let recording = write_bytes(&dir, "session_1.mp4.recording", &hybrid_recording(0, false));
     mark_owned(&recording);
 
-    let report = recover_recording_files(dir.path(), finalize_with_mp4).unwrap();
+    let report = recover_recording_files(dir.path(), &mut CheckedMp4s::default(), finalize_with_mp4).unwrap();
 
     assert_eq!(report.deleted_empty, 1);
     assert!(report.recovered.is_empty());
@@ -444,7 +491,7 @@ fn recovery_repairs_owned_mp4s_that_older_builds_left_unfinalized() {
     mark_owned(&finalized);
     let foreign = write_bytes(&dir, "foreign.mp4", &hybrid_recording(3, false));
 
-    let report = recover_recording_files(dir.path(), finalize_with_mp4).unwrap();
+    let report = recover_recording_files(dir.path(), &mut CheckedMp4s::default(), finalize_with_mp4).unwrap();
 
     assert_eq!(report.repaired, vec![unfinalized.clone()]);
     assert!(fs::read(&unfinalized).unwrap() == hybrid_recording(3, true));
@@ -473,7 +520,7 @@ fn recovery_keeps_and_reports_recordings_it_cannot_finalize() {
     let healthy_mp4 = write_bytes(&dir, "session_4.mp4", &hybrid_recording(2, false));
     mark_owned(&healthy_mp4);
 
-    let report = recover_recording_files(dir.path(), finalize_with_mp4).unwrap();
+    let report = recover_recording_files(dir.path(), &mut CheckedMp4s::default(), finalize_with_mp4).unwrap();
 
     let healthy_recovered = dir.path().join("session_3.mp4");
     assert_eq!(report.recovered, vec![healthy_recovered.clone()]);
@@ -494,7 +541,7 @@ fn recovery_publishes_a_recording_finalized_just_before_a_crash() {
     let recording = write_bytes(&dir, "session_1.mp4.recording", &hybrid_recording(2, true));
     mark_owned(&recording);
 
-    let report = recover_recording_files(dir.path(), finalize_with_mp4).unwrap();
+    let report = recover_recording_files(dir.path(), &mut CheckedMp4s::default(), finalize_with_mp4).unwrap();
 
     let recovered = dir.path().join("session_1.mp4");
     assert_eq!(report.recovered, vec![recovered.clone()]);

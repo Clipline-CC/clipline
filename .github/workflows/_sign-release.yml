@@ -94,6 +94,29 @@ jobs:
         shell: pwsh
         run: az logout
 
+      - name: Authenticate for Electron installer
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign Clipline Electron installer
+        shell: pwsh
+        env:
+          ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+        run: |
+          $installer = "dist/Clipline_$($env:RELEASE_VERSION)_x64-electron-setup.exe"
+          Copy-Item -LiteralPath unsigned/electron-setup.exe -Destination $installer
+          .\scripts\sign-authenticode.ps1 $installer
+
+      - name: Log out after Electron installer
+        if: always()
+        shell: pwsh
+        run: az logout
+
       - name: Verify Authenticode signatures and extracted payloads
         shell: pwsh
         run: .\scripts\verify-release-bundle.ps1
@@ -107,9 +130,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) { throw 'Protected signing key is missing.' }
           $base = "Clipline_$($env:RELEASE_VERSION)_x64"
-          $names = @("$base-setup.exe", "$base-standalone-setup.exe")
+          $names = @("$base-setup.exe", "$base-standalone-setup.exe", "$base-electron-setup.exe")
           $actual = @(Get-ChildItem -LiteralPath dist -Force)
-          if ($actual.Count -ne 2 -or @($actual | Where-Object { $_.PSIsContainer -or !$_.Length }).Count -or
+          if ($actual.Count -ne $names.Count -or @($actual | Where-Object { $_.PSIsContainer -or !$_.Length }).Count -or
               (Compare-Object $names @($actual.Name) -CaseSensitive)) { throw 'Unexpected updater inputs.' }
           foreach ($name in $names) {
             $installer = "dist/$name"
@@ -118,7 +141,7 @@ jobs:
             if (!(Get-Content "$installer.sig" -Raw).Trim()) { throw 'Empty updater signature.' }
           }
 
-      - name: Prepare seven release assets
+      - name: Prepare ten release assets
         shell: pwsh
         run: |
           .\scripts\prepare-nightly-assets.ps1 -Channel $env:RELEASE_CHANNEL `
@@ -139,7 +162,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       matrix:
-        variant: [regular, standalone]
+        variant: [regular, standalone, electron]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -150,6 +173,10 @@ jobs:
         with:
           name: clipline-${{ inputs.channel }}-${{ github.sha }}
           path: dist
+
+      - name: Verify updater manifest against installer and embedded public key
+        shell: pwsh
+        run: .\scripts\verify-release-update.ps1 -Channel ${{ inputs.channel }} -Variant ${{ matrix.variant }}
 
       - name: Check installed application, worker and uninstaller
         shell: pwsh

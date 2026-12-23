@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError, TryLockError};
 
 use serde::Serialize;
+#[cfg(feature = "tauri-shell")]
 use tauri::{Emitter, Manager};
 
 use crate::ffmpeg_runtime::{
@@ -123,7 +124,7 @@ pub(crate) fn sweep_staging_if_idle(staging: &Path) -> io::Result<()> {
 }
 
 fn emit_install_progress(
-    app: &tauri::AppHandle,
+    app: &crate::ipc::AppHandle,
     controller: &FfmpegInstallController,
     state: FfmpegInstallState,
 ) {
@@ -139,9 +140,9 @@ fn local_app_data_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "LOCALAPPDATA is not set".to_string())
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn ffmpeg_runtime_status(
-    controller: tauri::State<'_, FfmpegInstallController>,
+    controller: crate::ipc::State<'_, FfmpegInstallController>,
 ) -> Result<FfmpegInstallSnapshot, String> {
     if let Some(progress) = controller.progress() {
         return Ok(progress);
@@ -150,10 +151,10 @@ pub async fn ffmpeg_runtime_status(
     Ok(controller.progress().unwrap_or(snap))
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn cancel_ffmpeg_runtime_install(
-    app: tauri::AppHandle,
-    controller: tauri::State<'_, FfmpegInstallController>,
+    app: crate::ipc::AppHandle,
+    controller: crate::ipc::State<'_, FfmpegInstallController>,
 ) -> Result<FfmpegInstallSnapshot, String> {
     controller.request_cancel();
     let snap = ffmpeg_runtime_status(controller).await?;
@@ -161,10 +162,10 @@ pub async fn cancel_ffmpeg_runtime_install(
     Ok(snap)
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn ensure_ffmpeg_runtime(
-    app: tauri::AppHandle,
-    controller: tauri::State<'_, FfmpegInstallController>,
+    app: crate::ipc::AppHandle,
+    controller: crate::ipc::State<'_, FfmpegInstallController>,
 ) -> Result<FfmpegInstallSnapshot, String> {
     if let Some(progress) = controller.progress() {
         return Ok(progress);
@@ -174,7 +175,7 @@ pub async fn ensure_ffmpeg_runtime(
 }
 
 /// Called once on the startup blocking pool, including tray-only launches.
-pub(crate) fn schedule_managed_upgrade(app: tauri::AppHandle) {
+pub(crate) fn schedule_managed_upgrade(app: crate::ipc::AppHandle) {
     let Ok(local) = local_app_data_dir() else {
         return;
     };
@@ -188,7 +189,7 @@ pub(crate) fn schedule_managed_upgrade(app: tauri::AppHandle) {
     let Ok((snapshot, true)) = status::inspect_runtime(controller.snapshot_state()) else {
         return;
     };
-    tauri::async_runtime::spawn(async move {
+    crate::ipc::async_runtime::spawn(async move {
         let controller = app.state::<FfmpegInstallController>();
         if let Err(error) = install_if_needed(app.clone(), &controller, snapshot, true).await {
             tracing::warn!(event = "ffmpeg_managed_upgrade_failed", %error);
@@ -197,7 +198,7 @@ pub(crate) fn schedule_managed_upgrade(app: tauri::AppHandle) {
 }
 
 async fn install_if_needed(
-    app: tauri::AppHandle,
+    app: crate::ipc::AppHandle,
     controller: &FfmpegInstallController,
     status: FfmpegInstallSnapshot,
     automatic: bool,
@@ -240,7 +241,7 @@ async fn install_if_needed(
 
     let app2 = app.clone();
     // Run install job on blocking pool so we can use sync zip/fs.
-    let result = tauri::async_runtime::spawn_blocking({
+    let result = crate::ipc::async_runtime::spawn_blocking({
         let app = app.clone();
         let local = local.clone();
         move || -> Result<ManagedRuntimeInfo, String> {
@@ -318,7 +319,7 @@ async fn install_if_needed(
     match result {
         Ok(info) => {
             controller.end_job(FfmpegInstallState::Ready);
-            let (options, discovery) = tauri::async_runtime::spawn_blocking(|| {
+            let (options, discovery) = crate::ipc::async_runtime::spawn_blocking(|| {
                 let options = crate::service::refresh_ffmpeg_encoder_capabilities();
                 let discovery = clipline_capture::ffmpeg::discover();
                 (options, discovery)

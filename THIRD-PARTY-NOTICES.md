@@ -4,6 +4,10 @@ Clipline's first-party code is permissively licensed (see the repository
 license). It additionally relies on the components below; their licenses and
 attribution requirements are reproduced here.
 
+## Electron distribution
+
+Clipline Electron includes [Electron](https://www.electronjs.org/) (MIT) and Chromium. See `LICENSE.electron.txt` and `LICENSES.chromium.html` in the Electron installation directory for the license texts and bundled component notices.
+
 ## FFmpeg (LGPL v3+, selected build)
 
 Clipline invokes a managed or bundled **FFmpeg** executable as a separate process for

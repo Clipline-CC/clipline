@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -15,7 +15,7 @@ use windows_sys::Win32::System::ProcessStatus::{
 };
 use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_QUERY_INFORMATION,
 };
 
@@ -24,7 +24,7 @@ pub struct MemoryStatus {
     /// Whole-tree total. Retained with its original meaning for one release so
     /// an older frontend against a newer backend is not silently wrong.
     pub private_working_set_bytes: u64,
-    /// The Rust process alone — the memory this codebase actually allocates.
+    /// The desktop process (Tauri or Electron).
     pub process_private_working_set_bytes: u64,
     /// Every descendant summed. Deliberately **not** labelled "WebView2": the
     /// walk also picks up the long-lived `ffmpeg.exe` child when the CPU encoder
@@ -85,7 +85,7 @@ impl MemorySampler {
                 return cached.result.clone();
             }
         }
-        let result = tauri::async_runtime::spawn_blocking(measure)
+        let result = crate::ipc::async_runtime::spawn_blocking(measure)
             .await
             .map_err(|error| format!("memory sampler task failed: {error}"))?;
         *state = Some(CachedMemorySample {
@@ -97,25 +97,36 @@ impl MemorySampler {
 }
 
 pub fn current_process_tree_memory() -> Result<MemoryStatus, String> {
-    let current_pid = unsafe { GetCurrentProcessId() };
-    let root = query_process_private_working_set(unsafe { GetCurrentProcess() })?;
+    let time = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("memory snapshot clock: {error}"))?;
+    let latest_creation_time = u64::try_from(time.as_nanos() / 100 + 116_444_736_000_000_000)
+        .map_err(|error| format!("memory snapshot clock: {error}"))?;
+    let processes = all_processes()?;
+    #[cfg(feature = "tauri-shell")]
+    let root_pid = std::process::id();
+    // Electron starts the recorder directly. The renderer and GPU are siblings.
+    #[cfg(not(feature = "tauri-shell"))]
+    let root_pid = processes.iter().find(|p| p.pid == std::process::id())
+        .ok_or("recorder missing from process snapshot")?.parent_pid;
+    let root_creation = crate::windows::process_creation_time(root_pid)?;
+    #[cfg(feature = "tauri-shell")]
+    let root = query_process_private_working_set(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() })?;
+    #[cfg(not(feature = "tauri-shell"))]
+    let root = {
+        if root_creation > crate::windows::process_creation_time(std::process::id())? {
+            return Err("Electron parent changed during memory sampling".into());
+        }
+        query_process_private_working_set_for_pid(root_pid, root_creation)?
+    };
 
-    // One walk backs every field, so the split cannot drift between them and
-    // the sampler's cache TTL still covers a single snapshot.
-    let children = child_process_ids(current_pid)?
+    // Recheck parent-child creation order after opening only descendants.
+    let descendants = process_snapshot(root_pid, &processes, latest_creation_time);
+    let children = child_process_ids_from_entries(root_pid, root_creation, &descendants)
         .into_iter()
         .filter(|process| process.name != "conhost.exe")
         .filter_map(|process| query_process_private_working_set_for_pid(process.pid, process.creation_time).ok());
 
     Ok(memory_status_from_parts(root, children))
-}
-
-fn child_process_ids(root_pid: u32) -> Result<Vec<ProcessEntry>, String> {
-    Ok(child_process_ids_from_entries(
-        root_pid,
-        crate::windows::process_creation_time(root_pid)?,
-        &process_snapshot(root_pid)?,
-    ))
 }
 
 /// Whether any process with this executable name (case-insensitive) runs.
@@ -147,20 +158,13 @@ fn all_processes() -> Result<Vec<ProcessEntry>, String> {
     Ok(processes)
 }
 
-fn process_snapshot(root_pid: u32) -> Result<Vec<ProcessEntry>, String> {
-    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| format!("memory snapshot clock: {error}"))?;
-    let latest_creation_time = u64::try_from(time.as_nanos() / 100 + 116_444_736_000_000_000)
-        .map_err(|error| format!("memory snapshot clock: {error}"))?;
-    let processes = all_processes()?;
-
-    // Only open snapshot descendants, not every unrelated process on the machine.
-    Ok(child_process_ids_from_entries(root_pid, 0, &processes).into_iter().filter_map(|mut process| {
+fn process_snapshot(root_pid: u32, processes: &[ProcessEntry], latest_creation_time: u64) -> Vec<ProcessEntry> {
+    child_process_ids_from_entries(root_pid, 0, processes).into_iter().filter_map(|mut process| {
         let created = crate::windows::process_creation_time(process.pid).ok()?;
         if created > latest_creation_time { return None; }
         process.creation_time = created;
         Some(process)
-    }).collect())
+    }).collect()
 }
 
 fn child_process_ids_from_entries(root_pid: u32, root_creation_time: u64, entries: &[ProcessEntry]) -> Vec<ProcessEntry> {
@@ -242,6 +246,7 @@ fn with_process_handle(
     query(handle.0)
 }
 
+#[cfg(feature = "tauri-shell")]
 fn query_process_private_working_set(handle: HANDLE) -> Result<u64, String> {
     query_with_fallback(query_process_private_working_set_ex2(handle), || {
         process_private_working_set_bytes(handle, page_size()?)

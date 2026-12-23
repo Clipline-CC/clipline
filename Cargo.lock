@@ -795,22 +795,27 @@ dependencies = [
  "clipline-capture",
  "clipline-cloud-api",
  "clipline-events",
+ "clipline-ipc",
  "clipline-lol",
  "clipline-mp4",
  "clipline-plugin-host",
  "clipline-plugin-protocol",
  "clipline-storage",
  "clipline-test-utils",
+ "dirs 6.0.0",
  "getrandom 0.4.2",
+ "global-hotkey",
  "httparse",
  "httpmock",
  "jiff",
+ "minisign-verify",
  "png 0.18.1",
  "regex",
  "reqwest 0.12.28",
  "rfd",
  "rodio",
  "same-file",
+ "semver 1.0.28",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -849,6 +854,7 @@ dependencies = [
  "clipline-buffer",
  "clipline-mp4",
  "clipline-test-utils",
+ "memchr",
  "shiguredo_opus",
  "thiserror 2.0.18",
  "tracing",
@@ -889,6 +895,15 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "clipline-ipc"
+version = "0.1.0"
+dependencies = [
+ "heck 0.5.0",
+ "quote",
+ "syn 2.0.117",
 ]
 
 [[package]]

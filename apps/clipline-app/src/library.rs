@@ -38,7 +38,9 @@ use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, 
 use windows_sys::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
 use windows_sys::Win32::UI::Shell::DROPFILES;
 
-use tauri::{AppHandle, Manager, Runtime};
+use crate::ipc::AppHandle;
+#[cfg(feature = "tauri-shell")]
+use tauri::Manager;
 
 use crate::service::{clips_dir, default_clips_dir};
 use crate::util;

@@ -1,6 +1,6 @@
 //! The replay-buffer service: a dedicated recorder thread (ddoc §3 — the
 //! pipeline is a synchronous pull loop on its own thread) talking to the
-//! shell over channels. No Tauri types in here.
+//! shell over channels. No shell-specific types in here.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,7 +33,7 @@ use clipline_storage::{
     clip_ownership_marker_path, ensure_clip_owned, ensure_session_clip_owned,
     recover_recording_files, remove_clip_ownership_marker, reserve_session_recording_file,
     storage_status,
-    update_session_metadata, RecordingFinalization, StorageStatus,
+    update_session_metadata, CheckedMp4s, RecordingFinalization, StorageStatus,
 };
 use clipline_storage::{session_label, SessionTracker};
 
@@ -441,7 +441,7 @@ fn run(
         );
     }
     if opts.recover_abandoned_recordings {
-        recover_abandoned_recordings(&clips_dir, events);
+        recover_abandoned_recordings(&clips_dir, events, &crate::settings::persistence::local_cache_base());
     }
     let startup_reserve = if opts.recording_mode == RecordingMode::FullSession {
         FULL_SESSION_QUOTA_RESERVE_BYTES
@@ -481,7 +481,7 @@ fn run(
     // Build the selected capture engine and pull the first frame, which fixes
     // the capture size. Explicit Fallback mode never retries a display or
     // region through WGC; Automatic does when Desktop Duplication is rejected.
-    let (cap, first) = open_screen_capture(
+    let (mut cap, first) = open_screen_capture(
         &device,
         clock,
         &opts.capture_source,
@@ -489,6 +489,7 @@ fn run(
         opts.record_cursor_overlays,
         events,
     )?;
+    cap.set_recording_fps(opts.fps);
     let capture_backend_status = cap.diagnostic_label();
     // Output resolution caps scale down while preserving the captured aspect ratio.
     let FrameData::Gpu(tex) = &first.data else {
@@ -513,6 +514,10 @@ fn run(
         }
         result => result?,
     };
+    let _priority = active
+        .backend
+        .is_hardware()
+        .then(crate::windows::priority::RecordingPriority::raise);
     encoder
         .set_video_fit(video_fit)
         .map_err(|e| format!("init: {e}"))?;
@@ -1117,7 +1122,7 @@ pub(crate) fn recover_media_at_launch(media_dir: &Path) -> Vec<String> {
         return Vec::new();
     };
     let (events, warnings) = mpsc::channel();
-    recover_abandoned_recordings(&clips_dir, &events);
+    recover_abandoned_recordings(&clips_dir, &events, &crate::settings::persistence::local_cache_base());
     drop(events);
     warnings
         .into_iter()

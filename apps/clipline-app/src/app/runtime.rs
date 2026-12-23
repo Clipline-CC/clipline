@@ -3,9 +3,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tauri::{
-    AppHandle, Emitter, Runtime,
-};
+use crate::ipc::AppHandle;
+#[cfg(feature = "tauri-shell")]
+use tauri::Emitter;
 
 use clipline_lol::LeagueQueue;
 
@@ -769,9 +769,9 @@ impl RuntimeState {
         Ok(Self::install_recording_sender(inner, tx))
     }
 
-    pub(crate) fn finish_service_restart<R: Runtime>(
+    pub(crate) fn finish_service_restart(
         &self,
-        app: AppHandle<R>,
+        app: AppHandle,
         prepared: PreparedServiceRestart,
     ) -> Result<(), String> {
         let waiting_for_game = prepared.waiting_for_game;

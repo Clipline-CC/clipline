@@ -24,6 +24,7 @@ struct CleanupLayout {
 #[cfg(windows)]
 impl CleanupLayout {
     fn system() -> Self {
+        let identifier = if cfg!(feature = "tauri-shell") { "io.clipline.app" } else { "Clipline-Electron" };
         let config_dir = crate::settings::persistence::config_base();
         let local_cache_dir = crate::settings::persistence::local_cache_base();
         let roaming_base = config_dir
@@ -41,8 +42,8 @@ impl CleanupLayout {
             config_dir,
             local_cache_dir,
             temp_dir: std::env::temp_dir().join("Clipline"),
-            local_identifier_dir: local_base.join("io.clipline.app"),
-            roaming_identifier_dir: roaming_base.join("io.clipline.app"),
+            local_identifier_dir: local_base.join(identifier),
+            roaming_identifier_dir: roaming_base.join(identifier),
             profile_dir,
             default_media_dir: crate::service::default_clips_dir(),
         }

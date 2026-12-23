@@ -3,9 +3,9 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use tauri::{
-    AppHandle, Emitter, Manager, Runtime,
-};
+use crate::ipc::AppHandle;
+#[cfg(feature = "tauri-shell")]
+use tauri::{Emitter, Manager};
 
 
 use super::*;
@@ -187,11 +187,11 @@ pub(crate) fn mic_test_should_stop(receiver: &Receiver<()>) -> bool {
     }
 }
 
-#[tauri::command]
-pub(crate) fn start_microphone_test<R: Runtime>(
-    app: AppHandle<R>,
-    state: tauri::State<MicTestState>,
-    window_lifecycle: tauri::State<WindowLifecycleState>,
+#[crate::ipc::command]
+pub(crate) fn start_microphone_test(
+    app: AppHandle,
+    state: crate::ipc::State<MicTestState>,
+    window_lifecycle: crate::ipc::State<WindowLifecycleState>,
     device_id: Option<String>,
     volume: f64,
     mono: bool,
@@ -270,8 +270,8 @@ pub(crate) fn start_microphone_test<R: Runtime>(
     Ok(())
 }
 
-#[tauri::command]
-pub(crate) fn stop_microphone_test(state: tauri::State<MicTestState>) {
+#[crate::ipc::command]
+pub(crate) fn stop_microphone_test(state: crate::ipc::State<MicTestState>) {
     state.stop();
 }
 

@@ -12,6 +12,7 @@ members = [
     "crates/clipline-plugin-host",
     "crates/clipline-test-utils",
     "apps/clipline-app",
+    "crates/clipline-ipc",
 ]
 exclude = ["third-party/shiguredo_opus"]
 

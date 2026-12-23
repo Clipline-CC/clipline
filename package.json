@@ -1,0 +1,50 @@
+{
+  "name": "clipline-electron",
+  "productName": "Clipline Electron",
+  "description": "Local-first game recording and replay for Windows",
+  "version": "0.0.0",
+  "author": "Clipline",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "main": "electron/main.cjs",
+  "scripts": {
+    "build:native": "pwsh -NoProfile -File scripts/build-electron.ps1",
+    "start": "npm run build:native && electron .",
+    "test": "node --test electron/*.test.cjs apps/clipline-app/tests/*.test.cjs",
+    "dist": "npm run build:native -- -Release"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "io.clipline.electron",
+    "files": [
+      "electron/*.cjs",
+      "!electron/*.test.cjs",
+      "apps/clipline-app/ui/**",
+      "apps/clipline-app/icons/**",
+      "THIRD-PARTY-NOTICES.md"
+    ],
+    "extraResources": [
+      {
+        "from": "target/electron/release",
+        "to": "target/release",
+        "filter": [
+          "clipline-app.exe",
+          "clipline-plugin-host.exe"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "apps/clipline-app/icons/icon.ico"
+    },
+    "nsis": {
+      "include": "electron/installer.nsh",
+      "artifactName": "Clipline_${version}_x64-electron-setup.exe",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

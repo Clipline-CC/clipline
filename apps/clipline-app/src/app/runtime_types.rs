@@ -2,9 +2,9 @@ use std::sync::mpsc::{Receiver, Sender};
 #[cfg(test)]
 use crate::settings::GameRecordingMode;
 
-use tauri::{
-    AppHandle, Emitter, Runtime,
-};
+use crate::ipc::AppHandle;
+#[cfg(feature = "tauri-shell")]
+use tauri::Emitter;
 
 use clipline_lol::LeagueQueue;
 
@@ -114,7 +114,7 @@ pub(crate) fn stopped_status() -> Event {
     }
 }
 
-pub(crate) fn emit_waiting_for_game<R: Runtime>(app: &AppHandle<R>) {
+pub(crate) fn emit_waiting_for_game(app: &AppHandle) {
     let _ = app.emit("status", waiting_for_game_status());
 }
 

@@ -1,4 +1,14 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, feature = "tauri-shell", not(debug_assertions)), windows_subsystem = "windows")]
+
+#[cfg(not(any(feature = "tauri-shell", feature = "electron")))]
+compile_error!("select the default tauri-shell or --no-default-features --features electron");
+#[cfg(all(feature = "tauri-shell", feature = "electron"))]
+compile_error!("the Electron recorder requires --no-default-features --features electron");
+
+#[cfg(windows)]
+mod ipc;
+#[cfg(all(windows, not(feature = "tauri-shell")))]
+mod desktop;
 
 #[cfg(not(windows))]
 fn main() {
@@ -19,7 +29,29 @@ fn main() {
         return;
     }
     clipline_capture::ffmpeg::set_candidate_check(ffmpeg_runtime::candidate_allowed);
-    app::run();
+    ipc::run();
+}
+
+// Each shell handles repeat launches itself. This separate lock prevents the
+// other shell from recording into the same library or changing its settings.
+#[cfg(windows)]
+fn acquire_recorder() -> Option<std::fs::File> {
+    let dir = settings::persistence::local_cache_base();
+    let result = std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::File::create(dir.join("recorder.lock")))
+        .and_then(|file| file.try_lock().map(|()| file).map_err(Into::into));
+    match result {
+        Ok(file) => Some(file),
+        Err(error) => {
+            let message = if error.kind() == std::io::ErrorKind::WouldBlock {
+                "Quit the other version of Clipline from the system tray before opening this one.".to_string()
+            } else {
+                format!("Cannot lock Clipline's recording profile: {error}")
+            };
+            rfd::MessageDialog::new().set_title("Clipline").set_description(message).show();
+            None
+        }
+    }
 }
 
 #[cfg(windows)]

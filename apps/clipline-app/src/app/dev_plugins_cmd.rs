@@ -32,7 +32,9 @@ mod github_flow_tests;
 
 use std::future::Future;
 
-use tauri::{AppHandle, Emitter, Runtime, State};
+use crate::ipc::{AppHandle, State};
+#[cfg(feature = "tauri-shell")]
+use tauri::Emitter;
 
 use crate::dev_plugins::{DevPluginManager, GithubFetchGuard};
 use crate::github_plugins::{
@@ -52,8 +54,8 @@ pub(crate) const DEV_PLUGIN_STATE_CHANGED_EVENT: &str = "dev-plugin-state-change
 pub(crate) const GAME_PLUGINS_CHANGED_EVENT: &str = "game-plugins-changed";
 
 /// Execute a Developer Mode mutation through the full recorder handover.
-fn run_dev_plugin_transaction<R: Runtime>(
-    app: &AppHandle<R>,
+fn run_dev_plugin_transaction(
+    app: &AppHandle,
     state: &RuntimeState,
     mutate: impl FnOnce(
         &mut AppSettings,
@@ -99,7 +101,7 @@ fn dismiss_github_approval(
     })
 }
 
-fn emit_dev_plugin_state<R: Runtime>(app: &AppHandle<R>, dto: &DevPluginStateDto) {
+fn emit_dev_plugin_state(app: &AppHandle, dto: &DevPluginStateDto) {
     let _ = app.emit(DEV_PLUGIN_STATE_CHANGED_EVENT, dto);
 }
 
@@ -205,7 +207,7 @@ where
     })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn get_dev_plugin_state(state: State<RuntimeState>) -> Result<DevPluginStateDto, String> {
     let settings = state.settings();
     with_manager(&state, |manager| {
@@ -213,7 +215,7 @@ pub(crate) fn get_dev_plugin_state(state: State<RuntimeState>) -> Result<DevPlug
     })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn set_dev_mode_enabled(
     app: AppHandle,
     state: State<RuntimeState>,
@@ -225,9 +227,9 @@ pub(crate) fn set_dev_mode_enabled(
     })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) async fn browse_dev_plugin_folder() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+    crate::ipc::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
             .set_title("Select local Clipline plugin folder")
             .pick_folder()
@@ -237,7 +239,7 @@ pub(crate) async fn browse_dev_plugin_folder() -> Result<Option<String>, String>
     .map_err(|e| format!("folder dialog task failed: {e}"))
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn load_dev_plugin_folder(
     app: AppHandle,
     state: State<RuntimeState>,
@@ -254,7 +256,7 @@ pub(crate) fn load_dev_plugin_folder(
     })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn reload_dev_plugin(
     app: AppHandle,
     state: State<RuntimeState>,
@@ -264,7 +266,7 @@ pub(crate) fn reload_dev_plugin(
     })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn approve_dev_plugin_permissions(
     app: AppHandle,
     state: State<RuntimeState>,
@@ -275,7 +277,7 @@ pub(crate) fn approve_dev_plugin_permissions(
     })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn dismiss_dev_plugin_approval(
     app: AppHandle,
     state: State<RuntimeState>,
@@ -288,7 +290,7 @@ pub(crate) fn dismiss_dev_plugin_approval(
     Ok(dto)
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn remove_dev_plugin(
     app: AppHandle,
     state: State<RuntimeState>,
@@ -300,7 +302,7 @@ pub(crate) fn remove_dev_plugin(
 
 /// Download, verify, and stage a GitHub plugin for review. Nothing is installed
 /// until `approve_github_plugin`.
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) async fn stage_github_plugin(
     app: AppHandle,
     state: State<'_, RuntimeState>,
@@ -316,7 +318,7 @@ pub(crate) async fn stage_github_plugin(
 
 /// Look for a newer commit of an installed GitHub plugin and stage it for
 /// review. The running version stays active until the user applies the update.
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) async fn check_update_github_plugin(
     app: AppHandle,
     state: State<'_, RuntimeState>,
@@ -332,7 +334,7 @@ pub(crate) async fn check_update_github_plugin(
     Ok(result)
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn approve_github_plugin(
     app: AppHandle,
     state: State<RuntimeState>,
@@ -343,7 +345,7 @@ pub(crate) fn approve_github_plugin(
     })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn dismiss_github_plugin_approval(
     app: AppHandle,
     state: State<RuntimeState>,
@@ -354,7 +356,7 @@ pub(crate) fn dismiss_github_plugin_approval(
     Ok(dto)
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn remove_github_plugin(
     app: AppHandle,
     state: State<RuntimeState>,
@@ -365,7 +367,7 @@ pub(crate) fn remove_github_plugin(
     })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn get_dev_plugin_logs(state: State<RuntimeState>) -> Result<DevPluginLogsDto, String> {
     let bridge = state.plugin_bridge();
     Ok(DevPluginLogsDto {
@@ -373,7 +375,7 @@ pub(crate) fn get_dev_plugin_logs(state: State<RuntimeState>) -> Result<DevPlugi
     })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn clear_dev_plugin_logs(state: State<RuntimeState>) -> Result<(), String> {
     let bridge = state.plugin_bridge();
     bridge.logs.clear();

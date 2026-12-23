@@ -96,6 +96,11 @@ impl OverlayCompositedCapture {
         Self::with_identity(device, hwnd, clock, YOLOMOUSE_OVERLAY)
     }
 
+    /// See [`WgcCapture::set_recording_fps`].
+    pub fn set_recording_fps(&self, fps: u32) {
+        self.game.set_recording_fps(fps);
+    }
+
     pub(crate) fn with_identity(
         device: ID3D11Device,
         hwnd: HWND,

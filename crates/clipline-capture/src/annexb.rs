@@ -11,11 +11,9 @@ pub fn split_annexb(data: &[u8]) -> Vec<&[u8]> {
 }
 
 pub(crate) fn annexb_units(data: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut starts = data
-        .windows(3)
-        .enumerate()
-        .filter(|(_, bytes)| *bytes == [0, 0, 1])
-        .map(|(i, _)| {
+    // Runs over every encoded byte on the recorder thread, so search with SIMD.
+    let mut starts = memchr::memmem::find_iter(data, &[0, 0, 1])
+        .map(|i| {
             let code_start = if i > 0 && data[i - 1] == 0 { i - 1 } else { i };
             (i + 3, code_start)
         })
@@ -140,6 +138,34 @@ mod tests {
     fn split_handles_no_leading_code_gracefully() {
         assert!(split_annexb(b"junk without start codes").is_empty());
         assert!(split_annexb(&[]).is_empty());
+    }
+
+    #[test]
+    fn split_matches_a_bytewise_scan_at_every_offset() {
+        // Zero runs and codes at any alignment, including across SIMD blocks.
+        let mut state = 7u32;
+        for len in 0..400usize {
+            let data: Vec<u8> = (0..len)
+                .map(|_| {
+                    state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    [0, 0, 0, 1, 0x65][(state >> 16) as usize % 5]
+                })
+                .collect();
+            let codes: Vec<usize> =
+                (0..len.saturating_sub(2)).filter(|&i| data[i..i + 3] == [0, 0, 1]).collect();
+            let expected: Vec<&[u8]> = codes
+                .iter()
+                .enumerate()
+                .map(|(n, &i)| {
+                    let end = codes.get(n + 1).map_or(len, |&next| {
+                        if data[next - 1] == 0 { next - 1 } else { next }
+                    });
+                    data.get(i + 3..end).unwrap_or_default()
+                })
+                .filter(|unit| !unit.is_empty())
+                .collect();
+            assert_eq!(split_annexb(&data), expected, "{data:?}");
+        }
     }
 
     #[test]

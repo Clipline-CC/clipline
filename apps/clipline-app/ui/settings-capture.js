@@ -962,7 +962,7 @@ async function ensureAudioDevicesLoaded(lifecycleWork = captureForegroundWork())
   return completed;
 }
 
-// Probe which codecs this WebView2 can actually decode and report them so
+// Probe which codecs the active renderer can actually decode and report them so
 // Automatic recording never produces a clip the review player can't show.
 function probeDecodableCodecs() {
   const probe = document.createElement("video");

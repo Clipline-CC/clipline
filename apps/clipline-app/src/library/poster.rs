@@ -49,7 +49,7 @@ impl PosterExtractionCoordinator {
 
         if let Some(flight) = leader {
             let coordinator = Arc::clone(self);
-            tauri::async_runtime::spawn(async move {
+            crate::ipc::async_runtime::spawn(async move {
                 let completed = coordinator.run_worker(work).await;
                 flight.result.send_replace(Some(completed));
 
@@ -82,7 +82,7 @@ impl PosterExtractionCoordinator {
             .acquire_owned()
             .await
             .map_err(|_| "poster extraction coordinator closed".to_string())?;
-        tauri::async_runtime::spawn_blocking(work)
+        crate::ipc::async_runtime::spawn_blocking(work)
             .await
             .map_err(|error| format!("clip poster task: {error}"))?
     }
@@ -148,14 +148,14 @@ pub(crate) fn log_poster_failure_once(error: &str) {
 /// Return (generating on demand) the cached poster JPEG for a clip, as a path
 /// the webview loads through the asset protocol. Lazy and per-clip so the
 /// library listing never blocks on ffmpeg.
-#[tauri::command]
-pub async fn clip_poster<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub async fn clip_poster(
+    app: AppHandle,
     path: String,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<String, String> {
     let media_dir = settings.media_dir();
-    let (scope_root, target, cached) = tauri::async_runtime::spawn_blocking(move || {
+    let (scope_root, target, cached) = crate::ipc::async_runtime::spawn_blocking(move || {
         let scope_root = clips_dir(&media_dir)?;
         let target = validate_clip_path_in_root(&scope_root, &path)?;
         let cached = crate::poster::cached_poster(&target);
@@ -175,7 +175,7 @@ pub async fn clip_poster<R: Runtime>(
             .await
             .inspect_err(|error| log_poster_failure_once(error))?
     };
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         allow_local_poster_asset(&app, &scope_root, &poster)?;
         Ok(poster.display().to_string())
     })
@@ -183,36 +183,68 @@ pub async fn clip_poster<R: Runtime>(
     .map_err(|error| format!("clip poster scope task: {error}"))?
 }
 
-pub(crate) fn allow_local_clip_asset<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn allow_local_clip_asset(
+    app: &AppHandle,
     root: &Path,
     clip: &Path,
 ) -> Result<(), String> {
     allow_local_media_asset(app, root, clip, &["mp4"])
 }
 
-pub(crate) fn allow_local_clip_asset_from_canonical_root<R: Runtime>(
-    app: &AppHandle<R>,
+/// Resolved path and current files of each folder; `None` if it is unreadable.
+pub(crate) type ListedFolders = HashMap<PathBuf, Option<(PathBuf, FolderListing)>>;
+
+pub(crate) fn allow_listed_clip_asset(
+    app: &AppHandle,
     canonical_root: &Path,
+    folders: &mut ListedFolders,
     clip: &Path,
 ) -> Result<bool, String> {
-    let Some(asset) = canonical_media_asset(canonical_root, clip, &["mp4"])? else {
+    let Some(asset) = canonical_listed_clip(canonical_root, folders, clip)? else {
         return Ok(false);
     };
     scope_media_asset(app, &asset)?;
     Ok(true)
 }
 
-pub(crate) fn allow_local_poster_asset<R: Runtime>(
-    app: &AppHandle<R>,
+/// [`canonical_media_asset`] for a clip the Library scan just listed, without
+/// opening it. An ordinary file resolves to its resolved folder plus its listed
+/// name, so each folder is resolved and listed once per `folders` map; that
+/// fresh listing also drops clips deleted since the scan. A link, or anything
+/// else that is not a plain file, takes the full path.
+pub(crate) fn canonical_listed_clip(
+    canonical_root: &Path,
+    folders: &mut ListedFolders,
+    clip: &Path,
+) -> Result<Option<PathBuf>, String> {
+    if let (Some(folder), Some(name)) = (clip.parent(), clip.file_name()) {
+        if !folders.contains_key(folder) {
+            let listed = folder.canonicalize().and_then(|canonical| {
+                Ok((canonical, FolderListing::new(&read_entries(folder)?)))
+            });
+            folders.insert(folder.to_path_buf(), listed.ok());
+        }
+        if let Some(Some((canonical, listing))) = folders.get(folder) {
+            if listing.is_plain_file(name) {
+                let asset = canonical.join(name);
+                check_media_asset(canonical_root, &asset, &["mp4"])?;
+                return Ok(Some(asset));
+            }
+        }
+    }
+    canonical_media_asset(canonical_root, clip, &["mp4"])
+}
+
+pub(crate) fn allow_local_poster_asset(
+    app: &AppHandle,
     root: &Path,
     poster: &Path,
 ) -> Result<(), String> {
     allow_local_media_asset(app, root, poster, &["jpg", "jpeg"])
 }
 
-pub(crate) fn allow_local_media_asset<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn allow_local_media_asset(
+    app: &AppHandle,
     root: &Path,
     asset: &Path,
     extensions: &[&str],
@@ -226,8 +258,8 @@ pub(crate) fn canonical_media_root(root: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("canonicalize media root {root:?}: {e}"))
 }
 
-pub(crate) fn allow_local_media_asset_from_canonical_root<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn allow_local_media_asset_from_canonical_root(
+    app: &AppHandle,
     canonical_root: &Path,
     asset: &Path,
     extensions: &[&str],
@@ -247,6 +279,15 @@ pub(crate) fn canonical_media_asset(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("canonicalize media asset {asset:?}: {error}")),
     };
+    check_media_asset(canonical_root, &canonical_asset, extensions)?;
+    Ok(Some(canonical_asset))
+}
+
+fn check_media_asset(
+    canonical_root: &Path,
+    canonical_asset: &Path,
+    extensions: &[&str],
+) -> Result<(), String> {
     if !canonical_asset.starts_with(canonical_root) {
         return Err(format!(
             "media asset {canonical_asset:?} escaped root {canonical_root:?}"
@@ -264,10 +305,10 @@ pub(crate) fn canonical_media_asset(
             "media asset {canonical_asset:?} has an unsupported extension"
         ));
     }
-    Ok(Some(canonical_asset))
+    Ok(())
 }
 
-fn scope_media_asset<R: Runtime>(app: &AppHandle<R>, canonical_asset: &Path) -> Result<(), String> {
+fn scope_media_asset(app: &AppHandle, canonical_asset: &Path) -> Result<(), String> {
     app.asset_protocol_scope()
         .allow_file(canonical_asset)
         .map_err(|e| format!("scope media asset {canonical_asset:?} for playback: {e}"))

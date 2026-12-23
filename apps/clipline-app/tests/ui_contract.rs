@@ -40,6 +40,7 @@ fn recycle_confirmation_names_its_content_and_defaults_to_cancel() {
 }
 
 const APP_UI_JS: &[&str] = &[
+    "desktop-core.js",
     "presentation-core.js",
     "cloud-core.js",
     "gallery-window-core.js",
@@ -983,10 +984,10 @@ fn windows_uninstaller_runs_cleanup_helper_only_for_interactive_removal() {
     let elevation = main
         .find("windows::wait_for_elevation_parent_from_args()")
         .expect("main waits for elevation handoff");
-    let app = main.find("app::run();").expect("main starts Tauri");
+    let app = main.find("ipc::run();").expect("main starts the selected shell");
     assert!(
         cleanup < elevation && elevation < app,
-        "uninstall cleanup must exit before elevation, diagnostics, single-instance, or Tauri startup"
+        "uninstall cleanup must exit before elevation, diagnostics, single-instance, or shell startup"
     );
 }
 
@@ -1284,9 +1285,9 @@ fn frontend_reports_webview_readiness_to_native_shell() {
     let js = main_js();
 
     assert!(
-        app.contains("fn frontend_ready<R: Runtime>(")
-            && app.contains("runtime: tauri::State<RuntimeState>")
-            && app.contains("startup_warnings: tauri::State<StartupWarnings>")
+        app.contains("fn frontend_ready(")
+            && app.contains("runtime: crate::ipc::State<RuntimeState>")
+            && app.contains("startup_warnings: crate::ipc::State<StartupWarnings>")
             && app.contains("readiness: tauri::State<FrontendReadinessState>")
             && app.contains("startup_warnings.snapshot()")
             && app.contains("runtime.durable_recorder_status_for_replay()")
@@ -1295,7 +1296,7 @@ fn frontend_reports_webview_readiness_to_native_shell() {
     );
     assert!(
         app.contains("struct FrontendReadinessState")
-            && app.contains("fn arm_frontend_ready_watchdog<R: Runtime>(")
+            && app.contains("fn arm_frontend_ready_watchdog(")
             && app.contains("watchdog_should_fire(")
             && app.contains("begin_generation("),
         "native shell must track frontend readiness per window generation"
@@ -1312,7 +1313,7 @@ fn frontend_reports_webview_readiness_to_native_shell() {
 fn manual_recorder_start_rechecks_waiting_state_before_emit() {
     let app = app_rs();
     let start_recording = app
-        .split_once("fn start_recording<R: Runtime>")
+        .split_once("fn start_recording(")
         .map(|(_, remainder)| remainder)
         .and_then(|remainder| remainder.split_once("fn stop_recording"))
         .map(|(body, _)| body)
@@ -1500,7 +1501,7 @@ fn administrator_restart_uses_an_exact_parent_handoff() {
     );
     assert!(
         main.contains("wait_for_elevation_parent_from_args"),
-        "the elevated child must finish the parent handoff before starting Tauri"
+        "the elevated child must finish the parent handoff before starting the shell"
     );
     for required in [
         "launch_elevated_after",
@@ -1601,13 +1602,13 @@ fn exported_clips_are_scoped_for_immediate_playback() {
         .find("pub async fn export_clip")
         .expect("export_clip command");
     let export_end = library[export_start..]
-        .find("\n#[tauri::command]")
+        .find("\n#[crate::ipc::command]")
         .map(|offset| export_start + offset)
         .unwrap_or(library.len());
     let export_command = &library[export_start..export_end];
 
     assert!(
-        export_command.contains("app: AppHandle<R>")
+        export_command.contains("app: AppHandle")
             && export_command.contains("let scope_root = clips_dir(&media_dir)?")
             && export_command.contains("allow_local_clip_asset(")
             && export_command.contains("Path::new(&exported.path)"),
@@ -1705,8 +1706,7 @@ fn yolomouse_prompt_is_a_one_time_dialog_that_waits_its_turn() {
     let html = index_html();
     let main = main_js();
     let settings = settings_js();
-    let setup = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/setup.rs"))
-        .expect("read src/app/setup.rs");
+    let app = app_rs();
 
     for id in [
         "id=\"cursor-overlay-prompt-dialog\"",
@@ -1762,8 +1762,8 @@ fn yolomouse_prompt_is_a_one_time_dialog_that_waits_its_turn() {
         "the backend-owned flag must not mark the settings form dirty"
     );
     assert!(
-        setup.contains("cursor_overlay_prompt::answer_cursor_overlay_prompt")
-            && setup.contains("cursor_overlay_prompt::spawn_cursor_overlay_prompt_watcher"),
+        app.contains("cursor_overlay_prompt::answer_cursor_overlay_prompt")
+            && app.contains("cursor_overlay_prompt::spawn_cursor_overlay_prompt_watcher"),
         "the commands are registered and the watcher starts with the app"
     );
 }
@@ -3304,8 +3304,8 @@ fn library_refresh_starts_osu_enrichment_retry() {
     let library = library_rs();
 
     assert!(
-        library.contains("pub async fn list_clips<R: Runtime>")
-            && library.contains("app: AppHandle<R>")
+        library.contains("pub async fn list_clips(")
+            && library.contains("app: AppHandle")
             && library.contains(
                 "crate::osu_api::retry_pending_enrichment(&enrichment_app, retry_root).await",
             ),
@@ -3317,7 +3317,7 @@ fn library_refresh_starts_osu_enrichment_retry() {
 fn library_refresh_canonicalizes_the_media_root_once_before_scoping_clips() {
     let library = library_rs();
     let list_start = library
-        .find("pub async fn list_clips<R: Runtime>")
+        .find("pub async fn list_clips(")
         .expect("list_clips command");
     let list_end = library[list_start..]
         .find("\npub(crate) fn list_clips_from_dir")
@@ -3326,7 +3326,7 @@ fn library_refresh_canonicalizes_the_media_root_once_before_scoping_clips() {
     let list = &library[list_start..list_end];
 
     assert!(list.contains("let canonical_scope_root = canonical_media_root(&scope_root)?;"));
-    assert!(list.contains("allow_local_clip_asset_from_canonical_root("));
+    assert!(list.contains("allow_listed_clip_asset(&app, &canonical_scope_root,"));
     assert_eq!(
         list.matches("canonical_media_root(&scope_root)").count(),
         1,
@@ -3567,7 +3567,7 @@ fn recording_hotkey_and_rail_control_a_real_full_session() {
         );
     }
     assert!(
-        app.contains("fn set_session_recording<R: Runtime>")
+        app.contains("fn set_session_recording(")
             && app.contains("toggle_session_recording_from_hotkey")
             && app.contains("HookAction::ToggleRecording"),
         "native shell must route UI and global hotkey recording actions through RuntimeState"
@@ -3681,7 +3681,7 @@ fn a_waiting_update_surfaces_on_the_rail_above_settings() {
     // while the recorder kept running.
     assert!(
         app.contains("fn spawn_update_poller")
-            && app.contains("spawn_update_poller(app.handle().clone())")
+            && app.contains("spawn_update_poller(app.clone())")
             && app.contains("app.emit(\"update-available\""),
         "the native shell must poll for updates and announce them"
     );
@@ -5880,7 +5880,7 @@ fn custom_game_picker_shows_window_cards_with_queued_previews() {
         "previews only capture a window listed now with the same owner"
     );
     assert!(
-        backend.contains("#[tauri::command(async)]\npub(crate) fn extract_window_icon"),
+        backend.contains("#[crate::ipc::command(async)]\npub(crate) fn extract_window_icon"),
         "icon extraction runs off the main thread"
     );
 }
@@ -6127,7 +6127,7 @@ fn account_switch_clears_only_stale_upload_deck_status() {
                     "#,
                 ))
                 .unwrap();
-            for name in ["cloud-core.js", "app-core.js", "feedback.js", "settings.js", "cloud.js"] {
+            for name in ["desktop-core.js", "cloud-core.js", "app-core.js", "feedback.js", "settings.js", "cloud.js"] {
                 context
                     .eval(Source::from_bytes(&read_ui_js(name)))
                     .unwrap();
@@ -6593,8 +6593,9 @@ fn clipboard_copy_distinguishes_shareable_and_original_paths() {
             && library.contains("pub struct ClipboardExportState")
             && library.contains("fn is_cancelled(&self) -> bool")
             && library.contains("request: CopyClipToClipboardRequest")
-            && library.contains("window: tauri::WebviewWindow")
+            && library.contains("window: crate::ipc::WebviewWindow")
             && library.contains(".hwnd()")
+            && library.contains("window.request(\"windowHandle\", ())?")
             && library.contains(
                 "copy_payload_to_clipboard(&payload, CF_HDROP as u32, owner)"
             )
@@ -6606,7 +6607,7 @@ fn clipboard_copy_distinguishes_shareable_and_original_paths() {
     let clipboard_command = library
         .split("pub async fn copy_clip_to_clipboard(")
         .nth(1)
-        .and_then(|source| source.split("#[tauri::command]").next())
+        .and_then(|source| source.split("#[crate::ipc::command]").next())
         .expect("clipboard copy command");
     assert!(
         clipboard_command
@@ -6619,7 +6620,7 @@ fn clipboard_copy_distinguishes_shareable_and_original_paths() {
     );
     assert!(
         app.contains("crate::library::copy_clip_to_clipboard"),
-        "clipboard command should stay registered with Tauri"
+        "clipboard command should stay registered with both shells"
     );
     assert!(
         js.contains("await invoke(\"copy_clip_to_clipboard\", {")
@@ -10537,6 +10538,41 @@ fn m4_dev_mode_installed_rows_carry_the_unreviewed_badge_and_status_notices() {
 }
 
 #[test]
+fn electron_review_masks_reject_foreign_proxy_urls_and_preserve_cache_mode() {
+    use boa_engine::{Context, Source};
+
+    let mut ctx = Context::default();
+    ctx.eval(Source::from_bytes(
+        "var window = {clipline: {}}; var document = {documentElement: {dataset: {}}};",
+    ))
+    .unwrap();
+    // Use the real script order: proxy routing is fixed when player-core loads.
+    for tag in index_html().split("<script src=\"").skip(1) {
+        let name = tag.split('"').next().unwrap();
+        ctx.eval(Source::from_bytes(&read_ui_js(name))).unwrap();
+        if name == "player-core.js" {
+            break;
+        }
+    }
+    let masks = ui_step(
+        &mut ctx,
+        r#"
+        const clip = {plugin_data_v1: {producer_id: 'mod_tracker'}};
+        const mask = proxyUrl => PlayerCore.resolveImageRef('https://cdn.example.com/pin.png', {sink: 'mask', proxyUrl});
+        const installed = PlayerCore.clipImageProxy(clip, 'review', ['mod_tracker']);
+        const offline = PlayerCore.clipImageProxy(clip, 'review', []);
+        "#,
+        r#"[mask(installed), mask(offline), mask(() => 'http://clipline-img.localhost/img?url=x'),
+            mask(() => 'clipline-img://other/img?url=x')]"#,
+    );
+    assert_eq!(masks, serde_json::json!([
+        "clipline-img://localhost/img?scope=mod_tracker&mode=fetch&url=https%3A%2F%2Fcdn.example.com%2Fpin.png",
+        "clipline-img://localhost/img?scope=mod_tracker&mode=cache&url=https%3A%2F%2Fcdn.example.com%2Fpin.png",
+        "", ""
+    ]));
+}
+
+#[test]
 fn plugin_event_rail_renders_dictionary_icons_through_the_review_proxy() {
     let mut ctx = plugin_icon_rail_context();
     assert_eq!(
@@ -10665,6 +10701,7 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
     ))
     .expect("seed minimal browser globals for app-core.js");
     for script in [
+        "desktop-core.js",
         "presentation-core.js",
         "player-core.js",
         "cloud-core.js",
@@ -11423,7 +11460,7 @@ fn bulk_bar_offers_organize_actions_with_delete_last() {
     assert!(!rule.contains("border-left"), "the bulk bar must not use a side-stripe accent");
     let rs = read_ui_js("../src/library/groups.rs");
     assert!(rs.contains("pub async fn add_to_group"));
-    assert!(read_ui_js("../src/app/setup.rs").contains("crate::library::groups::add_to_group"));
+    assert!(read_src_tree(&["app/dispatch.rs"]).contains("crate::library::groups::add_to_group"));
 }
 
 #[test]

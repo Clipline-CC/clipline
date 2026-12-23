@@ -4,6 +4,10 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Desktop builds
+
+`cargo run -p clipline-app` keeps the default Tauri shell. `npm ci` followed by `npm start` builds the Electron recorder and worker in `target/electron`, separate from Tauri's executable. The Electron installer bundles Chromium instead of WebView2. Both use the same settings, media and recorder lock. Quit from the tray before changing builds. See [release updates](docs/release-updates.md) for the three installer families.
+
 ## Checkpoint (2026-12-20) Nightly 1.1.8 published
 
 - [Nightly 1.1.8](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped December 20 at 23:04 UTC. It includes December decorations (#424) and the replay and library improvements (#425). Stable remains at 1.1.2.

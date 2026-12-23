@@ -4,7 +4,9 @@
 //! comes forward so the user can Add it (a custom game that records from
 //! the next detector tick) or Ignore it (for this launch, or for good).
 
-use tauri::{AppHandle, Emitter, Runtime};
+use crate::ipc::AppHandle;
+#[cfg(feature = "tauri-shell")]
+use tauri::Emitter;
 
 use crate::game_identity::GameIdentity;
 use crate::games::DetectedGame;
@@ -337,7 +339,7 @@ impl RuntimeState {
 /// Announce a prompt change. A new prompt also brings Clipline forward;
 /// the frontend re-reads `steam_game_prompt` on boot, so a window rebuilt
 /// from the tray still shows it.
-pub(crate) fn announce_steam_prompt<R: Runtime>(app: &AppHandle<R>, snapshot: SteamPromptSnapshot) {
+pub(crate) fn announce_steam_prompt(app: &AppHandle, snapshot: SteamPromptSnapshot) {
     if let Some(prompt) = &snapshot.prompt {
         log_diagnostic(format!(
             "steam game prompt: app_id={} name={:?}",
@@ -353,15 +355,15 @@ pub(crate) fn announce_steam_prompt<R: Runtime>(app: &AppHandle<R>, snapshot: St
     let _ = app.emit(STEAM_GAME_PROMPT_EVENT, snapshot);
 }
 
-#[tauri::command]
-pub(crate) fn steam_game_prompt(state: tauri::State<RuntimeState>) -> SteamPromptSnapshot {
+#[crate::ipc::command]
+pub(crate) fn steam_game_prompt(state: crate::ipc::State<RuntimeState>) -> SteamPromptSnapshot {
     state.steam_prompt_snapshot()
 }
 
-#[tauri::command(async)]
-pub(crate) fn add_prompted_steam_game<R: Runtime>(
-    app: AppHandle<R>,
-    state: tauri::State<RuntimeState>,
+#[crate::ipc::command(async)]
+pub(crate) fn add_prompted_steam_game(
+    app: AppHandle,
+    state: crate::ipc::State<RuntimeState>,
     target: SteamPromptTarget,
 ) -> Result<Option<CustomGameSettings>, String> {
     let added = state.add_prompted_steam_game_with(
@@ -373,10 +375,10 @@ pub(crate) fn add_prompted_steam_game<R: Runtime>(
     Ok(added)
 }
 
-#[tauri::command(async)]
-pub(crate) fn ignore_prompted_steam_game<R: Runtime>(
-    app: AppHandle<R>,
-    state: tauri::State<RuntimeState>,
+#[crate::ipc::command(async)]
+pub(crate) fn ignore_prompted_steam_game(
+    app: AppHandle,
+    state: crate::ipc::State<RuntimeState>,
     target: SteamPromptTarget,
     never_ask_again: bool,
 ) -> Result<Vec<IgnoredSteamGame>, String> {
@@ -385,9 +387,9 @@ pub(crate) fn ignore_prompted_steam_game<R: Runtime>(
     Ok(ignored)
 }
 
-#[tauri::command(async)]
+#[crate::ipc::command(async)]
 pub(crate) fn unignore_steam_game(
-    state: tauri::State<RuntimeState>,
+    state: crate::ipc::State<RuntimeState>,
     app_id: u32,
 ) -> Result<Vec<IgnoredSteamGame>, String> {
     state.unignore_steam_game_with(app_id, AppSettings::save)

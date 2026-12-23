@@ -1,5 +1,6 @@
 //! Filesystem storage management for saved clips.
 
+mod checked;
 mod empty_sessions;
 mod files;
 mod inventory;
@@ -30,6 +31,7 @@ pub use quota::{
     ClipGcPolicy, GcReport, enforce_quota, enforce_quota_with_policy,
     enforce_quota_with_policy_and_cleanup,
 };
+pub use checked::CheckedMp4s;
 pub use recovery::{
     RecordingFinalization, RecordingRecoveryReport, delete_all_managed_media,
     recover_recording_files,

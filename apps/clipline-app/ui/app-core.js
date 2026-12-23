@@ -1,8 +1,5 @@
-// Shared app foundation (Tauri bridge, state, helpers).
+// Shared app state and helpers. The native bridge is set up in desktop-core.js.
 // Cross-file bindings use `var` so later ui/*.js scripts share one global scope.
-var { invoke, convertFileSrc } = window.__TAURI__.core;
-var { listen } = window.__TAURI__.event;
-var appWindow = window.__TAURI__.window.getCurrentWindow();
 var $ = (id) => document.getElementById(id);
 function reportFrontendDiagnostic(level, event, error) {
   const value = error instanceof Error ? error : new Error(String(error ?? "unknown frontend error"));
@@ -188,7 +185,7 @@ var activeDetectedGame = null;
 var warnedElevatedGameProcesses = new Set();
 var elevationRestartInFlight = false;
 var captureTargetDirty = false;
-// Codecs WebView2 can decode in the review player (H.264 always; HEVC/AV1
+// Codecs this review player can decode (H.264 always; HEVC/AV1
 // probed at startup). Drives the playback caveat and the recorder's
 // Automatic-codec policy via report_decode_support.
 var decodableCodecs = ["h264"];

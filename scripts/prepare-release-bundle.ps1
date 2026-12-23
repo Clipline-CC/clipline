@@ -12,7 +12,7 @@ $inputs = Join-Path $root 'unsigned'
 
 $version = (Get-Content "$app/tauri.conf.json" -Raw | ConvertFrom-Json).version
 $wv2 = Get-Content "$app/webview2-fixed-runtime.json" -Raw | ConvertFrom-Json
-$files = @('regular.exe', 'standalone.exe', 'worker.exe', 'notes.md', $wv2.archive_name)
+$files = @('regular.exe', 'standalone.exe', 'electron-setup.exe', 'worker.exe', 'notes.md', $wv2.archive_name)
 $entries = @(Get-ChildItem -LiteralPath $inputs -Force)
 if (Compare-Object ($files + 'ffmpeg') @($entries.Name) -CaseSensitive) {
     throw 'Unexpected unsigned bundle inputs.'

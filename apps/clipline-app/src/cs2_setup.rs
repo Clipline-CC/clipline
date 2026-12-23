@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use tauri::State;
+use crate::ipc::State;
 
 use crate::app::RuntimeState;
 use crate::cs2_config::{
@@ -352,7 +352,7 @@ fn current(state: &RuntimeState) -> Option<Cs2GsiSettings> {
     state.settings().games.cs2_gsi
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn cs2_gsi_status(state: State<'_, RuntimeState>) -> Cs2GsiStatus {
     let gsi_host = state.cs2_gsi_host();
     status_with(
@@ -366,7 +366,7 @@ pub(crate) fn cs2_gsi_status(state: State<'_, RuntimeState>) -> Cs2GsiStatus {
     )
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn cs2_gsi_plan_install(
     state: State<'_, RuntimeState>,
     folder: Option<String>,
@@ -378,7 +378,7 @@ pub(crate) fn cs2_gsi_plan_install(
     )
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn cs2_gsi_install(
     state: State<'_, RuntimeState>,
     cfg_path: String,
@@ -407,7 +407,7 @@ pub(crate) fn cs2_gsi_install(
     Ok(result)
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn cs2_gsi_rebind(state: State<'_, RuntimeState>) -> Result<Cs2InstallResult, String> {
     let new_port = crate::cs2_gsi::free_loopback_port()?;
     let running = cs2_running();
@@ -419,7 +419,7 @@ pub(crate) fn cs2_gsi_rebind(state: State<'_, RuntimeState>) -> Result<Cs2Instal
     Ok(result)
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn cs2_gsi_remove_cfg(state: State<'_, RuntimeState>) -> Result<Cs2GsiStatus, String> {
     state.update_cs2_gsi_with(
         |current| {
@@ -469,12 +469,12 @@ fn discover_steam_common_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) async fn cs2_gsi_browse_folder(
     state: State<'_, RuntimeState>,
 ) -> Result<Option<String>, String> {
     let current = current(&state);
-    Ok(tauri::async_runtime::spawn_blocking(move || {
+    Ok(crate::ipc::async_runtime::spawn_blocking(move || {
         let detected: Vec<PathBuf> = discover_cfg_dirs()
             .into_iter()
             .map(|dir| dir.path().to_path_buf())

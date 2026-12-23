@@ -1,22 +1,23 @@
 use super::*;
+use std::ffi::{OsStr, OsString};
 
 const MAX_GALLERY_CARD_STATS: usize = 6;
 const MAX_GALLERY_CARD_SEARCH_CHARS: usize = 512;
 const MAX_GALLERY_FACETS: usize = clipline_events::DEFAULT_MAX_PLUGIN_FACETS;
 const MAX_GALLERY_PREVIEW_TICKS: usize = 64;
 
-#[tauri::command]
+#[crate::ipc::command]
 pub fn open_plugin_external_url(url: String) -> Result<(), String> {
     let safe = crate::plugin_assets::validate_external_https_url(&url)
         .ok_or_else(|| "external plugin links must use https://".to_string())?;
     crate::windows::open_with_shell(std::ffi::OsStr::new(&safe), "plugin external link")
 }
 
-#[tauri::command]
-pub async fn get_clip_markers<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub async fn get_clip_markers(
+    app: AppHandle,
     path: String,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<Option<ClipMarkersDetail>, String> {
     let media_dir = settings.media_dir();
     let image_cache = app
@@ -24,7 +25,7 @@ pub async fn get_clip_markers<R: Runtime>(
         .map(|s| Arc::clone(&*s));
     let prefetch_app = app.clone();
     let prefetch_cache = image_cache.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let root = clips_dir(&media_dir)?;
         let target = validate_clip_path_in_root(&root, &path)?;
         let detail = load_clip_markers_detail_with_cache(&target, image_cache.as_deref());
@@ -46,11 +47,11 @@ pub async fn get_clip_markers<R: Runtime>(
 
 /// Non-blocking artwork prefetch for local clip Review open (covers League,
 /// osu!, and plugin clips alike, not only clips that call `get_clip_markers`).
-#[tauri::command]
-pub async fn prefetch_clip_images<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub async fn prefetch_clip_images(
+    app: AppHandle,
     path: String,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<(), String> {
     let Some(cache) = app
         .try_state::<Arc<crate::image_proxy::ImageProxyCache>>()
@@ -60,7 +61,7 @@ pub async fn prefetch_clip_images<R: Runtime>(
     };
     let media_dir = settings.media_dir();
     let prefetch_app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let root = clips_dir(&media_dir)?;
         let target = validate_clip_path_in_root(&root, &path)?;
         if let Some(markers) = read_scan_markers(&target) {
@@ -286,23 +287,23 @@ pub(crate) fn summarize_plugin_data_with_cache(
     })
 }
 
-#[tauri::command]
-pub async fn list_clips<R: Runtime>(
-    app: AppHandle<R>,
-    settings: tauri::State<'_, StorageSettings>,
+#[crate::ipc::command]
+pub async fn list_clips(
+    app: AppHandle,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<LocalClipScan, String> {
     let media_dir = settings.media_dir();
     let image_cache = app
         .try_state::<Arc<crate::image_proxy::ImageProxyCache>>()
         .map(|s| Arc::clone(&*s));
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let dir = clips_dir(&media_dir)?;
         let scope_root = dir.clone();
         let (mut scan, pending) = list_clips_from_dir_with_cache(dir, image_cache.as_deref())?;
         if pending {
             let retry_root = scope_root.clone();
             let enrichment_app = app.clone();
-            tauri::async_runtime::spawn(async move {
+            crate::ipc::async_runtime::spawn(async move {
                 if let Err(e) =
                     crate::osu_api::retry_pending_enrichment(&enrichment_app, retry_root).await
                 {
@@ -311,8 +312,9 @@ pub async fn list_clips<R: Runtime>(
             });
         }
         let canonical_scope_root = canonical_media_root(&scope_root)?;
+        let mut folders = HashMap::new();
         retain_available_clips(&mut scan, |path| {
-            allow_local_clip_asset_from_canonical_root(&app, &canonical_scope_root, path)
+            allow_listed_clip_asset(&app, &canonical_scope_root, &mut folders, path)
         })?;
         queue_combo_analysis(
             &app,
@@ -340,17 +342,63 @@ pub(crate) fn list_clips_from_dir(dir: PathBuf) -> Result<LocalClipScan, String>
     Ok(list_clips_from_dir_with_cache(dir, None)?.0)
 }
 
+/// Files of one folder from one directory listing. Windows returns sizes, times
+/// and link flags with the names, while asking about a file by path costs a
+/// round trip through antivirus filters, for thousands of files per scan.
+pub(crate) struct FolderListing(HashMap<OsString, Option<VideoStamp>>);
+
+pub(crate) fn read_entries(dir: &Path) -> io::Result<Vec<std::fs::DirEntry>> {
+    Ok(std::fs::read_dir(dir)?.flatten().collect())
+}
+
+impl FolderListing {
+    pub(crate) fn new(entries: &[std::fs::DirEntry]) -> Self {
+        Self(entries.iter().map(|entry| {
+            let plain = entry.metadata().ok().filter(crate::windows::is_plain_file);
+            (entry.file_name().to_ascii_lowercase(), plain.and_then(|m| stamp_of(&m)))
+        }).collect())
+    }
+
+    pub(crate) fn is_plain_file(&self, name: &OsStr) -> bool {
+        matches!(self.0.get(&name.to_ascii_lowercase()), Some(Some(_)))
+    }
+
+    /// The stamp of a sidecar in this folder; `None` if it does not exist.
+    fn stamp(&self, sidecar: &Path) -> Option<VideoStamp> {
+        let name = sidecar.file_name()?;
+        match self.0.get(&name.to_ascii_lowercase()) {
+            Some(Some(listed)) => Some(listed.clone()),
+            // Names compare without case; only ASCII rules are certain here.
+            None if name.is_ascii() => None,
+            _ => stamp(sidecar),
+        }
+    }
+
+    fn has_file(&self, sidecar: &Path) -> bool {
+        let Some(name) = sidecar.file_name() else { return false };
+        match self.0.get(&name.to_ascii_lowercase()) {
+            Some(Some(_)) => true,
+            None if name.is_ascii() => false,
+            _ => sidecar.is_file(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct ScanCache {
     entries: HashMap<PathBuf, (VideoStamp, ClipMarkers, bool)>,
+    metadata: HashMap<PathBuf, (VideoStamp, ClipMetadata)>,
+    /// Sidecar bytes behind both maps.
     bytes: u64,
     pending: bool,
 }
 
+const MAX_SCAN_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+
 impl ScanCache {
-    fn markers(&mut self, path: &Path) -> (Option<ClipMarkers>, bool) {
-        let sidecar = path.with_extension("markers.json");
-        let key = stamp(&sidecar);
+    /// `key` is the marker sidecar's stamp from before this call: a write that
+    /// races the read then leaves a newer stamp, and the next scan reads again.
+    fn markers(&mut self, path: &Path, key: Option<VideoStamp>) -> (Option<ClipMarkers>, bool) {
         if let Some((saved, markers, combo)) = self.entries.get(path) {
             if Some(saved) == key.as_ref() { return (Some(markers.clone()), *combo); }
         }
@@ -360,13 +408,26 @@ impl ScanCache {
         markers.league_inputs = Vec::new();
         let Some(key) = key else { return (Some(markers), combo) };
         // Keep input histories and opaque plugin payloads out of the gallery cache.
-        if markers.plugin_data.is_none() && self.bytes + key.size <= 16 * 1024 * 1024
-            && stamp(&sidecar).as_ref() == Some(&key)
-        {
+        if markers.plugin_data.is_none() && self.bytes + key.size <= MAX_SCAN_CACHE_BYTES {
             self.bytes += key.size;
             self.entries.insert(path.into(), (key, markers.clone(), combo));
         }
         (Some(markers), combo)
+    }
+
+    /// `key` is the metadata sidecar's stamp from before this call.
+    fn metadata(&mut self, path: &Path, key: Option<VideoStamp>) -> ClipMetadata {
+        if let Some((saved, metadata)) = self.metadata.get(path) {
+            if Some(saved) == key.as_ref() { return metadata.clone(); }
+        }
+        if let Some((old, _)) = self.metadata.remove(path) { self.bytes -= old.size; }
+        // A sidecar that cannot be read or parsed now is tried again next scan.
+        let Some(metadata) = read_clip_metadata(path) else { return ClipMetadata::default() };
+        if let Some(key) = key.filter(|key| self.bytes + key.size <= MAX_SCAN_CACHE_BYTES) {
+            self.bytes += key.size;
+            self.metadata.insert(path.into(), (key, metadata.clone()));
+        }
+        metadata
     }
 }
 
@@ -382,7 +443,9 @@ fn list_clips_from_dir_with_cache(
     })?;
     let present: HashSet<_> = scan.clips.iter().map(|c| Path::new(&c.path)).collect();
     cache.entries.retain(|p, _| present.contains(p.as_path()));
-    cache.bytes = cache.entries.values().map(|(key, _, _)| key.size).sum();
+    cache.metadata.retain(|p, _| present.contains(p.as_path()));
+    cache.bytes = cache.entries.values().map(|(key, _, _)| key.size)
+        .chain(cache.metadata.values().map(|(key, _)| key.size)).sum();
     Ok((scan, cache.pending))
 }
 
@@ -476,8 +539,9 @@ fn push_clips_from_with_cache(
     // One game tag per session folder, shared by every clip inside it.
     let session_game: Option<ClipGame> = util::read_json_sidecar(&dir.join("clipline-session.json"))
         .ok().flatten();
-    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
-        let Ok(entry) = entry else { continue };
+    let entries = read_entries(dir).map_err(|e| e.to_string())?;
+    let listing = FolderListing::new(&entries);
+    for entry in entries {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("mp4") {
             cache.pending |= path.as_os_str().as_encoded_bytes()
@@ -497,8 +561,8 @@ fn push_clips_from_with_cache(
         let size_mb = meta
             .map(|m| m.len() as f64 / (1024.0 * 1024.0))
             .unwrap_or(0.0);
-        let (raw_markers, has_combo) = cache.markers(&path);
-        let clip_metadata = read_clip_metadata(&path).unwrap_or_default();
+        let (raw_markers, has_combo) = cache.markers(&path, listing.stamp(&path.with_extension("markers.json")));
+        let clip_metadata = cache.metadata(&path, listing.stamp(&clip_metadata_path(&path)));
         let duration_s = raw_markers
             .as_ref()
             .map(|markers| markers.duration_s)
@@ -528,7 +592,7 @@ fn push_clips_from_with_cache(
                 .unwrap_or_default(),
             title,
             kind,
-            favorite: is_favorite_clip(&path),
+            favorite: listing.has_file(&favorite_marker_path(&path)),
             session: session.clone(),
             size_mb,
             modified_unix,
@@ -644,7 +708,7 @@ mod tests {
             let uncached = clips.iter().filter_map(|p| read_scan_markers(p)).count();
             let uncached_ms = start.elapsed().as_secs_f64() * 1000.;
             let start = Instant::now();
-            let cached = clips.iter().filter_map(|p| cache.markers(p).0).count();
+            let cached = clips.iter().filter_map(|p| cache.markers(p, stamp(&p.with_extension("markers.json"))).0).count();
             assert_eq!(uncached, cached);
             eprintln!("round={round} clips={} entries={} uncached_ms={uncached_ms:.2} cached_ms={:.2}",
                 clips.len(), cache.entries.len(), start.elapsed().as_secs_f64() * 1000.);
@@ -658,12 +722,66 @@ mod tests {
         let sidecar = clip.with_extension("markers.json");
         let mut cache = ScanCache::default();
         std::fs::write(&sidecar, r#"{"duration_s":1,"recording_start_s":0,"markers":[]}"#).unwrap();
-        assert_eq!(cache.markers(&clip).0.unwrap().duration_s, 1.);
-        assert_eq!(cache.entries.len(), 1);
+        let mut markers = || cache.markers(&clip, stamp(&sidecar)).0;
+        assert_eq!(markers().unwrap().duration_s, 1.);
         std::fs::write(&sidecar, r#"{"duration_s":123,"recording_start_s":0,"markers":[]}"#).unwrap();
-        assert_eq!(cache.markers(&clip).0.unwrap().duration_s, 123.);
+        assert_eq!(markers().unwrap().duration_s, 123.);
         std::fs::remove_file(&sidecar).unwrap();
-        assert!(cache.markers(&clip).0.is_none());
+        assert!(markers().is_none());
+    }
+
+    #[test]
+    fn refresh_reuses_only_unchanged_clip_metadata() {
+        let dir = TestDir::new("clipline-library", "cached-metadata");
+        let clip = dir.path().join("clip.mp4");
+        let title = |title: &str| ClipMetadata { title: Some(title.into()), ..Default::default() };
+        let mut cache = ScanCache::default();
+        // Stamps come from a folder listing, as in a real scan.
+        let read = |cache: &mut ScanCache| {
+            let listing = FolderListing::new(&read_entries(dir.path()).unwrap());
+            cache.metadata(&clip, listing.stamp(&clip_metadata_path(&clip)))
+        };
+        assert_eq!(read(&mut cache), ClipMetadata::default());
+
+        write_clip_metadata(&clip, &title("one")).unwrap();
+        assert_eq!(read(&mut cache), title("one"));
+        assert_eq!((read(&mut cache), cache.metadata.len()), (title("one"), 1));
+        // Same length: only the times differ.
+        write_clip_metadata(&clip, &title("two")).unwrap();
+        assert_eq!(read(&mut cache), title("two"));
+
+        std::fs::write(clip_metadata_path(&clip), b"not json").unwrap();
+        assert_eq!(read(&mut cache), ClipMetadata::default());
+        std::fs::remove_file(clip_metadata_path(&clip)).unwrap();
+        assert_eq!(read(&mut cache), ClipMetadata::default());
+        assert_eq!((cache.metadata.len(), cache.bytes), (0, 0));
+    }
+
+    #[test]
+    fn listed_clips_resolve_like_the_full_check_and_cannot_escape_through_a_folder_link() {
+        let dir = TestDir::new("clipline-library", "listed-clip-scope");
+        let (library, outside) = (dir.path().join("library"), dir.path().join("outside"));
+        let session = library.join("session");
+        std::fs::create_dir_all(&session).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        for clip in [library.join("a.mp4"), session.join("b.mp4"), outside.join("c.mp4")] {
+            touch_mp4(&clip);
+        }
+        let link = library.join("linked");
+        assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"])
+            .args([&link, &outside]).output().unwrap().status.success());
+
+        let root = canonical_media_root(&library).unwrap();
+        let mut folders = HashMap::new();
+        let mut listed = |clip: &Path| canonical_listed_clip(&root, &mut folders, clip);
+        for clip in [library.join("a.mp4"), session.join("b.mp4")] {
+            let full = canonical_media_asset(&root, &clip, &["mp4"]).unwrap();
+            assert!(full.is_some());
+            assert_eq!(listed(&clip).unwrap(), full);
+        }
+        assert!(listed(&link.join("c.mp4")).unwrap_err().contains("escaped root"));
+        assert_eq!(listed(&session.join("gone.mp4")).unwrap(), None);
+        std::fs::remove_dir(&link).unwrap();
     }
 
     #[test]
@@ -678,8 +796,9 @@ mod tests {
         std::fs::remove_file(gone).unwrap();
 
         let root = canonical_media_root(dir.path()).unwrap();
+        let mut folders = HashMap::new();
         retain_available_clips(&mut scan, |path| {
-            Ok(canonical_media_asset(&root, path, &["mp4"])?.is_some())
+            Ok(canonical_listed_clip(&root, &mut folders, path)?.is_some())
         })
         .unwrap();
         assert_eq!(scan.clips.len(), 1);

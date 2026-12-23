@@ -11,6 +11,12 @@ if (!$run.Success) { throw 'Missing updater signing commands.' }
 $sign = [scriptblock]::Create([regex]::Replace($run.Groups[1].Value, '(?m)^          ', ''))
 $cli = & "$workspace/scripts/install-pinned-tauri-cli.ps1" | ConvertFrom-Json
 $env:RELEASE_SIGNER = Join-Path $cli.cargo_tauri_directory 'cargo-tauri.exe'
+if (!$SignatureVerifier) {
+    $target = "$workspace/target/updater-verifier"
+    cargo build --locked --release --target-dir $target --manifest-path "$workspace/scripts/verify-updater/Cargo.toml"
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the updater signature verifier.' }
+    $SignatureVerifier = "$target/release/verify-updater.exe"
+}
 $version = (Get-Content "$workspace/apps/clipline-app/tauri.conf.json" -Raw | ConvertFrom-Json).version
 $commit = git -C $workspace rev-parse HEAD
 $root = Join-Path $workspace "target/signing-test-$([Guid]::NewGuid().ToString('N'))"
@@ -59,6 +65,7 @@ foreach ($channel in @('nightly', 'stable')) {
     Set-Content "$directory/notes.md" 'Throwaway signing regression.'
     Set-Content "$directory/dist/Clipline_${version}_x64-setup.exe" 'regular payload'
     Set-Content "$directory/dist/Clipline_${version}_x64-standalone-setup.exe" 'different standalone payload'
+    Set-Content "$directory/dist/Clipline_${version}_x64-electron-setup.exe" 'different Electron payload'
     $env:RELEASE_CHANNEL = $channel
     $env:GITHUB_REF_NAME = if ($channel -eq 'nightly') { "nightly-v$version" } else { "v$version" }
     $env:GITHUB_REPOSITORY = 'Clipline-CC/clipline'
@@ -81,18 +88,22 @@ foreach ($channel in @('nightly', 'stable')) {
         & "$workspace/scripts/prepare-nightly-assets.ps1" -Tag $env:GITHUB_REF_NAME -Commit $commit `
             -Channel $channel -ReleaseDirectory ([IO.Path]::GetRelativePath($workspace, "$directory/dist")) `
             -NotesPath "$directory/notes.md"
-        if (@(Get-ChildItem dist -File).Count -ne 7) { throw 'Expected seven assets.' }
+        if (@(Get-ChildItem dist -File).Count -ne 10) { throw 'Expected ten assets.' }
         $publicText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((Get-Content "$key.pub" -Raw).Trim()))
         $publicKey = @($publicText -split '\r?\n' | Where-Object { $_ -and -not $_.StartsWith('untrusted comment:') })[0]
-        foreach ($manifestName in @('latest.json', 'latest-standalone.json')) {
+        $tag = if ($channel -eq 'nightly') { 'nightly' } else { "v$version" }
+        foreach ($suffix in @('', '-standalone', '-electron')) {
+            $manifestName = "latest$suffix.json"
             $manifest = Get-Content "dist/$manifestName" -Raw | ConvertFrom-Json
             $platform = $manifest.platforms.'windows-x86_64'
-            $installer = "dist/$(([Uri]$platform.url).Segments[-1])"
-            if ($platform.signature -cne (Get-Content "$installer.sig" -Raw).Trim()) { throw 'Manifest signature differs from sidecar.' }
-            if ($SignatureVerifier) {
-                & $SignatureVerifier $publicKey $platform.signature $installer
-                if ($LASTEXITCODE -ne 0) { throw 'Manifest does not verify its installer.' }
+            $name = "Clipline_${version}_x64$suffix-setup.exe"
+            if ($platform.url -cne "https://github.com/Clipline-CC/clipline/releases/download/$tag/$name") {
+                throw "Wrong $channel $manifestName installer URL."
             }
+            $installer = "dist/$name"
+            if ($platform.signature -cne (Get-Content "$installer.sig" -Raw).Trim()) { throw 'Manifest signature differs from sidecar.' }
+            & $SignatureVerifier $publicKey $platform.signature $installer
+            if ($LASTEXITCODE -ne 0) { throw 'Manifest does not verify its installer.' }
         }
     } finally {
         Pop-Location

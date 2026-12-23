@@ -1,7 +1,11 @@
 #[cfg(test)]
 use std::sync::MutexGuard;
-use tauri::{AppHandle, Emitter, Manager, Runtime};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
+use crate::ipc::AppHandle;
+#[cfg(feature = "tauri-shell")]
+use tauri::{Emitter, Manager};
+#[cfg(feature = "tauri-shell")]
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
+use global_hotkey::hotkey::HotKey as Shortcut;
 
 
 use crate::service::{self};
@@ -28,9 +32,9 @@ pub(crate) struct AppliedSettingsSideEffects {
     pub(crate) autostart: bool,
 }
 
-pub(crate) fn rollback_settings_side_effects<R: Runtime>(
-    app: &AppHandle<R>,
-    tray_items: &TrayItems<R>,
+pub(crate) fn rollback_settings_side_effects(
+    app: &AppHandle,
+    tray_items: &TrayItems,
     old: &AppSettings,
     old_global_hotkeys: &[Shortcut],
     new_global_hotkeys: &[Shortcut],
@@ -64,6 +68,9 @@ pub(crate) fn rollback_settings_side_effects<R: Runtime>(
         if let Err(error) = sync_global_hotkeys(
             new_global_hotkeys,
             old_global_hotkeys,
+            #[cfg(feature = "tauri-shell")]
+            |shortcut| Ok(shortcuts.is_registered(shortcut)),
+            #[cfg(not(feature = "tauri-shell"))]
             |shortcut| shortcuts.is_registered(shortcut),
             |shortcut| shortcuts.register(shortcut),
             |shortcut| shortcuts.unregister(shortcut),
@@ -85,12 +92,12 @@ pub(crate) fn settings_transaction_error(primary: String, rollback_errors: Vec<S
     }
 }
 
-#[tauri::command]
-pub(crate) async fn save_settings<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub(crate) async fn save_settings(
+    app: AppHandle,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    tauri::async_runtime::spawn_blocking(move || save_settings_blocking(app, settings))
+    crate::ipc::async_runtime::spawn_blocking(move || save_settings_blocking(app, settings))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -100,13 +107,13 @@ pub(super) fn lock_settings_save() -> Result<std::sync::MutexGuard<'static, ()>,
     SETTINGS_SAVE_LOCK.lock().map_err(|_| "settings save lock poisoned".into())
 }
 
-fn save_settings_blocking<R: Runtime>(
-    app: AppHandle<R>,
+fn save_settings_blocking(
+    app: AppHandle,
     mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
     let state = app.state::<RuntimeState>();
     let first_run_state = app.state::<FirstRunState>();
-    let tray_items = app.state::<TrayItems<R>>();
+    let tray_items = app.state::<TrayItems>();
     let storage_settings = app.state::<crate::library::StorageSettings>();
     let media_folder_authorization = app.state::<NativeStorageFolderAuthorizations>();
     normalize_settings_hotkeys(&mut settings)?;
@@ -149,6 +156,9 @@ fn save_settings_blocking<R: Runtime>(
     let warnings = sync_global_hotkeys(
         &old_global_hotkeys,
         &new_global_hotkeys,
+        #[cfg(feature = "tauri-shell")]
+        |shortcut| Ok(shortcuts.is_registered(shortcut)),
+        #[cfg(not(feature = "tauri-shell"))]
         |shortcut| shortcuts.is_registered(shortcut),
         |shortcut| shortcuts.register(shortcut),
         |shortcut| shortcuts.unregister(shortcut),

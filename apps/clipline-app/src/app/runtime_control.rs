@@ -2,10 +2,10 @@ use std::path::Path;
 use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
-use tauri::{
-    AppHandle, Emitter, Runtime,
-};
-use tauri_plugin_global_shortcut::Shortcut;
+use crate::ipc::AppHandle;
+#[cfg(feature = "tauri-shell")]
+use tauri::Emitter;
+use global_hotkey::hotkey::HotKey as Shortcut;
 
 
 use crate::games::DetectedGame;
@@ -44,7 +44,7 @@ impl RuntimeState {
     /// Drop a bookmark on the running recorder's timeline. Key repeat is already
     /// filtered by the hook, so rapid deliberate presses each place a marker.
     /// `pressed_at` comes from the hook rather than from here — see `HookTrigger`.
-    pub(crate) fn request_bookmark<R: Runtime>(&self, app: &AppHandle<R>, pressed_at: Instant) -> bool {
+    pub(crate) fn request_bookmark(&self, app: &AppHandle, pressed_at: Instant) -> bool {
         if self.send(Cmd::Bookmark { pressed_at }) {
             return true;
         }
@@ -55,7 +55,7 @@ impl RuntimeState {
         false
     }
 
-    pub(crate) fn request_save_or_show_quota<R: Runtime>(&self, app: &AppHandle<R>) -> bool {
+    pub(crate) fn request_save_or_show_quota(&self, app: &AppHandle) -> bool {
         if self.request_save() {
             return true;
         }
@@ -65,9 +65,9 @@ impl RuntimeState {
         false
     }
 
-    pub(crate) fn recheck_storage_quota<R: Runtime>(
+    pub(crate) fn recheck_storage_quota(
         &self,
-        app: AppHandle<R>,
+        app: AppHandle,
         media_dir: &Path,
         quota_bytes: Option<u64>,
         auto_delete: bool,
@@ -348,9 +348,9 @@ impl RuntimeState {
             .any(|active| &active == shortcut)
     }
 
-    pub(crate) fn set_recording<R: Runtime>(
+    pub(crate) fn set_recording(
         &self,
-        app: AppHandle<R>,
+        app: AppHandle,
         recording: bool,
     ) -> Result<bool, String> {
         if recording {
@@ -360,13 +360,13 @@ impl RuntimeState {
         }
     }
 
-    pub(crate) fn start_recording<R: Runtime>(&self, app: AppHandle<R>) -> Result<bool, String> {
+    pub(crate) fn start_recording(&self, app: AppHandle) -> Result<bool, String> {
         self.start_recording_if_current(app, None)
     }
 
-    fn start_recording_if_current<R: Runtime>(
+    fn start_recording_if_current(
         &self,
-        app: AppHandle<R>,
+        app: AppHandle,
         generation: Option<u64>,
     ) -> Result<bool, String> {
         let (started, blocked) = {
@@ -430,9 +430,9 @@ impl RuntimeState {
         Ok(false)
     }
 
-    pub(crate) fn set_session_recording<R: Runtime>(
+    pub(crate) fn set_session_recording(
         &self,
-        app: AppHandle<R>,
+        app: AppHandle,
         recording: bool,
     ) -> Result<bool, String> {
         if !recording {
@@ -483,9 +483,9 @@ impl RuntimeState {
         Ok(true)
     }
 
-    pub(crate) fn toggle_session_recording_from_hotkey<R: Runtime>(
+    pub(crate) fn toggle_session_recording_from_hotkey(
         &self,
-        app: AppHandle<R>,
+        app: AppHandle,
     ) -> Result<bool, String> {
         let recording = {
             let inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
@@ -499,9 +499,9 @@ impl RuntimeState {
         self.set_session_recording(app, !recording)
     }
 
-    pub(crate) fn set_detected_game<R: Runtime>(
+    pub(crate) fn set_detected_game(
         &self,
-        app: AppHandle<R>,
+        app: AppHandle,
         mut detected: Option<DetectedGame>,
         league_lookup: Option<LeagueGateLookup>,
     ) -> Result<(), String> {

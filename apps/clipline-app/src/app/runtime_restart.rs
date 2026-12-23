@@ -1,21 +1,23 @@
 #[cfg(test)]
 use std::sync::mpsc::Sender;
 
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use crate::ipc::AppHandle;
+#[cfg(feature = "tauri-shell")]
+use tauri::{Emitter, Manager};
 
 
 use crate::service::{self, Cmd, ServiceOptions};
 use crate::settings::AppSettings;
 use super::*;
 
-pub(crate) struct SettingsRecorderRetirement<R: Runtime> {
-    app: AppHandle<R>,
+pub(crate) struct SettingsRecorderRetirement {
+    app: AppHandle,
     completion: Option<std::sync::Arc<service::RecorderCompletion>>,
     stopped: bool,
     committed: bool,
 }
 
-impl<R: Runtime> Drop for SettingsRecorderRetirement<R> {
+impl Drop for SettingsRecorderRetirement {
     fn drop(&mut self) {
         if !self.committed {
             let state = self.app.state::<RuntimeState>();
@@ -156,10 +158,10 @@ impl RuntimeState {
         })
     }
 
-    pub(crate) fn retire_for_settings<R: Runtime>(
+    pub(crate) fn retire_for_settings(
         &self,
-        app: AppHandle<R>,
-    ) -> Result<SettingsRecorderRetirement<R>, String> {
+        app: AppHandle,
+    ) -> Result<SettingsRecorderRetirement, String> {
         let (old_tx, recorder, timeout) = {
             let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
             if inner.exiting || inner.settings_restart_pending {
@@ -195,11 +197,11 @@ impl RuntimeState {
         Ok(retirement)
     }
 
-    pub(crate) fn finish_prepared_restart<R: Runtime>(
+    pub(crate) fn finish_prepared_restart(
         &self,
-        app: AppHandle<R>,
+        app: AppHandle,
         prepared: PreparedRuntimeRestart,
-        retirement: &mut SettingsRecorderRetirement<R>,
+        retirement: &mut SettingsRecorderRetirement,
     ) -> Result<(), String> {
         let (committed, generation) = {
             let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
@@ -252,8 +254,8 @@ impl RuntimeState {
         Ok(())
     }
 
-    pub(crate) fn resume_after_failed_restart<R: Runtime>(
-        app: AppHandle<R>,
+    pub(crate) fn resume_after_failed_restart(
+        app: AppHandle,
         recorder: Option<std::sync::Arc<service::RecorderCompletion>>,
         generation: u64,
     ) {

@@ -2,15 +2,19 @@
 
 mod credential_store;
 mod error_mode;
+#[cfg(feature = "tauri-shell")]
 pub(crate) mod encoder_alert;
+pub(crate) mod priority;
 pub(crate) mod league_combo;
 pub(crate) mod recycle_bin;
 pub(crate) mod registry;
+#[cfg(feature = "tauri-shell")]
 mod webview_memory;
 
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -19,6 +23,7 @@ pub(crate) use credential_store::{
     targets_with_prefixes as credential_targets_with_prefixes, CredentialStore,
 };
 pub(crate) use error_mode::suppress_critical_error_dialogs;
+#[cfg(feature = "tauri-shell")]
 pub(crate) use webview_memory::{configure_webview_settings, set_memory_target, MemoryTarget};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, WAIT_OBJECT_0,
@@ -27,7 +32,9 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetFinalPathNameByHandleW, MoveFileExW, FILE_FLAG_OPEN_REPARSE_POINT,
+    GetDiskFreeSpaceExW, GetFileAttributesExW, GetFileExInfoStandard, GetFinalPathNameByHandleW,
+    MoveFileExW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_OPEN_REPARSE_POINT, WIN32_FILE_ATTRIBUTE_DATA,
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, VOLUME_NAME_DOS,
 };
 use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact, SetProcessWorkingSetSizeEx};
@@ -153,10 +160,33 @@ pub(crate) fn trim_current_process_memory() {
         }
     }
     // SAFETY: the current-process pseudohandle is valid and needs no close.
-    // Both size arguments use the documented working-set trim sentinel.
-    unsafe {
-        SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);
+    trim_working_set(unsafe { GetCurrentProcess() });
+}
+
+#[cfg(not(feature = "tauri-shell"))]
+pub(crate) fn trim_shell_working_sets(processes: &[(u32, u64)]) {
+    const UNIX_EPOCH_MS: u64 = 11_644_473_600_000;
+    for &(pid, started_ms) in processes {
+        // SAFETY: OpenProcess returns an owned handle or null. The GPU process
+        // can exit during teardown; never trim a replacement with a reused PID.
+        let process = OwnedHandle(unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | windows_sys::Win32::System::Threading::PROCESS_SET_QUOTA, 0, pid)
+        });
+        if process.0.is_null() {
+            continue;
+        }
+        if let Ok(created) = process_creation_time_from_handle(pid, process.0) {
+            if (created / 10_000).checked_sub(UNIX_EPOCH_MS) == Some(started_ms) {
+                trim_working_set(process.0);
+            }
+        }
     }
+}
+
+fn trim_working_set(process: HANDLE) {
+    // Return cold resident pages to Windows without discarding committed state.
+    // SAFETY: the handle is live and both limits use the working-set trim sentinel.
+    unsafe { SetProcessWorkingSetSizeEx(process, usize::MAX, usize::MAX, 0) };
 }
 
 pub fn current_process_is_elevated() -> Result<bool, String> {
@@ -292,6 +322,7 @@ fn decode_process_command_line(
 /// Launch this exact Clipline executable through the UAC `runas` verb. The
 /// elevated child verifies and waits for this exact process instance before
 /// starting Tauri, so it cannot overlap the existing single-instance owner.
+#[cfg(feature = "tauri-shell")]
 pub fn launch_elevated_after(parent_process_id: u32) -> Result<(), String> {
     let executable = std::env::current_exe()
         .map_err(|e| format!("locate Clipline executable for administrator restart: {e}"))?;
@@ -299,6 +330,7 @@ pub fn launch_elevated_after(parent_process_id: u32) -> Result<(), String> {
     launch_elevated_executable(&executable, parent)
 }
 
+#[cfg(feature = "tauri-shell")]
 fn launch_elevated_executable(executable: &Path, parent: ProcessIdentity) -> Result<(), String> {
     let verb = wide_null_checked(OsStr::new("runas"), "shell operation")?;
     let executable = wide_null_checked(executable.as_os_str(), "Clipline executable")?;
@@ -402,6 +434,7 @@ fn parent_open_failure(process_id: u32, error_code: u32) -> Result<(), String> {
     }
 }
 
+#[cfg(any(feature = "tauri-shell", test))]
 fn elevation_restart_parameters(parent: ProcessIdentity) -> String {
     format!(
         "{ELEVATED_AFTER_ARGUMENT} {} {}",
@@ -461,6 +494,57 @@ pub(crate) fn process_has_exited(pid: u32) -> bool {
 
 fn process_identity_matches(expected: ProcessIdentity, actual: ProcessIdentity) -> bool {
     expected == actual
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlainFile {
+    pub(crate) size: u64,
+    pub(crate) modified: SystemTime,
+    pub(crate) created: SystemTime,
+}
+
+/// Size and times of an ordinary file without opening it: antivirus filters
+/// make every open and close expensive, and a Library scan asks about thousands
+/// of files. `Ok(None)` means "ask the file system the usual way": a directory,
+/// a link or other reparse point, or a path this call does not handle.
+pub(crate) fn plain_file(path: &Path) -> std::io::Result<Option<PlainFile>> {
+    // Longer paths need the verbatim form that `std::fs` applies.
+    const MAX_SHORT_PATH: usize = 248;
+    let wide = wide_null(path.as_os_str());
+    if wide.len() > MAX_SHORT_PATH || wide[..wide.len() - 1].contains(&0) {
+        return Ok(None);
+    }
+    let mut data = WIN32_FILE_ATTRIBUTE_DATA::default();
+    // SAFETY: `wide` is null-terminated and `data` is the structure this
+    // information level fills.
+    let ok = unsafe {
+        GetFileAttributesExW(wide.as_ptr(), GetFileExInfoStandard, (&raw mut data).cast())
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Ok(None);
+    }
+    Ok(system_time(data.ftLastWriteTime)
+        .zip(system_time(data.ftCreationTime))
+        .map(|(modified, created)| PlainFile {
+            size: u64::from(data.nFileSizeHigh) << 32 | u64::from(data.nFileSizeLow),
+            modified,
+            created,
+        }))
+}
+
+/// Whether metadata from a directory listing describes an ordinary file.
+pub(crate) fn is_plain_file(metadata: &std::fs::Metadata) -> bool {
+    metadata.file_attributes() & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == 0
+}
+
+fn system_time(time: FILETIME) -> Option<SystemTime> {
+    const UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000;
+    let ticks = u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    let since = ticks.checked_sub(UNIX_EPOCH_100NS)?;
+    Some(UNIX_EPOCH + Duration::new(since / 10_000_000, (since % 10_000_000) as u32 * 100))
 }
 
 pub(crate) fn wide_null(value: &OsStr) -> Vec<u16> {
@@ -726,6 +810,27 @@ fn last_error(context: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_file_agrees_with_std_and_defers_everything_unusual() {
+        let dir = clipline_test_utils::TestDir::new("clipline-windows", "plain-file");
+        let file = dir.path().join("clip.mp4");
+        std::fs::write(&file, b"12345").unwrap();
+        let std = std::fs::metadata(&file).unwrap();
+        let plain = plain_file(&file).unwrap().unwrap();
+        assert_eq!(plain.size, 5);
+        assert_eq!(plain.modified, std.modified().unwrap());
+        assert_eq!(plain.created, std.created().unwrap());
+
+        assert_eq!(plain_file(dir.path()).unwrap(), None, "directory");
+        let missing = plain_file(&dir.path().join("missing.mp4")).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        // A path past MAX_PATH exists as far as std knows; never call it missing.
+        let long = dir.path().join("d".repeat(120)).join("e".repeat(120));
+        std::fs::create_dir_all(&long).unwrap();
+        std::fs::write(long.join("clip.mp4"), b"1").unwrap();
+        assert_eq!(plain_file(&long.join("clip.mp4")).unwrap(), None);
+    }
 
     #[test]
     fn long_path_name_expands_a_short_name_alias() {

@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::core::{Interface, Result as WinResult};
-use windows::Foundation::TypedEventHandler;
+use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -272,6 +272,18 @@ impl WgcCapture {
     /// live on one timeline (ddoc §6).
     pub fn clock(&self) -> RelativeClock {
         self.clock
+    }
+
+    /// Windows 11 24H2 and later deliver at most 60 frames per second unless
+    /// told otherwise, which would fill a faster recording with duplicates.
+    /// Ask for twice the recording rate: delivery is aligned to the display's
+    /// refresh, so asking for the exact rate can skip every other refresh.
+    /// Best-effort; older builds have no limit and no such setting.
+    pub fn set_recording_fps(&self, fps: u32) {
+        if fps > 60 {
+            let interval = TimeSpan { Duration: 10_000_000 / (2 * i64::from(fps)) };
+            let _ = self.session.SetMinUpdateInterval(interval);
+        }
     }
 
     /// `next_frame` with an explicit wait bound.

@@ -7,13 +7,13 @@ pub struct SetClipAudioSelectionRequest {
     pub audio_track_ids: Vec<String>,
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn set_clip_audio_selection(
     request: SetClipAudioSelectionRequest,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<Vec<String>, String> {
     let media_dir = settings.media_dir();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let root = clips_dir(&media_dir)?;
         let source = validate_clip_path_in_root(&root, &request.path)?;
         set_clip_audio_selection_file(&source, request.audio_track_ids)

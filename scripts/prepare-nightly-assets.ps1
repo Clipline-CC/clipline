@@ -7,6 +7,7 @@ param(
     [string]$Channel = 'Nightly',
     [switch]$ValidateOnly,
     [switch]$Unsigned,
+    [switch]$TauriBenchmark,
     [string]$Repository = 'Clipline-CC/clipline',
     [string]$ReleaseDirectory = 'dist',
     [string]$NotesPath,
@@ -59,12 +60,17 @@ if (-not $releaseRoot.StartsWith("$workspaceRoot\", [System.StringComparison]::O
 }
 New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
 
-$regularName = "Clipline_${version}_x64-setup.exe"
-$standaloneName = "Clipline_${version}_x64-standalone-setup.exe"
-$regularPath = Join-Path $releaseRoot $regularName
-$standalonePath = Join-Path $releaseRoot $standaloneName
-$requiredPaths = @($regularPath, $standalonePath)
-if (-not $Unsigned) { $requiredPaths += @("$regularPath.sig", "$standalonePath.sig") }
+$variants = [ordered]@{
+    'latest.json' = "Clipline_${version}_x64-setup.exe"
+    'latest-standalone.json' = "Clipline_${version}_x64-standalone-setup.exe"
+}
+if (!$TauriBenchmark) {
+    $variants['latest-electron.json'] = "Clipline_${version}_x64-electron-setup.exe"
+}
+$requiredPaths = foreach ($name in $variants.Values) {
+    Join-Path $releaseRoot $name
+    if (!$Unsigned) { Join-Path $releaseRoot "$name.sig" }
+}
 foreach ($path in $requiredPaths) {
     $file = Get-Item -LiteralPath $path -Force -ErrorAction Stop
     if ($file.PSIsContainer -or $file.Length -eq 0) {
@@ -121,21 +127,12 @@ function Write-UpdaterManifest {
     )
 }
 
-Write-UpdaterManifest -InstallerName $regularName -OutputName 'latest.json'
-Write-UpdaterManifest -InstallerName $standaloneName -OutputName 'latest-standalone.json'
-
-$expected = @(
-    $regularName,
-    "$regularName.sig",
-    $standaloneName,
-    "$standaloneName.sig",
-    'latest.json',
-    'latest-standalone.json',
-    $notesName
-)
-$actual = @(Get-ChildItem -LiteralPath $releaseRoot -File | ForEach-Object Name)
-if ($Unsigned) { $expected = @($expected | Where-Object { -not $_.EndsWith('.sig') }) }
-$difference = @(Compare-Object $expected $actual)
+foreach ($manifest in $variants.Keys) {
+    Write-UpdaterManifest -InstallerName $variants[$manifest] -OutputName $manifest
+}
+$expected = @($variants.Keys) + @($requiredPaths | ForEach-Object { Split-Path $_ -Leaf }) + $notesName
+$actual = @(Get-ChildItem -LiteralPath $releaseRoot -Force | ForEach-Object Name)
+$difference = @(Compare-Object $expected $actual -CaseSensitive)
 if ($difference.Count -ne 0) {
     throw "$Channel release directory must contain exactly the expected assets: $($difference | Out-String)"
 }
