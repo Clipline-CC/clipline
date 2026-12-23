@@ -16,7 +16,8 @@ let recorder, tray, mainWindow;
 let ready = false, pendingOpen = false, quitting = false;
 
 app.setAppUserModelId('io.clipline.electron');
-app.setPath('userData', path.join(app.getPath('appData'), 'Clipline-Electron'));
+// Match the native profile root even when a test launch redirects APPDATA.
+app.setPath('userData', path.join(process.env.APPDATA || app.getPath('appData'), 'Clipline-Electron'));
 protocol.registerSchemesAsPrivileged(['clipline', 'clipline-img', 'clipline-media'].map(scheme => ({
   scheme, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: scheme === 'clipline-media' },
 })));
@@ -150,7 +151,6 @@ async function shell(action, value) {
       return;
     case 'saveLabel': return updateMenu(value);
     case 'open': return openWindow();
-    case 'quit': return app.quit();
     case 'minimize': return value ? mainWindow?.destroy() : mainWindow?.minimize();
     case 'notify':
       if (!mainWindow?.isFocused()) new Notification({ title: value.title, body: value.message, icon }).show();
@@ -171,8 +171,8 @@ async function shell(action, value) {
       return app.getLoginItemSettings(options).openAtLogin;
     }
     case 'elevate': {
-      const args = `${app.isPackaged ? '' : `"${app.getAppPath()}" `}--wait-for-clipline=${process.pid}`;
-      await ps("$ErrorActionPreference='Stop'; Start-Process -FilePath $env:CLIPLINE_EXE -ArgumentList $env:CLIPLINE_ARGS -Verb RunAs",
+      const args = `${app.isPackaged ? '' : `"${app.getAppPath()}" `}--wait-for-clipline=${process.pid}:`;
+      await ps(`$ErrorActionPreference='Stop'; $started=(Get-Process -Id ${process.pid}).StartTime.ToFileTimeUtc(); Start-Process -FilePath $env:CLIPLINE_EXE -ArgumentList ($env:CLIPLINE_ARGS + $started) -Verb RunAs`,
         { CLIPLINE_EXE: process.execPath, CLIPLINE_ARGS: args });
       return true;
     }
@@ -192,8 +192,11 @@ app.on('before-quit', event => {
 
 async function start() {
   const args = process.argv.slice(app.isPackaged ? 1 : 2);
-  const parent = args.find(arg => /^--wait-for-clipline=\d+$/.test(arg));
-  if (parent) await ps(`Get-Process -Id ${Number(parent.split('=')[1])} -ErrorAction SilentlyContinue | Wait-Process -Timeout 120 -ErrorAction Stop`);
+  const parent = args.find(arg => /^--wait-for-clipline=\d+:\d+$/.test(arg));
+  if (parent) {
+    const [pid, started] = parent.split('=')[1].split(':');
+    await ps(`$ErrorActionPreference='Stop'; $p=Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p -and $p.StartTime.ToFileTimeUtc() -eq ${started}) { $p.WaitForExit() }`);
+  }
   if (!app.requestSingleInstanceLock()) return app.quit();
   app.on('second-instance', (_, argv) => { if (!argv.includes('--autostart')) openWindow(); });
   await app.whenReady();
@@ -201,7 +204,7 @@ async function start() {
   session.defaultSession.setPermissionRequestHandler((_, __, callback) => callback(false));
   registerProtocols();
   const executable = app.isPackaged
-    ? path.join(process.resourcesPath, 'target/release/clipline-app.exe')
+    ? path.join(process.resourcesPath, 'target/release/clipline-recorder.exe')
     : path.join(__dirname, '../target/electron/debug/clipline-app.exe');
   if (args.includes('--updated')) args.push('--autostart');
   // Only the uninstaller may request native credential or recording cleanup.

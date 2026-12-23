@@ -106,7 +106,39 @@ impl Drop for OwnedRegistryKey {
     }
 }
 
+// Run and StartupApproved are shared by all installs. Only the executable
+// currently registered to start at login owns either value.
+fn owns_autostart(command: &str, executable: &Path) -> bool {
+    let command = command.trim();
+    let program = if let Some(quoted) = command.strip_prefix('"') {
+        let Some((path, _)) = quoted.split_once('"') else { return false; };
+        path
+    } else {
+        command.strip_suffix(" --autostart").unwrap_or(command)
+    };
+    executable.to_str().is_some_and(|path| program.eq_ignore_ascii_case(path))
+}
+
+#[test]
+fn uninstall_leaves_other_installations_startup_entries_alone() {
+    let shell = Path::new(r"C:\Programs\Clipline Electron\Clipline Electron.exe");
+    assert!(owns_autostart(r#""c:\Programs\Clipline Electron\Clipline Electron.exe" --autostart"#, shell));
+    assert!(!owns_autostart(r#""C:\Programs\Clipline\clipline-app.exe" --autostart"#, shell));
+    assert!(!owns_autostart(r#""D:\Programs\Clipline Electron\Clipline Electron.exe" --autostart"#, shell));
+    assert!(owns_autostart(r"C:\Clipline\clipline-app.exe --autostart", Path::new(r"C:\Clipline\clipline-app.exe")));
+}
+
 pub(crate) fn delete_autostart_value(value_name: &str) -> Result<(), String> {
+    let Some(command) = registry::read_string(&format!(r"HKCU\{}", AUTOSTART_KEYS[0]), value_name) else {
+        return Ok(());
+    };
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    #[cfg(feature = "electron")]
+    let executable = executable.ancestors().nth(4)
+        .ok_or("missing Electron installation directory")?.join("Clipline Electron.exe");
+    if !owns_autostart(&command, &executable) {
+        return Ok(());
+    }
     let value_name = wide_null_checked(OsStr::new(value_name), "autostart value")?;
     let mut first_error = None;
     for subkey in AUTOSTART_KEYS {

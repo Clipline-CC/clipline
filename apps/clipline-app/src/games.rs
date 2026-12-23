@@ -2,14 +2,14 @@
 //! metadata exposed by Win32; it never opens game memory or injects code.
 
 use clipline_capture::windows::{
-    enumerate_capturable_windows, enumerate_pickable_windows, CapturableWindow,
+    enumerate_capturable_windows, enumerate_pickable_windows, CapturableWindow, PickableWindow,
 };
 
 use crate::game_identity::GameIdentity;
 use crate::game_plugins::{self, GamePluginInfo};
 use crate::settings::{CustomGameSettings, GameRecordingMode, GameSettings};
 
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -40,11 +40,28 @@ pub fn game_plugin_catalog() -> Vec<GamePluginInfo> {
     game_plugins::catalog()
 }
 
+// Electron's BrowserWindow belongs to the parent, not the recorder. Filter by
+// PID rather than executable name: another Electron app can itself be a game.
+static CLIPLINE_PIDS: LazyLock<[u32; 2]> = LazyLock::new(|| {
+    let recorder = std::process::id();
+    #[cfg(feature = "tauri-shell")]
+    let shell = recorder;
+    #[cfg(not(feature = "tauri-shell"))]
+    let shell = std::env::var("CLIPLINE_ELECTRON_PID")
+        .ok()
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or(recorder);
+    [recorder, shell]
+});
+
 pub fn list_game_windows() -> Vec<GameWindowInfo> {
-    let current_pid = std::process::id();
-    let mut windows: Vec<_> = enumerate_pickable_windows()
+    game_window_choices(enumerate_pickable_windows(), *CLIPLINE_PIDS)
+}
+
+fn game_window_choices(pickable: Vec<PickableWindow>, own_pids: [u32; 2]) -> Vec<GameWindowInfo> {
+    let mut windows: Vec<_> = pickable
         .into_iter()
-        .filter(|pickable| pickable.window.process_id != current_pid)
+        .filter(|pickable| !own_pids.contains(&pickable.window.process_id))
         .map(|pickable| GameWindowInfo {
             handle: pickable.window.handle,
             title: pickable.window.title,
@@ -88,7 +105,10 @@ pub fn detect_active_game(
     let mut steam = steam_detector_state();
     let steam = steam.get_or_insert_with(SteamDetectorState::live);
     steam.skipped_launches = skipped_launches.to_vec();
-    detect_active_game_from_windows_with_steam(settings, enumerate_capturable_windows(), steam)
+    let mut windows = enumerate_capturable_windows();
+    let own_pids = *CLIPLINE_PIDS;
+    windows.retain(|window| !own_pids.contains(&window.process_id));
+    detect_active_game_from_windows_with_steam(settings, windows, steam)
 }
 
 /// Test entry point: the shared live Steam cache with no ignored launches.
@@ -621,6 +641,25 @@ fn is_browser_process(window: &CapturableWindow) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_excludes_both_clipline_processes_but_keeps_other_electron_games() {
+        let pickable = |pid, title, exe| PickableWindow {
+            window: window(pid, title, exe, None),
+            minimized: false,
+        };
+        let choices = game_window_choices(
+            vec![
+                pickable(17, "Recorder", "clipline-app.exe"),
+                pickable(23, "Clipline", "electron.exe"),
+                pickable(42, "Game", "electron.exe"),
+            ],
+            [17, 23],
+        );
+        assert!(!listed_for_preview(&choices, 17, 17));
+        assert!(!listed_for_preview(&choices, 23, 23));
+        assert!(listed_for_preview(&choices, 42, 42));
+    }
 
     #[test]
     fn preview_requests_must_match_a_listed_handle_and_owner() {

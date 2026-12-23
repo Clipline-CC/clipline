@@ -18,7 +18,7 @@ $process = Start-Process -FilePath $installer -ArgumentList $arguments -WindowSt
 if ($process.ExitCode -ne 0) { throw "$Variant install failed with exit code $($process.ExitCode)." }
 if ($Variant -eq 'electron') {
     foreach ($name in 'Clipline Electron.exe', 'Uninstall Clipline Electron.exe', 'resources/app.asar',
-             'resources/target/release/clipline-app.exe', 'resources/target/release/clipline-plugin-host.exe') {
+             'resources/target/release/clipline-recorder.exe', 'resources/target/release/clipline-plugin-host.exe') {
         $file = Get-Item -LiteralPath "$destination/$name"
         if ($file.PSIsContainer -or !$file.Length) { throw "Missing Electron payload: $name" }
     }

@@ -121,24 +121,26 @@ pub(crate) fn effective_global_hotkeys(
     }
 }
 
+enum CaptureChange {
+    Renderer(bool),
+    UiGone,
+}
+
 fn apply_hotkey_capture_active(
     app: &AppHandle,
-    active: bool,
+    change: CaptureChange,
     request: u64,
 ) -> Result<(), String> {
     let _guard = HOTKEY_SETTINGS_LOCK.lock().map_err(|_| "hotkey settings lock poisoned")?;
     if !is_current_capture_request(request) {
         return Ok(());
     }
-    let settings = app.state::<RuntimeState>().settings();
-    let previous = crate::hotkeys::actions_paused();
-    let old = effective_global_hotkeys(&settings, previous)?;
-    let new = effective_global_hotkeys(&settings, active)?;
-    let warnings = commit_hotkey_capture_pause(active, || {
+    let warnings = commit_hotkey_capture_pause(change, |previous, active| {
+        let configured = global_hotkeys(&app.state::<RuntimeState>().settings())?;
         let shortcuts = app.global_shortcut();
         sync_global_hotkeys(
-            &old,
-            &new,
+            if previous { &[] } else { &configured },
+            if active { &[] } else { &configured },
             #[cfg(feature = "tauri-shell")]
             |shortcut| Ok(shortcuts.is_registered(shortcut)),
             #[cfg(not(feature = "tauri-shell"))]
@@ -153,26 +155,26 @@ fn apply_hotkey_capture_active(
     Ok(())
 }
 
-pub(crate) fn commit_hotkey_capture_pause<T>(
-    active: bool,
-    sync: impl FnOnce() -> Result<T, String>,
+fn commit_hotkey_capture_pause<T>(
+    change: CaptureChange,
+    sync: impl FnOnce(bool, bool) -> Result<T, String>,
 ) -> Result<T, String> {
-    let previous = crate::hotkeys::actions_paused();
+    let (previous, active) = match change {
+        CaptureChange::Renderer(active) => (crate::hotkeys::actions_paused(), active),
+        // No renderer owns a pause anymore. Reconcile all configured binds
+        // as on startup, and never roll the fallback hooks back to paused
+        // if the shell fails to answer a registration query.
+        CaptureChange::UiGone => (false, false),
+    };
     crate::hotkeys::set_actions_paused(active);
-    match sync() {
-        Ok(value) => Ok(value),
-        Err(error) => {
-            crate::hotkeys::set_actions_paused(previous);
-            Err(error)
-        }
-    }
+    sync(previous, active).inspect_err(|_| crate::hotkeys::set_actions_paused(previous))
 }
 
 pub(crate) fn resume_hotkeys_after_ui_gone(app: &AppHandle) {
     let request = next_capture_request();
     let app = app.clone();
     crate::ipc::async_runtime::spawn_blocking(move || {
-        if let Err(error) = apply_hotkey_capture_active(&app, false, request) {
+        if let Err(error) = apply_hotkey_capture_active(&app, CaptureChange::UiGone, request) {
             tracing::warn!(event = "hotkey_capture_resume_failed", error = %error);
             log_diagnostic(format!("resume hotkeys after UI gone: {error}"));
         }
@@ -185,9 +187,11 @@ pub(crate) async fn set_hotkey_capture_active(
     active: bool,
 ) -> Result<(), String> {
     let request = next_capture_request();
-    crate::ipc::async_runtime::spawn_blocking(move || apply_hotkey_capture_active(&app, active, request))
-        .await
-        .map_err(|error| error.to_string())?
+    crate::ipc::async_runtime::spawn_blocking(move || {
+        apply_hotkey_capture_active(&app, CaptureChange::Renderer(active), request)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub(crate) fn save_hotkey_label(settings: &AppSettings) -> String {
@@ -250,10 +254,12 @@ mod tests {
     }
 
     #[test]
-    fn failed_hotkey_capture_sync_restores_the_previous_pause_flag() {
+    fn failed_hotkey_capture_sync_restores_pause_only_for_a_live_renderer() {
         crate::hotkeys::set_actions_paused(false);
         let paused: Result<(), String> =
-            commit_hotkey_capture_pause(true, || Err("unregister failed".into()));
+            commit_hotkey_capture_pause(CaptureChange::Renderer(true), |_, _| {
+                Err("unregister failed".into())
+            });
         assert_eq!(paused, Err("unregister failed".into()));
         assert!(
             !crate::hotkeys::actions_paused(),
@@ -262,13 +268,22 @@ mod tests {
 
         crate::hotkeys::set_actions_paused(true);
         let resumed: Result<(), String> =
-            commit_hotkey_capture_pause(false, || Err("register failed".into()));
+            commit_hotkey_capture_pause(CaptureChange::Renderer(false), |_, _| {
+                Err("register failed".into())
+            });
         assert_eq!(resumed, Err("register failed".into()));
         assert!(
             crate::hotkeys::actions_paused(),
             "a failed resume must keep the pause the UI still believes is active"
         );
-        crate::hotkeys::set_actions_paused(false);
+
+        let cleanup: Result<(), String> =
+            commit_hotkey_capture_pause(CaptureChange::UiGone, |_, _| Err("query failed".into()));
+        assert_eq!(cleanup, Err("query failed".into()));
+        assert!(
+            !crate::hotkeys::actions_paused(),
+            "closing the renderer must resume fallback hotkeys even if the shell query failed"
+        );
     }
 
     #[test]

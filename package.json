@@ -28,12 +28,12 @@
     ],
     "extraResources": [
       {
-        "from": "target/electron/release",
-        "to": "target/release",
-        "filter": [
-          "clipline-app.exe",
-          "clipline-plugin-host.exe"
-        ]
+        "from": "target/electron/release/clipline-app.exe",
+        "to": "target/release/clipline-recorder.exe"
+      },
+      {
+        "from": "target/electron/release/clipline-plugin-host.exe",
+        "to": "target/release/clipline-plugin-host.exe"
       }
     ],
     "win": {

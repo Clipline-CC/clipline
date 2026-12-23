@@ -95,16 +95,22 @@ impl AppHandle {
     }
 
     pub(crate) fn request<T: DeserializeOwned>(&self, event: &str, payload: impl Serialize) -> Result<T, String> {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel();
-        REPLIES.lock().unwrap().insert(id, tx);
-        let result = send(json!({"request": id, "shell": event, "payload": payload})).and_then(|_| {
-            rx.recv_timeout(Duration::from_secs(120)).map_err(|e| format!("{event}: {e}"))?
-        });
-        REPLIES.lock().unwrap().remove(&id);
-        serde_json::from_value(result?).map_err(|e| e.to_string())
+        request(event, payload)
     }
+}
+
+pub(crate) fn request<T: DeserializeOwned>(event: &str, payload: impl Serialize) -> Result<T, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::channel();
+    REPLIES.lock().unwrap().as_mut().ok_or("Electron disconnected")?.insert(id, tx);
+    let result = send(json!({"request": id, "shell": event, "payload": payload})).and_then(|_| {
+        rx.recv_timeout(Duration::from_secs(120)).map_err(|e| format!("{event}: {e}"))?
+    });
+    if let Some(replies) = REPLIES.lock().unwrap().as_mut() {
+        replies.remove(&id);
+    }
+    serde_json::from_value(result?).map_err(|e| e.to_string())
 }
 
 pub(crate) fn shell(event: &str, payload: impl Serialize) -> Result<(), String> {
@@ -123,13 +129,16 @@ fn send(message: Value) -> Result<(), String> {
 
 type Reply = Result<Value, String>;
 pub(crate) type Task = tokio::task::JoinHandle<Reply>;
-static REPLIES: LazyLock<Mutex<HashMap<u64, mpsc::Sender<Reply>>>> = LazyLock::new(Default::default);
+type Replies = HashMap<u64, mpsc::Sender<Reply>>;
+static REPLIES: LazyLock<Mutex<Option<Replies>>> = LazyLock::new(|| Mutex::new(Some(HashMap::new())));
 
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Input {
     Reply { reply: u64, value: Option<Value>, error: Option<String> },
     Command { id: u64, command: String, args: Value },
+    #[serde(skip)]
+    Exit,
 }
 
 static COMMANDS: LazyLock<(mpsc::Sender<Input>, Mutex<mpsc::Receiver<Input>>)> = LazyLock::new(|| {
@@ -137,13 +146,19 @@ static COMMANDS: LazyLock<(mpsc::Sender<Input>, Mutex<mpsc::Receiver<Input>>)> =
     (tx, Mutex::new(rx))
 });
 
+// Only the owner of the bounded recorder shutdown can release the main
+// thread. In particular, EOF may arrive while an update is finalizing a clip.
+pub(crate) fn exit() {
+    let _ = COMMANDS.0.send(Input::Exit);
+}
+
 pub(crate) fn run() {
     // Responses to native requests must flow even while setup registers hotkeys.
     std::thread::spawn(|| {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             match serde_json::from_str(&line) {
                 Ok(Input::Reply { reply, value, error }) => {
-                    if let Some(tx) = REPLIES.lock().unwrap().remove(&reply) {
+                    if let Some(tx) = REPLIES.lock().unwrap().as_mut().and_then(|map| map.remove(&reply)) {
                         let _ = tx.send(error.map_or_else(|| Ok(value.unwrap_or_default()), Err));
                     }
                 }
@@ -151,7 +166,7 @@ pub(crate) fn run() {
                 Err(error) => eprintln!("Invalid Electron message: {error}"),
             }
         }
-        REPLIES.lock().unwrap().clear();
+        REPLIES.lock().unwrap().take();
         let _ = COMMANDS.0.send(Input::Command { id: 0, command: "quit".into(), args: Value::Null });
     });
     let _guard = async_runtime::RUNTIME.enter();
@@ -163,7 +178,10 @@ pub(crate) fn serve(app: &AppHandle) {
     while let Ok(Input::Command { id, command, args }) = commands.recv() {
         let handle = app.clone();
         let task = match command.as_str() {
-            "quit" => break,
+            "quit" => {
+                crate::app::quit_app(app);
+                continue;
+            }
             "media_path" => async_runtime::spawn_blocking(move || handle.media_path(args["path"].as_str().unwrap_or_default())),
             "image_response" => async_runtime::spawn(async move {
                 Ok(crate::image_proxy::image_response(&handle, args["url"].as_str().unwrap_or_default()).await)
@@ -183,7 +201,9 @@ pub(crate) fn serve(app: &AppHandle) {
             };
             let _ = send(response);
         };
-        if command == "window_changed" {
+        // Preserve capture/release order across window teardown. Shell replies
+        // are handled by the independent reader even during registration.
+        if matches!(command.as_str(), "window_changed" | "set_hotkey_capture_active") {
             async_runtime::RUNTIME.block_on(respond);
         } else {
             async_runtime::spawn(respond);

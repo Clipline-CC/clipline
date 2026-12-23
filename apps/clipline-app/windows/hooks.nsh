@@ -170,7 +170,18 @@
   !insertmacro CLIPLINE_REMOVE_OWN_FOLDER "" "${CLIPLINE_LEGACY_WEBVIEW2_DIR}"
 !macroend
 
+!include StrFunc.nsh
+${UnStrStr}
+Var CliplineOtherStartup
+
 !macro NSIS_HOOK_PREUNINSTALL
+  ; Tauri deletes the product's Run value after this hook even when the
+  ; native cleanup helper has determined that a different shell owns it.
+  ReadRegStr $CliplineOtherStartup HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+  ${UnStrStr} $0 $CliplineOtherStartup "\Clipline Electron.exe"
+  ${If} $0 == ""
+    StrCpy $CliplineOtherStartup ""
+  ${EndIf}
   ${If} ${Silent}
     Goto clipline_cleanup_done
   ${EndIf}
@@ -181,22 +192,50 @@
     Goto clipline_cleanup_done
   ${EndIf}
 
-  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM ${MAINBINARYNAME}.exe'
-  MessageBox MB_YESNO|MB_ICONQUESTION \
+  ; The template's running-app check is AFTER this hook. Don't try to
+  ; clean up an active recorder or force-kill a session being finalized.
+  clipline_check_running:
+    nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
+    Pop $0
+    ${If} $0 = 0
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Quit Clipline from the system tray before uninstalling." IDRETRY clipline_check_running
+      Abort
+    ${EndIf}
+  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
+    "Remove Clipline settings, credentials and caches? These are shared with other Clipline installations." \
+    IDNO clipline_keep_data
+  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
     "Also delete saved recordings?$\n$\nOnly recordings created by Clipline will be removed." \
     IDYES clipline_delete_recordings IDNO clipline_keep_recordings
 
   clipline_delete_recordings:
     nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-cleanup --delete-recordings'
-    Goto clipline_cleanup_done
+    Goto clipline_cleanup_result
 
   clipline_keep_recordings:
     nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-cleanup'
+    Goto clipline_cleanup_result
+
+  clipline_keep_data:
+    nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-cleanup --keep-data'
+
+  clipline_cleanup_result:
+    Pop $0
+    ${If} $0 != "0"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Clipline cleanup failed ($0). Some data may remain."
+    ${EndIf}
 
   clipline_cleanup_done:
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode <> 1
+  ${AndIf} $CliplineOtherStartup != ""
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    ${If} $0 == ""
+      WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}" $CliplineOtherStartup
+    ${EndIf}
+  ${EndIf}
   RMDir "$INSTDIR\ffmpeg"
   RMDir "$INSTDIR\ffmpeg-staging"
   RMDir "$INSTDIR\cloud-cache"

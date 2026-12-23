@@ -57,11 +57,9 @@ pub(crate) fn quit_app(app: &AppHandle) {
     }
 }
 
-pub(super) fn exit_app(app: &AppHandle) {
+pub(super) fn exit_app(_app: &AppHandle) {
     diagnostics::flush_diagnostics();
-    if let Err(error) = app.shell("quit", ()) {
-        tracing::error!(event = "quit_request_failed", %error);
-    }
+    crate::ipc::exit();
 }
 
 #[crate::ipc::command]

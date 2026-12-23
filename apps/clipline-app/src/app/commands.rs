@@ -100,7 +100,9 @@ pub(crate) fn set_autostart(app: &AppHandle, enabled: bool) -> Result<bool, Stri
 }
 
 pub(crate) fn autostart_should_mutate_for_current_build() -> bool {
+    // Redirecting APPDATA alone does not isolate the Windows Run key.
     autostart_should_mutate_for_build(cfg!(debug_assertions))
+        && std::env::var_os("CLIPLINE_SKIP_AUTOSTART").is_none()
 }
 
 pub(crate) fn autostart_should_mutate_for_build(debug_build: bool) -> bool {
@@ -108,7 +110,7 @@ pub(crate) fn autostart_should_mutate_for_build(debug_build: bool) -> bool {
 }
 
 pub(crate) fn saved_autostart_preference_for_current_build(requested: bool, previous: bool) -> bool {
-    saved_autostart_preference_for_build(requested, previous, cfg!(debug_assertions))
+    saved_autostart_preference_for_build(requested, previous, !autostart_should_mutate_for_current_build())
 }
 
 pub(crate) fn saved_autostart_preference_for_build(

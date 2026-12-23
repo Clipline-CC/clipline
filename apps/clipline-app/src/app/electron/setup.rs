@@ -4,7 +4,7 @@ pub(crate) struct TrayItems;
 
 impl TrayItems {
     pub(crate) fn set_hotkey_label(&self, label: &str) -> Result<(), String> {
-        crate::ipc::shell("saveLabel", save_menu_text(label))
+        crate::ipc::request("saveLabel", save_menu_text(label))
     }
 }
 

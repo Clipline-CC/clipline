@@ -5,7 +5,11 @@ function startRecorder(executable, args, onShell, onEvent, onExit) {
   const child = spawn(executable, args, {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'inherit'],
-    env: { ...process.env, CLIPLINE_ELECTRON_VERSION: process.versions.electron },
+    env: {
+      ...process.env,
+      CLIPLINE_ELECTRON_VERSION: process.versions.electron,
+      CLIPLINE_ELECTRON_PID: String(process.pid),
+    },
   });
   const pending = new Map();
   let nextId = 0;
@@ -30,13 +34,13 @@ function startRecorder(executable, args, onShell, onEvent, onExit) {
       else call?.resolve(message.value);
     } else if (message.event) {
       onEvent(message.event, message.payload);
-    } else if (message.shell) {
+    } else if (message.shell && !stopping) {
       try {
         const value = await onShell(message.shell, message.payload);
-        if (message.request) send({ reply: message.request, value: value ?? null });
+        if (message.request && !stopping) send({ reply: message.request, value: value ?? null });
       } catch (error) {
         if (!message.request) throw error;
-        send({ reply: message.request, error: error.message });
+        if (!stopping) send({ reply: message.request, error: error.message });
       }
     }
   }
