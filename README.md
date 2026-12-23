@@ -18,7 +18,7 @@ It uses Windows.Graphics.Capture for no-injection capture, hardware encoders whe
 
 Use the regular Windows installer by default. If WebView2 is disabled or removed, choose **Clipline Electron** (`-electron-setup.exe`). It includes Chromium and does not install or use WebView2. The `-standalone-setup.exe` download is different: it includes a private copy of WebView2.
 
-The builds share settings and recordings. Quit Clipline from the system tray before switching. Each build updates to its own installer; switching does not require uninstalling or clearing your settings.
+The builds share settings and recordings. Quit Clipline from the system tray before switching. Each build updates to its own installer. If you uninstall one build and continue using another, keep the shared data when prompted and open the remaining build to refresh its Windows startup registration.
 
 The maintained user and developer docs live at [clipline-cc.github.io/clipline-docs](https://clipline-cc.github.io/clipline-docs/).
 
