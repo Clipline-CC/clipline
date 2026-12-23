@@ -21,6 +21,11 @@ fn main() {
     );
     println!("cargo:rustc-env=CLIPLINE_DEFAULT_UPDATE_CHANNEL={default_channel}");
 
+    // cargo tauri build handles this for Tauri. The standalone recorder also
+    // needs the VC runtime without a redist, but Opus imports the system UCRT.
+    #[cfg(feature = "electron")]
+    static_vcruntime::metabuild();
+
     // The Tauri context only exists for Windows builds (see Cargo.toml).
     #[cfg(feature = "tauri-shell")]
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {

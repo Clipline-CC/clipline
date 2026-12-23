@@ -12,7 +12,7 @@ tauri-shell = [
     "dep:tauri-plugin-single-instance", "dep:tauri-plugin-updater",
     "windows/Data_Xml_Dom", "windows/UI_Notifications",
 ]
-electron = ["dep:clipline-ipc", "dep:semver"]
+electron = ["dep:clipline-ipc", "dep:semver", "dep:static_vcruntime"]
 
 # Platform-neutral: time_format is compiled and tested on every CI OS.
 [dependencies]
@@ -102,6 +102,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [build-dependencies]
+static_vcruntime = { workspace = true, optional = true }
 tauri-build = { version = "2", optional = true }
 
 [dev-dependencies]
