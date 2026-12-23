@@ -20,14 +20,15 @@ pub async fn copy_clip_to_clipboard(
     let media_dir = settings.media_dir();
     let audio_track_ids = request.audio_track_ids;
     let original = request.original;
-    #[cfg(not(feature = "tauri-shell"))]
-    let owner: isize = window.request("windowHandle", ())?;
     #[cfg(feature = "tauri-shell")]
     let owner = window
         .hwnd()
         .map_err(|error| format!("get Clipline window handle: {error}"))?
         .0 as isize;
     crate::ipc::async_runtime::spawn_blocking(move || {
+        // The pipe request waits synchronously for Electron's main thread.
+        #[cfg(not(feature = "tauri-shell"))]
+        let owner: isize = window.request("windowHandle", ())?;
         let target = validate_clip_path_in_root(&clips_dir(&media_dir)?, &request.path)?;
         let share_path = clipboard_copy_path(&target, audio_track_ids.as_deref(), original, &job)?;
         job.ensure_active()?;
@@ -49,14 +50,15 @@ pub async fn copy_text_to_clipboard(
     if text.contains('\0') {
         return Err("clipboard text contains a null character".into());
     }
-    #[cfg(not(feature = "tauri-shell"))]
-    let owner: isize = window.request("windowHandle", ())?;
     #[cfg(feature = "tauri-shell")]
     let owner = window
         .hwnd()
         .map_err(|error| format!("get Clipline window handle: {error}"))?
         .0 as isize;
     crate::ipc::async_runtime::spawn_blocking(move || {
+        // The pipe request waits synchronously for Electron's main thread.
+        #[cfg(not(feature = "tauri-shell"))]
+        let owner: isize = window.request("windowHandle", ())?;
         copy_text_to_clipboard_native(&text, owner as HWND)
     })
     .await

@@ -345,7 +345,10 @@ pub(crate) fn list_clips_from_dir(dir: PathBuf) -> Result<LocalClipScan, String>
 /// Files of one folder from one directory listing. Windows returns sizes, times
 /// and link flags with the names, while asking about a file by path costs a
 /// round trip through antivirus filters, for thousands of files per scan.
-pub(crate) struct FolderListing(HashMap<OsString, Option<VideoStamp>>);
+pub(crate) struct FolderListing {
+    files: HashMap<OsString, Option<VideoStamp>>,
+    folded_favorites: HashSet<OsString>,
+}
 
 pub(crate) fn read_entries(dir: &Path) -> io::Result<Vec<std::fs::DirEntry>> {
     Ok(std::fs::read_dir(dir)?.flatten().collect())
@@ -353,34 +356,44 @@ pub(crate) fn read_entries(dir: &Path) -> io::Result<Vec<std::fs::DirEntry>> {
 
 impl FolderListing {
     pub(crate) fn new(entries: &[std::fs::DirEntry]) -> Self {
-        Self(entries.iter().map(|entry| {
+        // Only an exact name identifies a listed file: a Windows folder can be
+        // case-sensitive, and a case-only rename can race the playback check.
+        let mut files = HashMap::with_capacity(entries.len());
+        let mut folded_favorites = HashSet::new();
+        let suffix = clipline_storage::FAVORITE_MARKER_SUFFIX.as_bytes();
+        for entry in entries {
+            let name = entry.file_name();
+            let bytes = name.as_encoded_bytes();
+            if bytes[bytes.len().saturating_sub(suffix.len())..].eq_ignore_ascii_case(suffix) {
+                folded_favorites.insert(name.to_ascii_lowercase());
+            }
             let plain = entry.metadata().ok().filter(crate::windows::is_plain_file);
-            (entry.file_name().to_ascii_lowercase(), plain.and_then(|m| stamp_of(&m)))
-        }).collect())
+            files.insert(name, plain.and_then(|m| stamp_of(&m)));
+        }
+        Self { files, folded_favorites }
     }
 
     pub(crate) fn is_plain_file(&self, name: &OsStr) -> bool {
-        matches!(self.0.get(&name.to_ascii_lowercase()), Some(Some(_)))
+        matches!(self.files.get(name), Some(Some(_)))
     }
 
-    /// The stamp of a sidecar in this folder; `None` if it does not exist.
+    /// A different spelling may still open on Windows. Read it uncached
+    /// instead of associating its contents with another file's stamp.
     fn stamp(&self, sidecar: &Path) -> Option<VideoStamp> {
-        let name = sidecar.file_name()?;
-        match self.0.get(&name.to_ascii_lowercase()) {
+        match self.files.get(sidecar.file_name()?) {
             Some(Some(listed)) => Some(listed.clone()),
-            // Names compare without case; only ASCII rules are certain here.
-            None if name.is_ascii() => None,
-            _ => stamp(sidecar),
+            Some(None) => stamp(sidecar),
+            None => None,
         }
     }
 
-    fn has_file(&self, sidecar: &Path) -> bool {
+    fn has_favorite(&self, clip: &Path) -> bool {
+        if self.folded_favorites.is_empty() { return false; }
+        let sidecar = favorite_marker_path(clip);
         let Some(name) = sidecar.file_name() else { return false };
-        match self.0.get(&name.to_ascii_lowercase()) {
-            Some(Some(_)) => true,
-            None if name.is_ascii() => false,
-            _ => sidecar.is_file(),
-        }
+        self.is_plain_file(name)
+            || ((!name.is_ascii() || self.folded_favorites.contains(&name.to_ascii_lowercase()))
+                && sidecar.is_file())
     }
 }
 
@@ -592,7 +605,7 @@ fn push_clips_from_with_cache(
                 .unwrap_or_default(),
             title,
             kind,
-            favorite: listing.has_file(&favorite_marker_path(&path)),
+            favorite: listing.has_favorite(&path),
             session: session.clone(),
             size_mb,
             modified_unix,
@@ -755,6 +768,16 @@ mod tests {
         std::fs::remove_file(clip_metadata_path(&clip)).unwrap();
         assert_eq!(read(&mut cache), ClipMetadata::default());
         assert_eq!((cache.metadata.len(), cache.bytes), (0, 0));
+    }
+
+    #[test]
+    fn playback_rechecks_the_real_name_after_a_case_only_change() {
+        let dir = TestDir::new("clipline-library", "listed-clip-case");
+        touch_mp4(&dir.path().join("Replay.mp4"));
+        let previous = dir.path().join("replay.mp4");
+        let root = canonical_media_root(dir.path()).unwrap();
+        let listed = canonical_listed_clip(&root, &mut HashMap::new(), &previous).unwrap();
+        assert_eq!(listed, canonical_media_asset(&root, &previous, &["mp4"]).unwrap());
     }
 
     #[test]
