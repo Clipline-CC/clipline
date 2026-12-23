@@ -47,7 +47,15 @@ pub(crate) async fn check_update_for_channel(
         .map_err(|e| e.to_string())?;
 
     match updater.check().await {
-        Ok(update) => Ok((update, None)),
+        Ok(update) => {
+            if let Some(candidate) = &update {
+                let suffix = if is_standalone_install(app) { "-standalone" } else { "" };
+                crate::updates::installer_signature(
+                    channel, &candidate.version, suffix, candidate.download_url.as_str(), &candidate.signature,
+                )?;
+            }
+            Ok((update, None))
+        }
         Err(tauri_plugin_updater::Error::ReleaseNotFound) => {
             Ok((None, Some(missing_release_metadata_message(channel))))
         }

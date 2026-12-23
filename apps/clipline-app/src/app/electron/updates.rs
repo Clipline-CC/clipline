@@ -18,7 +18,6 @@ use crate::ipc::{AppHandle, async_runtime};
 use crate::updates::UpdateChannel;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const RELEASE_KEY: &str = "RWTm5ksml1DgiXheR48k0mC5ue9mQsnaK0Pa3S8G8virP7ar6HIOLunZ";
 const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
 // Only one install may own the staged file, including while it is reopened
 // read-only for verification or cleaned up after a failed download.
@@ -73,30 +72,10 @@ fn select_update(channel: UpdateChannel, manifest: Manifest) -> Result<Option<Up
         return Ok(None);
     }
 
-    // The manifest is not signed. Bind the version and installer family to
-    // both the release URL and the filename in the signed minisign comment.
-    let filename = format!("Clipline_{version}_x64-electron-setup.exe");
-    let tag = match channel {
-        UpdateChannel::Stable => format!("v{version}"),
-        UpdateChannel::Nightly => "nightly".into(),
-    };
     let asset = manifest.platforms.windows;
-    let expected = format!("https://github.com/Clipline-CC/clipline/releases/download/{tag}/{filename}");
-    if asset.url != expected {
-        return Err("update does not point to the expected Clipline Electron installer".into());
-    }
-    let encoded = STANDARD
-        .decode(asset.signature.trim())
-        .map_err(|e| e.to_string())?;
-    let signature = Signature::decode(std::str::from_utf8(&encoded).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("invalid update signature: {e}"))?;
-    let signed_name = signature
-        .trusted_comment()
-        .split('\t')
-        .find_map(|s| s.strip_prefix("file:"));
-    if signed_name != Some(filename.as_str()) {
-        return Err("update signature is for a different installer".into());
-    }
+    let signature = crate::updates::installer_signature(
+        channel, version, "-electron", &asset.url, &asset.signature,
+    )?;
     Ok(Some(Update {
         version: version.to_owned(),
         date: manifest.pub_date,
@@ -149,8 +128,17 @@ fn installer_path() -> PathBuf {
         .join("Clipline-electron-setup.exe")
 }
 
+// Embed the same reviewed public key as Tauri, including after key rotation.
+fn release_key() -> Result<PublicKey, Box<dyn std::error::Error>> {
+    let config: serde_json::Value = serde_json::from_str(include_str!("../../../tauri.conf.json"))?;
+    let encoded = config["plugins"]["updater"]["pubkey"].as_str().ok_or("missing updater key")?;
+    let key = STANDARD.decode(encoded)?;
+    let line = std::str::from_utf8(&key)?.lines().nth(1).ok_or("invalid updater key")?;
+    Ok(PublicKey::from_base64(line)?)
+}
+
 fn download_update(update: Update, path: &Path) -> Result<File, Box<dyn std::error::Error>> {
-    let key = PublicKey::from_base64(RELEASE_KEY)?;
+    let key = release_key()?;
     let mut verifier = key.verify_stream(&update.signature)?;
     let response = update_client()?
         .get(update.url)
@@ -401,6 +389,11 @@ mod tests {
     }
 
     #[test]
+    fn embedded_release_key_is_readable_by_the_recorder() {
+        release_key().expect("load the Tauri updater public key");
+    }
+
+    #[test]
     fn shared_release_channel_never_offers_another_installer_family() {
         for suffix in ["setup.exe", "standalone-setup.exe"] {
             let manifest = Manifest {
@@ -416,7 +409,7 @@ mod tests {
             let Err(error) = select_update(UpdateChannel::Nightly, manifest) else {
                 panic!("unexpected installer offered");
             };
-            assert!(error.contains("Electron installer"));
+            assert!(error.contains("-electron-setup.exe"));
         }
     }
 

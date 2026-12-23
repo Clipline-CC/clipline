@@ -102,6 +102,12 @@ foreach ($channel in @('nightly', 'stable')) {
             }
             $installer = "dist/$name"
             if ($platform.signature -cne (Get-Content "$installer.sig" -Raw).Trim()) { throw 'Manifest signature differs from sidecar.' }
+            # Keep the bytes identical so only the signed installer name differs.
+            $otherSuffix = if ($suffix) { '' } else { '-electron' }
+            $renamed = "$directory/temp/Clipline_${version}_x64$otherSuffix-setup.exe"
+            Copy-Item -LiteralPath $installer -Destination $renamed -Force
+            & $SignatureVerifier $publicKey $platform.signature $renamed 2>$null
+            if ($LASTEXITCODE -eq 0) { throw 'Verifier accepted an installer renamed to another family.' }
             & $SignatureVerifier $publicKey $platform.signature $installer
             if ($LASTEXITCODE -ne 0) { throw 'Manifest does not verify its installer.' }
         }
