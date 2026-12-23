@@ -35,6 +35,7 @@
 !macro customUnInstall
   ${IfNot} ${isUpdated}
     Push $0
+    Push $1
     StrCpy $0 "--keep-data"
     IfSilent clipline_cleanup
     MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Remove Clipline settings, credentials and caches? These are shared with other Clipline installations." IDNO clipline_cleanup
@@ -43,12 +44,22 @@
     StrCpy $0 "--delete-recordings"
     clipline_cleanup:
     nsExec::ExecToLog '"$INSTDIR\resources\target\release\clipline-recorder.exe" --uninstall-cleanup $0'
-    Pop $0
-    ${If} $0 != "0"
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Clipline cleanup failed ($0). Quit both versions from the tray and retry uninstalling." /SD IDOK
-      SetErrorLevel 1
-      Abort
+    Pop $1
+    ${If} $1 != "0"
+      ${If} $0 != "--keep-data"
+        MessageBox MB_OK|MB_ICONEXCLAMATION "Clipline cleanup failed ($1). Quit both versions from the tray or repair the installation and retry." /SD IDOK
+        SetErrorLevel 1
+        Abort
+      ${EndIf}
+      ; A damaged recorder must not strand the install. Only remove the
+      ; exact startup command written by this copy of Electron.
+      ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Clipline"
+      ${If} $1 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --autostart'
+        DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Clipline"
+        DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Clipline"
+      ${EndIf}
     ${EndIf}
+    Pop $1
     Pop $0
   ${EndIf}
 !macroend

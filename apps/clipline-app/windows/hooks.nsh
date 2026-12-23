@@ -218,6 +218,10 @@ Var CliplineOtherStartup
 
   clipline_keep_data:
     nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-cleanup --keep-data'
+    ; Startup cleanup is best effort for damaged installs. The template
+    ; removes the product Run value and POSTUNINSTALL restores other owners.
+    Pop $0
+    Goto clipline_cleanup_done
 
   clipline_cleanup_result:
     Pop $0
