@@ -182,6 +182,12 @@ fn delete_registry_value(subkey: &str, value_name: &[u16]) -> Result<(), String>
     }
 }
 
+/// Borrowed pseudohandle; never wrap it in an OwnedHandle.
+pub(crate) fn current_process_handle() -> HANDLE {
+    // SAFETY: GetCurrentProcess takes no arguments and always returns a valid pseudohandle.
+    unsafe { GetCurrentProcess() }
+}
+
 pub(crate) fn trim_current_process_memory() {
     // SAFETY: only use the process-owned heap if its handle is valid. Flags 0
     // leave heap serialization enabled.
@@ -191,8 +197,7 @@ pub(crate) fn trim_current_process_memory() {
             HeapCompact(heap, 0);
         }
     }
-    // SAFETY: the current-process pseudohandle is valid and needs no close.
-    trim_working_set(unsafe { GetCurrentProcess() });
+    trim_working_set(current_process_handle());
 }
 
 #[cfg(not(feature = "tauri-shell"))]

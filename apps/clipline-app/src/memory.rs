@@ -110,7 +110,7 @@ pub fn current_process_tree_memory() -> Result<MemoryStatus, String> {
         .ok_or("recorder missing from process snapshot")?.parent_pid;
     let root_creation = crate::windows::process_creation_time(root_pid)?;
     #[cfg(feature = "tauri-shell")]
-    let root = query_process_private_working_set(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() })?;
+    let root = query_process_private_working_set(crate::windows::current_process_handle())?;
     #[cfg(not(feature = "tauri-shell"))]
     let root = {
         if root_creation > crate::windows::process_creation_time(std::process::id())? {
