@@ -280,15 +280,19 @@ impl WgcCapture {
     /// refresh, so asking for the exact rate can skip every other refresh.
     /// Best-effort; older builds have no limit and no such setting.
     pub fn set_recording_fps(&self, fps: u32) {
-        if fps > 60 {
-            let interval = TimeSpan { Duration: 10_000_000 / (2 * i64::from(fps)) };
-            let _ = self.session.SetMinUpdateInterval(interval);
-        }
+        set_session_fps(&self.session, fps);
     }
 
     /// `next_frame` with an explicit wait bound.
     pub fn next_frame_timeout(&mut self, timeout: Duration) -> Result<Option<Frame>, CaptureError> {
         self.rx.next_frame_timeout(self.clock, timeout)
+    }
+}
+
+pub(super) fn set_session_fps(session: &GraphicsCaptureSession, fps: u32) {
+    if fps > 60 {
+        let interval = TimeSpan { Duration: 10_000_000 / (2 * i64::from(fps)) };
+        let _ = session.SetMinUpdateInterval(interval);
     }
 }
 

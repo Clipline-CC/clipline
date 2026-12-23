@@ -95,7 +95,7 @@ enum ActiveSource {
 }
 
 impl ActiveSource {
-    fn set_recording_fps(&self, fps: u32) {
+    fn set_recording_fps(&mut self, fps: u32) {
         match self {
             Self::Window(cap) => cap.set_recording_fps(fps),
             Self::CompositedWindow(cap) => cap.set_recording_fps(fps),
@@ -202,7 +202,7 @@ impl FullscreenFallbackCapture {
     /// when a game moves between windowed and fullscreen mode.
     pub fn set_recording_fps(&mut self, fps: u32) {
         self.recording_fps = fps;
-        if let Some(active) = &self.active {
+        if let Some(active) = &mut self.active {
             active.set_recording_fps(fps);
         }
     }
@@ -263,7 +263,7 @@ impl FullscreenFallbackCapture {
                 Source::Waiting => unreachable!(),
             };
             match opened {
-                Ok(active) => {
+                Ok(mut active) => {
                     active.set_recording_fps(self.recording_fps);
                     self.active = Some(active);
                 }
