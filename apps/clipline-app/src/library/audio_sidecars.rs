@@ -360,9 +360,9 @@ mod tests {
     use clipline_test_utils::TestDir;
     use clipline_events::{ClipAudioTrack, ClipMarkers};
     /// First review of new two-track clips: the gallery poster, then the audio
-    /// files behind the track mixer. Point APPDATA and LOCALAPPDATA at disposable
-    /// folders, the latter holding a copy of the managed runtime in
-    /// `Clipline\\ffmpeg`. The clip must be on the temp drive (it is hard-linked).
+    /// files behind the track mixer. Everything is written to a temporary folder;
+    /// the managed runtime under LOCALAPPDATA is only read. The clip must be on
+    /// the temp drive (it is hard-linked).
     #[test]
     #[ignore = "requires CLIPLINE_BENCH_CLIP pointing to a disposable two-track clip"]
     fn benchmark_first_clip_review() {
@@ -373,6 +373,8 @@ mod tests {
         for clip in &clips {
             std::fs::hard_link(&source, clip).unwrap();
         }
+        let duration = clipline_mp4::movie_duration_s_file(&source).unwrap().unwrap();
+        let previews = dir.path().join("audio-previews");
         let median = |times: &mut Vec<f64>| {
             times.sort_by(f64::total_cmp);
             times[times.len() / 2]
@@ -381,10 +383,13 @@ mod tests {
             let (mut posters, mut audio, mut total) = (Vec::new(), Vec::new(), Vec::new());
             for (n, clip) in clips.iter().enumerate() {
                 let started = Instant::now();
-                let poster = crate::poster::ensure_poster(clip, 3.3 + n as f64 * 2.0).unwrap();
+                let poster = crate::poster::ensure_poster(
+                    clip, duration * (n as f64 + 0.5) / clips.len() as f64,
+                ).unwrap();
                 let poster_ms = started.elapsed().as_secs_f64() * 1000.;
-                let batch = prepare_clip_audio_sidecars_file(
+                let batch = prepare_clip_audio_sidecars_file_with_extractor(
                     clip.clone(), vec!["audio:0".into(), "audio:1".into()], Vec::new(),
+                    previews.clone(), extract_audio_sidecars,
                 ).unwrap();
                 let total_ms = started.elapsed().as_secs_f64() * 1000.;
                 assert_eq!(batch.sidecars.len(), 2);

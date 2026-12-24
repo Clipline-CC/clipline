@@ -226,6 +226,13 @@ mod tests {
         }
     }
 
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            // Pinned files cannot be deleted, so release them before `dir` cleans up.
+            drop(self.pins.suspend());
+        }
+    }
+
     const LONG: Duration = Duration::from_secs(600);
 
     #[test]
@@ -237,6 +244,9 @@ mod tests {
         assert!(fs::remove_file(f.tree().join("avcodec.dll")).is_err());
         assert!(fs::rename(f.tree().join("avcodec.dll"), f.tree().join("old.dll")).is_err());
         assert!(fs::rename(f.tree(), f.dir.path().join("moved")).is_err());
+        let dir = f.dir.path().to_owned();
+        drop(f);
+        assert!(!dir.exists(), "the fixture must release its pins before cleanup");
     }
 
     #[test]

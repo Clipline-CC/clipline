@@ -16,9 +16,9 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 
 [Plan](docs/superpowers/plans/2026-12-24-first-clip-review.md). FFmpeg launches still require a verified runtime, but the files stay open without write or delete sharing for a minute after the last launch, so repeated launches skip the 142 MB hash. Each launch rechecks the folder listing and file identities. `ffmpeg_runtime::pins::suspend()` must be taken inside `publish_when_idle` before renaming the runtime folder. Anything else that needs to replace or delete that folder has to wait out the minute or close Clipline.
 
-Review audio files for Clipline's own Opus recordings are copied in process and no longer need FFmpeg. Other files still use it.
+Review audio files for Clipline's own Opus recordings are copied in process and no longer need FFmpeg. Other files still use it, including Opus with output gain or a channel mapping.
 
-`benchmark_first_clip_review` and `benchmark_ffmpeg_encoder_detection` are opt-in. Point both `APPDATA` and `LOCALAPPDATA` at disposable folders, because the audio preview cache lives under `APPDATA`. The `record_bench` example measures recorder CPU with synthetic video and audio, and `--out` writes the clip for the review benchmark. On the development PC, H.264 through AMF used 30–44 ms of CPU per second at 1080p60. Each Opus track added roughly 25–50 ms. Neither changed here.
+`benchmark_first_clip_review` and `benchmark_ffmpeg_encoder_detection` are opt-in. They write only to temporary folders and read the managed runtime under `LOCALAPPDATA`. The `record_bench` example measures recorder CPU with synthetic video and audio, and `--out` writes the clip for the review benchmark. On the development PC, H.264 through AMF used 30–44 ms of CPU per second at 1080p60. Each Opus track added roughly 25–50 ms. Neither changed here.
 
 ## Checkpoint (2026-12-24) Nightly 1.1.9 published
 

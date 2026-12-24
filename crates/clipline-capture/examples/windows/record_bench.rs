@@ -8,16 +8,11 @@ use clipline_capture::{
     AudioPacket, AudioSource, CaptureEngine, CaptureError, Encoder, Frame, FrameData, MockEncoder,
     OpusFrameEncoder, RateControl, Recorder, ffmpeg, replay_gop_frames,
 };
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_SUBRESOURCE_DATA,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11Texture2D,
-};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JobObjectBasicAccountingInformation, QueryInformationJobObject,
-};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
+
+use win32::{CpuClock, bgra_texture};
+
+mod win32;
 
 const TEXTURES: usize = 16;
 const RATE: RateControl = RateControl::Variable { quality: 50, max_bitrate_bps: 12_000_000 };
@@ -103,17 +98,6 @@ impl AudioSource for SyntheticAudio {
 }
 
 fn textures(device: &ID3D11Device, width: u32, height: u32) -> Result<Vec<ID3D11Texture2D>, Error> {
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
-        ..Default::default()
-    };
     (0..TEXTURES as u32)
         .map(|n| {
             // Scrolling gradient under blocks, so every frame has real motion.
@@ -126,55 +110,9 @@ fn textures(device: &ID3D11Device, width: u32, height: u32) -> Result<Vec<ID3D11
                     })
                 })
                 .collect();
-            let data = D3D11_SUBRESOURCE_DATA {
-                pSysMem: pixels.as_ptr().cast(),
-                SysMemPitch: width * 4,
-                SysMemSlicePitch: 0,
-            };
-            let mut texture = None;
-            // SAFETY: `pixels` covers width*height BGRA texels for the call.
-            unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut texture))? };
-            Ok(texture.expect("texture out-param set on Ok"))
+            Ok(bgra_texture(device, width, height, &pixels)?)
         })
         .collect()
-}
-
-/// (job tree, this process) CPU time.
-struct CpuClock(windows::Win32::Foundation::HANDLE);
-
-impl CpuClock {
-    fn new() -> Result<Self, Error> {
-        // SAFETY: plain job creation; children inherit membership.
-        unsafe {
-            let job = CreateJobObjectW(None, None)?;
-            AssignProcessToJobObject(job, GetCurrentProcess())?;
-            Ok(Self(job))
-        }
-    }
-
-    fn read(&self) -> Result<(Duration, Duration), Error> {
-        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-        let mut t = [windows::Win32::Foundation::FILETIME::default(); 4];
-        // SAFETY: every out-parameter is live and correctly sized.
-        unsafe {
-            QueryInformationJobObject(
-                Some(self.0),
-                JobObjectBasicAccountingInformation,
-                (&raw mut info).cast(),
-                size_of_val(&info) as u32,
-                None,
-            )?;
-            let [a, b, kernel, user] = &mut t;
-            GetProcessTimes(GetCurrentProcess(), a, b, kernel, user)?;
-        }
-        let ticks = |t: windows::Win32::Foundation::FILETIME| {
-            (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
-        };
-        Ok((
-            Duration::from_nanos((info.TotalUserTime + info.TotalKernelTime) as u64 * 100),
-            Duration::from_nanos((ticks(t[2]) + ticks(t[3])) * 100),
-        ))
-    }
 }
 
 pub fn run() -> Result<(), Error> {
