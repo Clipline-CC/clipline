@@ -53,7 +53,7 @@ pub fn movie_duration_s(buf: &[u8]) -> Option<f64> {
     } else {
         u32::from_be_bytes(buf.get(dur_off..dur_off + 4)?.try_into().ok()?) as f64
     };
-    (timescale > 0.0).then(|| duration / timescale)
+    (timescale > 0.0).then_some(duration / timescale)
 }
 
 fn walk_range(buf: &[u8], mut pos: u64, end: u64) -> Vec<BoxInfo> {
