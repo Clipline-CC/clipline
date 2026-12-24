@@ -409,11 +409,9 @@ pub(crate) fn run_export_ffmpeg(
             let _ = child.wait();
             break Err(format!("{label} cancelled"));
         }
-        match child.try_wait() {
+        match clipline_capture::ffmpeg::wait_for_exit(&mut child, Duration::from_millis(25)) {
             Ok(Some(status)) => break Ok(status),
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(25));
-            }
+            Ok(None) if Instant::now() < deadline => {}
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -510,6 +508,25 @@ pub(crate) fn is_cached_mp4_file(path: &Path) -> bool {
                 && chunk[1].bytes().all(|byte| byte.is_ascii_digit())
                 && chunk[2] == "tmp"
         })
+}
+
+/// Copy the requested tracks out of the clip. Clipline's own Opus recordings
+/// need no child process; FFmpeg handles anything its MP4 reader does not.
+pub(crate) fn extract_audio_sidecars(
+    source: &Path,
+    outputs: &[AudioTrackSidecarOutput],
+) -> Result<(), String> {
+    let targets: Vec<_> = outputs
+        .iter()
+        .map(|output| (output.audio_stream_index, output.tmp_path.as_path()))
+        .collect();
+    match clipline_mp4::extract_audio_tracks_file(source, &targets) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            tracing::debug!(event = "audio_sidecar_ffmpeg_fallback", %error);
+            extract_audio_sidecars_with_ffmpeg(source, outputs)
+        }
+    }
 }
 
 pub(crate) fn extract_audio_sidecars_with_ffmpeg(

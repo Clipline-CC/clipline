@@ -12,6 +12,7 @@ pub mod writer;
 pub use fragment::{FragSample, FragSampleRef, TrackRun};
 pub use init::{AudioTrackConfig, TrackConfig, VideoCodecParams, VideoTrackConfig};
 pub use trim::{
+    extract_audio_tracks_file,
     media_track_counts, media_track_counts_file, media_video_codecs, media_video_codecs_file,
     movie_duration_s_file, remux_with_mixed_audio_track, remux_with_mixed_audio_track_file,
     remux_with_selected_audio_tracks, remux_with_selected_audio_tracks_file, trim_keyframe_aligned,

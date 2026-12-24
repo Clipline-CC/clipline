@@ -127,7 +127,7 @@ pub(crate) fn prepare_clip_audio_sidecars_file(
             .map(|path| path.display().to_string())
             .collect(),
         crate::settings::audio_preview_cache_dir(),
-        extract_audio_sidecars_with_ffmpeg,
+        extract_audio_sidecars,
     )
 }
 
@@ -359,6 +359,53 @@ mod tests {
     use super::*;
     use clipline_test_utils::TestDir;
     use clipline_events::{ClipAudioTrack, ClipMarkers};
+    /// First review of new two-track clips: the gallery poster, then the audio
+    /// files behind the track mixer. Point APPDATA and LOCALAPPDATA at disposable
+    /// folders, the latter holding a copy of the managed runtime in
+    /// `Clipline\\ffmpeg`. The clip must be on the temp drive (it is hard-linked).
+    #[test]
+    #[ignore = "requires CLIPLINE_BENCH_CLIP pointing to a disposable two-track clip"]
+    fn benchmark_first_clip_review() {
+        clipline_capture::ffmpeg::set_candidate_check(crate::ffmpeg_runtime::candidate_allowed);
+        let source = PathBuf::from(std::env::var_os("CLIPLINE_BENCH_CLIP").unwrap());
+        let dir = TestDir::new("clipline-library", "first-review-benchmark");
+        let clips: Vec<_> = (0..12).map(|n| dir.path().join(format!("clip-{n}.mp4"))).collect();
+        for clip in &clips {
+            std::fs::hard_link(&source, clip).unwrap();
+        }
+        let median = |times: &mut Vec<f64>| {
+            times.sort_by(f64::total_cmp);
+            times[times.len() / 2]
+        };
+        for round in 0..6 {
+            let (mut posters, mut audio, mut total) = (Vec::new(), Vec::new(), Vec::new());
+            for (n, clip) in clips.iter().enumerate() {
+                let started = Instant::now();
+                let poster = crate::poster::ensure_poster(clip, 3.3 + n as f64 * 2.0).unwrap();
+                let poster_ms = started.elapsed().as_secs_f64() * 1000.;
+                let batch = prepare_clip_audio_sidecars_file(
+                    clip.clone(), vec!["audio:0".into(), "audio:1".into()], Vec::new(),
+                ).unwrap();
+                let total_ms = started.elapsed().as_secs_f64() * 1000.;
+                assert_eq!(batch.sidecars.len(), 2);
+                // Dropping an uncommitted batch deletes its files, so every
+                // round starts without a cached poster or sidecar.
+                drop(batch);
+                if round == 0 && n == 0 {
+                    eprintln!("first_clip_ms poster={poster_ms:.1} total={total_ms:.1}");
+                }
+                std::fs::remove_file(poster).unwrap();
+                posters.push(poster_ms);
+                audio.push(total_ms - poster_ms);
+                total.push(total_ms);
+            }
+            eprintln!(
+                "round={round} median_ms poster={:.1} audio={:.1} total={:.1}",
+                median(&mut posters), median(&mut audio), median(&mut total),
+            );
+        }
+    }
+
         #[test]
         fn selected_audio_track_indices_follow_sidecar_order_and_reject_unknown_ids() {
             let markers = ClipMarkers {

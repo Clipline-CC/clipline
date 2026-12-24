@@ -113,6 +113,20 @@ pub fn refresh_ffmpeg_encoder_capabilities() -> Vec<EncoderOption> {
     available_encoder_options()
 }
 
+#[cfg(test)]
+#[test]
+#[ignore = "requires a managed runtime under LOCALAPPDATA"]
+fn benchmark_ffmpeg_encoder_detection() {
+    ffmpeg::set_candidate_check(crate::ffmpeg_runtime::candidate_allowed);
+    mft_capabilities_cached();
+    for round in 0..8 {
+        let started = std::time::Instant::now();
+        let options = refresh_ffmpeg_encoder_capabilities();
+        let ms = started.elapsed().as_secs_f64() * 1000.;
+        eprintln!("round={round} detection_ms={ms:.0} options={}", options.len());
+    }
+}
+
 /// Combined MFT (process-static) + FFmpeg (replaceable/versioned) capabilities.
 pub(super) fn encoder_capabilities() -> Vec<EncoderCapability> {
     let mut caps = mft_capabilities_cached().to_vec();

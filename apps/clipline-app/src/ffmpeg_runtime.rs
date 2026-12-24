@@ -16,6 +16,24 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 #[cfg(windows)]
+pub(crate) mod pins;
+#[cfg(windows)]
+use pins::HeldFiles;
+
+/// Other platforms have no managed runtime to hold open between launches.
+#[cfg(not(windows))]
+#[derive(Default)]
+struct HeldFiles(Vec<File>);
+
+#[cfg(not(windows))]
+impl HeldFiles {
+    fn open(&mut self, dir: &Path, name: &str) -> io::Result<&mut File> {
+        self.0.push(File::open(dir.join(name))?);
+        Ok(self.0.last_mut().expect("just pushed"))
+    }
+}
+
+#[cfg(windows)]
 pub(crate) fn candidate_allowed(path: &Path) -> bool {
     let Some(dir) = path.parent() else {
         return false;
@@ -40,11 +58,8 @@ pub(crate) fn candidate_allowed(path: &Path) -> bool {
     let managed = managed_ffmpeg_dir_from_local_app_data(
         std::env::var_os("LOCALAPPDATA").as_deref().map(Path::new),
     );
-    let checked = if managed.as_deref() == Some(dir) {
-        verify_installed_runtime(dir, manifest, hash)
-    } else {
-        verify_managed_ffmpeg_runtime(dir, manifest, hash)
-    };
+    let allow_previous = managed.as_deref() == Some(dir);
+    let checked = pins::check(dir, || verify_runtime(dir, manifest, hash, allow_previous));
     record_candidate_verification(dir, checked)
 }
 
@@ -425,8 +440,7 @@ fn hex_sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn hex_sha256_file(path: &Path) -> Result<String, ManagedRuntimeVerifyError> {
-    let mut file = File::open(path)?;
+fn hex_sha256_file(file: &mut File) -> Result<String, ManagedRuntimeVerifyError> {
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
@@ -516,17 +530,12 @@ fn assert_exact(
 }
 
 fn verify_regular_file(
-    path: &Path,
+    file: &mut File,
     name: &str,
     expected_size: u64,
     expected_sha256: &str,
-) -> Result<String, ManagedRuntimeVerifyError> {
-    let meta = fs::metadata(path)
-        .map_err(|_| ManagedRuntimeVerifyError::MissingFile { name: name.into() })?;
-    if !meta.is_file() {
-        return Err(ManagedRuntimeVerifyError::MissingFile { name: name.into() });
-    }
-    let actual_size = meta.len();
+) -> Result<(), ManagedRuntimeVerifyError> {
+    let actual_size = file.metadata()?.len();
     if actual_size != expected_size {
         return Err(ManagedRuntimeVerifyError::SizeMismatch {
             name: name.into(),
@@ -534,7 +543,7 @@ fn verify_regular_file(
             actual: actual_size,
         });
     }
-    let actual_hash = hex_sha256_file(path)?;
+    let actual_hash = hex_sha256_file(file)?;
     let expected = expected_sha256.to_ascii_lowercase();
     if actual_hash != expected {
         return Err(ManagedRuntimeVerifyError::HashMismatch {
@@ -543,7 +552,7 @@ fn verify_regular_file(
             actual: actual_hash,
         });
     }
-    Ok(actual_hash)
+    Ok(())
 }
 
 /// Verify a managed LOCALAPPDATA (or staging) FFmpeg tree against the committed
@@ -554,7 +563,7 @@ pub fn verify_managed_ffmpeg_runtime(
     manifest: &FfmpegRuntimeManifest,
     manifest_sha256: &str,
 ) -> Result<ManagedRuntimeInfo, ManagedRuntimeVerifyError> {
-    verify_runtime(dir, manifest, manifest_sha256, false)
+    verify_runtime(dir, manifest, manifest_sha256, false).map(|(info, _)| info)
 }
 
 /// Only the managed install location can keep running a previously pinned release.
@@ -564,15 +573,17 @@ pub(crate) fn verify_installed_runtime(
     manifest: &FfmpegRuntimeManifest,
     manifest_sha256: &str,
 ) -> ManagedVerification {
-    verify_runtime(dir, manifest, manifest_sha256, true)
+    verify_runtime(dir, manifest, manifest_sha256, true).map(|(info, _)| info)
 }
 
+/// Returns the open handles whose contents were checked, so a caller can keep
+/// the tree from changing afterwards.
 fn verify_runtime(
     dir: &Path,
     manifest: &FfmpegRuntimeManifest,
     manifest_sha256: &str,
     allow_previous: bool,
-) -> ManagedVerification {
+) -> Result<(ManagedRuntimeInfo, HeldFiles), ManagedRuntimeVerifyError> {
     if !dir.is_dir() {
         return Err(ManagedRuntimeVerifyError::NotDirectory {
             path: dir.to_owned(),
@@ -582,7 +593,9 @@ fn verify_runtime(
     if !provenance_path.is_file() {
         return Err(ManagedRuntimeVerifyError::MissingProvenance);
     }
-    let provenance_json = fs::read_to_string(&provenance_path)?;
+    let mut held = HeldFiles::default();
+    let mut provenance_json = String::new();
+    held.open(dir, "PROVENANCE.json")?.read_to_string(&mut provenance_json)?;
     let provenance: FfmpegProvenance = serde_json::from_str(&provenance_json).map_err(|error| {
         ManagedRuntimeVerifyError::InvalidProvenance {
             message: error.to_string(),
@@ -632,17 +645,36 @@ fn verify_runtime(
             return Err(ManagedRuntimeVerifyError::UnexpectedFile { name });
         }
     }
-    for file in files {
-        verify_regular_file(&dir.join(&file.name), &file.name, file.size, &file.sha256)?;
+    let mut opened = Vec::with_capacity(files.len());
+    for file in &files {
+        let missing = || ManagedRuntimeVerifyError::MissingFile { name: file.name.clone() };
+        if !dir.join(&file.name).is_file() {
+            return Err(missing());
+        }
+        opened.push(held.open(dir, &file.name)?.try_clone()?);
     }
-    Ok(ManagedRuntimeInfo {
+    // One library is half of the tree, so hash the files side by side.
+    std::thread::scope(|scope| {
+        let checks: Vec<_> = files
+            .iter()
+            .zip(&mut opened)
+            .map(|(file, opened)| {
+                scope.spawn(|| verify_regular_file(opened, &file.name, file.size, &file.sha256))
+            })
+            .collect();
+        checks
+            .into_iter()
+            .try_for_each(|check| check.join().expect("runtime hash thread panicked"))
+    })?;
+    let info = ManagedRuntimeInfo {
         superseded: previous.is_some(),
         dir: dir.to_owned(),
         ffmpeg_exe: dir.join("ffmpeg.exe"),
         release_tag: provenance.release_tag,
         archive_sha256: provenance.archive_sha256.to_ascii_lowercase(),
         manifest_sha256: provenance.manifest_sha256.to_ascii_lowercase(),
-    })
+    };
+    Ok((info, held))
 }
 
 fn verify_current_provenance(

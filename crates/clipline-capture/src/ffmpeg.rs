@@ -350,8 +350,10 @@ pub(crate) fn wait_for_child(child: &mut Child, timeout: Duration) -> io::Result
     result.map(|_| ChildWait::TimedOut)
 }
 
+/// Wait up to `timeout` for the child to exit, returning as soon as it does.
+/// `None` means it is still running; the caller keeps ownership of its fate.
 #[cfg(windows)]
-fn wait_for_exit(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+pub fn wait_for_exit(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
     if crate::windows::ffmpeg_probe::wait_for_exit(child, timeout)? {
         child.wait().map(Some)
     } else {
@@ -360,7 +362,7 @@ fn wait_for_exit(child: &mut Child, timeout: Duration) -> io::Result<Option<Exit
 }
 
 #[cfg(not(windows))]
-fn wait_for_exit(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+pub fn wait_for_exit(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
