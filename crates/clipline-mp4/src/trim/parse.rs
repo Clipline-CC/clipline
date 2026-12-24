@@ -149,8 +149,13 @@ fn parse_track(
     let stbl = require_child(input, &minf, b"stbl")?;
     let samples = parse_sample_table(input, &stbl, source_len)?;
     let samples = apply_track_edit_list(input, trak, samples, timescale, movie_timescale)?;
+    let loses_opus_config = match &cfg {
+        TrackConfig::Audio(audio) => !has_plain_opus_config(input, &stbl, audio.channels)?,
+        TrackConfig::Video(_) => false,
+    };
     Ok(ParsedTrack {
         cfg,
+        loses_opus_config,
         timescale,
         samples,
     })
@@ -459,6 +464,22 @@ fn parse_audio_stsd(
         channels,
         sample_rate: timescale,
         pre_skip,
+    }))
+}
+
+/// Whether `dOps` holds only what [`AudioTrackConfig`] can write back. The input
+/// sample rate is informational and may differ.
+fn has_plain_opus_config(input: &[u8], stbl: &BoxInfo, channels: u16) -> Result<bool, TrimError> {
+    let stsd = require_child(input, stbl, b"stsd")?;
+    let entry = read_box_at(input, stsd.payload_offset as usize + 8, box_end(&stsd)?)?;
+    let start = entry.payload_offset as usize + 28;
+    let Some(dops) = find_box_between(input, start, box_end(&entry)?, b"dOps")? else {
+        return Ok(false);
+    };
+    let payload = input.get(dops.payload_offset as usize..box_end(&dops)?);
+    Ok(payload.is_some_and(|dops| {
+        matches!(*dops, [0, count, _, _, _, _, _, _, 0, 0, 0]
+            if matches!(count, 1 | 2) && u16::from(count) == channels)
     }))
 }
 

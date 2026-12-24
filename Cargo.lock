@@ -924,6 +924,7 @@ dependencies = [
 name = "clipline-mp4"
 version = "0.1.0"
 dependencies = [
+ "clipline-test-utils",
  "shiguredo_opus",
  "windows-sys 0.61.2",
 ]
