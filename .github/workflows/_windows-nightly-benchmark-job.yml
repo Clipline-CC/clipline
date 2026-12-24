@@ -403,7 +403,12 @@ jobs:
             [System.Text.UTF8Encoding]::new($false)
           )
           $version = (Get-Content apps/clipline-app/tauri.conf.json -Raw | ConvertFrom-Json).version
-          .\scripts\prepare-nightly-assets.ps1 `
+          # The checked-out benchmark commit may predate Electron packaging.
+          $options = @{}
+          if ((Get-Command .\scripts\prepare-nightly-assets.ps1).Parameters.ContainsKey('TauriBenchmark')) {
+            $options.TauriBenchmark = $true
+          }
+          .\scripts\prepare-nightly-assets.ps1 @options `
             -Tag "nightly-v$version" `
             -Commit $env:BENCHMARK_COMMIT `
             -Repository $env:GITHUB_REPOSITORY `

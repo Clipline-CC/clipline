@@ -20,7 +20,9 @@ use clipline_cloud_api::{
 use clipline_events::ClipMarkers;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use crate::ipc::AppHandle;
+#[cfg(feature = "tauri-shell")]
+use tauri::{Emitter, Manager};
 
 use crate::app::RuntimeState;
 use crate::library::{validate_clip_path, StorageSettings};

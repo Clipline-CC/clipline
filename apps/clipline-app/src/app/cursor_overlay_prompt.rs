@@ -9,7 +9,9 @@
 
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use crate::ipc::AppHandle;
+#[cfg(feature = "tauri-shell")]
+use tauri::{Emitter, Manager};
 
 use clipline_capture::overlay_policy::YOLOMOUSE_OVERLAY;
 
@@ -105,7 +107,7 @@ impl RuntimeState {
     }
 }
 
-fn announce<R: Runtime>(app: &AppHandle<R>, snapshot: CursorOverlayPromptSnapshot) {
+fn announce(app: &AppHandle, snapshot: CursorOverlayPromptSnapshot) {
     if snapshot.pending {
         log_diagnostic("cursor overlay prompt: YoloMouse detected");
         let handle = app.clone();
@@ -129,7 +131,7 @@ fn yolomouse_installed() -> bool {
 
 /// Watch for YoloMouse until the prompt is answered. Independent of game
 /// detection, which skips window enumeration when no game is enabled.
-pub(crate) fn spawn_cursor_overlay_prompt_watcher<R: Runtime>(app: AppHandle<R>) {
+pub(crate) fn spawn_cursor_overlay_prompt_watcher(app: AppHandle) {
     let spawned = std::thread::Builder::new()
         .name("cursor-overlay-prompt".into())
         .spawn(move || {
@@ -162,20 +164,20 @@ pub(crate) fn spawn_cursor_overlay_prompt_watcher<R: Runtime>(app: AppHandle<R>)
     }
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn cursor_overlay_prompt(
-    state: tauri::State<RuntimeState>,
+    state: crate::ipc::State<RuntimeState>,
 ) -> CursorOverlayPromptSnapshot {
     state.cursor_overlay_prompt_snapshot()
 }
 
 /// Yes (`enable`) or No. Both are final. Returns the saved settings.
-#[tauri::command]
-pub(crate) async fn answer_cursor_overlay_prompt<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub(crate) async fn answer_cursor_overlay_prompt(
+    app: AppHandle,
     enable: bool,
 ) -> Result<AppSettings, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let state = app.state::<RuntimeState>();
         let (snapshot, settings) =
             state.answer_cursor_overlay_prompt_with(enable, AppSettings::save)?;

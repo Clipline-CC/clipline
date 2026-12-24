@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use reqwest::multipart::{Form, Part};
 use serde::Serialize;
 use crate::sha256_writer::Sha256Writer;
-use tauri::State;
+use crate::ipc::State;
 use tokio_util::io::ReaderStream;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -71,7 +71,7 @@ struct UploadMetadata<'a> {
     bundle_sha256: &'a str,
     bundle_bytes: u64,
 }
-#[tauri::command(async)]
+#[crate::ipc::command(async)]
 pub async fn prepare_bug_report(
     state: State<'_, SupportState>,
     runtime: State<'_, RuntimeState>,
@@ -88,7 +88,7 @@ pub async fn prepare_bug_report(
     let build_directory = directory.clone();
     let build_bundle = bundle.clone();
     let staging_sweep = state.staging_sweep.clone();
-    let build = tauri::async_runtime::spawn_blocking(move || {
+    let build = crate::ipc::async_runtime::spawn_blocking(move || {
         staging_sweep.call_once(prune_abandoned_staging);
         build_support_bundle(
             &build_directory,
@@ -133,7 +133,7 @@ pub async fn prepare_bug_report(
     })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn submit_bug_report(
     state: State<'_, SupportState>,
     token: String,
@@ -441,7 +441,7 @@ pub(super) async fn remove_prepared(state: &SupportState, token: &str) -> Result
         .map_err(|_| "prepared report state lock was poisoned".to_string())?
         .remove(token)
         .ok_or_else(|| "prepared bug report is missing or expired".to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         std::fs::remove_dir_all(report.directory)
             .map_err(|error| format!("remove prepared support bundle: {error}"))
     })
@@ -465,7 +465,7 @@ pub(super) fn remove_expired_prepared(state: &SupportState) {
         .collect();
     drop(prepared);
     if !directories.is_empty() {
-        tauri::async_runtime::spawn_blocking(move || {
+        crate::ipc::async_runtime::spawn_blocking(move || {
             for directory in directories {
                 let _ = std::fs::remove_dir_all(directory);
             }

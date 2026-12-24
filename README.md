@@ -16,6 +16,10 @@ It uses Windows.Graphics.Capture for no-injection capture, hardware encoders whe
 
 ## Start Here
 
+Use the regular Windows installer by default. If WebView2 is disabled or removed, choose **Clipline Electron** (`-electron-setup.exe`). It includes Chromium and does not install or use WebView2. The `-standalone-setup.exe` download is different: it includes a private copy of WebView2.
+
+The builds share settings and recordings. Quit Clipline from the system tray before switching. Each build updates to its own installer. If you uninstall one build and continue using another, keep the shared data when prompted and open the remaining build to refresh its Windows startup registration.
+
 The maintained user and developer docs live at [clipline-cc.github.io/clipline-docs](https://clipline-cc.github.io/clipline-docs/).
 
 - [Install Clipline](https://clipline-cc.github.io/clipline-docs/desktop/install)
@@ -39,6 +43,15 @@ The installer is not Authenticode code-signed yet, so Windows SmartScreen may wa
 git clone https://github.com/dain98/clipline.git
 cd clipline
 cargo run -p clipline-app
+```
+
+For the Electron build, use Node.js 22.12+ and PowerShell 7 on Windows:
+
+```powershell
+npm ci
+npm start   # build the Rust recorder and plugin worker, then open Electron
+npm test    # media and renderer checks
+npm run dist  # create the Electron installer in dist/
 ```
 
 The verified FFmpeg payload is intentionally not stored in git. A source build

@@ -1,9 +1,9 @@
 use super::*;
 
-#[tauri::command]
+#[crate::ipc::command]
 #[allow(clippy::too_many_arguments)] // Tauri exposes these as named invoke fields.
-pub async fn export_clip<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn export_clip(
+    app: AppHandle,
     path: String,
     start_s: f64,
     end_s: f64,
@@ -11,7 +11,7 @@ pub async fn export_clip<R: Runtime>(
     include_markers: Option<bool>,
     combo_tiles: Option<crate::combo_frames::Tiles>,
     group: Option<String>,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<ExportedClipInfo, String> {
     let media_dir = settings.media_dir();
     let combo = combo_tiles.map(|tiles| {
@@ -24,7 +24,7 @@ pub async fn export_clip<R: Runtime>(
             size_percent: league.combo_size_percent,
         }
     });
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let scope_root = clips_dir(&media_dir)?;
         let source = validate_clip_path_in_root(&scope_root, &path)?;
         let exported = export_clip_file(

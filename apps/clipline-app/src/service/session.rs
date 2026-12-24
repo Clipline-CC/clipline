@@ -1,11 +1,20 @@
 //! Full-session recording lifecycle and clip saving.
 use super::*;
 
-pub(super) fn recover_abandoned_recordings(clips_dir: &Path, events: &Sender<Event>) {
+pub(super) fn recover_abandoned_recordings(
+    clips_dir: &Path,
+    events: &Sender<Event>,
+    cache_base: &Path,
+) {
     static RECOVERED_THIS_PROCESS: AtomicBool = AtomicBool::new(false);
     if !RECOVERED_THIS_PROCESS.swap(true, Ordering::AcqRel) {
-        match recover_recording_files(clips_dir, finalize_recording) {
+        let state = cache_base.join("checked-recordings.bin");
+        let mut checked = CheckedMp4s::load(&state);
+        match recover_recording_files(clips_dir, &mut checked, finalize_recording) {
             Ok(report) => {
+                if let Err(error) = checked.save(&state) {
+                    tracing::warn!(event = "checked_recordings_save_failed", %error);
+                }
                 if !report.recovered.is_empty() {
                     warn_user(
                         events,

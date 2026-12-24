@@ -1,7 +1,7 @@
 # Clipline Updates
 
-Clipline uses Tauri's signed updater. The app checks a channel-specific
-`latest.json` file uploaded as a GitHub Release asset.
+Clipline checks a channel- and installer-specific manifest uploaded as a GitHub Release asset.
+All installers use the same Tauri-compatible updater signature format and public key.
 
 ## Storage quota behavior
 
@@ -19,7 +19,7 @@ The enabled channel is Nightly:
 https://github.com/Clipline-CC/clipline/releases/download/nightly/latest.json
 ```
 
-Each nightly ships two installer variants built from the same commit:
+Each nightly ships three installer variants built from the same commit:
 
 - **Regular** (`Clipline_<ver>_x64-setup.exe`) — embeds the WebView2 Evergreen
   bootstrapper; small download.
@@ -28,10 +28,12 @@ Each nightly ships two installer variants built from the same commit:
   not want the system-wide WebView2 runtime. Nothing WebView2-related is
   installed system-wide. Adds ~150 MB to the installer.
 
-Each variant has its own updater manifest (`latest.json` /
-`latest-standalone.json`); the app picks the right one at runtime by checking
-its baked-in `webviewInstallMode` (see `is_standalone_install` in `app.rs`),
-so standalone installs never update into the Evergreen installer.
+- **Clipline Electron** (`Clipline_<ver>_x64-electron-setup.exe`) — includes Chromium
+  instead of using WebView2. This is a separate download, not a prerequisite for Tauri.
+
+The default, lightweight Tauri installer uses `latest.json`; Tauri Standalone uses
+`latest-standalone.json`. Clipline Electron uses `latest-electron.json` in the same
+release. Changing update channels keeps the installed variant.
 
 The standalone runtime is deployed flat to `<install dir>\wv2`. Tauri uses
 `webviewInstallMode.path` both as the build-time source folder and as the
@@ -87,7 +89,7 @@ When the user asks for a new Nightly, carry out this entire sequence:
 8. Watch the **Nightly Release** GitHub Action, review the unsigned inputs, and have Dain approve its
    `release-signing` environment gate. Do not manually replace the rolling `nightly` tag or
    upload assets while the action is running.
-9. Confirm `gh release view nightly` targets the release commit and exposes exactly seven assets.
+9. Confirm `gh release view nightly` targets the release commit and exposes exactly ten assets.
    The action already redownloads and hashes every public asset; treat a failed verification as a
    failed release even if GitHub shows a prerelease.
 10. Record the published commit, release URL, version, and verification result in `handoff.md`, then
@@ -114,15 +116,19 @@ Cargo.lock, and Tauri, tags outside `develop`, and version regressions. It runs 
 Clippy and compiles each variant with `CLIPLINE_DEFAULT_UPDATE_CHANNEL=nightly` on a fresh
 GitHub-hosted Windows runner. Review the tag, commit, workflow changes, build results and the
 unsigned bundle inputs before approving `release-signing`. That approval covers both Windows
-Authenticode and Tauri updater signing for both variants.
+Authenticode and updater signing for all three installers.
 
 `_sign-release.yml` checks out the tagged commit and fetches the build artifact by ID. It checks
-runtime inputs against the committed pins and uses the pinned Tauri CLI to bundle the installers.
-Azure Artifact Signing timestamps and signs the app, plugin host, NSIS components, uninstaller
-and setup during bundling. Each variant gets its own OIDC login. After logout and verification
-of both signed bundles and their extracted files, the updater signer signs the final setup bytes.
-Separate unprivileged Windows jobs install each variant and verify the installed app, worker
-and uninstaller before publication. All seven assets are uploaded to a draft staging
+runtime inputs against the committed pins and uses the pinned Tauri CLI for both Tauri bundles.
+Azure Artifact Signing timestamps and signs the Tauri app, plugin host, NSIS components,
+uninstaller and setup during bundling. Electron is packaged in the unprivileged build job
+using `npm ci` and `scripts/build-electron.ps1 -Release`; only its final NSIS installer
+receives Clipline Authenticode signing. Each variant gets its own OIDC login. After logout
+and verification of all three setups and both extracted Tauri payloads, the updater signer
+signs the final setup bytes. Separate unprivileged Windows jobs check each manifest's URL
+and signature against the installer and configured public key, install the variant, and
+check the installed app, worker and uninstaller. All ten assets (three installers, three
+`.sig` files, three manifests and release notes) are uploaded to a draft staging
 release before the action replaces the rolling `nightly` release. The published assets are then
 downloaded again and compared byte-for-byte with the staged build.
 
@@ -142,8 +148,8 @@ and copies only `notes.md` into the unsigned inputs. Review that copy before sig
 When the API fails or returns blank notes, the job logs a warning and uses the
 channel's fallback text.
 
-The release must include both updater metadata assets (`latest.json`,
-`latest-standalone.json`). A WebView2 Fixed Version review is required for
+The release must include `latest.json`, `latest-standalone.json` and
+`latest-electron.json`. A WebView2 Fixed Version review is required for
 every standalone release and at least every 30 days. Compare the official
 release notes with the pinned version, update `webview2-fixed-runtime.json`,
 stage the matching runtime (`scripts/stage-webview2-runtime.ps1` extracts the
@@ -255,7 +261,8 @@ The enabled Stable endpoint is GitHub's latest non-prerelease:
 https://github.com/Clipline-CC/clipline/releases/latest/download/latest.json
 ```
 
-Standalone installs use `latest-standalone.json` at the same latest URL. Settings → General →
+Standalone installs use `latest-standalone.json` and Clipline Electron uses
+`latest-electron.json` at the same latest URL. Settings → General →
 Updates exposes **Nightly** and **Stable**. A fresh install starts on the channel its package
 tracks (`CLIPLINE_DEFAULT_UPDATE_CHANNEL` baked by the release workflow: Stable installers default
 to Stable, Nightly installers and local dev builds to Nightly), and a saved choice always wins;
@@ -266,7 +273,7 @@ in `apps/clipline-app/src/updates.rs` is the compile-time gate for that option.
 that predates the signed pin only recognizes its own runtime and downloads that version on
 Install / Repair. Return to a signed build to upgrade the old managed copy.
 
-Each stable ships the same two installer variants as Nightly. Manifest installer URLs point at
+Each stable ships the same three installer variants as Nightly. Manifest installer URLs point at
 the versioned release (`/releases/download/v<version>/...`), not at `/releases/latest/download/`
 for the binaries, so a cached manifest cannot fetch a newer release's differently named setup.
 
@@ -302,8 +309,8 @@ Preparing a proposal or merging a fix alone does not authorize a release tag.
    moved unexpectedly, review the new diff before tagging.
 5. **Publish from main.** Follow regular Stable steps 6–8 below using the exact
    verified remote main commit. The same immutable tag, unsigned input review,
-   Dain's signing approval, seven assets and public download checks apply.
-   Verify both installer manifests. For a setup or updater blocker, provide
+   Dain's signing approval, ten assets and public download checks apply.
+   Verify all three installer manifests. For a setup or updater blocker, provide
    the manual installer link to affected users after verification.
 6. **Restore ancestry.** From current develop, merge the released main commit
    on a reconciliation branch. Resolve version conflicts in Cargo, Cargo.lock
@@ -338,8 +345,8 @@ When the user asks for a new Stable, carry out this entire sequence:
 7. Watch the **Stable Release** GitHub Action, review the unsigned inputs, and have Dain approve its
    `release-signing` environment gate. Do not upload assets while the action is running.
 8. Confirm `gh release view v<version>` is a published non-prerelease targeting the release commit,
-   is GitHub's latest release, and exposes exactly seven assets. Confirm
-   `/releases/latest/download/latest.json` matches the staged manifest.
+   is GitHub's latest release, and exposes exactly ten assets. Confirm
+   `/releases/latest/download/latest.json` and `latest-electron.json` match the staged manifests.
 9. Record the published commit, release URL, version, and verification result in `handoff.md`.
 
 For a transient Actions failure, rerun the same tag workflow. If the release inputs or code need a
@@ -358,7 +365,7 @@ git push origin "v$version"
 
 `.github/workflows/stable.yml` rejects tags whose version does not exactly match Cargo, Cargo.lock,
 and Tauri, tags outside `main`, and version regressions against the current GitHub latest
-non-prerelease. It builds the same seven assets as Nightly (baking the Stable update-channel
+non-prerelease. It builds the same ten assets as Nightly (baking the Stable update-channel
 default via `CLIPLINE_DEFAULT_UPDATE_CHANNEL=stable`), uploads them to a draft GitHub release
 for `v<version>`, then publishes that release as latest. It does not move or delete previous Stable
 releases. `docs/release.workflow.yml` remains the future SignPath Authenticode template and is not

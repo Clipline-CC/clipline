@@ -12,9 +12,9 @@ pub(crate) fn cloud_account_key(cloud: &CloudSettings) -> String {
     )
 }
 
-#[tauri::command]
-pub async fn cloud_status<R: Runtime>(app: AppHandle<R>) -> Result<CloudConnectionStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+#[crate::ipc::command]
+pub async fn cloud_status(app: AppHandle) -> Result<CloudConnectionStatus, String> {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let _connection = CLOUD_CONNECTION_LOCK
             .lock()
             .map_err(|_| "cloud connection lock poisoned")?;
@@ -34,9 +34,9 @@ fn connect_visibility(value: Option<&str>) -> String {
         .unwrap_or_else(|| CloudSettings::default().default_visibility)
 }
 
-#[tauri::command]
-pub async fn cloud_connect<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub async fn cloud_connect(
+    app: AppHandle,
     request: CloudConnectRequest,
 ) -> Result<CloudConnectionStatus, String> {
     let visibility = connect_visibility(request.default_visibility.as_deref());
@@ -99,7 +99,7 @@ pub async fn cloud_connect<R: Runtime>(
         .trim()
         .trim_end_matches('/')
         .to_string();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let _connection = CLOUD_CONNECTION_LOCK
             .lock()
             .map_err(|_| "cloud connection lock poisoned")?;
@@ -146,11 +146,11 @@ pub async fn cloud_connect<R: Runtime>(
     .map_err(|error| format!("cloud connection task: {error}"))?
 }
 
-#[tauri::command]
-pub async fn cloud_disconnect<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub async fn cloud_disconnect(
+    app: AppHandle,
 ) -> Result<CloudConnectionStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         cloud_disconnect_blocking(&app.state::<RuntimeState>())
     })
     .await

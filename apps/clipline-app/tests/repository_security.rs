@@ -220,7 +220,9 @@ fn release_builds_cannot_sign_and_publish_requires_a_verified_install() {
             assert!(!build.contains(forbidden), "{channel} build has {forbidden}");
         }
         assert_eq!(build.matches("cargo tauri build --no-bundle").count(), 2);
-        for input in ["regular.exe", "standalone.exe", "notes.md", "worker.exe", "ffmpeg", "archive_name"] {
+        for input in [
+            "regular.exe", "standalone.exe", "electron-setup.exe", "notes.md", "worker.exe", "ffmpeg", "archive_name",
+        ] {
             assert!(build.contains(input), "missing unsigned input {input}");
         }
         assert!(workflow.contains("needs: [checks, build, sign]"));
@@ -273,11 +275,12 @@ fn protected_bundling_scopes_credentials_and_verifies_before_updater_signing() {
     assert!(!sign.contains("cargo install") && !sign.contains("cargo tauri build"));
     assert!(sign.contains("install-pinned-tauri-cli.ps1"));
     let login = "azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0";
-    assert_eq!(sign.matches(login).count(), 2);
+    assert_eq!(sign.matches(login).count(), 3);
     let mut tail = sign;
     for marker in [
         "prepare-release-bundle.ps1", login, "-Variant regular", "az logout",
-        login, "-Variant standalone", "az logout", "verify-release-bundle.ps1",
+        login, "-Variant standalone", "az logout",
+        login, "sign-authenticode.ps1", "az logout", "verify-release-bundle.ps1",
         "TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.", "signer sign", "prepare-nightly-assets.ps1",
         "actions/upload-artifact@",
     ] {
@@ -1415,9 +1418,10 @@ fn stable_already_published_rerun_still_verifies_public_assets() {
     assert!(
         verify_block.contains("gh release download")
             && verify_block.contains("releases/latest/download/latest.json")
-            && (verify_block.contains("exactly seven assets")
-                || verify_block.contains("Count -ne 7")),
-        "already-published rerun must still check the seven public assets and latest manifest"
+            && verify_block.contains("releases/latest/download/latest-electron.json")
+            && (verify_block.contains("exactly ten assets")
+                || verify_block.contains("Count -ne 10")),
+        "already-published rerun must still check all ten public assets and latest manifests"
     );
     assert!(
         verify_block.contains("GH_REPO: ${{ github.repository }}"),
@@ -1438,12 +1442,12 @@ fn release_workflows_bake_matching_update_channel_defaults() {
         let build_steps: Vec<&str> = workflow
             .split("\n      - name: ")
             .skip(1)
-            .filter(|step| step.contains("cargo tauri build"))
+            .filter(|step| step.contains("cargo tauri build") || step.contains("build-electron.ps1 -Release"))
             .collect();
         assert_eq!(
             build_steps.len(),
-            2,
-            "{workflow_name} must have exactly the regular and standalone installer build steps"
+            3,
+            "{workflow_name} must build regular, standalone and Electron installers"
         );
         for step in build_steps {
             assert!(

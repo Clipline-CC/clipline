@@ -7,7 +7,9 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use crate::ipc::AppHandle;
+#[cfg(feature = "tauri-shell")]
+use tauri::{Emitter, Manager};
 
 use crate::app::RuntimeState;
 use crate::library::StorageSettings;
@@ -159,11 +161,11 @@ struct OsuRecentFetch {
     username: Option<String>,
 }
 
-#[tauri::command]
-pub async fn osu_api_status<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub async fn osu_api_status(
+    app: AppHandle,
 ) -> Result<OsuApiConnectionStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         osu_api_status_blocking(&app.state::<RuntimeState>())
     })
     .await
@@ -180,12 +182,12 @@ fn osu_api_status_blocking(state: &RuntimeState) -> Result<OsuApiConnectionStatu
     Ok(status_from_settings(&state.settings().osu))
 }
 
-#[tauri::command]
-pub async fn save_osu_api_settings<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub async fn save_osu_api_settings(
+    app: AppHandle,
     request: SaveOsuApiSettingsRequest,
 ) -> Result<OsuApiConnectionStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         save_osu_api_settings_blocking(&app.state::<RuntimeState>(), request)
     })
     .await
@@ -259,11 +261,11 @@ fn save_osu_api_settings_blocking(
     Ok(status_from_settings(&settings.osu))
 }
 
-#[tauri::command]
-pub async fn test_osu_api_connection<R: Runtime>(
-    app: AppHandle<R>,
-    state: tauri::State<'_, RuntimeState>,
-    storage: tauri::State<'_, StorageSettings>,
+#[crate::ipc::command]
+pub async fn test_osu_api_connection(
+    app: AppHandle,
+    state: crate::ipc::State<'_, RuntimeState>,
+    storage: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<OsuApiConnectionTestResult, String> {
     let settings = state.settings().osu;
     let config = config_from_settings(&settings)?;
@@ -303,7 +305,7 @@ pub async fn test_osu_api_connection<R: Runtime>(
     }
     let status = status_from_settings(&next.osu);
     let media_root = storage.media_dir();
-    tauri::async_runtime::spawn(async move {
+    crate::ipc::async_runtime::spawn(async move {
         if let Err(e) = retry_pending_enrichment(&app, media_root).await {
             tracing::warn!(event = "osu_enrichment_retry_failed", error = %e);
         }
@@ -318,7 +320,7 @@ pub async fn test_osu_api_connection<R: Runtime>(
     })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub fn open_osu_api_setup_guide() -> Result<(), String> {
     let path = crate::settings::persistence::config_base().join("osu-api-setup-guide.html");
     if let Some(parent) = path.parent() {
@@ -329,8 +331,8 @@ pub fn open_osu_api_setup_guide() -> Result<(), String> {
     open_path(&path, "osu! API setup guide")
 }
 
-pub async fn retry_pending_enrichment<R: Runtime>(
-    app: &AppHandle<R>,
+pub async fn retry_pending_enrichment(
+    app: &AppHandle,
     media_root: PathBuf,
 ) -> Result<(), String> {
     let Some(mut lease) = EnrichmentPassLease::try_acquire(&media_root)? else {

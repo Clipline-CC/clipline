@@ -763,7 +763,7 @@ async function copyCloudUrl(record) {
     return;
   }
   try {
-    await navigator.clipboard.writeText(record.remote_url);
+    await invoke("copy_text_to_clipboard", { text: record.remote_url });
     setDeckStatus("Cloud link copied", { transient: true });
   } catch (e) {
     setError(String(e));

@@ -1,9 +1,9 @@
 //! Cloud user profile and avatar fetch/cache.
 use super::*;
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn cloud_user_avatar(
-    state: tauri::State<'_, RuntimeState>,
+    state: crate::ipc::State<'_, RuntimeState>,
 ) -> Result<Option<String>, String> {
     let (cloud, token) = cloud_asset_context(&state)?;
     let cache_key = cloud_user_avatar_cache_key(&cloud)?;
@@ -55,7 +55,7 @@ pub async fn cloud_user_avatar(
     let bytes =
         crate::bounded_http::response_bytes_limited(response, MAX_AVATAR_BYTES, "cloud avatar")
             .await?;
-    let data_url = tauri::async_runtime::spawn_blocking(move || {
+    let data_url = crate::ipc::async_runtime::spawn_blocking(move || {
         cloud_user_avatar_data_url(content_type.as_deref(), &bytes)
     })
     .await
@@ -68,9 +68,9 @@ pub async fn cloud_user_avatar(
     Ok(Some(data_url))
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn cloud_user_profile(
-    state: tauri::State<'_, RuntimeState>,
+    state: crate::ipc::State<'_, RuntimeState>,
 ) -> Result<CloudUserProfile, String> {
     let (cloud, token) = cloud_asset_context(&state)?;
     let client = connected_client(&cloud, &token)?;
@@ -95,8 +95,8 @@ pub async fn cloud_user_profile(
     Ok(profile)
 }
 
-#[tauri::command]
-pub fn open_cloud_user_profile(state: tauri::State<RuntimeState>) -> Result<(), String> {
+#[crate::ipc::command]
+pub fn open_cloud_user_profile(state: crate::ipc::State<RuntimeState>) -> Result<(), String> {
     let cloud = state.settings().cloud;
     let username = cloud
         .connected_username

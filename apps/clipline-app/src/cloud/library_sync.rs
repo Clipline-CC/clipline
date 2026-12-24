@@ -1,9 +1,9 @@
 //! Cloud library listing and per-clip status reconciliation.
 use super::*;
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn list_cloud_clips(
-    state: tauri::State<'_, RuntimeState>,
+    state: crate::ipc::State<'_, RuntimeState>,
 ) -> Result<CloudLibraryListResult, String> {
     let settings = state.settings();
     let cloud = settings.cloud.clone();
@@ -64,9 +64,9 @@ pub async fn list_cloud_clips(
     Ok(CloudLibraryListResult { clips, truncated })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn sync_cloud_clip_status(
-    state: tauri::State<'_, RuntimeState>,
+    state: crate::ipc::State<'_, RuntimeState>,
     request: SyncCloudClipStatusRequest,
 ) -> Result<CloudClipStatusSyncResult, String> {
     let settings = state.settings();

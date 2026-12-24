@@ -1,15 +1,15 @@
 use super::*;
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn rename_clip(
     path: String,
     name: String,
-    settings: tauri::State<'_, StorageSettings>,
-    _state: tauri::State<'_, crate::app::RuntimeState>,
+    settings: crate::ipc::State<'_, StorageSettings>,
+    _state: crate::ipc::State<'_, crate::app::RuntimeState>,
 ) -> Result<RenamedClipInfo, String> {
     let media_dir = settings.media_dir();
     let title = normalized_clip_title(&name)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let root = clips_dir(&media_dir)?;
         let source = validate_clip_path_in_root(&root, &path)?;
         rename_clip_title(source, path, title, &root)
@@ -18,16 +18,16 @@ pub async fn rename_clip(
     .map_err(|e| format!("rename clip task: {e}"))?
 }
 
-#[tauri::command]
-pub async fn rename_clip_file<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub async fn rename_clip_file(
+    app: AppHandle,
     path: String,
     name: String,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<RenamedClipInfo, String> {
     let media_dir = settings.media_dir();
     let target_name = normalized_clip_file_name(&name)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let root = clips_dir(&media_dir)?;
         let source = validate_clip_path_in_root(&root, &path)?;
         let renamed = rename_clip_files_in_root(source, path.clone(), target_name, &root)?;

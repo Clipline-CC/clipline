@@ -1,9 +1,9 @@
 use std::path::PathBuf;
+#[cfg(feature = "tauri-shell")]
 use tauri::Manager;
 
-use tauri::{
-    AppHandle, Runtime,
-};
+use crate::ipc::AppHandle;
+#[cfg(feature = "tauri-shell")]
 use tauri_plugin_autostart::ManagerExt;
 
 
@@ -41,17 +41,17 @@ pub(crate) struct AudioDeviceLists {
     pub(crate) inputs: Vec<AudioDeviceInfo>,
 }
 
-#[tauri::command]
-pub(crate) fn save_replay<R: Runtime>(app: AppHandle<R>, state: tauri::State<RuntimeState>) {
+#[crate::ipc::command]
+pub(crate) fn save_replay(app: AppHandle, state: crate::ipc::State<RuntimeState>) {
     state.request_save_or_show_quota(&app);
 }
 
-#[tauri::command]
-pub(crate) async fn recheck_storage_quota<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub(crate) async fn recheck_storage_quota(
+    app: AppHandle,
     announce: bool,
 ) -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let state = app.state::<RuntimeState>();
         let storage_settings = app.state::<crate::library::StorageSettings>();
         let _save_guard = settings_txn::lock_settings_save()?;
@@ -68,22 +68,25 @@ pub(crate) async fn recheck_storage_quota<R: Runtime>(
     .map_err(|error| format!("storage quota task: {error}"))?
 }
 
-#[tauri::command]
-pub(crate) fn restart_as_administrator<R: Runtime>(app: AppHandle<R>) -> Result<bool, String> {
+#[crate::ipc::command]
+pub(crate) fn restart_as_administrator(app: AppHandle) -> Result<bool, String> {
     if crate::windows::current_process_is_elevated()? {
         return Ok(false);
     }
+    #[cfg(feature = "tauri-shell")]
     crate::windows::launch_elevated_after(std::process::id())?;
+    #[cfg(not(feature = "tauri-shell"))]
+    if !app.request::<bool>("elevate", ())? { return Ok(false); }
     quit_app(&app);
     Ok(true)
 }
 
-#[tauri::command]
-pub(crate) fn get_autostart_status<R: Runtime>(app: AppHandle<R>) -> Result<bool, String> {
+#[crate::ipc::command]
+pub(crate) fn get_autostart_status(app: AppHandle) -> Result<bool, String> {
     app.autolaunch().is_enabled().map_err(|e| e.to_string())
 }
 
-pub(crate) fn set_autostart<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Result<bool, String> {
+pub(crate) fn set_autostart(app: &AppHandle, enabled: bool) -> Result<bool, String> {
     if !autostart_should_mutate_for_current_build() {
         return Ok(enabled);
     }
@@ -97,7 +100,9 @@ pub(crate) fn set_autostart<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Re
 }
 
 pub(crate) fn autostart_should_mutate_for_current_build() -> bool {
+    // Redirecting APPDATA alone does not isolate the Windows Run key.
     autostart_should_mutate_for_build(cfg!(debug_assertions))
+        && std::env::var_os("CLIPLINE_SKIP_AUTOSTART").is_none()
 }
 
 pub(crate) fn autostart_should_mutate_for_build(debug_build: bool) -> bool {
@@ -105,7 +110,7 @@ pub(crate) fn autostart_should_mutate_for_build(debug_build: bool) -> bool {
 }
 
 pub(crate) fn saved_autostart_preference_for_current_build(requested: bool, previous: bool) -> bool {
-    saved_autostart_preference_for_build(requested, previous, cfg!(debug_assertions))
+    saved_autostart_preference_for_build(requested, previous, !autostart_should_mutate_for_current_build())
 }
 
 pub(crate) fn saved_autostart_preference_for_build(
@@ -120,18 +125,19 @@ pub(crate) fn saved_autostart_preference_for_build(
     }
 }
 
+#[cfg(feature = "tauri-shell")]
 /// Whether this build bundles a fixed WebView2 runtime (the "standalone"
 /// installer variant). The install mode comes from the Tauri config baked in
 /// at compile time, so the answer is a property of the installed binary, not
 /// of the machine it runs on.
-pub(crate) fn is_standalone_install<R: Runtime>(app: &AppHandle<R>) -> bool {
+pub(crate) fn is_standalone_install(app: &AppHandle) -> bool {
     matches!(
         app.config().bundle.windows.webview_install_mode,
         tauri::utils::config::WebviewInstallMode::FixedRuntime { .. }
     )
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn open_changelog() -> Result<(), String> {
     crate::windows::open_with_shell(
         std::ffi::OsStr::new(crate::updates::CHANGELOG_URL),
@@ -139,13 +145,13 @@ pub(crate) fn open_changelog() -> Result<(), String> {
     )
 }
 
-#[tauri::command]
-pub(crate) fn get_settings(state: tauri::State<RuntimeState>) -> AppSettings {
+#[crate::ipc::command]
+pub(crate) fn get_settings(state: crate::ipc::State<RuntimeState>) -> AppSettings {
     state.settings()
 }
 
-#[tauri::command]
-pub(crate) fn needs_first_run_setup(state: tauri::State<FirstRunState>) -> bool {
+#[crate::ipc::command]
+pub(crate) fn needs_first_run_setup(state: crate::ipc::State<FirstRunState>) -> bool {
     state.is_pending()
 }
 
@@ -155,7 +161,7 @@ pub(crate) async fn choose_folder_dialog(
 ) -> Result<Option<PathBuf>, String> {
     // Run the native modal off the main thread so recorder status and other
     // IPC keep flowing while the picker is open.
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let mut dialog = rfd::FileDialog::new().set_title(title);
         if crate::settings::persistence::require_local_path(&current_dir).is_ok()
             && current_dir.is_dir()
@@ -168,10 +174,10 @@ pub(crate) async fn choose_folder_dialog(
     .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) async fn choose_media_folder(
-    state: tauri::State<'_, RuntimeState>,
-    authorization: tauri::State<'_, NativeStorageFolderAuthorizations>,
+    state: crate::ipc::State<'_, RuntimeState>,
+    authorization: crate::ipc::State<'_, NativeStorageFolderAuthorizations>,
 ) -> Result<Option<String>, String> {
     let current_dir = state
         .settings()
@@ -192,10 +198,10 @@ pub(crate) async fn choose_media_folder(
     Ok(Some(display_media_folder_path(&selected)))
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) async fn choose_replay_cache_folder(
-    state: tauri::State<'_, RuntimeState>,
-    authorization: tauri::State<'_, NativeStorageFolderAuthorizations>,
+    state: crate::ipc::State<'_, RuntimeState>,
+    authorization: crate::ipc::State<'_, NativeStorageFolderAuthorizations>,
 ) -> Result<Option<String>, String> {
     let settings = state.settings();
     let current_dir =
@@ -214,9 +220,9 @@ pub(crate) async fn choose_replay_cache_folder(
     Ok(Some(display_media_folder_path(&selected)))
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) async fn list_displays() -> Result<Vec<DisplayInfo>, String> {
-    tauri::async_runtime::spawn_blocking(list_displays_blocking)
+    crate::ipc::async_runtime::spawn_blocking(list_displays_blocking)
         .await
         .map_err(|error| format!("display listing task: {error}"))?
 }
@@ -240,9 +246,9 @@ pub(super) fn list_displays_blocking() -> Result<Vec<DisplayInfo>, String> {
         })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) async fn list_audio_devices() -> Result<AudioDeviceLists, String> {
-    tauri::async_runtime::spawn_blocking(list_audio_devices_blocking)
+    crate::ipc::async_runtime::spawn_blocking(list_audio_devices_blocking)
         .await
         .map_err(|error| format!("audio device listing task: {error}"))?
 }
@@ -279,19 +285,19 @@ pub(super) fn list_audio_devices_blocking() -> Result<AudioDeviceLists, String> 
 /// `(async)` so Tauri runs this off the main thread: the first call triggers
 /// FFmpeg encoder probing (several test-encode subprocesses, ~5s), which would
 /// otherwise freeze the UI since synchronous commands run on the main thread.
-#[tauri::command(async)]
+#[crate::ipc::command(async)]
 pub(crate) fn probe_encoders() -> Vec<service::EncoderOption> {
     service::available_encoder_options()
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) async fn list_game_windows() -> Result<Vec<GameWindowInfo>, String> {
-    tauri::async_runtime::spawn_blocking(crate::games::list_game_windows)
+    crate::ipc::async_runtime::spawn_blocking(crate::games::list_game_windows)
         .await
         .map_err(|error| format!("game window listing task: {error}"))
 }
 
-#[tauri::command(async)]
+#[crate::ipc::command(async)]
 pub(crate) fn detect_installed_games(
     existing_custom_games: Vec<CustomGameSettings>,
 ) -> Vec<DetectedGameCandidate> {
@@ -302,7 +308,7 @@ pub(crate) fn detect_installed_games(
 /// Returns `None` when the path has no usable icon. Runs off the main thread
 /// (the picker asks for one per listed window) with COM initialised for the
 /// Shell icon APIs.
-#[tauri::command(async)]
+#[crate::ipc::command(async)]
 pub(crate) fn extract_window_icon(process_id: u32) -> Option<String> {
     let path = crate::games::list_game_windows()
         .into_iter()
@@ -315,7 +321,7 @@ pub(crate) fn extract_window_icon(process_id: u32) -> Option<String> {
 /// A one-frame preview of a listed window for the custom-game picker, or
 /// `None` to show its icon. Acts only on a window listed right now with the
 /// same owner, because window handles are recycled.
-#[tauri::command(async)]
+#[crate::ipc::command(async)]
 pub(crate) fn window_preview(handle: isize, process_id: u32) -> Option<String> {
     let windows = crate::games::list_game_windows();
     if !crate::games::listed_for_preview(&windows, handle, process_id) {
@@ -324,7 +330,7 @@ pub(crate) fn window_preview(handle: isize, process_id: u32) -> Option<String> {
     crate::window_previews::window_preview_data_url(handle, process_id)
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) fn list_game_plugins() -> Vec<GamePluginInfo> {
     crate::games::game_plugin_catalog()
 }
@@ -332,8 +338,8 @@ pub(crate) fn list_game_plugins() -> Vec<GamePluginInfo> {
 /// The frontend reports which codecs WebView2 can decode (canPlayType) so
 /// Automatic selection never records a clip the review player can't show.
 /// Takes effect on the next recorder (re)start.
-#[tauri::command]
-pub(crate) fn report_decode_support(state: tauri::State<RuntimeState>, codecs: Vec<String>) {
+#[crate::ipc::command]
+pub(crate) fn report_decode_support(state: crate::ipc::State<RuntimeState>, codecs: Vec<String>) {
     state.set_decodable_codecs(&codecs);
 }
 

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use tauri::{
-    AppHandle, Emitter, Manager, Runtime,
+    AppHandle, Emitter, Manager,
 };
 use tauri_plugin_updater::UpdaterExt;
 
@@ -21,8 +21,8 @@ pub(crate) struct UpdateCheckResult {
     pub(crate) status: Option<String>,
 }
 
-pub(crate) async fn check_update_for_channel<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) async fn check_update_for_channel(
+    app: &AppHandle,
     channel: UpdateChannel,
 ) -> Result<(Option<tauri_plugin_updater::Update>, Option<String>), String> {
     if !channel.enabled() {
@@ -47,7 +47,15 @@ pub(crate) async fn check_update_for_channel<R: Runtime>(
         .map_err(|e| e.to_string())?;
 
     match updater.check().await {
-        Ok(update) => Ok((update, None)),
+        Ok(update) => {
+            if let Some(candidate) = &update {
+                let suffix = if is_standalone_install(app) { "-standalone" } else { "" };
+                crate::updates::installer_signature(
+                    channel, &candidate.version, suffix, candidate.download_url.as_str(), &candidate.signature,
+                )?;
+            }
+            Ok((update, None))
+        }
         Err(tauri_plugin_updater::Error::ReleaseNotFound) => {
             Ok((None, Some(missing_release_metadata_message(channel))))
         }
@@ -75,7 +83,7 @@ pub(crate) fn update_poll_is_done(result: &UpdateCheckResult) -> bool {
 /// Poll for a newer build in the background and announce the first one found.
 /// The webview cannot own this: the window closes to tray while the recorder
 /// keeps running, and a closed window would stop checking.
-pub(crate) fn spawn_update_poller<R: Runtime>(app: AppHandle<R>) {
+pub(crate) fn spawn_update_poller(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut delay = UPDATE_POLL_FIRST_DELAY;
         loop {
@@ -120,8 +128,8 @@ pub(crate) fn missing_release_metadata_message(channel: UpdateChannel) -> String
 
 /// One update check, shaped for both the Settings button and the background
 /// poll so the two can never disagree about what "available" means.
-pub(crate) async fn update_check_result<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) async fn update_check_result(
+    app: &AppHandle,
     channel: UpdateChannel,
 ) -> Result<UpdateCheckResult, String> {
     let current_version = app.package_info().version.to_string();
@@ -149,8 +157,8 @@ pub(crate) fn resolve_update_channel(selected: Option<UpdateChannel>, saved: Upd
 }
 
 #[tauri::command]
-pub(crate) async fn check_for_updates<R: Runtime>(
-    app: AppHandle<R>,
+pub(crate) async fn check_for_updates(
+    app: AppHandle,
     state: tauri::State<'_, RuntimeState>,
     channel: Option<UpdateChannel>,
 ) -> Result<UpdateCheckResult, String> {
@@ -159,8 +167,8 @@ pub(crate) async fn check_for_updates<R: Runtime>(
 }
 
 #[tauri::command]
-pub(crate) async fn install_update<R: Runtime>(
-    app: AppHandle<R>,
+pub(crate) async fn install_update(
+    app: AppHandle,
     state: tauri::State<'_, RuntimeState>,
     channel: Option<UpdateChannel>,
 ) -> Result<(), String> {

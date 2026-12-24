@@ -45,17 +45,17 @@ impl Drop for UploadCommandGuard {
     }
 }
 
-#[tauri::command]
-pub async fn upload_clip_to_cloud<R: Runtime>(
-    app: AppHandle<R>,
-    state: tauri::State<'_, RuntimeState>,
+#[crate::ipc::command]
+pub async fn upload_clip_to_cloud(
+    app: AppHandle,
+    state: crate::ipc::State<'_, RuntimeState>,
     request: UploadClipCommandRequest,
 ) -> Result<CloudUploadResult, String> {
     let lookup_app = app.clone();
     let requested_path = request.path.clone();
     let expected_account = request.expected_account.clone();
     let (target, media_root, cloud, command, meta, markers) =
-        tauri::async_runtime::spawn_blocking(move || {
+        crate::ipc::async_runtime::spawn_blocking(move || {
             let state = lookup_app.state::<RuntimeState>();
             let storage = lookup_app.state::<StorageSettings>();
             let media_root = storage.media_dir();
@@ -87,7 +87,7 @@ pub async fn upload_clip_to_cloud<R: Runtime>(
     )
     .await?;
     let id_path = target.clone();
-    let (prepared, meta, local_clip_id) = tauri::async_runtime::spawn_blocking(move || {
+    let (prepared, meta, local_clip_id) = crate::ipc::async_runtime::spawn_blocking(move || {
         let source = crate::cloud_upload::PreparedUploadSource::acquire(payload.path())
             .map_err(cloud_error)?;
         let local_clip_id = local_clip_id(&id_path, &meta, &source.checksum)?;
@@ -314,7 +314,7 @@ pub async fn upload_clip_to_cloud<R: Runtime>(
         }
         let cleanup_app = app.clone();
         let cleanup_cloud = cloud.clone();
-        let (cleanup_result, local_deleted) = tauri::async_runtime::spawn_blocking(move || {
+        let (cleanup_result, local_deleted) = crate::ipc::async_runtime::spawn_blocking(move || {
             let _command = command;
             let state = cleanup_app.state::<RuntimeState>();
             let cleanup_result = state.with_cloud_account(&cleanup_cloud, || {
@@ -369,8 +369,8 @@ pub(crate) fn mark_post_upload_problem(record: &mut CloudUploadRecord, message: 
     record.updated_at_unix = unix_now();
 }
 
-pub(crate) fn persist_post_upload_record<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn persist_post_upload_record(
+    app: &AppHandle,
     state: &RuntimeState,
     account: &CloudSettings,
     record: &CloudUploadRecord,
@@ -388,8 +388,8 @@ pub(crate) fn persist_post_upload_record<R: Runtime>(
     Ok(())
 }
 
-pub(crate) fn emit_upload_progress<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn emit_upload_progress(
+    app: &AppHandle,
     account: &CloudSettings,
     record: &CloudUploadRecord,
     received_size_bytes: u64,

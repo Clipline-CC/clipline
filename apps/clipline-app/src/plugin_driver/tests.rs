@@ -1336,7 +1336,8 @@ fn pending_replay_is_counted_by_quota_protected_from_gc_and_recovered_on_crash()
     // 3. Exercise the production MP4 recovery probe: finalized pending replay
     //    is published to `final_mp4`, while truncated header-only recording is
     //    discarded as NoMedia and NEVER published as an unplayable `.mp4`.
-    let recovery = clipline_storage::recover_recording_files(&media, |path| {
+    let mut checked = clipline_storage::CheckedMp4s::default();
+    let recovery = clipline_storage::recover_recording_files(&media, &mut checked, |path| {
         Ok(match clipline_mp4::finalize_interrupted_recording_file(path)? {
             clipline_mp4::InterruptedRecording::NotInterrupted => {
                 clipline_storage::RecordingFinalization::Unchanged

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use clipline_storage::is_link_or_reparse_point;
 
 const CLEANUP_ARGUMENT: &str = "--uninstall-cleanup";
+const KEEP_DATA_ARGUMENT: &str = "--keep-data";
 const DELETE_RECORDINGS_ARGUMENT: &str = "--delete-recordings";
 const CREDENTIAL_PREFIXES: [&str; 2] = ["Clipline Cloud:", "Clipline osu!:"];
 const AUTOSTART_NAMES: [&str; 2] = ["clipline-app", "Clipline"];
@@ -24,6 +25,11 @@ struct CleanupLayout {
 #[cfg(windows)]
 impl CleanupLayout {
     fn system() -> Self {
+        let identifier = if cfg!(feature = "tauri-shell") {
+            "io.clipline.app"
+        } else {
+            "Clipline-Electron"
+        };
         let config_dir = crate::settings::persistence::config_base();
         let local_cache_dir = crate::settings::persistence::local_cache_base();
         let roaming_base = config_dir
@@ -41,8 +47,9 @@ impl CleanupLayout {
             config_dir,
             local_cache_dir,
             temp_dir: std::env::temp_dir().join("Clipline"),
+            // Electron uses only the roaming userData path, not a local profile.
             local_identifier_dir: local_base.join("io.clipline.app"),
-            roaming_identifier_dir: roaming_base.join("io.clipline.app"),
+            roaming_identifier_dir: roaming_base.join(identifier),
             profile_dir,
             default_media_dir: crate::service::default_clips_dir(),
         }
@@ -70,37 +77,79 @@ struct CleanupPlan {
     cs2_gsi_cfg: Option<(PathBuf, String)>,
 }
 
-fn cleanup_request<I, S>(args: I) -> Option<bool>
+#[derive(Debug, PartialEq, Eq)]
+enum CleanupRequest {
+    KeepData,
+    RemoveData { delete_recordings: bool },
+}
+
+fn cleanup_request<I, S>(args: I) -> Option<CleanupRequest>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let args: Vec<S> = args.into_iter().collect();
-    args.iter()
-        .any(|arg| arg.as_ref() == CLEANUP_ARGUMENT)
-        .then(|| {
-            args.iter()
-                .any(|arg| arg.as_ref() == DELETE_RECORDINGS_ARGUMENT)
-        })
+    let mut cleanup = false;
+    let mut keep_data = false;
+    let mut delete_recordings = false;
+    for arg in args {
+        match arg.as_ref() {
+            CLEANUP_ARGUMENT => cleanup = true,
+            KEEP_DATA_ARGUMENT => keep_data = true,
+            DELETE_RECORDINGS_ARGUMENT => delete_recordings = true,
+            _ => {}
+        }
+    }
+    cleanup.then_some(if keep_data {
+        CleanupRequest::KeepData
+    } else {
+        CleanupRequest::RemoveData { delete_recordings }
+    })
+}
+
+fn dispatch_cleanup<Guard>(
+    request: CleanupRequest,
+    lock_recorder: impl FnOnce() -> std::io::Result<Guard>,
+    mut delete_autostart: impl FnMut(&str) -> Result<(), String>,
+    remove_data: impl FnOnce(bool),
+) -> std::io::Result<()> {
+    // A blocked removal must leave both the profile and startup registration intact.
+    if let CleanupRequest::RemoveData { delete_recordings } = request {
+        let _recorder = lock_recorder()?;
+        remove_data(delete_recordings);
+    }
+    // Remove only this installation's startup entries even if the other shell
+    // is running or the user keeps all shared data.
+    for name in AUTOSTART_NAMES {
+        let _ = delete_autostart(name);
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
-pub(crate) fn run_if_requested() -> bool {
-    let Some(delete_recordings) = cleanup_request(std::env::args()) else {
-        return false;
-    };
+pub(crate) fn run_if_requested() -> Option<std::process::ExitCode> {
+    let request = cleanup_request(std::env::args())?;
+    Some(match dispatch_cleanup(
+        request,
+        crate::lock_recorder,
+        crate::windows::delete_autostart_value,
+        remove_data,
+    ) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Cannot lock Clipline's recording profile for cleanup: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    })
+}
+
+#[cfg(windows)]
+fn remove_data(delete_recordings: bool) {
     let plan = build_cleanup_plan(&CleanupLayout::system(), delete_recordings);
     let swept =
         crate::windows::credential_targets_with_prefixes(&CREDENTIAL_PREFIXES).unwrap_or_default();
-    execute_cleanup_plan_with(
-        &plan,
-        swept.iter().map(String::as_str),
-        |target| {
-            crate::windows::CredentialStore::new("Clipline credential").delete_if_present(target)
-        },
-        crate::windows::delete_autostart_value,
-    );
-    true
+    execute_cleanup_plan_with(&plan, swept.iter().map(String::as_str), |target| {
+        crate::windows::CredentialStore::new("Clipline credential").delete_if_present(target)
+    });
 }
 
 fn build_cleanup_plan(layout: &CleanupLayout, delete_recordings: bool) -> CleanupPlan {
@@ -119,16 +168,22 @@ fn build_cleanup_plan(layout: &CleanupLayout, delete_recordings: bool) -> Cleanu
     let mut remove_trees = vec![layout.config_dir.clone(), layout.temp_dir.clone()];
     remove_trees.extend(
         [
-            "ffmpeg",
             "ffmpeg-staging",
             "cloud-cache",
             "image-cache",
             "support-staging",
-            "EBWebView",
         ]
         .map(|child| layout.local_cache_dir.join(child)),
     );
-    remove_trees.push(layout.local_identifier_dir.clone());
+    if cfg!(feature = "tauri-shell") {
+        remove_trees.push(layout.local_cache_dir.join("EBWebView"));
+        remove_trees.push(layout.local_identifier_dir.clone());
+    }
+    // The managed runtime directory doubles as Standalone's installed FFmpeg
+    // payload. Electron uninstall must not remove another installation's files.
+    if cfg!(feature = "tauri-shell") || !layout.local_cache_dir.join("clipline-app.exe").is_file() {
+        remove_trees.push(layout.local_cache_dir.join("ffmpeg"));
+    }
     remove_trees.push(layout.roaming_identifier_dir.clone());
 
     let mut replay_trees = Vec::new();
@@ -318,7 +373,6 @@ fn execute_cleanup_plan_with<'a, I>(
     plan: &CleanupPlan,
     enumerated_credentials: I,
     mut delete_credential: impl FnMut(&str) -> Result<(), String>,
-    mut delete_autostart: impl FnMut(&str) -> Result<(), String>,
 ) where
     I: IntoIterator<Item = &'a str>,
 {
@@ -353,9 +407,6 @@ fn execute_cleanup_plan_with<'a, I>(
         if is_clipline_credential_target(target) && seen.insert(target.to_owned()) {
             let _ = delete_credential(target);
         }
-    }
-    for name in AUTOSTART_NAMES {
-        let _ = delete_autostart(name);
     }
 }
 
@@ -482,7 +533,11 @@ mod tests {
             local_cache_dir: root.join("Local/Clipline"),
             temp_dir: root.join("Temp/Clipline"),
             local_identifier_dir: root.join("Local/io.clipline.app"),
-            roaming_identifier_dir: root.join("Roaming/io.clipline.app"),
+            roaming_identifier_dir: root.join(if cfg!(feature = "tauri-shell") {
+                "Roaming/io.clipline.app"
+            } else {
+                "Roaming/Clipline-Electron"
+            }),
             profile_dir: root.join("Users/Alice"),
             default_media_dir: root.join("Users/Alice/Videos/Clipline"),
         }
@@ -501,13 +556,69 @@ mod tests {
     fn cleanup_request_is_routed_before_normal_app_startup() {
         assert_eq!(
             cleanup_request(["Clipline.exe", "--uninstall-cleanup"]),
-            Some(false)
+            Some(CleanupRequest::RemoveData { delete_recordings: false })
         );
         assert_eq!(
             cleanup_request(["Clipline.exe", "--uninstall-cleanup", "--delete-recordings",]),
-            Some(true)
+            Some(CleanupRequest::RemoveData { delete_recordings: true })
         );
         assert_eq!(cleanup_request(["Clipline.exe", "--autostart"]), None);
+    }
+
+    #[test]
+    fn keeping_shared_data_only_cleans_up_startup_even_with_conflicting_flags() {
+        let request = cleanup_request(["--uninstall-cleanup", "--keep-data", "--delete-recordings"])
+            .unwrap();
+        let mut startup = Vec::new();
+        dispatch_cleanup(
+            request,
+            || -> std::io::Result<()> { panic!("keep-data must not require the profile lock") },
+            |name| {
+                startup.push(name.to_owned());
+                Ok(())
+            },
+            |_| panic!("must not touch shared data"),
+        )
+        .unwrap();
+        assert_eq!(startup, ["clipline-app", "Clipline"]);
+    }
+
+    #[test]
+    fn busy_profile_fails_uninstall_before_deleting_data_or_registration() {
+        let error = dispatch_cleanup(
+            CleanupRequest::RemoveData { delete_recordings: true },
+            || Err::<(), _>(std::io::ErrorKind::WouldBlock.into()),
+            |_| panic!("must preserve startup when uninstall is blocked"),
+            |_| panic!("must preserve shared data while recording"),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[cfg(feature = "electron")]
+    #[test]
+    fn removing_electron_preserves_tauri_runtime_and_profiles() {
+        let root = TestDir::new("clipline-uninstall", "sibling-tauri");
+        let layout = layout(root.path());
+        let protected = [
+            layout.local_cache_dir.join("clipline-app.exe"),
+            layout.local_cache_dir.join("ffmpeg/ffmpeg.exe"),
+            layout.local_cache_dir.join("EBWebView/Cache/data"),
+            layout.local_identifier_dir.join("state"),
+            root.path().join("Roaming/io.clipline.app/state"),
+            root.path().join("Local/Clipline-Electron/unrelated"),
+        ];
+        for file in &protected {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"not owned by Electron").unwrap();
+        }
+        fs::create_dir_all(&layout.roaming_identifier_dir).unwrap();
+        let plan = build_cleanup_plan(&layout, true);
+        execute_cleanup_plan_with(&plan, [], |_| Ok(()));
+        assert!(!layout.roaming_identifier_dir.exists());
+        for file in protected {
+            assert!(file.is_file(), "removed {}", file.display());
+        }
     }
 
     #[test]
@@ -529,7 +640,6 @@ mod tests {
             "ffmpeg-staging",
             "cloud-cache",
             "support-staging",
-            "EBWebView",
         ] {
             assert!(contains_path(
                 &plan.remove_trees,
@@ -562,7 +672,7 @@ mod tests {
         );
 
         let plan = build_cleanup_plan(&layout, true);
-        execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+        execute_cleanup_plan_with(&plan, [], |_| Ok(()));
 
         assert!(!managed.exists());
         assert!(foreign.exists());
@@ -589,11 +699,12 @@ mod tests {
         fs::write(&unrelated, b"unrelated").unwrap();
 
         let plan = build_cleanup_plan(&layout, false);
-        execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+        execute_cleanup_plan_with(&plan, [], |_| Ok(()));
 
         assert!(!layout.config_dir.exists());
         assert!(!layout.temp_dir.exists());
-        assert!(!layout.local_identifier_dir.exists());
+        assert_eq!(layout.local_identifier_dir.exists(), !cfg!(feature = "tauri-shell"));
+        assert_eq!(layout.local_cache_dir.join("EBWebView").exists(), !cfg!(feature = "tauri-shell"));
         assert!(!layout.roaming_identifier_dir.exists());
         assert!(!layout.local_cache_dir.join("image-cache").exists());
         assert!(layout.local_cache_dir.exists());
@@ -618,7 +729,7 @@ mod tests {
         fs::write(version_dir.join("transform.js"), b"function createPlugin() {}").unwrap();
 
         let plan = build_cleanup_plan(&layout, false);
-        execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+        execute_cleanup_plan_with(&plan, [], |_| Ok(()));
 
         assert!(
             !manifest.exists(),
@@ -660,7 +771,7 @@ mod tests {
         write_settings(&layout, &settings(&ours));
         let plan = build_cleanup_plan(&layout, false);
         assert_eq!(plan.cs2_gsi_cfg.as_ref().map(|c| c.0.as_path()), Some(ours.as_path()));
-        execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+        execute_cleanup_plan_with(&plan, [], |_| Ok(()));
         assert!(ours.exists(), "a modified cfg must survive uninstall");
 
         // Unchanged Clipline cfg: removed; sibling user cfgs untouched.
@@ -669,7 +780,7 @@ mod tests {
         fs::write(&autoexec, b"bind x y").unwrap();
         write_settings(&layout, &settings(&ours));
         let plan = build_cleanup_plan(&layout, false);
-        execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+        execute_cleanup_plan_with(&plan, [], |_| Ok(()));
         assert!(!ours.exists(), "the unchanged Clipline cfg is removed");
         assert!(autoexec.exists());
 
@@ -685,7 +796,7 @@ mod tests {
             write_settings(&layout, &settings(&decoy));
             let plan = build_cleanup_plan(&layout, false);
             assert!(plan.cs2_gsi_cfg.is_none(), "{decoy:?} must not be a cleanup target");
-            execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+            execute_cleanup_plan_with(&plan, [], |_| Ok(()));
             assert!(decoy.exists(), "{decoy:?} must survive uninstall");
         }
     }
@@ -701,7 +812,7 @@ mod tests {
         write_settings(&layout, "{}");
 
         let plan = build_cleanup_plan(&layout, true);
-        execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+        execute_cleanup_plan_with(&plan, [], |_| Ok(()));
 
         assert!(!layout.default_media_dir.exists());
 
@@ -709,7 +820,7 @@ mod tests {
         let foreign = layout.default_media_dir.join("foreign.mp4");
         fs::write(&foreign, b"foreign").unwrap();
         let plan = build_cleanup_plan(&layout, true);
-        execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+        execute_cleanup_plan_with(&plan, [], |_| Ok(()));
 
         assert!(foreign.exists());
         assert!(layout.default_media_dir.exists());
@@ -894,7 +1005,7 @@ mod tests {
         );
 
         let plan = build_cleanup_plan(&layout, false);
-        execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+        execute_cleanup_plan_with(&plan, [], |_| Ok(()));
 
         assert!(!segment.exists());
         assert!(!temporary_segment.exists());
@@ -921,7 +1032,7 @@ mod tests {
         );
 
         let plan = build_cleanup_plan(&layout, false);
-        execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+        execute_cleanup_plan_with(&plan, [], |_| Ok(()));
 
         assert!(clip.exists());
         assert!(foreign.exists());
@@ -947,7 +1058,7 @@ mod tests {
         );
 
         let plan = build_cleanup_plan(&layout, true);
-        execute_cleanup_plan_with(&plan, [], |_| Ok(()), |_| Ok(()));
+        execute_cleanup_plan_with(&plan, [], |_| Ok(()));
 
         assert!(!custom_clip.exists());
         assert!(custom.exists());
@@ -984,7 +1095,7 @@ mod tests {
     }
 
     #[test]
-    fn executor_sweeps_enumerated_credentials_and_both_autostart_names() {
+    fn executor_sweeps_enumerated_credentials() {
         let root = TestDir::new("clipline-uninstall", "system-cleanup-callbacks");
         let layout = layout(root.path());
         write_settings(
@@ -998,7 +1109,6 @@ mod tests {
         );
         let plan = build_cleanup_plan(&layout, false);
         let credentials = RefCell::new(Vec::new());
-        let autostart = RefCell::new(Vec::new());
 
         execute_cleanup_plan_with(
             &plan,
@@ -1011,10 +1121,6 @@ mod tests {
                 credentials.borrow_mut().push(target.to_owned());
                 Ok(())
             },
-            |name| {
-                autostart.borrow_mut().push(name.to_owned());
-                Ok(())
-            },
         );
 
         assert_eq!(
@@ -1025,6 +1131,5 @@ mod tests {
                 "Clipline osu!:swept",
             ]
         );
-        assert_eq!(autostart.into_inner(), ["clipline-app", "Clipline"]);
     }
 }

@@ -769,8 +769,9 @@ fn clips_dir_resolved_with_probe(
             .to_path_buf();
         let (events, _rx) = std::sync::mpsc::channel();
 
-        recover_abandoned_recordings(first.path(), &events);
-        recover_abandoned_recordings(second.path(), &events);
+        let cache = TestDir::new("clipline-service", "recovery-cache");
+        recover_abandoned_recordings(first.path(), &events, cache.path());
+        recover_abandoned_recordings(second.path(), &events, cache.path());
 
         assert!(!first_session.exists());
         assert!(!second_session.exists());

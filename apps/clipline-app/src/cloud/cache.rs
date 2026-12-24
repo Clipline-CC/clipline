@@ -221,7 +221,7 @@ impl Drop for CloudCacheReservation {
     fn drop(&mut self) {
         if let Some(temp) = self.temp.take() {
             let path = std::mem::take(&mut self.path);
-            tauri::async_runtime::spawn_blocking(move || {
+            crate::ipc::async_runtime::spawn_blocking(move || {
                 drop(temp);
                 release_cloud_cache_reservation(&path);
             });

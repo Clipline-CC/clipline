@@ -1,14 +1,17 @@
+#[cfg(feature = "tauri-shell")]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+#[cfg(feature = "tauri-shell")]
 use std::time::Instant;
 
-use tauri::{
-    AppHandle, Manager, Runtime, WebviewWindow, WebviewWindowBuilder,
-};
+#[cfg(feature = "tauri-shell")]
+use tauri::{Manager, WebviewWindow, WebviewWindowBuilder};
 
-
+use crate::ipc::AppHandle;
+#[cfg(feature = "tauri-shell")]
 use crate::webview_args::webview_additional_browser_args;
 
+#[cfg(feature = "tauri-shell")]
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -16,6 +19,7 @@ use super::*;
 pub(crate) enum WindowLifecycleMode {
     Foreground,
     Taskbar,
+    #[cfg(any(feature = "tauri-shell", test))]
     /// Close-to-tray has requested destroy; the label may still be registered.
     Destroying,
     /// No live app UI. Opens may build a fresh main window.
@@ -45,9 +49,8 @@ pub(crate) struct WindowLifecycleState(pub(crate) Mutex<WindowLifecycleSnapshot>
 
 impl Default for WindowLifecycleState {
     fn default() -> Self {
-        // With `"create": false`, cold start (including --autostart) has no
-        // WebView until open_main_window builds one. Normal launches move to
-        // Foreground after reveal; autostart stays Destroyed.
+        // Both shells start without a renderer. A normal launch moves to
+        // Foreground after reveal; --autostart stays Destroyed.
         Self(Mutex::new(WindowLifecycleSnapshot::new(
             0,
             WindowLifecycleMode::Destroyed,
@@ -76,15 +79,18 @@ impl WindowLifecycleState {
     }
 }
 
+#[cfg(feature = "tauri-shell")]
 /// Remembers an Open requested while the main window is mid-destroy.
 pub(crate) struct MainWindowOpenQueue(pub(crate) AtomicBool);
 
+#[cfg(feature = "tauri-shell")]
 impl Default for MainWindowOpenQueue {
     fn default() -> Self {
         Self(AtomicBool::new(false))
     }
 }
 
+#[cfg(feature = "tauri-shell")]
 impl MainWindowOpenQueue {
     pub(crate) fn pending(&self) -> bool {
         self.0.load(Ordering::Acquire)
@@ -95,6 +101,7 @@ impl MainWindowOpenQueue {
     }
 }
 
+#[cfg(feature = "tauri-shell")]
 /// Per-window UI readiness. Generation 0 means no live main window.
 pub(crate) struct FrontendReadinessState {
     /// Monotonic allocator; never resets across destroy/recreate.
@@ -106,12 +113,14 @@ pub(crate) struct FrontendReadinessState {
     pub(crate) destroy_started: Mutex<Option<Instant>>,
 }
 
+#[cfg(feature = "tauri-shell")]
 #[derive(Clone, Copy)]
 pub(crate) struct FrontendReadinessCheckpoint {
     pub(crate) generation: u64,
     pub(crate) ready_generation: u64,
 }
 
+#[cfg(feature = "tauri-shell")]
 impl Default for FrontendReadinessState {
     fn default() -> Self {
         Self {
@@ -124,6 +133,7 @@ impl Default for FrontendReadinessState {
     }
 }
 
+#[cfg(feature = "tauri-shell")]
 impl FrontendReadinessState {
     pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
@@ -203,6 +213,7 @@ impl FrontendReadinessState {
     }
 }
 
+#[cfg(feature = "tauri-shell")]
 pub(crate) fn watchdog_should_fire(
     armed_generation: u64,
     current_generation: u64,
@@ -246,7 +257,13 @@ impl BuildInfo {
     }
 }
 
-pub(crate) fn open_main_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+#[cfg(not(feature = "tauri-shell"))]
+pub(crate) fn open_main_window(app: &AppHandle) -> Result<(), String> {
+    app.shell("open", ())
+}
+
+#[cfg(feature = "tauri-shell")]
+pub(crate) fn open_main_window(app: &AppHandle) -> Result<(), String> {
     log_diagnostic(format!(
         "open_main_window start webviews={}",
         webview_labels(app)
@@ -292,6 +309,7 @@ pub(crate) fn open_main_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), Str
     }
 }
 
+#[cfg(feature = "tauri-shell")]
 fn main_navigation_allowed(url: &tauri::Url) -> bool {
     url.username().is_empty() && url.password().is_none() && url.port().is_none()
         && matches!((url.scheme(), url.host_str()),
@@ -299,7 +317,7 @@ fn main_navigation_allowed(url: &tauri::Url) -> bool {
         && matches!(url.path(), "/" | "/index.html") && url.query().is_none()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tauri-shell"))]
 #[test]
 fn security_scan_main_navigation_stays_on_packaged_page() {
     for url in ["http://tauri.localhost/", "http://tauri.localhost/index.html#review", "tauri://localhost/index.html"] {
@@ -310,10 +328,11 @@ fn security_scan_main_navigation_stays_on_packaged_page() {
     }
 }
 
-pub(crate) fn build_main_window<R: Runtime>(
-    app: &AppHandle<R>,
+#[cfg(feature = "tauri-shell")]
+pub(crate) fn build_main_window(
+    app: &AppHandle,
     label: &str,
-) -> Result<WebviewWindow<R>, String> {
+) -> Result<WebviewWindow, String> {
     let mut config = app
         .config()
         .app
@@ -343,8 +362,9 @@ pub(crate) fn build_main_window<R: Runtime>(
     Ok(window)
 }
 
-pub(crate) fn reveal_logged_window<R: Runtime>(
-    window: &WebviewWindow<R>,
+#[cfg(feature = "tauri-shell")]
+pub(crate) fn reveal_logged_window(
+    window: &WebviewWindow,
     context: &str,
 ) -> Result<(), String> {
     reveal_main_window(
@@ -384,6 +404,7 @@ pub(crate) fn reveal_logged_window<R: Runtime>(
     )
 }
 
+#[cfg(feature = "tauri-shell")]
 /// Reveal order is load-bearing: the WebView2 controller becomes visible before
 /// the native window is shown, so the first painted frame is real content rather
 /// than a transparent or stale one.
@@ -420,6 +441,7 @@ where
     }
 }
 
+#[cfg(feature = "tauri-shell")]
 /// Hide order is the mirror: the native window goes first, so a failed OS hide
 /// can never leave a still-visible window with a blanked webview inside it.
 ///
@@ -445,7 +467,7 @@ where
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tauri-shell"))]
 mod tests {
     use super::*;
 
@@ -735,6 +757,11 @@ mod tests {
 
         assert!(throttled.get());
     }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
 
     #[test]
     fn window_lifecycle_revisions_only_change_with_native_mode() {
@@ -756,5 +783,10 @@ mod tests {
             state.transition(WindowLifecycleMode::Taskbar),
             WindowLifecycleSnapshot::new(2, WindowLifecycleMode::Taskbar)
         );
+        let destroyed = state.transition(WindowLifecycleMode::Destroyed);
+        assert!(destroyed.backgrounded);
+        let reopened = state.transition(WindowLifecycleMode::Foreground);
+        assert!(!reopened.backgrounded);
+        assert!(reopened.revision > destroyed.revision);
     }
 }

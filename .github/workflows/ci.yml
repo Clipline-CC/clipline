@@ -158,6 +158,24 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        if: runner.os == 'Windows'
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Test the WebView2-free recorder and desktop bridge
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo test --locked -p clipline-app --no-default-features --features electron --bin clipline-app
+          if ($LASTEXITCODE) { throw 'Electron recorder tests failed.' }
+          cargo clippy --locked -p clipline-app --no-default-features --features electron --all-targets -- -D warnings
+          if ($LASTEXITCODE) { throw 'Electron lint failed.' }
+          $tree = cargo tree --color never --locked -p clipline-app --no-default-features --features electron -e normal,build --prefix none
+          if ($LASTEXITCODE -or $tree -match '^(tauri|webview2)(-| )') { throw 'Electron must not depend on Tauri or WebView2.' }
+          npm test
+
       # Builds the size-optimized worker exactly as the release workflows do
       # and smoke-tests its protocol Hello, so packaging breaks surface on PRs.
       - name: Stage and verify plugin worker sidecar

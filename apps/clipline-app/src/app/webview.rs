@@ -1,13 +1,14 @@
+#[cfg(feature = "tauri-shell")]
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
-use tauri::{
-    AppHandle, Emitter, Manager, Runtime, WebviewWindow,
-};
+#[cfg(feature = "tauri-shell")]
+use tauri::{Emitter, Manager, WebviewWindow};
 
-
+use crate::ipc::AppHandle;
 use super::*;
 
+#[cfg(feature = "tauri-shell")]
 pub(crate) fn result_debug<T, E>(result: Result<T, E>) -> String
 where
     T: std::fmt::Debug,
@@ -19,16 +20,19 @@ where
     }
 }
 
-pub(crate) fn webview_labels<R: Runtime>(app: &AppHandle<R>) -> String {
+#[cfg(feature = "tauri-shell")]
+pub(crate) fn webview_labels(app: &AppHandle) -> String {
     let mut labels = app.webview_windows().into_keys().collect::<Vec<_>>();
     labels.sort();
     format!("[{}]", labels.join(","))
 }
 
+#[cfg(feature = "tauri-shell")]
 pub(crate) fn is_app_window_label(label: &str) -> bool {
     label == MAIN_WINDOW_LABEL
 }
 
+#[cfg(feature = "tauri-shell")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WebviewRepairNoticeReason {
     GetterFailedToReceiveMessage,
@@ -36,6 +40,7 @@ pub(crate) enum WebviewRepairNoticeReason {
     OtherGetterError,
 }
 
+#[cfg(feature = "tauri-shell")]
 pub(crate) fn classify_webview_getter_error(error: &tauri::Error) -> WebviewRepairNoticeReason {
     match error {
         tauri::Error::Runtime(tauri_runtime::Error::FailedToReceiveMessage) => {
@@ -45,6 +50,7 @@ pub(crate) fn classify_webview_getter_error(error: &tauri::Error) -> WebviewRepa
     }
 }
 
+#[cfg(feature = "tauri-shell")]
 pub(crate) fn should_show_webview_repair_notice(
     reason: WebviewRepairNoticeReason,
     already_shown: bool,
@@ -57,6 +63,7 @@ pub(crate) fn should_show_webview_repair_notice(
         )
 }
 
+#[cfg(feature = "tauri-shell")]
 pub(crate) fn show_webview_repair_notice_once(reason: WebviewRepairNoticeReason) {
     if !should_show_webview_repair_notice(
         reason,
@@ -87,7 +94,8 @@ You can get it from Microsoft: https://developer.microsoft.com/microsoft-edge/we
         });
 }
 
-pub(crate) fn probe_webview_after_reveal<R: Runtime>(window: &WebviewWindow<R>, context: &str) {
+#[cfg(feature = "tauri-shell")]
+pub(crate) fn probe_webview_after_reveal(window: &WebviewWindow, context: &str) {
     match window.is_visible() {
         Ok(visible) => log_diagnostic(format!("{context} health probe is_visible=ok({visible})")),
         Err(e) => {
@@ -100,7 +108,8 @@ pub(crate) fn probe_webview_after_reveal<R: Runtime>(window: &WebviewWindow<R>, 
     }
 }
 
-pub(crate) fn arm_frontend_ready_watchdog<R: Runtime>(app: &AppHandle<R>, generation: u64) {
+#[cfg(feature = "tauri-shell")]
+pub(crate) fn arm_frontend_ready_watchdog(app: &AppHandle, generation: u64) {
     let readiness = app.state::<FrontendReadinessState>();
     if !readiness.try_arm_watchdog(generation) {
         return;
@@ -134,8 +143,10 @@ pub(crate) fn arm_frontend_ready_watchdog<R: Runtime>(app: &AppHandle<R>, genera
         });
 }
 
+#[cfg(feature = "tauri-shell")]
 pub(crate) const WEBVIEW2_RUNTIME_CLIENT_GUID: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
 
+#[cfg(feature = "tauri-shell")]
 pub(crate) fn webview2_runtime_registry_keys() -> [String; 3] {
     [
         format!(
@@ -146,10 +157,12 @@ pub(crate) fn webview2_runtime_registry_keys() -> [String; 3] {
     ]
 }
 
+#[cfg(feature = "tauri-shell")]
 pub(crate) fn query_registry_pv(key: &str) -> Option<String> {
     crate::windows::registry::read_string(key, "pv")
 }
 
+#[cfg(feature = "tauri-shell")]
 pub(crate) fn webview2_runtime_diagnostic() -> String {
     let entries = webview2_runtime_registry_keys()
         .into_iter()
@@ -161,29 +174,34 @@ pub(crate) fn webview2_runtime_diagnostic() -> String {
     format!("webview2_runtime_versions {}", entries.join("; "))
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(crate) async fn memory_status(
-    sampler: tauri::State<'_, crate::memory::MemorySampler>,
+    sampler: crate::ipc::State<'_, crate::memory::MemorySampler>,
 ) -> Result<crate::memory::MemoryStatus, String> {
     sampler.sample().await
 }
 
-#[tauri::command]
-pub(crate) fn frontend_ready<R: Runtime>(
-    app: AppHandle<R>,
-    runtime: tauri::State<RuntimeState>,
-    startup_warnings: tauri::State<StartupWarnings>,
-    window_lifecycle: tauri::State<WindowLifecycleState>,
-    readiness: tauri::State<FrontendReadinessState>,
+#[crate::ipc::command]
+pub(crate) fn frontend_ready(
+    app: AppHandle,
+    runtime: crate::ipc::State<RuntimeState>,
+    startup_warnings: crate::ipc::State<StartupWarnings>,
+    window_lifecycle: crate::ipc::State<WindowLifecycleState>,
 ) -> FrontendReadyResponse {
-    let generation = readiness.mark_ready();
-    log_diagnostic(format!(
-        "frontend_ready received generation={} webviews={}",
-        generation
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "none".into()),
-        webview_labels(&app)
-    ));
+    #[cfg(feature = "tauri-shell")]
+    {
+        let readiness: tauri::State<FrontendReadinessState> = app.state();
+        let generation = readiness.mark_ready();
+        log_diagnostic(format!(
+            "frontend_ready received generation={} webviews={}",
+            generation
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "none".into()),
+            webview_labels(&app)
+        ));
+    }
+    #[cfg(not(feature = "tauri-shell"))]
+    log_diagnostic("frontend_ready received");
     if let Some(status) = runtime.durable_recorder_status_for_replay() {
         let _ = app.emit("status", status);
     }
@@ -210,7 +228,7 @@ impl StartupWarnings {
         Self(Mutex::new(warnings))
     }
 
-    pub(crate) fn extend(&self, warnings: Vec<String>) {
+    pub(crate) fn extend(&self, warnings: impl IntoIterator<Item = String>) {
         match self.0.lock() {
             Ok(mut current) => current.extend(warnings),
             Err(poisoned) => poisoned.into_inner().extend(warnings),
@@ -243,6 +261,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "tauri-shell")]
     #[test]
     fn webview_repair_notice_is_only_needed_for_dead_webview_signals() {
         assert!(should_show_webview_repair_notice(
@@ -263,6 +282,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "tauri-shell")]
     #[test]
     fn classifies_tauri_runtime_receive_failure_as_dead_webview() {
         let err = tauri::Error::Runtime(tauri_runtime::Error::FailedToReceiveMessage);

@@ -122,7 +122,7 @@ pub(super) fn inspect_runtime(
 pub(super) async fn status_snapshot_async(
     state: FfmpegInstallState,
 ) -> Result<FfmpegInstallSnapshot, String> {
-    tauri::async_runtime::spawn_blocking(move || inspect_runtime(state).map(|(snap, _)| snap))
+    crate::ipc::async_runtime::spawn_blocking(move || inspect_runtime(state).map(|(snap, _)| snap))
         .await
         .map_err(|e| format!("ffmpeg status worker join: {e}"))?
 }

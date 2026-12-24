@@ -62,14 +62,14 @@ pub(crate) struct PreparedAudioSidecarBatch {
     _flight: AudioPreviewFlight,
 }
 
-#[tauri::command]
-pub async fn prepare_clip_audio_sidecars<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub async fn prepare_clip_audio_sidecars(
+    app: AppHandle,
     request: PrepareClipAudioSidecarsRequest,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<Vec<PreparedClipAudioSidecar>, String> {
     let media_dir = settings.media_dir();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let source = validate_clip_path_in_root(&clips_dir(&media_dir)?, &request.path)?;
         let protected = request
             .protected_preview_paths
@@ -86,7 +86,7 @@ pub async fn prepare_clip_audio_sidecars<R: Runtime>(
     .map_err(|e| format!("audio sidecar task: {e}"))?
 }
 
-pub(crate) fn allow_audio_preview_asset<R: Runtime>(app: &AppHandle<R>, preview: &Path) -> Result<(), String> {
+pub(crate) fn allow_audio_preview_asset(app: &AppHandle, preview: &Path) -> Result<(), String> {
     let preview_dir = crate::settings::audio_preview_cache_dir();
     if !preview.starts_with(&preview_dir) {
         return Ok(());

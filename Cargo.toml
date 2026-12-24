@@ -12,6 +12,7 @@ members = [
     "crates/clipline-plugin-host",
     "crates/clipline-test-utils",
     "apps/clipline-app",
+    "crates/clipline-ipc",
 ]
 exclude = ["third-party/shiguredo_opus"]
 
@@ -20,6 +21,7 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+static_vcruntime = "3"
 shiguredo_opus = { path = "third-party/shiguredo_opus", version = "=2026.4.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

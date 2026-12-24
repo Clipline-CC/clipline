@@ -51,6 +51,7 @@ pub struct OverlayCompositedCapture {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     game: WgcCapture,
+    recording_fps: u32,
     /// Raw `HWND`s are kept as integers so the engine stays `Send`.
     game_hwnd: isize,
     clock: RelativeClock,
@@ -96,6 +97,16 @@ impl OverlayCompositedCapture {
         Self::with_identity(device, hwnd, clock, YOLOMOUSE_OVERLAY)
     }
 
+    /// Keep cursor effects at the game's capture rate, including overlays
+    /// attached after recording starts or reopened after a resize.
+    pub fn set_recording_fps(&mut self, fps: u32) {
+        self.recording_fps = fps;
+        self.game.set_recording_fps(fps);
+        if let Some(overlay) = &self.overlay {
+            wgc::set_session_fps(&overlay.session, fps);
+        }
+    }
+
     pub(crate) fn with_identity(
         device: ID3D11Device,
         hwnd: HWND,
@@ -116,6 +127,7 @@ impl OverlayCompositedCapture {
             device,
             context,
             game,
+            recording_fps: 0,
             game_hwnd: hwnd.0 as isize,
             clock,
             identity,
@@ -280,6 +292,7 @@ impl OverlayCompositedCapture {
                 self.overlay = None;
                 match OverlaySession::open(&self.device, raw) {
                     Ok(mut session) => {
+                        wgc::set_session_fps(&session.session, self.recording_fps);
                         tracing::info!(hwnd = raw, "cursor overlay attached");
                         self.sessions_opened += 1;
                         session.generation = self.sessions_opened;
@@ -870,6 +883,15 @@ mod tests {
             green_over_red(inside) && pure_red(outside) && pure_red(grown)
         });
         assert!(capture.overlay_attached());
+        capture.set_recording_fps(120);
+        let check_overlay_rate = |capture: &OverlayCompositedCapture| {
+            let overlay = capture.overlay.as_ref().unwrap();
+            // Windows versions before 24H2 have no interval property.
+            if let Ok(interval) = overlay.session.MinUpdateInterval() {
+                assert!(interval.Duration <= 10_000_000 / 120, "overlay capped below 120 fps");
+            }
+        };
+        check_overlay_rate(&capture);
         // From here on the static game sends no frames, so every match below
         // must come from an idle recompose.
         let game_frames = capture.game_frames;
@@ -896,6 +918,7 @@ mod tests {
             "growth reopens the session"
         );
         assert_eq!(generation, Some(capture.sessions_opened));
+        check_overlay_rate(&capture);
 
         // The game is static, so no new game frame comes; closing the overlay
         // must still produce a frame without it.

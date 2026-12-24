@@ -95,6 +95,14 @@ enum ActiveSource {
 }
 
 impl ActiveSource {
+    fn set_recording_fps(&mut self, fps: u32) {
+        match self {
+            Self::Window(cap) => cap.set_recording_fps(fps),
+            Self::CompositedWindow(cap) => cap.set_recording_fps(fps),
+            Self::Display(..) => {}
+        }
+    }
+
     fn matches(&self, source: Source, monitor: Option<HMONITOR>) -> bool {
         match (self, source) {
             (Self::Window(_) | Self::CompositedWindow(_), Source::Window) => true,
@@ -118,6 +126,7 @@ pub struct FullscreenFallbackCapture {
     device: ID3D11Device,
     clock: RelativeClock,
     active: Option<ActiveSource>,
+    recording_fps: u32,
     /// The game's monitor size when capture opened. Recording at this size
     /// and letterboxing the window lets a windowed-to-fullscreen switch keep
     /// full resolution instead of squeezing the monitor into the window size.
@@ -169,6 +178,7 @@ impl FullscreenFallbackCapture {
             device,
             clock,
             active: None,
+            recording_fps: 0,
             canvas,
             black,
             status: FullscreenFallbackStatus::default(),
@@ -186,6 +196,15 @@ impl FullscreenFallbackCapture {
     pub fn with_cursor_overlays(mut self, enabled: bool) -> Self {
         self.cursor_overlays = enabled;
         self
+    }
+
+    /// Apply the recording rate to the current and any later WGC sessions
+    /// when a game moves between windowed and fullscreen mode.
+    pub fn set_recording_fps(&mut self, fps: u32) {
+        self.recording_fps = fps;
+        if let Some(active) = &mut self.active {
+            active.set_recording_fps(fps);
+        }
     }
 
     pub fn status(&self) -> FullscreenFallbackStatus {
@@ -244,7 +263,10 @@ impl FullscreenFallbackCapture {
                 Source::Waiting => unreachable!(),
             };
             match opened {
-                Ok(active) => self.active = Some(active),
+                Ok(mut active) => {
+                    active.set_recording_fps(self.recording_fps);
+                    self.active = Some(active);
+                }
                 Err(error) => return self.recover(error, source, before.monitor, timeout),
             }
         }

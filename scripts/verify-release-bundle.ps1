@@ -5,6 +5,7 @@ $root = Split-Path $PSScriptRoot -Parent
 $signer = Join-Path $PSScriptRoot 'sign-authenticode.ps1'
 $base = "Clipline_$($env:RELEASE_VERSION)_x64"
 $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+& $signer -VerifyOnly "$root/dist/$base-electron-setup.exe"
 
 function Test-Binary([IO.FileInfo]$File) {
     if ($File.Extension -in '.exe', '.dll') { return $true }

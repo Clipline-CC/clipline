@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::mem::size_of;
 use std::path::Path;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, STILL_ACTIVE};
@@ -44,18 +45,37 @@ pub struct CapturableWindow {
     pub pickable: bool,
 }
 
+/// Window handle, owning thread and process. A window keeps its owner for life,
+/// so one seen in consecutive scans still belongs to the same process instance;
+/// a recycled handle or process id does not repeat all three.
+type WindowKey = (isize, u32, u32);
+
+/// Full process queries stay this many scans apart while nothing changes (30 s
+/// of game detection), so an executable renamed while it runs is still noticed.
+const PATH_REUSE_SCANS: u32 = 60;
+
+/// Process paths carried from one detection scan to the next. Opening every
+/// process twice a second was most of the cost of game detection. This keeps
+/// the text only, never a handle to someone else's process.
+#[derive(Default)]
+struct KnownPaths {
+    paths: HashMap<WindowKey, String>,
+    reused: u32,
+}
+
 #[derive(Default)]
 struct WindowEnumeration {
     windows: Vec<PickableWindow>,
     picker: bool,
+    known_paths: HashMap<WindowKey, String>,
+    seen_paths: HashMap<WindowKey, String>,
     process_paths: HashMap<u32, Option<String>>,
     path_buffer: Vec<u16>,
 }
 
 impl WindowEnumeration {
     fn process_path(&mut self, process_id: u32) -> Option<String> {
-        // ponytail: scan-local discovery metadata; cross-scan caching needs
-        // live process-instance validation to handle exits and PID reuse.
+        // Scan-local: a process id alone does not identify an instance.
         self.process_paths
             .entry(process_id)
             .or_insert_with(|| {
@@ -64,6 +84,19 @@ impl WindowEnumeration {
                 unsafe { process_path(process_id, &mut self.path_buffer) }
             })
             .clone()
+    }
+
+    fn window_process_path(&mut self, key: WindowKey) -> Option<String> {
+        if self.picker {
+            return self.process_path(key.2);
+        }
+        // Failed queries are not carried over: the next scan tries again.
+        let path = match self.known_paths.remove(&key) {
+            Some(path) => path,
+            None => self.process_path(key.2)?,
+        };
+        self.seen_paths.insert(key, path.clone());
+        Some(path)
     }
 }
 
@@ -113,7 +146,7 @@ pub struct PickableWindow {
 /// The capturable windows Alt-Tab would offer. Game detection keeps using the
 /// unfiltered [`enumerate_capturable_windows`].
 pub fn enumerate_pickable_windows() -> Vec<PickableWindow> {
-    enumerate_windows(true)
+    enumerate_windows(true, HashMap::new()).0
 }
 
 /// The process that owns `raw` right now, or `None` once it is gone. Window
@@ -127,15 +160,30 @@ pub fn window_process_id(raw: isize) -> Option<u32> {
 }
 
 pub fn enumerate_capturable_windows() -> Vec<CapturableWindow> {
-    enumerate_windows(false)
-        .into_iter()
-        .map(|entry| entry.window)
-        .collect()
+    static KNOWN: LazyLock<Mutex<KnownPaths>> = LazyLock::new(Default::default);
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut paths = std::mem::take(&mut known.paths);
+    known.reused += 1;
+    if known.reused >= PATH_REUSE_SCANS {
+        known.reused = 0;
+        paths.clear();
+    }
+    // Window-title queries can dispatch messages to our own UI thread.
+    // Don't hold the cache lock across them.
+    drop(known);
+    let (windows, seen) = enumerate_windows(false, paths);
+    KNOWN.lock().unwrap_or_else(PoisonError::into_inner).paths = seen;
+    windows.into_iter().map(|entry| entry.window).collect()
 }
 
-fn enumerate_windows(picker: bool) -> Vec<PickableWindow> {
+/// The windows, and the process paths to hand to the next scan.
+fn enumerate_windows(
+    picker: bool,
+    known_paths: HashMap<WindowKey, String>,
+) -> (Vec<PickableWindow>, HashMap<WindowKey, String>) {
     let mut enumeration = WindowEnumeration {
         picker,
+        known_paths,
         ..WindowEnumeration::default()
     };
     // SAFETY: the callback only runs during this call; lparam points at
@@ -146,7 +194,7 @@ fn enumerate_windows(picker: bool) -> Vec<PickableWindow> {
             LPARAM(&mut enumeration as *mut WindowEnumeration as isize),
         );
     }
-    enumeration.windows
+    (enumeration.windows, enumeration.seen_paths)
 }
 
 pub(super) fn window_client_crop_state(hwnd: HWND) -> Option<WindowClientCrop> {
@@ -237,8 +285,9 @@ unsafe extern "system" fn enum_capturable_proc(hwnd: HWND, lparam: LPARAM) -> BO
             return BOOL(1);
         }
         let mut process_id = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut process_id));
-        let exe_path = enumeration.process_path(process_id);
+        let thread_id = GetWindowThreadProcessId(hwnd, Some(&mut process_id));
+        let exe_path =
+            enumeration.window_process_path((hwnd.0 as isize, thread_id, process_id));
         let exe_name = exe_path
             .as_deref()
             .and_then(exe_name_from_path)
@@ -465,6 +514,28 @@ mod tests {
         // No stale success or failure survives a new enumeration.
         let mut next_scan = WindowEnumeration::default();
         assert_eq!(next_scan.process_path(pid), Some(path));
+    }
+
+    #[test]
+    fn only_the_same_window_instance_reuses_a_path_from_the_previous_scan() {
+        let pid = std::process::id();
+        let mut scan = WindowEnumeration {
+            known_paths: HashMap::from([((1, 2, pid), "previous scan".into())]),
+            ..WindowEnumeration::default()
+        };
+        assert_eq!(scan.window_process_path((1, 2, pid)).as_deref(), Some("previous scan"));
+        assert!(scan.path_buffer.is_empty(), "no process was opened");
+
+        // A recycled handle belongs to another thread or process: ask Windows.
+        let live = scan.window_process_path((1, 3, pid)).expect("query this live process");
+        assert_ne!(live, "previous scan");
+        assert_eq!(scan.window_process_path((1, 2, 0)), None);
+
+        // The next scan inherits what this one saw, and no failures.
+        assert_eq!(
+            scan.seen_paths,
+            HashMap::from([((1, 2, pid), "previous scan".into()), ((1, 3, pid), live)])
+        );
     }
 
     #[test]

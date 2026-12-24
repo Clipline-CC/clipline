@@ -1,10 +1,7 @@
 use std::sync::atomic::Ordering;
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
-use tauri::{
-    AppHandle, Manager, Runtime, WebviewWindow,
-};
-
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 use super::*;
 
@@ -62,7 +59,7 @@ pub(crate) fn observe_main_window_destroyed(state: &mut MainWindowShellState) ->
     }
 }
 
-pub(crate) fn main_window_shell_state<R: Runtime>(app: &AppHandle<R>) -> MainWindowShellState {
+pub(crate) fn main_window_shell_state(app: &AppHandle) -> MainWindowShellState {
     MainWindowShellState {
         mode: app.state::<WindowLifecycleState>().snapshot().mode,
         main_window_present: app.get_webview_window(MAIN_WINDOW_LABEL).is_some(),
@@ -70,20 +67,20 @@ pub(crate) fn main_window_shell_state<R: Runtime>(app: &AppHandle<R>) -> MainWin
     }
 }
 
-pub(crate) fn persist_main_window_shell_pending<R: Runtime>(app: &AppHandle<R>, state: &MainWindowShellState) {
+pub(crate) fn persist_main_window_shell_pending(app: &AppHandle, state: &MainWindowShellState) {
     app.state::<MainWindowOpenQueue>()
         .set_pending(state.pending_open);
 }
 
-pub(crate) fn prepare_frontend_readiness_for_destroy<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn prepare_frontend_readiness_for_destroy(
+    app: &AppHandle,
 ) -> FrontendReadinessCheckpoint {
     let checkpoint = app.state::<FrontendReadinessState>().clear_for_destroy();
     WEBVIEW_REPAIR_NOTICE_SHOWN.store(false, Ordering::Release);
     checkpoint
 }
 
-pub(crate) fn window_state_summary<R: Runtime>(window: &WebviewWindow<R>) -> String {
+pub(crate) fn window_state_summary(window: &WebviewWindow) -> String {
     format!(
         "label={} visible={} minimized={} focused={} outer_position={} outer_size={} inner_size={}",
         window.label(),
@@ -96,7 +93,7 @@ pub(crate) fn window_state_summary<R: Runtime>(window: &WebviewWindow<R>) -> Str
     )
 }
 
-pub(crate) fn log_window_state<R: Runtime>(context: &str, window: &WebviewWindow<R>) {
+pub(crate) fn log_window_state(context: &str, window: &WebviewWindow) {
     log_diagnostic(format!("{context}: {}", window_state_summary(window)));
 }
 

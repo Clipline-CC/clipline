@@ -399,16 +399,16 @@ pub(crate) fn remove_github_install(
 
 /// The live [`DevPluginHandoverHost`]: the real recorder, GSI host, registry,
 /// and `settings.json`.
-pub(crate) struct LiveHandover<'a, R: tauri::Runtime> {
-    app: &'a tauri::AppHandle<R>,
+pub(crate) struct LiveHandover<'a> {
+    app: &'a crate::ipc::AppHandle,
     state: &'a RuntimeState,
     bridge: crate::app::runtime::PluginRuntimeBridge,
     prepared: Option<crate::app::PreparedRuntimeRestart>,
-    retirement: Option<crate::app::runtime_restart::SettingsRecorderRetirement<R>>,
+    retirement: Option<crate::app::runtime_restart::SettingsRecorderRetirement>,
 }
 
-impl<'a, R: tauri::Runtime> LiveHandover<'a, R> {
-    pub(crate) fn new(app: &'a tauri::AppHandle<R>, state: &'a RuntimeState) -> Self {
+impl<'a> LiveHandover<'a> {
+    pub(crate) fn new(app: &'a crate::ipc::AppHandle, state: &'a RuntimeState) -> Self {
         Self {
             app,
             state,
@@ -419,7 +419,7 @@ impl<'a, R: tauri::Runtime> LiveHandover<'a, R> {
     }
 }
 
-impl<R: tauri::Runtime> DevPluginHandoverHost for LiveHandover<'_, R> {
+impl DevPluginHandoverHost for LiveHandover<'_> {
     fn settings(&self) -> AppSettings {
         self.state.settings()
     }
@@ -489,6 +489,7 @@ impl<R: tauri::Runtime> DevPluginHandoverHost for LiveHandover<'_, R> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = manager;
         self.bridge.cs2_gsi_host.sync_from_settings(settings);
+        #[cfg(feature = "tauri-shell")]
         use tauri::Emitter as _;
         let _ = self.app.emit(
             super::GAME_PLUGINS_CHANGED_EVENT,

@@ -1,9 +1,9 @@
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use tauri::{
-    AppHandle, Emitter, Runtime,
-};
+use crate::ipc::AppHandle;
+#[cfg(feature = "tauri-shell")]
+use tauri::Emitter;
 
 use clipline_lol::LeagueQueue;
 
@@ -217,7 +217,7 @@ impl RuntimeState {
 
     /// App-level gate tick: resolves a pending lookup and either starts the
     /// deferred recorder or notifies that the game type is skipped.
-    pub(crate) fn tick_league_gate<R: Runtime>(&self, app: AppHandle<R>) -> Result<(), String> {
+    pub(crate) fn tick_league_gate(&self, app: AppHandle) -> Result<(), String> {
         let resolution = {
             let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
             Self::resolve_league_gate(&mut inner)?

@@ -1,8 +1,5 @@
 
-use tauri::{
-    AppHandle, Emitter, Manager, Runtime, WebviewWindow,
-};
-
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 use crate::settings::AppSettings;
 use super::*;
@@ -53,7 +50,7 @@ pub(crate) fn native_window_reconcile_action(
     }
 }
 
-pub(crate) fn send_main_window_to_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+pub(crate) fn send_main_window_to_tray(app: &AppHandle) -> Result<(), String> {
     log_diagnostic(format!(
         "send main window to tray webviews={}",
         webview_labels(app)
@@ -113,7 +110,7 @@ pub(crate) fn send_main_window_to_tray<R: Runtime>(app: &AppHandle<R>) -> Result
     Ok(())
 }
 
-pub(crate) fn complete_main_window_destroyed<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+pub(crate) fn complete_main_window_destroyed(app: &AppHandle) -> Result<(), String> {
     let remaining = app
         .webview_windows()
         .into_keys()
@@ -148,8 +145,8 @@ pub(crate) fn complete_main_window_destroyed<R: Runtime>(app: &AppHandle<R>) -> 
     }
 }
 
-pub(crate) fn publish_window_lifecycle<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn publish_window_lifecycle(
+    app: &AppHandle,
     mode: WindowLifecycleMode,
 ) -> WindowLifecycleSnapshot {
     let snapshot = app.state::<WindowLifecycleState>().transition(mode);
@@ -162,7 +159,7 @@ pub(crate) fn publish_window_lifecycle<R: Runtime>(
     snapshot
 }
 
-pub(crate) fn publish_background_window<R: Runtime>(app: &AppHandle<R>, mode: WindowLifecycleMode) {
+pub(crate) fn publish_background_window(app: &AppHandle, mode: WindowLifecycleMode) {
     app.state::<MicTestState>().stop();
     if matches!(
         mode,
@@ -181,8 +178,8 @@ pub(crate) fn publish_background_window<R: Runtime>(app: &AppHandle<R>, mode: Wi
 /// fire-and-forget like the visibility calls: the outcome is logged, never
 /// propagated. A runtime predating `ICoreWebView2_19` reports `unsupported` and
 /// is not an error.
-pub(crate) fn request_webview_memory_target<R: Runtime>(
-    window: &WebviewWindow<R>,
+pub(crate) fn request_webview_memory_target(
+    window: &WebviewWindow,
     label: &str,
     target: crate::windows::MemoryTarget,
 ) {
@@ -211,7 +208,7 @@ pub(crate) fn request_webview_memory_target<R: Runtime>(
     }
 }
 
-pub(crate) fn quit_app<R: Runtime>(app: &AppHandle<R>) {
+pub(crate) fn quit_app(app: &AppHandle) {
     log_diagnostic("quit app requested");
     let shutdown = app.state::<RuntimeState>().prepare_exit(true);
     app.state::<MicTestState>().stop();
@@ -227,15 +224,15 @@ pub(crate) fn quit_app<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-pub(super) fn exit_app<R: Runtime>(app: &AppHandle<R>) {
+pub(super) fn exit_app(app: &AppHandle) {
     diagnostics::flush_diagnostics();
     app.exit(0);
 }
 
 #[tauri::command]
-pub(crate) fn minimize_main_window<R: Runtime>(
-    app: AppHandle<R>,
-    window: WebviewWindow<R>,
+pub(crate) fn minimize_main_window(
+    app: AppHandle,
+    window: WebviewWindow,
     state: tauri::State<RuntimeState>,
 ) -> Result<(), String> {
     match minimize_request_action(&state.settings()) {
@@ -258,9 +255,9 @@ pub(crate) fn minimize_main_window<R: Runtime>(
     }
 }
 
-pub(crate) fn restore_taskbar_window<R: Runtime>(
-    app: &AppHandle<R>,
-    window: &WebviewWindow<R>,
+pub(crate) fn restore_taskbar_window(
+    app: &AppHandle,
+    window: &WebviewWindow,
 ) -> Result<(), String> {
     if app.state::<WindowLifecycleState>().snapshot().mode != WindowLifecycleMode::Taskbar {
         return Ok(());
@@ -311,9 +308,9 @@ where
     Ok(true)
 }
 
-pub(crate) fn background_native_minimized_window<R: Runtime>(
-    app: &AppHandle<R>,
-    window: &WebviewWindow<R>,
+pub(crate) fn background_native_minimized_window(
+    app: &AppHandle,
+    window: &WebviewWindow,
 ) -> Result<bool, String> {
     if app.state::<WindowLifecycleState>().snapshot().mode != WindowLifecycleMode::Foreground {
         return Ok(false);
@@ -327,9 +324,9 @@ pub(crate) fn background_native_minimized_window<R: Runtime>(
     )
 }
 
-pub(crate) fn reconcile_native_window<R: Runtime>(
-    app: &AppHandle<R>,
-    window: &WebviewWindow<R>,
+pub(crate) fn reconcile_native_window(
+    app: &AppHandle,
+    window: &WebviewWindow,
 ) -> Result<(), String> {
     let mode = app.state::<WindowLifecycleState>().snapshot().mode;
     if matches!(
@@ -352,8 +349,8 @@ pub(crate) fn reconcile_native_window<R: Runtime>(
 }
 
 #[tauri::command(async)]
-pub(crate) fn set_recording<R: Runtime>(
-    app: AppHandle<R>,
+pub(crate) fn set_recording(
+    app: AppHandle,
     state: tauri::State<RuntimeState>,
     recording: bool,
 ) -> Result<bool, String> {
@@ -361,8 +358,8 @@ pub(crate) fn set_recording<R: Runtime>(
 }
 
 #[tauri::command(async)]
-pub(crate) fn set_session_recording<R: Runtime>(
-    app: AppHandle<R>,
+pub(crate) fn set_session_recording(
+    app: AppHandle,
     state: tauri::State<RuntimeState>,
     recording: bool,
 ) -> Result<bool, String> {

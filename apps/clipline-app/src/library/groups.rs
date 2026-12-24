@@ -592,14 +592,14 @@ fn add_to_group_file(
     persist_group_order_unlocked(root, &members, &compilations)
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn add_to_group(
     name: String,
     paths: Vec<String>,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<(), String> {
     let media_dir = settings.media_dir();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let root = clips_dir(&media_dir)?;
         let paths: Vec<_> = paths.into_iter().map(PathBuf::from).collect();
         add_to_group_file(&root, &name, &paths)
@@ -608,15 +608,15 @@ pub async fn add_to_group(
     .map_err(|error| format!("add to group task: {error}"))?
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn reorder_group(
     name: String,
     ordered_paths: Vec<String>,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<Vec<GroupOrderUpdate>, String> {
     let name = normalized_group_name(&name)?;
     let media_dir = settings.media_dir();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let root = clips_dir(&media_dir)?;
         let canonical = canonical_media_root(&root)?;
         let ordered_paths = ordered_paths
@@ -629,13 +629,13 @@ pub async fn reorder_group(
     .map_err(|error| format!("reorder group task: {error}"))?
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn remove_from_group(
     path: String,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<(), String> {
     let media_dir = settings.media_dir();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let root = clips_dir(&media_dir)?;
         let target = validate_clip_path_in_root(&root, &path)?;
         remove_from_group_file(&root, &target)
@@ -644,17 +644,17 @@ pub async fn remove_from_group(
     .map_err(|error| format!("remove from group task: {error}"))?
 }
 
-#[tauri::command]
-pub async fn export_group<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub async fn export_group(
+    app: AppHandle,
     name: String,
-    settings: tauri::State<'_, StorageSettings>,
-    exports: tauri::State<'_, GroupCompilationState>,
+    settings: crate::ipc::State<'_, StorageSettings>,
+    exports: crate::ipc::State<'_, GroupCompilationState>,
 ) -> Result<ClipInfo, String> {
     let name = normalized_group_name(&name)?;
     let media_dir = settings.media_dir();
     let job = exports.begin();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let root = clips_dir(&media_dir)?;
         let exported = export_group_file(&root, &name, &job)?;
         allow_local_clip_asset(&app, &root, Path::new(&exported.path))?;

@@ -1,7 +1,7 @@
 //! Hotkey parsing: optional Ctrl/Alt/Shift + F1-F11/F13-F24 or selected mouse buttons.
 //! F12 is reserved by Windows for debuggers.
 
-use tauri_plugin_global_shortcut::Shortcut;
+use global_hotkey::hotkey::HotKey as Shortcut;
 
 pub fn parse_hotkey(raw: &str) -> Result<Shortcut, String> {
     normalize_hotkey(raw)?

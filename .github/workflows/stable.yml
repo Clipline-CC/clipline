@@ -178,6 +178,25 @@ jobs:
           $wv2 = Get-Content apps/clipline-app/webview2-fixed-runtime.json -Raw | ConvertFrom-Json
           Copy-Item -LiteralPath "$env:RUNNER_TEMP/clipline-webview2-inputs/$($wv2.archive_name)" -Destination unsigned/
 
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        if: steps.release_state.outputs.already_published != 'true'
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Build Clipline Electron
+        if: steps.release_state.outputs.already_published != 'true'
+        shell: pwsh
+        env:
+          CLIPLINE_BUG_REPORT_ENDPOINT: https://support.dain.cafe/api/v1/reports
+          CLIPLINE_DEFAULT_UPDATE_CHANNEL: stable
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Electron dependency installation failed.' }
+          .\scripts\build-electron.ps1 -Release
+          $version = (Get-Content apps/clipline-app/tauri.conf.json -Raw | ConvertFrom-Json).version
+          Copy-Item -LiteralPath "dist/Clipline_${version}_x64-electron-setup.exe" -Destination unsigned/electron-setup.exe
+
       - name: Download release notes
         if: steps.release_state.outputs.already_published != 'true' && needs.notes.outputs.artifact_id != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -239,7 +258,7 @@ jobs:
           $latest = Get-Content dist/latest.json -Raw | ConvertFrom-Json
           $notes = Get-ChildItem -LiteralPath dist -Filter 'release-notes-*.md' -File -ErrorAction Stop
           $assets = @(Get-ChildItem -LiteralPath dist -File | ForEach-Object FullName)
-          if ($assets.Count -ne 7) { throw "Expected seven staged Stable assets." }
+          if ($assets.Count -ne 10) { throw "Expected ten staged Stable assets." }
           $existing = gh release view $env:GITHUB_REF_NAME --json isDraft,isPrerelease 2>$null
           if ($LASTEXITCODE -eq 0) {
             $release = $existing | ConvertFrom-Json
@@ -281,8 +300,8 @@ jobs:
           gh release download $env:GITHUB_REF_NAME --dir downloaded
           $expected = @(Get-ChildItem -LiteralPath dist -File | Sort-Object Name)
           $actual = @(Get-ChildItem -LiteralPath downloaded -File | Sort-Object Name)
-          if ($expected.Count -ne 7 -or $actual.Count -ne 7) {
-            throw "Published Stable must contain exactly seven assets."
+          if ($expected.Count -ne 10 -or $actual.Count -ne 10) {
+            throw "Published Stable must contain exactly ten assets."
           }
           for ($index = 0; $index -lt $expected.Count; $index++) {
             if ($expected[$index].Name -cne $actual[$index].Name) {
@@ -309,6 +328,12 @@ jobs:
           if ($stagedLatest -cne $publicLatest) {
             throw "GitHub /releases/latest/download/latest.json does not match the staged Stable manifest."
           }
+          Invoke-WebRequest -UseBasicParsing `
+            -Uri "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/latest-electron.json" `
+            -OutFile public-electron.json
+          if ((Get-FileHash public-electron.json).Hash -cne (Get-FileHash dist/latest-electron.json).Hash) {
+            throw "Public Electron updater endpoint does not match the Stable manifest."
+          }
 
   verify:
     needs: build
@@ -333,8 +358,8 @@ jobs:
           New-Item -ItemType Directory -Path downloaded | Out-Null
           gh release download $tag --dir downloaded
           $actual = @(Get-ChildItem -LiteralPath downloaded -File)
-          if ($actual.Count -ne 7) {
-            throw "Published Stable must contain exactly seven assets."
+          if ($actual.Count -ne 10) {
+            throw "Published Stable must contain exactly ten assets."
           }
 
           New-Item -ItemType Directory -Path latest-endpoint | Out-Null
@@ -345,4 +370,10 @@ jobs:
           $publicLatest = (Get-FileHash -LiteralPath latest-endpoint/latest.json -Algorithm SHA256).Hash
           if ($publishedLatest -cne $publicLatest) {
             throw "GitHub /releases/latest/download/latest.json does not match the published Stable manifest."
+          }
+          Invoke-WebRequest -UseBasicParsing `
+            -Uri "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/latest-electron.json" `
+            -OutFile public-electron.json
+          if ((Get-FileHash public-electron.json).Hash -cne (Get-FileHash downloaded/latest-electron.json).Hash) {
+            throw "Public Electron updater endpoint does not match the Stable manifest."
           }

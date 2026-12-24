@@ -4,6 +4,14 @@
 > **`ddoc.md` is the single source of truth** for product/architecture decisions. This file is
 > the bridge: where the project stands, how it's built, what bit us, and what's next.
 
+## Desktop builds
+
+`cargo run -p clipline-app` keeps the default Tauri shell. `npm ci` followed by `npm start` builds the Electron recorder and worker in `target/electron`, separate from Tauri's executable. The Electron installer bundles Chromium instead of WebView2. Both use the same settings, media and recorder lock. Quit from the tray before changing builds. See [release updates](docs/release-updates.md) for the three installer families.
+
+The packaged Electron recorder is `resources/target/release/clipline-recorder.exe`, distinct from Tauri's `clipline-app.exe`. Both updaters require the channel URL and signed installer filename to match the current build. The interactive uninstallers default to keeping shared data. For a local release-build comparison, redirect `APPDATA`, `LOCALAPPDATA`, browser data and media to disposable directories and set `CLIPLINE_SKIP_AUTOSTART=1` for the test processes: redirecting profile folders alone does not isolate the Windows startup registry.
+
+Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
+
 ## Checkpoint (2026-12-20) Nightly 1.1.8 published
 
 - [Nightly 1.1.8](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped December 20 at 23:04 UTC. It includes December decorations (#424) and the replay and library improvements (#425). Stable remains at 1.1.2.

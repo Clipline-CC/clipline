@@ -1,12 +1,12 @@
 use super::*;
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn storage_status(
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<StorageInfo, String> {
     let media_dir = settings.media_dir();
     let quota_bytes = settings.quota_bytes();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         storage_status_for_dir(clips_dir(&media_dir)?, quota_bytes)
     })
     .await
@@ -23,13 +23,13 @@ pub(crate) fn storage_status_for_dir(dir: PathBuf, quota_bytes: Option<u64>) -> 
     })
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn reveal_clip(
     path: String,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<(), String> {
     let media_dir = settings.media_dir();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let target = validate_clip_path_in_root(&clips_dir(&media_dir)?, &path)?;
         select_path_in_explorer(&target)
     })
@@ -57,10 +57,10 @@ pub(crate) fn select_path_in_explorer(target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn open_media_folder(settings: tauri::State<'_, StorageSettings>) -> Result<(), String> {
+#[crate::ipc::command]
+pub async fn open_media_folder(settings: crate::ipc::State<'_, StorageSettings>) -> Result<(), String> {
     let media_dir = settings.media_dir();
-    tauri::async_runtime::spawn_blocking(move || open_folder_path(&clips_dir(&media_dir)?))
+    crate::ipc::async_runtime::spawn_blocking(move || open_folder_path(&clips_dir(&media_dir)?))
         .await
         .map_err(|error| format!("open media folder task: {error}"))?
 }

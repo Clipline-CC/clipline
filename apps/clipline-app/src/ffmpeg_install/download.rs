@@ -4,6 +4,7 @@ use std::io;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "tauri-shell")]
 use tauri::Emitter;
 
 use super::verify::verify_archive_sha256;
@@ -87,7 +88,7 @@ pub fn write_download_chunk(
 }
 
 pub(super) fn download_ffmpeg_archive(
-    app: &tauri::AppHandle,
+    app: &crate::ipc::AppHandle,
     controller: &FfmpegInstallController,
     staging: &Path,
     manifest: &FfmpegRuntimeManifest,

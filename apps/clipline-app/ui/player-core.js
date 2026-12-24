@@ -1,5 +1,5 @@
 // Pure review-player logic: formatting, trim clamping, timeline math, marker
-// navigation, keyboard intents. No DOM, no Tauri — tests/player_core.rs
+// navigation, keyboard intents. No DOM or native calls — tests/player_core.rs
 // evaluates this file with presentation-core.js in Boa, so both stay DOM-free.
 const PlayerCore = (() => {
   const MIN_TRIM_GAP_S = 0.1;
@@ -515,6 +515,14 @@ const PlayerCore = (() => {
   const percentForView = (time, viewStart, viewSpan) => {
     if (!(viewSpan > 0)) return 0;
     return ((time - viewStart) / viewSpan) * 100;
+  };
+
+  // Wait for a quarter of a device pixel of travel or the next rounded tenth
+  // in the readout. A 12 ms floor still allows 60 Hz without chasing 240 Hz.
+  const playheadPaintDelayMs = ({ current, rate, width, span, pixelRatio }) => {
+    const perSecond = (width * pixelRatio * rate) / span;
+    const nextTenth = (1 - ((current * 10 + 0.5) % 1)) / 10 / rate;
+    return Math.max(12, Math.min(0.25 / perSecond, nextTenth) * 1000);
   };
 
   // Pointer x -> clip time, accounting for the visible window (the zoomed-in
@@ -1920,7 +1928,8 @@ const PlayerCore = (() => {
     return host.toLowerCase();
   };
 
-  const IMAGE_PROXY_ORIGIN = "http://clipline-img.localhost";
+  const IMAGE_PROXY_ORIGIN = globalThis.cliplineElectron
+    ? "clipline-img://localhost" : "http://clipline-img.localhost";
   const IMAGE_PROXY_PREFIX = `${IMAGE_PROXY_ORIGIN}/img?`;
   const NATIVE_IMAGE_SCOPES = new Set(["league_of_legends", "osu"]);
 
@@ -3993,7 +4002,7 @@ const PlayerCore = (() => {
       };
       // The active set and the current request belong to the old source: they are
       // disposed, never unmuted by dropping their claims. A preparation in flight
-      // survives (a Tauri invoke cannot be cancelled); its result is stale on arrival.
+      // survives (a native invoke cannot be cancelled); its result is stale on arrival.
       const commands = [];
       if (event.clipPath !== undefined) {
         next.source = { clipPath: event.clipPath, generation: event.sourceGeneration };
@@ -4150,7 +4159,7 @@ const PlayerCore = (() => {
 
   // --- Encoder codec playback support (Settings) ---
   // Codecs the in-app review player may need an OS extension to decode.
-  // H.264 always plays in WebView2; HEVC/AV1 are probed at runtime via
+  // H.264 plays in both shells; HEVC/AV1 are probed at runtime via
   // canPlayType. The mime strings name concrete profiles the muxer emits.
   const VIDEO_DECODE_PROBES = [
     { codec: "hevc", mime: 'video/mp4; codecs="hvc1.1.6.L93.B0"' },
@@ -4218,6 +4227,7 @@ const PlayerCore = (() => {
     percentFor,
     timelineTime,
     percentForView,
+    playheadPaintDelayMs,
     timelineTimeView,
     clampView,
     zoomView,

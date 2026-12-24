@@ -207,9 +207,12 @@ fn infer_audio_track_count(path: &Path) -> Result<usize, String> {
 
     type FileStamp = (u64, SystemTime);
     static COUNTS: OnceLock<Mutex<HashMap<PathBuf, (FileStamp, usize)>>> = OnceLock::new();
-    let stamp = std::fs::metadata(path)
-        .ok()
-        .and_then(|metadata| Some((metadata.len(), metadata.modified().ok()?)));
+    let stamp = match crate::windows::plain_file(path) {
+        Ok(Some(file)) => Some((file.size, file.modified)),
+        _ => std::fs::metadata(path)
+            .ok()
+            .and_then(|metadata| Some((metadata.len(), metadata.modified().ok()?))),
+    };
     let cache = COUNTS.get_or_init(Mutex::default);
     let cached_count = stamp.and_then(|stamp| {
         let counts = cache

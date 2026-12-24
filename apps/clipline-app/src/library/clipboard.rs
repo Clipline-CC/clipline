@@ -9,22 +9,26 @@ pub struct CopyClipToClipboardRequest {
     pub original: bool,
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn copy_clip_to_clipboard(
     request: CopyClipToClipboardRequest,
-    settings: tauri::State<'_, StorageSettings>,
-    exports: tauri::State<'_, ClipboardExportState>,
-    window: tauri::WebviewWindow,
+    settings: crate::ipc::State<'_, StorageSettings>,
+    exports: crate::ipc::State<'_, ClipboardExportState>,
+    window: crate::ipc::WebviewWindow,
 ) -> Result<(), String> {
     let job = exports.begin();
     let media_dir = settings.media_dir();
     let audio_track_ids = request.audio_track_ids;
     let original = request.original;
+    #[cfg(feature = "tauri-shell")]
     let owner = window
         .hwnd()
         .map_err(|error| format!("get Clipline window handle: {error}"))?
         .0 as isize;
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
+        // The pipe request waits synchronously for Electron's main thread.
+        #[cfg(not(feature = "tauri-shell"))]
+        let owner: isize = window.request("windowHandle", ())?;
         let target = validate_clip_path_in_root(&clips_dir(&media_dir)?, &request.path)?;
         let share_path = clipboard_copy_path(&target, audio_track_ids.as_deref(), original, &job)?;
         job.ensure_active()?;
@@ -34,10 +38,10 @@ pub async fn copy_clip_to_clipboard(
     .map_err(|e| format!("copy clip task: {e}"))?
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn copy_text_to_clipboard(
     text: String,
-    window: tauri::WebviewWindow,
+    window: crate::ipc::WebviewWindow,
 ) -> Result<(), String> {
     const MAX_CLIPBOARD_TEXT_BYTES: usize = 64 * 1024;
     if text.len() > MAX_CLIPBOARD_TEXT_BYTES {
@@ -46,11 +50,15 @@ pub async fn copy_text_to_clipboard(
     if text.contains('\0') {
         return Err("clipboard text contains a null character".into());
     }
+    #[cfg(feature = "tauri-shell")]
     let owner = window
         .hwnd()
         .map_err(|error| format!("get Clipline window handle: {error}"))?
         .0 as isize;
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
+        // The pipe request waits synchronously for Electron's main thread.
+        #[cfg(not(feature = "tauri-shell"))]
+        let owner: isize = window.request("windowHandle", ())?;
         copy_text_to_clipboard_native(&text, owner as HWND)
     })
     .await

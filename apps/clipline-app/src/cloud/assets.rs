@@ -2,13 +2,13 @@
 use super::*;
 use std::io::Write;
 
-#[tauri::command]
-pub async fn cloud_clip_thumbnail<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub async fn cloud_clip_thumbnail(
+    app: AppHandle,
     request: CloudClipAssetRequest,
 ) -> Result<Option<String>, String> {
     let app_for_context = app.clone();
-    let (cloud, token) = tauri::async_runtime::spawn_blocking(move || {
+    let (cloud, token) = crate::ipc::async_runtime::spawn_blocking(move || {
         cloud_asset_context(&app_for_context.state::<RuntimeState>())
     })
     .await
@@ -30,7 +30,7 @@ pub async fn cloud_clip_thumbnail<R: Runtime>(
     else {
         return Ok(None);
     };
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         allow_cloud_cache_asset(&app, &path)?;
         Ok(Some(path.display().to_string()))
     })
@@ -38,13 +38,13 @@ pub async fn cloud_clip_thumbnail<R: Runtime>(
     .map_err(|error| format!("cloud thumbnail scope task: {error}"))?
 }
 
-#[tauri::command]
-pub async fn cache_cloud_clip_media<R: Runtime>(
-    app: AppHandle<R>,
+#[crate::ipc::command]
+pub async fn cache_cloud_clip_media(
+    app: AppHandle,
     request: CloudClipAssetRequest,
 ) -> Result<CachedCloudClip, String> {
     let app_for_context = app.clone();
-    let (cloud, token) = tauri::async_runtime::spawn_blocking(move || {
+    let (cloud, token) = crate::ipc::async_runtime::spawn_blocking(move || {
         cloud_asset_context(&app_for_context.state::<RuntimeState>())
     })
     .await
@@ -64,7 +64,7 @@ pub async fn cache_cloud_clip_media<R: Runtime>(
     )
     .await?
     .ok_or_else(|| "cloud clip media is not available".to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         allow_cloud_cache_asset(&app, &path)?;
         cached_cloud_clip_from_path(&path, &request)
     })
@@ -72,9 +72,9 @@ pub async fn cache_cloud_clip_media<R: Runtime>(
     .map_err(|error| format!("cloud media scope task: {error}"))?
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub fn open_cloud_clip(
-    state: tauri::State<RuntimeState>,
+    state: crate::ipc::State<RuntimeState>,
     remote_clip_id: String,
 ) -> Result<(), String> {
     let cloud = state.settings().cloud;
@@ -87,7 +87,7 @@ pub(crate) fn open_cloud_url(url: &str, context: &str) -> Result<(), String> {
 }
 
 pub(crate) fn cloud_asset_context(
-    state: &tauri::State<'_, RuntimeState>,
+    state: &crate::ipc::State<'_, RuntimeState>,
 ) -> Result<(CloudSettings, String), String> {
     let cloud = state.settings().cloud;
     let token_target = cloud
@@ -154,7 +154,7 @@ async fn download_cloud_asset_at(
     let flight = acquire_cloud_cache_flight(&target).await;
     let lookup_path = target.clone();
     let expected = request.expected_size_bytes;
-    let hit = tauri::async_runtime::spawn_blocking(move || {
+    let hit = crate::ipc::async_runtime::spawn_blocking(move || {
         let _guard = cloud_cache_lock()
             .lock()
             .map_err(|_| "cloud cache lock is poisoned")?;
@@ -210,7 +210,7 @@ async fn download_cloud_asset_at(
         cloud_download_reservation(response.content_length(), request.max_size_bytes);
     let root = cache_root.to_path_buf();
     let file_target = target.clone();
-    let mut download = tauri::async_runtime::spawn_blocking(move || {
+    let mut download = crate::ipc::async_runtime::spawn_blocking(move || {
         if let Some(parent) = file_target.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("create cloud cache: {error}"))?;
@@ -257,7 +257,7 @@ async fn download_cloud_asset_at(
             continue;
         }
         // Keep the file and its reservation together if the caller is cancelled mid-write.
-        (download, buffer) = tauri::async_runtime::spawn_blocking(move || {
+        (download, buffer) = crate::ipc::async_runtime::spawn_blocking(move || {
             let mut download = download;
             let (file, reservation) = &mut download;
             if let Some((root, target)) = grow {
@@ -279,7 +279,7 @@ async fn download_cloud_asset_at(
     }
 
     let root = cache_root.to_path_buf();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let _flight = flight;
         download
             .0
@@ -323,7 +323,7 @@ pub(crate) fn cloud_clip_asset_url(
         .map_err(|e| format!("cloud asset URL is invalid: {e}"))
 }
 
-pub(crate) fn allow_cloud_cache_asset<R: Runtime>(app: &AppHandle<R>, path: &Path) -> Result<(), String> {
+pub(crate) fn allow_cloud_cache_asset(app: &AppHandle, path: &Path) -> Result<(), String> {
     let cache_dir = cloud_clip_cache_root_dir();
     let canonical_dir = cache_dir
         .canonicalize()

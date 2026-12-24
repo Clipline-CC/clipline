@@ -1,3 +1,4 @@
+#[cfg(any(feature = "tauri-shell", test))]
 pub(crate) fn webview_additional_browser_args() -> String {
     // Custom args replace wry's defaults. Keep its three disabled features
     // in the same switch as ours, and keep autoplay for Review.

@@ -89,24 +89,24 @@ fn expire_undo_unlocked(token: &str) {
     }
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn delete_clip(
     path: String,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<DeletedClipsReport, String> {
     delete_clips(vec![path], settings).await
 }
 
 /// Marks or unmarks a clip as a favorite. Favorites are never auto-deleted by
 /// quota GC, and the Library's Favorites chip isolates them.
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn set_clip_favorite(
     path: String,
     favorite: bool,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<SetClipFavoriteInfo, String> {
     let media_dir = settings.media_dir();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let target = validate_clip_path_in_root(&clips_dir(&media_dir)?, &path)?;
         set_clip_favorite_impl(&target, favorite)
     })
@@ -365,13 +365,13 @@ fn offer_permanent_deletion_unlocked(
     });
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn delete_clips(
     paths: Vec<String>,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<DeletedClipsReport, String> {
     let media_dir = settings.media_dir();
-    let report = tauri::async_runtime::spawn_blocking(move || {
+    let report = crate::ipc::async_runtime::spawn_blocking(move || {
         let _guard = crate::gc::lock_clip_mutations();
         let media_root = clips_dir(&media_dir)?;
         let canonical = canonical_media_root(&media_root)?;
@@ -420,9 +420,9 @@ pub async fn delete_clips(
     .await
     .map_err(|error| format!("delete clips task: {error}"))??;
     if let Some(token) = report.undo_token.clone() {
-        tauri::async_runtime::spawn(async move {
+        crate::ipc::async_runtime::spawn(async move {
             tokio::time::sleep(UNDO_LIFETIME).await;
-            let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = crate::ipc::async_runtime::spawn_blocking(move || {
                 let _guard = crate::gc::lock_clip_mutations();
                 expire_undo_unlocked(&token);
             })
@@ -434,13 +434,13 @@ pub async fn delete_clips(
 
 /// The UI invokes this only after the user confirms the exact list that could
 /// not be recycled. Recheck the original media folder and file identities.
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn delete_clips_permanently(
     token: String,
-    settings: tauri::State<'_, StorageSettings>,
+    settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<DeletedClipsReport, String> {
     let media_dir = settings.media_dir();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let _guard = crate::gc::lock_clip_mutations();
         let root = clips_dir(&media_dir)?;
         let canonical = canonical_media_root(&root)?;
@@ -589,9 +589,9 @@ pub struct UndoDeleteReport {
 
 /// Undo restores source clips. Generated group compilations can be regenerated
 /// from the current group and may no longer describe its membership.
-#[tauri::command]
+#[crate::ipc::command]
 pub async fn undo_delete(token: String) -> Result<UndoDeleteReport, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let _guard = crate::gc::lock_clip_mutations();
         expire_undo_unlocked(&token);
         let mut state = PENDING_DELETION

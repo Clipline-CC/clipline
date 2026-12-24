@@ -3,8 +3,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(feature = "tauri-shell", test))]
 pub const NIGHTLY_UPDATE_ENDPOINT: &str =
     "https://github.com/Clipline-CC/clipline/releases/download/nightly/latest.json";
+#[cfg(any(feature = "tauri-shell", test))]
 pub const STABLE_UPDATE_ENDPOINT: &str =
     "https://github.com/Clipline-CC/clipline/releases/latest/download/latest.json";
 
@@ -12,8 +14,10 @@ pub const STABLE_UPDATE_ENDPOINT: &str =
 // Evergreen runtime system-wide. They must update into the standalone
 // installer: the regular one would run the WebView2 bootstrapper on a machine
 // whose owner chose not to have WebView2 installed.
+#[cfg(any(feature = "tauri-shell", test))]
 pub const NIGHTLY_STANDALONE_UPDATE_ENDPOINT: &str =
     "https://github.com/Clipline-CC/clipline/releases/download/nightly/latest-standalone.json";
+#[cfg(any(feature = "tauri-shell", test))]
 pub const STABLE_STANDALONE_UPDATE_ENDPOINT: &str =
     "https://github.com/Clipline-CC/clipline/releases/latest/download/latest-standalone.json";
 
@@ -50,6 +54,15 @@ impl UpdateChannel {
         }
     }
 
+    #[cfg(feature = "electron")]
+    pub fn electron_endpoint(self) -> &'static str {
+        match self {
+            Self::Stable => "https://github.com/Clipline-CC/clipline/releases/latest/download/latest-electron.json",
+            Self::Nightly => "https://github.com/Clipline-CC/clipline/releases/download/nightly/latest-electron.json",
+        }
+    }
+
+    #[cfg(any(feature = "tauri-shell", test))]
     /// `standalone` is whether this build bundles a fixed WebView2 runtime
     /// (derived from the Tauri config baked into the binary, so an installed
     /// app keeps its variant across updates).
@@ -68,6 +81,36 @@ impl UpdateChannel {
             Self::Nightly => true,
         }
     }
+}
+
+// Both shells use the same signing key. The manifest itself is unsigned, so
+// check the expected URL AND the filename authenticated by the signature.
+// The downloader must still verify that signature over the installer bytes.
+pub(crate) fn installer_signature(
+    channel: UpdateChannel,
+    version: &str,
+    suffix: &str,
+    url: &str,
+    encoded: &str,
+) -> Result<minisign_verify::Signature, String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let filename = format!("Clipline_{version}_x64{suffix}-setup.exe");
+    let tag = match channel {
+        UpdateChannel::Stable => format!("v{version}"),
+        UpdateChannel::Nightly => "nightly".into(),
+    };
+    if url != format!("https://github.com/Clipline-CC/clipline/releases/download/{tag}/{filename}") {
+        return Err(format!("update does not point to the expected installer: {filename}"));
+    }
+    let bytes = STANDARD.decode(encoded.trim()).map_err(|e| e.to_string())?;
+    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+    let signature = minisign_verify::Signature::decode(text)
+        .map_err(|e| format!("invalid update signature: {e}"))?;
+    let signed_name = signature.trusted_comment().split('\t').find_map(|s| s.strip_prefix("file:"));
+    if signed_name != Some(filename.as_str()) {
+        return Err("update signature is for a different installer".into());
+    }
+    Ok(signature)
 }
 
 impl Default for UpdateChannel {
@@ -163,6 +206,22 @@ pub fn should_start_in_tray(launched_by_autostart: bool, relaunched_after_update
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_installer_signature_cannot_follow_a_renamed_or_swapped_asset() {
+        // Public signature from the throwaway-key signing fixture, regular 1.1.8.
+        const REGULAR: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSeUYxcFdWQi9aSzYxQTJLUXZxeU5TeU5CdDRWR3REaHJGTUpWKzJObU0yczVtWjlDZzFlaGg0enhDdkJjSENJemxnaTNDdmtheXNYMUlydEhtekNLNEh1THpNM2FCWVFBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDYwNTMzCWZpbGU6Q2xpcGxpbmVfMS4xLjhfeDY0LXNldHVwLmV4ZQpKMDZ5bndFWXFjY0FLa2cwckwydG1venlJbGlWdVYzQlJJVUdBd2hXWVBCbnh3NFh1YmZ1Q3c4RDBkQjBsOXRiUnlFOHRudjIxSWhqVmFvclY4Z3RCUT09Cg==";
+        for (channel, tag) in [(UpdateChannel::Stable, "v1.1.8"), (UpdateChannel::Nightly, "nightly")] {
+            let prefix = format!("https://github.com/Clipline-CC/clipline/releases/download/{tag}/Clipline_1.1.8_x64");
+            let regular = format!("{prefix}-setup.exe");
+            assert!(installer_signature(channel, "1.1.8", "", &regular, REGULAR).is_ok());
+            for suffix in ["-standalone", "-electron"] {
+                let other = format!("{prefix}{suffix}-setup.exe");
+                assert!(installer_signature(channel, "1.1.8", "", &other, REGULAR).is_err());
+                assert!(installer_signature(channel, "1.1.8", suffix, &other, REGULAR).is_err());
+            }
+        }
+    }
 
     #[test]
     fn stable_channel_is_enabled_and_kept_on_load() {

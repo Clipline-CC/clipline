@@ -78,7 +78,7 @@ fn delayed_ready_updates_the_matching_gallery_and_viewer_once_without_copying() 
         const deckStatusAccountKey = cloudAccountKey();
         const $ = () => ({textContent: "Uploaded — processing"});
         const setDeckStatus = () => {}, setDeckStatusAction = label => action = label;
-        const navigator = {clipboard: {writeText: () => copies++}};
+        const invoke = command => { if (command === 'copy_text_to_clipboard') copies++; };
         processingStatusId = 'remote';
         const record = {...pending, upload_status: 'uploaded_public', updated_at_unix: 2,
             remote_url: 'https://example.test/c/ready', visibility: 'unlisted'};

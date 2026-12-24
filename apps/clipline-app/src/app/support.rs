@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::State;
+use crate::ipc::State;
 use uuid::Uuid;
 
 use super::{diagnostics, AudioDeviceLists, RuntimeState};
@@ -114,7 +114,7 @@ pub(super) struct FrontendDiagnosticInput {
 
 
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(super) fn cancel_bug_report(
     state: State<'_, SupportState>,
     token: String,
@@ -128,7 +128,7 @@ pub(super) fn cancel_bug_report(
     Ok(())
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(super) async fn discard_bug_report(
     state: State<'_, SupportState>,
     token: String,
@@ -136,14 +136,14 @@ pub(super) async fn discard_bug_report(
     remove_prepared(&state, &token).await
 }
 
-#[tauri::command(async)]
+#[crate::ipc::command(async)]
 pub(super) async fn save_prepared_bug_report(
     state: State<'_, SupportState>,
     token: String,
 ) -> Result<String, String> {
     let prepared = prepared_report(&state, &token)?;
     let source = prepared.bundle;
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::ipc::async_runtime::spawn_blocking(move || {
         let Some(target) = rfd::FileDialog::new()
             .set_title("Save Clipline support bundle")
             .set_file_name("clipline-support.zip")
@@ -160,28 +160,28 @@ pub(super) async fn save_prepared_bug_report(
     .map_err(|error| format!("save support bundle task failed: {error}"))?
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(super) fn open_diagnostics_folder() -> Result<(), String> {
     let directory = diagnostics::diagnostics_directory()
         .ok_or_else(|| "diagnostics are not initialized".to_string())?;
     crate::windows::open_with_shell(directory.as_os_str(), "open diagnostics folder")
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(super) fn diagnostics_location() -> Result<String, String> {
     diagnostics::diagnostics_directory()
         .map(|directory| directory.to_string_lossy().into_owned())
         .ok_or_else(|| "diagnostics are not initialized".to_string())
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(super) fn support_capabilities() -> SupportCapabilities {
     SupportCapabilities {
         upload_available: support_report_url().is_ok(),
     }
 }
 
-#[tauri::command]
+#[crate::ipc::command]
 pub(super) fn log_frontend_event(
     state: State<'_, SupportState>,
     input: FrontendDiagnosticInput,
@@ -371,12 +371,16 @@ pub(super) fn system_snapshot() -> serde_json::Value {
             outputs: Vec::new(),
             inputs: Vec::new(),
         });
+    #[cfg(feature = "tauri-shell")]
+    let (renderer, version) = ("webview2", serde_json::json!(super::webview2_runtime_diagnostic()));
+    #[cfg(not(feature = "tauri-shell"))]
+    let (renderer, version) = ("electron", serde_json::json!(std::env::var("CLIPLINE_ELECTRON_VERSION").ok()));
     serde_json::json!({
         "windows_build": clipline_capture::windows::wasapi::windows_build_number(),
         "architecture": std::env::consts::ARCH,
         "logical_cpus": std::thread::available_parallelism().map_or(1, usize::from),
         "total_memory_bytes": total_physical_memory(),
-        "webview2": super::webview2_runtime_diagnostic(),
+        (renderer): version,
         "display_count": display_count,
         "audio_output_count": outputs.len(),
         "audio_input_count": inputs.len(),

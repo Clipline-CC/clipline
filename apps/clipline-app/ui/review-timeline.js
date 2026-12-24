@@ -339,6 +339,7 @@ var timelineRect = null;
 var timelineResizeObserver = null;
 var paintedTrim = null;
 var playheadFrame = 0;
+var playheadTimer = 0;
 
 function refreshTimelineRect() {
   const timeline = $("timeline");
@@ -356,9 +357,8 @@ function refreshTimelineRect() {
   return timelineRect;
 }
 
-function paintPlayhead(current) {
+function paintPlayhead(current, view = timelineView()) {
   if (typeof LeagueCombo !== "undefined") LeagueCombo.paint(current);
-  const view = timelineView();
   const width = timelineRect?.width || 0;
   const x = percentForView(current, view.start, view.span) * width / 100;
   $("playhead").style.transform = `translate3d(${x}px, 0, 0)`;
@@ -398,21 +398,38 @@ function paintTimeline() {
 }
 
 function startPlayheadLoop() {
-  if (playheadFrame || !currentClip || video.paused || video.ended || document.hidden) return;
+  if (playheadFrame || playheadTimer || !currentClip || video.paused || video.ended || document.hidden) return;
   if (!timelineRect) refreshTimelineRect();
+  const comboToggle = $("combo-toggle");
+  const showCombo = $("show-combo");
+  function requestFrame() {
+    playheadTimer = 0;
+    playheadFrame = requestAnimationFrame(frame);
+  }
   function frame() {
     playheadFrame = 0;
     if (!currentClip || video.paused || video.ended || document.hidden) return;
     const current = reviewPlayheadTime();
-    if (!maybeFollow(current)) paintPlayhead(current);
-    playheadFrame = requestAnimationFrame(frame);
+    const followed = maybeFollow(current);
+    const view = timelineView();
+    if (!followed) paintPlayhead(current, view);
+    // Enabled combo overlays animate between playhead steps.
+    if (!comboToggle.hidden && showCombo.checked) return requestFrame();
+    playheadTimer = setTimeout(requestFrame, PlayerCore.playheadPaintDelayMs({
+      current,
+      rate: video.playbackRate,
+      width: timelineRect.width,
+      span: view.span,
+      pixelRatio: devicePixelRatio,
+    }));
   }
-  playheadFrame = requestAnimationFrame(frame);
+  requestFrame();
 }
 
 function stopPlayheadLoop() {
   if (playheadFrame) cancelAnimationFrame(playheadFrame);
-  playheadFrame = 0;
+  clearTimeout(playheadTimer);
+  playheadFrame = playheadTimer = 0;
 }
 
 // Host-owned generic glyph registry referenced by manifest `glyph_icon` or

@@ -1158,7 +1158,7 @@ img[src="assets/clipline-icon.svg"] {
 
 body {
   margin: 0;
-  /* Matches the tauri.conf.json minimum: below it the page scrolls instead of
+  /* Matches the native window minimum: below it the page scrolls instead of
      mangling the deck. */
   min-width: 960px;
   min-height: 640px;
@@ -1357,6 +1357,8 @@ label span { white-space: nowrap; }
    Every grid here pins its rows with minmax(0, 1fr); every scroll/shrink
    child carries min-height: 0. */
 /* ---- custom titlebar (frameless window) ---- */
+:root[data-shell="electron"] [data-tauri-drag-region] { app-region: drag; }
+:root[data-shell="electron"] .titlebar-controls { app-region: no-drag; }
 .titlebar {
   display: flex;
   align-items: center;
