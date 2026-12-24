@@ -12,6 +12,12 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2026-12-24) Nightly 1.1.9 published
+
+- [Nightly 1.1.9](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 07:11 UTC. It adds the WebView2-free Electron installer alongside regular and standalone Tauri, plus shared performance improvements (#428). Stable remains at 1.1.2.
+- At publication, `nightly-v1.1.9` and `nightly` both pointed to `46afec2eab7600f3266955d78008b88c05142b5a` (#429). GitHub reported a tag creation rule bypass on the normal version tag push.
+- [Run 51526059243](https://github.com/Clipline-CC/clipline/actions/runs/51526059243) passed after Dain approved signing. All three installation checks passed and all ten public downloads matched the staged assets. Independent verification confirmed the publisher, timestamp, updater URL and signature for each installer.
+- Standalone bundles WebView2 159.0.4402.78, due for review January 23, 2027. The staged build played H.264, HEVC and AV1 samples with Opus through the end. The app probe enabled H.264 and AV1.
 ## Checkpoint (2026-12-20) Nightly 1.1.8 published
 
 - [Nightly 1.1.8](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped December 20 at 23:04 UTC. It includes December decorations (#424) and the replay and library improvements (#425). Stable remains at 1.1.2.
