@@ -111,6 +111,11 @@ impl Layout {
     }
 
     fn control_border(self, rgb: &[u8], index: usize) -> bool {
+        self.gold_sides(rgb, index).into_iter().filter(|&c| c >= 4).count() >= 3
+    }
+
+    /// Gold samples out of seven along the top, bottom, left and right borders.
+    fn gold_sides(self, rgb: &[u8], index: usize) -> [i32; 4] {
         let (dx, dy) = CENTERS[index];
         let ((x, y), near, far, mut hits) = (self.center(dx, dy), self.scaled(8) as usize, self.scaled(11) as usize, [0; 4]);
         for off in (-6..=6).step_by(2) {
@@ -123,7 +128,32 @@ impl Layout {
             }
             for (h, f) in hits.iter_mut().zip(found) { *h += i32::from(f); }
         }
-        hits.into_iter().filter(|&c| c >= 4).count() >= 3
+        hits
+    }
+
+    /// Stage of Aatrox Q shown on an icon that is off cooldown. Both recasts
+    /// have a gold border, and the last one also has a "2" in the corner.
+    /// `prior` is the stage and the last frame with gold on the left side.
+    fn blade_stage(self, rgb: &[u8], frame: usize, prior: Option<(LeagueAction, usize)>) -> Option<(LeagueAction, usize)> {
+        use LeagueAction::*;
+        // The border drains clockwise from the top center: up the left side, then
+        // along the top left corner. Level-up arrows also put gold at the top, so
+        // the top only extends a known recast, for about a quarter of its 4s window.
+        let [top, _, left, _] = self.gold_sides(rgb, 0);
+        if left < 4 {
+            let (stage, seen) = prior?;
+            if left > 0 { return Some((stage, frame)); }
+            return (top > 0 && frame - seen <= FPS * 5 / 4).then_some((stage, seen));
+        }
+        let (_, white, area) = self.icon_color(rgb, 0);
+        // The ready flash whitens the corner too. Keep the stage seen before it.
+        if white * 3 >= area { return Some((prior.map_or(RecastQ, |p| p.0), frame)); }
+        let mut badge = 0;
+        let corner = self.scan_box(rgb, -61, 28, 2, |_, _, [r, g, b]| {
+            let low = r.min(g).min(b);
+            badge += usize::from(low > 110 && r.max(g).max(b) - low < 50);
+        });
+        Some((if badge * 8 >= corner { FinalQ } else { RecastQ }, frame))
     }
 
     fn dark_percent(self, rgb: &[u8], i: usize) -> usize {
@@ -369,6 +399,8 @@ struct Trackers {
     spells: [Spell; 4],
     lee: LeeStages,
     form: Form,
+    /// Aatrox recast on the icon and the last frame its left border was gold.
+    blade: Option<(LeagueAction, usize)>,
 }
 
 #[derive(Default)]
@@ -435,6 +467,8 @@ pub(crate) struct Detector<'a> {
     flash_input: [Option<&'a LeagueInput>; 4],
     latest: [Option<&'a LeagueInput>; SLOTS],
     used: [bool; SLOTS],
+    /// Press and cast times of the last D and F, including those outside the block.
+    summoners: [Option<(f64, f64)>; 2],
     result: Analysis,
 }
 
@@ -445,7 +479,7 @@ impl<'a> Detector<'a> {
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
             t: Trackers::default(), recasts: Default::default(), last_release_edge: [None; 4],
-            flash_input: [None; 4], latest: [None; SLOTS], used, result: Analysis::default(),
+            flash_input: [None; 4], latest: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
         }
     }
 
@@ -491,6 +525,9 @@ impl<'a> Detector<'a> {
                     // A flash can end ready. Only consume the press on confirmation.
                     self.flash_input[i] = self.latest[i];
                 }
+                if rule == Rule::DarkinBlade && scores[i] < 36 && flash.paused.is_none() {
+                    self.t.blade = l.blade_stage(rgb, frame, self.t.blade);
+                }
             } else if rule == Rule::LeeRecast {
                 *stage = self.t.lee.observe(i, frame, l, rgb, scores[i]).map(|a| (a, self.latest[i].take()));
             } else if let Some(window) = rule.recast() {
@@ -515,6 +552,25 @@ impl<'a> Detector<'a> {
                 let gold = l.control_border(rgb, i);
                 let cast = self.t.spells[i].charge.observe(time, gold, cooldown, &mut self.latest[i]);
                 if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
+                continue;
+            }
+            if rule == Rule::DarkActivation {
+                // Ahri W starts its cooldown when the flames hit or expire, and R
+                // after its last dash or timeout. Neither says when it was cast.
+                let dark = l.dark_percent(rgb, i) >= 40;
+                let spell = &mut self.t.spells[i];
+                if spell.windup.edge_after(i, if dark { 100 } else { 0 }, 2) {
+                    spell.delayed = self.latest[i].filter(|p| time - p.t_s <= rule.lookback(i))
+                        .map(|p| LeagueInput { t_s: time, ..p.clone() });
+                }
+                // Crowd control darkens icons too, without the border.
+                let active = spell.delayed.is_some() && l.gold_sides(rgb, i).into_iter().any(|n| n >= 3);
+                if let Some(c) = spell.delayed.take_if(|c| active || time - c.t_s > rule.confirm_frames() as f64 / FPS as f64) {
+                    if active {
+                        self.latest[i] = None;
+                        if self.in_block(c.t_s) { self.result.casts.push(c); }
+                    }
+                }
                 continue;
             }
             if rule.confirm_frames() > 0 {
@@ -569,8 +625,23 @@ impl<'a> Detector<'a> {
                 let Some(inp) = candidate else { continue };
                 (inp, inp.action, false)
             };
-            if time - input.t_s > self.profile.lookback(Some(input.action)) || !self.in_block(time) { continue; }
-            let cast = LeagueInput { t_s: time, action: if rule == Rule::Mega { l.gnar_action(rgb, action) } else { action }, ..input.clone() };
+            if time - input.t_s > self.profile.lookback(Some(input.action)) { continue; }
+            if matches!(i, 4 | 5) { self.summoners[i - 4] = Some((input.t_s, time)); }
+            // Cooldown starts after the cast time, but Flash is instant. Put E-Flash
+            // just before the Flash so it doesn't read as Flash-E.
+            let time = if i < 4 && rule.starts_on_press() {
+                self.summoners.iter().flatten()
+                    .filter(|&&(pressed, cast)| pressed > input.t_s && cast <= time)
+                    .map(|&(_, cast)| cast - 1.0 / FPS as f64)
+                    .fold(time, f64::min)
+            } else { time };
+            let action = match rule {
+                Rule::Mega => l.gnar_action(rgb, action),
+                Rule::DarkinBlade => self.t.blade.take().map_or(action, |b| b.0),
+                _ => action,
+            };
+            if !self.in_block(time) { continue; }
+            let cast = LeagueInput { t_s: time, action, ..input.clone() };
             // Death can leave two green health frames after mana vanishes. Require
             // one more armed or cooldown frame, keeping the original arming time.
             if rule == Rule::Empowered && !l.has_mana(rgb) && l.empowered(rgb, i) {

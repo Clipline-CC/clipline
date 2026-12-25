@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError};
-// HUD continuity and summoner timer detection affect every champion.
-const VERSION: u32 = 3;
+
+// HUD continuity, summoner timers and E-Flash order affect every champion.
+const VERSION: u32 = 4;
 const CACHE_BLOCKS: usize = 64;
 
 pub(crate) type ComboBlocks = BTreeMap<u32, Analysis>;
@@ -345,7 +346,15 @@ struct Checkpoint {
 #[derive(Serialize, Deserialize)]
 struct SavedBlock { calibrated: bool, casts: Vec<SavedCast> }
 #[derive(Serialize, Deserialize)]
-struct SavedCast { frame: u32, source: usize, alternate: bool }
+struct SavedCast {
+    frame: u32,
+    source: usize,
+    alternate: bool,
+    /// Index into `Profile::alternates`. Omitted for the first so existing files stay valid.
+    #[serde(default, skip_serializing_if = "is_first")]
+    variant: usize,
+}
+fn is_first(variant: &usize) -> bool { *variant == 0 }
 
 struct Snapshot<'a> {
     path: PathBuf,
@@ -417,7 +426,8 @@ impl<'a> Snapshot<'a> {
             if e.frame < prev || e.frame / (FPS as u32 * BLOCK) != block
                 || !(-0.05..=self.profile.lookback(Some(input.action)) + 0.001).contains(&(t_s - input.t_s)) { return None; }
             prev = e.frame;
-            casts.push(LeagueInput { t_s, action: if e.alternate { self.profile.alternate(input.action)? } else { input.action }, binding: input.binding.clone() });
+            let action = if e.alternate { *self.profile.alternates(input.action).get(e.variant)? } else { input.action };
+            casts.push(LeagueInput { t_s, action, binding: input.binding.clone() });
         }
         Some(Analysis { calibrated: saved.calibrated, casts })
     }
@@ -426,9 +436,13 @@ impl<'a> Snapshot<'a> {
             let end = self.inputs.partition_point(|i| i.t_s <= c.t_s + 0.05);
             let (source, input) = self.inputs[..end].iter().enumerate().rev()
                 .take_while(|(_, i)| i.t_s >= c.t_s - 3.01)
-                .find(|(_, i)| i.binding == c.binding && (c.action == i.action || self.profile.alternate(i.action) == Some(c.action)))
+                .find(|(_, i)| i.binding == c.binding && (c.action == i.action || self.profile.alternates(i.action).contains(&c.action)))
                 .ok_or("No source for detected cast")?;
-            Ok::<_, String>(SavedCast { frame: (c.t_s * FPS as f64).round() as u32, source, alternate: input.action != c.action })
+            let variant = self.profile.alternates(input.action).iter().position(|&a| a == c.action);
+            Ok::<_, String>(SavedCast {
+                frame: (c.t_s * FPS as f64).round() as u32, source,
+                alternate: variant.is_some(), variant: variant.unwrap_or(0),
+            })
         }).collect::<Result<_, _>>()?;
         self.data.blocks.insert(block, SavedBlock { calibrated: result.calibrated, casts });
         if self.get(block).is_none() { return Err("Invalid analysis block".into()); }

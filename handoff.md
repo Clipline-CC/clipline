@@ -12,6 +12,20 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2026-12-24) Ahri W and R, E-Flash order
+
+- Ahri W and R use the new `DarkActivation` rule. It times the cast when the icon goes dark and confirms it with the gold border. W's cooldown can't be used because it starts when all three flames hit or when they expire. R's full cooldown starts after the last dash or timeout.
+- An ability pressed before D or F but confirmed after it now sits one frame before that summoner spell, so E-Flash no longer reads as Flash-E. This covers `Standard` and `DarkinBlade` slots. Detector version 4 offers **Update combos** on older clips for every champion.
+- If the ability key is pressed on both sides of the Flash, the later press can win and the order stays Flash-E. Three likely cases turned up among 203 nearby pairs in 69 clips.
+- The Ahri Practice Tool clip went from 9 to all 14 casts. Seven other clips kept every cast, and five of them had mid-cast Flashes reordered. Ahri has not been checked in a real match, including extra R dashes from takedowns or crowd control during R.
+
+## Checkpoint (2026-12-24) Aatrox Q stages
+
+- The combo strip and burn-in show separate art for Aatrox Q1, Q2 and Q3. The `DarkinBlade` rule reads the gold recast border and the `2` badge while Q is off cooldown. Cast times are unchanged.
+- The gold border drains up the left side, then along the top left corner. The stage holds until both are gone, so a late recast keeps its icon. Level-up arrows also put gold at the top, so the top alone never starts a recast.
+- Saved casts store an optional `variant` index into `Profile::alternates`. Only Aatrox clips offer **Update combos**, because only their rules key changed.
+- Checked against the one local Aatrox recording, a Practice Tool session. All 28 casts kept their times and all 13 Q stages matched the HUD. Other HUD scales are only covered by synthetic frames at the default scale.
+
 ## Checkpoint (2026-12-24) First clip review
 
 [Plan](docs/superpowers/plans/2026-12-24-first-clip-review.md). FFmpeg launches still require a verified runtime, but the files stay open without write or delete sharing for a minute after the last launch, so repeated launches skip the 142 MB hash. Each launch rechecks the folder listing and file identities. `ffmpeg_runtime::pins::suspend()` must be taken inside `publish_when_idle` before renaming the runtime folder. Anything else that needs to replace or delete that folder has to wait out the minute or close Clipline.

@@ -23,6 +23,7 @@ fn token(input: &LeagueInput) -> String {
         Q => "q".into(), W => "w".into(), E => "e".into(), R => "r".into(), D => "d".into(), F => "f".into(),
         MegaQ => "megaq".into(), MegaW => "megaw".into(), MegaE => "megae".into(),
         RecastQ => "recastq".into(), RecastW => "recastw".into(), RecastE => "recaste".into(),
+        FinalQ => "finalq".into(),
     };
     if !input.binding.is_empty() { t.push(':'); t.push_str(&input.binding); }
     t

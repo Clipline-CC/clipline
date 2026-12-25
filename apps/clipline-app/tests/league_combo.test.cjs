@@ -237,6 +237,13 @@ test("burn includes Lee Sin recast tiles", async () => {
   assert.deepEqual(Object.keys(p.exports[0].comboTiles).sort(), ["q", "recastq"]);
 });
 
+test("burn includes all three Aatrox Q tiles", async () => {
+  const p = player();
+  p.open(local([press(1, "q"), press(2, "w")], "aatrox.mp4", "Aatrox"));
+  await p.export();
+  assert.deepEqual(Object.keys(p.exports[0].comboTiles).sort(), ["finalq", "q", "recastq", "w"]);
+});
+
 test("Combo applies to successive trims and group trims but excludes play exports", async () => {
   const p = player();
   p.open(local([press(1)]));

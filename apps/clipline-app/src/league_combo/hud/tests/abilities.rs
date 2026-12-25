@@ -385,6 +385,73 @@ fn auto_charge_can_cross_a_block_boundary_once() {
 }
 
 #[test]
+fn ahri_w_counts_once_at_activation_whether_the_flames_hit_or_expire() {
+    let (mut ready, mut dark, mut blue) = (rail(57), rail(57), rail(57));
+    paint_slot(&mut ready, 57, 1, [40, 60, 200], None);
+    paint_slot(&mut dark, 57, 1, [20; 3], None);
+    let mut active = dark.clone();
+    paint_border(&mut active, 57, 1, 4);
+    paint_slot(&mut blue, 57, 1, BLUE, None);
+    let keys = [press(0.1, W), press(0.3, W)];
+    for flames in [12, 150] {
+        let phases = [(12, &ready[..]), (8, &dark), (flames, &active), (30, &blue)];
+        assert_eq!(run_phases(Profile::champion("Ahri"), 0, &keys, &phases).casts, [press(0.2, W)], "{flames}");
+    }
+    // Crowd control darkens the icon, but nothing activated.
+    let stunned = [(12, &ready[..]), (60, &dark), (30, &ready)];
+    assert!(run_phases(Profile::champion("Ahri"), 0, &keys, &stunned).casts.is_empty());
+}
+
+#[test]
+fn ahri_r_counts_each_dash_but_not_the_final_cooldown() {
+    let (mut ready, mut dark, mut blue) = (rail(57), rail(57), rail(57));
+    paint_slot(&mut ready, 57, 3, [160, 60, 150], None);
+    paint_slot(&mut dark, 57, 3, [20; 3], None);
+    paint_border(&mut dark, 57, 3, 4);
+    paint_slot(&mut blue, 57, 3, BLUE, None);
+    let mut open = ready.clone();
+    paint_border(&mut open, 57, 3, 4);
+    // The second dash is buffered and fires three frames after the lockout ends.
+    let keys = [press(0.1, R), press(1.1, R), press(2.6, R), press(3.6, R)];
+    let phases = [(12, &ready[..]), (60, &dark), (3, &open), (60, &dark), (24, &open), (60, &dark), (30, &blue)];
+    let casts = run_phases(Profile::champion("Ahri"), 0, &keys, &phases).casts;
+    assert_eq!(casts, [press(0.2, R), press(1.25, R), press(2.65, R)]);
+}
+
+#[test]
+fn e_flash_and_flash_e_keep_their_press_order() {
+    let run = |keys: &[LeagueInput], block, scores: &[(usize, usize, usize)]| run_scores(Profile::default(), block, keys, scores);
+    // E is pressed first, then Flash goes off during its cast time.
+    let casts = run(&[press(0.1, E), press(0.3, F)], 0, &[(5, 20, 80), (2, 25, 80)]);
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [E, F]);
+    assert!(casts[0].t_s < casts[1].t_s);
+    let casts = run(&[press(0.3, F), press(0.32, E)], 0, &[(5, 20, 80), (2, 38, 80)]);
+    assert_eq!(casts, [press(20.0 / 60.0, F), press(38.0 / 60.0, E)]);
+    // An E that finished before the Flash does not move.
+    let casts = run(&[press(0.1, E), press(0.5, F)], 0, &[(2, 20, 80), (5, 32, 80)]);
+    assert_eq!(casts, [press(20.0 / 60.0, E), press(32.0 / 60.0, F)]);
+}
+
+#[test]
+fn e_flash_across_an_analysis_boundary_is_counted_once_and_in_order() {
+    let keys = [press(11.8, E), press(11.93, F)];
+    // Flash lands at 11.95 and E's cooldown at 12.1. Block 1 starts reading at 11.0.
+    let first = {
+        let mut d = Detector::new(0, &keys, Profile::default());
+        let rgb = rail(57);
+        for f in 0..742 {
+            let mut s = [0; SLOTS];
+            if f >= 717 { s[5] = 80; }
+            if f >= 726 { s[2] = 80; }
+            d.step(f, Some(Layout::from_top(57)), s, &rgb);
+        }
+        d.finish().casts
+    };
+    assert_eq!(first.iter().map(|c| c.action).collect::<Vec<_>>(), [E, F]);
+    assert!(run_scores(Profile::default(), 1, &keys, &[(5, 57, 200), (2, 66, 200)]).is_empty());
+}
+
+#[test]
 fn duration_and_standard_can_share_a_frame_without_double_counting() {
     let profile = Profile([Duration, Standard, Duration, Standard]);
     let ready = rail(57);
@@ -567,7 +634,57 @@ fn gold_recasts_can_overlap_without_counting_expiry_or_changing_art() {
         &[(12, &ready), (180, &active), (8, &blue)],
     );
     assert_eq!(result.casts, [press(0.2, Q), press(0.2, R), press(3.2, R)]);
-    assert_eq!(profile.alternate(Q), None);
+    assert!(profile.alternates(Q).is_empty());
+}
+
+#[test]
+fn aatrox_q_stages_follow_the_border_and_badge_through_a_ready_flash() {
+    let profile = Profile::champion("Aatrox");
+    let badge = |rgb: &mut [u8]| {
+        let (x, y) = Layout::from_top(57).center(-61, 28);
+        for row in y - 2..=y + 2 { rgb[(row * WIDTH + x) * 3..][..6].fill(200); }
+    };
+    // The real bar is dark around each icon, unlike the plain gray fixture.
+    let mut bar = rail(57);
+    let (x, y) = Layout::from_top(57).center(CENTERS[0].0, CENTERS[0].1);
+    for row in y - 11..=y + 11 { bar[(row * WIDTH + x - 10) * 3..][..21 * 3].fill(15); }
+    let (mut first, mut second, mut blue) = (bar.clone(), bar.clone(), bar);
+    paint_slot(&mut first, 57, 0, [150, 60, 30], None);
+    paint_slot(&mut second, 57, 0, [150, 40, 30], None);
+    paint_border(&mut second, 57, 0, 4);
+    let mut third = second.clone();
+    badge(&mut third);
+    paint_slot(&mut blue, 57, 0, BLUE, None);
+    let (mut flash2, mut flash3) = (second.clone(), third.clone());
+    paint_slot(&mut flash2, 57, 0, [220; 3], None);
+    paint_slot(&mut flash3, 57, 0, [220; 3], None);
+    // Only the left border remains near the end of the recast window.
+    let mut late = first.clone();
+    let l = Layout::from_top(57);
+    let e = l.scaled(10) as usize;
+    for row in y - 7..=y + 7 { late[(row * WIDTH + x - e) * 3..][..3].copy_from_slice(&GOLD); }
+    // Then the left side drains upward, and the top left corner goes last.
+    // Level-up arrows can leave the same gold at the top of a plain Q1.
+    let (mut sliver, mut corner) = (first.clone(), first.clone());
+    for row in y - 7..=y - 5 { sliver[(row * WIDTH + x - e) * 3..][..3].copy_from_slice(&GOLD); }
+    for col in x - 7..=x { corner[((y - e) * WIDTH + col) * 3..][..3].copy_from_slice(&GOLD); }
+    assert!((1..4).contains(&l.gold_sides(&sliver, 0)[2]));
+    let [top, _, left, _] = l.gold_sides(&corner, 0);
+    assert!(top > 0 && left == 0);
+
+    let keys = [0.35, 1.05, 1.75, 2.45, 3.15, 4.1, 4.8, 7.15].map(|t| press(t, Q));
+    let phases = [
+        (24, &first[..]), (18, &blue), (20, &second), (4, &flash2), (18, &blue),
+        (20, &third), (4, &flash3), (18, &blue), (24, &first), (18, &blue), (24, &late), (18, &blue),
+        // A last-moment Q3, then a Q1 under the arrows.
+        (20, &third), (10, &sliver), (10, &corner), (18, &blue), (24, &corner), (18, &blue),
+        // A Q2 that expires unused, then a Q1 under the arrows.
+        (20, &second), (80, &blue), (24, &corner), (18, &blue),
+    ];
+    let actions: Vec<_> = run_phases(profile, 0, &keys, &phases).casts.iter().map(|c| c.action).collect();
+    assert_eq!(actions, [Q, RecastQ, FinalQ, Q, RecastQ, FinalQ, Q, Q]);
+    // Other champions keep one Q tile even if their icon has a gold border.
+    assert!(run_phases(Profile::default(), 0, &keys, &phases).casts.iter().all(|c| c.action == Q));
 }
 
 #[test]

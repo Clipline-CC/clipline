@@ -1561,13 +1561,14 @@ const PlayerCore = (() => {
     const pair = summary?.summoner_spells, spell = summoner && pair?.length === 2 ? pair[action === "d" ? 0 : 1] : null;
     const champ = dataDragonLookupKey(summary?.champion_name);
     const mega = champ === "gnar" && input.mega === true, recast = champ === "leesin" && input.recast === true;
-    if ((mega || recast) && ["q", "w", "e"].includes(action)) {
-      const key = mega ? "gnarbig_" + action : "leesin" + action + "2";
+    const stage = champ === "aatrox" && action === "q" && (input.stage === 2 || input.stage === 3) ? input.stage : 0;
+    if (stage || ((mega || recast) && ["q", "w", "e"].includes(action))) {
+      const key = stage ? "aatrox_q" + stage : mega ? "gnarbig_" + action : "leesin" + action + "2";
       const asset = typeof options?.proxyUrl === "function" ? resolveImageRef(
         `https://raw.communitydragon.org/latest/game/assets/characters/${champ}/hud/icons2d/${key}.png`,
         {sink: "img", allowedHosts: ["raw.communitydragon.org"], proxyUrl: options.proxyUrl},
       ) : "";
-      return {key, label, slotLabel, asset, item, summoner, mega, recast};
+      return {key, label, slotLabel, asset, item, summoner, mega, recast, stage};
     }
     const key = item ? String(input.id) : summoner ? summonerSpellAssetKey(spell?.name, spell?.asset_key) : spells[champ]?.["qwer".indexOf(action)] || "";
     const asset = item ? dataDragonAsset("item", key, options, /^[0-9]+$/)

@@ -18,6 +18,7 @@ pub(super) enum Rule {
     Delayed,
     ShieldDelay,
     Transformation,
+    DarkActivation,
     Release3,
     Release4,
     Release4250ms,
@@ -28,6 +29,7 @@ pub(super) enum Rule {
     GlacialPath,
     LeeRecast,
     Mega,
+    DarkinBlade,
     BuffDelay,
     FadeDelay,
     HealDelay,
@@ -38,7 +40,13 @@ pub(super) enum Rule {
 
 impl Rule {
     pub(super) fn tracks_flash(self) -> bool {
-        matches!(self, Self::Standard | Self::Buffered | Self::Windup | Self::Aim)
+        matches!(self, Self::Standard | Self::Buffered | Self::Windup | Self::Aim | Self::DarkinBlade)
+    }
+
+    /// A press before a summoner spell started this cast first. Buffered and
+    /// aimed spells can start later, so their press order proves nothing.
+    pub(super) fn starts_on_press(self) -> bool {
+        matches!(self, Self::Standard | Self::DarkinBlade)
     }
 
     /// Upper bound on the physical hold. The HUD must still confirm release.
@@ -56,6 +64,8 @@ impl Rule {
     pub(super) fn confirm_frames(self) -> usize {
         match self {
             Self::ShieldDelay => 3 * FPS,
+            // Ahri's gold border trails the dark icon by up to 8 frames.
+            Self::DarkActivation => FPS / 5,
             Self::Delayed | Self::BuffDelay | Self::FadeDelay | Self::HealDelay => FPS * 3 / 2,
             _ => 0,
         }
@@ -119,6 +129,7 @@ fn parse(csv: &str) -> Result<Roster, String> {
             // Only these champions have matching recast and alternate form tiles.
             if (*rule == Rule::LeeRecast && (i == 3 || name != "leesin"))
                 || (*rule == Rule::Mega && (i == 3 || name != "gnar"))
+                || (*rule == Rule::DarkinBlade && (i != 0 || name != "aatrox"))
             {
                 return Err(format!("Unsupported alternate artwork in {line}"));
             }
@@ -219,13 +230,17 @@ impl Profile {
             .fold(0.5, f64::max)
     }
 
-    pub(crate) fn alternate(self, input: LeagueAction) -> Option<LeagueAction> {
+    /// Artwork variants a press can resolve to. Checkpoints store the index, so keep the order.
+    pub(crate) fn alternates(self, input: LeagueAction) -> &'static [LeagueAction] {
         use LeagueAction::*;
-        let i = slot(input)?;
+        const RECAST: [LeagueAction; 3] = [RecastQ, RecastW, RecastE];
+        const MEGA: [LeagueAction; 3] = [MegaQ, MegaW, MegaE];
+        let Some(i) = slot(input) else { return &[] };
         match self.rule(i) {
-            Rule::LeeRecast => [RecastQ, RecastW, RecastE].get(i).copied(),
-            Rule::Mega => [MegaQ, MegaW, MegaE].get(i).copied(),
-            _ => None,
+            Rule::LeeRecast => RECAST.get(i..=i).unwrap_or_default(),
+            Rule::Mega => MEGA.get(i..=i).unwrap_or_default(),
+            Rule::DarkinBlade => &[RecastQ, FinalQ],
+            _ => &[],
         }
     }
 
@@ -271,6 +286,8 @@ mod tests {
             "A,,,,\na,,,,",
             "A,Mega,,,",
             "LeeSin,,,,LeeRecast",
+            "Aatrox,,DarkinBlade,,",
+            "Riven,DarkinBlade,,,",
         ] {
             assert!(parse(&format!("Champion,Q,W,E,R\n{bad}")).is_err(), "{bad}");
         }
