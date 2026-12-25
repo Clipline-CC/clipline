@@ -30,7 +30,7 @@ const LeagueCombo = (() => {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext("2d");
-    const accent = tile.mega ? "#ff966e" : tile.recast ? "#ffd478" : tile.item ? "#caa6ff" : tile.summoner ? "#ffda78" : "#77f4dc";
+    const accent = tile.mega ? "#ff966e" : tile.recast || tile.stage ? "#ffd478" : tile.item ? "#caa6ff" : tile.summoner ? "#ffda78" : "#77f4dc";
     const box = (x, y, w, h, r, fill) => { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fillStyle = fill; ctx.fill(); };
     ctx.shadowColor = "#000e"; ctx.shadowBlur = 5; ctx.lineJoin = ctx.lineCap = "round";
     ctx.strokeStyle = "#fff"; ctx.lineWidth = 4;
@@ -196,6 +196,10 @@ const LeagueCombo = (() => {
       if (["q", "w", "e"].includes(i.action)) {
         if (champion === "gnar") tokens.set("mega" + tok, {...i, mega: true});
         if (champion === "lee sin" || champion === "leesin") tokens.set("recast" + tok, {...i, recast: true});
+      }
+      if (champion === "aatrox" && i.action === "q") {
+        tokens.set("recast" + tok, {...i, stage: 2});
+        tokens.set("final" + tok, {...i, stage: 3});
       }
       if (tokens.size > 64) return open(null);
     }

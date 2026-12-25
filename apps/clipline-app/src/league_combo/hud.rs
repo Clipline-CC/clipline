@@ -111,6 +111,11 @@ impl Layout {
     }
 
     fn control_border(self, rgb: &[u8], index: usize) -> bool {
+        self.gold_sides(rgb, index).into_iter().filter(|&c| c >= 4).count() >= 3
+    }
+
+    /// Gold samples out of seven along the top, bottom, left and right borders.
+    fn gold_sides(self, rgb: &[u8], index: usize) -> [i32; 4] {
         let (dx, dy) = CENTERS[index];
         let ((x, y), near, far, mut hits) = (self.center(dx, dy), self.scaled(8) as usize, self.scaled(11) as usize, [0; 4]);
         for off in (-6..=6).step_by(2) {
@@ -123,7 +128,24 @@ impl Layout {
             }
             for (h, f) in hits.iter_mut().zip(found) { *h += i32::from(f); }
         }
-        hits.into_iter().filter(|&c| c >= 4).count() >= 3
+        hits
+    }
+
+    /// Stage of Aatrox Q shown on an icon that is off cooldown. Both recasts
+    /// have a gold border, and the last one also has a "2" in the corner.
+    fn blade_stage(self, rgb: &[u8], prior: LeagueAction) -> LeagueAction {
+        use LeagueAction::*;
+        // The border drains clockwise from the top, so the left side lasts longest.
+        if self.gold_sides(rgb, 0)[2] < 4 { return Q; }
+        let (_, white, area) = self.icon_color(rgb, 0);
+        // The ready flash whitens the corner too. Keep the stage seen before it.
+        if white * 3 >= area { return if prior == Q { RecastQ } else { prior }; }
+        let mut badge = 0;
+        let corner = self.scan_box(rgb, -61, 28, 2, |_, _, [r, g, b]| {
+            let low = r.min(g).min(b);
+            badge += usize::from(low > 110 && r.max(g).max(b) - low < 50);
+        });
+        if badge * 8 >= corner { FinalQ } else { RecastQ }
     }
 
     fn dark_percent(self, rgb: &[u8], i: usize) -> usize {
@@ -369,6 +391,7 @@ struct Trackers {
     spells: [Spell; 4],
     lee: LeeStages,
     form: Form,
+    blade: Option<LeagueAction>,
 }
 
 #[derive(Default)]
@@ -491,6 +514,9 @@ impl<'a> Detector<'a> {
                     // A flash can end ready. Only consume the press on confirmation.
                     self.flash_input[i] = self.latest[i];
                 }
+                if rule == Rule::DarkinBlade && scores[i] < 36 && flash.paused.is_none() {
+                    self.t.blade = Some(l.blade_stage(rgb, self.t.blade.unwrap_or(LeagueAction::Q)));
+                }
             } else if rule == Rule::LeeRecast {
                 *stage = self.t.lee.observe(i, frame, l, rgb, scores[i]).map(|a| (a, self.latest[i].take()));
             } else if let Some(window) = rule.recast() {
@@ -570,7 +596,12 @@ impl<'a> Detector<'a> {
                 (inp, inp.action, false)
             };
             if time - input.t_s > self.profile.lookback(Some(input.action)) || !self.in_block(time) { continue; }
-            let cast = LeagueInput { t_s: time, action: if rule == Rule::Mega { l.gnar_action(rgb, action) } else { action }, ..input.clone() };
+            let action = match rule {
+                Rule::Mega => l.gnar_action(rgb, action),
+                Rule::DarkinBlade => self.t.blade.unwrap_or(action),
+                _ => action,
+            };
+            let cast = LeagueInput { t_s: time, action, ..input.clone() };
             // Death can leave two green health frames after mana vanishes. Require
             // one more armed or cooldown frame, keeping the original arming time.
             if rule == Rule::Empowered && !l.has_mana(rgb) && l.empowered(rgb, i) {

@@ -34,6 +34,8 @@ pub enum LeagueAction {
     #[serde(skip_deserializing)] RecastQ,
     #[serde(skip_deserializing)] RecastW,
     #[serde(skip_deserializing)] RecastE,
+    // Third stage of a three-part cast.
+    #[serde(skip_deserializing)] FinalQ,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

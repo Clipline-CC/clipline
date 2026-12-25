@@ -163,6 +163,27 @@ fn recasts_survive_restart_but_not_video_replacement() {
 }
 
 #[test]
+fn aatrox_stages_survive_restart_and_older_files_offer_an_update() {
+    let dir = TestDir::new("combo", "casts");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let keys = [press(Q, 1.), press(Q, 2.), press(Q, 3.)];
+    let open = || Snapshot::open_in(dir.path(), &clip, &keys, "Aatrox").unwrap();
+    let casts = vec![press(Q, 1.25), LeagueInput { action: RecastQ, ..press(Q, 2.25) }, LeagueInput { action: FinalQ, ..press(Q, 3.25) }];
+    open().save(0, &Analysis { calibrated: true, casts: casts.clone() }).unwrap();
+    assert_eq!(open().get(0).unwrap().casts, casts);
+
+    let mut old = open();
+    old.data.rules = Some("Standard".into());
+    let plain = vec![press(Q, 1.25), press(Q, 2.25), press(Q, 3.25)];
+    old.save(0, &Analysis { calibrated: true, casts: plain.clone() }).unwrap();
+    assert!(!std::fs::read_to_string(&old.path).unwrap().contains("variant"));
+    let old = open();
+    assert!(old.outdated());
+    assert_eq!(old.get(0).unwrap().casts, plain);
+}
+
+#[test]
 fn priority_resumes_interrupted_clip_first() {
     let mut q = Queue::default();
     for p in ["a", "b", "c"] { q.add(p, false); }

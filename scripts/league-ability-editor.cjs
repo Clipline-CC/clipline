@@ -33,7 +33,7 @@ function editor(source, cards) {
     AutoCharge2: ["Auto charge · 2s", "Follow the gold border until it ends, including automatic release after two seconds. Experimental for Galio W."],
   };
   const presets = {
-    Mega: "Mega form", LeeRecast: "Energy recast", BuffDelay: "Buff delay",
+    Mega: "Mega form", LeeRecast: "Energy recast", DarkinBlade: "Three-stage Q", BuffDelay: "Buff delay",
     HealDelay: "Heal delay", FadeDelay: "Fade delay", Aim: "Aimed cast", Pulse: "Reposition", Purple: "Purple icon",
   };
   const key = cards ? "clipline.abilityReview.v1" : "clipline.abilityDraft.v1";

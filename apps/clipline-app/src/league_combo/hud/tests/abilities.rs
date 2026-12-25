@@ -567,7 +567,45 @@ fn gold_recasts_can_overlap_without_counting_expiry_or_changing_art() {
         &[(12, &ready), (180, &active), (8, &blue)],
     );
     assert_eq!(result.casts, [press(0.2, Q), press(0.2, R), press(3.2, R)]);
-    assert_eq!(profile.alternate(Q), None);
+    assert!(profile.alternates(Q).is_empty());
+}
+
+#[test]
+fn aatrox_q_stages_follow_the_border_and_badge_through_a_ready_flash() {
+    let profile = Profile::champion("Aatrox");
+    let badge = |rgb: &mut [u8]| {
+        let (x, y) = Layout::from_top(57).center(-61, 28);
+        for row in y - 2..=y + 2 { rgb[(row * WIDTH + x) * 3..][..6].fill(200); }
+    };
+    // The real bar is dark around each icon, unlike the plain gray fixture.
+    let mut bar = rail(57);
+    let (x, y) = Layout::from_top(57).center(CENTERS[0].0, CENTERS[0].1);
+    for row in y - 11..=y + 11 { bar[(row * WIDTH + x - 10) * 3..][..21 * 3].fill(15); }
+    let (mut first, mut second, mut blue) = (bar.clone(), bar.clone(), bar);
+    paint_slot(&mut first, 57, 0, [150, 60, 30], None);
+    paint_slot(&mut second, 57, 0, [150, 40, 30], None);
+    paint_border(&mut second, 57, 0, 4);
+    let mut third = second.clone();
+    badge(&mut third);
+    paint_slot(&mut blue, 57, 0, BLUE, None);
+    let (mut flash2, mut flash3) = (second.clone(), third.clone());
+    paint_slot(&mut flash2, 57, 0, [220; 3], None);
+    paint_slot(&mut flash3, 57, 0, [220; 3], None);
+    // Only the left border remains near the end of the recast window.
+    let mut late = first.clone();
+    let l = Layout::from_top(57);
+    let e = l.scaled(10) as usize;
+    for row in y - 7..=y + 7 { late[(row * WIDTH + x - e) * 3..][..3].copy_from_slice(&GOLD); }
+
+    let keys = [0.35, 1.05, 1.75, 2.45, 3.15].map(|t| press(t, Q));
+    let phases = [
+        (24, &first[..]), (18, &blue), (20, &second), (4, &flash2), (18, &blue),
+        (20, &third), (4, &flash3), (18, &blue), (24, &first), (18, &blue), (24, &late), (18, &blue),
+    ];
+    let actions: Vec<_> = run_phases(profile, 0, &keys, &phases).casts.iter().map(|c| c.action).collect();
+    assert_eq!(actions, [Q, RecastQ, FinalQ, Q, RecastQ]);
+    // Other champions keep one Q tile even if their icon has a gold border.
+    assert!(run_phases(Profile::default(), 0, &keys, &phases).casts.iter().all(|c| c.action == Q));
 }
 
 #[test]

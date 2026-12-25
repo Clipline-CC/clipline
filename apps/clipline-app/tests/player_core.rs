@@ -42,6 +42,18 @@ fn league_combo_window_history_and_tiles() {
 }
 
 #[test]
+fn aatrox_q_stages_use_their_own_art_and_no_other_champion_does() {
+    let mut ctx = player_core_context();
+    eval(&mut ctx, include_str!("../ui/league-spells.js"));
+    assert_eq!(eval(&mut ctx, r#"
+        const requested = [], options = {proxyUrl: url => { requested.push(url.split("/").slice(-4).join("/")); return ""; }};
+        const tile = (champion_name, action, stage) => PlayerCore.comboTile({action, stage}, {champion_name}, LeagueSpells, options);
+        tile("Aatrox", "q", 2); tile("Aatrox", "q", 3);
+        [...requested.slice(0, 2), tile("Aatrox", "q").key, tile("Aatrox", "w", 2).key, tile("Riven", "q", 3).key].join("|")
+    "#), "aatrox/hud/icons2d/aatrox_q2.png|aatrox/hud/icons2d/aatrox_q3.png|AatroxQ|AatroxW|RivenTriCleave");
+}
+
+#[test]
 fn backgrounded_audio_save_failure_blocks_export_until_a_successful_retry() {
     let mut ctx = Context::default();
     let app = include_str!("../ui/app-core.js");

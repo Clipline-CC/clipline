@@ -12,6 +12,12 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2026-12-24) Aatrox Q stages
+
+- The combo strip and burn-in show separate art for Aatrox Q1, Q2 and Q3. The `DarkinBlade` rule reads the gold recast border and the `2` badge while Q is off cooldown. Cast times are unchanged.
+- Saved casts store an optional `variant` index into `Profile::alternates`. Only Aatrox clips offer **Update combos**, because only their rules key changed.
+- Checked against the one local Aatrox recording, a Practice Tool session. All 28 casts kept their times and all 13 Q stages matched the HUD. Other HUD scales are only covered by synthetic frames at the default scale.
+
 ## Checkpoint (2026-12-24) First clip review
 
 [Plan](docs/superpowers/plans/2026-12-24-first-clip-review.md). FFmpeg launches still require a verified runtime, but the files stay open without write or delete sharing for a minute after the last launch, so repeated launches skip the 142 MB hash. Each launch rechecks the folder listing and file identities. `ffmpeg_runtime::pins::suspend()` must be taken inside `publish_when_idle` before renaming the runtime folder. Anything else that needs to replace or delete that folder has to wait out the minute or close Clipline.

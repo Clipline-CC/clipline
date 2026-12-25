@@ -200,7 +200,13 @@ fn live_scope_allows_image(req: &ProxyRequest) -> bool {
                 "https://raw.communitydragon.org/latest/game/assets/characters/gnar/hud/icons2d/";
             const LEE_ART: &str =
                 "https://raw.communitydragon.org/latest/game/assets/characters/leesin/hud/icons2d/";
+            const AATROX_ART: &str =
+                "https://raw.communitydragon.org/latest/game/assets/characters/aatrox/hud/icons2d/";
             origin == LEAGUE_CDN_ORIGIN
+                || matches!(
+                    req.normalized_url.strip_prefix(AATROX_ART),
+                    Some("aatrox_q2.png" | "aatrox_q3.png")
+                )
                 || matches!(
                     req.normalized_url.strip_prefix(LEE_ART),
                     Some("leesinq2.png" | "leesinw2.png" | "leesine2.png")
@@ -1752,10 +1758,11 @@ mod tests {
             live_scope_allows_image(&ProxyRequest { scope: scope.into(), mode: ProxyMode::Fetch, origin, normalized_url })
         };
         for tail in ["leesin/hud/icons2d/leesinq2.png", "leesin/hud/icons2d/leesinw2.png", "leesin/hud/icons2d/leesine2.png",
-                     "gnar/hud/icons2d/gnarbig_q.png", "gnar/hud/icons2d/gnarbig_w.png", "gnar/hud/icons2d/gnarbig_e.png"] {
+                     "gnar/hud/icons2d/gnarbig_q.png", "gnar/hud/icons2d/gnarbig_w.png", "gnar/hud/icons2d/gnarbig_e.png",
+                     "aatrox/hud/icons2d/aatrox_q2.png", "aatrox/hud/icons2d/aatrox_q3.png"] {
             assert!(ok(LEAGUE_OF_LEGENDS_ID, tail) && !ok(OSU_ID, tail));
         }
-        for bad in ["leesin/hud/icons2d/leesinq1.png", "leesin/hud/icons2d/leesine2.png?a", "gnar/hud/icons2d/gnarbig_r.png", "gnar/hud/icons2d/other/gnarbig_e.png"] {
+        for bad in ["aatrox/hud/icons2d/aatrox_q.png", "leesin/hud/icons2d/leesinq1.png", "leesin/hud/icons2d/leesine2.png?a", "gnar/hud/icons2d/gnarbig_r.png", "gnar/hud/icons2d/other/gnarbig_e.png"] {
             assert!(!ok(LEAGUE_OF_LEGENDS_ID, bad));
         }
     }
