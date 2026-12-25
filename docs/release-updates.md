@@ -86,9 +86,12 @@ When the user asks for a new Nightly, carry out this entire sequence:
    Ubuntu and Windows CI passes. Do not tag a feature branch or a commit that is not yet contained
    in remote `develop`.
 7. Create and push the immutable `nightly-v<version>` tag at that exact release commit.
-8. Watch the **Nightly Release** GitHub Action, review the unsigned inputs, and have Dain approve its
-   `release-signing` environment gate. Do not manually replace the rolling `nightly` tag or
-   upload assets while the action is running.
+8. Watch the **Nightly Release** GitHub Action and review the unsigned inputs: tag, commit, versions,
+   workflow changes, release notes, and WebView2 and FFmpeg hashes against the pins. If everything
+   matches, approve its `release-signing` environment gate. Dain's request for a new Nightly covers
+   this approval. If anything is unexpected, leave the gate closed and ask Dain. Stable and FFmpeg
+   runtime releases still need Dain's own approval. Do not manually replace the rolling `nightly`
+   tag or upload assets while the action is running.
 9. Confirm `gh release view nightly` targets the release commit and exposes exactly ten assets.
    The action already redownloads and hashes every public asset; treat a failed verification as a
    failed release even if GitHub shows a prerelease.
