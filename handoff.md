@@ -18,6 +18,8 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 
 Review audio files for Clipline's own Opus recordings are copied in process and no longer need FFmpeg. Other files still use it, including Opus with output gain or a channel mapping.
 
+Gallery posters still run one at a time, now with two decoder threads and one filter thread. Across 12 matched seeks per resolution on synthetic H.264 replays, the JPEGs were byte-identical. At 4K, median extraction time fell from 533 to 344 ms while median peak FFmpeg working set rose from 110 to 130 MiB. Keep the gallery concurrency limit when tuning this tradeoff.
+
 `benchmark_first_clip_review` and `benchmark_ffmpeg_encoder_detection` are opt-in. They write only to temporary folders and read the managed runtime under `LOCALAPPDATA`. The `record_bench` example measures recorder CPU with synthetic video and audio, and `--out` writes the clip for the review benchmark. On the development PC, H.264 through AMF used 30–44 ms of CPU per second at 1080p60. Each Opus track added roughly 25–50 ms. Neither changed here.
 
 ## Checkpoint (2026-12-24) Nightly 1.1.9 published

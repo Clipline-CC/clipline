@@ -241,8 +241,9 @@ fn poster_command(ffmpeg: &Path, clip: &Path, seek_s: f64) -> Command {
         "1",
         "-ss",
         &seek_arg(seek_s),
+        // Decode from the keyframe in parallel, but bound the extra frame buffers at 4K.
         "-threads",
-        "1",
+        "2",
         "-i",
     ])
     .arg(clip)
@@ -707,13 +708,13 @@ mod tests {
     }
 
     #[test]
-    fn slice3_poster_limits_decoder_threads_before_input() {
+    fn poster_bounds_decoder_and_filter_threads_before_input() {
         let command = poster_command(Path::new("ffmpeg.exe"), Path::new("clip.mp4"), 0.0);
         let args: Vec<_> = command.get_args().collect();
         let input = args.iter().position(|arg| *arg == "-i").unwrap();
-        assert!(args[..input]
-            .windows(2)
-            .any(|pair| pair == ["-threads", "1"]));
+        let options = &args[..input];
+        assert!(options.windows(2).any(|pair| pair == ["-threads", "2"]));
+        assert!(options.windows(2).any(|pair| pair == ["-filter_threads", "1"]));
     }
 
     #[test]
