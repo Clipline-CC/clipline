@@ -492,6 +492,7 @@ mod tests {
             let mut encoder = Encoder::new(EncoderConfig::new(48_000, 2)).unwrap();
             let packet = encoder.encode_f32(&vec![0.5; 1920]).unwrap();
             let track = ParsedTrack {
+                loses_opus_config: false,
                 cfg: TrackConfig::Audio(cfg),
                 timescale: 48_000,
                 samples: vec![SampleRecord {

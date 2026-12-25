@@ -196,6 +196,7 @@ pub(crate) fn recover_interrupted_upgrade() -> Result<(), String> {
             && verify_installed_runtime(dir, manifest, digest).is_ok()
     };
     clipline_capture::ffmpeg::publish_when_idle(&|| false, |runs| {
+        let _unpinned = crate::ffmpeg_runtime::pins::suspend();
         recover_swap(&dest, verified, |dir| runs(&dir.join("ffmpeg.exe")))
     })
 }
@@ -348,6 +349,7 @@ pub fn install_managed_runtime_from_archive(
     }
     let dest = managed_root(local_app_data);
     clipline_capture::ffmpeg::publish_when_idle(cancelled, |runs| {
+        let _unpinned = crate::ffmpeg_runtime::pins::suspend();
         before_publish()?;
         let upgrading = verify_installed_runtime(&dest, manifest, manifest_sha256)
             .is_ok_and(|info| info.superseded);

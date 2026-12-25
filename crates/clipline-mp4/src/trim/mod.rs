@@ -25,6 +25,7 @@ pub(crate) use self::parse::parse_track_cfg;
 use self::tables::read_finalized_moov_bytes;
 
 pub use self::files::{
+    extract_audio_tracks_file,
     remux_with_mixed_audio_track_file, remux_with_selected_audio_tracks_file,
     trim_keyframe_aligned_file,
 };

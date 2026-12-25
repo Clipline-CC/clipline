@@ -19,36 +19,6 @@ fn default_upload_status() -> String {
     "not_uploaded".to_string()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn new_and_older_cloud_settings_default_to_unlisted() {
-        assert_eq!(CloudSettings::default().default_visibility, "unlisted");
-        let settings: CloudSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(settings.default_visibility, "unlisted");
-    }
-
-    #[test]
-    fn saved_upload_visibility_survives_normalization() {
-        for visibility in ["private", "public", "unlisted"] {
-            let mut settings: CloudSettings =
-                serde_json::from_value(serde_json::json!({ "default_visibility": visibility }))
-                    .unwrap();
-            settings.normalize();
-            assert_eq!(settings.default_visibility, visibility);
-        }
-    }
-
-    #[test]
-    fn older_upload_records_without_visibility_stay_private() {
-        let record: CloudUploadRecord =
-            serde_json::from_str(r#"{"local_clip_id":"clip","path":"clip.mp4"}"#).unwrap();
-        assert_eq!(record.visibility, "private");
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CloudUploadRecord {
     pub local_clip_id: String,
@@ -276,5 +246,35 @@ fn validate_upload_status(value: &str) -> Result<(), String> {
         | "failed"
         | "retrying" => Ok(()),
         _ => Err("cloud upload status is invalid".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_and_older_cloud_settings_default_to_unlisted() {
+        assert_eq!(CloudSettings::default().default_visibility, "unlisted");
+        let settings: CloudSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.default_visibility, "unlisted");
+    }
+
+    #[test]
+    fn saved_upload_visibility_survives_normalization() {
+        for visibility in ["private", "public", "unlisted"] {
+            let mut settings: CloudSettings =
+                serde_json::from_value(serde_json::json!({ "default_visibility": visibility }))
+                    .unwrap();
+            settings.normalize();
+            assert_eq!(settings.default_visibility, visibility);
+        }
+    }
+
+    #[test]
+    fn older_upload_records_without_visibility_stay_private() {
+        let record: CloudUploadRecord =
+            serde_json::from_str(r#"{"local_clip_id":"clip","path":"clip.mp4"}"#).unwrap();
+        assert_eq!(record.visibility, "private");
     }
 }

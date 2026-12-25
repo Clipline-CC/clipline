@@ -132,10 +132,10 @@ pub(crate) fn sanitize_plugin_data_v1_with_cache(
         })
         .collect();
     for kind in data.kinds.values_mut() {
-        kind.icon_ref = kind.icon_ref.as_deref().and_then(&resolve);
+        kind.icon_ref = kind.icon_ref.as_deref().and_then(resolve);
     }
     for interval in &mut data.intervals {
-        interval.image_ref = interval.image_ref.as_deref().and_then(&resolve);
+        interval.image_ref = interval.image_ref.as_deref().and_then(resolve);
         interval.url = interval
             .url
             .as_deref()
@@ -144,11 +144,11 @@ pub(crate) fn sanitize_plugin_data_v1_with_cache(
     for group in &mut data.metadata_groups {
         match group {
             clipline_events::MetadataGroup::Portrait { image_ref, .. } => {
-                *image_ref = image_ref.as_deref().and_then(&resolve);
+                *image_ref = image_ref.as_deref().and_then(resolve);
             }
             clipline_events::MetadataGroup::IconStrip { items, .. } => {
                 for item in items {
-                    item.icon_ref = item.icon_ref.as_deref().and_then(&resolve);
+                    item.icon_ref = item.icon_ref.as_deref().and_then(resolve);
                 }
             }
             clipline_events::MetadataGroup::Stats { .. }
@@ -156,7 +156,7 @@ pub(crate) fn sanitize_plugin_data_v1_with_cache(
         }
     }
     if let Some(card) = data.card.as_mut() {
-        card.icon_ref = card.icon_ref.as_deref().and_then(&resolve);
+        card.icon_ref = card.icon_ref.as_deref().and_then(resolve);
     }
     data
 }

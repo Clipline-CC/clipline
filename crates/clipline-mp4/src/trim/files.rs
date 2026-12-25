@@ -115,6 +115,40 @@ pub fn remux_with_selected_audio_tracks_file(
     })
 }
 
+/// Write each listed audio track to its own audio-only MP4, keeping packets and
+/// timestamps. The source is parsed once and its video is never read. Fails
+/// before writing if a listed track has Opus settings this writer would lose.
+///
+/// Targets are written in place and are incomplete after an error, so pass
+/// temporary paths and publish them on success.
+pub fn extract_audio_tracks_file(
+    source: &Path,
+    outputs: &[(u32, &Path)],
+) -> Result<(), TrimError> {
+    let mut source_file = File::open(source)?;
+    let movie = parse_movie_reader(&mut source_file)?;
+    let mut tracks = Vec::with_capacity(outputs.len());
+    for (index, target) in outputs {
+        reject_same_file(source, target)?;
+        let selected = selected_audio_index_set(&movie, &[*index])?;
+        let track = selected_audio_tracks(&movie, &selected)[0];
+        if track.loses_opus_config {
+            return Err(TrimError::Unsupported(format!(
+                "audio track {index} uses Opus output gain or channel mapping"
+            )));
+        }
+        tracks.push((track, target));
+    }
+    for (track, target) in tracks {
+        let starts: Vec<u64> = track.samples.iter().map(|sample| sample.start_ticks).collect();
+        let samples: Vec<_> = track.samples.iter().map(SampleRecord::to_source_sample).collect();
+        let mut writer = HybridMp4Writer::new_multi(File::create(target)?, vec![track.cfg.clone()])?;
+        write_timed_source_samples(&mut writer, &mut source_file, &[samples], &[starts])?;
+        writer.finalize()?;
+    }
+    Ok(())
+}
+
 pub fn remux_with_mixed_audio_track_file(
     source: &Path,
     target: &Path,
@@ -391,6 +425,108 @@ mod tests {
     use super::super::parse::parse_movie;
     use super::super::{remux_with_selected_audio_tracks, trim_keyframe_aligned};
     use super::*;
+
+        #[test]
+        fn extracted_audio_tracks_keep_packets_and_gaps() {
+            // Two tracks with different packets; the second starts late and has a gap.
+            let packet = |byte: u8| crate::FragSample { data: vec![byte; 5], duration: 960, is_sync: true };
+            let none: &[crate::FragSample] = &[];
+            let mut writer =
+                HybridMp4Writer::new_multi(std::io::Cursor::new(Vec::new()), tracks_two_audio()).unwrap();
+            writer.write_fragment_multi(&[&video_gop(0), &[packet(1), packet(2)], none]).unwrap();
+            writer.set_track_decode_time(2, 4_800).unwrap();
+            writer.write_fragment_multi(&[&video_gop(10), &[packet(3)], &[packet(9)]]).unwrap();
+            writer.set_track_decode_time(2, 96_000).unwrap();
+            writer.write_fragment_multi(&[&video_gop(20), none, &[packet(8)]]).unwrap();
+            let input = writer.finalize().unwrap().into_inner();
+
+            let dir = std::env::temp_dir().join(format!("clipline-mp4-extract-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let paths = ["source.mp4", "first.mp4", "second.mp4"].map(|name| dir.join(name));
+            std::fs::write(&paths[0], &input).unwrap();
+            let extracted = extract_audio_tracks_file(&paths[0], &[(1, &paths[2]), (0, &paths[1])]);
+            let missing = extract_audio_tracks_file(&paths[0], &[(2, &paths[1])]);
+            let onto_source = extract_audio_tracks_file(&paths[0], &[(0, &paths[0])]);
+            let outputs = [1, 2].map(|n| std::fs::read(&paths[n]).unwrap());
+            let source_after = std::fs::read(&paths[0]).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+
+            extracted.unwrap();
+            assert!(missing.is_err() && onto_source.is_err());
+            assert_eq!(source_after, input);
+            let packets = |bytes: &[u8]| {
+                let movie = parse_movie(bytes).unwrap();
+                assert_eq!(movie.tracks.len(), 1);
+                movie.tracks[0]
+                    .samples
+                    .iter()
+                    .map(|s| {
+                        let sample = s.to_source_sample();
+                        (s.start_ticks, sample.duration, bytes[sample.offset as usize])
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(packets(&outputs[0]), [(0, 960, 1), (960, 960, 2), (1_920, 960, 3)]);
+            assert_eq!(packets(&outputs[1]), [(4_800, 960, 9), (96_000, 960, 8)]);
+        }
+
+        /// Rewrite the last track's `dOps` payload and every box size around it.
+        fn with_last_dops(mut mp4: Vec<u8>, payload: &[u8]) -> Vec<u8> {
+            let name = mp4.windows(4).rposition(|w| w == b"dOps").unwrap();
+            let size = |mp4: &[u8], at: usize| {
+                u32::from_be_bytes(mp4[at..at + 4].try_into().unwrap()) as usize
+            };
+            let end = name - 4 + size(&mp4, name - 4);
+            let grown = payload.len() - (end - name - 4);
+            for fourcc in [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd", b"Opus", b"dOps"] {
+                let at = mp4[..name + 4].windows(4).rposition(|w| w == fourcc).unwrap() - 4;
+                let resized = (size(&mp4, at) + grown) as u32;
+                mp4[at..at + 4].copy_from_slice(&resized.to_be_bytes());
+            }
+            mp4.splice(name + 4..end, payload.iter().copied());
+            mp4
+        }
+
+        #[test]
+        fn extraction_refuses_opus_settings_it_cannot_write_back() {
+            let none: &[crate::FragSample] = &[];
+            let mut tracks = tracks_two_audio();
+            tracks[2] = TrackConfig::Audio(crate::AudioTrackConfig {
+                channels: 6, sample_rate: 48_000, pre_skip: 312,
+            });
+            let fixture = |tracks| {
+                let mut writer =
+                    HybridMp4Writer::new_multi(std::io::Cursor::new(Vec::new()), tracks).unwrap();
+                writer.write_fragment_multi(&[&video_gop(0), &audio_packets(0), &audio_packets(0)]).unwrap();
+                writer.write_fragment_multi(&[&video_gop(10), none, none]).unwrap();
+                writer.finalize().unwrap().into_inner()
+            };
+            let stereo = fixture(tracks_two_audio());
+            // version, channels, pre-skip, input rate, gain, mapping family [, table]
+            let plain = [0, 2, 1, 56, 0, 0, 172, 68, 0, 0, 0];
+            let gain = [0, 2, 1, 56, 0, 0, 187, 128, 0xFD, 0, 0];
+            let surround = [0, 6, 1, 56, 0, 0, 187, 128, 0, 0, 1, 4, 2, 0, 4, 1, 2, 3, 5];
+            let mapped_stereo = [0, 2, 1, 56, 0, 0, 187, 128, 0, 0, 1, 1, 1, 0, 1];
+            let cases = [
+                (with_last_dops(stereo.clone(), &plain), true),
+                (with_last_dops(stereo.clone(), &gain), false),
+                (with_last_dops(stereo, &mapped_stereo), false),
+                (with_last_dops(fixture(tracks), &surround), false),
+            ];
+
+            let dir = clipline_test_utils::TestDir::new("clipline-mp4", "extract-opus-config");
+            let [source, first, second] = ["in.mp4", "0.mp4", "1.mp4"].map(|n| dir.path().join(n));
+            for (n, (mp4, supported)) in cases.iter().enumerate() {
+                std::fs::write(&source, mp4).unwrap();
+                let result = extract_audio_tracks_file(&source, &[(0, &first), (1, &second)]);
+                assert_eq!(result.is_ok(), *supported, "case {n}: {result:?}");
+                assert_eq!(first.exists(), *supported, "case {n} left a partial result");
+                // The other track is unaffected, as are callers that only inspect.
+                extract_audio_tracks_file(&source, &[(0, &first)]).unwrap();
+                assert_eq!(crate::media_track_counts_file(&source).unwrap().audio, 2);
+                std::fs::remove_file(&first).unwrap();
+            }
+        }
 
         #[test]
         fn file_trim_matches_in_memory_trim_output() {

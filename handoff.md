@@ -12,6 +12,16 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2026-12-24) First clip review
+
+[Plan](docs/superpowers/plans/2026-12-24-first-clip-review.md). FFmpeg launches still require a verified runtime, but the files stay open without write or delete sharing for a minute after the last launch, so repeated launches skip the 142 MB hash. Each launch rechecks the folder listing and file identities. `ffmpeg_runtime::pins::suspend()` must be taken inside `publish_when_idle` before renaming the runtime folder. Anything else that needs to replace or delete that folder has to wait out the minute or close Clipline.
+
+Review audio files for Clipline's own Opus recordings are copied in process and no longer need FFmpeg. Other files still use it, including Opus with output gain or a channel mapping.
+
+Gallery posters still run one at a time, now with two decoder threads and one filter thread. Across 12 matched seeks per resolution on synthetic H.264 replays, the JPEGs were byte-identical. At 4K, median extraction time fell from 533 to 344 ms while median peak FFmpeg working set rose from 110 to 130 MiB. Keep the gallery concurrency limit when tuning this tradeoff.
+
+`benchmark_first_clip_review` and `benchmark_ffmpeg_encoder_detection` are opt-in. They write only to temporary folders and read the managed runtime under `LOCALAPPDATA`. The `record_bench` example measures recorder CPU with synthetic video and audio, and `--out` writes the clip for the review benchmark. On the development PC, H.264 through AMF used 30–44 ms of CPU per second at 1080p60. Each Opus track added roughly 25–50 ms. Neither changed here.
+
 ## Checkpoint (2026-12-24) Nightly 1.1.9 published
 
 - [Nightly 1.1.9](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 07:11 UTC. It adds the WebView2-free Electron installer alongside regular and standalone Tauri, plus shared performance improvements (#428). Stable remains at 1.1.2.

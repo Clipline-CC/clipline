@@ -66,6 +66,9 @@ pub(crate) struct TrimSelection {
 
 pub(crate) struct ParsedTrack {
     pub(crate) cfg: TrackConfig,
+    /// `cfg` drops Opus settings that change playback: output gain, a channel
+    /// mapping, or a channel count that disagrees with the sample entry.
+    pub(crate) loses_opus_config: bool,
     pub(crate) timescale: u32,
     pub(crate) samples: Vec<SampleRecord>,
 }

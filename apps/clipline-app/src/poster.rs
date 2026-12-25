@@ -228,13 +228,22 @@ fn poster_command(ffmpeg: &Path, clip: &Path, seek_s: f64) -> Command {
     let mut cmd = Command::new(ffmpeg);
     suppress_console(&mut cmd);
     // Input-side `-ss` is a fast keyframe seek — fine for a thumbnail.
+    // An MP4 declares its streams up front, so skip decoding ahead to probe
+    // them, and one frame does not need a filter thread per CPU core.
     cmd.args([
         "-hide_banner",
         "-nostdin",
+        "-probesize",
+        "32",
+        "-analyzeduration",
+        "0",
+        "-filter_threads",
+        "1",
         "-ss",
         &seek_arg(seek_s),
+        // Decode from the keyframe in parallel, but bound the extra frame buffers at 4K.
         "-threads",
-        "1",
+        "2",
         "-i",
     ])
     .arg(clip)
@@ -292,11 +301,10 @@ pub(crate) fn wait_for_frame_extraction_until(
         .checked_add(timeout)
         .unwrap_or_else(Instant::now);
     loop {
-        match child.try_wait() {
+        // Short waits keep cancellation responsive.
+        match clipline_capture::ffmpeg::wait_for_exit(child, Duration::from_millis(25)) {
             Ok(Some(status)) => return Ok(FrameWait::Exited(status)),
-            Ok(None) if !cancelled() && Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(25));
-            }
+            Ok(None) if !cancelled() && Instant::now() < deadline => {}
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -700,13 +708,13 @@ mod tests {
     }
 
     #[test]
-    fn slice3_poster_limits_decoder_threads_before_input() {
+    fn poster_bounds_decoder_and_filter_threads_before_input() {
         let command = poster_command(Path::new("ffmpeg.exe"), Path::new("clip.mp4"), 0.0);
         let args: Vec<_> = command.get_args().collect();
         let input = args.iter().position(|arg| *arg == "-i").unwrap();
-        assert!(args[..input]
-            .windows(2)
-            .any(|pair| pair == ["-threads", "1"]));
+        let options = &args[..input];
+        assert!(options.windows(2).any(|pair| pair == ["-threads", "2"]));
+        assert!(options.windows(2).any(|pair| pair == ["-filter_threads", "1"]));
     }
 
     #[test]
