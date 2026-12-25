@@ -385,6 +385,73 @@ fn auto_charge_can_cross_a_block_boundary_once() {
 }
 
 #[test]
+fn ahri_w_counts_once_at_activation_whether_the_flames_hit_or_expire() {
+    let (mut ready, mut dark, mut blue) = (rail(57), rail(57), rail(57));
+    paint_slot(&mut ready, 57, 1, [40, 60, 200], None);
+    paint_slot(&mut dark, 57, 1, [20; 3], None);
+    let mut active = dark.clone();
+    paint_border(&mut active, 57, 1, 4);
+    paint_slot(&mut blue, 57, 1, BLUE, None);
+    let keys = [press(0.1, W), press(0.3, W)];
+    for flames in [12, 150] {
+        let phases = [(12, &ready[..]), (8, &dark), (flames, &active), (30, &blue)];
+        assert_eq!(run_phases(Profile::champion("Ahri"), 0, &keys, &phases).casts, [press(0.2, W)], "{flames}");
+    }
+    // Crowd control darkens the icon, but nothing activated.
+    let stunned = [(12, &ready[..]), (60, &dark), (30, &ready)];
+    assert!(run_phases(Profile::champion("Ahri"), 0, &keys, &stunned).casts.is_empty());
+}
+
+#[test]
+fn ahri_r_counts_each_dash_but_not_the_final_cooldown() {
+    let (mut ready, mut dark, mut blue) = (rail(57), rail(57), rail(57));
+    paint_slot(&mut ready, 57, 3, [160, 60, 150], None);
+    paint_slot(&mut dark, 57, 3, [20; 3], None);
+    paint_border(&mut dark, 57, 3, 4);
+    paint_slot(&mut blue, 57, 3, BLUE, None);
+    let mut open = ready.clone();
+    paint_border(&mut open, 57, 3, 4);
+    // The second dash is buffered and fires three frames after the lockout ends.
+    let keys = [press(0.1, R), press(1.1, R), press(2.6, R), press(3.6, R)];
+    let phases = [(12, &ready[..]), (60, &dark), (3, &open), (60, &dark), (24, &open), (60, &dark), (30, &blue)];
+    let casts = run_phases(Profile::champion("Ahri"), 0, &keys, &phases).casts;
+    assert_eq!(casts, [press(0.2, R), press(1.25, R), press(2.65, R)]);
+}
+
+#[test]
+fn e_flash_and_flash_e_keep_their_press_order() {
+    let run = |keys: &[LeagueInput], block, scores: &[(usize, usize, usize)]| run_scores(Profile::default(), block, keys, scores);
+    // E is pressed first, then Flash goes off during its cast time.
+    let casts = run(&[press(0.1, E), press(0.3, F)], 0, &[(5, 20, 80), (2, 25, 80)]);
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [E, F]);
+    assert!(casts[0].t_s < casts[1].t_s);
+    let casts = run(&[press(0.3, F), press(0.32, E)], 0, &[(5, 20, 80), (2, 38, 80)]);
+    assert_eq!(casts, [press(20.0 / 60.0, F), press(38.0 / 60.0, E)]);
+    // An E that finished before the Flash does not move.
+    let casts = run(&[press(0.1, E), press(0.5, F)], 0, &[(2, 20, 80), (5, 32, 80)]);
+    assert_eq!(casts, [press(20.0 / 60.0, E), press(32.0 / 60.0, F)]);
+}
+
+#[test]
+fn e_flash_across_an_analysis_boundary_is_counted_once_and_in_order() {
+    let keys = [press(11.8, E), press(11.93, F)];
+    // Flash lands at 11.95 and E's cooldown at 12.1. Block 1 starts reading at 11.0.
+    let first = {
+        let mut d = Detector::new(0, &keys, Profile::default());
+        let rgb = rail(57);
+        for f in 0..742 {
+            let mut s = [0; SLOTS];
+            if f >= 717 { s[5] = 80; }
+            if f >= 726 { s[2] = 80; }
+            d.step(f, Some(Layout::from_top(57)), s, &rgb);
+        }
+        d.finish().casts
+    };
+    assert_eq!(first.iter().map(|c| c.action).collect::<Vec<_>>(), [E, F]);
+    assert!(run_scores(Profile::default(), 1, &keys, &[(5, 57, 200), (2, 66, 200)]).is_empty());
+}
+
+#[test]
 fn duration_and_standard_can_share_a_frame_without_double_counting() {
     let profile = Profile([Duration, Standard, Duration, Standard]);
     let ready = rail(57);

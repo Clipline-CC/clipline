@@ -458,6 +458,8 @@ pub(crate) struct Detector<'a> {
     flash_input: [Option<&'a LeagueInput>; 4],
     latest: [Option<&'a LeagueInput>; SLOTS],
     used: [bool; SLOTS],
+    /// Press and cast times of the last D and F, including those outside the block.
+    summoners: [Option<(f64, f64)>; 2],
     result: Analysis,
 }
 
@@ -468,7 +470,7 @@ impl<'a> Detector<'a> {
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
             t: Trackers::default(), recasts: Default::default(), last_release_edge: [None; 4],
-            flash_input: [None; 4], latest: [None; SLOTS], used, result: Analysis::default(),
+            flash_input: [None; 4], latest: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
         }
     }
 
@@ -543,6 +545,25 @@ impl<'a> Detector<'a> {
                 if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
                 continue;
             }
+            if rule == Rule::DarkActivation {
+                // Ahri W starts its cooldown when the flames hit or expire, and R
+                // after its last dash or timeout. Neither says when it was cast.
+                let dark = l.dark_percent(rgb, i) >= 40;
+                let spell = &mut self.t.spells[i];
+                if spell.windup.edge_after(i, if dark { 100 } else { 0 }, 2) {
+                    spell.delayed = self.latest[i].filter(|p| time - p.t_s <= rule.lookback(i))
+                        .map(|p| LeagueInput { t_s: time, ..p.clone() });
+                }
+                // Crowd control darkens icons too, without the border.
+                let active = spell.delayed.is_some() && l.gold_sides(rgb, i).into_iter().any(|n| n >= 3);
+                if let Some(c) = spell.delayed.take_if(|c| active || time - c.t_s > rule.confirm_frames() as f64 / FPS as f64) {
+                    if active {
+                        self.latest[i] = None;
+                        if self.in_block(c.t_s) { self.result.casts.push(c); }
+                    }
+                }
+                continue;
+            }
             if rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
@@ -595,7 +616,17 @@ impl<'a> Detector<'a> {
                 let Some(inp) = candidate else { continue };
                 (inp, inp.action, false)
             };
-            if time - input.t_s > self.profile.lookback(Some(input.action)) || !self.in_block(time) { continue; }
+            if time - input.t_s > self.profile.lookback(Some(input.action)) { continue; }
+            if matches!(i, 4 | 5) { self.summoners[i - 4] = Some((input.t_s, time)); }
+            // Cooldown starts after the cast time, but Flash is instant. Put E-Flash
+            // just before the Flash so it doesn't read as Flash-E.
+            let time = if i < 4 && rule.starts_on_press() {
+                self.summoners.iter().flatten()
+                    .filter(|&&(pressed, cast)| pressed > input.t_s && cast <= time)
+                    .map(|&(_, cast)| cast - 1.0 / FPS as f64)
+                    .fold(time, f64::min)
+            } else { time };
+            if !self.in_block(time) { continue; }
             let action = match rule {
                 Rule::Mega => l.gnar_action(rgb, action),
                 Rule::DarkinBlade => self.t.blade.unwrap_or(action),

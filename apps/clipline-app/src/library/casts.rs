@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError};
-// HUD continuity and summoner timer detection affect every champion.
-const VERSION: u32 = 3;
+
+// HUD continuity, summoner timers and E-Flash order affect every champion.
+const VERSION: u32 = 4;
 const CACHE_BLOCKS: usize = 64;
 
 pub(crate) type ComboBlocks = BTreeMap<u32, Analysis>;

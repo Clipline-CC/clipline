@@ -18,6 +18,7 @@ pub(super) enum Rule {
     Delayed,
     ShieldDelay,
     Transformation,
+    DarkActivation,
     Release3,
     Release4,
     Release4250ms,
@@ -42,6 +43,12 @@ impl Rule {
         matches!(self, Self::Standard | Self::Buffered | Self::Windup | Self::Aim | Self::DarkinBlade)
     }
 
+    /// A press before a summoner spell started this cast first. Buffered and
+    /// aimed spells can start later, so their press order proves nothing.
+    pub(super) fn starts_on_press(self) -> bool {
+        matches!(self, Self::Standard | Self::DarkinBlade)
+    }
+
     /// Upper bound on the physical hold. The HUD must still confirm release.
     pub(super) fn release_limit(self) -> Option<f64> {
         match self {
@@ -57,6 +64,8 @@ impl Rule {
     pub(super) fn confirm_frames(self) -> usize {
         match self {
             Self::ShieldDelay => 3 * FPS,
+            // Ahri's gold border trails the dark icon by up to 8 frames.
+            Self::DarkActivation => FPS / 5,
             Self::Delayed | Self::BuffDelay | Self::FadeDelay | Self::HealDelay => FPS * 3 / 2,
             _ => 0,
         }
