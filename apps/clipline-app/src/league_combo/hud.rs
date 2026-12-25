@@ -133,19 +133,27 @@ impl Layout {
 
     /// Stage of Aatrox Q shown on an icon that is off cooldown. Both recasts
     /// have a gold border, and the last one also has a "2" in the corner.
-    fn blade_stage(self, rgb: &[u8], prior: LeagueAction) -> LeagueAction {
+    /// `prior` is the stage and the last frame with gold on the left side.
+    fn blade_stage(self, rgb: &[u8], frame: usize, prior: Option<(LeagueAction, usize)>) -> Option<(LeagueAction, usize)> {
         use LeagueAction::*;
-        // The border drains clockwise from the top, so the left side lasts longest.
-        if self.gold_sides(rgb, 0)[2] < 4 { return Q; }
+        // The border drains clockwise from the top center: up the left side, then
+        // along the top left corner. Level-up arrows also put gold at the top, so
+        // the top only extends a known recast, for about a quarter of its 4s window.
+        let [top, _, left, _] = self.gold_sides(rgb, 0);
+        if left < 4 {
+            let (stage, seen) = prior?;
+            if left > 0 { return Some((stage, frame)); }
+            return (top > 0 && frame - seen <= FPS * 5 / 4).then_some((stage, seen));
+        }
         let (_, white, area) = self.icon_color(rgb, 0);
         // The ready flash whitens the corner too. Keep the stage seen before it.
-        if white * 3 >= area { return if prior == Q { RecastQ } else { prior }; }
+        if white * 3 >= area { return Some((prior.map_or(RecastQ, |p| p.0), frame)); }
         let mut badge = 0;
         let corner = self.scan_box(rgb, -61, 28, 2, |_, _, [r, g, b]| {
             let low = r.min(g).min(b);
             badge += usize::from(low > 110 && r.max(g).max(b) - low < 50);
         });
-        if badge * 8 >= corner { FinalQ } else { RecastQ }
+        Some((if badge * 8 >= corner { FinalQ } else { RecastQ }, frame))
     }
 
     fn dark_percent(self, rgb: &[u8], i: usize) -> usize {
@@ -391,7 +399,8 @@ struct Trackers {
     spells: [Spell; 4],
     lee: LeeStages,
     form: Form,
-    blade: Option<LeagueAction>,
+    /// Aatrox recast on the icon and the last frame its left border was gold.
+    blade: Option<(LeagueAction, usize)>,
 }
 
 #[derive(Default)]
@@ -517,7 +526,7 @@ impl<'a> Detector<'a> {
                     self.flash_input[i] = self.latest[i];
                 }
                 if rule == Rule::DarkinBlade && scores[i] < 36 && flash.paused.is_none() {
-                    self.t.blade = Some(l.blade_stage(rgb, self.t.blade.unwrap_or(LeagueAction::Q)));
+                    self.t.blade = l.blade_stage(rgb, frame, self.t.blade);
                 }
             } else if rule == Rule::LeeRecast {
                 *stage = self.t.lee.observe(i, frame, l, rgb, scores[i]).map(|a| (a, self.latest[i].take()));
@@ -626,12 +635,12 @@ impl<'a> Detector<'a> {
                     .map(|&(_, cast)| cast - 1.0 / FPS as f64)
                     .fold(time, f64::min)
             } else { time };
-            if !self.in_block(time) { continue; }
             let action = match rule {
                 Rule::Mega => l.gnar_action(rgb, action),
-                Rule::DarkinBlade => self.t.blade.unwrap_or(action),
+                Rule::DarkinBlade => self.t.blade.take().map_or(action, |b| b.0),
                 _ => action,
             };
+            if !self.in_block(time) { continue; }
             let cast = LeagueInput { t_s: time, action, ..input.clone() };
             // Death can leave two green health frames after mana vanishes. Require
             // one more armed or cooldown frame, keeping the original arming time.

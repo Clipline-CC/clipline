@@ -22,6 +22,7 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 ## Checkpoint (2026-12-24) Aatrox Q stages
 
 - The combo strip and burn-in show separate art for Aatrox Q1, Q2 and Q3. The `DarkinBlade` rule reads the gold recast border and the `2` badge while Q is off cooldown. Cast times are unchanged.
+- The gold border drains up the left side, then along the top left corner. The stage holds until both are gone, so a late recast keeps its icon. Level-up arrows also put gold at the top, so the top alone never starts a recast.
 - Saved casts store an optional `variant` index into `Profile::alternates`. Only Aatrox clips offer **Update combos**, because only their rules key changed.
 - Checked against the one local Aatrox recording, a Practice Tool session. All 28 casts kept their times and all 13 Q stages matched the HUD. Other HUD scales are only covered by synthetic frames at the default scale.
 

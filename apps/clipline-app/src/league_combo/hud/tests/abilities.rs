@@ -663,14 +663,26 @@ fn aatrox_q_stages_follow_the_border_and_badge_through_a_ready_flash() {
     let l = Layout::from_top(57);
     let e = l.scaled(10) as usize;
     for row in y - 7..=y + 7 { late[(row * WIDTH + x - e) * 3..][..3].copy_from_slice(&GOLD); }
+    // Then the left side drains upward, and the top left corner goes last.
+    // Level-up arrows can leave the same gold at the top of a plain Q1.
+    let (mut sliver, mut corner) = (first.clone(), first.clone());
+    for row in y - 7..=y - 5 { sliver[(row * WIDTH + x - e) * 3..][..3].copy_from_slice(&GOLD); }
+    for col in x - 7..=x { corner[((y - e) * WIDTH + col) * 3..][..3].copy_from_slice(&GOLD); }
+    assert!((1..4).contains(&l.gold_sides(&sliver, 0)[2]));
+    let [top, _, left, _] = l.gold_sides(&corner, 0);
+    assert!(top > 0 && left == 0);
 
-    let keys = [0.35, 1.05, 1.75, 2.45, 3.15].map(|t| press(t, Q));
+    let keys = [0.35, 1.05, 1.75, 2.45, 3.15, 4.1, 4.8, 7.15].map(|t| press(t, Q));
     let phases = [
         (24, &first[..]), (18, &blue), (20, &second), (4, &flash2), (18, &blue),
         (20, &third), (4, &flash3), (18, &blue), (24, &first), (18, &blue), (24, &late), (18, &blue),
+        // A last-moment Q3, then a Q1 under the arrows.
+        (20, &third), (10, &sliver), (10, &corner), (18, &blue), (24, &corner), (18, &blue),
+        // A Q2 that expires unused, then a Q1 under the arrows.
+        (20, &second), (80, &blue), (24, &corner), (18, &blue),
     ];
     let actions: Vec<_> = run_phases(profile, 0, &keys, &phases).casts.iter().map(|c| c.action).collect();
-    assert_eq!(actions, [Q, RecastQ, FinalQ, Q, RecastQ]);
+    assert_eq!(actions, [Q, RecastQ, FinalQ, Q, RecastQ, FinalQ, Q, Q]);
     // Other champions keep one Q tile even if their icon has a gold border.
     assert!(run_phases(Profile::default(), 0, &keys, &phases).casts.iter().all(|c| c.action == Q));
 }
