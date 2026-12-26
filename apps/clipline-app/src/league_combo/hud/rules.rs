@@ -216,7 +216,7 @@ impl Profile {
     pub(crate) fn confirm_frames(self, action: LeagueAction) -> usize {
         slot(action).filter(|&i| i < 4).map_or(0, |i| {
             let rule = self.rule(i);
-            if rule.tracks_flash() { super::flash::MAX_GAP } else { rule.confirm_frames() }
+            if rule.tracks_flash() { super::flash::MAX_GAP } else { rule.confirm_frames().max(super::ONSET_FRAMES.into()) }
         })
     }
 
