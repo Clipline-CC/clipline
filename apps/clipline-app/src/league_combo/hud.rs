@@ -768,9 +768,9 @@ impl<'a> Detector<'a> {
                 self.weapons.onslaught(l, rgb, score, frame_time, self.taps(i))
             } else if rule.dims() {
                 if self.channel.active(i) { self.t.signals[i] = Signal::default(); }
-                // The border can already have counted the press that Gwen W kept.
-                let taps = self.taps(i);
-                channels[i].filter(|(p, _)| rule == Rule::Channel || taps.contains(&Some(p))).or(bordered)
+                // A press that Gwen W's border counted isn't the channel's too.
+                if bordered.is_some() { self.channel.forget(i); }
+                channels[i].or(bordered)
             } else if rule == Rule::Storm {
                 bordered
             } else if rule == Rule::Rappel {
@@ -815,7 +815,7 @@ impl<'a> Detector<'a> {
                 self.result.casts.extend(cast);
                 continue;
             }
-            let resuming = i < 4 && self.t.spells[i].flash.paused.is_some();
+            let resuming = mark.is_none() && i < 4 && self.t.spells[i].flash.paused.is_some();
             let time = if resuming {
                 let Some(at) = self.t.spells[i].flash.confirmation_frame(frame) else { continue };
                 seek + at.saturating_sub(1) as f64 / FPS as f64
@@ -875,20 +875,21 @@ impl<'a> Detector<'a> {
                     }
                     continue;
                 }
+                // Two quick taps fire Janna Q before its border can show.
+                let (taps, shown) = (self.taps(i), i < 4 && self.gold_seen[i].is_some_and(|at| time - at <= 4.0));
+                let first_tap = |second: Option<&LeagueInput>| second.filter(|_| rule == Rule::Storm && !shown)
+                    .and_then(|second| taps.into_iter().flatten().find(|p| p.t_s < second.t_s && time - p.t_s <= 0.6));
                 // A steady cooldown settles the press. A flash after it isn't another cast.
                 let slow = self.rearm.get_mut(i).and_then(|rearm| rearm.cast.take());
                 let candidate = if resuming {
                     let frozen = self.flash_input[i].take();
+                    opener = first_tap(frozen);
                     if self.latest[i] == frozen { self.latest[i] = None; }
                     frozen
                 } else if rule == Rule::Transformation { self.latest[i].take() } else {
                     // A tap after the cooldown appeared didn't cause it.
                     let first = self.onset_input[i].take().or(slow.map(|(press, _)| press));
-                    // Two quick taps fire Janna Q before its border can show.
-                    let shown = || self.gold_seen[i].is_some_and(|at| time - at <= 4.0);
-                    if let Some(second) = first.filter(|_| rule == Rule::Storm && !shown()) {
-                        opener = self.taps(i).into_iter().flatten().find(|p| p.t_s < second.t_s && time - p.t_s <= 0.6);
-                    }
+                    opener = first_tap(first);
                     if let Some(press) = first { self.claim(i, press); }
                     first
                 };
@@ -919,10 +920,10 @@ impl<'a> Detector<'a> {
             self.result.casts.extend(opener.map(|p| LeagueInput { t_s: time - 1.0 / FPS as f64, ..p.clone() }));
             if rule == Rule::Form {
                 self.form_changed = Some(self.began[3]);
-                // Those that were quicker to confirm are already in.
+                // Those that were quicker to confirm are already in, maybe moved before a Flash.
                 for j in (0..3).filter(|&j| self.began[j].abs_diff(self.began[3]) <= 1) {
                     let Some((_, cast)) = self.started[j] else { continue };
-                    self.result.casts.retain(|c| slot(c.action) != Some(j) || c.t_s != cast || (c.t_s - time).abs() > 0.05);
+                    self.result.casts.retain(|c| slot(c.action) != Some(j) || c.t_s != cast || (c.t_s - time).abs() > 0.6);
                 }
             }
             // Channel confirms late, so a long cast this one followed can already be in.
@@ -970,6 +971,7 @@ impl<'a> Detector<'a> {
         let block = frame(self.start)..frame(self.start + f64::from(BLOCK));
         self.result.casts.retain(|c| block.contains(&frame(c.t_s)));
         self.result.casts.sort_by(|a, b| a.t_s.total_cmp(&b.t_s).then_with(|| (b.action == LeagueAction::MegaW).cmp(&(a.action == LeagueAction::MegaW))));
+        for cast in &mut self.result.casts { cast.t_s = frame(cast.t_s) / FPS as f64; }
         self.result
     }
 }
