@@ -1,4 +1,4 @@
-//! Lux E. The first cast only flashes a ready icon white, sometimes after a
+//! Lux E and Quinn R. The first cast only flashes a ready icon white, sometimes after a
 //! frame or two of blue. The cooldown starts with the second cast or at the end.
 use super::{Layout, Taps};
 use clipline_events::LeagueInput;
@@ -10,7 +10,7 @@ const RISE: u8 = 7;
 /// Longest blue before the flash, in frames.
 pub(super) const LEAD_IN: u8 = 4;
 /// Red, green and blue of an icon that isn't cooling down add up to more.
-const BRIGHT: i32 = 330;
+const BRIGHT: i32 = 270;
 
 #[derive(Default)]
 pub(super) struct Blink {
@@ -35,7 +35,7 @@ impl Blink {
         self.since_ready = if self.settled >= SETTLED { Some(0) } else { self.since_ready.map(|n| n.saturating_add(1)) };
         let was_blue = self.blue > 0;
         self.blue = if score >= 36 { self.blue.saturating_add(1) } else { 0 };
-        let flash = white * 10 >= area * 7 || was_blue && score < 28 && light >= BRIGHT;
+        let flash = white * 10 >= area * 6 || was_blue && score < 28 && light >= BRIGHT;
         if !flash || self.settled >= SETTLED { return None; }
         // The flash after a cooldown comes from a dark icon.
         self.since_ready.take_if(|n| *n > 0).filter(|&n| n <= RISE)?;
