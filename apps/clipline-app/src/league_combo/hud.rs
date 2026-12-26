@@ -294,7 +294,9 @@ impl Layout {
         // Ultimates have a bigger icon but the same digits, such as 1:10.
         // A cost such as 200 covers more of it, but leaves the left corners.
         if (index == 3 && digits * 25 >= area
-                && (blue * 20 >= area * 7 || (blue * 4 >= area && corner_blue * 20 >= corners * 11)))
+                && (blue * 20 >= area * 7 || (blue * 4 >= area && corner_blue * 20 >= corners * 11)
+                    // Compression can leave the rest of a 2:00 icon a paler blue.
+                    || (blue * 6 >= area && digits * 12 >= area && bluish * 5 >= area * 2)))
             || (index >= 4 && blue * 5 >= area && digits * 30 >= area) { return 100; }
         // A blurry 5:00 can hide more, but then the whole icon has turned bluish.
         if matches!(index, 4 | 5) && blue * 12 >= area && digits * 45 >= area && bluish * 5 >= area * 2 { return 100; }

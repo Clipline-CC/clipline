@@ -34,11 +34,11 @@ fn only_digit_changed(now: &Look, before: &Look) -> bool {
 impl<'a> Charges<'a> {
     /// Returns a confirmed cast and its time. `now` is the time of this frame.
     pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, taps: super::Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
-        // Evelynn Q locks her pink icon for 0.5s, with a fading blue tint.
+        // Evelynn Q locks her pink icon, and Gangplank E his brown one, for 0.5s, with a fading blue tint.
         let color = l.icon_color(rgb, i).0;
         let ([r, _, _], [was_red, was_green, _]) = (color, self.colors[0]);
         let locked = |[r, g, b]: [i32; 3]| g >= r + 25 && b >= r + 45;
-        let started = was_red >= was_green + 40 && was_red >= r + 60 && locked(color) && !locked(self.colors[2]);
+        let started = was_red >= was_green + 15 && was_red >= r + 60 && locked(color) && !locked(self.colors[2]);
         self.colors = [self.colors[1], self.colors[2], color];
         if started {
             self.changed = None;
