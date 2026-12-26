@@ -36,6 +36,8 @@ pub(super) enum Rule {
     Boomerang,
     Camouflage,
     Swing,
+    WeaponShot,
+    WeaponSwap,
     BuffDelay,
     FadeDelay,
     HealDelay,
@@ -82,6 +84,8 @@ impl Rule {
             Self::Boomerang | Self::Swing => 2,
             // Akshan W shows its gold border up to 0.3s after the first flash.
             Self::Camouflage | Self::Rearm => FPS * 3 / 5,
+            Self::WeaponSwap => 6,
+            Self::WeaponShot => super::weapons::ONSLAUGHT,
             Self::Delayed | Self::BuffDelay | Self::FadeDelay | Self::HealDelay | Self::MarkDash => FPS * 3 / 2,
             _ => 0,
         }
@@ -92,7 +96,9 @@ impl Rule {
             Self::LeeRecast if i == 2 => 0.65,
             Self::Windup | Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
-            Self::Buffered | Self::Queued | Self::MarkDash | Self::Camouflage => 0.85,
+            Self::Buffered | Self::Queued | Self::MarkDash | Self::Camouflage | Self::WeaponShot => 0.85,
+            // W waits for Onslaught to end.
+            Self::WeaponSwap => 2.0,
             Self::Aim => 3.0,
             Self::AutoCharge2 => 2.75,
             _ => 0.5,
@@ -150,6 +156,8 @@ fn parse(csv: &str) -> Result<Roster, String> {
                 || (*rule == Rule::Boomerang && (i != 0 || name != "akshan"))
                 || (*rule == Rule::Camouflage && (i != 1 || name != "akshan"))
                 || (*rule == Rule::Swing && (i != 2 || name != "akshan"))
+                || (*rule == Rule::WeaponSwap && (i != 1 || name != "aphelios"))
+                || (*rule == Rule::WeaponShot && (i != 0 || name != "aphelios"))
             {
                 return Err(format!("Unsupported alternate artwork in {line}"));
             }
@@ -233,7 +241,7 @@ impl Profile {
                 Rule::LeeRecast => 4,
                 Rule::AutoCharge2 => 3,
                 Rule::Swing => 4,
-                Rule::Camouflage => 2,
+                Rule::Camouflage | Rule::WeaponShot => 2,
                 _ => r.recast().map_or(1, |window| window.preroll),
             })
             .max()

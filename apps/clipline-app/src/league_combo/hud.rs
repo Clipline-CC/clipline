@@ -26,6 +26,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
 mod rules;
 mod charge;
 mod mark;
+mod weapons;
 mod akshan;
 mod rearm;
 mod recast;
@@ -36,10 +37,22 @@ use rules::Rule;
 const SPELLS: [LeagueAction; 4] = [LeagueAction::Q, LeagueAction::W, LeagueAction::E, LeagueAction::R];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Layout { span: i32 }
+struct Layout {
+    span: i32,
+    /// Aphelios has his own ability bar.
+    weapons: bool,
+}
 
 impl Layout {
-    fn from_top(top: i32) -> Self { Self { span: HEIGHT as i32 - top } }
+    fn from_top(top: i32) -> Self { Self { span: HEIGHT as i32 - top, weapons: false } }
+    fn icon(self, i: usize) -> (i32, i32) {
+        match i {
+            0 if self.weapons => (-61, 35),
+            1 if self.weapons => (-36, 35),
+            3 if self.weapons => (-2, 35),
+            _ => CENTERS[i],
+        }
+    }
     fn scaled(self, n: i32) -> i32 { (n * self.span + 25).div_euclid(51) }
     fn center(self, x: i32, y: i32) -> (usize, usize) {
         ((WIDTH as i32 / 2 + self.scaled(x)) as usize, (HEIGHT as i32 - self.scaled(y)) as usize)
@@ -120,7 +133,7 @@ impl Layout {
 
     /// Gold samples out of seven along the top, bottom, left and right borders.
     fn gold_sides(self, rgb: &[u8], index: usize) -> [i32; 4] {
-        let (dx, dy) = CENTERS[index];
+        let (dx, dy) = self.icon(index);
         let ((x, y), near, far, mut hits) = (self.center(dx, dy), self.scaled(8) as usize, self.scaled(11) as usize, [0; 4]);
         for off in (-6..=6).step_by(2) {
             let ((col, row), mut found) = (self.center(dx + off, dy - off), [false; 4]);
@@ -162,7 +175,8 @@ impl Layout {
 
     fn dark_percent(self, rgb: &[u8], i: usize) -> usize {
         let (mut dark, mut teal, mut blue) = (0, 0, 0);
-        let area = self.scan_box(rgb, CENTERS[i].0, CENTERS[i].1, 7, |_, _, [r, g, b]| {
+        let (x, y) = self.icon(i);
+        let area = self.scan_box(rgb, x, y, 7, |_, _, [r, g, b]| {
             dark += usize::from(r < 40 && g < 55 && b < 62);
             teal += usize::from(g > r + 38 && b > r + 32 && g > 75);
             blue += usize::from(cooldown_blue(r, g, b));
@@ -183,7 +197,8 @@ impl Layout {
     fn quill(self, rgb: &[u8], i: usize, blue: u8) -> (u8, bool) {
         if blue >= 55 { return (100, true); }
         let (mut orange, mut gray, mut light) = (0, 0, 0);
-        let area = self.scan_box(rgb, CENTERS[i].0, CENTERS[i].1, 7, |_, _, [r, g, b]| {
+        let (x, y) = self.icon(i);
+        let area = self.scan_box(rgb, x, y, 7, |_, _, [r, g, b]| {
             let low = r.min(g).min(b);
             let chroma = r.max(g).max(b) - low;
             orange += usize::from(r > g + 20 && g > b + 30);
@@ -195,13 +210,14 @@ impl Layout {
 
     fn green_icon(self, rgb: &[u8], i: usize) -> bool {
         let mut green = 0;
-        let area = self.scan_box(rgb, CENTERS[i].0, CENTERS[i].1, 7, |_, _, [r, g, b]| green += usize::from(g > 95 && g > r + 15 && g > b + 30));
+        let (x, y) = self.icon(i);
+        let area = self.scan_box(rgb, x, y, 7, |_, _, [r, g, b]| green += usize::from(g > 95 && g > r + 15 && g > b + 30));
         green * 3 >= area
     }
 
     fn icon_color(self, rgb: &[u8], i: usize) -> ([i32; 3], i32, i32) {
         let (mut r, mut g, mut b, mut white) = (0, 0, 0, 0);
-        let (dx, dy) = CENTERS[i];
+        let (dx, dy) = self.icon(i);
         let area = self.scan_box(rgb, dx, dy, 7, |_, _, [red, green, blue]| {
             r += red;
             g += green;
@@ -242,18 +258,19 @@ impl Layout {
         if rule == Rule::Duration {
             return if self.control_border(rgb, index) { 100 } else { 0 };
         }
-        let (dx, dy) = CENTERS[index];
+        let (dx, dy) = self.icon(index);
         let ((x, y), r_units) = (self.center(dx, dy), match index { 0..=3 => 7, 4..=5 => 6, _ => 5 });
         let r = self.scaled(r_units) as usize;
         let ((tx, ty), clone) = ((3 * r / 4, r / 2), rule == Rule::Purple);
         let (mut purple, mut blue, mut t_blue, mut digits) = (0, 0, 0, 0);
         // The left corners, clear of the timer, cost and charge digits. The
         // cooldown sweep reaches them last.
-        let (mut corners, mut corner_blue) = (0, 0);
+        let (mut corners, mut corner_blue, mut bluish) = (0, 0, 0);
         let area = self.scan_box(rgb, dx, dy, r_units, |col, row, [r, g, b]| {
             if clone { purple += usize::from(r > g + 35 && b > g + 55 && b > 105); return; }
             let corner = usize::from(col + ty <= x && row.abs_diff(y) > ty);
             corners += corner;
+            bluish += usize::from(r < 90 && b >= r + 45 && b >= g + 15);
             if cooldown_blue(r, g, b) { blue += 1; corner_blue += corner; t_blue += usize::from(row.abs_diff(y) <= ty && col.abs_diff(x) <= tx); }
             else if matches!(index, 3..=5) && row.abs_diff(y) <= ty {
                 let low = r.min(g).min(b);
@@ -268,6 +285,11 @@ impl Layout {
         if (index == 3 && digits * 25 >= area
                 && (blue * 20 >= area * 7 || (blue * 10 >= area * 3 && corner_blue * 20 >= corners * 13)))
             || (index >= 4 && blue * 5 >= area && digits * 30 >= area) { return 100; }
+        // A blurry 5:00 can hide more, but then the whole icon has turned bluish.
+        if matches!(index, 4 | 5) && blue * 20 >= area * 3 && digits * 45 >= area && bluish * 5 >= area * 2 { return 100; }
+        // The curved frames of Aphelios's Q and R cover some of the blue.
+        if self.weapons && corner_blue * 2 >= corners
+            && ((index == 0 && blue * 10 >= area * 3) || (index == 3 && blue * 5 >= area && digits * 25 >= area)) { return 100; }
         let mut full = 100 * blue / area;
         // Charge and cost digits together can hold a full cooldown at 52.
         if index < 3 && full >= 45 && corner_blue * 5 >= corners * 4 { full = full.max(60); }
@@ -502,6 +524,7 @@ pub(crate) struct Detector<'a> {
     recasts: [recast::Stage; 4],
     mark: mark::MarkDash<'a>,
     akshan: akshan::Akshan<'a>,
+    weapons: weapons::Weapons<'a>,
     rearm: [rearm::Rearm<'a>; 4],
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
@@ -520,14 +543,15 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), rearm: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
         }
     }
 
     pub fn observe(&mut self, rgb: &[u8]) {
         let layout = if self.frame.is_multiple_of(15) || self.layout.is_none() || self.missed_frames > 0 {
-            let found = Layout::find(rgb, self.layout.filter(|_| self.t.spells.iter().any(|s| s.delayed.is_some())));
+            let found = if self.profile.0.contains(&Rule::WeaponSwap) { Layout::find_weapons(rgb) }
+                else { Layout::find(rgb, self.layout.filter(|_| self.t.spells.iter().any(|s| s.delayed.is_some()))) };
             // Effects can hide the top rail mid-cast. Recheck every frame during
             // a short gap and never establish a new layout from dividers alone.
             self.missed_frames = if found.is_some() { 0 } else { self.missed_frames + 1 };
@@ -581,6 +605,8 @@ impl<'a> Detector<'a> {
         }
         self.collect_inputs(frame_time);
         let swap = self.profile.0.contains(&Rule::Transformation) && self.t.form.observe(l, rgb);
+        let weapon = if l.weapons { self.weapons.observe(l, rgb, frame_time) } else { None };
+        if self.weapons.hides_cooldown() { self.t.signals[0] = Signal::default(); }
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] { continue; }
             let rule = self.profile.rule(i);
@@ -621,10 +647,16 @@ impl<'a> Detector<'a> {
             } else if matches!(rule, Rule::Boomerang | Rule::Camouflage | Rule::Swing) {
                 let Some(cast) = self.akshan.observe(l, rgb, i, score, frame_time, self.latest[i]) else { continue };
                 Some(cast)
+            } else if rule == Rule::WeaponSwap {
+                // The orb also changes by itself when a weapon runs out.
+                let Some(cast) = weapon.and_then(|at| Some((self.latest[i].take_if(|p| at - p.t_s >= 0.03)?, at))) else { continue };
+                Some(cast)
+            } else if rule == Rule::WeaponShot {
+                self.weapons.onslaught(l, rgb, score, frame_time, &mut self.latest[i])
             } else if rule == Rule::Rearm {
                 self.rearm[i].observe(l, rgb, i, score, frame_time, &mut self.latest[i])
             } else { None };
-            if mark.is_none() && rule != Rule::Rearm && rule.confirm_frames() > 0 {
+            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::WeaponShot) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {

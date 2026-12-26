@@ -885,6 +885,39 @@ fn annie_r_counts_the_summon_once_and_ignores_orders_to_tibbers() {
     }
 }
 
+/// Aphelios's bar with the given orb and Q colors.
+fn weapon_bar(orb: [u8; 3], q: [u8; 3]) -> Vec<u8> {
+    let (mut rgb, l) = (vec![120; FRAME_BYTES], Layout::from_top(57));
+    rgb[59 * WIDTH * 3..60 * WIDTH * 3].as_chunks_mut::<3>().0.fill([60, 85, 107]);
+    rgb[60 * WIDTH * 3..].as_chunks_mut::<3>().0.fill([13, 25, 47]);
+    for (dx, color) in [(-83, orb), (-61, q)] {
+        let (x, y) = l.center(dx, 35);
+        for row in y - 8..=y + 8 { rgb[(row * WIDTH + x - 8) * 3..][..17 * 3].as_chunks_mut::<3>().0.fill(color); }
+    }
+    rgb
+}
+
+#[test]
+fn aphelios_counts_weapon_swaps_and_each_kind_of_q() {
+    const CALIBRUM: [u8; 3] = [125, 173, 194];
+    const SEVERUM: [u8; 3] = [154, 70, 145];
+    let aphelios = Profile::champion("Aphelios");
+    let run = |keys: &[LeagueInput], phases: &[(usize, &[u8])]| run_phases(aphelios, 0, keys, phases).casts;
+    let ready = weapon_bar(CALIBRUM, [48, 114, 127]);
+    let (cooling, severum) = (weapon_bar(CALIBRUM, BLUE), weapon_bar(SEVERUM, [119, 73, 122]));
+    assert_eq!(run(&[press(0.1, Q)], &[(24, &ready), (30, &cooling)]), [press(0.4, Q)]);
+    // The next weapon can come up on cooldown. The orb also changes when ammo runs out.
+    assert_eq!(run(&[press(0.05, Q), press(0.3, W)], &[(24, &severum), (30, &cooling)]), [press(0.4, W)]);
+    assert!(run(&[], &[(24, &severum), (30, &ready)]).is_empty());
+    // Onslaught dims Q for 1.75s and delays W. A shorter dim is R or crowd control.
+    let (dim, spent) = (weapon_bar(SEVERUM, [61, 59, 66]), weapon_bar(SEVERUM, BLUE));
+    let keys = [press(0.1, Q), press(1.0, W), press(1.9, Q)];
+    assert_eq!(run(&keys, &[(12, &severum), (105, &dim), (6, &spent), (30, &ready)]), [press(0.2, Q), press(2.05, W)]);
+    assert!(run(&keys[..1], &[(12, &severum), (40, &dim), (60, &severum)]).is_empty());
+    // Other champions have a gold rail.
+    assert!(Layout::find_weapons(&rail(57)).is_none());
+}
+
 /// Paints an icon from a sketch: `#` blue, `o` digit, `.` neither.
 fn sketch(i: usize, rows: [&str; 15]) -> Vec<u8> {
     let mut rgb = rail(57);
