@@ -173,6 +173,8 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
                 was_recording |= *recording;
                 captured |= *segments > 0;
             }
+            // Finalizing can still save video the last status didn't count.
+            captured |= matches!(event, Event::Saved { .. });
             let event = if matches!(event, Event::StorageQuotaFull { .. }) {
                 let Some(outcome) = handle.state::<RuntimeState>().route_quota(generation, event) else {
                     continue;
@@ -323,7 +325,7 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
                 FailedStart::Retry { delay, generation } => {
                     tracing::info!(event = "recorder_start_retry", delay_s = delay.as_secs());
                     // Shows as waiting, which also keeps Stop available.
-                    let waiting = waiting_for_game_status();
+                    let waiting = state.retry_waiting_status();
                     if state.observe_runtime_event(generation, &waiting) {
                         let _ = handle.emit("status", &waiting);
                     }

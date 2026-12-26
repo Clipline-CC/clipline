@@ -142,6 +142,8 @@ pub(crate) struct RuntimeInner {
     pub(crate) failed_starts: usize,
     /// The recorder that ended last was asked for a full session by hand.
     pub(crate) ended_manual_session: bool,
+    /// The generation whose pending retry will start a full session again.
+    pub(crate) manual_retry: Option<u64>,
     pub(crate) recording_desired: bool,
     pub(crate) manual_full_session_desired: bool,
     pub(crate) settings: AppSettings,
@@ -232,6 +234,7 @@ impl RuntimeState {
             recording_generation: 0,
             failed_starts: 0,
             ended_manual_session: false,
+            manual_retry: None,
             recording_desired: false,
             manual_full_session_desired: false,
             settings,
@@ -454,13 +457,33 @@ impl RuntimeState {
         let Some(&delay) = START_RETRY_DELAYS.get(attempt) else {
             return FailedStart::GiveUp;
         };
+        // Kept apart from the live request: if the game closes during the
+        // wait, that would record the desktop.
+        inner.manual_retry = inner.ended_manual_session.then_some(generation);
         FailedStart::Retry { delay, generation }
+    }
+
+    /// A full session the user asked for is waiting for its next try.
+    pub(crate) fn manual_retry_pending(inner: &RuntimeInner) -> bool {
+        inner.tx.is_none() && inner.manual_retry == Some(inner.recording_generation)
+    }
+
+    /// Shown while a retry is pending. It keeps both Stop controls available.
+    pub(crate) fn retry_waiting_status(&self) -> Event {
+        let mut status = waiting_for_game_status();
+        if let (Event::Status { full_session, .. }, Ok(inner)) = (&mut status, self.0.lock()) {
+            *full_session = Self::manual_retry_pending(&inner);
+        }
+        status
     }
 
     /// Ask again for the full session that the last recorder never delivered.
     /// Without this, a retry could record only the replay buffer.
     pub(crate) fn restore_manual_session(inner: &mut RuntimeInner) {
-        inner.manual_full_session_desired |= std::mem::take(&mut inner.ended_manual_session);
+        if Self::manual_retry_pending(inner) {
+            inner.manual_full_session_desired = true;
+        }
+        inner.manual_retry = None;
     }
 
     /// Start again after a failed start, unless something else changed meanwhile.
@@ -813,7 +836,7 @@ impl RuntimeState {
         inner: &mut RuntimeInner,
     ) -> Result<(Option<Sender<Cmd>>, Option<PreparedServiceRestart>), String> {
         inner.manual_full_session_desired = false;
-        inner.ended_manual_session = false;
+        inner.manual_retry = None;
         if inner.recording_desired
             && inner.quota_blocked.is_none()
             && !automatic_start_allowed(inner, &inner.settings)
@@ -1329,8 +1352,6 @@ mod tests {
         state.0.lock().unwrap().manual_full_session_desired = true;
         assert!(matches!(fail_start(&state), FailedStart::Retry { .. }));
         let mut inner = state.0.lock().unwrap();
-        // Not yet: if the game closes during the wait, a pending manual
-        // session would record the desktop.
         assert!(!inner.manual_full_session_desired);
         RuntimeState::restore_manual_session(&mut inner);
         let restart = RuntimeState::prepare_service_restart(&mut inner).unwrap();
@@ -1342,6 +1363,40 @@ mod tests {
         let state = recording_a_game();
         assert!(matches!(fail_start(&state), FailedStart::Retry { .. }));
         assert!(!state.0.lock().unwrap().manual_full_session_desired);
+    }
+
+    #[test]
+    fn stopping_the_full_session_cancels_its_retry() {
+        let state = recording_a_game();
+        state.0.lock().unwrap().manual_full_session_desired = true;
+        let FailedStart::Retry { generation, .. } = fail_start(&state) else { panic!("no retry") };
+        assert!(matches!(
+            state.retry_waiting_status(),
+            Event::Status { waiting_for_game: true, full_session: true, .. }
+        ));
+        let mut inner = state.0.lock().unwrap();
+        // Automatic recording is allowed here, so only the full session goes.
+        RuntimeState::prepare_manual_session_stop(&mut inner).unwrap();
+        assert_eq!(inner.recording_generation, generation);
+        RuntimeState::restore_manual_session(&mut inner);
+        assert!(!inner.manual_full_session_desired);
+        drop(inner);
+        assert!(matches!(
+            state.retry_waiting_status(),
+            Event::Status { full_session: false, .. }
+        ));
+    }
+
+    #[test]
+    fn a_restart_drops_the_manual_retry_it_replaces() {
+        let state = recording_a_game();
+        state.0.lock().unwrap().manual_full_session_desired = true;
+        let FailedStart::Retry { generation, .. } = fail_start(&state) else { panic!("no retry") };
+        let mut inner = state.0.lock().unwrap();
+        assert!(RuntimeState::manual_retry_pending(&inner));
+        assert_eq!(inner.recording_generation, generation);
+        RuntimeState::prepare_service_restart(&mut inner).unwrap();
+        assert!(!RuntimeState::manual_retry_pending(&inner));
     }
 
     #[test]
@@ -1551,6 +1606,7 @@ mod tests {
             recording_generation: 0,
             failed_starts: 0,
             ended_manual_session: false,
+            manual_retry: None,
             recording_desired: false,
             manual_full_session_desired: false,
             settings: AppSettings::default(),
@@ -1611,6 +1667,7 @@ mod tests {
             recording_generation: 0,
             failed_starts: 0,
             ended_manual_session: false,
+            manual_retry: None,
             recording_desired: false,
             manual_full_session_desired: false,
             settings: AppSettings::default(),

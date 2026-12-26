@@ -490,6 +490,7 @@ impl RuntimeState {
         let recording = {
             let inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
             inner.manual_full_session_desired
+                || Self::manual_retry_pending(&inner)
                 || (inner.tx.is_some()
                     && inner
                         .last_recorder_status
@@ -712,6 +713,7 @@ mod tests {
             recording_generation: 1,
             failed_starts: 0,
             ended_manual_session: false,
+            manual_retry: None,
             recording_desired: true,
             manual_full_session_desired: true,
             settings,
@@ -753,6 +755,7 @@ mod tests {
             recording_generation: 0,
             failed_starts: 0,
             ended_manual_session: false,
+            manual_retry: None,
             recording_desired: false,
             manual_full_session_desired: false,
             settings: AppSettings::default(),
