@@ -1080,6 +1080,14 @@ fn akshan_q_counts_the_throw_and_not_the_return() {
     paint_slot(&mut locked, 57, 1, [30, 30, 30], None);
     assert_eq!(times(&run_phases(akshan, 0, &keys[..1], &[(27, &ready[..]), (40, &dark), (60, &blue)]).casts), [27]);
     assert!(run_phases(akshan, 0, &keys[..1], &[(27, &ready[..]), (40, &locked), (30, &ready)]).casts.is_empty());
+    // Taps during the cast time do nothing. The first one threw it, before the Flash.
+    let mut flashed = [ready.clone(), white.clone(), dark.clone()];
+    for rgb in &mut flashed { paint_slot(rgb, 57, 5, BLUE, None); }
+    let spam = [press(0.1, Q), press(0.15, F), press(0.2, Q), press(0.28, Q), press(0.36, Q)];
+    for cast in [&flashed[1], &flashed[2]] {
+        let casts = run_phases(akshan, 0, &spam, &[(14, &ready[..]), (13, &flashed[0]), (30, cast)]).casts;
+        assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q, F]);
+    }
     // The last blue leaves a half-dimmed icon that darkens before Q is ready.
     let tail = icon(0, [40, 60, 72], 0);
     assert!(run_phases(akshan, 0, &keys[..1], &[(27, &tail[..]), (6, &dark), (4, &white), (30, &ready)]).casts.is_empty());
@@ -1145,6 +1153,16 @@ fn akshan_e_counts_hook_swing_and_jump() {
     assert_eq!(run(&[0.1, 0.8]), [12, 54]);
     // A click started the swing.
     assert_eq!(run(&[0.1, 1.4]), [12, 90]);
+}
+
+#[test]
+fn akshan_e_counts_a_swing_when_the_video_opens_on_the_hook() {
+    let [_, swing, lock, full] = swing_icons();
+    let akshan = Profile::champion("Akshan");
+    let run = |end: &[u8]| times(&run_phases(akshan, 0, &[press(0.4, E)], &[(30, &swing), (30, end)]).casts);
+    assert_eq!(run(&lock), [30]);
+    // Without a start time, the fainter cooldown of an unused hook isn't enough.
+    assert!(run(&full).is_empty());
 }
 
 #[test]
