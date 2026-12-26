@@ -105,6 +105,8 @@ $sections = [regex]::Split($text, '(?m)^(?=\[)') | Where-Object { $_ -match '^\[
   [pscustomobject]@{ Name = $Matches['name']; Count = $(if ($count) { [int]$count } else { 1 }); Skip = [bool]$Matches['skip']; Body = $body }
 }
 $reset = ($sections | Where-Object Name -eq 'reset').Body
+# Stop on any error, such as a log that can't be written, instead of playing on.
+$ErrorActionPreference = 'Stop'
 $clock = [Diagnostics.Stopwatch]::StartNew()
 foreach ($test in $sections | Where-Object Name -ne 'reset') {
   foreach ($n in 1..$test.Count) {

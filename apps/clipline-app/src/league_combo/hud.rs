@@ -139,6 +139,21 @@ impl Layout {
         self.gold_sides(rgb, index).into_iter().filter(|&c| c >= 4).count() >= 3
     }
 
+    /// Whether a gold border surrounds a slot. Braum E often shows only its
+    /// bottom and right sides at first.
+    fn gold_shown(self, rgb: &[u8], index: usize) -> bool {
+        let sides = self.gold_sides(rgb, index);
+        let shown = |least, count| sides.iter().filter(|&&n| n >= least).count() >= count;
+        shown(4, 3) || shown(6, 2)
+    }
+
+    /// The yellow burst that covers an icon when a stage is used. The flash of
+    /// a finished cooldown is grayer.
+    fn burst(self, rgb: &[u8], i: usize) -> bool {
+        let ([r, g, b], _, _) = self.icon_color(rgb, i);
+        r >= 220 && g >= 220 && b + 25 <= g
+    }
+
     /// Gold samples out of seven along the top, bottom, left and right borders.
     fn gold_sides(self, rgb: &[u8], index: usize) -> [i32; 4] {
         let (dx, dy) = self.icon(index);
@@ -263,12 +278,7 @@ impl Layout {
         // Share one edge with the cooldown so even an immediate hit counts once.
         if rule == Rule::Empowered && self.empowered(rgb, index) && (self.has_mana(rgb) || self.has_health(rgb)) { return 100; }
         // The gold border marks activation. Cooldown starts when the effect ends.
-        if rule == Rule::Duration {
-            // Braum E often shows only its bottom and right sides at first.
-            let sides = self.gold_sides(rgb, index);
-            let shown = |least, count| sides.iter().filter(|&&n| n >= least).count() >= count;
-            return if shown(4, 3) || shown(6, 2) { 100 } else { 0 };
-        }
+        if rule == Rule::Duration { return if self.gold_shown(rgb, index) { 100 } else { 0 }; }
         let (dx, dy) = self.icon(index);
         let ((x, y), r_units) = (self.center(dx, dy), match index { 0..=3 => 7, 4..=5 => 6, _ => 5 });
         let r = self.scaled(r_units) as usize;
@@ -557,6 +567,7 @@ pub(crate) struct Detector<'a> {
     charges: [charges::Charges<'a>; 4],
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
+    burst: [bool; 4],
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
     /// The newest press when a possible cooldown first showed.
@@ -576,7 +587,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), lock: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -642,7 +653,7 @@ impl<'a> Detector<'a> {
         let swap = self.profile.0.contains(&Rule::Transformation) && self.t.form.observe(l, rgb);
         let weapon = if l.weapons { self.weapons.observe(l, rgb, frame_time) } else { None };
         if self.weapons.hides_cooldown() { self.t.signals[0] = Signal::default(); }
-        let channels = if self.profile.0.contains(&Rule::Channel) {
+        let channels = if self.profile.0.iter().any(|r| r.dims()) {
             self.channel.observe(l, rgb, &scores, self.profile.0, frame_time, std::array::from_fn(|i| self.taps(i)))
         } else { [None; 4] };
         for (i, score) in scores.into_iter().enumerate() {
@@ -655,8 +666,8 @@ impl<'a> Detector<'a> {
             }
             if rule == Rule::AutoCharge2 {
                 let cooldown = self.t.signals[i].edge(i, score);
-                let locked = self.lock.observe(l, rgb, &scores, i, &[0, 2, 3], 1);
-                let cast = self.t.spells[i].charge.observe(time, locked, cooldown, &mut self.latest[i]);
+                let locked = self.lock.observe(l, rgb, &scores, i, &[0, 2, 3, 5], 1);
+                let cast = self.t.spells[i].charge.observe(time, locked, cooldown, self.lock.blind, &mut self.latest[i]);
                 if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
                 continue;
             }
@@ -679,7 +690,15 @@ impl<'a> Detector<'a> {
                 }
                 continue;
             }
-            let mark = if rule == Rule::MarkDash {
+            // Gwen W locks for half a second under a pale blue that is easy to miss,
+            // but its gold border shows at once. The second cast darkens the icon.
+            let score = if rule == Rule::Mist && l.gold_shown(rgb, i) && l.dark_percent(rgb, i) < 40 { 100 } else { score };
+            let mark = if rule == Rule::Burst {
+                let burst = l.burst(rgb, i);
+                if !burst || std::mem::replace(&mut self.burst[i], burst) { self.burst[i] = burst; continue; }
+                let Some(press) = tap_within(self.taps(i), frame_time, 0.03..=rule.lookback(i)) else { continue };
+                Some((press, frame_time))
+            } else if rule == Rule::MarkDash {
                 let Some(cast) = self.mark.observe(l, rgb, i, score, frame_time, &mut self.latest[i]) else { continue };
                 Some(cast)
             } else if matches!(rule, Rule::Boomerang | Rule::Camouflage | Rule::Swing) {
@@ -691,7 +710,7 @@ impl<'a> Detector<'a> {
                 Some(cast)
             } else if rule == Rule::WeaponShot {
                 self.weapons.onslaught(l, rgb, score, frame_time, self.taps(i))
-            } else if rule == Rule::Channel {
+            } else if rule.dims() {
                 if self.channel.active(i) { self.t.signals[i] = Signal::default(); }
                 channels[i]
             } else if rule == Rule::Rappel {
@@ -708,8 +727,8 @@ impl<'a> Detector<'a> {
                 }
                 cast
             } else { None };
-            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Channel | Rule::Rappel) = (mark, rule) { self.claim(i, press); }
-            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Charges | Rule::Rappel) && rule.confirm_frames() > 0 {
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Channel | Rule::Mist | Rule::Rappel | Rule::Burst) = (mark, rule) { self.claim(i, press); }
+            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Charges | Rule::Rappel) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {
@@ -790,6 +809,13 @@ impl<'a> Detector<'a> {
                     .map(|&(_, cast)| cast - 1.0 / FPS as f64)
                     .fold(time, f64::min)
             } else { time };
+            // Channel confirms late, so a long cast this one followed can already be in.
+            if mark.is_some() {
+                for (j, &(pressed, cast)) in self.started[..4].iter().enumerate().filter_map(|(j, s)| Some((j, s.as_ref()?))) {
+                    if j == i || pressed >= input.t_s || cast < time || self.profile.rule(j) != Rule::Windup { continue; }
+                    if let Some(c) = self.result.casts.iter_mut().rfind(|c| slot(c.action) == Some(j) && c.t_s == cast) { c.t_s = time - 1.0 / FPS as f64; }
+                }
+            }
             let action = match rule {
                 Rule::Mega => l.gnar_action(rgb, action),
                 Rule::DarkinBlade => self.t.blade.take().map_or(action, |b| b.0),

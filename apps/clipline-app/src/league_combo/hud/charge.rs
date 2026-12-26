@@ -15,6 +15,7 @@ impl AutoCharge {
         time: f64,
         locked: bool,
         cooldown: bool,
+        blind: bool,
         input: &mut Option<&LeagueInput>,
     ) -> Option<LeagueInput> {
         let onset = self.lock.edge(0, if locked { 100 } else { 0 });
@@ -32,7 +33,9 @@ impl AutoCharge {
         if !onset && (!cooldown || locked) {
             return None;
         }
-        let press = input.take().filter(|i| time - i.t_s <= 0.5)?;
+        // Without the lock, a cooldown can belong to a charge held for up to 2s.
+        let wait = if blind && cooldown { 2.3 } else { 0.5 };
+        let press = input.take().filter(|i| time - i.t_s <= wait)?;
         let cast = LeagueInput { t_s: time, ..press.clone() };
         if onset {
             self.active = Some(cast);

@@ -23,6 +23,8 @@ pub(super) enum Rule {
     Rearm,
     SlowRearm,
     Channel,
+    Mist,
+    Burst,
     Charges,
     Rappel,
     Release3,
@@ -53,6 +55,9 @@ pub(super) enum Rule {
 impl Rule {
     pub(super) fn rearms(self) -> bool { matches!(self, Self::Rearm | Self::SlowRearm) }
 
+    /// The icon dims alone while the spell is active.
+    pub(super) fn dims(self) -> bool { matches!(self, Self::Channel | Self::Mist) }
+
     pub(super) fn tracks_flash(self) -> bool {
         matches!(self, Self::Standard | Self::Buffered | Self::Queued | Self::Windup | Self::Aim | Self::DarkinBlade)
     }
@@ -62,10 +67,11 @@ impl Rule {
     /// `delay` is the time from the press to the visible cast.
     pub(super) fn starts_on_press(self, delay: f64) -> bool {
         match self {
-            Self::Standard | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Charges | Self::Rappel | Self::Windup => true,
+            Self::Standard | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Mist | Self::Burst | Self::Charges | Self::Rappel | Self::Windup => true,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
             // than 0.55s after one that waited for a dash or cooldown.
             Self::Queued | Self::MarkDash => delay <= 0.45,
+            Self::Swing => true,
             _ => false,
         }
     }
@@ -93,7 +99,7 @@ impl Rule {
             // Bel'Veth E flashes 0.75s after it starts.
             Self::Rearm | Self::SlowRearm => FPS,
             Self::WeaponSwap => 6,
-            Self::Channel => super::channel::HELD as usize,
+            Self::Channel | Self::Mist => super::channel::HELD as usize,
             Self::Charges => super::charges::SETTLE + 1,
             Self::Rappel => super::rappel::HELD as usize,
             Self::WeaponShot => super::weapons::ONSLAUGHT,
@@ -105,11 +111,10 @@ impl Rule {
     pub(super) fn lookback(self, i: usize) -> f64 {
         match self {
             Self::LeeRecast if i == 2 => 0.65,
-            Self::Windup | Self::HealDelay => 1.25,
+            // Cho'Gath can walk for a while before R.
+            Self::Windup | Self::Queued | Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
-            Self::Buffered | Self::MarkDash | Self::Camouflage | Self::WeaponShot | Self::Charges => 0.85,
-            // Cho'Gath walks into range for R.
-            Self::Queued => 0.95,
+            Self::Buffered | Self::MarkDash | Self::Camouflage | Self::WeaponShot | Self::Charges | Self::Burst => 0.85,
             // Draven R locks 0.6s after the press.
             Self::SlowRearm => 0.75,
             // W waits for Onslaught to end.
@@ -256,7 +261,7 @@ impl Profile {
             .iter()
             .map(|&r| match r {
                 // Cho'Gath E lasts 6s.
-                Rule::Channel => 7,
+                Rule::Channel | Rule::Mist => 7,
                 Rule::LeeRecast | Rule::Rappel => 4,
                 Rule::AutoCharge2 => 3,
                 Rule::Swing => 4,
