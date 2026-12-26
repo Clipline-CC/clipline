@@ -345,7 +345,10 @@ impl Signal {
         let clear = std::mem::take(&mut self.clear) >= clear_frames;
         // The first cooldown frames can be half drawn or fade in over a pale
         // icon. A slow rise is a refill or an effect, not a cooldown.
-        let sudden = score >= 44 && jump >= 36;
+        // Preserve the ready run through one weak, half-drawn frame. An
+        // intermediate score alone must not confirm a cast.
+        if clear && score < 40 && jump >= 36 { self.clear = clear_frames; return false; }
+        let sudden = score >= 40 && jump >= 36;
         let Some(start) = prior.or_else(|| (clear && (score >= floor || sudden))
             .then_some(Onset { frames: 0, full: 0, best: 0, lowest: score })) else { return false };
         let onset = Onset {
@@ -358,7 +361,7 @@ impl Signal {
             self.held = onset.frames - 1;
             return true;
         }
-        if onset.frames < 12 { self.onset = Some(onset); }
+        if onset.frames < ONSET_FRAMES { self.onset = Some(onset); }
         false
     }
     /// True on the first frame of a possible cooldown.
@@ -664,7 +667,7 @@ impl<'a> Detector<'a> {
                 Some(cast)
             } else if rule == Rule::WeaponSwap {
                 // The orb also changes by itself when a weapon runs out.
-                let Some(cast) = weapon.and_then(|at| Some((self.latest[i].take_if(|p| at - p.t_s >= 0.03)?, at))) else { continue };
+                let Some(cast) = weapon.and_then(|at| Some((tap_within(self.taps(i), at, 0.03..=self.weapons.swap_wait(at))?, at))) else { continue };
                 Some(cast)
             } else if rule == Rule::WeaponShot {
                 self.weapons.onslaught(l, rgb, score, frame_time, &mut self.latest[i])
@@ -672,7 +675,9 @@ impl<'a> Detector<'a> {
                 if self.channel.active(i) { self.t.signals[i] = Signal::default(); }
                 channels[i]
             } else if rule == Rule::Rearm {
-                self.rearm[i].observe(l, rgb, i, score, frame_time, &mut self.latest[i])
+                let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, self.taps(i));
+                if let Some((press, _)) = cast { self.claim(i, press); }
+                cast
             } else { None };
             if let (Some((press, _)), Rule::Channel) = (mark, rule) { self.claim(i, press); }
             if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::WeaponShot | Rule::Channel) && rule.confirm_frames() > 0 {
@@ -713,7 +718,10 @@ impl<'a> Detector<'a> {
                 (inp, a, p)
             } else {
                 let activated = if rule == Rule::Transformation { swap } else { self.t.signals[i].edge(i, score) };
-                if self.t.signals[i].begins() { self.onset_input[i] = self.latest[i]; }
+                if self.t.signals[i].begins() {
+                    // Anivia Q also ends by itself. A press just before that was too late.
+                    self.onset_input[i] = if rule == Rule::Rearm { tap_within(self.taps(i), frame_time, 0.05..=0.5) } else { self.latest[i] };
+                }
                 if !activated { continue; }
                 // A steady cooldown settles the press. A flash after it isn't another cast.
                 if let Some(rearm) = self.rearm.get_mut(i) { rearm.cast = None; }
@@ -842,6 +850,11 @@ mod tests {
         let mut half_drawn = Signal::default();
         assert!([0, 0, 0, 0, 0, 0, 44, 60].into_iter().all(|s| !half_drawn.edge(0, s)));
         assert!(half_drawn.edge(0, 60));
+        for first in 36..44 {
+            let mut weak = Signal::default();
+            assert!([0, 0, 0, 0, 0, 0, first, 80].into_iter().all(|s| !weak.edge(0, s)));
+            assert!(weak.edge(0, 80));
+        }
         // Amumu W fades in over a pale icon.
         let mut fading = Signal::default();
         assert!([0, 0, 0, 0, 0, 0, 57, 57, 56].into_iter().all(|s| !fading.edge(0, s)));
