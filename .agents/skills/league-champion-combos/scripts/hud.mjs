@@ -30,7 +30,7 @@ function read(rgb, start, slot, span) {
   }
   const area = (2 * r + 1) ** 2, percent = (n) => Math.floor(100 * n / area);
   let score = percent(blue);
-  if (summoner) { if (blue * 5 >= area && digits * 25 >= area) score = 100; }
+  if (summoner) { if (blue * 4 >= area && digits * 25 >= area) score = 100; }
   else if (blue >= Math.floor(area / 2) || (slot === "R" && score >= 45)) {
     const masked = Math.floor(100 * (blue - center) / (area - (2 * tx + 1) * (2 * ty + 1)));
     score = Math.max(score, blue < Math.floor(area / 2) ? Math.min(masked, 55) : masked);
@@ -55,7 +55,7 @@ function labelPresses(presses, logFile) {
     });
     return { offset, found, left: [...left] };
   };
-  let best = match(0);
+  let best = { offset: NaN, found: [], left: sent };
   for (const s of sent) for (const p of presses) if (s.key === p.binding) {
     const next = match(s.at - p.t_s);
     if (next.left.length < best.left.length) best = next;
@@ -67,14 +67,14 @@ function labelPresses(presses, logFile) {
 
 /** `log` is the TSV written by input.ps1. */
 export function open(video, { log } = {}) {
-  const presses = JSON.parse(readFileSync(video.replace(/\.mp4$/i, ".markers.json"), "utf8")).league_inputs;
+  const presses = JSON.parse(readFileSync(video.replace(/\.mp4$/i, ".markers.json"), "utf8")).league_inputs ?? [];
   const { labels, unrecorded } = labelPresses(presses, log);
 
   return {
     presses, labels, unrecorded,
 
     /** One row per press with the casts Clipline attributed to it. Sent keys that Clipline didn't record are marked,
-     *  with an estimated time to check in the video. Defaults to the newest saved analysis.
+     *  with an estimated time to check in the video. Defaults to the newest saved analysis of this recording.
      *  Pass `casts` as the output of the print_local_combo test to see unreleased rules. */
     table({ checkpoint, casts } = {}) {
       const found = presses.map(() => []);
@@ -87,9 +87,19 @@ export function open(video, { log } = {}) {
         }
       } else {
         const dir = path.join(LOCAL, "combo-analysis");
+        const load = (file) => JSON.parse(readFileSync(file, "utf8"));
+        // Every cast must follow its press in this recording. Another recording's analysis won't line up.
+        const belongs = ({ blocks }) => {
+          const all = Object.values(blocks).flatMap((b) => b.casts);
+          return all.length > 0 && all.every((c) => {
+            const delay = c.frame / FPS - presses[c.source]?.t_s;
+            return delay > -0.05 && delay < 3.2;
+          });
+        };
         checkpoint ??= readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => path.join(dir, f))
-          .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
-        const { rules, blocks } = JSON.parse(readFileSync(checkpoint, "utf8"));
+          .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs).find((f) => belongs(load(f)));
+        if (!checkpoint) throw new Error("No saved analysis with casts for this recording. Open the clip in Clipline, or pass casts from print_local_combo.");
+        const { rules, blocks } = load(checkpoint);
         console.log(`${path.basename(checkpoint)} rules ${rules}`);
         for (const [block, { calibrated, casts: saved }] of Object.entries(blocks)) {
           if (!calibrated) console.log(`HUD not found in the 12s block at ${block * 12}s`);
@@ -97,7 +107,8 @@ export function open(video, { log } = {}) {
         }
       }
       const rows = presses.map((p, i) => [p.t_s, i, labels[i] ?? "", p.binding, p.t_s.toFixed(2), found[i].join(" ") || "-"]);
-      rows.push(...unrecorded.map((s) => [s.t_s, "", s.label, s.key, `~${s.t_s.toFixed(2)}`, "not recorded"]));
+      // Without a single matching key there is no way to place the log on the recording.
+      rows.push(...unrecorded.map((s) => [s.t_s || 0, "", s.label, s.key, s.t_s ? `~${s.t_s.toFixed(2)}` : "?", "not recorded"]));
       return rows.sort((a, b) => a[0] - b[0]).map((r) => r.slice(1).join("\t")).join("\n");
     },
 

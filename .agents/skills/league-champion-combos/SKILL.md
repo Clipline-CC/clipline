@@ -76,14 +76,14 @@ The tester reports keys sent. **A sent key is not a cast**, and its opinions abo
 Recordings are in `~\Videos\Clipline\<date time>\session_*.mp4`. Wait until the title bar no longer says "Analyzing combos". Then, in one JS eval cell:
 
 ```js
-const { open } = await import("file:///C:/Users/dain/Documents/clipline/.agents/skills/league-champion-combos/scripts/hud.mjs");
+const { open } = await import("file:///<this skill's folder>/scripts/hud.mjs");
 globalThis.clip = open("<recording>.mp4", { log: "<work folder>/inputs.tsv" });
 print(clip.table());                       // index, test, key, press time, detected cast times
 print(clip.trace("W", 359.75, 3.5));       // icon states from that press on
 clip.strip("<work folder>/w.png", [[359.5, 4], [395, 3]]);  // contact sheets, then read the image
 ```
 
-- `table()` uses the newest saved analysis. Pass `{ checkpoint }` if other clips were analyzed since.
+- `table()` uses the newest saved analysis that fits this recording, and fails if there is none.
 - Trace **every** press, not one per test. `blueNN` is the detector's cooldown score. Spells need 62 and two frames in a row.
 - Icons react about 0.08–0.1s after a key press. A change sooner than that, or before the press, was not caused by it.
 - Compare a press against a run without it. If the effect ended at its usual time, the press did nothing.
@@ -119,10 +119,10 @@ Follow `AGENTS.md`: a plan in `docs/superpowers/plans/`, a failing test, the cha
 - Add new rules to the rule list in `scripts/league-ability-editor.cjs`, or to `presets` there if they only fit one champion.
 - Write tests in `hud/tests/abilities.rs` with synthetic frames that copy the traced states and timings. Cover each miss, each expiry that must stay silent, and a cast next to a 12s block boundary.
 
-Check the new rules against the recording. If `cargo` isn't found, add it to the front of PATH with a semicolon. A colon breaks every Windows path after it:
+Check the new rules against the recording. This is for omp's `bash` tool, where PATH is a Windows list separated by `;`. Git Bash uses `:` instead. Skip the first line if `cargo` is already found:
 
 ```bash
-export PATH='C:\Users\dain\.cargo\bin;'"$PATH"
+export PATH="$USERPROFILE\\.cargo\\bin;$PATH"
 CLIPLINE_TEST_LEAGUE_VIDEO='C:/…/session_x.mp4' cargo test -p clipline-app --bin clipline-app print_local_combo -- --ignored --nocapture > casts.txt
 ```
 
