@@ -1310,3 +1310,13 @@ fn ryze_q_counts_behind_the_burst_of_its_reset() {
     // Without another Q the icon is ready after the burst.
     assert_eq!(run(&[0.25, 0.8], &ready).len(), 1);
 }
+
+#[test]
+fn senna_e_counts_before_a_flash_pressed_during_its_cast() {
+    let (ready, flashed) = (icon(2, [91, 158, 134], 0), { let mut f = icon(2, [91, 158, 134], 0); paint_slot(&mut f, 57, 5, BLUE, None); f });
+    let mut active = flashed.clone();
+    paint_slot(&mut active, 57, 2, [58, 73, 68], None);
+    paint_border(&mut active, 57, 2, 4);
+    let casts = run_phases(Profile::champion("Senna"), 0, &[press(0.3, E), press(0.6, F)], &[(40, &ready), (44, &flashed), (60, &active), (60, &flashed)]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [E, F]);
+}

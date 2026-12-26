@@ -287,7 +287,7 @@ impl Layout {
         // Share one edge with the cooldown so even an immediate hit counts once.
         if rule == Rule::Empowered && self.empowered(rgb, index) && (self.has_mana(rgb) || self.has_health(rgb)) { return 100; }
         // The gold border marks activation. Cooldown starts when the effect ends.
-        if rule == Rule::Duration { return if self.gold_shown(rgb, index) { 100 } else { 0 }; }
+        if matches!(rule, Rule::Duration | Rule::SlowDuration) { return if self.gold_shown(rgb, index) { 100 } else { 0 }; }
         let (dx, dy) = self.icon(index);
         let ((x, y), r_units) = (self.center(dx, dy), match index { 0..=3 => 7, 4..=5 => 6, _ => 5 });
         let r = self.scaled(r_units) as usize;
