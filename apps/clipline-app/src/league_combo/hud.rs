@@ -324,6 +324,9 @@ fn tap_within<'a>(taps: Taps<'a>, now: f64, age: std::ops::RangeInclusive<f64>) 
     taps.into_iter().flatten().find(|p| age.contains(&(now - p.t_s)))
 }
 
+/// Longest wait for a rising score to settle.
+const ONSET_FRAMES: u8 = 12;
+
 /// A rising score that may turn out to be a cooldown.
 #[derive(Clone, Copy)]
 struct Onset { frames: u8, full: u8, best: u8, lowest: u8 }
@@ -670,7 +673,7 @@ impl<'a> Detector<'a> {
                 let Some(cast) = weapon.and_then(|at| Some((tap_within(self.taps(i), at, 0.03..=self.weapons.swap_wait(at))?, at))) else { continue };
                 Some(cast)
             } else if rule == Rule::WeaponShot {
-                self.weapons.onslaught(l, rgb, score, frame_time, &mut self.latest[i])
+                self.weapons.onslaught(l, rgb, score, frame_time, self.taps(i))
             } else if rule == Rule::Channel {
                 if self.channel.active(i) { self.t.signals[i] = Signal::default(); }
                 channels[i]
@@ -679,7 +682,7 @@ impl<'a> Detector<'a> {
                 if let Some((press, _)) = cast { self.claim(i, press); }
                 cast
             } else { None };
-            if let (Some((press, _)), Rule::Channel) = (mark, rule) { self.claim(i, press); }
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Channel) = (mark, rule) { self.claim(i, press); }
             if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::WeaponShot | Rule::Channel) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
