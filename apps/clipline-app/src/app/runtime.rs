@@ -837,6 +837,8 @@ impl RuntimeState {
     ) -> Result<(Option<Sender<Cmd>>, Option<PreparedServiceRestart>), String> {
         inner.manual_full_session_desired = false;
         inner.manual_retry = None;
+        // A failed recorder can still be shutting down.
+        inner.ended_manual_session = false;
         if inner.recording_desired
             && inner.quota_blocked.is_none()
             && !automatic_start_allowed(inner, &inner.settings)
@@ -1385,6 +1387,18 @@ mod tests {
             state.retry_waiting_status(),
             Event::Status { full_session: false, .. }
         ));
+    }
+
+    #[test]
+    fn stopping_while_a_failed_recorder_shuts_down_drops_the_session() {
+        let state = recording_a_game();
+        state.0.lock().unwrap().manual_full_session_desired = true;
+        let generation = start_again(&state);
+        state.0.lock().unwrap().manual_full_session_desired = true;
+        assert!(state.accept_service_status(generation, false));
+        RuntimeState::prepare_manual_session_stop(&mut state.0.lock().unwrap()).unwrap();
+        assert!(matches!(state.plan_after_failed_start(generation), FailedStart::Retry { .. }));
+        assert!(!RuntimeState::manual_retry_pending(&state.0.lock().unwrap()));
     }
 
     #[test]
