@@ -17,7 +17,7 @@ Play one League of Legends Practice Tool game as {{champion}} on this Windows PC
 Scripts are in `{{skill folder}}\scripts`. Run them with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`.
 
 - `game-window.ps1`: window size, graphics errors, overlays and held modifier keys. `-Restore` minimizes and restores the game once.
-- `input.ps1 -Plan <file> -Label <test> -Log {{work folder}}\inputs.tsv`: sends keys with exact timing and logs them. Use it for **every** ability press, and always with this log. Plan lines are `delay_ms | action | args`, with each delay counted from the line before:
+- `input.ps1 -Plan <file> -Label <test> -Log {{work folder}}\inputs.tsv`: sends keys with exact timing and logs them. It stops if the game isn't focused, and says so. Use it for **every** ability press, and always with this log. Plan lines are `delay_ms | action | args`, with each delay counted from the line before:
 
   ```
   0 | move | 1130 | 470
@@ -34,7 +34,7 @@ On this PC the game is 1920x1080. These positions worked before, but check them 
 
 1. Take a screenshot and confirm you can see it. Run `game-window.ps1`. If anything is listed as always on top, stop and report.
 2. Read League's keybinds. If Q, W, E, R, D or F are remapped, stop and report.
-3. Start the Practice Tool game with Flash and Ignite. Don't bring other windows forward while it loads, because it uses exclusive fullscreen.
+3. Start the Practice Tool game with Flash and Ignite. Don't bring other windows forward while it loads, because it uses exclusive fullscreen. windows-mcp's screenshots cover the whole screen for a moment, so don't take any from the end of champion select until the game window is up. In the game, use `burst.ps1` or a plain CopyFromScreen capture.
 4. Run `game-window.ps1`. The game window must be about 1920x1080 with no new graphics errors. If it's 1x1 or errors keep coming, use `-Restore` once. If that fails, stop and report.
 5. Check that a `.mp4.recording` file is growing in the newest folder of `~\Videos\Clipline`.
 
@@ -53,6 +53,8 @@ Use normal cooldowns and mana. You may switch cooldown refresh on and off betwee
 {{tests: letter, setup, keys with times, expected icon change}}
 
 If something still fails after two corrected attempts, skip it and say so.
+
+Minions can win the game if it runs long. One session ended that way after 32 minutes, before its last tests. Run the tests in the order given, and stop minions from spawning if the Practice Tool panel offers it.
 
 # Leave
 
