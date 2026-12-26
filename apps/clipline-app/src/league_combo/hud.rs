@@ -697,7 +697,7 @@ impl<'a> Detector<'a> {
             } else if rule == Rule::Charges {
                 self.charges[i].observe(l, rgb, i, score, frame_time, self.taps(i))
             } else if rule.rearms() {
-                let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, rule.lookback(i), self.taps(i));
+                let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, tap_within(self.taps(i), frame_time, 0.03..=rule.lookback(i)));
                 if let Some((press, _)) = cast {
                     self.claim(i, press);
                     // A second cast's cooldown can start on this very frame.
