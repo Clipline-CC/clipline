@@ -60,7 +60,7 @@ impl<'a> Channel<'a> {
         let alone = self.0.iter().filter(|icon| (HELD - 3..=HELD + 3).contains(&icon.dim)).count() == 1;
         std::array::from_fn(|i| {
             let icon = &mut self.0[i];
-            if rules[i] != Rule::Channel || icon.dim != HELD || !alone { return None; }
+            if !rules[i].dims() || icon.dim != HELD || !alone { return None; }
             icon.active = !icon.fading || icon.press.is_some();
             icon.press.take()
         })

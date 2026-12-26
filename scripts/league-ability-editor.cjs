@@ -22,6 +22,8 @@ function editor(source, cards) {
     SlowRearm: ["Slow locked second cast", "Like Locked second cast, but the first change comes up to 0.75 seconds after the press. Draven R."],
     Channel: ["Channel", "The icon stays dim by itself while the spell is active, like Aurelion Sol Q and E. A cooldown at the end is not another cast."],
     Charges: ["Charges", "Using a charge only changes the number in the icon corner, like Bard W. The last charge starts a normal cooldown."],
+    Mist: ["Mist", "A gold border with a short lock, then a second cast that dims the icon until the effect ends. Gwen W."],
+    Burst: ["Burst", "A bright yellow burst covers the icon on every cast, including repeated ones, like Gwen R."],
     Rappel: ["Rappel", "The other icons and both summoner spells dim while she hangs in the air. The cooldown only starts when she lands. Elise E."],
     Recast: ["Recast · 5s", "Gold border, then a second press and cooldown before the five-second window ends."],
     Recast3: ["Recast · 3s", "Same gold border sequence with a three-second window."],
