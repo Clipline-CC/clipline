@@ -194,7 +194,7 @@ pub(super) fn stamp(path: &Path) -> Option<VideoStamp> {
 }
 
 #[derive(Clone, Copy)]
-struct Section<'a> { block: u32, inputs: &'a [LeagueInput] }
+struct Section<'a> { block: u32, inputs: &'a [LeagueInput], limit: usize, full: usize }
 struct CachedBlock { path: PathBuf, video: VideoStamp, profile: Profile, block: u32, inputs: Vec<LeagueInput>, analysis: Analysis }
 
 #[derive(Default)]
@@ -246,13 +246,21 @@ impl<'a> Scan<'a> {
         if !has_candidates(self.inputs, block, self.profile) { return Ok(Analysis { calibrated: true, ..Default::default() }); }
         self.group(&[block], None).map(|mut r| r.remove(0))
     }
+    fn section(&self, block: u32) -> Section<'a> {
+        let start = f64::from(block * BLOCK);
+        let (seek, end) = (self.profile.seek(start), start + f64::from(BLOCK));
+        let a = self.inputs.partition_point(|i| i.t_s < seek - self.profile.lookback(None));
+        let inputs = &self.inputs[a..];
+        let b = inputs.partition_point(|i| i.t_s < end);
+        // Only earlier presses can extend the scan. Later ones can still own a
+        // cooldown we see in the overlap, including on a full-length retry.
+        let (limit, full) = frame_limits(seek, end, &inputs[..b], self.profile);
+        let through = seek + full as f64 / FPS as f64;
+        let count = b + inputs[b..].partition_point(|i| i.t_s < through);
+        Section { block, inputs: &inputs[..count], limit, full }
+    }
     fn group(&self, blocks: &[u32], stop: Option<&AtomicBool>) -> Result<Vec<Analysis>, String> {
-        let sections: Vec<_> = blocks.iter().map(|&block| {
-            let (start, seek) = (f64::from(block * BLOCK), self.profile.seek(f64::from(block * BLOCK)));
-            let a = self.inputs.partition_point(|i| i.t_s < seek - self.profile.lookback(None));
-            let b = self.inputs.partition_point(|i| i.t_s < start + f64::from(BLOCK) + 0.05);
-            Section { block, inputs: &self.inputs[a..b] }
-        }).collect();
+        let sections: Vec<_> = blocks.iter().map(|&block| self.section(block)).collect();
         static CACHE: OnceLock<AnalysisCache> = OnceLock::new();
         CACHE.get_or_init(Default::default).resolve(self.clip, &sections, self.profile, |missing| {
             static FG: [Mutex<()>; 2] = [Mutex::new(()), Mutex::new(())];
@@ -266,7 +274,7 @@ impl<'a> Scan<'a> {
     }
 }
 
-struct Window<'a> { section: Section<'a>, start: usize, limit: usize, full: usize }
+struct Window<'a> { section: Section<'a>, start: usize }
 
 fn frame_limits(seek: f64, end: f64, relevant: &[LeagueInput], profile: Profile) -> (usize, usize) {
     let mut extra = 0;
@@ -285,14 +293,13 @@ fn frame_limits(seek: f64, end: f64, relevant: &[LeagueInput], profile: Profile)
 fn decode_sections(ffmpeg: &Path, clip: &Path, sections: &[Section<'_>], profile: Profile, stop: &AtomicBool) -> Result<Vec<Analysis>, String> {
     let seek = profile.seek(f64::from(sections[0].block * BLOCK));
     let mut windows: Vec<_> = sections.iter().map(|&section| {
-        let (start, local) = (f64::from(section.block * BLOCK), profile.seek(f64::from(section.block * BLOCK)));
-        let (limit, full) = frame_limits(local, start + f64::from(BLOCK), section.inputs, profile);
-        Window { section, start: ((local - seek) * FPS as f64) as usize, limit, full }
+        let local = profile.seek(f64::from(section.block * BLOCK));
+        Window { section, start: ((local - seek) * FPS as f64) as usize }
     }).collect();
     let mut out = decode_windows(ffmpeg, clip, seek, &windows, profile, stop)?;
     for (w, res) in windows.iter_mut().zip(&mut out) {
-        if !res.calibrated && w.limit < w.full {
-            w.start = 0; w.limit = w.full;
+        if !res.calibrated && w.section.limit < w.section.full {
+            w.start = 0; w.section.limit = w.section.full;
             *res = decode_windows(ffmpeg, clip, profile.seek(f64::from(w.section.block * BLOCK)), std::slice::from_ref(w), profile, stop)?.remove(0);
         }
     }
@@ -301,7 +308,7 @@ fn decode_sections(ffmpeg: &Path, clip: &Path, sections: &[Section<'_>], profile
 
 fn decode_windows(ffmpeg: &Path, clip: &Path, seek: f64, windows: &[Window<'_>], profile: Profile, stop: &AtomicBool) -> Result<Vec<Analysis>, String> {
     if stop.load(Ordering::Relaxed) { return Err("Combo analysis interrupted.".into()); }
-    let frames = windows.iter().map(|w| w.start + w.limit).max().unwrap_or(0);
+    let frames = windows.iter().map(|w| w.start + w.section.limit).max().unwrap_or(0);
     let filter = format!("fps={FPS}:start_time=0,crop=trunc(ih*4/9)*2:trunc(ih/10)*2:(iw-ow)/2:ih-oh,scale=480:108:flags=area,format=rgb24");
     let mut cmd = Command::new(ffmpeg);
     suppress_console(&mut cmd);
@@ -331,7 +338,7 @@ fn read_frames(mut stream: impl Read, windows: &[Window<'_>], limit: usize, prof
         if stream.read(&mut frame[..1]).map_err(|e| e.to_string())? == 0 { break; }
         stream.read_exact(&mut frame[1..]).map_err(|_| "Incomplete HUD frame.")?;
         for (w, d) in windows.iter().zip(&mut detectors) {
-            if (w.start..w.start + w.limit).contains(&idx) { d.observe(&frame); }
+            if (w.start..w.start + w.section.limit).contains(&idx) { d.observe(&frame); }
         }
     }
     Ok(detectors.into_iter().map(Detector::finish).collect())
