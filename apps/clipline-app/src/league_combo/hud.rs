@@ -257,7 +257,7 @@ impl Layout {
         // Three-digit summoner timers cover much of the small blue cooldown.
         // Require both the blue background and bright central digits for this path.
         // Ultimates have a bigger icon but the same digits, such as 1:10.
-        if (index == 3 && blue * 5 >= area * 2 && digits * 25 >= area)
+        if (index == 3 && blue * 20 >= area * 7 && digits * 25 >= area)
             || (index >= 4 && blue * 5 >= area && digits * 30 >= area) { return 100; }
         let full = 100 * blue / area;
         if index >= 4 || (blue < area / 2 && (index != 3 || full < 45)) { return full as u8; }

@@ -9,7 +9,7 @@ Other rows in the CSV may already have rules from earlier work. They still need 
 | Aatrox | Rules added before this skill | [Plan](../../../../docs/superpowers/plans/2026-12-24-aatrox-ahri-combos.md) |
 | Ahri | Rules added before this skill | [Plan](../../../../docs/superpowers/plans/2026-12-24-aatrox-ahri-combos.md) |
 | Akali | Fixed | [#435](https://github.com/Clipline-CC/clipline/pull/435). Found all 74 and 19 casts in two recordings. Not checked at low levels. |
-| Akshan | Fixed, needs a second game | Found all 57 casts in the recording the rules were tuned on, up from 23. See below. |
+| Akshan | Fixed | Found all 57 and 148 casts in two recordings. On the second, before its own fixes, 143 of 148. See below. |
 
 ## Akshan
 
@@ -26,8 +26,14 @@ Recording: `Videos\Clipline\2026-12-25 21-05\session_1798261529.mp4`, level 18. 
 | R to fire early | 0 of 3 | Blue about 0.1s after the press, but the `1:10` timer holds the score at 44–55. Shared code. |
 | Flash | 1 of 2 | Blurry `5:00` digits: 6 bright pixels where 7 are needed. Shared code. |
 
-Still to test:
+### Second game
 
-- E jump: press about 0.55s after the swing starts, from a more open spot. Every jump press so far came too late, except one at 868.93s that can't be told apart from the swing ending by itself. Clipline used to count that one. It no longer does, because the icon changed too soon after the press.
-- Ending W early in the open: press about 2s after W. Presses at 1.3s were too early.
-- W at rank 1–2, and Q pressed about 0.4s before its cooldown ends.
+Recording: `Videos\Clipline\2026-12-25 22-56\session_1798268163.mp4`. It covers W at rank 1 and everything else at level 18.
+
+- The rules from the first game found 143 of 148 casts with no phantoms. Missed: 2 hooks, 1 Q and 2 early R shots.
+- After small fixes they find all 148, and the other recordings are unchanged. These fixes have not been tried on a new recording.
+- All 25 jump presses made during a swing were real casts. Without a jump the swing ran for about 1.8s after the swing press. The jump always cut it short.
+- Q pressed 0.3–0.6s before its cooldown ends does nothing. The game doesn't queue it.
+- Q sometimes goes dark with no blue or white frame.
+
+Still to test: Q then Flash, and E then Flash, more than once. A real match, other HUD scales, and Q, E and R below max rank.

@@ -31,7 +31,7 @@ function read(rgb, start, slot, span) {
   }
   const area = (2 * r + 1) ** 2, percent = (n) => Math.floor(100 * n / area);
   let score = percent(blue);
-  if (slot === "R" && blue * 5 >= area * 2 && digits * 25 >= area) score = 100;
+  if (slot === "R" && blue * 20 >= area * 7 && digits * 25 >= area) score = 100;
   else if (summoner) { if (blue * 5 >= area && digits * 30 >= area) score = 100; }
   else if (blue >= Math.floor(area / 2) || (slot === "R" && score >= 45)) {
     const masked = Math.floor(100 * (blue - center) / (area - (2 * tx + 1) * (2 * ty + 1)));

@@ -3,9 +3,11 @@ use super::{Layout, Rule, FPS};
 use clipline_events::LeagueInput;
 
 const FRAME: f64 = 1.0 / FPS as f64;
-/// The HUD needs at least four frames to react to a key. An icon that changes
+/// The fastest icon change seen after a key press took 0.063s. One that comes
 /// sooner was already changing by itself.
-const REACTION: f64 = 3.9 * FRAME;
+const REACTION: f64 = 3.5 * FRAME;
+/// Q's cast time plus the HUD's reaction. Measured at 0.33–0.37s.
+const THROW_DELAY: std::ops::RangeInclusive<f64> = 0.3..=0.4;
 /// A hook that finds no terrain turns blue at the edges first.
 const COOLING: u8 = 40;
 /// Frames an icon must look ready before a change counts as a cast.
@@ -45,10 +47,15 @@ impl<'a> Key<'a> {
         self.newest.filter(|p| now - p.t_s >= REACTION).or(self.held)
             .filter(|p| (REACTION..=limit).contains(&(now - p.t_s)))
     }
+    /// For changes that only a press can cause, however quickly they follow it.
+    fn before(&self, at: f64, limit: f64) -> Option<&'a LeagueInput> {
+        [self.newest, self.held].into_iter().flatten().find(|p| (0.0..=limit).contains(&(at - p.t_s)))
+    }
 }
 
 /// Q turns blue for up to two frames, flashes white and stays dark until the
-/// boomerang returns. Only then does the cooldown start.
+/// boomerang returns. Only then does the cooldown start. The recording can miss
+/// the blue and white frames.
 #[derive(Default)]
 struct Boomerang<'a> {
     key: Key<'a>,
@@ -61,7 +68,10 @@ impl<'a> Boomerang<'a> {
     fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, latest: Option<&'a LeagueInput>) -> Cast<'a> {
         self.key.update(now, latest);
         let changed = score >= 36 || l.white_flash(rgb, i);
-        let ready = !changed && l.dark_percent(rgb, i) < 40;
+        let dark = !changed && l.dark_percent(rgb, i) >= 40;
+        // The end of a cooldown is neither blue nor dark, but not yet warm either.
+        let ([r, _, b], _, _) = l.icon_color(rgb, i);
+        let ready = !changed && !dark && r >= 70 && r > b + 15;
         let settled = self.ready >= SETTLED;
         self.ready = if ready { self.ready.saturating_add(1) } else { 0 };
         if let Some(cast) = self.pending.take() {
@@ -70,8 +80,11 @@ impl<'a> Boomerang<'a> {
             return Some(cast);
         }
         // A quick catch can start the cooldown while the flash still fades.
-        if changed && settled && self.thrown.is_none_or(|at| now - at >= 1.0) {
-            self.pending = self.key.within(now, Rule::Boomerang.lookback(i)).map(|p| (p, now));
+        if !ready && settled && self.thrown.is_none_or(|at| now - at >= 1.0) {
+            // E, R and crowd control darken W too.
+            self.pending = self.key.within(now, Rule::Boomerang.lookback(i))
+                .filter(|p| changed || (THROW_DELAY.contains(&(now - p.t_s)) && l.dark_percent(rgb, 1) < 40))
+                .map(|p| (p, now));
         }
         None
     }
@@ -175,7 +188,7 @@ impl<'a> Swing<'a> {
             Stage::Ready => {
                 if self.swing != 2 { return None; }
                 self.stage = Stage::Hooked(onset);
-                self.key.within(onset, Rule::Swing.lookback(i)).filter(|p| p.t_s <= onset).map(|p| (p, onset))
+                self.key.before(onset, Rule::Swing.lookback(i)).map(|p| (p, onset))
             }
             Stage::Hooked(at) => {
                 if self.cooling != 2 { return None; }

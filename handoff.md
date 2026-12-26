@@ -23,9 +23,9 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 ## Checkpoint (2026-12-25) Akshan combos
 
 - [Plan](docs/superpowers/plans/2026-12-25-akshan-combos.md). Akshan Q, W and E use the new `Boomerang`, `Camouflage` and `Swing` rules in `hud/akshan.rs`. None of them show a steady cooldown when cast. An unused hook, a hook that misses terrain, a swing that ends by itself and camouflage running out don't count as casts.
-- A key press can't have caused an icon change less than four frames later. These three rules use that to tell a recast from an effect that ended by itself.
-- Ultimates with a cooldown of a minute or more can show a `1:10` timer that leaves only 44% of the icon blue. They now count from 40% with bright digits. Summoner timers need one bright pixel fewer. Both affect every champion, so detector version 6 offers **Update combos** on older clips.
-- Checked against one Practice Tool recording at level 18: all 57 casts (was 23), in order, with no phantoms. The Akali recordings still give 74 and 19. The rules were tuned on that same Akshan recording. The E jump has only been checked with synthetic frames. Not checked in a real match, at low levels, at other HUD scales, or on other champions' recordings.
+- The HUD took at least 0.063s to react to a key. A change that follows a press sooner is treated as an effect that ended by itself.
+- Ultimates with a cooldown of a minute or more can show a `1:10` timer that leaves only 39% of the icon blue. They now count from 35% with bright digits. Summoner timers need one bright pixel fewer. Both affect every champion, so detector version 7 offers **Update combos** on older clips.
+- Checked against two Practice Tool recordings. The rules were tuned on the first, which went from 23 to all 57 casts. On the second, which they had not seen, they found 143 of 148 with no phantoms. After fixing those five they find all 148. The Akali recordings still give 74 and 19. Not checked in a real match, at other HUD scales, or on other champions' recordings. Only W was checked at a low rank.
 - The `league-champion-combos` skill in `.agents/skills` covers this whole process.
 
 ## Checkpoint (2026-12-25) Akali combos

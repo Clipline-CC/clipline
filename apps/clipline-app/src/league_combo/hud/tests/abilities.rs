@@ -844,9 +844,10 @@ fn an_ultimate_behind_a_minute_timer_still_counts() {
     let mut shade = |rows: std::ops::RangeInclusive<usize>, color: [u8; 3]| for row in rows {
         timer[(row * WIDTH + x - 7) * 3..][..15 * 3].as_chunks_mut::<3>().0.fill(color);
     };
-    // Blurry digits and the mana cost leave 44% clean blue.
-    shade(y - 7..=y - 5, [60, 100, 130]);
+    // Blurry digits and the mana cost can leave only 39% clean blue.
+    shade(y - 7..=y - 4, [60, 100, 130]);
     shade(y - 2..=y + 2, [60, 100, 130]);
+    for row in y - 7..=y + 7 { timer[(row * WIDTH + x - 7) * 3..][..3].fill(20); }
     let keys = [press(0.1, R)];
     let run = |rgb: &[u8]| run_phases(Profile::default(), 0, &keys, &[(12, &ready), (12, rgb)]).casts;
     assert!(run(&timer).is_empty());
@@ -866,6 +867,16 @@ fn akshan_q_counts_the_throw_and_not_the_return() {
         phases.extend([(40, &dark[..]), (60, &blue)]);
         assert_eq!(times(&run_phases(akshan, 0, &keys, &phases).casts), [24]);
     }
+    // Sometimes it goes dark without a flash. A lock dims W as well.
+    let mut locked = dark.clone();
+    paint_slot(&mut locked, 57, 1, [30, 30, 30], None);
+    assert_eq!(times(&run_phases(akshan, 0, &keys[..1], &[(27, &ready[..]), (40, &dark), (60, &blue)]).casts), [27]);
+    assert!(run_phases(akshan, 0, &keys[..1], &[(27, &ready[..]), (40, &locked), (30, &ready)]).casts.is_empty());
+    // The last blue leaves a half-dimmed icon that darkens before Q is ready.
+    let tail = icon(0, [40, 60, 72], 0);
+    assert!(run_phases(akshan, 0, &keys[..1], &[(27, &tail[..]), (6, &dark), (4, &white), (30, &ready)]).casts.is_empty());
+    // Going dark at any other time is something else.
+    assert!(run_phases(akshan, 0, &keys[..1], &[(12, &ready[..]), (40, &dark), (30, &ready)]).casts.is_empty());
     // The swing locks Q, and a cooldown that ends flashes white.
     assert!(run_phases(akshan, 0, &keys[..1], &[(12, &ready[..]), (30, &dark), (4, &white), (30, &ready)]).casts.is_empty());
 }
@@ -917,6 +928,8 @@ fn akshan_e_counts_hook_swing_and_jump() {
     let phases = [(12, &hook[..]), (42, &swing), (12, &lock), (24, &swing), (30, &full)];
     let run = |keys: &[f64]| times(&run_phases(akshan, 0, &keys.iter().map(|&t| press(t, E)).collect::<Vec<_>>(), &phases).casts);
     assert_eq!(run(&[0.1, 0.8, 1.4]), [12, 54, 90]);
+    // The hook icon can appear within four frames of the press.
+    assert_eq!(run(&[0.14, 0.8, 1.4]), [12, 54, 90]);
     // A second tap right before the icon reacts must not hide the first.
     assert_eq!(run(&[0.1, 0.8, 0.88, 1.4, 1.48]), [12, 54, 90]);
     // The swing ended by itself, just before or without a jump.
