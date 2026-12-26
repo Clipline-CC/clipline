@@ -35,6 +35,7 @@ pub(super) enum Rule {
     Blink,
     Tint,
     Possess,
+    Ferocity,
     Rappel,
     Release3,
     Release4,
@@ -68,7 +69,7 @@ impl Rule {
     pub(super) fn dims(self) -> bool { matches!(self, Self::Channel | Self::Mist) }
 
     pub(super) fn tracks_flash(self) -> bool {
-        matches!(self, Self::Standard | Self::Storm | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::Aim | Self::DarkinBlade)
+        matches!(self, Self::Standard | Self::Ferocity | Self::Storm | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::Aim | Self::DarkinBlade)
     }
 
     /// A press before a summoner spell started this cast first. Buffered and
@@ -76,7 +77,7 @@ impl Rule {
     /// `delay` is the time from the press to the visible cast.
     pub(super) fn starts_on_press(self, delay: f64) -> bool {
         match self {
-            Self::Standard | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Mist | Self::Storm | Self::Burst | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup => true,
+            Self::Standard | Self::Ferocity | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Mist | Self::Storm | Self::Burst | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup => true,
             // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
             Self::Drop | Self::Buffered => delay <= 0.2,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner

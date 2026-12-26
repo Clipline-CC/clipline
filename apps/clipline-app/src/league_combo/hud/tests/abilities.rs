@@ -1281,3 +1281,15 @@ fn pantheon_q_counts_a_cooldown_covered_by_its_refund_flash() {
     assert_eq!(times(&casts(&flash)).len(), 1);
     assert!(casts(&ready).is_empty());
 }
+
+#[test]
+fn rengar_spells_count_when_ferocity_hides_their_cooldown() {
+    let icons = |colors: [[u8; 3]; 3]| { let mut rgb = rail(57); for (i, c) in colors.into_iter().enumerate() { paint_slot(&mut rgb, 57, i, c, None); } rgb };
+    let (normal, gold) = (icons([[70, 66, 65], [49, 66, 77], [78, 107, 103]]), icons([[121, 83, 49], [119, 105, 68], [127, 92, 27]]));
+    let run = |keys: &[LeagueInput], phases: &[(usize, &[u8])]| run_phases(Profile::champion("Rengar"), 0, keys, phases).casts.iter().map(|c| c.action).collect::<Vec<_>>();
+    // E builds the last stack, then W uses them.
+    let phases = [(40, &normal[..]), (60, &gold), (60, &normal)];
+    assert_eq!(run(&[press(0.3, E), press(1.55, W)], &phases), [E, W]);
+    // Stacks also run out by themselves.
+    assert_eq!(run(&[press(0.3, E), press(1.0, W)], &phases), [E]);
+}

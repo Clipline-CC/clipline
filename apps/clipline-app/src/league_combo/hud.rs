@@ -27,6 +27,7 @@ mod rules;
 mod charge;
 mod mark;
 mod possess;
+mod ferocity;
 mod weapons;
 mod akshan;
 mod rearm;
@@ -592,6 +593,7 @@ pub(crate) struct Detector<'a> {
     blinks: [blink::Blink; 4],
     tints: [tint::Tint<'a>; 4],
     possess: possess::Possess<'a>,
+    ferocity: ferocity::Ferocity<'a>,
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
     burst: [bool; 4],
@@ -623,7 +625,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -694,6 +696,22 @@ impl<'a> Detector<'a> {
         let channels = if self.profile.0.iter().any(|r| r.dims()) {
             self.channel.observe(l, rgb, &scores, self.profile.0, frame_time, std::array::from_fn(|i| self.taps(i)))
         } else { [None; 4] };
+        if self.profile.0.contains(&Rule::Ferocity) {
+            let change = self.ferocity.observe(l, rgb, &scores, frame_time, std::array::from_fn(|i| self.taps(i)));
+            // Presses that already counted are gone from the taps by now.
+            let newest = change.and_then(|(at, presses)| {
+                let unused = (0..3).filter_map(|i| Some((i, presses[i].filter(|p| self.taps(i).contains(&Some(*p)))?)));
+                unused.max_by(|a, b| a.1.t_s.total_cmp(&b.1.t_s)).map(|(i, press)| (i, press, at))
+            });
+            if let Some((i, press, at)) = newest {
+                self.claim(i, press);
+                self.onset_input[i] = None;
+                self.channel.forget(i);
+                let t_s = before_later(&self.started[4..], press.t_s, at);
+                self.started[i] = Some((press.t_s, t_s));
+                self.result.casts.push(LeagueInput { t_s, ..press.clone() });
+            }
+        }
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] { continue; }
             let rule = self.profile.rule(i);
