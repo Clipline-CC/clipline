@@ -565,7 +565,7 @@ impl<'a> Detector<'a> {
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
             t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), last_release_edge: [None; 4],
-            flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
+            flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
         }
     }
 
@@ -687,6 +687,7 @@ impl<'a> Detector<'a> {
                 if let Some((press, _)) = cast { self.claim(i, press); }
                 cast
             } else { None };
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Channel) = (mark, rule) { self.claim(i, press); }
             if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::WeaponShot | Rule::Channel | Rule::Charges) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
