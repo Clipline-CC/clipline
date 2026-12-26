@@ -885,8 +885,9 @@ impl<'a> Detector<'a> {
                     continue;
                 }
                 // Two quick taps fire Janna Q before its border can show.
+                // LeBlanc R can copy a spell with only one cast, so it needs the border.
                 let (taps, shown) = (self.taps(i), i < 4 && self.gold_seen[i].is_some_and(|at| time - at <= 4.0));
-                let first_tap = |second: Option<&LeagueInput>| second.filter(|_| rule == Rule::Storm && !shown)
+                let first_tap = |second: Option<&LeagueInput>| second.filter(|_| rule == Rule::Storm && i < 3 && !shown)
                     .and_then(|second| taps.into_iter().flatten().find(|p| p.t_s < second.t_s && time - p.t_s <= 0.6));
                 // A steady cooldown settles the press. A flash after it isn't another cast.
                 let slow = self.rearm.get_mut(i).and_then(|rearm| rearm.cast.take());
