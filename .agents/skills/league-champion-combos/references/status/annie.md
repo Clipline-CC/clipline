@@ -1,0 +1,19 @@
+# Annie
+
+Fixed. Found all 80 casts in one recording, 74 before. No phantoms.
+
+Recording: `Videos\Clipline\2026-12-26 01-10\session_1798276245.mp4`, level 18.
+
+| Cast | What the icon does |
+|---|---|
+| Q, W | Blue about 0.35s after the press. |
+| E | Blue about 0.1s after the press. |
+| R | Blue for 1–3 frames at about 0.35s, a white flash, then the Tibbers icon. It uses the `Rearm` rule. |
+| R to move Tibbers | Nothing changes, so it isn't counted. |
+
+- Q pressed 0.4s before it's ready does nothing.
+- When W is tapped three times in 0.2s, the cast goes to the last tap. The time shown is right.
+
+## Not tested
+
+Pressing R just as Tibbers dies, which starts the cooldown. Q getting its cooldown back after a kill, low ranks and a real match.

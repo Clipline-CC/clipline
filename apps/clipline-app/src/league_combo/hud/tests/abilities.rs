@@ -874,6 +874,17 @@ fn anivia_q_counts_the_throw_and_the_detonation_but_not_the_ice_breaking_by_itse
     assert!(run(1, &[press(11.9, Q)], &late).is_empty());
 }
 
+#[test]
+fn annie_r_counts_the_summon_once_and_ignores_orders_to_tibbers() {
+    let (ready, blue, flash, bear) = (icon(3, [130, 71, 33], 0), icon(3, BLUE, 0), icon(3, [192, 180, 170], 0), icon(3, [116, 56, 25], 0));
+    let annie = Profile::champion("Annie");
+    // The lock can show for one frame or long enough to look like a cooldown.
+    for lock in [0, 1, 2, 3] {
+        let phases = [(12, &ready[..]), (lock, &blue), (6, &flash), (90, &bear)];
+        assert_eq!(times(&run_phases(annie, 0, &[press(0.1, R), press(1.0, R)], &phases).casts), [12], "{lock}");
+    }
+}
+
 /// Paints an icon from a sketch: `#` blue, `o` digit, `.` neither.
 fn sketch(i: usize, rows: [&str; 15]) -> Vec<u8> {
     let mut rgb = rail(57);
