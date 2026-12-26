@@ -16,5 +16,5 @@ Recording: `Videos\Clipline\2026-12-26 03-53\session_1798285981.mp4`, level 18.
 ## Not tested
 
 - R, because it needs an ally.
-- Flash right after W. Clipline didn't record those three key presses, although the test script sent them. I don't know why yet.
+- Flash right after W. The test script released those three presses at once, too fast for Clipline to see. It holds them for 50 ms now.
 - Low ranks and a real match.
