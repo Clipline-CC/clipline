@@ -93,7 +93,7 @@ fn flash_starts_on_the_first_timer_even_when_pixel_counts_fluctuate() {
     }
 }
 
-fn cooldown_flash(keys: &[LeagueInput], frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
+fn cooldown_flash(keys: &[LeagueInput], blue: usize, frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
     let mut ready = rail(57);
     paint_slot(&mut ready, 57, 0, BLUE, None);
     let mut first = ready.clone();
@@ -103,20 +103,27 @@ fn cooldown_flash(keys: &[LeagueInput], frames: usize, shared: bool, returns: bo
     paint_slot(&mut bright, 57, 2, pale, None);
     if shared { paint_slot(&mut bright, 57, 0, pale, None); }
     let after = if returns { &first } else { &ready };
-    let phases = [(12, &ready[..]), (1, &first), (frames, &bright), (6, after)];
+    let phases = [(12, &ready[..]), (blue, &first), (frames, &bright), (6, after)];
     run_phases(Profile::default(), 0, keys, &phases).casts
 }
 
 #[test]
 fn shared_flash_preserves_the_first_blue_frame_without_retriggering_q() {
     let keys = [press(0.1, E), press(0.3, E), press(0.35, Q)];
-    assert_eq!(cooldown_flash(&keys, 15, true, true), [press(0.2, E)]);
+    assert_eq!(cooldown_flash(&keys, 1, 15, true, true), [press(0.2, E)]);
+}
+
+#[test]
+fn a_tap_during_confirmation_cannot_reuse_the_returning_cooldown() {
+    let keys = [press(0.1, E), press(0.21, E)];
+    assert_eq!(cooldown_flash(&keys, 2, 27, true, true), [press(0.2, E)]);
+    assert!(cooldown_flash(&keys[1..], 2, 27, true, true).is_empty());
 }
 
 #[test]
 fn flash_cannot_borrow_a_later_press() {
     for t in [0.21, 0.35] {
-        assert!(cooldown_flash(&[press(t, E)], 15, true, true).is_empty());
+        assert!(cooldown_flash(&[press(t, E)], 1, 15, true, true).is_empty());
     }
 }
 
@@ -151,9 +158,9 @@ fn a_confirmed_flash_consumes_the_original_press_once() {
 #[test]
 fn flash_requires_another_bright_slot_and_a_prompt_return_to_blue() {
     let keys = [press(0.1, E)];
-    assert!(cooldown_flash(&keys, 15, true, false).is_empty());
-    assert!(cooldown_flash(&keys, 3, false, true).is_empty());
-    assert!(cooldown_flash(&keys, 30, true, true).is_empty());
+    assert!(cooldown_flash(&keys, 1, 15, true, false).is_empty());
+    assert!(cooldown_flash(&keys, 1, 3, false, true).is_empty());
+    assert!(cooldown_flash(&keys, 1, 30, true, true).is_empty());
 }
 
 #[test]
