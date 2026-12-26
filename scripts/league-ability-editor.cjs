@@ -26,6 +26,7 @@ function editor(source, cards) {
     Tint: ["Changed color", "The icon changes color by itself while the spell is active. A cooldown at the end is not another cast. Kayn E."],
     Possess: ["Hide inside", "The icon goes gray, then shows other art while he hides in the target. Leaving early is a second cast, and leaving by himself is not. Kayn R."],
     Ferocity: ["Ferocity", "Q, W and E turn gold together with four stacks and back with the next spell, which shows no cooldown. Use it on W and E. Rengar."],
+    Reset: ["Reset", "Other spells reset this one with a bright burst. A cast right after it stays hidden until the burst fades. Ryze Q."],
     Blink: ["White flash", "The first cast only flashes the icon white. The cooldown starts with the second cast or when the spell ends. Lux E and Quinn R."],
     Mist: ["Mist", "A gold border with a short lock, then a second cast that dims the icon until the effect ends. Gwen W."],
     Burst: ["Burst", "A bright yellow burst covers the icon on every cast, including repeated ones, like Gwen R."],

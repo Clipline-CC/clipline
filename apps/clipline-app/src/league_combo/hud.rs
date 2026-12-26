@@ -3,6 +3,8 @@ use clipline_events::{LeagueAction, LeagueInput};
 
 pub(crate) const BLOCK: u32 = 12;
 pub(crate) const FPS: usize = 60;
+/// Frames after a reset in which its burst can hide a new cooldown.
+const RESET: usize = FPS * 3 / 4;
 const WIDTH: usize = 480;
 const HEIGHT: usize = 108;
 pub(crate) const FRAME_BYTES: usize = WIDTH * HEIGHT * 3;
@@ -597,6 +599,8 @@ pub(crate) struct Detector<'a> {
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
     burst: [bool; 4],
+    /// When a burst last showed that something reset the spell.
+    reset: [Option<f64>; 4],
     /// A gold border, the press that opened it and when it was last seen to open.
     gold: [(Signal, Option<&'a LeagueInput>); 4],
     gold_seen: [Option<f64>; 4],
@@ -625,7 +629,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -776,6 +780,11 @@ impl<'a> Detector<'a> {
                     if bordered.is_some() { self.onset_input[i] = None; }
                 }
             }
+            if rule == Rule::Reset && l.burst(rgb, i) && !std::mem::replace(&mut self.burst[i], true) { self.reset[i] = Some(frame_time); }
+            else if rule == Rule::Reset { self.burst[i] = l.burst(rgb, i); }
+            // A cooldown comes through slowly while the burst fades.
+            let fading = rule == Rule::Reset && score < SPELL_FLOOR && self.reset[i].is_some_and(|at| frame_time - at <= RESET as f64 / FPS as f64);
+            let score = if fading { 0 } else { score };
             let mark = if rule == Rule::Burst {
                 let burst = l.burst(rgb, i);
                 if !burst || std::mem::replace(&mut self.burst[i], burst) { self.burst[i] = burst; continue; }
@@ -852,7 +861,7 @@ impl<'a> Detector<'a> {
                 self.t.signals[i].edge(i, score);
                 self.onset_input[i] = None;
             }
-            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Storm | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Rappel) && rule.confirm_frames() > 0 {
+            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Storm | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Reset | Rule::Rappel) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {
@@ -978,6 +987,9 @@ impl<'a> Detector<'a> {
             };
             if rule == Rule::Blink && mark.is_none() { faded += blink::LEAD_IN; }
             let time = time - f64::from(faded) / FPS as f64;
+            // Ryze Q shows 0.08s after a press, unless the burst of its reset is in the way.
+            let time = self.reset[i.min(3)].filter(|&at| rule == Rule::Reset && time - at <= RESET as f64 / FPS as f64)
+                .map_or(time, |at| (input.t_s.max(at) + 0.08).min(time));
             if time - input.t_s > self.profile.lookback(Some(input.action)) { continue; }
             // Cooldown starts after the cast time, but Flash is instant. Put E-Flash
             // just before the Flash so it doesn't read as Flash-E. Other spells can

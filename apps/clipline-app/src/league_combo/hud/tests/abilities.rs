@@ -1293,3 +1293,20 @@ fn rengar_spells_count_when_ferocity_hides_their_cooldown() {
     // Stacks also run out by themselves.
     assert_eq!(run(&[press(0.3, E), press(1.0, W)], &phases), [E]);
 }
+
+#[test]
+fn ryze_q_counts_behind_the_burst_of_its_reset() {
+    let (ready, cooling) = (icon(0, [58, 105, 159], 0), icon(0, BLUE, 0));
+    let (burst, fading) = (icon(0, [248, 248, 204], 0), icon(0, [83, 98, 77], 0));
+    // The cooldown comes through slowly.
+    let mut half = cooling.clone();
+    paint_slot(&mut half, 57, 0, [83, 98, 77], Some(8));
+    let run = |keys: &[f64], last: &[u8]| times(&run_phases(Profile::champion("Ryze"), 0, &keys.iter().map(|&t| press(t, Q)).collect::<Vec<_>>(),
+        &[(20, &ready[..]), (30, &cooling), (3, &burst), (24, &fading), (2, &half), (30, last)]).casts);
+    // The second Q was pressed just before the reset, and shows 0.6s later.
+    let casts = run(&[0.25, 0.8], &cooling);
+    assert_eq!(casts.len(), 2, "{casts:?}");
+    assert!((54..=57).contains(&casts[1]), "{casts:?}");
+    // Without another Q the icon is ready after the burst.
+    assert_eq!(run(&[0.25, 0.8], &ready).len(), 1);
+}
