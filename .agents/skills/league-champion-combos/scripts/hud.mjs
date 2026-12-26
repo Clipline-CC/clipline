@@ -38,30 +38,43 @@ function read(rgb, start, slot, span) {
   return { score, dark: percent(dark), white: percent(white) };
 }
 
-/** Labels from the input log, matched to recorded presses by key and time. */
+/** Labels from the input log, matched to recorded presses by key and time, plus the sent keys that weren't recorded. */
 function labelPresses(presses, logFile) {
-  if (!logFile) return [];
+  if (!logFile) return { labels: [], unrecorded: [] };
   const sent = readFileSync(logFile, "utf8").trim().split(/\r?\n/).map((l) => l.split("\t"))
-    .filter((l) => l[3] === "key" && /^[QWERDF] /.test(l[4])).map((l) => ({ at: l[0] / 1000, label: l[2], key: l[4][0] }));
-  const near = (press, offset) => sent.find((s) => s.key === press.binding && Math.abs(s.at - press.t_s - offset) < 0.1);
-  let best = { hits: 0, offset: 0 };
+    .filter((l) => l[3] === "key" && /^[QWERDF] /.test(l[4]))
+    .map((l) => ({ at: l[0] / 1000, hold: (l[4].match(/hold=(\d+)/)?.[1] ?? 0) / 1000, label: l[2], key: l[4][0] }));
+  // Clipline records charged abilities when the key is released.
+  const match = (offset) => {
+    const left = new Set(sent);
+    const found = presses.map((p) => {
+      const near = (s, at) => s.key === p.binding && Math.abs(at - p.t_s - offset) < 0.1;
+      const hit = [...left].find((s) => near(s, s.at)) ?? [...left].find((s) => near(s, s.at + s.hold));
+      left.delete(hit);
+      return hit;
+    });
+    return { offset, found, left: [...left] };
+  };
+  let best = match(0);
   for (const s of sent) for (const p of presses) if (s.key === p.binding) {
-    const offset = s.at - p.t_s, hits = presses.filter((q) => near(q, offset)).length;
-    if (hits > best.hits) best = { hits, offset };
+    const next = match(s.at - p.t_s);
+    if (next.left.length < best.left.length) best = next;
   }
-  if (best.hits < sent.length) console.log(`Only ${best.hits} of ${sent.length} sent keys were recorded. Was the game focused?`);
-  return presses.map((p) => near(p, best.offset)?.label);
+  const unrecorded = best.left.map((s) => ({ ...s, t_s: s.at - best.offset }));
+  if (unrecorded.length) console.log(`${unrecorded.length} of ${sent.length} sent keys were not recorded. Was the game focused?`);
+  return { labels: best.found.map((s) => s?.label), unrecorded };
 }
 
 /** `log` is the TSV written by input.ps1. */
 export function open(video, { log } = {}) {
   const presses = JSON.parse(readFileSync(video.replace(/\.mp4$/i, ".markers.json"), "utf8")).league_inputs;
-  const labels = labelPresses(presses, log);
+  const { labels, unrecorded } = labelPresses(presses, log);
 
   return {
-    presses, labels,
+    presses, labels, unrecorded,
 
-    /** One row per press with the casts Clipline attributed to it. Defaults to the newest saved analysis.
+    /** One row per press with the casts Clipline attributed to it. Sent keys that Clipline didn't record are marked,
+     *  with an estimated time to check in the video. Defaults to the newest saved analysis.
      *  Pass `casts` as the output of the print_local_combo test to see unreleased rules. */
     table({ checkpoint, casts } = {}) {
       const found = presses.map(() => []);
@@ -83,10 +96,13 @@ export function open(video, { log } = {}) {
           for (const c of saved) found[c.source].push((c.frame / FPS).toFixed(2));
         }
       }
-      return presses.map((p, i) => [i, labels[i] ?? "", p.binding, p.t_s.toFixed(2), found[i].join(" ") || "-"].join("\t")).join("\n");
+      const rows = presses.map((p, i) => [p.t_s, i, labels[i] ?? "", p.binding, p.t_s.toFixed(2), found[i].join(" ") || "-"]);
+      rows.push(...unrecorded.map((s) => [s.t_s, "", s.label, s.key, `~${s.t_s.toFixed(2)}`, "not recorded"]));
+      return rows.sort((a, b) => a[0] - b[0]).map((r) => r.slice(1).join("\t")).join("\n");
     },
 
-    /** Icon states over time, relative to `from`: `0.35:blue73 0.37:white 0.42:icon`. */
+    /** Icon states over time, relative to `from`: `0.35:blue73 0.37:white 0.42:icon`.
+     *  Blue is repeated when its score crosses 62, the level a spell needs. */
     trace(slot, from, seconds = 3, { span = 51 } = {}) {
       const rgb = ffmpeg(["-ss", String(from), "-t", String(seconds), "-i", video, "-an", "-vf",
         `fps=${FPS},scale=960:540:flags=bilinear,crop=${WIDTH}:${HEIGHT}:240:432`, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
@@ -94,8 +110,8 @@ export function open(video, { log } = {}) {
       let last;
       for (let f = 0; (f + 1) * FRAME <= rgb.length; f++) {
         const { score, dark, white } = read(rgb, f * FRAME, slot, span);
-        const state = score >= 20 ? "blue" : white >= 25 ? "white" : dark >= 40 ? "dark" : "icon";
-        if (state !== last) out.push(`${(f / FPS).toFixed(2)}:${state}${state === "blue" ? score : ""}`);
+        const state = score >= 62 ? "cooldown" : score >= 20 ? "blue" : white >= 25 ? "white" : dark >= 40 ? "dark" : "icon";
+        if (state !== last) out.push(`${(f / FPS).toFixed(2)}:${score >= 20 ? `blue${score}` : state}`);
         last = state;
       }
       return out.join(" ");
