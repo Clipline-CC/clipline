@@ -11,7 +11,7 @@ Recording: `Videos\Clipline\2026-12-26 15-08\session_1798326491.mp4`, level 18.
 | E | Blue about 0.35s after the press, 0.2s if Flash follows. |
 | R | Blue about 0.35s after the press for a moment, then a gold border and new art while his clone lives. |
 
-- R again moves the clone. It works, but the icon doesn't change, so Combo can't see it. Those ten presses aren't counted.
+- R again moves the clone. It works, but the icon doesn't change, so Combo can't see it. Those seven presses aren't counted. Three more came while R was on cooldown.
 
 ## Not tested
 
