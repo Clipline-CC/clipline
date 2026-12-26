@@ -233,6 +233,14 @@ fn interrupted_decode_never_writes_a_checkpoint() {
 }
 
 #[test]
+fn akshan_hook_after_flash_has_time_to_confirm_in_the_previous_block() {
+    let keys = [press(E, 11.85), press(F, 11.95)];
+    let (limit, _) = frame_limits(0., 12., &keys, Profile::champion("Akshan"));
+    // Flash at 12.000 and the hook at 12.050; confirmation needs frame 724.
+    assert!(limit > 724);
+}
+
+#[test]
 fn shield_confirmation_can_cross_the_end_of_a_block() {
     let p = Profile::champion("Tahm Kench");
     let (limit, _) = frame_limits(11., 24., &[press(E, 23.8)], p);
