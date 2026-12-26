@@ -207,7 +207,7 @@ impl Layout {
             gray += usize::from(chroma < 25);
             light += usize::from(low > 115 && chroma < 55);
         });
-        if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (39, false) }
+        if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (44, false) }
     }
 
     fn green_icon(self, rgb: &[u8], i: usize) -> bool {
@@ -353,6 +353,9 @@ impl Signal {
         let clear = std::mem::take(&mut self.clear) >= clear_frames;
         // The first cooldown frames can be half drawn or fade in over a pale
         // icon. A slow rise is a refill or an effect, not a cooldown.
+        // Preserve the ready run through one weak, half-drawn frame. An
+        // intermediate score alone must not confirm a cast.
+        if clear && score < 40 && jump >= 36 { self.clear = clear_frames; return false; }
         let sudden = score >= 40 && jump >= 36;
         let Some(start) = prior.or_else(|| (clear && (score >= floor || sudden))
             .then_some(Onset { frames: 0, full: 0, best: 0, lowest: u8::MAX })) else { return false };
@@ -796,10 +799,10 @@ impl<'a> Detector<'a> {
 
     fn taps(&self, i: usize) -> Taps<'a> { [self.latest[i], self.previous[i]] }
 
-    /// Uses up a press and any before it.
+    /// Uses up a press and any before it. Later ones can still cause a second cast.
     fn claim(&mut self, i: usize, press: &LeagueInput) {
         self.latest[i].take_if(|p| *p == press);
-        self.previous[i] = None;
+        self.previous[i].take_if(|p| p.t_s <= press.t_s);
     }
 
     pub fn finish(mut self) -> Analysis {
@@ -863,6 +866,11 @@ mod tests {
         let mut half_drawn = Signal::default();
         assert!([0, 0, 0, 0, 0, 0, 44, 60].into_iter().all(|s| !half_drawn.edge(0, s)));
         assert!(half_drawn.edge(0, 60));
+        for first in 36..44 {
+            let mut weak = Signal::default();
+            assert!([0, 0, 0, 0, 0, 0, first, 80].into_iter().all(|s| !weak.edge(0, s)));
+            assert!(weak.edge(0, 80));
+        }
         // Amumu W fades in over a pale icon.
         let mut fading = Signal::default();
         assert!([0, 0, 0, 0, 0, 0, 57, 57, 56].into_iter().all(|s| !fading.edge(0, s)));
@@ -1047,5 +1055,10 @@ mod tests {
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.11, E), press(0.15, E), press(2.12, E)], &[(12, &ready), (120, &green), (10, &r_blue)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.2, 2.2]);
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, R), press(4.1, R)], &[(12, &base), (150, &r_gold), (90, &base)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.2]);
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, Q), press(0.8, Q)], &[(30, &q_ready), (18, &q_gray), (180, &q_heal)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.5]);
+        let mut mixed = rail(57);
+        paint_slot(&mut mixed, 57, 0, [140, 80, 100], None);
+        let phases = [(30, &q_ready[..]), (1, &mixed), (17, &q_gray), (30, &q_heal)];
+        // The mixed frame starts the edge; the first gray frame dates the cast.
+        assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, Q)], &phases).casts, [press(31. / FPS as f64, Q)]);
     }
 }
