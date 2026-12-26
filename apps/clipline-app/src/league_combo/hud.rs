@@ -298,7 +298,9 @@ impl Layout {
         let mut full = 100 * blue / area;
         // Charge and cost digits together can hold a full cooldown at 52.
         // The last charge of Azir W starts partway through its timer, at 40.
-        if index < 3 && ((full >= 45 && corner_blue * 5 >= corners * 4) || (full >= 35 && corner_blue * 10 >= corners * 9)) { full = full.max(60); }
+        // A half-second lock between charges, such as Caitlyn W, sweeps past at once.
+        let locked = rule == Rule::Charges && full >= 30 && corner_blue * 5 >= corners * 3;
+        if locked || index < 3 && ((full >= 45 && corner_blue * 5 >= corners * 4) || (full >= 35 && corner_blue * 10 >= corners * 9)) { full = full.max(60); }
         if index >= 4 || (blue < area / 2 && (index != 3 || full < 45)) { return full as u8; }
         let masked = 100 * (blue - t_blue) / (area - (2 * tx + 1) * (2 * ty + 1));
         full.max(if blue < area / 2 { masked.min(55) } else { masked }) as u8
