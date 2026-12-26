@@ -970,6 +970,10 @@ fn aurelion_sol_q_and_e_count_when_they_dim_alone() {
     assert!(run(&[press(0.9, Q)], &[(12, &ready), (60, &q), (30, &ready)]).is_empty());
 }
 
+fn rgb_row(rgb: &mut [u8], row: usize, x: usize, width: usize) {
+    rgb[(row * WIDTH + x) * 3..][..width * 3].as_chunks_mut::<3>().0.fill(BLUE);
+}
+
 #[test]
 fn bard_w_counts_each_charge_used() {
     let charges = |n: u8| {
@@ -983,6 +987,11 @@ fn bard_w_counts_each_charge_used() {
     let run = |keys: &[LeagueInput], phases: &[(usize, &[u8])]| times(&run_phases(bard, 0, keys, phases).casts);
     let keys = [press(0.1, W), press(1.0, W)];
     assert_eq!(run(&keys, &[(24, &two), (54, &one), (30, &none)]), [24, 78]);
+    // Caitlyn W also locks for half a second. The sweep keeps the cooldown faint.
+    let mut lock = one.clone();
+    let (x, y) = Layout::from_top(57).center(CENTERS[1].0, CENTERS[1].1);
+    for row in y - 7..=y + 7 { rgb_row(&mut lock, row, x - 7, 6); }
+    assert_eq!(times(&run_phases(Profile::champion("Caitlyn"), 0, &keys[..1], &[(24, &two), (6, &lock), (30, &one)]).casts), [24]);
     // A charge coming back isn't a cast, and neither is crowd control.
     assert!(run(&[press(0.1, W)], &[(60, &one), (30, &two)]).is_empty());
     let mut stunned = one.clone();
