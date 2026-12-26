@@ -10,6 +10,8 @@ const LONGEST: f64 = 11.5;
 const FADE: f64 = 1.5;
 /// Frames the HUD must look normal again.
 const RETURNED: u8 = (FPS * 2 / 3) as u8;
+/// Dark scenery behind the faded HUD can look like one for a moment.
+const GLIMPSE: u8 = 3;
 /// Frames the icon must be warm before a shot.
 const READY: u8 = 3;
 
@@ -28,7 +30,7 @@ impl Curtain {
     pub(super) fn layout(&self) -> Option<Layout> { self.active.map(|(l, _)| l) }
 
     /// Whether the HUD has faded, which hides every other spell.
-    pub(super) fn faded(&self) -> bool { self.active.is_some() && self.faded }
+    pub(super) fn faded(&self) -> bool { self.active.is_some() && self.faded && self.normal <= GLIMPSE }
 
     /// `visible` tells if the usual landmarks are in this frame.
     pub(super) fn check(&mut self, visible: bool, now: f64) {

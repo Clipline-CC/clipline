@@ -68,4 +68,7 @@ impl<'a> Channel<'a> {
 
     /// The cooldown at the end isn't another cast.
     pub(super) fn active(&self, i: usize) -> bool { self.0[i].active }
+
+    /// Something else already counted this slot's press.
+    pub(super) fn forget(&mut self, i: usize) { self.0[i].press = None; }
 }

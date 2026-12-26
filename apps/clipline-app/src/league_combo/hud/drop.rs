@@ -3,8 +3,9 @@
 use super::{Layout, Taps, FPS};
 use clipline_events::LeagueInput;
 
-/// Locks last 0.5s or more and can end with a white flash, which also fades.
-const LOCKED: u8 = (FPS * 4 / 5) as u8;
+/// Frames until the icon can drop again. Q's gray flickers for longer.
+const LOCKED: u8 = (FPS / 2) as u8;
+const FLICKER: u8 = (FPS * 3 / 10) as u8;
 
 #[derive(Default)]
 pub(super) struct Drop {
@@ -22,10 +23,12 @@ impl Drop {
         let before = self.recent[0];
         self.recent = [self.recent[1], self.recent[2], color];
         self.locked = self.locked.saturating_sub(1);
-        let least = if gray(before) { 7 } else { 25 };
-        if self.locked > 0 || before[1] - color[1] < least { return None; }
+        let (least, wait) = if gray(before) { (7, 0) } else { (25, FLICKER) };
+        // A flash after the lock fades too, but to the ready icon.
+        let dimmed = gray(color) || color[2] > color[1] + 15;
+        if self.locked > wait || !dimmed || before[1] - color[1] < least { return None; }
         let press = super::tap_within(taps, now, 0.03..=0.6)?;
-        self.locked = LOCKED;
+        self.locked = LOCKED + FLICKER;
         Some(press)
     }
 }
