@@ -20,7 +20,7 @@ pub(super) struct Rearm<'a> {
 
 impl<'a> Rearm<'a> {
     /// Returns the first cast and its time. `now` is the time of this frame.
-    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, windup: f64, taps: super::Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
+    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, press: Option<&'a LeagueInput>) -> Option<(&'a LeagueInput, f64)> {
         let ([r, g, b], white, area) = l.icon_color(rgb, i);
         let flash = white * 10 >= area * 7;
         let chroma = r.max(g).max(b) - r.min(g).min(b);
@@ -31,7 +31,7 @@ impl<'a> Rearm<'a> {
             return None;
         }
         if std::mem::take(&mut self.ready) >= SETTLED {
-            self.cast = super::tap_within(taps, now, 0.03..=windup).map(|p| (p, now));
+            self.cast = press.map(|p| (p, now));
         }
         let cut_short = score >= 36 && self.cast.is_some_and(|(_, at)| now - at >= LOCKED);
         if !flash && !cut_short { return None; }
