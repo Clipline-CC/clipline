@@ -353,6 +353,9 @@ fn tap_within<'a>(taps: Taps<'a>, now: f64, age: std::ops::RangeInclusive<f64>) 
 /// Longest wait for a rising score to settle.
 const ONSET_FRAMES: u8 = 12;
 
+/// Galio W dims Q, E, R and Flash.
+const CHARGE_LOCKS: lock::Locks = lock::Locks { spells: &[0, 2, 3], needed: 1, summoners: false };
+
 /// A rising score that may turn out to be a cooldown.
 #[derive(Clone, Copy)]
 struct Onset { frames: u8, full: u8, best: u8, lowest: u8 }
@@ -467,10 +470,14 @@ struct Form {
     stable: [bool; 4],
 }
 
+/// Ability icons whose color jumped on the previous frame, and those that then
+/// stayed the same.
+#[derive(Default)]
+struct Swaps { started: usize, stable: usize }
+
 impl Form {
-    /// How many ability icons just got new artwork.
-    fn observe(&mut self, l: Layout, rgb: &[u8]) -> usize {
-        let mut swaps = 0;
+    fn observe(&mut self, l: Layout, rgb: &[u8]) -> Swaps {
+        let mut swaps = Swaps { started: self.changed.iter().filter(|&&c| c).count(), stable: 0 };
         for (i, &(dx, dy)) in CENTERS[..4].iter().enumerate() {
             let (mut r, mut g, mut b) = (0, 0, 0);
             l.scan_box(rgb, dx, dy, 7, |_, _, [red, green, blue]| {
@@ -482,7 +489,7 @@ impl Form {
             let color = [255 * r / sum, 255 * b / sum];
             let [x, y] = self.previous[i];
             let delta = (color[0] - x).abs() + (color[1] - y).abs();
-            swaps += usize::from(self.changed[i] && delta < 12);
+            swaps.stable += usize::from(self.changed[i] && delta < 12);
             self.changed[i] = self.stable[i] && delta >= 55;
             self.stable[i] = delta < 12;
             self.previous[i] = color;
@@ -570,6 +577,9 @@ pub(crate) struct Detector<'a> {
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
     burst: [bool; 4],
+    /// A gold border, the press that opened it and when it was last seen to open.
+    gold: [(Signal, Option<&'a LeagueInput>); 4],
+    gold_seen: [Option<f64>; 4],
     toggles: [toggle::Toggle<'a>; 4],
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
@@ -590,7 +600,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], gold: Default::default(), gold_seen: [None; 4], toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -616,8 +626,6 @@ impl<'a> Detector<'a> {
         self.step(self.frame, layout, scores, rgb);
         self.frame += 1;
     }
-
-    fn in_block(&self, t: f64) -> bool { t >= self.start && t < self.start + f64::from(BLOCK) }
 
     fn step(&mut self, frame: usize, layout: Option<Layout>, scores: [u8; SLOTS], rgb: &[u8]) {
         if self.layout != layout { self.t = Trackers::default(); self.layout = layout; }
@@ -653,7 +661,7 @@ impl<'a> Detector<'a> {
             }
         }
         self.collect_inputs(frame_time);
-        let swaps = if self.profile.0.iter().any(|r| matches!(r, Rule::Transformation | Rule::Toggle)) { self.t.form.observe(l, rgb) } else { 0 };
+        let swaps = if self.profile.0.iter().any(|r| matches!(r, Rule::Transformation | Rule::Toggle)) { self.t.form.observe(l, rgb) } else { Swaps::default() };
         let weapon = if l.weapons { self.weapons.observe(l, rgb, frame_time) } else { None };
         if self.weapons.hides_cooldown() { self.t.signals[0] = Signal::default(); }
         let channels = if self.profile.0.iter().any(|r| r.dims()) {
@@ -669,9 +677,9 @@ impl<'a> Detector<'a> {
             }
             if rule == Rule::AutoCharge2 {
                 let cooldown = self.t.signals[i].edge(i, score);
-                let locked = self.lock.observe(l, rgb, &scores, i, &[0, 2, 3, 5], 1);
+                let locked = self.lock.observe(l, rgb, &scores, i, &CHARGE_LOCKS);
                 let cast = self.t.spells[i].charge.observe(time, locked, cooldown, self.lock.blind, &mut self.latest[i]);
-                if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
+                self.result.casts.extend(cast);
                 continue;
             }
             if rule == Rule::DarkActivation {
@@ -688,14 +696,31 @@ impl<'a> Detector<'a> {
                 if let Some(c) = spell.delayed.take_if(|c| active || time - c.t_s > rule.confirm_frames() as f64 / FPS as f64) {
                     if active {
                         self.latest[i] = None;
-                        if self.in_block(c.t_s) { self.result.casts.push(c); }
+                        self.result.casts.push(c);
                     }
                 }
                 continue;
             }
             // Gwen W locks for half a second under a pale blue that is easy to miss,
             // but its gold border shows at once. The second cast darkens the icon.
-            let score = if rule == Rule::Mist && l.gold_shown(rgb, i) && l.dark_percent(rgb, i) < 40 { 100 } else { score };
+            // Janna Q has only the border until its second cast or its end.
+            let mut bordered = None;
+            if matches!(rule, Rule::Mist | Rule::Storm) {
+                let gold = l.gold_shown(rgb, i) && l.dark_percent(rgb, i) < 40;
+                let signal = &mut self.gold[i].0;
+                let opened = signal.edge(0, if gold { 100 } else { 0 });
+                if signal.begins() {
+                    // A second tap can already be in when the border shows.
+                    let [latest, previous] = self.taps(i);
+                    self.gold[i].1 = tap_within([previous, latest], frame_time, 0.03..=0.5);
+                }
+                if opened {
+                    self.gold_seen[i] = Some(time);
+                    let taps = self.taps(i);
+                    bordered = self.gold[i].1.take().filter(|p| taps.contains(&Some(p))).map(|p| (p, time));
+                    if bordered.is_some() { self.onset_input[i] = None; }
+                }
+            }
             let mark = if rule == Rule::Burst {
                 let burst = l.burst(rgb, i);
                 if !burst || std::mem::replace(&mut self.burst[i], burst) { self.burst[i] = burst; continue; }
@@ -703,9 +728,11 @@ impl<'a> Detector<'a> {
                 Some((press, frame_time))
             } else if rule == Rule::Toggle {
                 // Switching Heimerdinger R on can skip the dim icon, but it changes the others.
-                let cast = self.toggles[i].observe(l, rgb, i, frame_time, self.taps(i));
-                let cast = cast.or_else(|| tap_within(self.taps(i), time, 0.02..=0.35).filter(|_| swaps > 0).map(|p| (p, time)));
-                let Some(cast) = cast else { continue };
+                let toggle = &mut self.toggles[i];
+                let dimmed = toggle.observe(l, rgb, i, frame_time, [self.latest[i], self.previous[i]]);
+                let swapped = || tap_within([self.latest[i], self.previous[i]], time, 0.02..=0.35).map(|p| (p, time));
+                let Some(cast) = dimmed.or_else(|| if swaps.stable > 0 && swaps.started > 1 { swapped() } else { None }) else { continue };
+                toggle.press = None;
                 Some(cast)
             } else if rule == Rule::MarkDash {
                 let Some(cast) = self.mark.observe(l, rgb, i, score, frame_time, &mut self.latest[i]) else { continue };
@@ -721,7 +748,9 @@ impl<'a> Detector<'a> {
                 self.weapons.onslaught(l, rgb, score, frame_time, self.taps(i))
             } else if rule.dims() {
                 if self.channel.active(i) { self.t.signals[i] = Signal::default(); }
-                channels[i]
+                channels[i].or(bordered)
+            } else if rule == Rule::Storm {
+                bordered
             } else if rule == Rule::Rappel {
                 self.rappel.observe(l, rgb, &scores, i, frame_time, self.taps(i))
             } else if rule == Rule::Charges {
@@ -736,8 +765,8 @@ impl<'a> Detector<'a> {
                 }
                 cast
             } else { None };
-            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Channel | Rule::Mist | Rule::Rappel | Rule::Burst | Rule::Toggle) = (mark, rule) { self.claim(i, press); }
-            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Charges | Rule::Rappel) && rule.confirm_frames() > 0 {
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Channel | Rule::Mist | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Storm) = (mark, rule) { self.claim(i, press); }
+            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Storm | Rule::Charges | Rule::Rappel) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {
@@ -753,12 +782,12 @@ impl<'a> Detector<'a> {
                     }
                 };
                 let cast = spell.confirm_delay(i, rule, time, &mut self.latest[i], onset, confirmed);
-                if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
+                self.result.casts.extend(cast);
                 continue;
             }
             if rule == Rule::Pulse {
                 let cast = self.t.spells[i].pulse.observe(i, frame_time, l, rgb, score, &mut self.latest[i]);
-                if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
+                self.result.casts.extend(cast);
                 continue;
             }
             let resuming = i < 4 && self.t.spells[i].flash.paused.is_some();
@@ -783,7 +812,7 @@ impl<'a> Detector<'a> {
                 let shown = self.t.signals[i].onset.map_or(0, |o| o.frames);
                 let settled = self.t.signals[i].edge(i, score);
                 if finished { self.t.signals[i].held = shown + 1; }
-                let activated = if rule == Rule::Transformation { swaps >= 2 } else { settled || finished };
+                let activated = if rule == Rule::Transformation { swaps.stable >= 2 } else { settled || finished };
                 if self.t.signals[i].begins() {
                     // Anivia Q also ends by itself. A press just before that was too late.
                     self.onset_input[i] = if rule.rearms() { tap_within(self.taps(i), frame_time, 0.05..=0.5) }
@@ -797,9 +826,11 @@ impl<'a> Detector<'a> {
                     let at = time - f64::from(self.t.signals[i].held.saturating_sub(1)) / FPS as f64;
                     // Most of them take 0.3s or more, so a newer key can open the next list.
                     // W then E is instant.
+                    // R closes a list.
+                    let closed = self.latest[3].map_or(f64::NEG_INFINITY, |r| r.t_s);
                     let pair = [0.25, 0.03].into_iter().find_map(|least| {
                         let second = (0..3).filter_map(|n| tap_within(self.taps(n), at, least..=0.75)).max_by(|a, b| a.t_s.total_cmp(&b.t_s))?;
-                        let first = self.taps(i).into_iter().flatten().find(|p| p.t_s < second.t_s && at - p.t_s <= rule.lookback(i))?;
+                        let first = self.taps(i).into_iter().flatten().find(|p| p.t_s < second.t_s && at - p.t_s <= rule.lookback(i) && !(p.t_s..second.t_s).contains(&closed))?;
                         Some((first, second))
                     });
                     let Some((first, second)) = pair else { continue };
@@ -809,7 +840,7 @@ impl<'a> Detector<'a> {
                     for (n, press) in [(1, first), (0, second)] {
                         self.claim(slot(press.action).expect("ability"), press);
                         let t_s = at - f64::from(n) / FPS as f64;
-                        if self.in_block(at) { self.result.casts.push(LeagueInput { t_s, ..press.clone() }); }
+                        self.result.casts.push(LeagueInput { t_s, ..press.clone() });
                     }
                     continue;
                 }
@@ -822,6 +853,12 @@ impl<'a> Detector<'a> {
                 } else if rule == Rule::Transformation { self.latest[i].take() } else {
                     // A tap after the cooldown appeared didn't cause it.
                     let first = self.onset_input[i].take().or(slow.map(|(press, _)| press));
+                    // Two quick taps fire Janna Q before its border can show.
+                    let shown = || self.gold_seen[i].is_some_and(|at| time - at <= 4.0);
+                    if let Some(second) = first.filter(|_| rule == Rule::Storm && !shown()) {
+                        let opener = self.taps(i).into_iter().flatten().find(|p| p.t_s < second.t_s && time - p.t_s <= 0.6);
+                        self.result.casts.extend(opener.map(|p| LeagueInput { t_s: time - 2.0 / FPS as f64, ..p.clone() }));
+                    }
                     if let Some(press) = first { self.claim(i, press); }
                     first
                 };
@@ -839,7 +876,6 @@ impl<'a> Detector<'a> {
             };
             let time = time - f64::from(faded) / FPS as f64;
             if time - input.t_s > self.profile.lookback(Some(input.action)) { continue; }
-            if let Some(started) = self.started.get_mut(i) { *started = Some((input.t_s, time)); }
             // Cooldown starts after the cast time, but Flash is instant. Put E-Flash
             // just before the Flash so it doesn't read as Flash-E. Other spells can
             // also be used during a long cast time, such as W during Darius Q.
@@ -849,11 +885,13 @@ impl<'a> Detector<'a> {
                     .map(|&(_, cast)| cast - 1.0 / FPS as f64)
                     .fold(time, f64::min)
             } else { time };
+            if let Some(started) = self.started.get_mut(i) { *started = Some((input.t_s, time)); }
             // Channel confirms late, so a long cast this one followed can already be in.
             if mark.is_some() {
                 for (j, &(pressed, cast)) in self.started[..4].iter().enumerate().filter_map(|(j, s)| Some((j, s.as_ref()?))) {
                     if j == i || pressed >= input.t_s || cast < time || self.profile.rule(j) != Rule::Windup { continue; }
-                    if let Some(c) = self.result.casts.iter_mut().rfind(|c| slot(c.action) == Some(j) && c.t_s == cast) { c.t_s = time - 1.0 / FPS as f64; }
+                    let earlier = time - 1.0 / FPS as f64;
+                    if let Some(c) = self.result.casts.iter_mut().rfind(|c| slot(c.action) == Some(j) && c.t_s == cast) { c.t_s = earlier; }
                 }
             }
             let action = match rule {
@@ -861,7 +899,6 @@ impl<'a> Detector<'a> {
                 Rule::DarkinBlade => self.t.blade.take().map_or(action, |b| b.0),
                 _ => action,
             };
-            if !self.in_block(time) { continue; }
             let cast = LeagueInput { t_s: time, action, ..input.clone() };
             // Death can leave two green health frames after mana vanishes. Require
             // one more armed or cooldown frame, keeping the original arming time.
@@ -888,6 +925,9 @@ impl<'a> Detector<'a> {
     }
 
     pub fn finish(mut self) -> Analysis {
+        // A later cast can still move an earlier one across the edge of the block.
+        let block = self.start..self.start + f64::from(BLOCK);
+        self.result.casts.retain(|c| block.contains(&c.t_s));
         self.result.casts.sort_by(|a, b| a.t_s.total_cmp(&b.t_s).then_with(|| (b.action == LeagueAction::MegaW).cmp(&(a.action == LeagueAction::MegaW))));
         self.result
     }

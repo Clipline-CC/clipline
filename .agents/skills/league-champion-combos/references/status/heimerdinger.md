@@ -1,6 +1,6 @@
 # Heimerdinger
 
-Fixed. Found all 69 casts in one recording, 34 before. No phantoms.
+Fixed. Found 68 of 69 casts in one recording, 34 before. No phantoms.
 
 Recording: `Videos\Clipline\2026-12-26 04-35\session_1798288552.mp4`, level 18.
 
@@ -13,6 +13,7 @@ Recording: `Videos\Clipline\2026-12-26 04-35\session_1798288552.mp4`, level 18.
 
 - R's full cooldown starts when the empowered spell is used, which isn't counted.
 - Two Q presses during the lock did nothing.
+- One R was missed. It never dimmed, and only W changed its picture because E was still flashing.
 
 ## Not tested
 
