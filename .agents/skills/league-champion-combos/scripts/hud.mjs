@@ -103,9 +103,12 @@ export function open(video, { log } = {}) {
           for (const c of saved) found[c.source].push((c.frame / FPS).toFixed(2));
         }
         // Clipline saves after every 12s block, so a stopped analysis has gaps. A cast up to 0.5s
-        // after its press can belong to the next block.
+        // after its press can belong to the next block, unless the key was pressed again before that.
         const analyzed = (t) => blocks[Math.floor(t / 12)] !== undefined;
-        presses.forEach((p, i) => { if (!found[i].length && !(analyzed(p.t_s) && analyzed(p.t_s + 0.5))) found[i].push("not analyzed"); });
+        presses.forEach((p, i) => {
+          const again = presses.slice(i + 1).find((q) => q.action === p.action && q.binding === p.binding)?.t_s ?? Infinity;
+          if (!found[i].length && !(analyzed(p.t_s) && analyzed(Math.min(p.t_s + 0.5, again)))) found[i].push("not analyzed");
+        });
       }
       const rows = presses.map((p, i) => [p.t_s, i, labels[i] ?? "", p.binding, p.t_s.toFixed(2), found[i].join(" ") || "-"]);
       // Without a single matching key there is no way to place the log on the recording.
