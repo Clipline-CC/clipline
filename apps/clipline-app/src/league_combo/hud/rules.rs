@@ -32,6 +32,7 @@ pub(super) enum Rule {
     Storm,
     Charges,
     Drop,
+    Blink,
     Tint,
     Rappel,
     Release3,
@@ -79,7 +80,7 @@ impl Rule {
             Self::Drop | Self::Buffered => delay <= 0.2,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
             // than 0.55s after one that waited for a dash or cooldown.
-            Self::Queued | Self::MarkDash => delay <= 0.45,
+            Self::Queued | Self::MarkDash | Self::Blink => delay <= 0.45,
             Self::Swing => true,
             _ => false,
         }
@@ -125,7 +126,7 @@ impl Rule {
             // Cho'Gath can walk for a while before R.
             Self::Windup | Self::Queued | Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
-            Self::Buffered | Self::MarkDash | Self::Camouflage | Self::WeaponShot | Self::Charges | Self::Drop | Self::Burst => 0.85,
+            Self::Buffered | Self::MarkDash | Self::Camouflage | Self::WeaponShot | Self::Charges | Self::Drop | Self::Blink | Self::Burst => 0.85,
             // K'Sante R turns gold 0.6–0.9s after the press.
             Self::Duration if i == 3 => 1.1,
             // Draven R locks 0.6s after the press.

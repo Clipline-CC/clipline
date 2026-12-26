@@ -1,0 +1,41 @@
+//! Lux E. The first cast only flashes a ready icon white, sometimes after a
+//! frame or two of blue. The cooldown starts with the second cast or at the end.
+use super::{Layout, Taps};
+use clipline_events::LeagueInput;
+
+/// Frames an icon must look the same to be ready.
+const SETTLED: u8 = 10;
+/// Frames from the ready icon to the flash.
+const RISE: u8 = 7;
+/// Red, green and blue of an icon that isn't cooling down add up to more.
+const BRIGHT: i32 = 330;
+
+#[derive(Default)]
+pub(super) struct Blink {
+    /// Brightness of the last three frames, oldest first.
+    recent: [i32; 3],
+    settled: u8,
+    /// Frames since the icon last looked ready.
+    since_ready: Option<u8>,
+    blue: bool,
+}
+
+impl Blink {
+    /// Returns the press of a first cast. `now` is the time of this frame.
+    pub(super) fn observe<'a>(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, [latest, previous]: Taps<'a>) -> Option<&'a LeagueInput> {
+        let (color, white, area) = l.icon_color(rgb, i);
+        let light = color.iter().sum::<i32>();
+        let before = self.recent[0];
+        self.recent = [self.recent[1], self.recent[2], light];
+        let steady = score < 28 && light >= BRIGHT && (light - before).abs() <= 12;
+        self.settled = if steady { self.settled.saturating_add(1) } else { 0 };
+        self.since_ready = if self.settled >= SETTLED { Some(0) } else { self.since_ready.map(|n| n.saturating_add(1)) };
+        let was_blue = std::mem::replace(&mut self.blue, score >= 36);
+        let flash = white * 10 >= area * 7 || was_blue && score < 28 && light >= BRIGHT;
+        if !flash || self.settled >= SETTLED { return None; }
+        // The flash after a cooldown comes from a dark icon.
+        self.since_ready.take_if(|n| *n > 0).filter(|&n| n <= RISE)?;
+        // A second press can already be in.
+        super::tap_within([previous, latest], now, 0.2..=0.55)
+    }
+}
