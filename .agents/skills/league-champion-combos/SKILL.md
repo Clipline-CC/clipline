@@ -14,7 +14,7 @@ Most champions work with the default rule, so screen first and only dig where it
 3. Have a tester agent run it in one short Practice Tool game.
 4. Let `review()` find the suspicious presses, and check those in the recording yourself.
 5. Nothing wrong: record it and move on. Otherwise fix the rules and check them against the recording.
-6. Update `references/status.md`, commit locally and report.
+6. Write `references/status/<champion>.md`, and open a pull request for that champion.
 
 The user wants this to run by itself. "Next champion" covers everything above for that champion, including fixes. "Next five" means repeat it five times without asking in between. Stop and ask only when a game can't be played, a champion isn't available, or a third game for the same champion seems necessary.
 
@@ -22,7 +22,7 @@ Paths below are relative to this skill's directory unless they start with `apps/
 
 ## 1. Pick and research
 
-- The user names a champion, or "next" means the first row of `apps/clipline-app/league-abilities.csv` that isn't in `references/status.md`.
+- The user names a champion, or "next" means the first row of `apps/clipline-app/league-abilities.csv` that has no file in `references/status/`. Name the files in lowercase letters and digits only, such as `belveth.md`.
 - A blank CSV cell means the `Standard` rule. It doesn't mean the ability was checked.
 - Read the current rules: `apps/clipline-app/src/league_combo/hud.rs` and `hud/*.rs`.
 - Read each ability on the LoL wiki: `https://wiki.leagueoflegends.com/en-us/<Champion>`, plus its ability detail pages. Write down for Q, W, E and R:
@@ -174,8 +174,8 @@ Then `clip.table({ casts: await Bun.file("casts.txt").text() })`. Every real cas
 
 Thresholds tuned on one recording can overfit. Suggest a second short game when a rule depends on a new color or timing, or when tests were left uncovered.
 
-Commit locally. Open a pull request only when the user asks.
+Give each champion one branch and one pull request into `develop`, even if only the status file changes. Never merge it. If the skill or shared detector changes it needs aren't in `develop` yet, base the pull request on their branch so it shows only this champion. Answer review comments that are right, and leave the rest with a reason.
 
 ## 7. Record it
 
-Update `references/status.md`: the result, open questions and recording path. Add a checkpoint to `handoff.md` with the fix.
+Write `references/status/<champion>.md`: the result, how many casts were found, what each unusual icon does, what is still untested, and the recording path. Say plainly if a champion couldn't be tested. Add a checkpoint to `handoff.md` only when detector code changed.
