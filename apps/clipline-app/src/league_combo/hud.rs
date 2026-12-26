@@ -350,6 +350,12 @@ struct Signal { clear: u8, last: u8, onset: Option<Onset>, held: u8 }
 /// The newest and the previous unused press of a key.
 type Taps<'a> = [Option<&'a LeagueInput>; 2];
 
+/// The time just before the casts in `started` that were pressed later but showed first.
+fn before_later(started: &[Option<(f64, f64)>], pressed: f64, time: f64) -> f64 {
+    started.iter().flatten().filter(|&&(press, cast)| press > pressed && cast <= time)
+        .map(|&(_, cast)| cast - 1.0 / FPS as f64).fold(time, f64::min)
+}
+
 /// The newest press that is `age` old. One right before an icon changes didn't cause it.
 fn tap_within<'a>(taps: Taps<'a>, now: f64, age: std::ops::RangeInclusive<f64>) -> Option<&'a LeagueInput> {
     taps.into_iter().flatten().find(|p| age.contains(&(now - p.t_s)))
@@ -523,6 +529,8 @@ struct Spell {
     windup: Signal,
     confirm: Signal,
     delayed: Option<LeagueInput>,
+    /// When the key of the last delayed cast was pressed.
+    pressed: f64,
 }
 
 impl Spell {
@@ -536,6 +544,7 @@ impl Spell {
         if onset {
             let press = input.take().filter(|p| time - p.t_s <= rule.lookback(i));
             if self.delayed.is_none() {
+                self.pressed = press.map_or(0.0, |p| p.t_s);
                 self.delayed = press.map(|p| LeagueInput { t_s: time, ..p.clone() });
             }
         }
@@ -841,7 +850,13 @@ impl<'a> Detector<'a> {
                     }
                 };
                 let cast = spell.confirm_delay(i, rule, time, &mut self.latest[i], onset, confirmed);
-                self.result.casts.extend(cast);
+                let start = spell.pressed;
+                self.result.casts.extend(cast.map(|mut cast| {
+                    if rule.starts_on_press(cast.t_s - start) {
+                        cast.t_s = before_later(&self.started[4..], start, cast.t_s);
+                    }
+                    cast
+                }));
                 continue;
             }
             if rule == Rule::Pulse {
@@ -950,10 +965,7 @@ impl<'a> Detector<'a> {
             // just before the Flash so it doesn't read as Flash-E. Other spells can
             // also be used during a long cast time, such as W during Darius Q.
             let time = if i < 4 && rule.starts_on_press(time - input.t_s) {
-                self.started[if rule == Rule::Windup { 0 } else { 4 }..].iter().flatten()
-                    .filter(|&&(pressed, cast)| pressed > input.t_s && cast <= time)
-                    .map(|&(_, cast)| cast - 1.0 / FPS as f64)
-                    .fold(time, f64::min)
+                before_later(&self.started[if rule == Rule::Windup { 0 } else { 4 }..], input.t_s, time)
             } else { time };
             if let Some(started) = self.started.get_mut(i) { *started = Some((input.t_s, time)); }
             self.result.casts.extend(opener.map(|p| LeagueInput { t_s: time - 1.0 / FPS as f64, ..p.clone() }));
@@ -1254,5 +1266,10 @@ mod tests {
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.11, E), press(0.15, E), press(2.12, E)], &[(12, &ready), (120, &green), (10, &r_blue)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.2, 2.2]);
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, R), press(4.1, R)], &[(12, &base), (150, &r_gold), (90, &base)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.2]);
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, Q), press(0.8, Q)], &[(30, &q_ready), (18, &q_gray), (180, &q_heal)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.5]);
+        // Q takes a moment to show, so a Flash during it shows first.
+        let (mut flash_ready, mut flash_gray) = (q_ready.clone(), q_gray.clone());
+        for icon in [&mut flash_ready, &mut flash_gray] { paint_slot(icon, 57, 5, BLUE, None); }
+        let casts = run_phases(Profile::champion("Rakan"), 0, &[press(0.4, Q), press(0.5, F)], &[(35, &q_ready), (10, &flash_ready), (60, &flash_gray), (60, &q_heal)]).casts;
+        assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q, F]);
     }
 }
