@@ -23,7 +23,8 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 ## Checkpoint (2026-12-26) Champion screening
 
 - The `league-champion-combos` skill now screens a champion with one scripted Practice Tool game of about ten minutes. `input.ps1` plays a whole list of tests, and `review()` in `hud.mjs` flags presses whose icon reaction doesn't match the detected casts. Only champions with problems get a longer game.
-- A spell cooldown now counts at a score of 58 instead of 62, and one half-drawn frame before it no longer hides it. Both affect every champion, so detector version 8 offers **Update combos** on older clips. This found one more Alistar Q. The two Akshan and two Akali recordings are unchanged.
+- The ability bar is now found when its gold rail fades over pale ground and the D icon washes out part of its divider. Without this, a cast in the first second of a 12s block could be lost. It came from Ambessa.
+- A spell cooldown now counts at a score of 58 instead of 62, and one half-drawn frame before it no longer hides it. All of these affect every champion, so detector version 9 offers **Update combos** on older clips. This found one more Alistar Q. The two Akshan and two Akali recordings are unchanged.
 - Alistar uses the default rules. His first recorded game ran out of mana, so W into Q and the full combo are untested.
 
 ## Checkpoint (2026-12-25) Akshan combos

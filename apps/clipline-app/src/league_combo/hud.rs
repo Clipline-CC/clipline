@@ -86,7 +86,8 @@ impl Layout {
             let gaps = [-78, -56, -34, -12, 10].map(|dx| l.divider(rgb, dx));
             let total: usize = gaps.iter().sum();
             let supported = || {
-                if ![30, 49].iter().all(|&dx| l.divider(rgb, dx) >= 4) { return false; }
+                // Bright summoner icons can wash out part of one of their dividers.
+                if [30, 49].iter().map(|&dx| l.divider(rgb, dx)).sum::<usize>() < 8 { return false; }
                 let intact = gaps.iter().filter(|&&h| h >= 4).count();
                 if obscured {
                     // Level-up arrows cover the rail while a glowing spell hides two dividers.
@@ -758,6 +759,24 @@ mod tests {
         for dx in [30, 49] { for dy in 29..=41 { let (x, y) = l.center(dx, dy); rgb[(y * WIDTH + x) * 3..][..3].fill(15); } }
         rgb[60 * WIDTH * 3..61 * WIDTH * 3].fill(20);
         assert!(Layout::find(&rgb, None).is_none() && Layout::find(&rgb, Some(l)) == Some(l));
+    }
+
+    #[test]
+    fn finds_a_faded_rail_beside_a_bright_summoner_icon() {
+        // Ambessa over the pale base floor: the rail is bright but not gold, and
+        // the D divider shows in three of five rows.
+        let (l, mut rgb) = (Layout::from_top(57), rail(57));
+        for x in 0..WIDTH { rgb[(57 * WIDTH + x) * 3..][..3].copy_from_slice(&[95, 96, 90]); }
+        for x in 0..WIDTH { rgb[(60 * WIDTH + x) * 3..][..3].fill(20); }
+        let hide = |rgb: &mut [u8], dx: i32, rows: std::ops::RangeInclusive<i32>| for dy in 29..=41 {
+            let (x, y) = l.center(dx, dy);
+            rgb[(y * WIDTH + x) * 3..][..3].fill(if rows.contains(&dy) { 15 } else { 120 });
+        };
+        hide(&mut rgb, 30, 29..=36);
+        hide(&mut rgb, 49, 29..=41);
+        assert_eq!(Layout::find(&rgb, None), Some(l));
+        hide(&mut rgb, 30, 29..=33);
+        assert_eq!(Layout::find(&rgb, None), None);
     }
 
     #[test]
