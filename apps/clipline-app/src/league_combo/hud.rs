@@ -739,14 +739,14 @@ impl<'a> Detector<'a> {
                 }
                 if !activated { continue; }
                 // A steady cooldown settles the press. A flash after it isn't another cast.
-                if let Some(rearm) = self.rearm.get_mut(i) { rearm.cast = None; }
+                let slow = self.rearm.get_mut(i).and_then(|rearm| rearm.cast.take());
                 let candidate = if resuming {
                     let frozen = self.flash_input[i].take();
                     if self.latest[i] == frozen { self.latest[i] = None; }
                     frozen
                 } else if rule == Rule::Transformation { self.latest[i].take() } else {
                     // A tap after the cooldown appeared didn't cause it.
-                    let first = self.onset_input[i].take();
+                    let first = self.onset_input[i].take().or(slow.map(|(press, _)| press));
                     if let Some(press) = first { self.claim(i, press); }
                     first
                 };

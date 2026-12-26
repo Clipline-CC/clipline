@@ -9,6 +9,10 @@ use clipline_events::LeagueInput;
 const LOCK: f64 = 0.9;
 /// A second cast can come before the flash, but not sooner than this.
 const LOCKED: f64 = 0.15;
+/// From the press to the first change. Draven R takes 0.6s.
+const WINDUP: f64 = 0.75;
+/// Draven R's fading cooldown looks ready for a frame or two.
+const SETTLED: u8 = (FPS / 10) as u8;
 
 #[derive(Default)]
 pub(super) struct Rearm<'a> {
@@ -25,11 +29,11 @@ impl<'a> Rearm<'a> {
         if score < 28 && !flash && chroma > 35 {
             if chroma >= 60 { self.ready = self.ready.saturating_add(1); }
             // Crowd control also grays the icon, but it ends without a flash.
-            if self.ready >= 2 { self.cast = None; }
+            if self.ready >= SETTLED { self.cast = None; }
             return None;
         }
-        if std::mem::take(&mut self.ready) >= (FPS / 10) as u8 {
-            self.cast = super::tap_within(taps, now, 0.03..=0.5).map(|p| (p, now));
+        if std::mem::take(&mut self.ready) >= SETTLED {
+            self.cast = super::tap_within(taps, now, 0.03..=WINDUP).map(|p| (p, now));
         }
         let cut_short = score >= 36 && self.cast.is_some_and(|(_, at)| now - at >= LOCKED);
         if !flash && !cut_short { return None; }
