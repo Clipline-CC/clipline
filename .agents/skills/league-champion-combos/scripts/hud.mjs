@@ -102,6 +102,8 @@ export function open(video, { log } = {}) {
           if (!calibrated) console.log(`HUD not found in the 12s block at ${block * 12}s`);
           for (const c of saved) found[c.source].push((c.frame / FPS).toFixed(2));
         }
+        // Clipline saves after every 12s block, so a stopped analysis has gaps.
+        presses.forEach((p, i) => { if (!found[i].length && !blocks[Math.floor(p.t_s / 12)]) found[i].push("not analyzed"); });
       }
       const rows = presses.map((p, i) => [p.t_s, i, labels[i] ?? "", p.binding, p.t_s.toFixed(2), found[i].join(" ") || "-"]);
       // Without a single matching key there is no way to place the log on the recording.
