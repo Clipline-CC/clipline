@@ -434,6 +434,27 @@ fn e_flash_and_flash_e_keep_their_press_order() {
 }
 
 #[test]
+fn a_tap_between_blue_frames_cannot_steal_a_pre_flash_cast() {
+    let keys = [press(11.80, Q), press(11.95, F), press(12.075, Q)];
+    let profile = Profile::default();
+    let ready = rail(57);
+    let mut flash = ready.clone();
+    paint_slot(&mut flash, 57, 5, BLUE, None);
+    let mut cast = flash.clone();
+    paint_slot(&mut cast, 57, 0, BLUE, None);
+    for block in [0, 1] {
+        let lead = ((12. - profile.seek(f64::from(block * BLOCK))) * FPS as f64) as usize;
+        let casts = run_phases(profile, block, &keys, &[(lead, &ready), (4, &flash), (12, &cast)]).casts;
+        if block == 0 {
+            assert_eq!(times(&casts), [719]);
+            assert_eq!(casts[0].action, Q);
+        } else {
+            assert_eq!(casts, [press(12., F)]);
+        }
+    }
+}
+
+#[test]
 fn e_flash_across_an_analysis_boundary_is_counted_once_and_in_order() {
     let keys = [press(11.8, E), press(11.93, F)];
     // Flash lands at 11.95 and E's cooldown at 12.1. Block 1 starts reading at 11.0.
@@ -1013,6 +1034,16 @@ fn akshan_hook_just_after_flash_belongs_to_the_previous_block_only() {
         let casts = run_phases(akshan, block, &keys, &phases).casts;
         assert_eq!(times(&casts), [719 + block as i32]);
         assert_eq!(casts[0].action, expected);
+
+        // A later E belongs to this hook, not the tap before Flash.
+        let competing = [press(11.90, E), press(11.95, F), press(12.10, E)];
+        let phases = [(lead, &hook[..]), (12, &flashing), (2, &hooked)];
+        let casts = run_phases(akshan, block, &competing, &phases).casts;
+        if block == 0 {
+            assert!(casts.is_empty());
+        } else {
+            assert_eq!(casts, [press(12., F), press(12.20, E)]);
+        }
     }
 }
 
