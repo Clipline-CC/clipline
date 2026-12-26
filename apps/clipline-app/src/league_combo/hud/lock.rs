@@ -9,6 +9,8 @@ pub(super) struct Lock {
     before: [i32; 6],
     /// Frames since the lock was last seen. One unclear frame does not end it.
     off: u8,
+    /// Too many of the other icons are cooling down to tell.
+    pub(super) blind: bool,
 }
 
 impl Lock {
@@ -19,8 +21,9 @@ impl Lock {
         if self.off > 2 { self.before = self.recent[0]; }
         let before = &self.before;
         let mut ready = others.iter().filter(|&&n| scores[n] < 36);
-        let on = scores[i] < 36 && light[i] * 5 >= before[i] * 4
-            && ready.clone().count() >= needed && ready.all(|&n| light[n] * 10 <= before[n] * 7);
+        self.blind = ready.clone().count() < needed;
+        let on = !self.blind && scores[i] < 36 && light[i] * 5 >= before[i] * 4
+            && ready.all(|&n| light[n] * 10 <= before[n] * 7);
         self.recent = [self.recent[1], self.recent[2], light];
         self.off = if on { 0 } else { self.off.saturating_add(1) };
         on

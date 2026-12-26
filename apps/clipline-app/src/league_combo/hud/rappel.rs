@@ -24,7 +24,12 @@ impl<'a> Rappel<'a> {
             return None;
         }
         self.held = self.held.saturating_add(1);
-        if self.held == 1 { self.press = super::tap_within(taps, now, 0.02..=0.35).map(|p| (p, now)); }
+        if self.held == 1 { self.press = None; }
+        if self.held <= 3 && self.press.is_none() {
+            // The icons can dim within a frame of the press.
+            let age = f64::from(self.held - 1) / FPS as f64;
+            self.press = super::tap_within(taps, now, 0.02..=0.35 + age).map(|p| (p, now - age));
+        }
         if self.held != HELD { return None; }
         let cast = self.press.take()?;
         self.up = Some(cast.1);
@@ -32,5 +37,5 @@ impl<'a> Rappel<'a> {
     }
 
     /// She comes down by herself after 2.5s, so a late press didn't do it.
-    pub(super) fn lands(&self, now: f64) -> bool { self.up.is_some_and(|up| (2.3..=3.0).contains(&(now - up))) }
+    pub(super) fn lands(&self, now: f64) -> bool { self.up.is_some_and(|up| (2.5..=3.0).contains(&(now - up))) }
 }

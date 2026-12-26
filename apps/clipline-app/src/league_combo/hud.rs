@@ -655,8 +655,8 @@ impl<'a> Detector<'a> {
             }
             if rule == Rule::AutoCharge2 {
                 let cooldown = self.t.signals[i].edge(i, score);
-                let locked = self.lock.observe(l, rgb, &scores, i, &[0, 2, 3], 1);
-                let cast = self.t.spells[i].charge.observe(time, locked, cooldown, &mut self.latest[i]);
+                let locked = self.lock.observe(l, rgb, &scores, i, &[0, 2, 3, 5], 1);
+                let cast = self.t.spells[i].charge.observe(time, locked, cooldown, self.lock.blind, &mut self.latest[i]);
                 if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
                 continue;
             }
@@ -790,6 +790,13 @@ impl<'a> Detector<'a> {
                     .map(|&(_, cast)| cast - 1.0 / FPS as f64)
                     .fold(time, f64::min)
             } else { time };
+            // Channel confirms late, so a long cast this one followed can already be in.
+            if mark.is_some() {
+                for (j, &(pressed, cast)) in self.started[..4].iter().enumerate().filter_map(|(j, s)| Some((j, s.as_ref()?))) {
+                    if j == i || pressed >= input.t_s || cast < time || self.profile.rule(j) != Rule::Windup { continue; }
+                    if let Some(c) = self.result.casts.iter_mut().rfind(|c| slot(c.action) == Some(j) && c.t_s == cast) { c.t_s = time - 1.0 / FPS as f64; }
+                }
+            }
             let action = match rule {
                 Rule::Mega => l.gnar_action(rgb, action),
                 Rule::DarkinBlade => self.t.blade.take().map_or(action, |b| b.0),

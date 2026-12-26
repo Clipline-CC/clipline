@@ -105,11 +105,10 @@ impl Rule {
     pub(super) fn lookback(self, i: usize) -> f64 {
         match self {
             Self::LeeRecast if i == 2 => 0.65,
-            Self::Windup | Self::HealDelay => 1.25,
+            // Cho'Gath can walk for a while before R.
+            Self::Windup | Self::Queued | Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
             Self::Buffered | Self::MarkDash | Self::Camouflage | Self::WeaponShot | Self::Charges => 0.85,
-            // Cho'Gath walks into range for R.
-            Self::Queued => 0.95,
             // Draven R locks 0.6s after the press.
             Self::SlowRearm => 0.75,
             // W waits for Onslaught to end.
