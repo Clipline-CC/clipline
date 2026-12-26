@@ -382,6 +382,7 @@ impl RuntimeState {
             if inner.exiting || inner.settings_restart_pending {
                 return Err("the recorder is shutting down".into());
             }
+            inner.failed_starts = 0;
             if let Some(event) = inner.quota_blocked.clone() {
                 inner.recording_desired = true;
                 (None, Some(event))
@@ -436,16 +437,20 @@ impl RuntimeState {
         recording: bool,
     ) -> Result<bool, String> {
         if !recording {
-            let (session_stopped, restart) = {
+            let (session_stopped, restart, retry) = {
                 let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
+                let retry = Self::manual_retry_pending(&inner).then_some(inner.recording_generation);
                 let (tx, restart) = Self::prepare_manual_session_stop(&mut inner)?;
                 (
                     tx.is_none_or(|tx| tx.send(Cmd::StopFullSession).is_ok()),
                     restart,
+                    retry,
                 )
             };
             if let Some(prepared) = restart {
                 self.finish_service_restart(app, prepared)?;
+            } else if let Some(status) = retry.and_then(|g| self.record_retry_waiting_status(g)) {
+                let _ = app.emit("status", status);
             }
             if !session_stopped {
                 return Err("recorder stopped before the session could be finalized".into());
@@ -461,6 +466,7 @@ impl RuntimeState {
             if inner.tx.is_none() && !Self::recorder_available(&mut inner) {
                 return Err("the previous recorder is still shutting down".into());
             }
+            inner.failed_starts = 0;
             if let Some(event) = Self::arm_manual_session_unless_blocked(&mut inner) {
                 (None, Some(event))
             } else if let Some(tx) = inner.tx.as_ref() {
@@ -490,6 +496,7 @@ impl RuntimeState {
         let recording = {
             let inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
             inner.manual_full_session_desired
+                || Self::manual_retry_pending(&inner)
                 || (inner.tx.is_some()
                     && inner
                         .last_recorder_status
@@ -710,6 +717,9 @@ mod tests {
             quit_requested: false,
             settings_restart_pending: false,
             recording_generation: 1,
+            failed_starts: 0,
+            ended_manual_session: false,
+            manual_retry: None,
             recording_desired: true,
             manual_full_session_desired: true,
             settings,
@@ -749,6 +759,9 @@ mod tests {
             quit_requested: false,
             settings_restart_pending: false,
             recording_generation: 0,
+            failed_starts: 0,
+            ended_manual_session: false,
+            manual_retry: None,
             recording_desired: false,
             manual_full_session_desired: false,
             settings: AppSettings::default(),

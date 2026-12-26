@@ -133,6 +133,7 @@ impl RuntimeState {
             }
         } else {
             inner.active_game = detected;
+            inner.failed_starts = 0;
             if league_gate_applies(&inner.settings, inner.active_game.as_ref()) {
                 // The factory comes from a settings snapshot taken before the
                 // runtime lock. If policy tightened meanwhile, stay pending
@@ -202,8 +203,10 @@ impl RuntimeState {
             inner.league_gate = Some(LeagueGateVerdict::Allowed);
             // A manual session that started while the lookup was pending must
             // keep running: it bypasses the gate, so restarting it here would
-            // split the recording.
-            let restart = if inner.manual_full_session_desired {
+            // split the recording. One waiting to retry starts by itself.
+            let restart = if inner.manual_full_session_desired
+                || Self::manual_retry_pending(inner)
+            {
                 None
             } else {
                 Some(Box::new(Self::prepare_service_restart(inner)?))
@@ -753,6 +756,24 @@ mod tests {
             matches!(resolution, Some(LeagueGateResolution::Allowed(_))),
             "the verdict must use the settings current at resolution time"
         );
+    }
+
+    #[test]
+    fn an_allowed_queue_leaves_a_manual_retry_to_start_itself() {
+        let state = RuntimeState::new(gated_settings(true), None);
+        let (gate_tx, lookup, _) = held_lookup();
+        let mut inner = state.0.lock().unwrap();
+        inner.recording_desired = true;
+        inner.settings.league.record_aram = false;
+        RuntimeState::plan_detection_transition(&mut inner, Some(league_game(41)), Some(lookup))
+            .unwrap();
+        inner.manual_retry = Some(inner.recording_generation);
+        gate_tx.send(Some(LeagueQueue::from_id(400))).unwrap();
+        assert!(matches!(
+            RuntimeState::resolve_league_gate(&mut inner).unwrap(),
+            Some(LeagueGateResolution::Allowed(None))
+        ));
+        assert!(RuntimeState::manual_retry_pending(&inner));
     }
 
     #[test]
