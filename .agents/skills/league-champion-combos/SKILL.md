@@ -40,10 +40,13 @@ Write the plan as a batch for `scripts/input.ps1`. It plays the whole list witho
 
 ```
 [reset]
-0 | move | REFRESH
+0 | move | HOME
+60 | rclick
+100 | move | REFRESH
 80 | lclick
 1200 | lclick
-150 | move | DUMMY
+150 | move | GROUND
+800 | wait
 [Q x3]
 0 | key | Q | 50
 [Qready x2 noreset]
@@ -51,7 +54,24 @@ Write the plan as a batch for `scripts/input.ps1`. It plays the whole list witho
 9800 | key | Q | 50
 ```
 
-The tester fills in `REFRESH`, `DUMMY` and `GROUND`. Use only those names for positions. Each run takes about 4s plus its own keys, so 50 runs fit in five minutes.
+The tester fills in `HOME`, `REFRESH`, `DUMMY` and `GROUND`. Use only those names for positions. Each run takes about 4s plus its own keys, so 50 runs fit in five minutes.
+
+Abilities can kill, push or outrun a dummy, so start each test that needs one with a fresh dummy at the same place on screen:
+
+```
+0 | move | 42 | 999
+80 | lclick
+180 | move | 42 | 116
+80 | lclick
+120 | move | DUMMY
+80 | lclick
+200 | move | 42 | 51
+80 | lclick
+120 | move | DUMMY
+500 | wait
+```
+
+That scrolls the panel down, spawns an enemy dummy and scrolls back up.
 
 Work out each press time from the numbers. Don't guess. Akshan lost two tests to this:
 

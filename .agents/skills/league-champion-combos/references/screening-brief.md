@@ -25,13 +25,20 @@ The game runs at 1920x1080. Combine steps into as few tool calls as you can.
 1. Run `game-window.ps1`. Apart from `windows-mcp-flash`, nothing should be always on top. If something is, stop and report.
 2. Start a Practice Tool game as {{champion}} with Flash and Ignite.
 3. When it loads, run `game-window.ps1`. If the window isn't about 1920x1080, or graphics errors keep coming, use `-Restore` once. If that fails, stop and report.
-4. Use the Practice Tool panel to reach level 18 and put points in every ability. Lock the camera on the champion. {{setup}}
-5. Take one screenshot. Copy `{{work folder}}\plan.txt` to `run.txt` and replace `DUMMY` with the dummy's screen position as `x | y`, `GROUND` with a clear spot about 400 pixels from the champion on the other side, and `REFRESH` with the cooldown refresh toggle in the panel, usually `42 | 116`. That toggle must be off now.
-6. Start the script with `-Plan run.txt -Log {{work folder}}\inputs.tsv`. It takes about {{minutes}} minutes, so give the command a longer timeout. Don't click, type or take screenshots until it ends. It prints `done` or `STOPPED`.
-7. Take one screenshot. If the champion died, moved far away or lost the dummy, say so. Don't rerun anything.
-8. Press Escape, choose to exit and confirm **LEAVE**, usually at (834,488). That prompt is the normal way out. Get back to the client's home screen, and check that the recording in the newest folder of `~\Videos\Clipline` became a finished `.mp4`.
+4. Check that Clipline is recording. Within a minute, the newest folder in `~\Videos\Clipline` must hold a `.mp4.recording` file that grows over a few seconds. Clipline sometimes fails to start and doesn't try again during that game. If so, leave the game properly, start one fresh game and check again. If that one isn't recorded either, leave and report.
+5. Use the Practice Tool panel to reach level 18 and put points in every ability. Walk to a quiet, open spot inside the blue base. Stay outside the fountain, because it kills enemy dummies, and off the paths minions take. Lock the camera on the champion. {{setup}}
+6. Copy `{{work folder}}\plan.txt` to `run.txt` and fill in these positions as `x | y`:
+   - `HOME`: that spot on the minimap. The script right-clicks it to walk back between runs.
+   - `DUMMY`: open ground about 300 pixels to one side of the champion.
+   - `GROUND`: a clear spot about 400 pixels to the other side, with nothing to target.
+   - `REFRESH`: the cooldown refresh toggle with the panel scrolled to the top, usually `42 | 116`. It must be off when the script starts.
 
-If step 6 stops early because the game lost focus, click the game once and start it again with a plan that contains only the remaining tests.
+   Leave the panel scrolled to the top. If the plan spawns dummies, try that block and one ability from a small plan first, labeled `check1`. Confirm with one screenshot that a dummy appeared and was hit.
+7. Start the script with `-Plan run.txt -Log {{work folder}}\inputs.tsv -Gap 1500`. It takes about {{minutes}} minutes, so give the command a longer timeout. Don't click, type or take screenshots until it ends. It prints `done` or `STOPPED`.
+8. Take one screenshot. If the champion died, moved far away or lost the dummy, say so. Don't rerun anything.
+9. Press Escape, choose to exit and confirm **LEAVE**, usually at (834,488). That prompt is the normal way out. Get back to the client's home screen, and check that the recording in the newest folder of `~\Videos\Clipline` became a finished `.mp4`.
+
+If step 7 stops early because the game lost focus, click the game once and start it again with a plan that contains only the remaining tests.
 
 # Report
 
