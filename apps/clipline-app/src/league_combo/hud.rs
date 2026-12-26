@@ -258,7 +258,10 @@ impl Layout {
         if rule == Rule::Empowered && self.empowered(rgb, index) && (self.has_mana(rgb) || self.has_health(rgb)) { return 100; }
         // The gold border marks activation. Cooldown starts when the effect ends.
         if rule == Rule::Duration {
-            return if self.control_border(rgb, index) { 100 } else { 0 };
+            // Braum E often shows only its bottom and right sides at first.
+            let sides = self.gold_sides(rgb, index);
+            let shown = |least, count| sides.iter().filter(|&&n| n >= least).count() >= count;
+            return if shown(4, 3) || shown(6, 2) { 100 } else { 0 };
         }
         let (dx, dy) = self.icon(index);
         let ((x, y), r_units) = (self.center(dx, dy), match index { 0..=3 => 7, 4..=5 => 6, _ => 5 });
@@ -943,9 +946,9 @@ mod tests {
 
     #[test]
     fn braum_e_counts_shield_raise_once_and_ignores_expiry() {
-        for top in [31, 57, 65] {
+        for (top, sides) in [(31, 3), (57, 3), (65, 3), (57, 2)] {
             let (ready, mut shield, mut cooldown) = (rail(top), rail(top), rail(top));
-            paint_border(&mut shield, top, 2, 3);
+            paint_border(&mut shield, top, 2, sides);
             paint_slot(&mut cooldown, top, 2, BLUE, None);
             let keys = [press(0.1, E), press(0.25, E), press(3.1, E)];
             let phases = [(12, &ready[..]), (180, &shield[..]), (10, &cooldown[..])];
