@@ -31,7 +31,8 @@ impl<'a> Rearm<'a> {
         if std::mem::take(&mut self.ready) >= (FPS / 10) as u8 {
             self.cast = super::tap_within(taps, now, 0.03..=0.5).map(|p| (p, now));
         }
-        if !flash { return None; }
+        let cut_short = score >= 36 && self.cast.is_some_and(|(_, at)| now - at >= LOCKED);
+        if !flash && !cut_short { return None; }
         self.cast.take().filter(|&(_, at)| now - at <= LOCK)
     }
 }

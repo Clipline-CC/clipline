@@ -684,7 +684,12 @@ impl<'a> Detector<'a> {
                 self.charges[i].observe(l, rgb, i, score, frame_time, &mut self.latest[i])
             } else if rule == Rule::Rearm {
                 let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, self.taps(i));
-                if let Some((press, _)) = cast { self.claim(i, press); }
+                if let Some((press, _)) = cast {
+                    self.claim(i, press);
+                    // A second cast's cooldown can start on this very frame.
+                    self.t.signals[i].edge(i, score);
+                    if self.t.signals[i].begins() { self.onset_input[i] = self.latest[i]; }
+                }
                 cast
             } else { None };
             if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Channel) = (mark, rule) { self.claim(i, press); }

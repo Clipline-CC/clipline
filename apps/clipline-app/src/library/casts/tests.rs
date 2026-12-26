@@ -249,6 +249,13 @@ fn shield_confirmation_can_cross_the_end_of_a_block() {
 }
 
 #[test]
+fn belveth_e_can_flash_in_the_next_block() {
+    // Lock at 11.95s; the flash at 12.70s confirms a cast owned by block zero.
+    let (limit, _) = frame_limits(0., 12., &[press(E, 11.48)], Profile::champion("Bel'Veth"));
+    assert!(limit > 12 * FPS + 42);
+}
+
+#[test]
 fn held_cooldown_can_finish_fading_across_a_block_boundary() {
     let p = Profile::champion("Varus");
     // The cooldown starts on the last frame of the block and can take 12 frames to confirm.
