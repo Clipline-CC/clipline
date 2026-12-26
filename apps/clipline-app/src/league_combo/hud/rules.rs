@@ -31,6 +31,7 @@ pub(super) enum Rule {
     Palette,
     Storm,
     Charges,
+    Drop,
     Rappel,
     Release3,
     Release4,
@@ -72,7 +73,7 @@ impl Rule {
     /// `delay` is the time from the press to the visible cast.
     pub(super) fn starts_on_press(self, delay: f64) -> bool {
         match self {
-            Self::Standard | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Mist | Self::Storm | Self::Burst | Self::Toggle | Self::Charges | Self::Rappel | Self::Windup => true,
+            Self::Standard | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Mist | Self::Storm | Self::Burst | Self::Toggle | Self::Charges | Self::Drop | Self::Rappel | Self::Windup => true,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
             // than 0.55s after one that waited for a dash or cooldown.
             Self::Queued | Self::MarkDash => delay <= 0.45,
@@ -120,7 +121,7 @@ impl Rule {
             // Cho'Gath can walk for a while before R.
             Self::Windup | Self::Queued | Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
-            Self::Buffered | Self::MarkDash | Self::Camouflage | Self::WeaponShot | Self::Charges | Self::Burst => 0.85,
+            Self::Buffered | Self::MarkDash | Self::Camouflage | Self::WeaponShot | Self::Charges | Self::Drop | Self::Burst => 0.85,
             // Draven R locks 0.6s after the press.
             Self::SlowRearm => 0.75,
             // W waits for Onslaught to end.

@@ -32,6 +32,7 @@ mod rearm;
 mod channel;
 mod charges;
 mod curtain;
+mod drop;
 mod lock;
 mod toggle;
 mod rappel;
@@ -575,6 +576,7 @@ pub(crate) struct Detector<'a> {
     rearm: [rearm::Rearm<'a>; 4],
     channel: channel::Channel<'a>,
     charges: [charges::Charges<'a>; 4],
+    drops: [drop::Drop; 4],
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
     burst: [bool; 4],
@@ -606,7 +608,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -773,6 +775,9 @@ impl<'a> Detector<'a> {
                 bordered
             } else if rule == Rule::Rappel {
                 self.rappel.observe(l, rgb, &scores, i, frame_time, self.taps(i))
+            } else if rule == Rule::Drop {
+                let taps = self.taps(i);
+                self.drops[i].observe(l, rgb, i, frame_time, taps).map(|p| (p, frame_time))
             } else if rule == Rule::Charges {
                 self.charges[i].observe(l, rgb, i, score, frame_time, self.taps(i))
             } else if rule.rearms() {
@@ -785,8 +790,8 @@ impl<'a> Detector<'a> {
                 }
                 cast
             } else { None };
-            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Channel | Rule::Mist | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Storm) = (mark, rule) { self.claim(i, press); }
-            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Storm | Rule::Charges | Rule::Rappel) && rule.confirm_frames() > 0 {
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Channel | Rule::Mist | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Storm) = (mark, rule) { self.claim(i, press); }
+            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Storm | Rule::Charges | Rule::Drop | Rule::Rappel) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {
