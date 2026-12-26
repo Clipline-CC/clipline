@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::ipc::AppHandle;
 #[cfg(feature = "tauri-shell")]
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 use clipline_lol::LeagueQueue;
 
@@ -110,6 +110,26 @@ impl PluginRuntimeBridge {
     }
 }
 
+/// Waits between attempts to start a recorder for the same game. A display
+/// switching to exclusive fullscreen can reject the first one.
+const START_RETRY_DELAYS: [Duration; 6] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+];
+
+/// What to do about a recorder that ended before it recorded anything.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FailedStart {
+    Retry { delay: Duration, generation: u64 },
+    GiveUp,
+    /// Not a game Clipline should be recording right now.
+    Ignore,
+}
+
 pub(crate) struct RuntimeInner {
     pub(crate) tx: Option<Sender<Cmd>>,
     pub(crate) recorder: Option<Arc<service::RecorderCompletion>>,
@@ -118,6 +138,8 @@ pub(crate) struct RuntimeInner {
     pub(crate) quit_requested: bool,
     pub(crate) settings_restart_pending: bool,
     pub(crate) recording_generation: u64,
+    /// Recorders in a row that failed to start for the active game.
+    pub(crate) failed_starts: usize,
     pub(crate) recording_desired: bool,
     pub(crate) manual_full_session_desired: bool,
     pub(crate) settings: AppSettings,
@@ -206,6 +228,7 @@ impl RuntimeState {
             quit_requested: false,
             settings_restart_pending: false,
             recording_generation: 0,
+            failed_starts: 0,
             recording_desired: false,
             manual_full_session_desired: false,
             settings,
@@ -377,7 +400,9 @@ impl RuntimeState {
         if inner.recording_generation != generation || inner.tx.is_none() {
             return false;
         }
-        if !recording {
+        if recording {
+            inner.failed_starts = 0;
+        } else {
             // A matching stop is one nobody asked for. A game's recorder ends
             // when its window closes, often before the detector's next tick;
             // the detector owns the game lifecycle, so keep the intent armed
@@ -402,6 +427,41 @@ impl RuntimeState {
             plugins.clear_to_idle();
         }
         true
+    }
+
+    /// Call once the recorder of `generation` has ended without recording.
+    pub(crate) fn plan_after_failed_start(&self, generation: u64) -> FailedStart {
+        let Ok(mut inner) = self.0.lock() else {
+            return FailedStart::Ignore;
+        };
+        // Accepting the end of a recorder advances the generation once. Any
+        // other value means the game, settings or user moved on.
+        let generation = generation.wrapping_add(1);
+        if inner.recording_generation != generation
+            || inner.tx.is_some()
+            || inner.exiting
+            || inner.settings_restart_pending
+            || !inner.recording_desired
+            || inner.quota_blocked.is_some()
+            || inner.active_game.is_none()
+            || !automatic_start_allowed(&inner, &inner.settings)
+        {
+            return FailedStart::Ignore;
+        }
+        let attempt = inner.failed_starts;
+        inner.failed_starts += 1;
+        START_RETRY_DELAYS
+            .get(attempt)
+            .map_or(FailedStart::GiveUp, |&delay| FailedStart::Retry { delay, generation })
+    }
+
+    /// Start again after a failed start, unless something else changed meanwhile.
+    pub(crate) fn retry_failed_start(app: AppHandle, generation: u64) {
+        let recorder = match app.state::<RuntimeState>().0.lock() {
+            Ok(inner) if inner.recording_generation == generation => inner.recorder.clone(),
+            _ => return,
+        };
+        Self::resume_after_failed_restart(app, recorder, generation);
     }
 
     // A completed save belongs to the user even after its recorder retires.
@@ -1174,6 +1234,83 @@ mod tests {
         assert!(inner.quota_blocked.is_some());
     }
 
+    fn recording_a_game() -> RuntimeState {
+        let state = RuntimeState::with_sender(mpsc::channel().0, AppSettings::default(), None);
+        state.0.lock().unwrap().active_game = Some(super::super::detected_game("game", "Game", 41));
+        state
+    }
+
+    /// End the current recorder before it recorded anything.
+    fn fail_start(state: &RuntimeState) -> FailedStart {
+        let generation = state.0.lock().unwrap().recording_generation;
+        assert!(state.accept_service_status(generation, false));
+        state.plan_after_failed_start(generation)
+    }
+
+    fn start_again(state: &RuntimeState) -> u64 {
+        RuntimeState::install_recording_sender(&mut state.0.lock().unwrap(), mpsc::channel().0)
+    }
+
+    #[test]
+    fn a_failed_start_is_retried_for_the_same_game_and_then_abandoned() {
+        let state = recording_a_game();
+        for expected in START_RETRY_DELAYS {
+            let current = state.0.lock().unwrap().recording_generation.wrapping_add(1);
+            assert_eq!(fail_start(&state), FailedStart::Retry { delay: expected, generation: current });
+            let restart = RuntimeState::prepare_service_restart(&mut state.0.lock().unwrap()).unwrap();
+            assert!(restart.replacement.is_some());
+            start_again(&state);
+        }
+        assert_eq!(fail_start(&state), FailedStart::GiveUp);
+    }
+
+    #[test]
+    fn a_successful_start_or_a_new_game_resets_the_retries() {
+        let state = recording_a_game();
+        let first = FailedStart::Retry { delay: START_RETRY_DELAYS[0], generation: 0 };
+        let same_delay = |plan: FailedStart| match (plan, &first) {
+            (FailedStart::Retry { delay, .. }, FailedStart::Retry { delay: expected, .. }) => delay == *expected,
+            _ => false,
+        };
+        assert!(same_delay(fail_start(&state)));
+        let generation = start_again(&state);
+        assert!(state.accept_service_status(generation, true));
+        assert!(same_delay(fail_start(&state)));
+
+        let next = super::super::detected_built_in_game(crate::game_identity::LEAGUE_OF_LEGENDS_ID, "League", 42);
+        RuntimeState::plan_detection_transition(&mut state.0.lock().unwrap(), Some(next), None).unwrap();
+        start_again(&state);
+        assert!(same_delay(fail_start(&state)));
+    }
+
+    #[test]
+    fn a_failed_start_is_left_alone_when_recording_is_no_longer_wanted() {
+        type Change = fn(&mut RuntimeInner);
+        let changes: [(&str, Change); 5] = [
+            ("game closed", |i| i.active_game = None),
+            ("recording stopped", |i| i.recording_desired = false),
+            ("quitting", |i| i.exiting = true),
+            ("settings restart", |i| i.settings_restart_pending = true),
+            ("replaced", |i| i.recording_generation += 1),
+        ];
+        for (name, change) in changes {
+            let state = recording_a_game();
+            let generation = state.0.lock().unwrap().recording_generation;
+            assert!(state.accept_service_status(generation, false));
+            change(&mut state.0.lock().unwrap());
+            assert_eq!(state.plan_after_failed_start(generation), FailedStart::Ignore, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_full_library_is_not_retried() {
+        let state = recording_a_game();
+        let generation = state.0.lock().unwrap().recording_generation;
+        let full = Event::StorageQuotaFull { replay_rejected: false, total_bytes: 100, quota_bytes: 100, required_bytes: 1 };
+        assert!(state.accept_service_quota(generation, &full));
+        assert_eq!(fail_start(&state), FailedStart::Ignore);
+    }
+
     #[test]
     fn quota_lock_prevents_prepared_recorder_restarts() {
         let mut inner = RuntimeState::new(AppSettings::default(), None)
@@ -1360,6 +1497,7 @@ mod tests {
             quit_requested: false,
             settings_restart_pending: false,
             recording_generation: 0,
+            failed_starts: 0,
             recording_desired: false,
             manual_full_session_desired: false,
             settings: AppSettings::default(),
@@ -1418,6 +1556,7 @@ mod tests {
             quit_requested: false,
             settings_restart_pending: false,
             recording_generation: 0,
+            failed_starts: 0,
             recording_desired: false,
             manual_full_session_desired: false,
             settings: AppSettings::default(),

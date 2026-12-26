@@ -12,6 +12,13 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2026-12-26) Retry failed recorder starts
+
+- [Plan](docs/superpowers/plans/2026-12-26-recorder-start-retry.md). A recorder that ends before it recorded anything now starts again after 1, 2, 4, 8, 15 and 30 seconds, as long as the same game is active and should be recorded. Before, one failed start left the whole match unrecorded. If all six retries fail, a notification says so.
+- The error is held back while retries are left. It goes to the log as `recorder_error`, followed by `recorder_start_retry` or `recorder_start_abandoned`.
+- `plan_after_failed_start` in `app/runtime.rs` decides, and `resume_after_failed_restart` does the restart. A new game, changed settings, Stop, quitting or a full library cancels the retry. Errors after recording has started are not retried.
+- The first failure was `capture init failed: The parameter is incorrect. (0x80070057)`, a second after League opened in exclusive fullscreen. The cause is unknown.
+
 ## Checkpoint (2026-12-25) Nightly 1.1.10 published
 
 - [Nightly 1.1.10](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 09:24 UTC. It adds Aatrox Q stages, Ahri W and R detection and E-Flash order (#432), plus faster clip posters and audio previews (#431). Stable remains at 1.1.2.

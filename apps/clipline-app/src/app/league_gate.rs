@@ -133,6 +133,7 @@ impl RuntimeState {
             }
         } else {
             inner.active_game = detected;
+            inner.failed_starts = 0;
             if league_gate_applies(&inner.settings, inner.active_game.as_ref()) {
                 // The factory comes from a settings snapshot taken before the
                 // runtime lock. If policy tightened meanwhile, stay pending
