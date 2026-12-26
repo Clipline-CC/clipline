@@ -826,3 +826,28 @@ fn form_swap_requires_multiple_persistent_icon_changes() {
         [press(0.2, R)]
     );
 }
+
+fn icon(i: usize, color: [u8; 3], bright_columns: usize) -> Vec<u8> {
+    let mut rgb = rail(57);
+    paint_slot(&mut rgb, 57, i, color, None);
+    if bright_columns > 0 { paint_slot(&mut rgb, 57, i, [200, 190, 170], Some(bright_columns)); }
+    rgb
+}
+
+#[test]
+fn an_ultimate_behind_a_minute_timer_still_counts() {
+    let ready = icon(3, [152, 143, 68], 0);
+    let mut timer = icon(3, BLUE, 0);
+    let (x, y) = Layout::from_top(57).center(CENTERS[3].0, CENTERS[3].1);
+    let mut shade = |rows: std::ops::RangeInclusive<usize>, color: [u8; 3]| for row in rows {
+        timer[(row * WIDTH + x - 7) * 3..][..15 * 3].as_chunks_mut::<3>().0.fill(color);
+    };
+    // Blurry digits and the mana cost leave 44% clean blue.
+    shade(y - 7..=y - 5, [60, 100, 130]);
+    shade(y - 2..=y + 2, [60, 100, 130]);
+    let keys = [press(0.1, R)];
+    let run = |rgb: &[u8]| run_phases(Profile::default(), 0, &keys, &[(12, &ready), (12, rgb)]).casts;
+    assert!(run(&timer).is_empty());
+    for row in y - 1..=y + 1 { for col in (x - 5..=x + 5).step_by(3) { timer[(row * WIDTH + col) * 3..][..3].fill(200); } }
+    assert_eq!(run(&timer), [press(0.2, R)]);
+}

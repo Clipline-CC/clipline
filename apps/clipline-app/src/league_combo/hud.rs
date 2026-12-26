@@ -247,7 +247,7 @@ impl Layout {
         let area = self.scan_box(rgb, dx, dy, r_units, |col, row, [r, g, b]| {
             if clone { purple += usize::from(r > g + 35 && b > g + 55 && b > 105); }
             else if cooldown_blue(r, g, b) { blue += 1; t_blue += usize::from(row.abs_diff(y) <= ty && col.abs_diff(x) <= tx); }
-            else if matches!(index, 4 | 5) && row.abs_diff(y) <= ty {
+            else if matches!(index, 3..=5) && row.abs_diff(y) <= ty {
                 let low = r.min(g).min(b);
                 digits += usize::from(low > 120 && r.max(g).max(b) - low < 90);
             }
@@ -255,7 +255,9 @@ impl Layout {
         if clone { return if purple * 4 >= area { 100 } else { 0 }; }
         // Three-digit summoner timers cover much of the small blue cooldown.
         // Require both the blue background and bright central digits for this path.
-        if blue * 5 >= area && digits * 25 >= area { return 100; }
+        // Ultimates have a bigger icon but the same digits, such as 1:10.
+        if (index == 3 && blue * 5 >= area * 2 && digits * 25 >= area)
+            || (index >= 4 && blue * 5 >= area && digits * 30 >= area) { return 100; }
         let full = 100 * blue / area;
         if index >= 4 || (blue < area / 2 && (index != 3 || full < 45)) { return full as u8; }
         let masked = 100 * (blue - t_blue) / (area - (2 * tx + 1) * (2 * ty + 1));
