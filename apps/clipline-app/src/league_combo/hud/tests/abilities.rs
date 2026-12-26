@@ -978,6 +978,16 @@ fn akshan_hook_just_after_flash_belongs_to_the_previous_block_only() {
         let casts = run_phases(akshan, block, &keys, &phases).casts;
         assert_eq!(times(&casts), [719 + block as i32]);
         assert_eq!(casts[0].action, expected);
+
+        // A later E belongs to this hook, not the tap before Flash.
+        let competing = [press(11.90, E), press(11.95, F), press(12.10, E)];
+        let phases = [(lead, &hook[..]), (12, &flashing), (2, &hooked)];
+        let casts = run_phases(akshan, block, &competing, &phases).casts;
+        if block == 0 {
+            assert!(casts.is_empty());
+        } else {
+            assert_eq!(casts, [press(12., F), press(12.20, E)]);
+        }
     }
 }
 
