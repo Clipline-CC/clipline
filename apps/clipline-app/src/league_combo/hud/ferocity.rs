@@ -8,8 +8,9 @@ use clipline_events::LeagueInput;
 const GOLD: i32 = 35;
 /// Frames the new look must stay.
 const HELD: u8 = 3;
-/// Longest time from a press to the change. E takes 0.35s.
-const WAIT: f64 = 0.45;
+/// Longest time from a press of Q, W or E to the change. The stacks can also run
+/// out by themselves, so this has no room to spare.
+const WAIT: [f64; 3] = [0.25, 0.25, 0.45];
 
 #[derive(Default)]
 pub(super) struct Ferocity<'a> {
@@ -38,6 +39,6 @@ impl<'a> Ferocity<'a> {
         if *frames < HELD { return None; }
         let (at, taps) = (*at, *taps);
         (self.gold, self.change) = (Some(shown), None);
-        Some((at, taps.map(|taps| super::tap_within(taps, at, 0.03..=WAIT))))
+        Some((at, std::array::from_fn(|i| super::tap_within(taps[i], at, 0.03..=WAIT[i]))))
     }
 }

@@ -27,6 +27,7 @@ pub(super) enum Rule {
     SlowRearm,
     Channel,
     Mist,
+    Spent,
     Burst,
     Toggle,
     Palette,
@@ -68,7 +69,7 @@ impl Rule {
     pub(super) fn rearms(self) -> bool { matches!(self, Self::Rearm | Self::SlowRearm) }
 
     /// The icon dims alone while the spell is active.
-    pub(super) fn dims(self) -> bool { matches!(self, Self::Channel | Self::Mist) }
+    pub(super) fn dims(self) -> bool { matches!(self, Self::Channel | Self::Mist | Self::Spent) }
 
     pub(super) fn tracks_flash(self) -> bool {
         matches!(self, Self::Standard | Self::Ferocity | Self::Storm | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::Aim | Self::DarkinBlade)
@@ -79,7 +80,7 @@ impl Rule {
     /// `delay` is the time from the press to the visible cast.
     pub(super) fn starts_on_press(self, delay: f64) -> bool {
         match self {
-            Self::Standard | Self::Ferocity | Self::Reset | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Mist | Self::Storm | Self::Burst | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup => true,
+            Self::Standard | Self::Ferocity | Self::Reset | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Mist | Self::Spent | Self::Storm | Self::Burst | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup => true,
             // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
             Self::Drop | Self::Buffered => delay <= 0.2,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
@@ -116,6 +117,7 @@ impl Rule {
             Self::Rearm | Self::SlowRearm => FPS,
             Self::WeaponSwap => 6,
             Self::Channel | Self::Mist => super::channel::HELD as usize,
+            Self::Spent => super::channel::SPENT as usize,
             Self::Charges => super::charges::SETTLE + 1,
             Self::Tint => super::tint::HELD + 2,
             Self::Possess => FPS * 6 / 5,
@@ -289,7 +291,7 @@ impl Profile {
             .iter()
             .map(|&r| match r {
                 // Cho'Gath E lasts 6s.
-                Rule::Channel | Rule::Mist | Rule::Tint | Rule::Possess => 7,
+                Rule::Channel | Rule::Mist | Rule::Spent | Rule::Tint | Rule::Possess => 7,
                 Rule::LeeRecast | Rule::Rappel | Rule::Storm => 4,
                 Rule::Curtain => 12,
                 Rule::AutoCharge2 => 3,

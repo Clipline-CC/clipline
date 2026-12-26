@@ -7,6 +7,8 @@ use clipline_events::LeagueInput;
 const SETTLED: u8 = 6;
 /// Frames it must stay dim. A cast time dims some icons for less.
 pub(super) const HELD: u16 = FPS as u16 / 5;
+/// Shyvana R dims other spells for 0.8s, but only R stays dim until her fury is back.
+pub(super) const SPENT: u16 = FPS as u16 * 5 / 4;
 /// Longest fade of the flash after a cooldown, in frames.
 const FADE: u8 = FPS as u8 * 3 / 4;
 
@@ -60,7 +62,8 @@ impl<'a> Channel<'a> {
         let alone = self.0.iter().filter(|icon| (HELD - 3..=HELD + 3).contains(&icon.dim)).count() == 1;
         std::array::from_fn(|i| {
             let icon = &mut self.0[i];
-            if !rules[i].dims() || icon.dim != HELD || !(alone || l.gold_shown(rgb, i)) { return None; }
+            let spent = rules[i] == Rule::Spent;
+            if !rules[i].dims() || icon.dim != (if spent { SPENT } else { HELD }) || !(spent || alone || l.gold_shown(rgb, i)) { return None; }
             icon.active = !icon.fading || icon.press.is_some();
             icon.press.take()
         })

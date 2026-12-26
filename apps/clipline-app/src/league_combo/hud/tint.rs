@@ -8,6 +8,8 @@ const SETTLED: u8 = 6;
 const FLASH: u8 = (FPS * 3 / 4) as u8;
 /// Kha'Zix R changes by 19, and Kayn E by 33.
 const CHANGE: u32 = 15;
+/// This much blue is a cooldown, even if the detector wouldn't count it.
+const PARTLY: u8 = 15;
 /// Frames the new color must stay.
 pub(super) const HELD: usize = FPS / 10;
 /// Kayn's longest E, in frames.
@@ -23,7 +25,7 @@ enum State<'a> {
     Ready,
     Changing { cast: Option<(&'a LeagueInput, f64)>, before: Look, frames: usize },
     /// Without a press, the color can also come from a lock that changed it.
-    Active { frames: u16, pressed: bool },
+    Active { frames: u16, pressed: bool, ready: Look, back: u8 },
     Cooling,
 }
 
@@ -65,17 +67,23 @@ impl<'a> Tint<'a> {
                 *frames += 1;
                 let undone = now_shown.tint.abs_diff(before.tint) < CHANGE * 2 / 3;
                 if undone || now_shown.light * 5 > before.light * 6 || score >= 36 || cast.is_none() && self.flash > 0 { self.state = State::Ready; }
+                // Shyvana Q can also run out by itself, with most of the cooldown already gone.
+                else if score >= PARTLY { self.state = State::Cooling; }
                 else if *frames >= HELD {
                     let cast = cast.take();
-                    self.state = State::Active { frames: 0, pressed: cast.is_some() };
+                    self.state = State::Active { frames: 0, pressed: cast.is_some(), ready: *before, back: 0 };
                     return cast;
                 }
             }
-            State::Active { frames, pressed } => {
+            State::Active { frames, pressed, ready, back } => {
                 *frames += 1;
-                let press = if turned && !*pressed { super::tap_within(taps, now, 0.03..=0.25) } else { None };
+                // While the lock lasts, a press does nothing.
+                let press = if turned && !*pressed && before.light * 4 >= ready.light * 3 { super::tap_within(taps, now, 0.03..=0.25) } else { None };
+                // Shyvana can use Q again before any cooldown.
+                let same = now_shown.tint.abs_diff(ready.tint) < CHANGE * 2 / 3 && now_shown.light * 5 >= ready.light * 4 && !now_shown.flash;
+                *back = if same { *back + 1 } else { 0 };
                 if let Some(press) = press { self.state = State::Changing { cast: Some((press, now)), before, frames: 0 }; }
-                else if score >= 36 { self.state = State::Cooling; } else if *frames >= LONGEST { self.state = State::Ready; }
+                else if score >= 36 { self.state = State::Cooling; } else if *frames >= LONGEST || *back >= SETTLED { self.state = State::Ready; }
             }
             // A second cast can come right after the lock.
             State::Cooling => if score < 28 { self.state = State::Ready; }

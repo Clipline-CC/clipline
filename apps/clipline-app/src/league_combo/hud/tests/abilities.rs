@@ -1320,3 +1320,40 @@ fn senna_e_counts_before_a_flash_pressed_during_its_cast() {
     let casts = run_phases(Profile::champion("Senna"), 0, &[press(0.3, E), press(0.6, F)], &[(40, &ready), (44, &flashed), (60, &active), (60, &flashed)]).casts;
     assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [E, F]);
 }
+
+#[test]
+fn shyvana_q_counts_both_uses_but_not_running_out() {
+    let (ready, pale, dark) = (icon(0, [197, 101, 62], 0), icon(0, [148, 132, 119], 0), icon(0, [64, 58, 52], 0));
+    let (mut partly, cooling) = (icon(0, [58, 72, 82], 0), icon(0, BLUE, 0));
+    paint_slot(&mut partly, 57, 0, BLUE, Some(4));
+    let run = |keys: &[f64], phases: &[(usize, &[u8])]| times(&run_phases(Profile::champion("Shyvana"), 0, &keys.iter().map(|&t| press(t, Q)).collect::<Vec<_>>(), phases).casts);
+    // The first hit leaves it dark for a moment, and the second starts the cooldown.
+    let casts = run(&[0.4, 1.9], &[(30, &ready), (30, &pale), (20, &dark), (40, &ready), (20, &pale), (40, &cooling)]);
+    assert_eq!(casts.len(), 2, "{casts:?}");
+    assert!((29..=33).contains(&casts[0]) && (119..=123).contains(&casts[1]), "{casts:?}");
+    assert_eq!(run(&[0.4, 1.9], &[(30, &ready), (30, &pale), (20, &dark), (40, &ready), (60, &partly)]).len(), 1);
+}
+
+#[test]
+fn shyvana_r_counts_when_only_it_stays_dark() {
+    let icons = |e: [u8; 3], r: [u8; 3]| { let mut rgb = icon(3, r, 0); paint_slot(&mut rgb, 57, 2, e, None); rgb };
+    let (ready, all, spent) = (icons([180, 90, 40], [168, 59, 34]), icons([60, 40, 34], [60, 40, 34]), icons([180, 90, 40], [60, 40, 34]));
+    let run = |phases: &[(usize, &[u8])]| run_phases(Profile::champion("Shyvana"), 0, &[press(0.4, R)], phases).casts.len();
+    assert_eq!(run(&[(30, &ready), (48, &all), (60, &spent)]), 1);
+    assert_eq!(run(&[(30, &ready), (48, &all), (60, &ready)]), 0);
+}
+
+#[test]
+fn presses_during_a_lock_or_a_long_cast_do_not_count() {
+    // Kayn E while R's lock turns red.
+    let (ready, gray, red) = (icon(2, [53, 76, 112], 0), icon(2, [36, 42, 48], 0), icon(2, [52, 30, 38], 0));
+    let casts = run_phases(Profile::champion("Kayn"), 0, &[press(1.57, E)], &[(60, &ready), (40, &gray), (45, &red), (60, &ready)]).casts;
+    assert!(casts.is_empty(), "{:?}", times(&casts));
+    // Senna taps E again after Flash.
+    let mut flashed = icon(2, [91, 158, 134], 0);
+    paint_slot(&mut flashed, 57, 5, BLUE, None);
+    let mut active = flashed.clone();
+    paint_border(&mut active, 57, 2, 4);
+    let casts = run_phases(Profile::champion("Senna"), 0, &[press(0.3, E), press(0.6, F), press(0.9, E)], &[(40, &icon(2, [91, 158, 134], 0)), (44, &flashed), (60, &active)]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [E, F]);
+}
