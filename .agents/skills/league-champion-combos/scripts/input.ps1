@@ -114,7 +114,12 @@ foreach ($test in $sections | Where-Object Name -ne 'reset') {
     if ($reset -and -not $test.Skip) { $steps += , @($reset, 'reset') }
     $steps += , @($test.Body, "$($test.Name)$n")
     foreach ($step in $steps) {
-      if ([Runner]::Run($step[0], $Log, $step[1]) -match 'STOPPED') { return "STOPPED at $($step[1]): the game is not focused" }
+      try {
+        $result = [Runner]::Run($step[0], $Log, $step[1])
+      } catch {
+        throw "Failed at $($step[1]) during $($test.Name)$n`: $($_.Exception.Message)"
+      }
+      if ($result -match '(?m)^STOPPED\t') { return "STOPPED at $($step[1]): the game is not focused" }
     }
     Start-Sleep -Milliseconds $Gap
   }
