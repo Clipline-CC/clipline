@@ -38,9 +38,9 @@ impl Drop {
         // A flash after the lock fades too, but to the ready icon.
         let dimmed = gray(color) || color[2] > color[1] + 15;
         let dropped = dimmed && before[1] - color[1] >= least;
-        // Kindred Q can start with most of its cooldown gone, so there's little blue.
+        // Kindred Q and Nidalee W can start with most of the cooldown gone, so there's little blue.
         let [light, was] = [color, before].map(|c| c.iter().sum::<i32>());
-        let shortened = light < 200 && light * 10 <= was * 7 && color[2] >= color[0] + 15;
+        let shortened = light < 200 && light * 4 <= was * 3 && color[2] >= color[0] + 12;
         if self.hidden > 0 || self.locked > wait || !dropped && !shortened { return None; }
         // Nami R has a cast time.
         let press = super::tap_within(taps, now, 0.03..=if i == 3 { 0.85 } else { 0.6 })?;
