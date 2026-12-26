@@ -26,6 +26,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
 mod rules;
 mod charge;
 mod mark;
+mod possess;
 mod weapons;
 mod akshan;
 mod rearm;
@@ -581,6 +582,7 @@ pub(crate) struct Detector<'a> {
     drops: [drop::Drop; 4],
     blinks: [blink::Blink; 4],
     tints: [tint::Tint<'a>; 4],
+    possess: possess::Possess<'a>,
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
     burst: [bool; 4],
@@ -612,7 +614,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -786,6 +788,11 @@ impl<'a> Detector<'a> {
                 let cast = self.tints[i].observe(l, rgb, i, score, frame_time, taps);
                 if self.tints[i].active() { self.t.signals[i] = Signal::default(); }
                 cast
+            } else if rule == Rule::Possess {
+                let taps = self.taps(i);
+                let cast = self.possess.observe(l, rgb, i, score, frame_time, taps);
+                if self.possess.active() { self.t.signals[i] = Signal::default(); }
+                cast
             } else if rule == Rule::Blink {
                 let taps = self.taps(i);
                 let cast = self.blinks[i].observe(l, rgb, i, score, frame_time, taps).map(|p| (p, frame_time));
@@ -812,13 +819,13 @@ impl<'a> Detector<'a> {
                 }
                 cast
             } else { None };
-            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Channel | Rule::Mist | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Storm) = (mark, rule) { self.claim(i, press); }
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Mist | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Storm) = (mark, rule) { self.claim(i, press); }
             if mark.is_some() && matches!(rule, Rule::Charges | Rule::Drop) {
                 // The lock is blue too. A tap during it isn't another cast.
                 self.t.signals[i].edge(i, score);
                 self.onset_input[i] = None;
             }
-            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Storm | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Rappel) && rule.confirm_frames() > 0 {
+            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Storm | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Rappel) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {

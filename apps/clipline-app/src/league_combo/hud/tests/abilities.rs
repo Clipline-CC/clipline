@@ -1247,3 +1247,27 @@ fn a_tap_during_a_charge_lock_is_not_another_cast() {
     let casts = run_phases(Profile::champion("Gangplank"), 0, &[press(0.42, E), press(31.5 / 60.0, E)], &[(30, &ready), (30, &locked)]).casts;
     assert_eq!(casts.len(), 1, "{:?}", times(&casts));
 }
+
+#[test]
+fn kayn_r_counts_entering_and_leaving_early() {
+    let (ready, entering, inside) = (icon(3, [57, 76, 132], 0), icon(3, [39, 44, 45], 0), icon(3, [62, 92, 162], 0));
+    let (leaving, cooling) = (icon(3, [62, 32, 37], 0), icon(3, BLUE, 0));
+    let run = |keys: &[f64], phases: &[(usize, &[u8])]| times(&run_phases(Profile::champion("Kayn"), 0, &keys.iter().map(|&t| press(t, R)).collect::<Vec<_>>(), phases).casts);
+    let phases = [(30, &ready[..]), (45, &entering), (60, &inside), (42, &leaving), (40, &cooling)];
+    let casts = run(&[0.4, 2.1], &phases);
+    assert_eq!(casts.len(), 2, "{casts:?}");
+    assert!((29..=32).contains(&casts[0]) && (134..=137).contains(&casts[1]), "{casts:?}");
+    // He also leaves by himself.
+    assert_eq!(run(&[0.4], &phases).len(), 1);
+    // Q locks R for a moment, but it keeps its art.
+    assert!(run(&[0.4], &[(30, &ready), (30, &leaving), (60, &ready)]).is_empty());
+}
+
+#[test]
+fn kayn_e_counts_after_a_lock_changed_its_color() {
+    let (ready, gray, red) = (icon(2, [53, 76, 112], 0), icon(2, [36, 42, 48], 0), icon(2, [52, 30, 38], 0));
+    let active = icon(2, [66, 79, 90], 0);
+    let phases = [(30, &ready[..]), (40, &gray), (45, &red), (60, &ready), (60, &active)];
+    let casts = times(&run_phases(Profile::champion("Kayn"), 0, &[press(2.8, E)], &phases).casts);
+    assert_eq!(casts.len(), 1, "{casts:?}");
+}

@@ -1,15 +1,22 @@
 # Gnar
 
-Mini form works with the rules it already had. Found all 40 casts in one recording. No phantoms.
+Works with the rules he already had. Found all 64 casts in two recordings. No phantoms.
 
-Recording: `Videos\Clipline\2026-12-26 04-08\session_1798286936.mp4`, level 18.
+Recordings, both at level 18:
+
+- `Videos\Clipline\2026-12-26 04-08\session_1798286936.mp4`: 40 casts, Mini form only.
+- `Videos\Clipline\2026-12-26 12-50\session_1798318209.mp4`: 24 casts, Mini and Mega.
 
 | Cast | What the icon does |
 |---|---|
-| Q, E | Blue about 0.1s after the press. |
+| Q, E, both forms | Blue about 0.1s after the press. |
+| W, Mega | E and Flash go dark at once. Blue about 0.7s after the press. |
+| R, Mega | Blue about 0.35s after the press. |
 
-- R and W do nothing in mini form.
+- R and W do nothing in Mini form.
+- Flash is locked during W and R. Pressed 0.2s after R it never went off, and Combo didn't count it.
+- Rage fills after about 10s of attacking a dummy.
 
 ## Not tested
 
-Mega form. He never filled his rage bar, because the script only attacks for 12s at a time. It needs a longer fight. Also low ranks and a real match.
+Picking up the boulder for a second Q in Mega form, low ranks and a real match.

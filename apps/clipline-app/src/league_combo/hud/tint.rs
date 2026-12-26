@@ -22,7 +22,8 @@ enum State<'a> {
     #[default]
     Ready,
     Changing { cast: Option<(&'a LeagueInput, f64)>, before: Look, frames: usize },
-    Active(u16),
+    /// Without a press, the color can also come from a lock that changed it.
+    Active { frames: u16, pressed: bool },
     Cooling,
 }
 
@@ -53,8 +54,9 @@ impl<'a> Tint<'a> {
         self.settled = if score < 36 && !changed { self.settled.saturating_add(1) } else { 0 };
         // Locks dim the other ready icons too. One that becomes ready flashes instead.
         let alone = (0..4).all(|n| n == i || shown[n].light * 10 > old[n].light * 8 || old[n].flash);
+        let turned = settled && score < 36 && changed && alone;
         match &mut self.state {
-            State::Ready if settled && score < 36 && changed && alone => {
+            State::Ready if turned => {
                 let cast = super::tap_within(taps, now, 0.03..=0.25).map(|p| (p, now));
                 self.state = State::Changing { cast, before, frames: 0 };
             }
@@ -65,13 +67,15 @@ impl<'a> Tint<'a> {
                 if undone || now_shown.light * 5 > before.light * 6 || score >= 36 || cast.is_none() && self.flash > 0 { self.state = State::Ready; }
                 else if *frames >= HELD {
                     let cast = cast.take();
-                    self.state = State::Active(0);
+                    self.state = State::Active { frames: 0, pressed: cast.is_some() };
                     return cast;
                 }
             }
-            State::Active(frames) => {
+            State::Active { frames, pressed } => {
                 *frames += 1;
-                if score >= 36 { self.state = State::Cooling; } else if *frames >= LONGEST { self.state = State::Ready; }
+                let press = if turned && !*pressed { super::tap_within(taps, now, 0.03..=0.25) } else { None };
+                if let Some(press) = press { self.state = State::Changing { cast: Some((press, now)), before, frames: 0 }; }
+                else if score >= 36 { self.state = State::Cooling; } else if *frames >= LONGEST { self.state = State::Ready; }
             }
             // A second cast can come right after the lock.
             State::Cooling => if score < 28 { self.state = State::Ready; }
@@ -80,5 +84,5 @@ impl<'a> Tint<'a> {
     }
 
     /// The cooldown at the end isn't another cast.
-    pub(super) fn active(&self) -> bool { matches!(self.state, State::Active(_) | State::Cooling) }
+    pub(super) fn active(&self) -> bool { matches!(self.state, State::Active { .. } | State::Cooling) }
 }
