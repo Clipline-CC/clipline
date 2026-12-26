@@ -102,7 +102,7 @@ impl Rule {
             Self::LeeRecast if i == 2 => 0.65,
             Self::Windup | Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
-            Self::Buffered | Self::Queued | Self::MarkDash | Self::Camouflage | Self::WeaponShot => 0.85,
+            Self::Buffered | Self::Queued | Self::MarkDash | Self::Camouflage | Self::WeaponShot | Self::Rearm => 0.85,
             // W waits for Onslaught to end.
             Self::WeaponSwap => 2.0,
             Self::Aim => 3.0,
