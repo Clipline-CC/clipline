@@ -325,8 +325,7 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
                 FailedStart::Retry { delay, generation } => {
                     tracing::info!(event = "recorder_start_retry", delay_s = delay.as_secs());
                     // Shows as waiting, which also keeps Stop available.
-                    let waiting = state.retry_waiting_status();
-                    if state.observe_runtime_event(generation, &waiting) {
+                    if let Some(waiting) = state.record_retry_waiting_status(generation) {
                         let _ = handle.emit("status", &waiting);
                     }
                     std::thread::sleep(delay);

@@ -468,13 +468,19 @@ impl RuntimeState {
         inner.tx.is_none() && inner.manual_retry == Some(inner.recording_generation)
     }
 
-    /// Shown while a retry is pending. It keeps both Stop controls available.
-    pub(crate) fn retry_waiting_status(&self) -> Event {
+    /// Save exactly the retry state shown in the rail, including when the
+    /// user cancels just the full session while an automatic retry remains.
+    pub(crate) fn record_retry_waiting_status(&self, generation: u64) -> Option<Event> {
+        let mut inner = self.0.lock().ok()?;
+        if generation != inner.recording_generation || inner.tx.is_some() {
+            return None;
+        }
         let mut status = waiting_for_game_status();
-        if let (Event::Status { full_session, .. }, Ok(inner)) = (&mut status, self.0.lock()) {
+        if let Event::Status { full_session, .. } = &mut status {
             *full_session = Self::manual_retry_pending(&inner);
         }
-        status
+        Self::record_runtime_event(&mut inner, &status);
+        Some(status)
     }
 
     /// Ask again for the full session that the last recorder never delivered.
@@ -1373,8 +1379,8 @@ mod tests {
         state.0.lock().unwrap().manual_full_session_desired = true;
         let FailedStart::Retry { generation, .. } = fail_start(&state) else { panic!("no retry") };
         assert!(matches!(
-            state.retry_waiting_status(),
-            Event::Status { waiting_for_game: true, full_session: true, .. }
+            state.record_retry_waiting_status(generation),
+            Some(Event::Status { waiting_for_game: true, full_session: true, .. })
         ));
         let mut inner = state.0.lock().unwrap();
         // Automatic recording is allowed here, so only the full session goes.
@@ -1384,9 +1390,15 @@ mod tests {
         assert!(!inner.manual_full_session_desired);
         drop(inner);
         assert!(matches!(
-            state.retry_waiting_status(),
-            Event::Status { full_session: false, .. }
+            state.record_retry_waiting_status(generation),
+            Some(Event::Status { waiting_for_game: true, full_session: false, .. })
         ));
+        assert!(matches!(
+            state.durable_recorder_status_for_replay(),
+            Some(Event::Status { waiting_for_game: true, full_session: false, .. })
+        ));
+        start_again(&state);
+        assert!(state.record_retry_waiting_status(generation).is_none());
     }
 
     #[test]
