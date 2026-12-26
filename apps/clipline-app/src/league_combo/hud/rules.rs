@@ -53,7 +53,7 @@ impl Rule {
     /// `delay` is the time from the press to the visible cast.
     pub(super) fn starts_on_press(self, delay: f64) -> bool {
         match self {
-            Self::Standard | Self::DarkinBlade | Self::Boomerang | Self::Camouflage => true,
+            Self::Standard | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Swing => true,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
             // than 0.55s after one that waited for a dash or cooldown.
             Self::Queued | Self::MarkDash => delay <= 0.45,
