@@ -813,6 +813,11 @@ impl<'a> Detector<'a> {
                 cast
             } else { None };
             if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Channel | Rule::Mist | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Storm) = (mark, rule) { self.claim(i, press); }
+            if mark.is_some() && matches!(rule, Rule::Charges | Rule::Drop) {
+                // The lock is blue too. A tap during it isn't another cast.
+                self.t.signals[i].edge(i, score);
+                self.onset_input[i] = None;
+            }
             if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Storm | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Rappel) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {

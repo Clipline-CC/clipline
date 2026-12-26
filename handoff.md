@@ -22,13 +22,17 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 
 ## Checkpoint (2026-12-26) Champion screening
 
+- Champions from Akshan to Orianna in the order of `league-abilities.csv` have had a scripted Practice Tool game. Lee Sin was skipped. Each has its own pull request in one linear stack, #438 to #531, and a file in the skill's `references/status`. Next is Ornn, whose test plan is ready. Merge from the bottom, because neighboring CSV rows would conflict otherwise.
+- The new rules live in `league_combo/hud/`: `rearm.rs`, `channel.rs`, `charges.rs`, `charge.rs`, `lock.rs`, `rappel.rs`, `toggle.rs`, `curtain.rs`, `drop.rs`, `tint.rs` and `blink.rs`. `scripts/league-ability-editor.cjs` explains each one. The most common fix is `Windup`, for spells whose cooldown starts more than 0.45s after the press.
+- The detector version is now 29. Casts are assigned to their 12s block when the scan of the block ends, by whole frames, because a later cast can move an earlier one.
+- Everything was checked at level 18 in the Practice Tool, never in a real match. Known gaps: Alistar's W into Q and full combo, Gnar's Mega form, Kayn's R, and spells for allies on Ivern, Janna, Karma and Kayle. Neeko's second W, one of 69 Heimerdinger casts and Aphelios's last-ammo Q aren't detected.
 - The `league-champion-combos` skill now screens a champion with one scripted Practice Tool game of about ten minutes. `input.ps1` plays a whole list of tests, and `review()` in `hud.mjs` flags presses whose icon reaction doesn't match the detected casts. Only champions with problems get a longer game.
 - The ability bar is now found when its gold rail fades over pale ground and the D icon washes out part of its divider. Without this, a cast in the first second of a 12s block could be lost. It came from Ambessa.
 - Cooldowns behind charge, cost and timer digits now count, using the icon's left corners, which stay clear of text. A cooldown that fades in over a few frames counts too. Both came from Amumu.
 - A spell cooldown now counts at a score of 58 instead of 62, and one half-drawn frame before it no longer hides it. All of these affect every champion, so detector version 9 offers **Update combos** on older clips. This found one more Alistar Q. The two Akshan and two Akali recordings are unchanged.
 - Aphelios has his own ability bar, found by `Layout::find_weapons`. A W cast is his weapon orb changing color, and a Severum Q is the icon staying dim. A blurry `5:00` on Flash is read more reliably for everyone. The detector version is now 12.
 - Anivia Q uses a new `Rearm` rule for spells whose second cast is locked for a moment. The first cast shows no blue, only a gray icon and a white flash. A cooldown that takes a few frames to become clear now keeps the time and key press of its first frame. The detector version is now 11.
-- Alistar uses the default rules. His first recorded game ran out of mana, so W into Q and the full combo are untested.
+- Alistar uses the default rules.
 
 ## Checkpoint (2026-12-25) Akshan combos
 
