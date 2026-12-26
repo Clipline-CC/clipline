@@ -695,6 +695,7 @@ impl<'a> Detector<'a> {
                     // Taps during confirmation neither caused this cooldown nor
                     // count as another cast when the same timer reappears.
                     self.latest[i] = None;
+                    self.previous[i] = None;
                     self.onset_input[i].take()
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
