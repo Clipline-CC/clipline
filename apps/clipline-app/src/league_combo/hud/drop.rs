@@ -1,0 +1,31 @@
+//! Spells with only a short lock between casts, which fades as soon as it starts.
+//! Karthus Q's icon turns dark gray, or darker if it's still gray, and E's turns blue.
+use super::{Layout, Taps, FPS};
+use clipline_events::LeagueInput;
+
+/// Locks last 0.5s or more and can end with a white flash, which also fades.
+const LOCKED: u8 = (FPS * 4 / 5) as u8;
+
+#[derive(Default)]
+pub(super) struct Drop {
+    /// The mean colors of the last three frames, oldest first.
+    recent: [[i32; 3]; 3],
+    locked: u8,
+}
+
+fn gray(c: [i32; 3]) -> bool { c.iter().max().unwrap() - c.iter().min().unwrap() <= 15 }
+
+impl Drop {
+    /// Returns the press that started a lock. `now` is the time of this frame.
+    pub(super) fn observe<'a>(&mut self, l: Layout, rgb: &[u8], i: usize, now: f64, taps: Taps<'a>) -> Option<&'a LeagueInput> {
+        let (color, _, _) = l.icon_color(rgb, i);
+        let before = self.recent[0];
+        self.recent = [self.recent[1], self.recent[2], color];
+        self.locked = self.locked.saturating_sub(1);
+        let least = if gray(before) { 7 } else { 25 };
+        if self.locked > 0 || before[1] - color[1] < least { return None; }
+        let press = super::tap_within(taps, now, 0.03..=0.6)?;
+        self.locked = LOCKED;
+        Some(press)
+    }
+}
