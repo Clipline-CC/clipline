@@ -24,7 +24,7 @@ pub(super) struct Channel<'a>([Icon<'a>; 4]);
 
 impl<'a> Channel<'a> {
     /// Returns a confirmed cast for each slot that uses the rule.
-    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], scores: &[u8], rules: [Rule; 4], now: f64, latest: &mut [Option<&'a LeagueInput>]) -> [Option<(&'a LeagueInput, f64)>; 4] {
+    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], scores: &[u8], rules: [Rule; 4], now: f64, taps: [super::Taps<'a>; 4]) -> [Option<(&'a LeagueInput, f64)>; 4] {
         for (i, icon) in self.0.iter_mut().enumerate() {
             let (color, white, area) = l.icon_color(rgb, i);
             if white * 10 >= area * 7 { continue; }
@@ -38,7 +38,7 @@ impl<'a> Channel<'a> {
                 icon.dim_light = icon.dim_light.min(light);
             } else if icon.dim == 0 && icon.ready >= SETTLED && light * 10 <= icon.recent[0] * 7 {
                 // The flash of a finished cooldown fades more slowly than this.
-                icon.press = latest[i].filter(|p| (0.04..=0.35).contains(&(now - p.t_s))).map(|p| (p, now));
+                icon.press = super::tap_within(taps[i], now, 0.04..=0.35).map(|p| (p, now));
                 (icon.ready, icon.dim, icon.dim_light) = (0, 1, light);
             } else {
                 icon.ready = icon.ready.saturating_add(1);
@@ -52,9 +52,7 @@ impl<'a> Channel<'a> {
             let icon = &mut self.0[i];
             if rules[i] != Rule::Channel || icon.dim != HELD || !alone { return None; }
             icon.active = true;
-            let cast = icon.press.take()?;
-            latest[i].take_if(|p| *p == cast.0);
-            Some(cast)
+            icon.press.take()
         })
     }
 

@@ -85,7 +85,9 @@ impl Rule {
             Self::DarkActivation => FPS / 5,
             Self::Boomerang | Self::Swing => 2,
             // Akshan W shows its gold border up to 0.3s after the first flash.
-            Self::Camouflage | Self::Rearm => FPS * 3 / 5,
+            Self::Camouflage => FPS * 3 / 5,
+            // Bel'Veth E flashes 0.75s after it starts.
+            Self::Rearm => FPS,
             Self::WeaponSwap => 6,
             Self::Channel => super::channel::HELD as usize,
             Self::Charges => super::charges::SETTLE + 1,
@@ -109,6 +111,8 @@ impl Rule {
         }
     }
 }
+
+const SUMMONER_WAIT: f64 = 0.85;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Profile(pub(super) [Rule; 4]);
@@ -229,7 +233,7 @@ impl Profile {
     pub(crate) fn confirm_frames(self, action: LeagueAction) -> usize {
         slot(action).filter(|&i| i < 4).map_or(0, |i| {
             let rule = self.rule(i);
-            if rule.tracks_flash() { super::flash::MAX_GAP } else { rule.confirm_frames() }
+            if rule.tracks_flash() { super::flash::MAX_GAP } else { rule.confirm_frames().max(super::ONSET_FRAMES.into()) }
         })
     }
 
@@ -242,6 +246,8 @@ impl Profile {
             .0
             .iter()
             .map(|&r| match r {
+                // Aurelion Sol E lasts 5s.
+                Rule::Channel => 6,
                 Rule::LeeRecast => 4,
                 Rule::AutoCharge2 => 3,
                 Rule::Swing => 4,
@@ -255,13 +261,14 @@ impl Profile {
 
     pub(crate) fn lookback(self, action: Option<LeagueAction>) -> f64 {
         if let Some(a) = action {
-            return slot(a).map_or(0.5, |i| self.rule(i).lookback(i));
+            // Flash waits for a cast that blocks it, such as Blitzcrank Q.
+            return slot(a).map_or(0.5, |i| if matches!(i, 4 | 5) { SUMMONER_WAIT } else { self.rule(i).lookback(i) });
         }
         self.0
             .iter()
             .enumerate()
             .map(|(i, r)| r.lookback(i))
-            .fold(0.5, f64::max)
+            .fold(SUMMONER_WAIT, f64::max)
     }
 
     /// Artwork variants a press can resolve to. Checkpoints store the index, so keep the order.

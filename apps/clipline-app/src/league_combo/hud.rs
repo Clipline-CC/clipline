@@ -207,7 +207,7 @@ impl Layout {
             gray += usize::from(chroma < 25);
             light += usize::from(low > 115 && chroma < 55);
         });
-        if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (45, false) }
+        if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (39, false) }
     }
 
     fn green_icon(self, rgb: &[u8], i: usize) -> bool {
@@ -285,10 +285,10 @@ impl Layout {
         // Ultimates have a bigger icon but the same digits, such as 1:10.
         // A cost such as 200 covers more of it, but leaves the left corners.
         if (index == 3 && digits * 25 >= area
-                && (blue * 20 >= area * 7 || (blue * 10 >= area * 3 && corner_blue * 20 >= corners * 11)))
+                && (blue * 20 >= area * 7 || (blue * 4 >= area && corner_blue * 20 >= corners * 11)))
             || (index >= 4 && blue * 5 >= area && digits * 30 >= area) { return 100; }
         // A blurry 5:00 can hide more, but then the whole icon has turned bluish.
-        if matches!(index, 4 | 5) && blue * 20 >= area * 3 && digits * 45 >= area && bluish * 5 >= area * 2 { return 100; }
+        if matches!(index, 4 | 5) && blue * 25 >= area * 3 && digits * 45 >= area && bluish * 5 >= area * 2 { return 100; }
         // The curved frames of Aphelios's Q and R cover some of the blue.
         if self.weapons && corner_blue * 2 >= corners
             && ((index == 0 && blue * 10 >= area * 3) || (index == 3 && blue * 5 >= area && digits * 25 >= area)) { return 100; }
@@ -318,6 +318,17 @@ const SPELL_FLOOR: u8 = 55;
 #[derive(Clone, Copy, Default)]
 struct Signal { clear: u8, last: u8, onset: Option<Onset>, held: u8 }
 
+/// The newest and the previous unused press of a key.
+type Taps<'a> = [Option<&'a LeagueInput>; 2];
+
+/// The newest press that is `age` old. One right before an icon changes didn't cause it.
+fn tap_within<'a>(taps: Taps<'a>, now: f64, age: std::ops::RangeInclusive<f64>) -> Option<&'a LeagueInput> {
+    taps.into_iter().flatten().find(|p| age.contains(&(now - p.t_s)))
+}
+
+/// Longest wait for a rising score to settle.
+const ONSET_FRAMES: u8 = 12;
+
 /// A rising score that may turn out to be a cooldown.
 #[derive(Clone, Copy)]
 struct Onset { frames: u8, full: u8, best: u8, lowest: u8 }
@@ -339,20 +350,20 @@ impl Signal {
         let clear = std::mem::take(&mut self.clear) >= clear_frames;
         // The first cooldown frames can be half drawn or fade in over a pale
         // icon. A slow rise is a refill or an effect, not a cooldown.
-        let sudden = score >= 44 && jump >= 36;
+        let sudden = score >= 40 && jump >= 36;
         let Some(start) = prior.or_else(|| (clear && (score >= floor || sudden))
-            .then_some(Onset { frames: 0, full: 0, best: 0, lowest: score })) else { return false };
+            .then_some(Onset { frames: 0, full: 0, best: 0, lowest: u8::MAX })) else { return false };
         let onset = Onset {
             frames: start.frames + 1,
             full: start.full + u8::from(score >= floor),
             best: start.best.max(score),
-            lowest: start.lowest.min(score),
+            lowest: if start.frames == 0 { u8::MAX } else { start.lowest.min(score) },
         };
-        if (onset.full >= 2 && onset.best >= peak) || (onset.frames >= 6 && onset.lowest > 45) {
+        if (onset.full >= 2 && onset.best >= peak) || (onset.frames >= 6 && onset.lowest >= 45) {
             self.held = onset.frames - 1;
             return true;
         }
-        if onset.frames < 12 { self.onset = Some(onset); }
+        if onset.frames < ONSET_FRAMES { self.onset = Some(onset); }
         false
     }
     /// True on the first frame of a possible cooldown.
@@ -536,6 +547,8 @@ pub(crate) struct Detector<'a> {
     /// The newest press when a possible cooldown first showed.
     onset_input: [Option<&'a LeagueInput>; SLOTS],
     latest: [Option<&'a LeagueInput>; SLOTS],
+    /// The press before `latest`, if nothing claimed it.
+    previous: [Option<&'a LeagueInput>; SLOTS],
     used: [bool; SLOTS],
     /// Press and cast times of the last D and F, including those outside the block.
     summoners: [Option<(f64, f64)>; 2],
@@ -549,7 +562,7 @@ impl<'a> Detector<'a> {
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
             t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), last_release_edge: [None; 4],
-            flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
+            flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
         }
     }
 
@@ -613,7 +626,7 @@ impl<'a> Detector<'a> {
         let weapon = if l.weapons { self.weapons.observe(l, rgb, frame_time) } else { None };
         if self.weapons.hides_cooldown() { self.t.signals[0] = Signal::default(); }
         let channels = if self.profile.0.contains(&Rule::Channel) {
-            self.channel.observe(l, rgb, &scores, self.profile.0, frame_time, &mut self.latest)
+            self.channel.observe(l, rgb, &scores, self.profile.0, frame_time, std::array::from_fn(|i| self.taps(i)))
         } else { [None; 4] };
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] { continue; }
@@ -657,24 +670,26 @@ impl<'a> Detector<'a> {
                 Some(cast)
             } else if rule == Rule::WeaponSwap {
                 // The orb also changes by itself when a weapon runs out.
-                let Some(cast) = weapon.and_then(|at| Some((self.latest[i].take_if(|p| at - p.t_s >= 0.03)?, at))) else { continue };
+                let Some(cast) = weapon.and_then(|at| Some((tap_within(self.taps(i), at, 0.03..=self.weapons.swap_wait(at))?, at))) else { continue };
                 Some(cast)
             } else if rule == Rule::WeaponShot {
-                self.weapons.onslaught(l, rgb, score, frame_time, &mut self.latest[i])
+                self.weapons.onslaught(l, rgb, score, frame_time, self.taps(i))
             } else if rule == Rule::Channel {
                 if self.channel.active(i) { self.t.signals[i] = Signal::default(); }
                 channels[i]
             } else if rule == Rule::Charges {
-                self.charges[i].observe(l, rgb, i, score, frame_time, &mut self.latest[i])
+                self.charges[i].observe(l, rgb, i, score, frame_time, self.taps(i))
             } else if rule == Rule::Rearm {
-                let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, &mut self.latest[i]);
-                if cast.is_some() {
+                let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, self.taps(i));
+                if let Some((press, _)) = cast {
+                    self.claim(i, press);
                     // A second cast's cooldown can start on this very frame.
                     self.t.signals[i].edge(i, score);
                     if self.t.signals[i].begins() { self.onset_input[i] = self.latest[i]; }
                 }
                 cast
             } else { None };
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Channel) = (mark, rule) { self.claim(i, press); }
             if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::WeaponShot | Rule::Channel | Rule::Charges) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
@@ -713,7 +728,10 @@ impl<'a> Detector<'a> {
                 (inp, a, p)
             } else {
                 let activated = if rule == Rule::Transformation { swap } else { self.t.signals[i].edge(i, score) };
-                if self.t.signals[i].begins() { self.onset_input[i] = self.latest[i]; }
+                if self.t.signals[i].begins() {
+                    // Anivia Q also ends by itself. A press just before that was too late.
+                    self.onset_input[i] = if rule == Rule::Rearm { tap_within(self.taps(i), frame_time, 0.05..=0.5) } else { self.latest[i] };
+                }
                 if !activated { continue; }
                 // A steady cooldown settles the press. A flash after it isn't another cast.
                 if let Some(rearm) = self.rearm.get_mut(i) { rearm.cast = None; }
@@ -724,7 +742,7 @@ impl<'a> Detector<'a> {
                 } else if rule == Rule::Transformation { self.latest[i].take() } else {
                     // A tap after the cooldown appeared didn't cause it.
                     let first = self.onset_input[i].take();
-                    self.latest[i].take_if(|p| Some(*p) == first);
+                    if let Some(press) = first { self.claim(i, press); }
                     first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
@@ -769,8 +787,16 @@ impl<'a> Detector<'a> {
         while let Some((input, rest)) = self.inputs.split_first() {
             if input.t_s > until { break; }
             self.inputs = rest;
-            if let Some(i) = slot(input.action) { self.latest[i] = Some(input); }
+            if let Some(i) = slot(input.action) { self.previous[i] = self.latest[i].replace(input); }
         }
+    }
+
+    fn taps(&self, i: usize) -> Taps<'a> { [self.latest[i], self.previous[i]] }
+
+    /// Uses up a press and any before it.
+    fn claim(&mut self, i: usize, press: &LeagueInput) {
+        self.latest[i].take_if(|p| *p == press);
+        self.previous[i] = None;
     }
 
     pub fn finish(mut self) -> Analysis {
