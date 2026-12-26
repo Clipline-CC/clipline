@@ -855,6 +855,41 @@ fn an_ultimate_behind_a_minute_timer_still_counts() {
     assert_eq!(run(&timer), [press(0.2, R)]);
 }
 
+/// Paints an icon from a sketch: `#` blue, `o` digit, `.` neither.
+fn sketch(i: usize, rows: [&str; 15]) -> Vec<u8> {
+    let mut rgb = rail(57);
+    let (x, y) = Layout::from_top(57).center(CENTERS[i].0, CENTERS[i].1);
+    for (dy, row) in rows.iter().enumerate() {
+        for (dx, c) in row.bytes().enumerate() {
+            let color = match c { b'#' => BLUE, b'o' => [200; 3], _ => [60, 100, 130] };
+            rgb[((y + dy - 7) * WIDTH + x + dx - 7) * 3..][..3].copy_from_slice(&color);
+        }
+    }
+    rgb
+}
+
+#[test]
+fn a_cooldown_behind_cost_timer_and_charge_digits_still_counts() {
+    // Amumu Q with one of two charges left, and R at 1:40 with a cost of 200.
+    let q = [
+        "####.......oo..", "######.....o...", "#.####.........", "..####.........", "..####.........",
+        "..####.o.......", "#.####.o..####.", "..####.o..####.", "..####..o.#####", "..###.o.o.#####",
+        "######....#####", "######....##...", "############.o.", "############.o.", "############...",
+    ];
+    let r = [
+        "####.......oo.o", "####...o.o.....", "####...........", "##....##.......", "##....###......",
+        "##.............", "#.o.....oo.o.o.", "##o....oo..o.o.", "##o....ooo.o.o.", "##o......o.ooo.",
+        "##.............", "##.....##..##..", "##..##..######.", "##############.", "##############.",
+    ];
+    for (i, action, rows) in [(0, Q, q), (3, R, r)] {
+        let ready = icon(i, [152, 143, 68], 0);
+        let run = |rows| run_phases(Profile::default(), 0, &[press(0.1, action)], &[(12, &ready), (12, &sketch(i, rows))]).casts;
+        assert_eq!(run(rows), [press(0.2, action)]);
+        // Without the left corners it could be some other effect.
+        assert!(run(rows.map(|row| if row.starts_with('#') { ".#####........." } else { row })).is_empty());
+    }
+}
+
 #[test]
 fn akshan_q_counts_the_throw_and_not_the_return() {
     let (ready, blue, white, dark) = (icon(0, [94, 78, 60], 2), icon(0, BLUE, 0), icon(0, [180, 174, 150], 0), icon(0, [30, 30, 30], 0));
