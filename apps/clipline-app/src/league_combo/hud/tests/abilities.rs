@@ -948,6 +948,40 @@ fn akshan_e_counts_hook_swing_and_jump() {
 }
 
 #[test]
+fn akshan_jump_at_unlock_needs_a_new_timer_and_a_press() {
+    let [hook, swing, lock, full] = swing_icons();
+    let akshan = Profile::champion("Akshan");
+    let keys = [press(0.1, E), press(0.8, E), press(1.4, E)];
+    for gap in [0, 1] {
+        let run = |keys: &[LeagueInput], end: &[u8]| {
+            let phases = [(12, &hook[..]), (42, &swing), (36 - gap, &lock), (gap, &swing), (30, end)];
+            times(&run_phases(akshan, 0, keys, &phases).casts)
+        };
+        assert_eq!(run(&keys, &full), [12, 54, 90]);
+        assert_eq!(run(&keys[..2], &full), [12, 54]);
+    }
+    let unchanged = [(12, &hook[..]), (42, &swing), (66, &lock)];
+    assert_eq!(times(&run_phases(akshan, 0, &keys, &unchanged).casts), [12, 54]);
+}
+
+#[test]
+fn akshan_hook_just_after_flash_belongs_to_the_previous_block_only() {
+    let [hook, swing, _, _] = swing_icons();
+    let akshan = Profile::champion("Akshan");
+    let keys = [press(11.85, E), press(11.95, F)];
+    let mut flashing = hook.clone();
+    let mut hooked = swing.clone();
+    for rgb in [&mut flashing, &mut hooked] { paint_slot(rgb, 57, 5, BLUE, None); }
+    for (block, expected) in [(0, E), (1, F)] {
+        let lead = ((12.0 - akshan.seek(f64::from(block * BLOCK))) * FPS as f64) as usize;
+        let phases = [(lead, &hook[..]), (3, &flashing), (2, &hooked)];
+        let casts = run_phases(akshan, block, &keys, &phases).casts;
+        assert_eq!(times(&casts), [719 + block as i32]);
+        assert_eq!(casts[0].action, expected);
+    }
+}
+
+#[test]
 fn akshan_e_counts_a_swing_when_the_video_opens_on_the_hook() {
     let [_, swing, lock, full] = swing_icons();
     let akshan = Profile::champion("Akshan");
