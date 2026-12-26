@@ -76,9 +76,13 @@ impl Layout {
         self.vertical_hits(rgb, dx, |[r, g, b]| r < 34 && g < 45 && b < 51)
     }
     fn still_visible(self, rgb: &[u8]) -> bool {
-        (self.has_health(rgb) || self.has_mana(rgb))
-            && [-78, -56, -34, -12, 10, 30, 49].into_iter()
-                .filter(|&dx| self.divider(rgb, dx) >= 4).count() >= 3
+        let dividers = |hits| [-78, -56, -34, -12, 10, 30, 49].into_iter().filter(|&dx| self.divider(rgb, dx) >= hits).count();
+        match (self.has_health(rgb), self.has_mana(rgb)) {
+            // Evelynn's sparks cover most of the dividers.
+            (true, true) => dividers(3) >= 2,
+            (false, false) => false,
+            _ => dividers(4) >= 3,
+        }
     }
     fn glowing_spell(self, rgb: &[u8]) -> bool {
         CENTERS[..4].iter().any(|&(x, _)| [x - 9, x + 9].into_iter().all(|e| self.vertical_hits(rgb, e, |[r, g, b]| g > 90 && g > r + 30 && b > r + 30) >= 4))
