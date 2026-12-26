@@ -64,7 +64,7 @@ impl Rule {
     pub(super) fn dims(self) -> bool { matches!(self, Self::Channel | Self::Mist) }
 
     pub(super) fn tracks_flash(self) -> bool {
-        matches!(self, Self::Standard | Self::Buffered | Self::Queued | Self::Windup | Self::Aim | Self::DarkinBlade)
+        matches!(self, Self::Standard | Self::Storm | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::Aim | Self::DarkinBlade)
     }
 
     /// A press before a summoner spell started this cast first. Buffered and

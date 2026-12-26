@@ -37,7 +37,7 @@ impl AutoCharge {
             return None;
         }
         // Without the lock, a cooldown can belong to a charge held for up to 2s.
-        let blind = |i: &&LeagueInput| cooldown && time - i.t_s <= 2.3 && self.blind.is_some_and(|at| at >= i.t_s);
+        let blind = |i: &&LeagueInput| time - i.t_s <= 2.3 && self.blind.is_some_and(|at| at >= i.t_s);
         let press = input.take().filter(|i| time - i.t_s <= 0.5 || blind(i))?;
         let cast = LeagueInput { t_s: time, ..press.clone() };
         if onset {
