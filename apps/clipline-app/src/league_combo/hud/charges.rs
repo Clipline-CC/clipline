@@ -24,9 +24,12 @@ fn difference<const N: usize>(a: &Patch<N>, b: &Patch<N>) -> usize {
     a.iter().zip(b).map(|(a, b)| usize::from(a.abs_diff(*b))).sum::<usize>() / N
 }
 
-/// Crowd control and flashes change the artwork too.
+/// Bard's only spend without a blue cooldown is 2 → 1. The narrower 1
+/// covers fewer bright pixels; a refill changes the same pixels in reverse.
 fn only_digit_changed(now: &Look, before: &Look) -> bool {
-    difference(&now.digit, &before.digit) >= 10 && difference(&now.art, &before.art) <= 9
+    let light = |p: &Patch<25>| p.iter().copied().map(u16::from).sum::<u16>();
+    difference(&now.digit, &before.digit) >= 10 && light(&now.digit) < light(&before.digit)
+        && difference(&now.art, &before.art) <= 9
 }
 
 impl<'a> Charges<'a> {
@@ -41,8 +44,9 @@ impl<'a> Charges<'a> {
         self.recent = [self.recent[1], last, Some(look)];
         if let Some(change) = &mut self.changed {
             change.frames += 1;
+            if change.cast.is_some() && !only_digit_changed(&look, &change.before) { change.cast = None; }
             if change.frames < SETTLE { return None; }
-            return self.changed.take().filter(|c| only_digit_changed(&look, &c.before))?.cast;
+            return self.changed.take()?.cast;
         }
         let before = before.filter(|b| only_digit_changed(&look, b))?;
         let cast = super::tap_within(taps, now, 0.05..=0.5).map(|p| (p, now));
