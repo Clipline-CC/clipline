@@ -28,6 +28,7 @@ function editor(source, cards) {
     Palette: ["Palette", "The first key opens a list of three spells and the second casts one. Both count when the first key starts to cool down, like Hwei Q then E."],
     Storm: ["Storm", "A gold border after the first cast, then a cooldown with the second cast or when the spell ends by itself. Janna Q."],
     Form: ["Form change", "Like Standard, for an R that swaps the other icons. Those that appear already cooling down are not casts, like Jayce R."],
+    Curtain: ["Curtain Call", "The HUD turns transparent after the first cast, and each shot turns the icon blue. Jhin R."],
     Rappel: ["Rappel", "The other icons and both summoner spells dim while she hangs in the air. The cooldown only starts when she lands. Elise E."],
     Recast: ["Recast · 5s", "Gold border, then a second press and cooldown before the five-second window ends."],
     Recast3: ["Recast · 3s", "Same gold border sequence with a three-second window."],

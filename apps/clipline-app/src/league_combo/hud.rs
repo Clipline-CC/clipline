@@ -31,6 +31,7 @@ mod akshan;
 mod rearm;
 mod channel;
 mod charges;
+mod curtain;
 mod lock;
 mod toggle;
 mod rappel;
@@ -582,6 +583,7 @@ pub(crate) struct Detector<'a> {
     gold_seen: [Option<f64>; 4],
     /// The frame R last started to cool down.
     form_changed: Option<usize>,
+    curtain: curtain::Curtain,
     toggles: [toggle::Toggle<'a>; 4],
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
@@ -602,13 +604,17 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
 
     pub fn observe(&mut self, rgb: &[u8]) {
-        let layout = if self.frame.is_multiple_of(15) || self.layout.is_none() || self.missed_frames > 0 {
+        let layout = if let Some(held) = self.curtain.layout() {
+            let now = self.profile.seek(self.start) + self.frame as f64 / FPS as f64;
+            self.curtain.check(Layout::find(rgb, None).is_some(), now);
+            Some(held)
+        } else if self.frame.is_multiple_of(15) || self.layout.is_none() || self.missed_frames > 0 {
             let found = if self.profile.0.contains(&Rule::WeaponSwap) { Layout::find_weapons(rgb) }
                 else { Layout::find(rgb, self.layout.filter(|_| self.t.spells.iter().any(|s| s.delayed.is_some()))) };
             // Effects can hide the top rail mid-cast. Recheck every frame during
@@ -672,6 +678,14 @@ impl<'a> Detector<'a> {
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] { continue; }
             let rule = self.profile.rule(i);
+            if i != 3 && self.curtain.faded() { continue; }
+            if i == 3 && self.curtain.layout().is_some() {
+                if let Some(press) = self.curtain.shot(l, rgb, frame_time, self.taps(3)) {
+                    self.claim(3, press);
+                    self.result.casts.push(LeagueInput { t_s: frame_time, ..press.clone() });
+                }
+                continue;
+            }
             if rule == Rule::Empowered {
                 if let Some(cast) = self.t.spells[i].pending_arm.take() {
                     if score >= 55 { self.result.casts.push(cast); }
@@ -824,6 +838,7 @@ impl<'a> Detector<'a> {
                 // Jayce Q locks R for a moment too, so R needs a press.
                 if i == 3 && self.t.signals[3].begins() && self.onset_input[3].is_some_and(|p| time - p.t_s <= 0.5) { self.form_changed = Some(frame); }
                 if !activated { continue; }
+                if rule == Rule::Curtain { self.curtain.start(l, time); }
                 // The other form can already be cooling down when its icons appear.
                 let began = frame - usize::from(self.t.signals[i].held.saturating_sub(1));
                 if i < 3 && self.profile.rule(3) == Rule::Form && self.form_changed.is_some_and(|at| at.abs_diff(began) <= 1) { continue; }
