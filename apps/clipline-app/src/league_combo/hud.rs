@@ -280,14 +280,19 @@ pub(crate) struct Analysis { pub calibrated: bool, pub casts: Vec<LeagueInput> }
 const SPELL_FLOOR: u8 = 55;
 
 #[derive(Clone, Copy, Default)]
-struct Signal { clear: u8, pending: Option<u8> }
+struct Signal { clear: u8, last: u8, partial: bool, pending: Option<u8> }
 
 impl Signal {
     fn edge(&mut self, slot: usize, score: u8) -> bool { self.edge_after(slot, score, 6) }
     fn edge_after(&mut self, slot: usize, score: u8, clear_frames: u8) -> bool {
-        let (floor, peak) = if slot < 4 { (SPELL_FLOOR, 62) } else { (36, 36) };
+        // Compression can hold a real cooldown at 60.
+        let (floor, peak) = if slot < 4 { (SPELL_FLOOR, 58) } else { (36, 36) };
+        let jump = score.saturating_sub(std::mem::replace(&mut self.last, score));
+        // The first cooldown frame can be half drawn. Keep the clear run for
+        // that one frame. A slow rise is an effect, not a cooldown.
+        self.partial = (36..floor).contains(&score) && jump >= 36 && !self.partial;
         if score < floor {
-            self.clear = if score < 36 { self.clear.saturating_add(1) } else { 0 };
+            self.clear = if score < 36 { self.clear.saturating_add(1) } else if self.partial { self.clear } else { 0 };
             // A summoner timer can flicker for one frame before settling.
             // Keep the preceding clear run until a second frame confirms it.
             if matches!(slot, 4 | 5) && self.pending.is_some() { self.clear = clear_frames; }
@@ -730,6 +735,12 @@ mod tests {
         assert!(run_scores(Profile::default(), 0, &[press(0.2, R)], &[(3, 16, 17)]).is_empty());
         let mut sig = Signal::default();
         for s in [0, 0, 0, 0, 0, 0, 23, 28, 33, 43, 44, 56, 70, 70] { assert!(!sig.edge(2, s)); }
+        // The first cooldown frame can be half drawn. One such frame is not a slow rise.
+        let mut half_drawn = Signal::default();
+        assert!([0, 0, 0, 0, 0, 0, 44, 60].into_iter().all(|s| !half_drawn.edge(0, s)));
+        assert!(half_drawn.edge(0, 60));
+        let mut rising = Signal::default();
+        for s in [0, 0, 0, 0, 0, 0, 48, 50, 66, 66] { assert!(!rising.edge(0, s)); }
         assert_eq!(run_scores(Profile::default(), 1, &[press(11.95, F)], &[(5, 60, 80)]), [press(12.0, F)]);
         assert!(run_scores(Profile::default(), 1, &[press(11.95, F)], &[(5, 59, 80)]).is_empty());
         let item = Item { slot: 3, id: 3157 };

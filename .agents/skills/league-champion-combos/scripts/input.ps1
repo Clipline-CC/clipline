@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Plan, [Parameter(Mandatory)][string]$Label, [Parameter(Mandatory)][string]$Log)
+param([Parameter(Mandatory)][string]$Plan, [string]$Label, [Parameter(Mandatory)][string]$Log, [int]$Gap = 2500)
 # Plan lines: delay_ms | action | arg1 | arg2
 # actions: key <vk-hex|name> <hold_ms>, kd <vk>, ku <vk>, move <x> <y>, lclick, rclick, ldown, lup, rdown, rup, wait <ms>
 Add-Type @"
@@ -90,4 +90,33 @@ public static class Runner {
 }
 "@
 [Runner]::SetProcessDPIAware() | Out-Null
-[Runner]::Run((Get-Content -Raw $Plan), $Log, $Label)
+$text = Get-Content -Raw $Plan
+if ($text -notmatch '(?m)^\[') {
+  if (-not $Label) { throw 'A single plan needs -Label.' }
+  return [Runner]::Run($text, $Log, $Label)
+}
+# A batch: "[reset]" runs before every test, "[A x5]" repeats a test and logs it as A1 to A5,
+# and "[B x3 noreset]" skips the reset.
+$sections = [regex]::Split($text, '(?m)^(?=\[)') | Where-Object { $_ -match '^\[' } | ForEach-Object {
+  $head, $body = $_ -split '\r?\n', 2
+  if ($head -notmatch '^\[(?<name>[\w-]+)(?: x(?<count>\d+))?(?<skip> noreset)?\]\s*$') { throw "Bad section: $head" }
+  # Not $Matches.count, which is the size of the table when the group is missing.
+  $count = $Matches['count']
+  [pscustomobject]@{ Name = $Matches['name']; Count = $(if ($count) { [int]$count } else { 1 }); Skip = [bool]$Matches['skip']; Body = $body }
+}
+$reset = ($sections | Where-Object Name -eq 'reset').Body
+# Stop on any error, such as a log that can't be written, instead of playing on.
+$ErrorActionPreference = 'Stop'
+$clock = [Diagnostics.Stopwatch]::StartNew()
+foreach ($test in $sections | Where-Object Name -ne 'reset') {
+  foreach ($n in 1..$test.Count) {
+    $steps = @()
+    if ($reset -and -not $test.Skip) { $steps += , @($reset, 'reset') }
+    $steps += , @($test.Body, "$($test.Name)$n")
+    foreach ($step in $steps) {
+      if ([Runner]::Run($step[0], $Log, $step[1]) -match 'STOPPED') { return "STOPPED at $($step[1]): the game is not focused" }
+    }
+    Start-Sleep -Milliseconds $Gap
+  }
+}
+"done: $(($sections | Where-Object Name -ne 'reset' | Measure-Object Count -Sum).Sum) runs in $([int]$clock.Elapsed.TotalSeconds)s"
