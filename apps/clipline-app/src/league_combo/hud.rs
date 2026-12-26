@@ -699,7 +699,9 @@ impl<'a> Detector<'a> {
             }
             if rule == Rule::AutoCharge2 {
                 let cooldown = self.t.signals[i].edge(i, score);
-                let locked = self.lock.observe(l, rgb, &scores, i, &CHARGE_LOCKS);
+                // K'Sante R is scored by its gold border. The lock needs its cooldown too.
+                let ready: [u8; SLOTS] = std::array::from_fn(|n| if self.profile.rule(n) == Rule::Duration { scores[n].max(l.activation(rgb, n, Rule::Standard)) } else { scores[n] });
+                let locked = self.lock.observe(l, rgb, &ready, i, &CHARGE_LOCKS);
                 let cast = self.t.spells[i].charge.observe(time, locked, cooldown, self.lock.blind, &mut self.latest[i]);
                 self.result.casts.extend(cast);
                 continue;
