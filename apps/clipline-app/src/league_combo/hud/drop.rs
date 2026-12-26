@@ -15,8 +15,10 @@ pub(super) struct Drop {
     /// The mean colors of the last three frames, oldest first.
     recent: [[i32; 3]; 3],
     locked: u8,
+    /// Frames since the icon was blue.
+    since_blue: u8,
     /// Frames left in which the return to blue after a shared flash is not a cast.
-    blue: u8,
+    hidden: u8,
 }
 
 fn gray(c: [i32; 3]) -> bool { c.iter().max().unwrap() - c.iter().min().unwrap() <= 15 }
@@ -28,8 +30,9 @@ impl Drop {
         let before = self.recent[0];
         self.recent = [self.recent[1], self.recent[2], color];
         self.locked = self.locked.saturating_sub(1);
-        let hidden = self.blue > 0;
-        self.blue = if score >= 36 { HIDDEN } else { self.blue.saturating_sub(1) };
+        self.since_blue = if score >= 36 { 0 } else { self.since_blue.saturating_add(1) };
+        let flash = (self.since_blue <= 3 || self.hidden > 0) && self.since_blue > 0 && l.shared_flash(rgb, i);
+        self.hidden = if flash { HIDDEN } else { self.hidden.saturating_sub(1) };
         let (least, wait) = if gray(before) { (7, 0) } else { (25, FLICKER) };
         // A flash after the lock fades too, but to the ready icon.
         let dimmed = gray(color) || color[2] > color[1] + 15;
@@ -37,7 +40,7 @@ impl Drop {
         // Kindred Q can start with most of its cooldown gone, so there's little blue.
         let [light, was] = [color, before].map(|c| c.iter().sum::<i32>());
         let shortened = light < 200 && light * 10 <= was * 7 && color[2] >= color[0] + 15;
-        if hidden || self.locked > wait || !dropped && !shortened { return None; }
+        if self.hidden > 0 || self.locked > wait || !dropped && !shortened { return None; }
         let press = super::tap_within(taps, now, 0.03..=0.6)?;
         self.locked = LOCKED + FLICKER;
         Some(press)
