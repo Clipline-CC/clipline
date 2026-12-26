@@ -23,6 +23,7 @@ function editor(source, cards) {
     Channel: ["Channel", "The icon stays dim by itself while the spell is active, like Aurelion Sol Q and E. A cooldown at the end is not another cast."],
     Charges: ["Charges", "Using a charge only changes the number in the icon corner, like Bard W. The last charge starts a normal cooldown."],
     Drop: ["Fading lock", "The icon turns gray or blue at once and recovers by itself, with no cooldown. Karthus Q and E."],
+    Tint: ["Changed color", "The icon changes color by itself while the spell is active. A cooldown at the end is not another cast. Kayn E."],
     Mist: ["Mist", "A gold border with a short lock, then a second cast that dims the icon until the effect ends. Gwen W."],
     Burst: ["Burst", "A bright yellow burst covers the icon on every cast, including repeated ones, like Gwen R."],
     Toggle: ["Toggle", "The icon dims for a moment each time the spell is switched on or off, like Heimerdinger R. The full cooldown is not a cast."],
