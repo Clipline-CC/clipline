@@ -20,7 +20,7 @@ impl<'a> Rearm<'a> {
         let ([r, g, b], white, area) = l.icon_color(rgb, i);
         let flash = white * 10 >= area * 7;
         let chroma = r.max(g).max(b) - r.min(g).min(b);
-        if score < 20 && !flash && chroma > 35 {
+        if score < 28 && !flash && chroma > 35 {
             if chroma >= 60 { self.ready = self.ready.saturating_add(1); }
             // Crowd control also grays the icon, but it ends without a flash.
             if self.ready >= 2 { self.cast = None; }
