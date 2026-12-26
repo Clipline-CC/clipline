@@ -29,7 +29,7 @@ Diana,,Channel,Rearm,
 Draven,,,,SlowRearm
 Dr. Mundo,,,Channel,
 Ekko,,,Channel,
-Elise,,,Rappel,
+Elise,,,Rappel,Form
 Evelynn,Charges,,Windup,
 Ezreal,,,,Windup
 Fiddlesticks,,,Windup,
@@ -51,7 +51,7 @@ Ivern,,Charges,,DarkActivation
 Janna,Storm,,,
 Jarvan IV,Windup,,,Rearm
 Jax,,Channel,Storm,
-Jayce,,,,
+Jayce,,Channel,Windup,Form
 Jhin,,,,
 Jinx,,,,
 Kai'Sa,,,BuffDelay,

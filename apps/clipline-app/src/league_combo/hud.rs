@@ -580,6 +580,8 @@ pub(crate) struct Detector<'a> {
     /// A gold border, the press that opened it and when it was last seen to open.
     gold: [(Signal, Option<&'a LeagueInput>); 4],
     gold_seen: [Option<f64>; 4],
+    /// The frame R last started to cool down.
+    form_changed: Option<usize>,
     toggles: [toggle::Toggle<'a>; 4],
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
@@ -600,7 +602,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], gold: Default::default(), gold_seen: [None; 4], toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -819,7 +821,12 @@ impl<'a> Detector<'a> {
                         else if rule == Rule::Rappel && self.rappel.lands(frame_time) { None }
                         else { self.latest[i] };
                 }
+                // Jayce Q locks R for a moment too, so R needs a press.
+                if i == 3 && self.t.signals[3].begins() && self.onset_input[3].is_some_and(|p| time - p.t_s <= 0.5) { self.form_changed = Some(frame); }
                 if !activated { continue; }
+                // The other form can already be cooling down when its icons appear.
+                let began = frame - usize::from(self.t.signals[i].held.saturating_sub(1));
+                if i < 3 && self.profile.rule(3) == Rule::Form && self.form_changed.is_some_and(|at| at.abs_diff(began) <= 1) { continue; }
                 if rule == Rule::Palette {
                     // Hwei's first key opens a list of three spells and the second casts
                     // one of them. Only the first key's icon cools down.
