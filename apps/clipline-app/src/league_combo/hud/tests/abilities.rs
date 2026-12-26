@@ -1188,3 +1188,40 @@ fn akshan_e_finds_the_swing_in_the_next_block() {
         assert!((casts[0].t_s - expected).abs() < 1e-6);
     }
 }
+
+#[test]
+fn lux_e_counts_the_flash_and_the_second_cast() {
+    let (ready, lead, cooling) = (icon(2, [130, 135, 154], 0), icon(2, BLUE, 0), icon(2, BLUE, 0));
+    let (white, dark) = (icon(2, [205, 200, 195], 0), icon(2, [60, 65, 70], 0));
+    let run = |keys: &[f64], phases: &[(usize, &[u8])]| times(&run_phases(Profile::champion("Lux"), 0, &keys.iter().map(|&t| press(t, E)).collect::<Vec<_>>(), phases).casts);
+    // The second press waits for the orb to land.
+    let both = run(&[0.2, 0.5], &[(30, &ready), (3, &lead), (8, &white), (20, &ready), (30, &cooling)]);
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert!((30..=35).contains(&both[0]) && (61..=66).contains(&both[1]), "{both:?}");
+    // The flash after a cooldown isn't a cast.
+    assert!(run(&[0.2], &[(30, &dark), (8, &white), (30, &ready)]).is_empty());
+}
+
+#[test]
+fn kayn_e_counts_the_color_change_but_not_a_lock_or_the_end() {
+    let (ready, active, cooling) = (icon(2, [53, 76, 112], 0), icon(2, [66, 79, 90], 0), icon(2, BLUE, 0));
+    let run = |keys: &[f64], phases: &[(usize, &[u8])]| times(&run_phases(Profile::champion("Kayn"), 0, &keys.iter().map(|&t| press(t, E)).collect::<Vec<_>>(), phases).casts);
+    let phases = [(30, &ready[..]), (90, &active), (30, &cooling)];
+    let casts = run(&[0.4, 1.9], &phases);
+    assert_eq!(casts.len(), 1, "{casts:?}");
+    assert!((30..=33).contains(&casts[0]), "{casts:?}");
+    // W dims every other icon.
+    let mut locked = active.clone();
+    for slot in [0, 3] { paint_slot(&mut locked, 57, slot, [40, 20, 20], None); }
+    assert!(run(&[0.4], &[(30, &ready), (40, &locked), (30, &ready)]).is_empty());
+}
+
+#[test]
+fn karthus_q_counts_every_drop() {
+    let (ready, gray, light) = (icon(0, [62, 167, 144], 0), icon(0, [50, 60, 53], 0), icon(0, [68, 74, 73], 0));
+    let run = |keys: &[f64]| times(&run_phases(Profile::champion("Karthus"), 0, &keys.iter().map(|&t| press(t, Q)).collect::<Vec<_>>(), &[(30, &ready[..]), (15, &gray), (60, &light), (15, &gray), (60, &light)]).casts);
+    let casts = run(&[0.4, 1.5]);
+    assert_eq!(casts.len(), 2, "{casts:?}");
+    assert!((30..=33).contains(&casts[0]) && (105..=108).contains(&casts[1]), "{casts:?}");
+    assert_eq!(run(&[0.4]).len(), 1);
+}

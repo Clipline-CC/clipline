@@ -789,7 +789,7 @@ impl<'a> Detector<'a> {
             } else if rule == Rule::Blink {
                 let taps = self.taps(i);
                 let cast = self.blinks[i].observe(l, rgb, i, score, frame_time, taps).map(|p| (p, frame_time));
-                if cast.is_some() { self.t.signals[i] = Signal::default(); }
+                if self.blinks[i].undecided() { continue; }
                 cast
             } else if rule == Rule::Drop {
                 let taps = self.taps(i);
@@ -922,6 +922,7 @@ impl<'a> Detector<'a> {
                 if !resuming && rule != Rule::Transformation { faded = self.t.signals[i].held.saturating_sub(1); }
                 (inp, inp.action, false)
             };
+            if rule == Rule::Blink && mark.is_none() { faded += blink::LEAD_IN; }
             let time = time - f64::from(faded) / FPS as f64;
             if time - input.t_s > self.profile.lookback(Some(input.action)) { continue; }
             // Cooldown starts after the cast time, but Flash is instant. Put E-Flash
