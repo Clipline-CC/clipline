@@ -860,6 +860,11 @@ mod tests {
         let mut half_drawn = Signal::default();
         assert!([0, 0, 0, 0, 0, 0, 44, 60].into_iter().all(|s| !half_drawn.edge(0, s)));
         assert!(half_drawn.edge(0, 60));
+        for first in 36..44 {
+            let mut weak = Signal::default();
+            assert!([0, 0, 0, 0, 0, 0, first, 80].into_iter().all(|s| !weak.edge(0, s)));
+            assert!(weak.edge(0, 80));
+        }
         // Amumu W fades in over a pale icon.
         let mut fading = Signal::default();
         assert!([0, 0, 0, 0, 0, 0, 57, 57, 56].into_iter().all(|s| !fading.edge(0, s)));

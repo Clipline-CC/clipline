@@ -873,6 +873,9 @@ fn anivia_q_counts_the_throw_and_the_detonation_but_not_the_ice_breaking_by_itse
     let phases = |flight: usize| [&throw[..], &[(flight, &ready[..]), (20, &cooldown[..])]].concat();
     assert_eq!(run(0, &[press(0.1, Q)], &phases(60)), [12]);
     assert_eq!(run(0, &[press(0.1, Q), press(1.4, Q)], &phases(60)), [12, 91]);
+    // An automatic break cannot claim a last-frame tap, or let it replace a real detonation.
+    assert_eq!(run(0, &[press(0.1, Q), press(1.5, Q)], &phases(60)), [12]);
+    assert_eq!(run(0, &[press(0.1, Q), press(1.4, Q), press(1.5, Q)], &phases(60)), [12, 91]);
     // The second press can come before the flash.
     assert_eq!(run(0, &[press(0.1, Q), press(0.3, Q)], &phases(0)), [12, 31]);
     // The first cast is still pending when two more taps arrive. Only the earlier
@@ -933,6 +936,9 @@ fn aphelios_counts_weapon_swaps_and_each_kind_of_q() {
     // The next weapon can come up on cooldown. The orb also changes when ammo runs out.
     assert_eq!(run(&[press(0.05, Q), press(0.3, W)], &[(24, &severum), (30, &cooling)]), [press(0.4, W)]);
     assert!(run(&[], &[(24, &severum), (30, &ready)]).is_empty());
+    assert_eq!(run(&[press(0.3, W), press(0.41, W)], &[(24, &severum), (30, &ready)]), [press(0.4, W)]);
+    // Without Onslaught, an old W cannot claim an automatic weapon change.
+    assert!(run(&[press(0.1, W)], &[(60, &severum), (30, &ready)]).is_empty());
     // Onslaught dims Q for 1.75s and delays W. A shorter dim is R or crowd control.
     let (dim, spent) = (weapon_bar(SEVERUM, [61, 59, 66]), weapon_bar(SEVERUM, BLUE));
     let keys = [press(0.1, Q), press(1.0, W), press(1.9, Q)];
@@ -940,6 +946,11 @@ fn aphelios_counts_weapon_swaps_and_each_kind_of_q() {
     assert!(run(&keys[..1], &[(12, &severum), (40, &dim), (60, &severum)]).is_empty());
     // Other champions have a gold rail.
     assert!(Layout::find_weapons(&rail(57)).is_none());
+    // A small HUD has a one-pixel silver rail; both nominal offsets round to two.
+    let mut small = vec![120; FRAME_BYTES];
+    small[69 * WIDTH * 3..70 * WIDTH * 3].as_chunks_mut::<3>().0.fill([60, 85, 107]);
+    small[70 * WIDTH * 3..].as_chunks_mut::<3>().0.fill([13, 25, 47]);
+    assert_eq!(Layout::find_weapons(&small), Some(Layout { weapons: true, ..Layout::from_top(67) }));
 }
 
 #[test]
@@ -956,9 +967,19 @@ fn aurelion_sol_q_and_e_count_when_they_dim_alone() {
     paint_slot(&mut cooling, 57, 0, BLUE, None);
     let run = |keys: &[LeagueInput], phases: &[(usize, &[u8])]| run_phases(sol, 0, keys, phases).casts;
     // Letting go of the beam starts the cooldown, which isn't another cast.
+    let repeat = [press(0.1, Q), press(0.18, Q)];
+    assert_eq!(run(&repeat, &[(12, &ready), (66, &q), (30, &cooling)]), [press(0.2, Q)]);
     let keys = [press(0.1, Q), press(1.2, Q)];
     assert_eq!(run(&keys, &[(12, &ready), (66, &q), (30, &cooling)]), [press(0.2, Q)]);
     assert_eq!(run(&keys, &[(12, &ready), (54, &q), (12, &ready), (30, &q)]), [press(0.2, Q), press(1.3, Q)]);
+    // E starts before the old one-second preroll. A repeat as it ends is not another E.
+    let mut ending = ready.clone();
+    paint_slot(&mut ending, 57, 2, BLUE, None);
+    let keys_e = [press(7.1, E), press(12.1, E)];
+    let lead = ((7.2 - sol.seek(12.)) * FPS as f64).round() as usize;
+    let end = ((12.2 - sol.seek(12.)) * FPS as f64).round() as usize;
+    let phases = [(lead, &ready[..]), (end - lead, &e), (30, &ending)];
+    assert!(run_phases(sol, 1, &keys_e, &phases).casts.is_empty());
     // The beam can start while the black hole is still out.
     assert_eq!(run(&[press(0.1, E), press(0.6, Q)], &[(12, &ready), (30, &e), (30, &both)]), [press(0.2, E), press(0.7, Q)]);
     // Crowd control dims everything, and a cast time doesn't last as long.
@@ -989,6 +1010,9 @@ fn bard_w_counts_each_charge_used() {
     assert_eq!(run(&keys, &[(24, &two), (54, &one), (30, &none)]), [24, 78]);
     // A charge coming back isn't a cast, and neither is crowd control.
     assert!(run(&[press(0.1, W)], &[(60, &one), (30, &two)]).is_empty());
+    // The same refill shortly after an unsuccessful press, or a one-frame flicker.
+    assert!(run(&keys[..1], &[(24, &one), (30, &two)]).is_empty());
+    assert!(run(&keys[..1], &[(24, &two), (1, &one), (30, &two)]).is_empty());
     let mut stunned = one.clone();
     paint_slot(&mut stunned, 57, 1, [60, 30, 30], None);
     assert!(run(&keys[..1], &[(24, &two), (20, &stunned), (30, &two)]).is_empty());
@@ -1046,6 +1070,14 @@ fn akshan_q_counts_the_throw_and_not_the_return() {
     paint_slot(&mut locked, 57, 1, [30, 30, 30], None);
     assert_eq!(times(&run_phases(akshan, 0, &keys[..1], &[(27, &ready[..]), (40, &dark), (60, &blue)]).casts), [27]);
     assert!(run_phases(akshan, 0, &keys[..1], &[(27, &ready[..]), (40, &locked), (30, &ready)]).casts.is_empty());
+    // Taps during the cast time do nothing. The first one threw it, before the Flash.
+    let mut flashed = [ready.clone(), white.clone(), dark.clone()];
+    for rgb in &mut flashed { paint_slot(rgb, 57, 5, BLUE, None); }
+    let spam = [press(0.1, Q), press(0.15, F), press(0.2, Q), press(0.28, Q), press(0.36, Q)];
+    for cast in [&flashed[1], &flashed[2]] {
+        let casts = run_phases(akshan, 0, &spam, &[(14, &ready[..]), (13, &flashed[0]), (30, cast)]).casts;
+        assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q, F]);
+    }
     // The last blue leaves a half-dimmed icon that darkens before Q is ready.
     let tail = icon(0, [40, 60, 72], 0);
     assert!(run_phases(akshan, 0, &keys[..1], &[(27, &tail[..]), (6, &dark), (4, &white), (30, &ready)]).casts.is_empty());
@@ -1111,6 +1143,50 @@ fn akshan_e_counts_hook_swing_and_jump() {
     assert_eq!(run(&[0.1, 0.8]), [12, 54]);
     // A click started the swing.
     assert_eq!(run(&[0.1, 1.4]), [12, 90]);
+}
+
+#[test]
+fn akshan_jump_at_unlock_needs_a_new_timer_and_a_press() {
+    let [hook, swing, lock, full] = swing_icons();
+    let akshan = Profile::champion("Akshan");
+    let keys = [press(0.1, E), press(0.8, E), press(1.4, E)];
+    for gap in [0, 1] {
+        let run = |keys: &[LeagueInput], end: &[u8]| {
+            let phases = [(12, &hook[..]), (42, &swing), (36 - gap, &lock), (gap, &swing), (30, end)];
+            times(&run_phases(akshan, 0, keys, &phases).casts)
+        };
+        assert_eq!(run(&keys, &full), [12, 54, 90]);
+        assert_eq!(run(&keys[..2], &full), [12, 54]);
+    }
+    let unchanged = [(12, &hook[..]), (42, &swing), (66, &lock)];
+    assert_eq!(times(&run_phases(akshan, 0, &keys, &unchanged).casts), [12, 54]);
+}
+
+#[test]
+fn akshan_hook_just_after_flash_belongs_to_the_previous_block_only() {
+    let [hook, swing, _, _] = swing_icons();
+    let akshan = Profile::champion("Akshan");
+    let keys = [press(11.85, E), press(11.95, F)];
+    let mut flashing = hook.clone();
+    let mut hooked = swing.clone();
+    for rgb in [&mut flashing, &mut hooked] { paint_slot(rgb, 57, 5, BLUE, None); }
+    for (block, expected) in [(0, E), (1, F)] {
+        let lead = ((12.0 - akshan.seek(f64::from(block * BLOCK))) * FPS as f64) as usize;
+        let phases = [(lead, &hook[..]), (3, &flashing), (2, &hooked)];
+        let casts = run_phases(akshan, block, &keys, &phases).casts;
+        assert_eq!(times(&casts), [719 + block as i32]);
+        assert_eq!(casts[0].action, expected);
+    }
+}
+
+#[test]
+fn akshan_e_counts_a_swing_when_the_video_opens_on_the_hook() {
+    let [_, swing, lock, full] = swing_icons();
+    let akshan = Profile::champion("Akshan");
+    let run = |end: &[u8]| times(&run_phases(akshan, 0, &[press(0.4, E)], &[(30, &swing), (30, end)]).casts);
+    assert_eq!(run(&lock), [30]);
+    // Without a start time, the fainter cooldown of an unused hook isn't enough.
+    assert!(run(&full).is_empty());
 }
 
 #[test]
