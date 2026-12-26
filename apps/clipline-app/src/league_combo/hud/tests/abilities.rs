@@ -909,6 +909,9 @@ fn aphelios_counts_weapon_swaps_and_each_kind_of_q() {
     // The next weapon can come up on cooldown. The orb also changes when ammo runs out.
     assert_eq!(run(&[press(0.05, Q), press(0.3, W)], &[(24, &severum), (30, &cooling)]), [press(0.4, W)]);
     assert!(run(&[], &[(24, &severum), (30, &ready)]).is_empty());
+    assert_eq!(run(&[press(0.3, W), press(0.41, W)], &[(24, &severum), (30, &ready)]), [press(0.4, W)]);
+    // Without Onslaught, an old W cannot claim an automatic weapon change.
+    assert!(run(&[press(0.1, W)], &[(60, &severum), (30, &ready)]).is_empty());
     // Onslaught dims Q for 1.75s and delays W. A shorter dim is R or crowd control.
     let (dim, spent) = (weapon_bar(SEVERUM, [61, 59, 66]), weapon_bar(SEVERUM, BLUE));
     let keys = [press(0.1, Q), press(1.0, W), press(1.9, Q)];
@@ -916,6 +919,11 @@ fn aphelios_counts_weapon_swaps_and_each_kind_of_q() {
     assert!(run(&keys[..1], &[(12, &severum), (40, &dim), (60, &severum)]).is_empty());
     // Other champions have a gold rail.
     assert!(Layout::find_weapons(&rail(57)).is_none());
+    // A small HUD has a one-pixel silver rail; both nominal offsets round to two.
+    let mut small = vec![120; FRAME_BYTES];
+    small[69 * WIDTH * 3..70 * WIDTH * 3].as_chunks_mut::<3>().0.fill([60, 85, 107]);
+    small[70 * WIDTH * 3..].as_chunks_mut::<3>().0.fill([13, 25, 47]);
+    assert_eq!(Layout::find_weapons(&small), Some(Layout { weapons: true, ..Layout::from_top(67) }));
 }
 
 /// Paints an icon from a sketch: `#` blue, `o` digit, `.` neither.
