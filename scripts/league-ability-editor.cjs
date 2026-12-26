@@ -37,7 +37,7 @@ function editor(source, cards) {
     Release4: ["Release · 4s", "Use a 4-second limit for Varus Q, Pantheon Q and Poppy R. Ignore repeated flashes."],
     Release4250ms: ["Release · 4.25s", "Allow a small timing margin for late Vi Q releases. This limit is experimental."],
     Release4500ms: ["Release · 4.5s", "Use a 4.5-second limit for Zac E. A gold border is optional."],
-    AutoCharge2: ["Auto charge · 2s", "Follow the gold border until it ends, including automatic release after two seconds. Experimental for Galio W."],
+    AutoCharge2: ["Auto charge · 2s", "Follow the lock on the other spells until it ends, including automatic release after two seconds, like Galio W."],
   };
   const presets = {
     Mega: "Mega form", LeeRecast: "Energy recast", DarkinBlade: "Three-stage Q", MarkDash: "Marked dash", Boomerang: "Returning throw", Camouflage: "Camouflage", Swing: "Hook and swing", WeaponShot: "Weapon Q", WeaponSwap: "Weapon swap", BuffDelay: "Buff delay",

@@ -35,7 +35,7 @@ Ezreal,,,,Windup
 Fiddlesticks,,,Windup,
 Fiora,,Windup,Channel,
 Fizz,,Channel,Rearm,
-Galio,,AutoCharge2,,
+Galio,Buffered,AutoCharge2,Windup,
 Gangplank,,,,
 Garen,,,,
 Gnar,Mega,Mega,Mega,

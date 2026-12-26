@@ -31,6 +31,7 @@ mod akshan;
 mod rearm;
 mod channel;
 mod charges;
+mod lock;
 mod rappel;
 mod recast;
 mod flash;
@@ -553,6 +554,7 @@ pub(crate) struct Detector<'a> {
     channel: channel::Channel<'a>,
     charges: [charges::Charges<'a>; 4],
     rappel: rappel::Rappel<'a>,
+    lock: lock::Lock,
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
     /// The newest press when a possible cooldown first showed.
@@ -572,7 +574,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), lock: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -587,8 +589,8 @@ impl<'a> Detector<'a> {
             found.or_else(|| self.layout.filter(|l| self.missed_frames <= 2 * FPS && l.still_visible(rgb)))
         } else { self.layout };
         let mut scores = [0; SLOTS];
-        // Rappel compares E with every other icon.
-        let compared = if self.profile.0.contains(&Rule::Rappel) { 6 } else { 0 };
+        // A lock shows on the other icons.
+        let compared = if [Rule::Rappel, Rule::AutoCharge2].iter().any(|r| self.profile.0.contains(r)) { 6 } else { 0 };
         if let Some(g) = layout {
             for (i, score) in scores.iter_mut().enumerate() {
                 let rule = self.profile.rule(i);
@@ -651,8 +653,8 @@ impl<'a> Detector<'a> {
             }
             if rule == Rule::AutoCharge2 {
                 let cooldown = self.t.signals[i].edge(i, score);
-                let gold = l.control_border(rgb, i);
-                let cast = self.t.spells[i].charge.observe(time, gold, cooldown, &mut self.latest[i]);
+                let locked = self.lock.observe(l, rgb, &scores, i, &[0, 2, 3], 1);
+                let cast = self.t.spells[i].charge.observe(time, locked, cooldown, &mut self.latest[i]);
                 if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
                 continue;
             }
