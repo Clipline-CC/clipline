@@ -4,9 +4,11 @@
 use super::{Layout, FPS};
 use clipline_events::LeagueInput;
 
-/// From the first change to the flash. Anivia Q takes 0.2–0.3s, and Annie R
-/// one or two frames.
-const LOCK: f64 = 0.5;
+/// From the first change to the flash. Bel'Veth E takes 0.75s, Anivia Q
+/// 0.2–0.3s, and Annie R one or two frames.
+const LOCK: f64 = 0.9;
+/// A second cast can come before the flash, but not sooner than this.
+const LOCKED: f64 = 0.15;
 
 #[derive(Default)]
 pub(super) struct Rearm<'a> {
@@ -29,7 +31,8 @@ impl<'a> Rearm<'a> {
         if std::mem::take(&mut self.ready) >= (FPS / 10) as u8 {
             self.cast = latest.filter(|p| now - p.t_s <= 0.5).map(|p| (p, now));
         }
-        if !flash { return None; }
+        let cut_short = score >= 36 && self.cast.is_some_and(|(_, at)| now - at >= LOCKED);
+        if !flash && !cut_short { return None; }
         let cast = self.cast.take().filter(|&(_, at)| now - at <= LOCK)?;
         // A second press can already be waiting.
         latest.take_if(|p| *p == cast.0);

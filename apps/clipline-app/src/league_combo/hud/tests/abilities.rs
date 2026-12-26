@@ -875,6 +875,17 @@ fn anivia_q_counts_the_throw_and_the_detonation_but_not_the_ice_breaking_by_itse
 }
 
 #[test]
+fn belveth_e_counts_when_a_second_press_beats_the_flash() {
+    let (ready, locked, cooldown) = (icon(2, [90, 47, 141], 0), icon(2, [91, 81, 108], 0), icon(2, BLUE, 0));
+    let belveth = Profile::champion("Bel'Veth");
+    let phases = [(12, &ready[..]), (45, &locked), (30, &cooldown)];
+    let run = |keys: &[LeagueInput]| times(&run_phases(belveth, 0, keys, &phases).casts);
+    assert_eq!(run(&[press(0.1, E), press(0.85, E)]), [12, 57]);
+    // Another spell ended it.
+    assert_eq!(run(&[press(0.1, E)]), [12]);
+}
+
+#[test]
 fn annie_r_counts_the_summon_once_and_ignores_orders_to_tibbers() {
     let (ready, blue, flash, bear) = (icon(3, [130, 71, 33], 0), icon(3, BLUE, 0), icon(3, [192, 180, 170], 0), icon(3, [116, 56, 25], 0));
     let annie = Profile::champion("Annie");
