@@ -1,5 +1,6 @@
 //! Spells with only a short lock between casts, which fades as soon as it starts.
 //! Karthus Q's icon turns dark gray, or darker if it's still gray, and E's turns blue.
+//! Also for a cooldown that can start partly done, such as Kindred Q.
 use super::{Layout, Taps, FPS};
 use clipline_events::LeagueInput;
 
@@ -26,7 +27,11 @@ impl Drop {
         let (least, wait) = if gray(before) { (7, 0) } else { (25, FLICKER) };
         // A flash after the lock fades too, but to the ready icon.
         let dimmed = gray(color) || color[2] > color[1] + 15;
-        if self.locked > wait || !dimmed || before[1] - color[1] < least { return None; }
+        let dropped = dimmed && before[1] - color[1] >= least;
+        // Kindred Q can start with most of its cooldown gone, so there's little blue.
+        let [light, was] = [color, before].map(|c| c.iter().sum::<i32>());
+        let shortened = light < 200 && light * 10 <= was * 7 && color[2] >= color[0] + 15;
+        if self.locked > wait || !dropped && !shortened { return None; }
         let press = super::tap_within(taps, now, 0.03..=0.6)?;
         self.locked = LOCKED + FLICKER;
         Some(press)
