@@ -1,17 +1,6 @@
-# Champion status
+# Akshan
 
-Champions are taken in the order of `apps/clipline-app/league-abilities.csv`. The next one is the first row not listed here.
-
-Other rows in the CSV may already have rules from earlier work. They still need this check.
-
-| Champion | State | Notes |
-|---|---|---|
-| Aatrox | Rules added before this skill | [Plan](../../../../docs/superpowers/plans/2026-12-24-aatrox-ahri-combos.md) |
-| Ahri | Rules added before this skill | [Plan](../../../../docs/superpowers/plans/2026-12-24-aatrox-ahri-combos.md) |
-| Akali | Fixed | [#435](https://github.com/Clipline-CC/clipline/pull/435). Found all 74 and 19 casts in two recordings. Not checked at low levels. |
-| Akshan | Fixed | Found all 57 and 148 casts in two recordings. On the second, before its own fixes, 143 of 148. See below. |
-
-## Akshan
+Fixed. Found all 57 and 148 casts in two recordings. On the second, before its own fixes, 143 of 148.
 
 Recording: `Videos\Clipline\2026-12-25 21-05\session_1798261529.mp4`, level 18. Times are from the key press.
 
@@ -26,7 +15,7 @@ Recording: `Videos\Clipline\2026-12-25 21-05\session_1798261529.mp4`, level 18. 
 | R to fire early | 0 of 3 | Blue about 0.1s after the press, but the `1:10` timer holds the score at 44–55. Shared code. |
 | Flash | 1 of 2 | Blurry `5:00` digits: 6 bright pixels where 7 are needed. Shared code. |
 
-### Second game
+## Second game
 
 Recording: `Videos\Clipline\2026-12-25 22-56\session_1798268163.mp4`. It covers W at rank 1 and everything else at level 18.
 

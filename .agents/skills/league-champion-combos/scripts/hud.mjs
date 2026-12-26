@@ -40,6 +40,25 @@ function read(rgb, start, slot, span) {
   return { score, dark: percent(dark), white: percent(white) };
 }
 
+/** Average color and how many borders are gold, as in icon_color and gold_sides. */
+function look(rgb, start, slot, span) {
+  const scaled = (n) => Math.floor((n * span + 25) / 51);
+  const [cx, cy, size] = SLOTS[slot];
+  const [x, y, r] = [WIDTH / 2 + scaled(cx), HEIGHT - scaled(cy), scaled(size)];
+  const at = (col, row) => { const o = start + (row * WIDTH + col) * 3; return [rgb[o], rgb[o + 1], rgb[o + 2]]; };
+  const sum = [0, 0, 0], sides = [0, 0, 0, 0];
+  for (let row = y - r; row <= y + r; row++) for (let col = x - r; col <= x + r; col++) at(col, row).forEach((v, i) => { sum[i] += v; });
+  for (let off = -6; off <= 6; off += 2) {
+    const [col, row, gold] = [x + scaled(off), y + scaled(off), [0, 0, 0, 0]];
+    for (let d = scaled(8); d <= scaled(11); d++) [[col, y - d], [col, y + d], [x - d, row], [x + d, row]].forEach(([c, w], i) => {
+      const [red, g, b] = at(c, w);
+      if (red > 155 && g > 130 && red > b + 45 && g > b + 25) gold[i] = 1;
+    });
+    gold.forEach((v, i) => { sides[i] += v; });
+  }
+  return { color: sum.map((v) => v / (2 * r + 1) ** 2), gold: sides.filter((n) => n >= 4).length };
+}
+
 /** Clipline names a saved analysis after the clip's canonical path. See Snapshot::open_in in library/casts.rs. */
 function savedAnalysis(video) {
   const id = createHash("sha256").update(`\\\\?\\${realpathSync.native(video)}`).digest("hex");
@@ -77,6 +96,9 @@ function labelPresses(presses, logFile) {
 export function open(video, { log } = {}) {
   const presses = JSON.parse(readFileSync(video.replace(/\.mp4$/i, ".markers.json"), "utf8")).league_inputs ?? [];
   const { labels, unrecorded } = labelPresses(presses, log);
+  const decode = (from, seconds) => ffmpeg(["-ss", String(from), "-t", String(seconds), "-i", video, "-an", "-vf",
+    // The same filter as the detector, in library/casts.rs. Other scaling shifts the scores.
+    `fps=${FPS},crop=trunc(ih*4/9)*2:trunc(ih/10)*2:(iw-ow)/2:ih-oh,scale=${WIDTH}:${HEIGHT}:flags=area,format=rgb24`, "-f", "rawvideo", "-"]);
 
   return {
     presses, labels, unrecorded,
@@ -116,16 +138,51 @@ export function open(video, { log } = {}) {
       return rows.sort((a, b) => a[0] - b[0]).map((r) => r.slice(1).join("\t")).join("\n");
     },
 
+    /** Presses worth checking by eye: the icon reacted but no cast was found, or a cast was found but the icon
+     *  did not react. Takes the same options as `table`. Presses that look right are only counted. */
+    review(options = {}, { span = 51 } = {}) {
+      const rows = this.table(options).split("\n").map((l) => l.split("\t")).filter((r) => r[0] !== "" && SLOTS[r[2]]);
+      const casts = rows.flatMap((r) => (/^\d/.test(r[4]) ? r[4].split(" ").map((t) => ({ slot: r[2], at: +t })) : []));
+      const flagged = [];
+      let fine = 0, unknown = 0;
+      for (const [index, label, slot, , result] of rows) {
+        if (result === "not analyzed") { unknown++; continue; }
+        const press = presses[index].t_s, from = Math.max(0, Math.floor(press * FPS) / FPS - 0.2);
+        const rgb = decode(from, 1.3);
+        const frames = [];
+        for (let f = 0; (f + 1) * FRAME <= rgb.length; f++) {
+          const { score, dark, white } = read(rgb, f * FRAME, slot, span);
+          frames.push({ t: from + f / FPS - press, blue: score >= 36, dark: dark >= 40, white: white >= 30, ...look(rgb, f * FRAME, slot, span) });
+        }
+        const base = frames.findLast((f) => f.t <= 0) ?? frames[0];
+        const reaction = frames.find((f, i) => {
+          if (f.t < 0.05) return false;
+          const moved = (g) => g && Math.hypot(...g.color.map((v, c) => v - base.color[c])) > 28;
+          return (f.blue && !base.blue) || (f.white && !base.white && !base.dark) || (f.gold >= 2 && base.gold < 2)
+            || (!base.blue && !base.dark && moved(f) && moved(frames[i + 1]));
+        });
+        const found = /^\d/.test(result), at = found ? +result.split(" ")[0] - press : 0;
+        // The icon has to react around the time of the cast. Otherwise a later press caused it. Some icons fade in, and Clipline puts a cast right before a Flash that beat its icon.
+        const explained = found && reaction && reaction.t - at > -0.25 && reaction.t - at < 0.45;
+        // A later tap can own the cast this press seems to have caused.
+        const shared = reaction && casts.some((c) => c.slot === slot && Math.abs(c.at - press - reaction.t) < 0.1);
+        if (found ? explained : !reaction || shared) { fine++; continue; }
+        const why = !found ? `reacted after ${reaction.t.toFixed(2)}s, no cast`
+          : reaction ? `cast at ${result}, but the icon reacted after ${reaction.t.toFixed(2)}s` : `cast at ${result} without a reaction`;
+        flagged.push([index, label, slot, press.toFixed(2), why].join("\t"));
+      }
+      return [`${fine} of ${rows.length - unknown} presses look right`, ...(unknown ? [`${unknown} presses are in parts that weren't analyzed`] : []), ...flagged].join("\n");
+    },
+
     /** Icon states over time, relative to `from`: `0.35:blue73 0.37:white 0.42:icon`.
-     *  Blue is repeated when its score crosses 62, the level a spell needs. */
+     *  Blue is repeated when its score crosses 58, the level a spell needs. */
     trace(slot, from, seconds = 3, { span = 51 } = {}) {
-      const rgb = ffmpeg(["-ss", String(from), "-t", String(seconds), "-i", video, "-an", "-vf",
-        `fps=${FPS},scale=960:540:flags=bilinear,crop=${WIDTH}:${HEIGHT}:240:432`, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
+      const rgb = decode(from, seconds);
       const out = [];
       let last;
       for (let f = 0; (f + 1) * FRAME <= rgb.length; f++) {
         const { score, dark, white } = read(rgb, f * FRAME, slot, span);
-        const state = score >= 62 ? "cooldown" : score >= 20 ? "blue" : white >= 25 ? "white" : dark >= 40 ? "dark" : "icon";
+        const state = score >= 58 ? "cooldown" : score >= 20 ? "blue" : white >= 25 ? "white" : dark >= 40 ? "dark" : "icon";
         if (state !== last) out.push(`${(f / FPS).toFixed(2)}:${score >= 20 ? `blue${score}` : state}`);
         last = state;
       }
