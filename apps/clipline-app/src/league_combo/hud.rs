@@ -254,7 +254,7 @@ impl Layout {
         if clone { return if purple * 4 >= area { 100 } else { 0 }; }
         // Three-digit summoner timers cover much of the small blue cooldown.
         // Require both the blue background and bright central digits for this path.
-        if blue * 4 >= area && digits * 25 >= area { return 100; }
+        if blue * 5 >= area && digits * 25 >= area { return 100; }
         let full = 100 * blue / area;
         if index >= 4 || (blue < area / 2 && (index != 3 || full < 45)) { return full as u8; }
         let masked = 100 * (blue - t_blue) / (area - (2 * tx + 1) * (2 * ty + 1));

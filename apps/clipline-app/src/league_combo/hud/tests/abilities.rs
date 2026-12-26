@@ -77,7 +77,8 @@ fn flash_starts_on_the_first_timer_even_when_pixel_counts_fluctuate() {
     let ready = rail(57);
     let (x, y) = Layout::from_top(57).center(39, 39);
     // Lucian and Twisted Fate both show 2:57 before the blue fill settles.
-    for (blue, white) in [(50, 10), (57, 8)] {
+    // Akali's 5:00 Flash covers even more of it.
+    for (blue, white) in [(37, 10), (50, 10), (57, 8)] {
         let mut timer = ready.clone();
         for n in 0..blue + white {
             let pos = (y - 3 + n / 10) * WIDTH + x - 5 + n % 10;
