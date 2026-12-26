@@ -34,7 +34,7 @@ function read(rgb, start, slot, span) {
   const area = (2 * r + 1) ** 2, percent = (n) => Math.floor(100 * n / area);
   let score = percent(blue);
   if (!timed && ((score >= 45 && cornerBlue * 5 >= corners * 4) || (score >= 35 && cornerBlue * 10 >= corners * 9))) score = Math.max(score, 60);
-  if (slot === "R" && digits * 25 >= area && (blue * 20 >= area * 7 || (blue * 10 >= area * 3 && cornerBlue * 20 >= corners * 11))) score = 100;
+  if (slot === "R" && digits * 25 >= area && (blue * 20 >= area * 7 || (blue * 4 >= area && cornerBlue * 20 >= corners * 11))) score = 100;
   else if (summoner) { if (blue * 5 >= area && digits * 30 >= area) score = 100; }
   else if (blue >= Math.floor(area / 2) || (slot === "R" && score >= 45)) {
     const masked = Math.floor(100 * (blue - center) / (area - (2 * tx + 1) * (2 * ty + 1)));

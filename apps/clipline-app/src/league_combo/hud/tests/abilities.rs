@@ -93,6 +93,15 @@ fn flash_starts_on_the_first_timer_even_when_pixel_counts_fluctuate() {
     }
 }
 
+#[test]
+fn flash_held_back_by_a_cast_still_counts() {
+    let mut flashed = rail(57);
+    paint_slot(&mut flashed, 57, 5, BLUE, None);
+    let run = |at| run_phases(Profile::default(), 0, &[press(at, F)], &[(60, &rail(57)), (12, &flashed)]).casts;
+    assert_eq!(run(0.27), [press(1.0, F)]);
+    assert!(run(0.1).is_empty());
+}
+
 fn cooldown_flash(keys: &[LeagueInput], frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
     let mut ready = rail(57);
     paint_slot(&mut ready, 57, 0, BLUE, None);

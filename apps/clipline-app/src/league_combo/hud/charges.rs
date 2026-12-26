@@ -11,20 +11,27 @@ type Patch<const N: usize> = [u8; N];
 #[derive(Clone, Copy)]
 struct Look { digit: Patch<25>, art: Patch<63> }
 
+struct Change<'a> { cast: Option<(&'a LeagueInput, f64)>, before: Look, frames: usize }
+
 #[derive(Default)]
 pub(super) struct Charges<'a> {
     /// The last three frames, oldest first.
     recent: [Option<Look>; 3],
-    changed: Option<(Option<&'a LeagueInput>, f64, usize)>,
+    changed: Option<Change<'a>>,
 }
 
 fn difference<const N: usize>(a: &Patch<N>, b: &Patch<N>) -> usize {
     a.iter().zip(b).map(|(a, b)| usize::from(a.abs_diff(*b))).sum::<usize>() / N
 }
 
+/// Crowd control and flashes change the artwork too.
+fn only_digit_changed(now: &Look, before: &Look) -> bool {
+    difference(&now.digit, &before.digit) >= 10 && difference(&now.art, &before.art) <= 9
+}
+
 impl<'a> Charges<'a> {
     /// Returns a confirmed cast and its time. `now` is the time of this frame.
-    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, latest: &mut Option<&'a LeagueInput>) -> Option<(&'a LeagueInput, f64)> {
+    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, taps: super::Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
         if score >= 36 {
             *self = Self::default();
             return None;
@@ -32,21 +39,14 @@ impl<'a> Charges<'a> {
         let look = l.charge_look(rgb, i);
         let (before, last) = (self.recent[0], self.recent[2]);
         self.recent = [self.recent[1], last, Some(look)];
-        if let Some((press, at, steady)) = &mut self.changed {
-            *steady += 1;
-            if *steady < SETTLE { return None; }
-            let (press, at) = (*press, *at);
-            self.changed = None;
-            let press = press?;
-            latest.take_if(|p| *p == press);
-            return Some((press, at));
+        if let Some(change) = &mut self.changed {
+            change.frames += 1;
+            if change.frames < SETTLE { return None; }
+            return self.changed.take().filter(|c| only_digit_changed(&look, &c.before))?.cast;
         }
-        let before = before?;
-        // Crowd control and flashes change the artwork too.
-        if difference(&look.digit, &before.digit) >= 10 && difference(&look.art, &before.art) <= 9 {
-            let press = latest.filter(|p| (0.05..=0.5).contains(&(now - p.t_s)));
-            self.changed = Some((press, now, 0));
-        }
+        let before = before.filter(|b| only_digit_changed(&look, b))?;
+        let cast = super::tap_within(taps, now, 0.05..=0.5).map(|p| (p, now));
+        self.changed = Some(Change { cast, before, frames: 0 });
         None
     }
 }
