@@ -28,7 +28,7 @@ impl<'a> Channel<'a> {
         for (i, icon) in self.0.iter_mut().enumerate() {
             let (color, white, area) = l.icon_color(rgb, i);
             if white * 10 >= area * 7 { continue; }
-            if scores[i] >= 28 {
+            if scores[i] >= 36 {
                 (icon.ready, icon.dim, icon.press) = (0, 0, None);
                 continue;
             }
