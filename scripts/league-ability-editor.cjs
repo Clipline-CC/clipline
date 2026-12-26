@@ -14,6 +14,7 @@ function editor(source, cards) {
     "": ["Unreviewed", "Uses Standard until you choose a rule."],
     Standard: ["Standard", "A blue cooldown starts on each cast, including repeated casts like Riven Q."],
     Buffered: ["Buffered", "Allow up to 0.85 seconds from the press to a fresh cooldown, like Tahm Kench Q after W."],
+    Queued: ["Queued", "Allow up to 0.85 seconds like Buffered, but keep a direct cast ahead of a later Flash, like Akali Q."],
     Windup: ["Windup", "Allow up to 1.25 seconds for a fresh cooldown. Count the cast when the spell fires, like Ezreal R."],
     Duration: ["Duration", "The gold border appears when the effect starts. Ignore expiry, like Braum E."],
     DarkActivation: ["Dark activation", "The icon goes dark with a gold border on every cast. Cooldown may start much later, like Ahri W and R."],
@@ -34,7 +35,7 @@ function editor(source, cards) {
     AutoCharge2: ["Auto charge · 2s", "Follow the gold border until it ends, including automatic release after two seconds. Experimental for Galio W."],
   };
   const presets = {
-    Mega: "Mega form", LeeRecast: "Energy recast", DarkinBlade: "Three-stage Q", BuffDelay: "Buff delay",
+    Mega: "Mega form", LeeRecast: "Energy recast", DarkinBlade: "Three-stage Q", MarkDash: "Marked dash", BuffDelay: "Buff delay",
     HealDelay: "Heal delay", FadeDelay: "Fade delay", Aim: "Aimed cast", Pulse: "Reposition", Purple: "Purple icon",
   };
   const key = cards ? "clipline.abilityReview.v1" : "clipline.abilityDraft.v1";
