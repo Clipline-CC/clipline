@@ -55,7 +55,8 @@ impl<'a> MarkDash<'a> {
             self.dash = None;
             return self.throw();
         }
-        if self.marked {
+        // The first blue frame settles the press. The second only confirms it.
+        if self.marked && self.blue == 0 {
             if let Some(press) = latest.take_if(|p| now - p.t_s >= *DASH_DELAY.start()) { self.dash = Some(press); }
         }
 

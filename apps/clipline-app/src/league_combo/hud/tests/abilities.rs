@@ -707,8 +707,10 @@ fn akali_e_counts_the_throw_and_the_dash_but_not_an_expiring_mark() {
     let run = |keys: &[LeagueInput]| run_phases(Profile::champion("Akali"), 0, keys, &lead).casts;
     // The cooldown starts at 1.5s.
     assert_eq!(run(&[press(0.1, E), press(1.42, E)]), [press(0.4, E), press(1.5, E)]);
-    // A second tap right after the dash must not hide the first.
-    assert_eq!(run(&[press(0.1, E), press(1.42, E), press(1.51, E)]), [press(0.4, E), press(1.5, E)]);
+    // A second tap around the start of the dash must not hide the first.
+    for tap in [1.47, 1.51] {
+        assert_eq!(run(&[press(0.1, E), press(1.42, E), press(tap, E)]), [press(0.4, E), press(1.5, E)], "{tap}");
+    }
     for late in [0.95, 1.49, 1.51] {
         assert_eq!(run(&[press(0.1, E), press(late, E)]), [press(0.4, E)], "{late}");
     }
