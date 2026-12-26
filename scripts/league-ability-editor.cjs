@@ -20,6 +20,7 @@ function editor(source, cards) {
     DarkActivation: ["Dark activation", "The icon goes dark with a gold border on every cast. Cooldown may start much later, like Ahri W and R."],
     Rearm: ["Locked second cast", "The icon turns gray for a moment and flashes white before a second cast. The cooldown starts with that second cast or when the spell ends, like Anivia Q."],
     Channel: ["Channel", "The icon stays dim by itself while the spell is active, like Aurelion Sol Q and E. A cooldown at the end is not another cast."],
+    Charges: ["Charges", "Using a charge only changes the number in the icon corner, like Bard W. The last charge starts a normal cooldown."],
     Recast: ["Recast · 5s", "Gold border, then a second press and cooldown before the five-second window ends."],
     Recast3: ["Recast · 3s", "Same gold border sequence with a three-second window."],
     TimerRecast: ["Projectile recast", "A brief timer marks launch. Count a second press only when cooldown starts before automatic expiry, like Vel'Koz Q."],

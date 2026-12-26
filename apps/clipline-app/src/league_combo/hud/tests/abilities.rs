@@ -950,6 +950,26 @@ fn aurelion_sol_q_and_e_count_when_they_dim_alone() {
     assert!(run(&[press(0.9, Q)], &[(12, &ready), (60, &q), (30, &ready)]).is_empty());
 }
 
+#[test]
+fn bard_w_counts_each_charge_used() {
+    let charges = |n: u8| {
+        let mut rgb = icon(1, [100, 96, 40], 0);
+        let (x, y) = Layout::from_top(57).center(CENTERS[1].0, CENTERS[1].1);
+        for row in y + 4..=y + 8 { rgb[(row * WIDTH + x + 4) * 3..][..15].fill(90 + 40 * n); }
+        rgb
+    };
+    let (two, one, none) = (charges(2), charges(1), icon(1, BLUE, 0));
+    let bard = Profile::champion("Bard");
+    let run = |keys: &[LeagueInput], phases: &[(usize, &[u8])]| times(&run_phases(bard, 0, keys, phases).casts);
+    let keys = [press(0.1, W), press(1.0, W)];
+    assert_eq!(run(&keys, &[(24, &two), (54, &one), (30, &none)]), [24, 78]);
+    // A charge coming back isn't a cast, and neither is crowd control.
+    assert!(run(&[press(0.1, W)], &[(60, &one), (30, &two)]).is_empty());
+    let mut stunned = one.clone();
+    paint_slot(&mut stunned, 57, 1, [60, 30, 30], None);
+    assert!(run(&keys[..1], &[(24, &two), (20, &stunned), (30, &two)]).is_empty());
+}
+
 /// Paints an icon from a sketch: `#` blue, `o` digit, `.` neither.
 fn sketch(i: usize, rows: [&str; 15]) -> Vec<u8> {
     let mut rgb = rail(57);
