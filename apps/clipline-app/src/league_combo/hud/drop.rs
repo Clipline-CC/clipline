@@ -31,7 +31,7 @@ impl Drop {
         self.recent = [self.recent[1], self.recent[2], color];
         self.locked = self.locked.saturating_sub(1);
         self.since_blue = if score >= 36 { 0 } else { self.since_blue.saturating_add(1) };
-        let flash = (self.since_blue <= 3 || self.hidden > 0) && self.since_blue > 0 && l.shared_flash(rgb, i);
+        let flash = (1..=3).contains(&self.since_blue) && l.shared_flash(rgb, i);
         self.hidden = if flash { HIDDEN } else { self.hidden.saturating_sub(1) };
         let (least, wait) = if gray(before) { (7, 0) } else { (25, FLICKER) };
         // A flash after the lock fades too, but to the ready icon.
