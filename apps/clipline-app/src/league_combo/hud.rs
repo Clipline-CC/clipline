@@ -476,6 +476,8 @@ pub(crate) struct Detector<'a> {
     akshan: akshan::Akshan<'a>,
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
+    /// The newest press when a possible cooldown first showed.
+    onset_input: [Option<&'a LeagueInput>; SLOTS],
     latest: [Option<&'a LeagueInput>; SLOTS],
     used: [bool; SLOTS],
     /// Press and cast times of the last D and F, including those outside the block.
@@ -490,7 +492,7 @@ impl<'a> Detector<'a> {
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
             t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), last_release_edge: [None; 4],
-            flash_input: [None; 4], latest: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
+            flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
         }
     }
 
@@ -628,12 +630,18 @@ impl<'a> Detector<'a> {
                 (inp, a, p)
             } else {
                 let activated = if rule == Rule::Transformation { swap } else { self.t.signals[i].edge(i, score) };
+                if self.t.signals[i].pending.is_some() { self.onset_input[i] = self.latest[i]; }
                 if !activated { continue; }
                 let candidate = if resuming {
                     let frozen = self.flash_input[i].take();
                     if self.latest[i] == frozen { self.latest[i] = None; }
                     frozen
-                } else { self.latest[i].take() };
+                } else if rule == Rule::Transformation { self.latest[i].take() } else {
+                    // Taps during confirmation neither caused this cooldown nor
+                    // count as another cast when the same timer reappears.
+                    self.latest[i] = None;
+                    self.onset_input[i].take()
+                };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
                 // Remember even unmatched edges during pre-roll so a late tap
                 // cannot claim the second flash when seeking into the next block.

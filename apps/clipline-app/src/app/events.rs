@@ -165,10 +165,16 @@ fn notify_background(handle: &AppHandle, title: &'static str, message: String) {
 pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generation: u64) {
     std::thread::spawn(move || {
         let mut was_recording = false;
+        let mut captured = false;
+        // An error before anything was recorded. A retry may make it moot.
+        let mut start_error = None;
         for event in event_rx {
-            if let Event::Status { recording, .. } = &event {
+            if let Event::Status { recording, segments, .. } = &event {
                 was_recording |= *recording;
+                captured |= *segments > 0;
             }
+            // Finalizing can still save video the last status didn't count.
+            captured |= matches!(event, Event::Saved { .. });
             let event = if matches!(event, Event::StorageQuotaFull { .. }) {
                 let Some(outcome) = handle.state::<RuntimeState>().route_quota(generation, event) else {
                     continue;
@@ -210,6 +216,12 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
                     continue;
                 }
             }
+            if captured {
+                // It started anyway, so this was only a warning.
+                if let Some(message) = start_error.take() {
+                    let _ = handle.emit("error", message);
+                }
+            }
             let _ = match &event {
                 Event::MediaRootResolved { .. } => Ok(()),
                 Event::Status { .. } => handle.emit("status", &event),
@@ -226,6 +238,10 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
                     tracing::warn!(event = "encoder_timeout_alert", %message);
                     notify_background(&handle, title, message.clone());
                     handle.emit("encoder-timeout", &event)
+                }
+                Event::Error { message } if !captured => {
+                    start_error = Some(message.clone());
+                    Ok(())
                 }
                 Event::Error { message } => handle.emit("error", message.clone()),
             };
@@ -304,6 +320,32 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
         }
         let state = handle.state::<RuntimeState>();
         state.accept_service_channel_closed(generation);
+        if let Some(message) = start_error {
+            match state.plan_after_failed_start(generation) {
+                FailedStart::Retry { delay, generation } => {
+                    tracing::info!(event = "recorder_start_retry", delay_s = delay.as_secs());
+                    // Shows as waiting, which also keeps Stop available.
+                    if let Some(waiting) = state.record_retry_waiting_status(generation) {
+                        let _ = handle.emit("status", &waiting);
+                    }
+                    std::thread::sleep(delay);
+                    RuntimeState::retry_failed_start(handle.clone(), generation);
+                    return;
+                }
+                FailedStart::GiveUp => {
+                    tracing::warn!(event = "recorder_start_abandoned", %message);
+                    notify_background(
+                        &handle,
+                        "This game isn't being recorded",
+                        "Clipline couldn't start recording after several tries. Press Record in Clipline to try again.".into(),
+                    );
+                    let _ = handle.emit("error", message);
+                }
+                FailedStart::Ignore => {
+                    let _ = handle.emit("error", message);
+                }
+            }
+        }
         // The stopped status can arrive before teardown, and explicit Stop
         // invalidates the generation before it arrives. Trim after retirement.
         if should_trim_on_transition(was_recording, false) {
