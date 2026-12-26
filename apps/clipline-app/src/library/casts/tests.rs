@@ -279,6 +279,21 @@ fn benchmark_local_combo() {
 }
 
 #[test]
+#[ignore = "print casts the current rules find in CLIPLINE_TEST_LEAGUE_VIDEO"]
+fn print_local_combo() {
+    clipline_capture::ffmpeg::set_candidate_check(crate::ffmpeg_runtime::candidate_allowed);
+    let path = PathBuf::from(std::env::var_os("CLIPLINE_TEST_LEAGUE_VIDEO").unwrap()).canonicalize().unwrap();
+    let (inputs, champion) = read_inputs(&path).unwrap();
+    let profile = Profile::champion(&champion);
+    let (blocks, scan, dir) = (candidates(&inputs, profile), Scan::new(&path, &inputs, profile), TestDir::new("combo", "print"));
+    let mut trial = Snapshot::open_in(dir.path(), &path, &inputs, &champion).unwrap();
+    fill_blocks(&mut trial, &blocks, || Some(2), |_, _, _| {}, |g, stop| scan.group(g, Some(stop))).unwrap();
+    for &b in &blocks {
+        for c in &trial.get(b).unwrap().casts { println!("cast\t{:.3}\t{:?}\t{}", c.t_s, c.action, c.binding); }
+    }
+}
+
+#[test]
 fn completed_analysis_requires_unchanged_source_markers_and_checkpoint() {
     let dir = TestDir::new("combo", "completed");
     let clip = dir.path().join("clip.mp4");
