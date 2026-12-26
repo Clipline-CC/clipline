@@ -20,6 +20,14 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - Standalone bundles WebView2 159.0.4402.78, due for review January 24, 2027. The dev build on that runtime played the end of an H.264/Opus clip without drops, and the codec probe enabled H.264 and AV1. Playback was not checked in the packaged standalone app.
 - From now on, Dain's request for a new Nightly also covers approving `release-signing`. Stable still needs his own approval.
 
+## Checkpoint (2026-12-25) Akshan combos
+
+- [Plan](docs/superpowers/plans/2026-12-25-akshan-combos.md). Akshan Q, W and E use the new `Boomerang`, `Camouflage` and `Swing` rules in `hud/akshan.rs`. None of them show a steady cooldown when cast. An unused hook, a hook that misses terrain, a swing that ends by itself and camouflage running out don't count as casts.
+- The HUD took at least 0.063s to react to a key. A change that follows a press sooner is treated as an effect that ended by itself.
+- Ultimates with a cooldown of a minute or more can show a `1:10` timer that leaves only 39% of the icon blue. They now count from 35% with bright digits. Summoner timers need one bright pixel fewer. Both affect every champion, so detector version 7 offers **Update combos** on older clips.
+- Checked against two Practice Tool recordings. The rules were tuned on the first, which went from 23 to all 57 casts. On the second, which they had not seen, they found 143 of 148 with no phantoms. After fixing those five they find all 148. The Akali recordings still give 74 and 19. Not checked in a real match, at other HUD scales, or on other champions' recordings. Only W was checked at a low rank.
+- The `league-champion-combos` skill in `.agents/skills` covers this whole process.
+
 ## Checkpoint (2026-12-25) Akali combos
 
 - [Plan](docs/superpowers/plans/2026-12-25-akali-combos.md). Akali E uses the new `MarkDash` rule in `hud/mark.rs`. E1 is timed when the throw icon goes away, because a hit usually shows one blue frame and a miss turns blue about 0.6s later. A mark that expires as E is pressed no longer counts as a dash.

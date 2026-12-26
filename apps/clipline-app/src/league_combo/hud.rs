@@ -26,6 +26,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
 mod rules;
 mod charge;
 mod mark;
+mod akshan;
 mod recast;
 mod flash;
 pub(crate) use rules::Profile;
@@ -247,7 +248,7 @@ impl Layout {
         let area = self.scan_box(rgb, dx, dy, r_units, |col, row, [r, g, b]| {
             if clone { purple += usize::from(r > g + 35 && b > g + 55 && b > 105); }
             else if cooldown_blue(r, g, b) { blue += 1; t_blue += usize::from(row.abs_diff(y) <= ty && col.abs_diff(x) <= tx); }
-            else if matches!(index, 4 | 5) && row.abs_diff(y) <= ty {
+            else if matches!(index, 3..=5) && row.abs_diff(y) <= ty {
                 let low = r.min(g).min(b);
                 digits += usize::from(low > 120 && r.max(g).max(b) - low < 90);
             }
@@ -255,7 +256,9 @@ impl Layout {
         if clone { return if purple * 4 >= area { 100 } else { 0 }; }
         // Three-digit summoner timers cover much of the small blue cooldown.
         // Require both the blue background and bright central digits for this path.
-        if blue * 5 >= area && digits * 25 >= area { return 100; }
+        // Ultimates have a bigger icon but the same digits, such as 1:10.
+        if (index == 3 && blue * 20 >= area * 7 && digits * 25 >= area)
+            || (index >= 4 && blue * 5 >= area && digits * 30 >= area) { return 100; }
         let full = 100 * blue / area;
         if index >= 4 || (blue < area / 2 && (index != 3 || full < 45)) { return full as u8; }
         let masked = 100 * (blue - t_blue) / (area - (2 * tx + 1) * (2 * ty + 1));
@@ -465,6 +468,7 @@ pub(crate) struct Detector<'a> {
     t: Trackers,
     recasts: [recast::Stage; 4],
     mark: mark::MarkDash<'a>,
+    akshan: akshan::Akshan<'a>,
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
     latest: [Option<&'a LeagueInput>; SLOTS],
@@ -480,7 +484,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], latest: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
         }
     }
@@ -577,6 +581,9 @@ impl<'a> Detector<'a> {
             }
             let mark = if rule == Rule::MarkDash {
                 let Some(cast) = self.mark.observe(l, rgb, i, score, frame_time, &mut self.latest[i]) else { continue };
+                Some(cast)
+            } else if matches!(rule, Rule::Boomerang | Rule::Camouflage | Rule::Swing) {
+                let Some(cast) = self.akshan.observe(l, rgb, i, score, frame_time, self.latest[i]) else { continue };
                 Some(cast)
             } else { None };
             if mark.is_none() && rule.confirm_frames() > 0 {

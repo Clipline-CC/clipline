@@ -12,6 +12,13 @@ public static class Runner {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+  // The game can end or lose focus mid-test. Never type into another window.
+  static bool GameFocused() {
+    var title = new System.Text.StringBuilder(100); GetWindowText(GetForegroundWindow(), title, 100);
+    return title.ToString() == "League of Legends (TM) Client";
+  }
   [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
   [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
   [StructLayout(LayoutKind.Explicit)] public struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
@@ -28,7 +35,7 @@ public static class Runner {
     var sb = new System.Text.StringBuilder();
     var sw = Stopwatch.StartNew();
     double nextAt = 0;
-    long wall0 = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    var held = new HashSet<ushort>();
     foreach (var raw in planText.Split('\n')) {
       var line = raw.Trim(); if (line.Length == 0 || line.StartsWith("#")) continue;
       var p = line.Split('|');
@@ -36,6 +43,7 @@ public static class Runner {
       int delay = int.Parse(p[0]);
       nextAt += delay;
       WaitUntil(sw, nextAt);
+      if (!GameFocused()) { sb.AppendLine("STOPPED\t\t" + label + "\tthe game is not focused"); break; }
       string act = p[1];
       long wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
       double at = sw.Elapsed.TotalMilliseconds;
@@ -44,8 +52,8 @@ public static class Runner {
         ushort vk = ParseVk(p[2]); int hold = p.Length > 3 ? int.Parse(p[3]) : 40;
         Key(vk, false); WaitUntil(sw, nextAt + hold); Key(vk, true);
         detail += " hold=" + hold;
-      } else if (act == "kd") { Key(ParseVk(p[2]), false); }
-      else if (act == "ku") { Key(ParseVk(p[2]), true); }
+      } else if (act == "kd") { held.Add(ParseVk(p[2])); Key(ParseVk(p[2]), false); }
+      else if (act == "ku") { held.Remove(ParseVk(p[2])); Key(ParseVk(p[2]), true); }
       else if (act == "move") { SetCursorPos(int.Parse(p[2]), int.Parse(p[3])); }
       else if (act == "lclick") { Mouse(2u); Thread.Sleep(30); Mouse(4u); }
       else if (act == "rclick") { Mouse(8u); Thread.Sleep(30); Mouse(16u); }
@@ -58,6 +66,7 @@ public static class Runner {
       string outLine = wall + "\t" + DateTimeOffset.UtcNow.ToString("HH:mm:ss.fff") + "\t" + label + "\t" + act + "\t" + detail + "\t+off=" + at.ToString("F1") + "ms";
       sb.AppendLine(outLine);
     }
+    foreach (var vk in held) Key(vk, true);
     File.AppendAllText(logPath, sb.ToString());
     return sb.ToString();
   }
