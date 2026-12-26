@@ -241,8 +241,16 @@ fn shield_confirmation_can_cross_the_end_of_a_block() {
 }
 
 #[test]
+fn held_cooldown_can_finish_fading_across_a_block_boundary() {
+    let p = Profile::champion("Varus");
+    // The cooldown starts on the last frame of the block and can take 12 frames to confirm.
+    let (limit, _) = frame_limits(11., 24., &[press(Q, 23.5)], p);
+    assert!(limit >= 13 * FPS + 11);
+}
+
+#[test]
 fn idle_tail_includes_delayed_cast() {
-    assert_eq!(frame_limits(8., 24., &[press(W, 14.)], Profile::champion("LeeSin")), (6 * FPS + FPS / 2 + 3, 16 * FPS + 2));
+    assert_eq!(frame_limits(8., 24., &[press(W, 14.)], Profile::champion("LeeSin")), (6 * FPS + FPS / 2 + 3 + 12, 16 * FPS + 2));
 }
 
 #[test]

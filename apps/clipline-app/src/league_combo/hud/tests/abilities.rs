@@ -864,6 +864,9 @@ fn anivia_q_counts_the_throw_and_the_detonation_but_not_the_ice_breaking_by_itse
     let phases = |flight: usize| [&throw[..], &[(flight, &ready[..]), (20, &cooldown[..])]].concat();
     assert_eq!(run(0, &[press(0.1, Q)], &phases(60)), [12]);
     assert_eq!(run(0, &[press(0.1, Q), press(1.4, Q)], &phases(60)), [12, 91]);
+    // An automatic break cannot claim a last-frame tap, or let it replace a real detonation.
+    assert_eq!(run(0, &[press(0.1, Q), press(1.5, Q)], &phases(60)), [12]);
+    assert_eq!(run(0, &[press(0.1, Q), press(1.4, Q), press(1.5, Q)], &phases(60)), [12, 91]);
     // The second press can come before the flash.
     assert_eq!(run(0, &[press(0.1, Q), press(0.3, Q)], &phases(0)), [12, 31]);
     // Crowd control grays the icon without a flash, and a finished cooldown flashes.
