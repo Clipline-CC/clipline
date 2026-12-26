@@ -13,21 +13,23 @@ pub(super) const HELD: usize = FPS / 10;
 /// Kayn's longest E, in frames.
 const LONGEST: u16 = 8 * FPS as u16;
 
+/// Blue minus red, brightness, and whether white covers the icon.
+#[derive(Clone, Copy, Default)]
+struct Look { tint: i32, light: i32, flash: bool }
+
 #[derive(Default)]
 enum State<'a> {
     #[default]
     Ready,
-    Changing { cast: Option<(&'a LeagueInput, f64)>, before: (i32, i32), frames: usize },
+    Changing { cast: Option<(&'a LeagueInput, f64)>, before: Look, frames: usize },
     Active(u16),
     Cooling,
 }
 
 #[derive(Default)]
 pub(super) struct Tint<'a> {
-    /// Blue minus red of every spell in the last three frames, oldest first.
-    recent: [[i32; 4]; 3],
-    /// Brightness in the same frames.
-    light: [i32; 3],
+    /// Every spell in the last three frames, oldest first.
+    recent: [[Look; 4]; 3],
     settled: u8,
     /// Frames left in which the flash after a cooldown can change the color.
     flash: u8,
@@ -36,30 +38,31 @@ pub(super) struct Tint<'a> {
 
 impl<'a> Tint<'a> {
     /// Returns a confirmed cast and its time. `now` is the time of this frame.
-    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, scores: &[u8], now: f64, taps: Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
-        let shown: [i32; 4] = std::array::from_fn(|i| { let ([r, _, b], _, _) = l.icon_color(rgb, i); b - r });
-        let before = self.recent[0];
-        let light = l.icon_color(rgb, i).0.iter().sum::<i32>();
-        // The flash after a cooldown changes the color too, first of all to a brighter one.
-        self.flash = if light * 4 > self.light[0] * 5 { FLASH } else { self.flash.saturating_sub(1) };
-        self.light = [self.light[1], self.light[2], light];
+    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, taps: Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
+        let shown = std::array::from_fn(|n| {
+            let ([r, g, b], white, area) = l.icon_color(rgb, n);
+            Look { tint: b - r, light: r + g + b, flash: white * 3 >= area }
+        });
+        let old = self.recent[0];
         self.recent = [self.recent[1], self.recent[2], shown];
+        let (now_shown, before) = (shown[i], old[i]);
+        // The flash after a cooldown changes the color too, first of all to a brighter one.
+        self.flash = if now_shown.light * 4 > before.light * 5 { FLASH } else { self.flash.saturating_sub(1) };
+        let changed = now_shown.tint.abs_diff(before.tint) >= CHANGE;
         let settled = self.settled >= SETTLED;
-        self.settled = if scores[i] < 36 && shown[i].abs_diff(before[i]) < CHANGE { self.settled.saturating_add(1) } else { 0 };
-        // Locks change every icon that isn't cooling down. One can also become ready.
-        let score = scores[i];
-        let still = |j: usize| shown[j].abs_diff(before[j]) <= 12;
-        let others = (0..4).filter(|&j| j != i);
-        let alone = others.clone().all(still) || others.clone().any(|j| scores[j] < 36 && still(j));
+        self.settled = if score < 36 && !changed { self.settled.saturating_add(1) } else { 0 };
+        // Locks dim the other ready icons too. One that becomes ready flashes instead.
+        let alone = (0..4).all(|n| n == i || shown[n].light * 10 > old[n].light * 8 || old[n].flash);
         match &mut self.state {
-            State::Ready if settled && score < 36 && shown[i].abs_diff(before[i]) >= CHANGE && alone => {
+            State::Ready if settled && score < 36 && changed && alone => {
                 let cast = super::tap_within(taps, now, 0.03..=0.25).map(|p| (p, now));
-                self.state = State::Changing { cast, before: (before[i], self.light[0]), frames: 0 };
+                self.state = State::Changing { cast, before, frames: 0 };
             }
             State::Ready => {}
             State::Changing { cast, before, frames } => {
                 *frames += 1;
-                if shown[i].abs_diff(before.0) < CHANGE * 2 / 3 || light * 5 > before.1 * 6 || score >= 36 || cast.is_none() && self.flash > 0 { self.state = State::Ready; }
+                let undone = now_shown.tint.abs_diff(before.tint) < CHANGE * 2 / 3;
+                if undone || now_shown.light * 5 > before.light * 6 || score >= 36 || cast.is_none() && self.flash > 0 { self.state = State::Ready; }
                 else if *frames >= HELD {
                     let cast = cast.take();
                     self.state = State::Active(0);
@@ -70,7 +73,8 @@ impl<'a> Tint<'a> {
                 *frames += 1;
                 if score >= 36 { self.state = State::Cooling; } else if *frames >= LONGEST { self.state = State::Ready; }
             }
-            State::Cooling => if self.settled >= SETTLED { self.state = State::Ready; }
+            // A second cast can come right after the lock.
+            State::Cooling => if score < 28 { self.state = State::Ready; }
         }
         None
     }
