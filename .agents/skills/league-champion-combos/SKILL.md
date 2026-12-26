@@ -7,14 +7,16 @@ description: Check and fix Clipline's League Combo cast detection for one champi
 
 Clipline detects a cast by watching the ability icons in the recorded HUD. The default rule expects an icon to turn cooldown blue within 0.5s of its key press. Many abilities don't do that, so each champion needs a check and sometimes its own rules.
 
-One run covers one champion:
+Most champions work with the default rule, so screen first and only dig where it fails:
 
 1. Pick the champion and read its abilities.
-2. Write a test plan with worked-out timings.
-3. Have a tester agent play one Practice Tool game.
-4. Check every cast in the recording yourself.
-5. Report. Fix the misses if the user asked for fixes, otherwise offer to.
-6. Update `references/status.md`.
+2. Write a scripted test plan with worked-out timings.
+3. Have a tester agent run it in one short Practice Tool game.
+4. Let `review()` find the suspicious presses, and check those in the recording yourself.
+5. Nothing wrong: record it and move on. Otherwise fix the rules and check them against the recording.
+6. Update `references/status.md`, commit locally and report.
+
+The user wants this to run by itself. "Next champion" covers everything above for that champion, including fixes. "Next five" means repeat it five times without asking in between. Stop and ask only when a game can't be played, a champion isn't available, or a third game for the same champion seems necessary.
 
 Paths below are relative to this skill's directory unless they start with `apps/`. Use `$env:TEMP\<champion>-test` as the work folder.
 
@@ -34,6 +36,23 @@ Paths below are relative to this skill's directory unless they start with `apps/
 
 ## 2. Plan the timings
 
+Write the plan as a batch for `scripts/input.ps1`. It plays the whole list without an agent step in between, which took most of the time in earlier games. `[reset]` runs before every test, `[A x5]` repeats a test, and `noreset` skips the reset:
+
+```
+[reset]
+0 | move | REFRESH
+80 | lclick
+1200 | lclick
+150 | move | DUMMY
+[Q x3]
+0 | key | Q | 50
+[Qready x2 noreset]
+0 | key | Q | 50
+9800 | key | Q | 50
+```
+
+The tester fills in `REFRESH`, `DUMMY` and `GROUND`. Use only those names for positions. Each run takes about 4s plus its own keys, so 50 runs fit in five minutes.
+
 Work out each press time from the numbers. Don't guess. Akshan lost two tests to this:
 
 - W has a 0.5s cast and then a 1s wait, so a second press at 1.3s could never work. It needed about 1.6s or later.
@@ -46,11 +65,12 @@ Tests every champion needs, 3 repeats each:
 - each ability alone, on a target if it needs one
 - each recast: used, left to expire, and pressed just after it expires (looks for phantom casts)
 - each ability that can miss: once hitting, once missing
-- each ability pressed about 0.4s before its cooldown ends, computed from the cooldown shown in the calibration run
+- one basic ability pressed about 0.4s before its cooldown ends
 - each ability followed quickly by Flash, to check the order
 - abilities used during another ability, if the kit allows it
 - one full combo
-- rank 1, **before** leveling to 18, for any ability whose cooldown or effect length changes a lot with rank
+
+If the kit needs positioning, such as terrain, allies or a moving target, put those tests in a second game with `references/tester-brief.md`, which calibrates each ability first. Test rank 1 there too, for abilities that change a lot with rank.
 
 ## 3. Run the game
 
@@ -63,9 +83,9 @@ Before starting:
 Create the tester with `create_agent`:
 
 - provider `omp/openai-codex/gpt-6.1-terra`, `settings: { modeId: "full", thinkingOptionId: "high" }`, unless the user picked another
-- prompt: `references/tester-brief.md` with every `{{…}}` filled in
+- prompt: `references/screening-brief.md` with every `{{…}}` filled in, and the plan saved as `plan.txt` in the work folder
 
-One invocation of this skill covers one Practice Tool game for that champion. Ask before starting another. End your turn and wait for the notification.
+End your turn and wait for the notification.
 
 If the tester stops early, find out why before asking the user. Its fallback is to leave things as they are, so you may need to finish exiting the game through its menu.
 
@@ -78,13 +98,15 @@ Recordings are in `~\Videos\Clipline\<date time>\session_*.mp4`. Wait until the 
 ```js
 const { open } = await import("file:///<this skill's folder>/scripts/hud.mjs");
 globalThis.clip = open("<recording>.mp4", { log: "<work folder>/inputs.tsv" });
+print(clip.review());                      // presses that don't look right, with the reason
 print(clip.table());                       // index, test, key, press time, detected cast times
 print(clip.trace("W", 359.75, 3.5));       // icon states from that press on
 clip.strip("<work folder>/w.png", [[359.5, 4], [395, 3]]);  // contact sheets, then read the image
 ```
 
 - `table()` reads Clipline's saved analysis of this recording, and fails if there is none. Don't move or rename the clip first, because the analysis is stored by its path.
-- Trace **every** press, not one per test. `blueNN` is the detector's cooldown score. Spells need 62 and two frames in a row.
+- `review()` compares each press with how its icon reacted. On the first Akshan game it flagged all 34 misses and 3 presses that were fine. It can't tell a recast from an effect that ended by itself, so also trace one run of each test, and every recast.
+- Trace every flagged press. `blueNN` is the detector's cooldown score. Spells need 62 and two frames in a row.
 - Icons react 0.06–0.12s after a key press. A change sooner than that, or before the press, was not caused by it.
 - Compare a press against a run without it. If the effect ended at its usual time, the press did nothing.
 - Look at a strip of each state once. The trace can't tell a gold border or a swapped icon from a normal one.
