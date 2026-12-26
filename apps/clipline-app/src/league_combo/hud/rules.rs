@@ -62,6 +62,7 @@ impl Rule {
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
             // than 0.55s after one that waited for a dash or cooldown.
             Self::Queued | Self::MarkDash => delay <= 0.45,
+            Self::Swing => true,
             _ => false,
         }
     }
@@ -231,7 +232,7 @@ impl Profile {
     pub(crate) fn confirm_frames(self, action: LeagueAction) -> usize {
         slot(action).filter(|&i| i < 4).map_or(0, |i| {
             let rule = self.rule(i);
-            if rule.tracks_flash() { super::flash::MAX_GAP } else { rule.confirm_frames() }
+            if rule.tracks_flash() { super::flash::MAX_GAP } else { rule.confirm_frames().max(super::ONSET_FRAMES.into()) }
         })
     }
 
@@ -244,6 +245,8 @@ impl Profile {
             .0
             .iter()
             .map(|&r| match r {
+                // Aurelion Sol E lasts 5s.
+                Rule::Channel => 6,
                 Rule::LeeRecast => 4,
                 Rule::AutoCharge2 => 3,
                 Rule::Swing => 4,

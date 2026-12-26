@@ -21,6 +21,8 @@ pub(super) struct Weapons<'a> {
     dim: usize,
     press: Option<(&'a LeagueInput, f64)>,
     attacking: bool,
+    /// Last frame Q was dim for Severum.
+    attacked: f64,
 }
 
 fn distance(a: [i32; 2], b: [i32; 2]) -> i32 { (a[0] - b[0]).abs() + (a[1] - b[1]).abs() }
@@ -42,23 +44,24 @@ impl<'a> Weapons<'a> {
         (distance(color, held) >= 15).then_some(at)
     }
 
+    /// W waits for Onslaught to end. Otherwise a change this late is ammo running out.
+    pub(super) fn swap_wait(&self, at: f64) -> f64 { if at - self.attacked < 0.5 { 2.0 } else { 0.6 } }
+
     /// A blue Q icon isn't a cast while the orb changes or as Onslaught ends.
     pub(super) fn hides_cooldown(&self) -> bool { self.changed.is_some() || self.attacking }
 
     /// Returns an Onslaught cast once Q has stayed dim long enough.
-    pub(super) fn onslaught(&mut self, l: Layout, rgb: &[u8], score: u8, now: f64, latest: &mut Option<&'a LeagueInput>) -> Option<(&'a LeagueInput, f64)> {
+    pub(super) fn onslaught(&mut self, l: Layout, rgb: &[u8], score: u8, now: f64, taps: super::Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
         let light = l.icon_color(rgb, 0).0.iter().sum::<i32>();
         let severum = self.held.is_some_and(|c| distance(c, SEVERUM) < 16);
         if light >= 270 {
             (self.ready, self.dim, self.attacking) = (self.ready.saturating_add(1), 0, false);
         } else if severum && light < 230 && score < 20 {
-            if self.ready >= 6 { self.press = latest.filter(|p| (0.04..=0.35).contains(&(now - p.t_s))).map(|p| (p, now)); }
-            (self.ready, self.dim) = (0, self.dim + 1);
+            if self.ready >= 6 { self.press = super::tap_within(taps, now, 0.04..=0.35).map(|p| (p, now)); }
+            (self.ready, self.dim, self.attacked) = (0, self.dim + 1, now);
             if self.dim == ONSLAUGHT {
                 self.attacking = true;
-                let cast = self.press.take()?;
-                latest.take_if(|p| *p == cast.0);
-                return Some(cast);
+                return self.press.take();
             }
         } else if self.dim < ONSLAUGHT { (self.dim, self.press) = (0, None); }
         None
@@ -70,8 +73,9 @@ impl Layout {
         (6..=71).filter_map(|top| {
             let l = Self { weapons: true, ..Self::from_top(top) };
             let silver = (-77..=42).step_by(3).filter(|&x| {
-                let at = |y: i32| super::pixel(rgb, l.center(x, 0).0, (HEIGHT as i32 - l.span + l.scaled(y)) as usize);
-                let ([r, g, b], [dr, dg, db]) = (at(2), at(3));
+                let at = |y: i32| super::pixel(rgb, l.center(x, 0).0, (HEIGHT as i32 - l.span + y) as usize);
+                let (rail, below) = (l.scaled(2), l.scaled(3));
+                let ([r, g, b], [dr, dg, db]) = (at(rail), at(below.max(rail + 1)));
                 (40..=95).contains(&r) && b >= r + 22 && g >= r + 8 && dr < 40 && dg < 50 && db < 62
             }).count();
             let framed = [10, 30, 49].iter().map(|&dx| l.divider(rgb, dx)).sum::<usize>() >= 12;

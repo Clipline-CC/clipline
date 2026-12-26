@@ -233,6 +233,14 @@ fn interrupted_decode_never_writes_a_checkpoint() {
 }
 
 #[test]
+fn akshan_hook_after_flash_has_time_to_confirm_in_the_previous_block() {
+    let keys = [press(E, 11.85), press(F, 11.95)];
+    let (limit, _) = frame_limits(0., 12., &keys, Profile::champion("Akshan"));
+    // Flash at 12.000 and the hook at 12.050; confirmation needs frame 724.
+    assert!(limit > 724);
+}
+
+#[test]
 fn shield_confirmation_can_cross_the_end_of_a_block() {
     let p = Profile::champion("Tahm Kench");
     let (limit, _) = frame_limits(11., 24., &[press(E, 23.8)], p);
@@ -241,15 +249,16 @@ fn shield_confirmation_can_cross_the_end_of_a_block() {
 }
 
 #[test]
-fn belveth_e_can_flash_in_the_next_block() {
-    // Lock at 11.95s; the flash at 12.70s confirms a cast owned by block zero.
-    let (limit, _) = frame_limits(0., 12., &[press(E, 11.48)], Profile::champion("Bel'Veth"));
-    assert!(limit > 12 * FPS + 42);
+fn held_cooldown_can_finish_fading_across_a_block_boundary() {
+    let p = Profile::champion("Varus");
+    // The cooldown starts on the last frame of the block and can take 12 frames to confirm.
+    let (limit, _) = frame_limits(11., 24., &[press(Q, 23.5)], p);
+    assert!(limit >= 13 * FPS + 11);
 }
 
 #[test]
 fn idle_tail_includes_delayed_cast() {
-    assert_eq!(frame_limits(8., 24., &[press(W, 14.)], Profile::champion("LeeSin")), (6 * FPS + FPS / 2 + 3, 16 * FPS + 2));
+    assert_eq!(frame_limits(8., 24., &[press(W, 14.)], Profile::champion("LeeSin")), (6 * FPS + FPS / 2 + 3 + 12, 16 * FPS + 2));
 }
 
 #[test]
