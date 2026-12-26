@@ -241,6 +241,13 @@ fn shield_confirmation_can_cross_the_end_of_a_block() {
 }
 
 #[test]
+fn belveth_e_can_flash_in_the_next_block() {
+    // Lock at 11.95s; the flash at 12.70s confirms a cast owned by block zero.
+    let (limit, _) = frame_limits(0., 12., &[press(E, 11.48)], Profile::champion("Bel'Veth"));
+    assert!(limit > 12 * FPS + 42);
+}
+
+#[test]
 fn idle_tail_includes_delayed_cast() {
     assert_eq!(frame_limits(8., 24., &[press(W, 14.)], Profile::champion("LeeSin")), (6 * FPS + FPS / 2 + 3, 16 * FPS + 2));
 }

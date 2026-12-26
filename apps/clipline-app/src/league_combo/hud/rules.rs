@@ -85,7 +85,9 @@ impl Rule {
             Self::DarkActivation => FPS / 5,
             Self::Boomerang | Self::Swing => 2,
             // Akshan W shows its gold border up to 0.3s after the first flash.
-            Self::Camouflage | Self::Rearm => FPS * 3 / 5,
+            Self::Camouflage => FPS * 3 / 5,
+            // Bel'Veth E flashes 0.75s after it starts.
+            Self::Rearm => FPS,
             Self::WeaponSwap => 6,
             Self::Channel => super::channel::HELD as usize,
             Self::Charges => super::charges::SETTLE + 1,
