@@ -25,6 +25,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
 
 mod rules;
 mod charge;
+mod mark;
 mod recast;
 mod flash;
 pub(crate) use rules::Profile;
@@ -254,7 +255,7 @@ impl Layout {
         if clone { return if purple * 4 >= area { 100 } else { 0 }; }
         // Three-digit summoner timers cover much of the small blue cooldown.
         // Require both the blue background and bright central digits for this path.
-        if blue * 4 >= area && digits * 25 >= area { return 100; }
+        if blue * 5 >= area && digits * 25 >= area { return 100; }
         let full = 100 * blue / area;
         if index >= 4 || (blue < area / 2 && (index != 3 || full < 45)) { return full as u8; }
         let masked = 100 * (blue - t_blue) / (area - (2 * tx + 1) * (2 * ty + 1));
@@ -463,6 +464,7 @@ pub(crate) struct Detector<'a> {
     missed_frames: usize,
     t: Trackers,
     recasts: [recast::Stage; 4],
+    mark: mark::MarkDash<'a>,
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
     latest: [Option<&'a LeagueInput>; SLOTS],
@@ -478,7 +480,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], latest: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
         }
     }
@@ -573,7 +575,11 @@ impl<'a> Detector<'a> {
                 }
                 continue;
             }
-            if rule.confirm_frames() > 0 {
+            let mark = if rule == Rule::MarkDash {
+                let Some(cast) = self.mark.observe(l, rgb, i, score, frame_time, &mut self.latest[i]) else { continue };
+                Some(cast)
+            } else { None };
+            if mark.is_none() && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {
@@ -601,8 +607,10 @@ impl<'a> Detector<'a> {
             let time = if resuming {
                 let Some(at) = self.t.spells[i].flash.confirmation_frame(frame) else { continue };
                 seek + at.saturating_sub(1) as f64 / FPS as f64
-            } else { time };
-            let (input, action, pending) = if rule == Rule::LeeRecast || rule.recast().is_some() {
+            } else { mark.map_or(time, |(_, at)| at) };
+            let (input, action, pending) = if let Some((inp, _)) = mark {
+                (inp, inp.action, false)
+            } else if rule == Rule::LeeRecast || rule.recast().is_some() {
                 let Some(((a, p), prior)) = stages[i] else { continue };
                 let Some(inp) = prior.or_else(|| self.latest[i].take()) else { continue };
                 (inp, a, p)
@@ -629,7 +637,7 @@ impl<'a> Detector<'a> {
             if matches!(i, 4 | 5) { self.summoners[i - 4] = Some((input.t_s, time)); }
             // Cooldown starts after the cast time, but Flash is instant. Put E-Flash
             // just before the Flash so it doesn't read as Flash-E.
-            let time = if i < 4 && rule.starts_on_press() {
+            let time = if i < 4 && rule.starts_on_press(time - input.t_s) {
                 self.summoners.iter().flatten()
                     .filter(|&&(pressed, cast)| pressed > input.t_s && cast <= time)
                     .map(|&(_, cast)| cast - 1.0 / FPS as f64)

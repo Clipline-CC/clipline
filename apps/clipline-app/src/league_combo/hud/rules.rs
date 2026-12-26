@@ -8,6 +8,7 @@ pub(super) enum Rule {
     #[default]
     Standard,
     Buffered,
+    Queued,
     Windup,
     Duration,
     Recast,
@@ -30,6 +31,7 @@ pub(super) enum Rule {
     LeeRecast,
     Mega,
     DarkinBlade,
+    MarkDash,
     BuffDelay,
     FadeDelay,
     HealDelay,
@@ -40,13 +42,20 @@ pub(super) enum Rule {
 
 impl Rule {
     pub(super) fn tracks_flash(self) -> bool {
-        matches!(self, Self::Standard | Self::Buffered | Self::Windup | Self::Aim | Self::DarkinBlade)
+        matches!(self, Self::Standard | Self::Buffered | Self::Queued | Self::Windup | Self::Aim | Self::DarkinBlade)
     }
 
     /// A press before a summoner spell started this cast first. Buffered and
     /// aimed spells can start later, so their press order proves nothing.
-    pub(super) fn starts_on_press(self) -> bool {
-        matches!(self, Self::Standard | Self::DarkinBlade)
+    /// `delay` is the time from the press to the visible cast.
+    pub(super) fn starts_on_press(self, delay: f64) -> bool {
+        match self {
+            Self::Standard | Self::DarkinBlade => true,
+            // Akali Q and E react 0.3–0.38s after a direct press and no sooner
+            // than 0.55s after one that waited for a dash or cooldown.
+            Self::Queued | Self::MarkDash => delay <= 0.45,
+            _ => false,
+        }
     }
 
     /// Upper bound on the physical hold. The HUD must still confirm release.
@@ -66,7 +75,7 @@ impl Rule {
             Self::ShieldDelay => 3 * FPS,
             // Ahri's gold border trails the dark icon by up to 8 frames.
             Self::DarkActivation => FPS / 5,
-            Self::Delayed | Self::BuffDelay | Self::FadeDelay | Self::HealDelay => FPS * 3 / 2,
+            Self::Delayed | Self::BuffDelay | Self::FadeDelay | Self::HealDelay | Self::MarkDash => FPS * 3 / 2,
             _ => 0,
         }
     }
@@ -76,7 +85,7 @@ impl Rule {
             Self::LeeRecast if i == 2 => 0.65,
             Self::Windup | Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
-            Self::Buffered => 0.85,
+            Self::Buffered | Self::Queued | Self::MarkDash => 0.85,
             Self::Aim => 3.0,
             Self::AutoCharge2 => 2.75,
             _ => 0.5,
@@ -126,10 +135,11 @@ fn parse(csv: &str) -> Result<Roster, String> {
                 serde::de::value::StrDeserializer::<serde::de::value::Error>::new(cell),
             )
             .map_err(|e| format!("{name}: {e}"))?;
-            // Only these champions have matching recast and alternate form tiles.
+            // These rules depend on one champion's icons.
             if (*rule == Rule::LeeRecast && (i == 3 || name != "leesin"))
                 || (*rule == Rule::Mega && (i == 3 || name != "gnar"))
                 || (*rule == Rule::DarkinBlade && (i != 0 || name != "aatrox"))
+                || (*rule == Rule::MarkDash && (i != 2 || name != "akali"))
             {
                 return Err(format!("Unsupported alternate artwork in {line}"));
             }
@@ -288,6 +298,7 @@ mod tests {
             "LeeSin,,,,LeeRecast",
             "Aatrox,,DarkinBlade,,",
             "Riven,DarkinBlade,,,",
+            "Riven,,,MarkDash,",
         ] {
             assert!(parse(&format!("Champion,Q,W,E,R\n{bad}")).is_err(), "{bad}");
         }
