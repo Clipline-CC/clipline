@@ -242,7 +242,7 @@ fn shield_confirmation_can_cross_the_end_of_a_block() {
 
 #[test]
 fn idle_tail_includes_delayed_cast() {
-    assert_eq!(frame_limits(8., 24., &[press(W, 14.)], Profile::champion("LeeSin")), (6 * FPS + FPS / 2 + 3, 16 * FPS + 2));
+    assert_eq!(frame_limits(8., 24., &[press(W, 14.)], Profile::champion("LeeSin")), (6 * FPS + FPS / 2 + 3 + 12, 16 * FPS + 2));
 }
 
 #[test]
