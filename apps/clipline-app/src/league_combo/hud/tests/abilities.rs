@@ -1198,6 +1198,10 @@ fn lux_e_counts_the_flash_and_the_second_cast() {
     let both = run(&[0.2, 0.5], &[(30, &ready), (3, &lead), (8, &white), (20, &ready), (30, &cooling)]);
     assert_eq!(both.len(), 2, "{both:?}");
     assert!((30..=35).contains(&both[0]) && (61..=66).contains(&both[1]), "{both:?}");
+    // The orb exploded by itself just before the second press.
+    let expired = [(30, &ready[..]), (8, &white), (60, &ready), (30, &cooling)];
+    assert_eq!(run(&[0.2, 98.0 / 60.0 + 0.03], &expired).len(), 1);
+    assert_eq!(run(&[0.2, 1.5], &expired).len(), 2);
     // The flash after a cooldown isn't a cast.
     assert!(run(&[0.2], &[(30, &dark), (8, &white), (30, &ready)]).is_empty());
 }

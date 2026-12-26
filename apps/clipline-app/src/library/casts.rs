@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError};
 
 // HUD continuity, summoner timers and E-Flash order affect every champion.
-const VERSION: u32 = 23;
+const VERSION: u32 = 24;
 const CACHE_BLOCKS: usize = 64;
 
 pub(crate) type ComboBlocks = BTreeMap<u32, Analysis>;

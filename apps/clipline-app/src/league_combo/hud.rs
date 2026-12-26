@@ -857,6 +857,8 @@ impl<'a> Detector<'a> {
                 if self.t.signals[i].begins() {
                     // Anivia Q also ends by itself. A press just before that was too late.
                     self.onset_input[i] = if rule.rearms() { tap_within(self.taps(i), frame_time, 0.05..=0.5) }
+                        // The first blue frames were held back.
+                        else if rule == Rule::Blink { tap_within(self.taps(i), frame_time - f64::from(blink::LEAD_IN) / FPS as f64, 0.0..=1.0) }
                         else if rule == Rule::Rappel && self.rappel.lands(frame_time) { None }
                         else { self.latest[i] };
                 }
