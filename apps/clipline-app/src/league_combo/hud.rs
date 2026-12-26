@@ -863,10 +863,11 @@ impl<'a> Detector<'a> {
                 (inp, a, p)
             } else {
                 // A spell that waited can finish its lock within a frame or two. The
-                // flash of the finished cooldown then follows the blue at once.
-                let finished = score < 36 && self.t.signals[i].onset.is_some_and(|o| o.best >= 60) && {
+                // flash of the finished cooldown then follows the blue at once. So does the
+                // flash of the time that Pantheon gets back for a quick Q.
+                let finished = score < 36 && self.t.signals[i].onset.is_some_and(|o| o.best >= 45) && {
                     let (_, white, area) = l.icon_color(rgb, i);
-                    white * 5 >= area * 3
+                    white * 20 >= area * 9
                 };
                 let shown = self.t.signals[i].onset.map_or(0, |o| o.frames);
                 let settled = self.t.signals[i].edge(i, score);
