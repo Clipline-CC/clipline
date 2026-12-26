@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError};
 
 // HUD continuity, summoner timers and E-Flash order affect every champion.
-const VERSION: u32 = 15;
+const VERSION: u32 = 16;
 const CACHE_BLOCKS: usize = 64;
 
 pub(crate) type ComboBlocks = BTreeMap<u32, Analysis>;
@@ -273,7 +273,9 @@ fn frame_limits(seek: f64, end: f64, relevant: &[LeagueInput], profile: Profile)
     let limit = relevant.iter().map(|i| {
         let delay = profile.confirm_frames(i.action);
         let latest = i.t_s + profile.lookback(Some(i.action));
-        if latest + delay as f64 / FPS as f64 >= end { extra = extra.max(delay); }
+        // A cooldown after the end can still move its cast back into this block.
+        let past = ((latest - end).max(0.) * FPS as f64).ceil() as usize;
+        if latest + delay as f64 / FPS as f64 >= end && i.t_s < end { extra = extra.max(past + delay); }
         ((latest - seek) * FPS as f64).ceil() as usize + 3 + delay
     }).max();
     let full = ((end - seek) as usize) * FPS + 2 + extra;

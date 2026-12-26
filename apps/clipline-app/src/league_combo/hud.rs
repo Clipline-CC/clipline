@@ -561,8 +561,8 @@ pub(crate) struct Detector<'a> {
     /// The press before `latest`, if nothing claimed it.
     previous: [Option<&'a LeagueInput>; SLOTS],
     used: [bool; SLOTS],
-    /// Press and cast times of the last D and F, including those outside the block.
-    summoners: [Option<(f64, f64)>; 2],
+    /// Press and cast times of the last cast in each slot, including those outside the block.
+    started: [Option<(f64, f64)>; 6],
     result: Analysis,
 }
 
@@ -573,7 +573,7 @@ impl<'a> Detector<'a> {
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
             t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), last_release_edge: [None; 4],
-            flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
+            flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
 
@@ -587,10 +587,12 @@ impl<'a> Detector<'a> {
             found.or_else(|| self.layout.filter(|l| self.missed_frames <= 2 * FPS && l.still_visible(rgb)))
         } else { self.layout };
         let mut scores = [0; SLOTS];
+        // Rappel compares E with every other icon.
+        let compared = if self.profile.0.contains(&Rule::Rappel) { 6 } else { 0 };
         if let Some(g) = layout {
             for (i, score) in scores.iter_mut().enumerate() {
                 let rule = self.profile.rule(i);
-                if self.used[i] && rule != Rule::FadeDelay { *score = g.activation(rgb, i, rule); }
+                if (self.used[i] || i < compared) && rule != Rule::FadeDelay { *score = g.activation(rgb, i, rule); }
             }
         }
         self.step(self.frame, layout, scores, rgb);
@@ -692,8 +694,8 @@ impl<'a> Detector<'a> {
                 self.rappel.observe(l, rgb, &scores, i, frame_time, self.taps(i))
             } else if rule == Rule::Charges {
                 self.charges[i].observe(l, rgb, i, score, frame_time, self.taps(i))
-            } else if rule == Rule::Rearm {
-                let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, self.taps(i));
+            } else if rule.rearms() {
+                let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, tap_within(self.taps(i), frame_time, 0.03..=rule.lookback(i)));
                 if let Some((press, _)) = cast {
                     self.claim(i, press);
                     // A second cast's cooldown can start on this very frame.
@@ -703,7 +705,7 @@ impl<'a> Detector<'a> {
                 cast
             } else { None };
             if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Channel | Rule::Rappel) = (mark, rule) { self.claim(i, press); }
-            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::WeaponShot | Rule::Channel | Rule::Charges | Rule::Rappel) && rule.confirm_frames() > 0 {
+            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Charges | Rule::Rappel) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {
@@ -743,7 +745,9 @@ impl<'a> Detector<'a> {
                 let activated = if rule == Rule::Transformation { swap } else { self.t.signals[i].edge(i, score) };
                 if self.t.signals[i].begins() {
                     // Anivia Q also ends by itself. A press just before that was too late.
-                    self.onset_input[i] = if rule == Rule::Rearm { tap_within(self.taps(i), frame_time, 0.05..=0.5) } else { self.latest[i] };
+                    self.onset_input[i] = if rule.rearms() { tap_within(self.taps(i), frame_time, 0.05..=0.5) }
+                        else if rule == Rule::Rappel && self.rappel.lands(frame_time) { None }
+                        else { self.latest[i] };
                 }
                 if !activated { continue; }
                 // A steady cooldown settles the press. A flash after it isn't another cast.
@@ -772,11 +776,12 @@ impl<'a> Detector<'a> {
             };
             let time = time - f64::from(faded) / FPS as f64;
             if time - input.t_s > self.profile.lookback(Some(input.action)) { continue; }
-            if matches!(i, 4 | 5) { self.summoners[i - 4] = Some((input.t_s, time)); }
+            if let Some(started) = self.started.get_mut(i) { *started = Some((input.t_s, time)); }
             // Cooldown starts after the cast time, but Flash is instant. Put E-Flash
-            // just before the Flash so it doesn't read as Flash-E.
+            // just before the Flash so it doesn't read as Flash-E. Other spells can
+            // also be used during a long cast time, such as W during Darius Q.
             let time = if i < 4 && rule.starts_on_press(time - input.t_s) {
-                self.summoners.iter().flatten()
+                self.started[if rule == Rule::Windup { 0 } else { 4 }..].iter().flatten()
                     .filter(|&&(pressed, cast)| pressed > input.t_s && cast <= time)
                     .map(|&(_, cast)| cast - 1.0 / FPS as f64)
                     .fold(time, f64::min)

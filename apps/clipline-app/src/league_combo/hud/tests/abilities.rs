@@ -115,6 +115,17 @@ fn a_slow_cast_keeps_its_place_around_flash() {
     assert_eq!(order(0.4, 0.32), [F, R]);
 }
 
+#[test]
+fn a_slow_cast_keeps_its_place_around_other_spells() {
+    // Darius arms W, which dims alone, while Q winds up.
+    let mut armed = rail(57);
+    paint_slot(&mut armed, 57, 1, [40, 20, 20], None);
+    let mut swung = armed.clone();
+    paint_slot(&mut swung, 57, 0, BLUE, None);
+    let casts = run_phases(Profile::champion("Darius"), 0, &[press(7.2, Q), press(7.6, W)], &[(462, &rail(57)), (24, &armed), (30, &swung)]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q, W]);
+}
+
 fn cooldown_flash(keys: &[LeagueInput], frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
     let mut ready = rail(57);
     paint_slot(&mut ready, 57, 0, BLUE, None);

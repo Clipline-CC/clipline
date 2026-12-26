@@ -246,6 +246,13 @@ fn idle_tail_includes_delayed_cast() {
 }
 
 #[test]
+fn block_reads_on_until_a_slow_cast_can_show() {
+    // R pressed at 11.85s shows by 13.1s, and a Flash before that moves it back into this block.
+    let (_, full) = frame_limits(0., 12., &[press(R, 11.85)], Profile::champion("Cassiopeia"));
+    assert!(full >= 13 * FPS + FPS / 10);
+}
+
+#[test]
 fn partial_frame_is_an_error() {
     assert!(read_frames(&[0; 32][..], &[], 1, Profile::default()).is_err());
 }
