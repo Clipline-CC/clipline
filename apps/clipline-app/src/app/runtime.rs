@@ -454,9 +454,13 @@ impl RuntimeState {
         let Some(&delay) = START_RETRY_DELAYS.get(attempt) else {
             return FailedStart::GiveUp;
         };
-        // Otherwise a retry could record only the replay buffer.
-        inner.manual_full_session_desired = inner.ended_manual_session;
         FailedStart::Retry { delay, generation }
+    }
+
+    /// Ask again for the full session that the last recorder never delivered.
+    /// Without this, a retry could record only the replay buffer.
+    pub(crate) fn restore_manual_session(inner: &mut RuntimeInner) {
+        inner.manual_full_session_desired |= std::mem::take(&mut inner.ended_manual_session);
     }
 
     /// Start again after a failed start, unless something else changed meanwhile.
@@ -465,7 +469,7 @@ impl RuntimeState {
             Ok(inner) if inner.recording_generation == generation => inner.recorder.clone(),
             _ => return,
         };
-        Self::resume_after_failed_restart(app, recorder, generation);
+        Self::resume_after_failed_restart(app, recorder, generation, true);
     }
 
     // A completed save belongs to the user even after its recorder retires.
@@ -809,6 +813,7 @@ impl RuntimeState {
         inner: &mut RuntimeInner,
     ) -> Result<(Option<Sender<Cmd>>, Option<PreparedServiceRestart>), String> {
         inner.manual_full_session_desired = false;
+        inner.ended_manual_session = false;
         if inner.recording_desired
             && inner.quota_blocked.is_none()
             && !automatic_start_allowed(inner, &inner.settings)
@@ -848,7 +853,7 @@ impl RuntimeState {
             prepared.old_tx.is_some() && prepared.replacement.is_none() && !waiting_for_game;
         if let Some((events, generation)) =
             self.complete_service_restart(prepared, Self::spawn_recorder, |recorder, generation| {
-                Self::resume_after_failed_restart(app.clone(), Some(recorder), generation);
+                Self::resume_after_failed_restart(app.clone(), Some(recorder), generation, false);
             })?
         {
             pump_events(app.clone(), events, generation);
@@ -1324,6 +1329,10 @@ mod tests {
         state.0.lock().unwrap().manual_full_session_desired = true;
         assert!(matches!(fail_start(&state), FailedStart::Retry { .. }));
         let mut inner = state.0.lock().unwrap();
+        // Not yet: if the game closes during the wait, a pending manual
+        // session would record the desktop.
+        assert!(!inner.manual_full_session_desired);
+        RuntimeState::restore_manual_session(&mut inner);
         let restart = RuntimeState::prepare_service_restart(&mut inner).unwrap();
         let (options, _) = restart.replacement.unwrap();
         assert_eq!(options.recording_mode, service::RecordingMode::FullSession);

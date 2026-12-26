@@ -30,7 +30,7 @@ impl Drop for SettingsRecorderRetirement {
             };
             if let Some(generation) = generation {
                 RuntimeState::resume_after_failed_restart(
-                    self.app.clone(), self.completion.take(), generation,
+                    self.app.clone(), self.completion.take(), generation, false,
                 );
             }
         }
@@ -258,6 +258,7 @@ impl RuntimeState {
         app: AppHandle,
         recorder: Option<std::sync::Arc<service::RecorderCompletion>>,
         generation: u64,
+        restore_manual_session: bool,
     ) {
         std::thread::spawn(move || {
             if let Some(recorder) = recorder {
@@ -274,6 +275,9 @@ impl RuntimeState {
                 let mut inner = state.0.lock().map_err(|_| "runtime state lock poisoned")?;
                 if inner.recording_generation != generation || inner.exiting || inner.tx.is_some() {
                     return Ok(());
+                }
+                if restore_manual_session {
+                    Self::restore_manual_session(&mut inner);
                 }
                 let prepared = Self::prepare_service_restart(&mut inner)?;
                 drop(inner);
