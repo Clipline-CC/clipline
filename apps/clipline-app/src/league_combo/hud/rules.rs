@@ -26,6 +26,7 @@ pub(super) enum Rule {
     Mist,
     Burst,
     Toggle,
+    Palette,
     Charges,
     Rappel,
     Release3,
@@ -121,7 +122,7 @@ impl Rule {
             Self::SlowRearm => 0.75,
             // W waits for Onslaught to end.
             Self::WeaponSwap => 2.0,
-            Self::Aim => 3.0,
+            Self::Aim | Self::Palette => 3.0,
             Self::AutoCharge2 => 2.75,
             _ => 0.5,
         }
