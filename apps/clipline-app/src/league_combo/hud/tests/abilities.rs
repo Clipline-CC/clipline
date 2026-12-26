@@ -378,25 +378,29 @@ fn vi_release_requires_a_new_cooldown() {
 }
 
 #[test]
-fn galio_charge_fires_when_gold_ends_even_if_cooldown_started_earlier() {
-    let base = rail(57);
-    let mut charging = base.clone();
-    paint_border(&mut charging, 57, 1, 4);
-    paint_slot(&mut charging, 57, 1, BLUE, None);
+fn galio_charge_fires_when_the_lock_ends() {
+    let (base, charging) = (rail(57), galio_charging());
+    let mut fired = charging.clone();
+    paint_slot(&mut fired, 57, 1, BLUE, None);
     let p = Profile::champion("Galio");
     for frames in [30, 120] {
-        let keys = [press(0.15, W), press(0.3, W)];
-        let phases = [(12, &base[..]), (frames, &charging), (1, &base), (2, &charging), (6, &base)];
+        let keys = [press(0.1, W), press(0.3, W)];
+        // One unclear frame doesn't end it.
+        let phases = [(12, &base[..]), (frames, &charging), (1, &base), (2, &charging), (12, &fired), (20, &base)];
         let casts = run_phases(p, 0, &keys, &phases).casts;
         assert_eq!(casts, [press((15 + frames) as f64 / FPS as f64, W)]);
     }
 }
 
+fn galio_charging() -> Vec<u8> {
+    let mut f = rail(57);
+    for i in [0, 2, 3] { paint_slot(&mut f, 57, i, [30; 3], None); }
+    f
+}
+
 #[test]
 fn auto_charge_needs_a_visual_end_and_a_matching_input() {
-    let base = rail(57);
-    let mut gold = base.clone();
-    paint_border(&mut gold, 57, 1, 4);
+    let (base, gold) = (rail(57), galio_charging());
     let p = Profile::champion("Galio");
     let phases = [(12, &base[..]), (180, &gold), (12, &base)];
     assert!(run_phases(p, 0, &[press(0.1, W)], &phases).casts.is_empty());
@@ -405,9 +409,7 @@ fn auto_charge_needs_a_visual_end_and_a_matching_input() {
 
 #[test]
 fn auto_charge_can_cross_a_block_boundary_once() {
-    let base = rail(57);
-    let mut gold = base.clone();
-    paint_border(&mut gold, 57, 1, 4);
+    let (base, gold) = (rail(57), galio_charging());
     let p = Profile::champion("Galio");
     let keys = [press(10.4, W)];
     for block in [0, 1] {
