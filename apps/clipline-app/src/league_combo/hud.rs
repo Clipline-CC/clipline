@@ -246,9 +246,14 @@ impl Layout {
         let r = self.scaled(r_units) as usize;
         let ((tx, ty), clone) = ((3 * r / 4, r / 2), rule == Rule::Purple);
         let (mut purple, mut blue, mut t_blue, mut digits) = (0, 0, 0, 0);
+        // The left corners, clear of the timer, cost and charge digits. The
+        // cooldown sweep reaches them last.
+        let (mut corners, mut corner_blue) = (0, 0);
         let area = self.scan_box(rgb, dx, dy, r_units, |col, row, [r, g, b]| {
-            if clone { purple += usize::from(r > g + 35 && b > g + 55 && b > 105); }
-            else if cooldown_blue(r, g, b) { blue += 1; t_blue += usize::from(row.abs_diff(y) <= ty && col.abs_diff(x) <= tx); }
+            if clone { purple += usize::from(r > g + 35 && b > g + 55 && b > 105); return; }
+            let corner = usize::from(col + ty <= x && row.abs_diff(y) > ty);
+            corners += corner;
+            if cooldown_blue(r, g, b) { blue += 1; corner_blue += corner; t_blue += usize::from(row.abs_diff(y) <= ty && col.abs_diff(x) <= tx); }
             else if matches!(index, 3..=5) && row.abs_diff(y) <= ty {
                 let low = r.min(g).min(b);
                 digits += usize::from(low > 120 && r.max(g).max(b) - low < 90);
@@ -258,9 +263,13 @@ impl Layout {
         // Three-digit summoner timers cover much of the small blue cooldown.
         // Require both the blue background and bright central digits for this path.
         // Ultimates have a bigger icon but the same digits, such as 1:10.
-        if (index == 3 && blue * 20 >= area * 7 && digits * 25 >= area)
+        // A cost such as 200 covers more of it, but leaves the left corners.
+        if (index == 3 && digits * 25 >= area
+                && (blue * 20 >= area * 7 || (blue * 10 >= area * 3 && corner_blue * 20 >= corners * 13)))
             || (index >= 4 && blue * 5 >= area && digits * 30 >= area) { return 100; }
-        let full = 100 * blue / area;
+        let mut full = 100 * blue / area;
+        // Charge and cost digits together can hold a full cooldown at 52.
+        if index < 3 && full >= 45 && corner_blue * 5 >= corners * 4 { full = full.max(60); }
         if index >= 4 || (blue < area / 2 && (index != 3 || full < 45)) { return full as u8; }
         let masked = 100 * (blue - t_blue) / (area - (2 * tx + 1) * (2 * ty + 1));
         full.max(if blue < area / 2 { masked.min(55) } else { masked }) as u8
@@ -281,7 +290,7 @@ pub(crate) struct Analysis { pub calibrated: bool, pub casts: Vec<LeagueInput> }
 const SPELL_FLOOR: u8 = 55;
 
 #[derive(Clone, Copy, Default)]
-struct Signal { clear: u8, last: u8, partial: bool, pending: Option<u8> }
+struct Signal { clear: u8, last: u8, partial: bool, pending: Option<(u8, u8)> }
 
 impl Signal {
     fn edge(&mut self, slot: usize, score: u8) -> bool { self.edge_after(slot, score, 6) }
@@ -301,9 +310,13 @@ impl Signal {
             return false;
         }
         let prior = self.pending.take();
-        if self.clear >= clear_frames { self.pending = Some(score); }
+        if self.clear >= clear_frames { self.pending = Some((score, 1)); }
         self.clear = 0;
-        prior.is_some_and(|p| p.max(score) >= peak)
+        let Some((best, frames)) = prior else { return false };
+        if best.max(score) >= peak { return true; }
+        // A cooldown can fade in over a pale icon for a few frames.
+        if frames < 4 { self.pending = Some((best.max(score), frames + 1)); }
+        false
     }
 }
 
@@ -740,6 +753,13 @@ mod tests {
         let mut half_drawn = Signal::default();
         assert!([0, 0, 0, 0, 0, 0, 44, 60].into_iter().all(|s| !half_drawn.edge(0, s)));
         assert!(half_drawn.edge(0, 60));
+        // Amumu W fades in over a pale icon.
+        let mut fading = Signal::default();
+        assert!([0, 0, 0, 0, 0, 0, 57, 57, 56].into_iter().all(|s| !fading.edge(0, s)));
+        assert!(fading.edge(0, 66));
+        // Five frames below the peak are something else.
+        let mut faint = Signal::default();
+        for s in [0, 0, 0, 0, 0, 0, 56, 56, 56, 56, 56, 70] { assert!(!faint.edge(0, s)); }
         let mut rising = Signal::default();
         for s in [0, 0, 0, 0, 0, 0, 48, 50, 66, 66] { assert!(!rising.edge(0, s)); }
         assert_eq!(run_scores(Profile::default(), 1, &[press(11.95, F)], &[(5, 60, 80)]), [press(12.0, F)]);
