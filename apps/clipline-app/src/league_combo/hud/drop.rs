@@ -5,6 +5,8 @@ use super::{Layout, Taps, FPS};
 use clipline_events::LeagueInput;
 
 /// Frames until the icon can drop again. Q's gray flickers for longer.
+/// A shared flash hides the cooldown for no longer than this.
+const HIDDEN: u8 = (FPS / 3) as u8;
 const LOCKED: u8 = (FPS / 2) as u8;
 const FLICKER: u8 = (FPS * 3 / 10) as u8;
 
@@ -13,17 +15,21 @@ pub(super) struct Drop {
     /// The mean colors of the last three frames, oldest first.
     recent: [[i32; 3]; 3],
     locked: u8,
+    /// Frames left in which the return to blue after a shared flash is not a cast.
+    blue: u8,
 }
 
 fn gray(c: [i32; 3]) -> bool { c.iter().max().unwrap() - c.iter().min().unwrap() <= 15 }
 
 impl Drop {
     /// Returns the press that started a lock. `now` is the time of this frame.
-    pub(super) fn observe<'a>(&mut self, l: Layout, rgb: &[u8], i: usize, now: f64, taps: Taps<'a>) -> Option<&'a LeagueInput> {
+    pub(super) fn observe<'a>(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, taps: Taps<'a>) -> Option<&'a LeagueInput> {
         let (color, _, _) = l.icon_color(rgb, i);
         let before = self.recent[0];
         self.recent = [self.recent[1], self.recent[2], color];
         self.locked = self.locked.saturating_sub(1);
+        let hidden = self.blue > 0;
+        self.blue = if score >= 36 { HIDDEN } else { self.blue.saturating_sub(1) };
         let (least, wait) = if gray(before) { (7, 0) } else { (25, FLICKER) };
         // A flash after the lock fades too, but to the ready icon.
         let dimmed = gray(color) || color[2] > color[1] + 15;
@@ -31,7 +37,7 @@ impl Drop {
         // Kindred Q can start with most of its cooldown gone, so there's little blue.
         let [light, was] = [color, before].map(|c| c.iter().sum::<i32>());
         let shortened = light < 200 && light * 10 <= was * 7 && color[2] >= color[0] + 15;
-        if self.locked > wait || !dropped && !shortened { return None; }
+        if hidden || self.locked > wait || !dropped && !shortened { return None; }
         let press = super::tap_within(taps, now, 0.03..=0.6)?;
         self.locked = LOCKED + FLICKER;
         Some(press)

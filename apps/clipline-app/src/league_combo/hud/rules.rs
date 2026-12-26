@@ -126,6 +126,8 @@ impl Rule {
             Self::Windup | Self::Queued | Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
             Self::Buffered | Self::MarkDash | Self::Camouflage | Self::WeaponShot | Self::Charges | Self::Drop | Self::Burst => 0.85,
+            // K'Sante R turns gold 0.6–0.9s after the press.
+            Self::Duration if i == 3 => 1.1,
             // Draven R locks 0.6s after the press.
             Self::SlowRearm => 0.75,
             // W waits for Onslaught to end.
