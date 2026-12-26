@@ -7,6 +7,8 @@ use clipline_events::LeagueInput;
 const SETTLED: u8 = 6;
 /// Frames it must stay dim. A cast time dims some icons for less.
 pub(super) const HELD: u16 = FPS as u16 / 5;
+/// Longest fade of the flash after a cooldown, in frames.
+const FADE: u8 = FPS as u8 * 3 / 4;
 
 #[derive(Default)]
 struct Icon<'a> {
@@ -17,6 +19,10 @@ struct Icon<'a> {
     dim_light: i32,
     press: Option<(&'a LeagueInput, f64)>,
     active: bool,
+    /// Frames left in which a drop is a flash fading, not the icon dimming.
+    flash: u8,
+    /// The current dim began as a fading flash.
+    fading: bool,
 }
 
 #[derive(Default)]
@@ -27,7 +33,8 @@ impl<'a> Channel<'a> {
     pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], scores: &[u8], rules: [Rule; 4], now: f64, taps: [super::Taps<'a>; 4]) -> [Option<(&'a LeagueInput, f64)>; 4] {
         for (i, icon) in self.0.iter_mut().enumerate() {
             let (color, white, area) = l.icon_color(rgb, i);
-            if white * 10 >= area * 7 { continue; }
+            if white * 10 >= area * 7 { icon.flash = FADE; continue; }
+            icon.flash = icon.flash.saturating_sub(1);
             if scores[i] >= 36 {
                 (icon.ready, icon.dim, icon.press) = (0, 0, None);
                 continue;
@@ -37,6 +44,7 @@ impl<'a> Channel<'a> {
             // leaves a ready icon marked as dim.
             let settled = icon.ready >= SETTLED || icon.dim > HELD && !icon.active;
             if settled && light * 10 <= icon.recent[0] * 7 {
+                icon.fading = icon.flash > 0;
                 icon.press = super::tap_within(taps[i], now, 0.02..=0.35).map(|p| (p, now));
                 (icon.ready, icon.dim, icon.dim_light) = (0, 1, light);
             } else if icon.dim > 0 && light * 4 <= icon.dim_light * 5 {
@@ -53,7 +61,7 @@ impl<'a> Channel<'a> {
         std::array::from_fn(|i| {
             let icon = &mut self.0[i];
             if rules[i] != Rule::Channel || icon.dim != HELD || !alone { return None; }
-            icon.active = icon.press.is_some();
+            icon.active = !icon.fading || icon.press.is_some();
             icon.press.take()
         })
     }

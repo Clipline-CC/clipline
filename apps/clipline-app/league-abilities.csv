@@ -22,11 +22,11 @@ Briar,,,Windup,Windup
 Caitlyn,Windup,Charges,,Windup
 Camille,Channel,,,
 Cassiopeia,,,Queued,Windup
-Cho'Gath,Windup,Windup,Channel,Windup
+Cho'Gath,Windup,Windup,Channel,Queued
 Corki,,,,
 Darius,Windup,Channel,,
 Diana,,Channel,Rearm,
-Draven,,,,Rearm
+Draven,,,,SlowRearm
 Dr. Mundo,,,Channel,
 Ekko,,,Channel,
 Elise,,,Rappel,
@@ -34,7 +34,7 @@ Evelynn,Charges,,Windup,
 Ezreal,,,,Windup
 Fiddlesticks,,,Windup,
 Fiora,,Windup,Channel,
-Fizz,,,,
+Fizz,,Channel,Rearm,
 Galio,,AutoCharge2,,
 Gangplank,,,,
 Garen,,,,
