@@ -212,7 +212,7 @@ impl Layout {
             gray += usize::from(chroma < 25);
             light += usize::from(low > 115 && chroma < 55);
         });
-        if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (44, false) }
+        if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (41, false) }
     }
 
     fn green_icon(self, rgb: &[u8], i: usize) -> bool {
@@ -369,7 +369,7 @@ impl Signal {
             best: start.best.max(score),
             lowest: if start.frames == 0 { u8::MAX } else { start.lowest.min(score) },
         };
-        if (onset.full >= 2 && onset.best >= peak) || (onset.frames >= 6 && onset.lowest >= 45) {
+        if (onset.full >= 2 && onset.best >= peak) || (onset.frames >= 6 && onset.lowest >= 42) {
             self.held = onset.frames - 1;
             return true;
         }
@@ -884,7 +884,7 @@ mod tests {
         assert!([48, 63, 70, 70].into_iter().all(|s| !faint.edge(0, s)));
         // A jump that stays below that is an effect, even if blue follows later.
         let mut effect = Signal::default();
-        for s in [[0; 12], [44; 12]].concat().into_iter().chain([70, 70]) { assert!(!effect.edge(0, s)); }
+        for s in [[0; 12], [41; 12]].concat().into_iter().chain([70, 70]) { assert!(!effect.edge(0, s)); }
         assert_eq!(run_scores(Profile::default(), 1, &[press(11.95, F)], &[(5, 60, 80)]), [press(12.0, F)]);
         assert!(run_scores(Profile::default(), 1, &[press(11.95, F)], &[(5, 59, 80)]).is_empty());
         let item = Item { slot: 3, id: 3157 };
