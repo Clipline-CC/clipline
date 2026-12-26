@@ -207,7 +207,7 @@ impl Layout {
             gray += usize::from(chroma < 25);
             light += usize::from(low > 115 && chroma < 55);
         });
-        if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (39, false) }
+        if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (44, false) }
     }
 
     fn green_icon(self, rgb: &[u8], i: usize) -> bool {
@@ -793,10 +793,10 @@ impl<'a> Detector<'a> {
 
     fn taps(&self, i: usize) -> Taps<'a> { [self.latest[i], self.previous[i]] }
 
-    /// Uses up a press and any before it.
+    /// Uses up a press and any before it. Later ones can still cause a second cast.
     fn claim(&mut self, i: usize, press: &LeagueInput) {
         self.latest[i].take_if(|p| *p == press);
-        self.previous[i] = None;
+        self.previous[i].take_if(|p| p.t_s <= press.t_s);
     }
 
     pub fn finish(mut self) -> Analysis {
@@ -1044,5 +1044,10 @@ mod tests {
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.11, E), press(0.15, E), press(2.12, E)], &[(12, &ready), (120, &green), (10, &r_blue)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.2, 2.2]);
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, R), press(4.1, R)], &[(12, &base), (150, &r_gold), (90, &base)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.2]);
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, Q), press(0.8, Q)], &[(30, &q_ready), (18, &q_gray), (180, &q_heal)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.5]);
+        let mut mixed = rail(57);
+        paint_slot(&mut mixed, 57, 0, [140, 80, 100], None);
+        let phases = [(30, &q_ready[..]), (1, &mixed), (17, &q_gray), (30, &q_heal)];
+        // The mixed frame starts the edge; the first gray frame dates the cast.
+        assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, Q)], &phases).casts, [press(31. / FPS as f64, Q)]);
     }
 }

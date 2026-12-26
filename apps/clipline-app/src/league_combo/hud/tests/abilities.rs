@@ -875,6 +875,10 @@ fn anivia_q_counts_the_throw_and_the_detonation_but_not_the_ice_breaking_by_itse
     assert_eq!(run(0, &[press(0.1, Q), press(1.4, Q)], &phases(60)), [12, 91]);
     // The second press can come before the flash.
     assert_eq!(run(0, &[press(0.1, Q), press(0.3, Q)], &phases(0)), [12, 31]);
+    // The first cast is still pending when two more taps arrive. Only the earlier
+    // of those taps could have caused the cooldown just after the flash.
+    let quick = [(12, &ready[..]), (14, &locked), (1, &flash), (20, &cooldown)];
+    assert_eq!(run(0, &[press(0.1, Q), press(0.3, Q), press(0.42, Q)], &quick), [12, 27]);
     // Crowd control grays the icon without a flash, and a finished cooldown flashes.
     assert!(run(0, &[press(0.1, Q)], &[(12, &ready), (40, &locked), (30, &ready)]).is_empty());
     assert!(run(0, &[press(0.4, Q)], &[(20, &cooldown), (14, &locked), (5, &flash), (30, &ready)]).is_empty());
