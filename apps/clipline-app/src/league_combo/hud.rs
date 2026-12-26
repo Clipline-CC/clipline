@@ -207,7 +207,7 @@ impl Layout {
             gray += usize::from(chroma < 25);
             light += usize::from(low > 115 && chroma < 55);
         });
-        if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (39, false) }
+        if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (44, false) }
     }
 
     fn green_icon(self, rgb: &[u8], i: usize) -> bool {
@@ -291,7 +291,7 @@ impl Layout {
                 && (blue * 20 >= area * 7 || (blue * 4 >= area && corner_blue * 20 >= corners * 11)))
             || (index >= 4 && blue * 5 >= area && digits * 30 >= area) { return 100; }
         // A blurry 5:00 can hide more, but then the whole icon has turned bluish.
-        if matches!(index, 4 | 5) && blue * 25 >= area * 3 && digits * 45 >= area && bluish * 5 >= area * 2 { return 100; }
+        if matches!(index, 4 | 5) && blue * 12 >= area && digits * 45 >= area && bluish * 5 >= area * 2 { return 100; }
         // The curved frames of Aphelios's Q and R cover some of the blue.
         if self.weapons && corner_blue * 2 >= corners
             && ((index == 0 && blue * 10 >= area * 3) || (index == 3 && blue * 5 >= area && digits * 25 >= area)) { return 100; }
@@ -798,10 +798,10 @@ impl<'a> Detector<'a> {
 
     fn taps(&self, i: usize) -> Taps<'a> { [self.latest[i], self.previous[i]] }
 
-    /// Uses up a press and any before it.
+    /// Uses up a press and any before it. Later ones can still cause a second cast.
     fn claim(&mut self, i: usize, press: &LeagueInput) {
         self.latest[i].take_if(|p| *p == press);
-        self.previous[i] = None;
+        self.previous[i].take_if(|p| p.t_s <= press.t_s);
     }
 
     pub fn finish(mut self) -> Analysis {
