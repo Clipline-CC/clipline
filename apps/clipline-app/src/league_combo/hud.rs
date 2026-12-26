@@ -793,7 +793,13 @@ impl<'a> Detector<'a> {
                 cast
             } else if rule == Rule::Drop {
                 let taps = self.taps(i);
-                self.drops[i].observe(l, rgb, i, score, frame_time, taps).map(|p| (p, frame_time))
+                let cast = self.drops[i].observe(l, rgb, i, score, frame_time, taps);
+                if cast.is_some() {
+                    self.began[i] = frame;
+                    // The other form's icon can be darker.
+                    if i < 3 && self.form_changed.is_some_and(|at| at.abs_diff(frame) <= 1) { continue; }
+                }
+                cast.map(|p| (p, frame_time))
             } else if rule == Rule::Charges {
                 self.charges[i].observe(l, rgb, i, score, frame_time, self.taps(i))
             } else if rule.rearms() {
