@@ -1,7 +1,8 @@
 // Compares a Practice Tool recording with Clipline's cast detection.
 // Import it from a JS eval cell: const { open } = await import("file:///<repo>/.agents/skills/league-champion-combos/scripts/hud.mjs")
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 const LOCAL = path.join(process.env.LOCALAPPDATA ?? "", "Clipline");
@@ -37,6 +38,12 @@ function read(rgb, start, slot, span) {
     score = Math.max(score, blue < Math.floor(area / 2) ? Math.min(masked, 55) : masked);
   }
   return { score, dark: percent(dark), white: percent(white) };
+}
+
+/** Clipline names a saved analysis after the clip's canonical path. See Snapshot::open_in in library/casts.rs. */
+function savedAnalysis(video) {
+  const id = createHash("sha256").update(`\\\\?\\${realpathSync.native(video)}`).digest("hex");
+  return path.join(LOCAL, "combo-analysis", `${id}.json`);
 }
 
 /** Labels from the input log, matched to recorded presses by key and time, plus the sent keys that weren't recorded. */
@@ -75,9 +82,9 @@ export function open(video, { log } = {}) {
     presses, labels, unrecorded,
 
     /** One row per press with the casts Clipline attributed to it. Sent keys that Clipline didn't record are marked,
-     *  with an estimated time to check in the video. Defaults to the newest saved analysis of this recording.
+     *  with an estimated time to check in the video. Reads Clipline's saved analysis of this recording.
      *  Pass `casts` as the output of the print_local_combo test to see unreleased rules. */
-    table({ checkpoint, casts } = {}) {
+    table({ casts } = {}) {
       const found = presses.map(() => []);
       if (casts) {
         for (const [, t, action] of casts.matchAll(/^cast\t([\d.]+)\t(.+)\t.+$/gm)) {
@@ -87,21 +94,10 @@ export function open(video, { log } = {}) {
           if (at < 0) console.log(`No press for ${action} at ${t}`); else found[at].push((+t).toFixed(2));
         }
       } else {
-        const dir = path.join(LOCAL, "combo-analysis");
-        const load = (file) => JSON.parse(readFileSync(file, "utf8"));
-        // Every cast must follow its press in this recording. Another recording's analysis won't line up.
-        const belongs = ({ blocks }) => {
-          const all = Object.values(blocks).flatMap((b) => b.casts);
-          return all.length > 0 && all.every((c) => {
-            const delay = c.frame / FPS - presses[c.source]?.t_s;
-            return delay > -0.05 && delay < 3.2;
-          });
-        };
-        checkpoint ??= readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => path.join(dir, f))
-          .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs).find((f) => belongs(load(f)));
-        if (!checkpoint) throw new Error("No saved analysis with casts for this recording. Open the clip in Clipline, or pass casts from print_local_combo.");
-        const { rules, blocks } = load(checkpoint);
-        console.log(`${path.basename(checkpoint)} rules ${rules}`);
+        const file = savedAnalysis(video);
+        if (!existsSync(file)) throw new Error("Clipline hasn't analyzed this recording. Open the clip there, or pass casts from print_local_combo.");
+        const { version, rules, blocks } = JSON.parse(readFileSync(file, "utf8"));
+        console.log(`Saved by detector version ${version} with rules ${rules}`);
         for (const [block, { calibrated, casts: saved }] of Object.entries(blocks)) {
           if (!calibrated) console.log(`HUD not found in the 12s block at ${block * 12}s`);
           for (const c of saved) found[c.source].push((c.frame / FPS).toFixed(2));

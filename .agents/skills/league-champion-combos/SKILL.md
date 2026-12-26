@@ -83,7 +83,7 @@ print(clip.trace("W", 359.75, 3.5));       // icon states from that press on
 clip.strip("<work folder>/w.png", [[359.5, 4], [395, 3]]);  // contact sheets, then read the image
 ```
 
-- `table()` uses the newest saved analysis that fits this recording, and fails if there is none.
+- `table()` reads Clipline's saved analysis of this recording, and fails if there is none. Don't move or rename the clip first, because the analysis is stored by its path.
 - Trace **every** press, not one per test. `blueNN` is the detector's cooldown score. Spells need 62 and two frames in a row.
 - Icons react about 0.08–0.1s after a key press. A change sooner than that, or before the press, was not caused by it.
 - Compare a press against a run without it. If the effect ended at its usual time, the press did nothing.
