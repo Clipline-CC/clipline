@@ -246,8 +246,8 @@ impl Profile {
             .0
             .iter()
             .map(|&r| match r {
-                // Aurelion Sol E lasts 5s.
-                Rule::Channel => 6,
+                // Cho'Gath E lasts 6s.
+                Rule::Channel => 7,
                 Rule::LeeRecast => 4,
                 Rule::AutoCharge2 => 3,
                 Rule::Swing => 4,
