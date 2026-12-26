@@ -59,8 +59,10 @@ the agent runbook in `docs/release-updates.md` from start to finish. In particul
   run the quality gates, and get that release commit onto `develop` before tagging.
 - Push a new immutable `nightly-v<version>` tag at the exact `develop` release commit. Never
   force-move a version tag or move the rolling `nightly` tag yourself.
+- Review the unsigned inputs, then approve the `release-signing` gate yourself. The request covers
+  that approval for Nightly only. Ask first if anything is unexpected.
 - Watch the **Nightly Release** action through its public-download verification, verify the rolling
-  release target and seven assets, then record the publication in `handoff.md`.
+  release target and ten assets, then record the publication in `handoff.md`.
 
 ## When the user asks to publish a Stable hotfix
 
@@ -84,7 +86,7 @@ Follow the Stable runbook in `docs/release-updates.md` from start to finish. In 
   not contained in remote `main`.
 - Push a new immutable `v<version>` tag at that exact commit. Never force-move a version tag.
 - Watch the **Stable Release** action through its public-download verification, confirm GitHub
-  latest is that non-prerelease with seven assets, then record the publication in `handoff.md`.
+  latest is that non-prerelease with ten assets, then record the publication in `handoff.md`.
 
 ## Sharp edges that cost real time
 

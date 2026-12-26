@@ -324,7 +324,7 @@ pub(crate) async fn install_update(
     if let Some(error) = shutdown_error {
         if let Some((completion, generation)) = state.update_exit_failed(|| window::exit_app(&app))
         {
-            RuntimeState::resume_after_failed_restart(app, completion, generation);
+            RuntimeState::resume_after_failed_restart(app, completion, generation, false);
         }
         return Err(error);
     }
