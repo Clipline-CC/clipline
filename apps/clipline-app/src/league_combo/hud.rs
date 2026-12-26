@@ -583,6 +583,8 @@ pub(crate) struct Detector<'a> {
     gold_seen: [Option<f64>; 4],
     /// The frame R last started to cool down.
     form_changed: Option<usize>,
+    /// The first blue frame of each ability's last possible cooldown.
+    began: [usize; 4],
     curtain: curtain::Curtain,
     toggles: [toggle::Toggle<'a>; 4],
     last_release_edge: [Option<usize>; 4],
@@ -604,7 +606,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -764,7 +766,9 @@ impl<'a> Detector<'a> {
                 self.weapons.onslaught(l, rgb, score, frame_time, self.taps(i))
             } else if rule.dims() {
                 if self.channel.active(i) { self.t.signals[i] = Signal::default(); }
-                channels[i].or(bordered)
+                // The border can already have counted the press that Gwen W kept.
+                let taps = self.taps(i);
+                channels[i].filter(|(p, _)| rule == Rule::Channel || taps.contains(&Some(p))).or(bordered)
             } else if rule == Rule::Storm {
                 bordered
             } else if rule == Rule::Rappel {
@@ -811,7 +815,7 @@ impl<'a> Detector<'a> {
                 let Some(at) = self.t.spells[i].flash.confirmation_frame(frame) else { continue };
                 seek + at.saturating_sub(1) as f64 / FPS as f64
             } else { mark.map_or(time, |(_, at)| at) };
-            let mut faded = 0;
+            let (mut faded, mut opener) = (0, None);
             let (input, action, pending) = if let Some((inp, _)) = mark {
                 (inp, inp.action, false)
             } else if rule == Rule::LeeRecast || rule.recast().is_some() {
@@ -835,13 +839,11 @@ impl<'a> Detector<'a> {
                         else if rule == Rule::Rappel && self.rappel.lands(frame_time) { None }
                         else { self.latest[i] };
                 }
-                // Jayce Q locks R for a moment too, so R needs a press.
-                if i == 3 && self.t.signals[3].begins() && self.onset_input[3].is_some_and(|p| time - p.t_s <= 0.5) { self.form_changed = Some(frame); }
+                if i < 4 && self.t.signals[i].begins() { self.began[i] = frame; }
                 if !activated { continue; }
                 if rule == Rule::Curtain { self.curtain.start(l, time); }
                 // The other form can already be cooling down when its icons appear.
-                let began = frame - usize::from(self.t.signals[i].held.saturating_sub(1));
-                if i < 3 && self.profile.rule(3) == Rule::Form && self.form_changed.is_some_and(|at| at.abs_diff(began) <= 1) { continue; }
+                if i < 3 && self.form_changed.is_some_and(|at| at.abs_diff(self.began[i]) <= 1) { continue; }
                 if rule == Rule::Palette {
                     // Hwei's first key opens a list of three spells and the second casts
                     // one of them. Only the first key's icon cools down.
@@ -850,10 +852,12 @@ impl<'a> Detector<'a> {
                     // W then E is instant.
                     // R closes a list.
                     let closed = self.latest[3].map_or(f64::NEG_INFINITY, |r| r.t_s);
+                    let mut taps: Vec<_> = (0..3).flat_map(|n| self.taps(n)).flatten().collect();
+                    taps.sort_by(|a, b| b.t_s.total_cmp(&a.t_s));
+                    let opener = |second: &LeagueInput| self.taps(i).into_iter().flatten()
+                        .find(|p| p.t_s < second.t_s && at - p.t_s <= rule.lookback(i) && !(p.t_s..second.t_s).contains(&closed));
                     let pair = [0.25, 0.03].into_iter().find_map(|least| {
-                        let second = (0..3).filter_map(|n| tap_within(self.taps(n), at, least..=0.75)).max_by(|a, b| a.t_s.total_cmp(&b.t_s))?;
-                        let first = self.taps(i).into_iter().flatten().find(|p| p.t_s < second.t_s && at - p.t_s <= rule.lookback(i) && !(p.t_s..second.t_s).contains(&closed))?;
-                        Some((first, second))
+                        taps.iter().filter(|p| (least..=0.75).contains(&(at - p.t_s))).find_map(|&second| Some((opener(second)?, second)))
                     });
                     let Some((first, second)) = pair else { continue };
                     // Keep them before a Flash pressed during the cast time.
@@ -878,8 +882,7 @@ impl<'a> Detector<'a> {
                     // Two quick taps fire Janna Q before its border can show.
                     let shown = || self.gold_seen[i].is_some_and(|at| time - at <= 4.0);
                     if let Some(second) = first.filter(|_| rule == Rule::Storm && !shown()) {
-                        let opener = self.taps(i).into_iter().flatten().find(|p| p.t_s < second.t_s && time - p.t_s <= 0.6);
-                        self.result.casts.extend(opener.map(|p| LeagueInput { t_s: time - 2.0 / FPS as f64, ..p.clone() }));
+                        opener = self.taps(i).into_iter().flatten().find(|p| p.t_s < second.t_s && time - p.t_s <= 0.6);
                     }
                     if let Some(press) = first { self.claim(i, press); }
                     first
@@ -908,6 +911,15 @@ impl<'a> Detector<'a> {
                     .fold(time, f64::min)
             } else { time };
             if let Some(started) = self.started.get_mut(i) { *started = Some((input.t_s, time)); }
+            self.result.casts.extend(opener.map(|p| LeagueInput { t_s: time - 1.0 / FPS as f64, ..p.clone() }));
+            if rule == Rule::Form {
+                self.form_changed = Some(self.began[3]);
+                // Those that were quicker to confirm are already in.
+                for j in (0..3).filter(|&j| self.began[j].abs_diff(self.began[3]) <= 1) {
+                    let Some((_, cast)) = self.started[j] else { continue };
+                    self.result.casts.retain(|c| slot(c.action) != Some(j) || c.t_s != cast || (c.t_s - time).abs() > 0.05);
+                }
+            }
             // Channel confirms late, so a long cast this one followed can already be in.
             if mark.is_some() {
                 for (j, &(pressed, cast)) in self.started[..4].iter().enumerate().filter_map(|(j, s)| Some((j, s.as_ref()?))) {
@@ -948,8 +960,10 @@ impl<'a> Detector<'a> {
 
     pub fn finish(mut self) -> Analysis {
         // A later cast can still move an earlier one across the edge of the block.
-        let block = self.start..self.start + f64::from(BLOCK);
-        self.result.casts.retain(|c| block.contains(&c.t_s));
+        // Saved analyses count whole frames.
+        let frame = |t: f64| (t * FPS as f64).round();
+        let block = frame(self.start)..frame(self.start + f64::from(BLOCK));
+        self.result.casts.retain(|c| block.contains(&frame(c.t_s)));
         self.result.casts.sort_by(|a, b| a.t_s.total_cmp(&b.t_s).then_with(|| (b.action == LeagueAction::MegaW).cmp(&(a.action == LeagueAction::MegaW))));
         self.result
     }
