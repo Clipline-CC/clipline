@@ -162,8 +162,8 @@ export function open(video, { log } = {}) {
             || (!base.blue && !base.dark && moved(f) && moved(frames[i + 1]));
         });
         const found = /^\d/.test(result), at = found ? +result.split(" ")[0] - press : 0;
-        // The icon has to react around the time of the cast. Otherwise a later press caused it. Some icons fade in.
-        const explained = found && reaction && Math.abs(reaction.t - at) < 0.25;
+        // The icon has to react around the time of the cast. Otherwise a later press caused it. Some icons fade in, and Clipline puts a cast right before a Flash that beat its icon.
+        const explained = found && reaction && reaction.t - at > -0.25 && reaction.t - at < 0.45;
         // A later tap can own the cast this press seems to have caused.
         const shared = reaction && casts.some((c) => c.slot === slot && Math.abs(c.at - press - reaction.t) < 0.1);
         if (found ? explained : !reaction || shared) { fine++; continue; }
