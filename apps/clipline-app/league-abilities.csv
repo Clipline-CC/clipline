@@ -54,7 +54,7 @@ Jax,,Channel,Storm,
 Jayce,,Channel,Windup,Form
 Jhin,,Windup,,Curtain
 Jinx,Charges,,,Windup
-Kai'Sa,Queued,Windup,BuffDelay,
+Kai'Sa,Buffered,Windup,BuffDelay,
 Kalista,,Windup,,
 Karma,,,,
 Karthus,Drop,,Drop,
@@ -65,7 +65,7 @@ Kayn,,Windup,Tint,
 Kennen,,,,
 Kha'Zix,Windup,,,Tint
 Kindred,Drop,,,
-Kled,,,,
+Kled,,,Windup,
 Kog'Maw,,,,
 K'Sante,,,,
 LeBlanc,,,,

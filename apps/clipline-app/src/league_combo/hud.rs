@@ -779,7 +779,7 @@ impl<'a> Detector<'a> {
                 self.rappel.observe(l, rgb, &scores, i, frame_time, self.taps(i))
             } else if rule == Rule::Tint {
                 let taps = self.taps(i);
-                let cast = self.tints[i].observe(l, rgb, i, score, frame_time, taps);
+                let cast = self.tints[i].observe(l, rgb, i, &scores, frame_time, taps);
                 if self.tints[i].active() { self.t.signals[i] = Signal::default(); }
                 cast
             } else if rule == Rule::Drop {

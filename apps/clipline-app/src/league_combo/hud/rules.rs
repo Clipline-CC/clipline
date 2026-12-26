@@ -75,8 +75,8 @@ impl Rule {
     pub(super) fn starts_on_press(self, delay: f64) -> bool {
         match self {
             Self::Standard | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Mist | Self::Storm | Self::Burst | Self::Toggle | Self::Charges | Self::Tint | Self::Rappel | Self::Windup => true,
-            // Karthus Q can wait for the last one.
-            Self::Drop => delay <= 0.2,
+            // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
+            Self::Drop | Self::Buffered => delay <= 0.2,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
             // than 0.55s after one that waited for a dash or cooldown.
             Self::Queued | Self::MarkDash => delay <= 0.45,

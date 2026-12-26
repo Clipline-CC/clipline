@@ -36,7 +36,7 @@ pub(super) struct Tint<'a> {
 
 impl<'a> Tint<'a> {
     /// Returns a confirmed cast and its time. `now` is the time of this frame.
-    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, taps: Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
+    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, scores: &[u8], now: f64, taps: Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
         let shown: [i32; 4] = std::array::from_fn(|i| { let ([r, _, b], _, _) = l.icon_color(rgb, i); b - r });
         let before = self.recent[0];
         let light = l.icon_color(rgb, i).0.iter().sum::<i32>();
@@ -45,9 +45,12 @@ impl<'a> Tint<'a> {
         self.light = [self.light[1], self.light[2], light];
         self.recent = [self.recent[1], self.recent[2], shown];
         let settled = self.settled >= SETTLED;
-        self.settled = if score < 36 && shown[i].abs_diff(before[i]) < CHANGE { self.settled.saturating_add(1) } else { 0 };
-        // Locks change every icon that isn't cooling down.
-        let alone = (0..4).all(|j| j == i || shown[j].abs_diff(before[j]) <= 12);
+        self.settled = if scores[i] < 36 && shown[i].abs_diff(before[i]) < CHANGE { self.settled.saturating_add(1) } else { 0 };
+        // Locks change every icon that isn't cooling down. One can also become ready.
+        let score = scores[i];
+        let still = |j: usize| shown[j].abs_diff(before[j]) <= 12;
+        let others = (0..4).filter(|&j| j != i);
+        let alone = others.clone().all(still) || others.clone().any(|j| scores[j] < 36 && still(j));
         match &mut self.state {
             State::Ready if settled && score < 36 && shown[i].abs_diff(before[i]) >= CHANGE && alone => {
                 let cast = super::tap_within(taps, now, 0.03..=0.25).map(|p| (p, now));
