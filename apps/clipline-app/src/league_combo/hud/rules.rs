@@ -133,6 +133,8 @@ impl Rule {
             Self::Duration if i == 3 => 1.1,
             // Draven R locks 0.6s after the press.
             Self::SlowRearm => 0.75,
+            // Naafiri Q's border can be a little late.
+            Self::Storm => 0.7,
             // W waits for Onslaught to end.
             Self::WeaponSwap => 2.0,
             Self::Aim | Self::Palette => 3.0,

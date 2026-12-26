@@ -738,7 +738,7 @@ impl<'a> Detector<'a> {
                 if signal.begins() {
                     // A second tap can already be in when the border shows.
                     let [latest, previous] = self.taps(i);
-                    self.gold[i].1 = tap_within([previous, latest], frame_time, 0.03..=0.5);
+                    self.gold[i].1 = tap_within([previous, latest], frame_time, 0.03..=0.7);
                 }
                 if opened {
                     self.gold_seen[i] = Some(time);
