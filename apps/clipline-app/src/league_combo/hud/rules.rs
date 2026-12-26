@@ -240,6 +240,8 @@ impl Profile {
             .0
             .iter()
             .map(|&r| match r {
+                // Aurelion Sol E lasts 5s.
+                Rule::Channel => 6,
                 Rule::LeeRecast => 4,
                 Rule::AutoCharge2 => 3,
                 Rule::Swing => 4,

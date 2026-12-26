@@ -932,9 +932,19 @@ fn aurelion_sol_q_and_e_count_when_they_dim_alone() {
     paint_slot(&mut cooling, 57, 0, BLUE, None);
     let run = |keys: &[LeagueInput], phases: &[(usize, &[u8])]| run_phases(sol, 0, keys, phases).casts;
     // Letting go of the beam starts the cooldown, which isn't another cast.
+    let repeat = [press(0.1, Q), press(0.18, Q)];
+    assert_eq!(run(&repeat, &[(12, &ready), (66, &q), (30, &cooling)]), [press(0.2, Q)]);
     let keys = [press(0.1, Q), press(1.2, Q)];
     assert_eq!(run(&keys, &[(12, &ready), (66, &q), (30, &cooling)]), [press(0.2, Q)]);
     assert_eq!(run(&keys, &[(12, &ready), (54, &q), (12, &ready), (30, &q)]), [press(0.2, Q), press(1.3, Q)]);
+    // E starts before the old one-second preroll. A repeat as it ends is not another E.
+    let mut ending = ready.clone();
+    paint_slot(&mut ending, 57, 2, BLUE, None);
+    let keys_e = [press(7.1, E), press(12.1, E)];
+    let lead = ((7.2 - sol.seek(12.)) * FPS as f64).round() as usize;
+    let end = ((12.2 - sol.seek(12.)) * FPS as f64).round() as usize;
+    let phases = [(lead, &ready[..]), (end - lead, &e), (30, &ending)];
+    assert!(run_phases(sol, 1, &keys_e, &phases).casts.is_empty());
     // The beam can start while the black hole is still out.
     assert_eq!(run(&[press(0.1, E), press(0.6, Q)], &[(12, &ready), (30, &e), (30, &both)]), [press(0.2, E), press(0.7, Q)]);
     // Crowd control dims everything, and a cast time doesn't last as long.

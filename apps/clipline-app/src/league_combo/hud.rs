@@ -316,6 +316,14 @@ const SPELL_FLOOR: u8 = 55;
 #[derive(Clone, Copy, Default)]
 struct Signal { clear: u8, last: u8, onset: Option<Onset>, held: u8 }
 
+/// The newest and the previous unused press of a key.
+type Taps<'a> = [Option<&'a LeagueInput>; 2];
+
+/// The newest press that is `age` old. One right before an icon changes didn't cause it.
+fn tap_within<'a>(taps: Taps<'a>, now: f64, age: std::ops::RangeInclusive<f64>) -> Option<&'a LeagueInput> {
+    taps.into_iter().flatten().find(|p| age.contains(&(now - p.t_s)))
+}
+
 /// A rising score that may turn out to be a cooldown.
 #[derive(Clone, Copy)]
 struct Onset { frames: u8, full: u8, best: u8, lowest: u8 }
@@ -533,6 +541,8 @@ pub(crate) struct Detector<'a> {
     /// The newest press when a possible cooldown first showed.
     onset_input: [Option<&'a LeagueInput>; SLOTS],
     latest: [Option<&'a LeagueInput>; SLOTS],
+    /// The press before `latest`, if nothing claimed it.
+    previous: [Option<&'a LeagueInput>; SLOTS],
     used: [bool; SLOTS],
     /// Press and cast times of the last D and F, including those outside the block.
     summoners: [Option<(f64, f64)>; 2],
@@ -546,7 +556,7 @@ impl<'a> Detector<'a> {
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
             t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), last_release_edge: [None; 4],
-            flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
+            flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
         }
     }
 
@@ -610,7 +620,7 @@ impl<'a> Detector<'a> {
         let weapon = if l.weapons { self.weapons.observe(l, rgb, frame_time) } else { None };
         if self.weapons.hides_cooldown() { self.t.signals[0] = Signal::default(); }
         let channels = if self.profile.0.contains(&Rule::Channel) {
-            self.channel.observe(l, rgb, &scores, self.profile.0, frame_time, &mut self.latest)
+            self.channel.observe(l, rgb, &scores, self.profile.0, frame_time, std::array::from_fn(|i| self.taps(i)))
         } else { [None; 4] };
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] { continue; }
@@ -664,6 +674,7 @@ impl<'a> Detector<'a> {
             } else if rule == Rule::Rearm {
                 self.rearm[i].observe(l, rgb, i, score, frame_time, &mut self.latest[i])
             } else { None };
+            if let (Some((press, _)), Rule::Channel) = (mark, rule) { self.claim(i, press); }
             if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::WeaponShot | Rule::Channel) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
@@ -713,7 +724,7 @@ impl<'a> Detector<'a> {
                 } else if rule == Rule::Transformation { self.latest[i].take() } else {
                     // A tap after the cooldown appeared didn't cause it.
                     let first = self.onset_input[i].take();
-                    self.latest[i].take_if(|p| Some(*p) == first);
+                    if let Some(press) = first { self.claim(i, press); }
                     first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
@@ -758,8 +769,16 @@ impl<'a> Detector<'a> {
         while let Some((input, rest)) = self.inputs.split_first() {
             if input.t_s > until { break; }
             self.inputs = rest;
-            if let Some(i) = slot(input.action) { self.latest[i] = Some(input); }
+            if let Some(i) = slot(input.action) { self.previous[i] = self.latest[i].replace(input); }
         }
+    }
+
+    fn taps(&self, i: usize) -> Taps<'a> { [self.latest[i], self.previous[i]] }
+
+    /// Uses up a press and any before it.
+    fn claim(&mut self, i: usize, press: &LeagueInput) {
+        self.latest[i].take_if(|p| *p == press);
+        self.previous[i] = None;
     }
 
     pub fn finish(mut self) -> Analysis {
