@@ -27,6 +27,7 @@ pub(super) enum Rule {
     Burst,
     Toggle,
     Palette,
+    Storm,
     Charges,
     Rappel,
     Release3,
@@ -69,7 +70,7 @@ impl Rule {
     /// `delay` is the time from the press to the visible cast.
     pub(super) fn starts_on_press(self, delay: f64) -> bool {
         match self {
-            Self::Standard | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Mist | Self::Burst | Self::Toggle | Self::Charges | Self::Rappel | Self::Windup => true,
+            Self::Standard | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Mist | Self::Storm | Self::Burst | Self::Toggle | Self::Charges | Self::Rappel | Self::Windup => true,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
             // than 0.55s after one that waited for a dash or cooldown.
             Self::Queued | Self::MarkDash => delay <= 0.45,
@@ -265,7 +266,7 @@ impl Profile {
             .map(|&r| match r {
                 // Cho'Gath E lasts 6s.
                 Rule::Channel | Rule::Mist => 7,
-                Rule::LeeRecast | Rule::Rappel => 4,
+                Rule::LeeRecast | Rule::Rappel | Rule::Storm => 4,
                 Rule::AutoCharge2 => 3,
                 Rule::Swing => 4,
                 Rule::Camouflage | Rule::WeaponShot => 2,

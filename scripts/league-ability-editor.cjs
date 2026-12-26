@@ -26,6 +26,7 @@ function editor(source, cards) {
     Burst: ["Burst", "A bright yellow burst covers the icon on every cast, including repeated ones, like Gwen R."],
     Toggle: ["Toggle", "The icon dims for a moment each time the spell is switched on or off, like Heimerdinger R. The full cooldown is not a cast."],
     Palette: ["Palette", "The first key opens a list of three spells and the second casts one. Both count when the first key starts to cool down, like Hwei Q then E."],
+    Storm: ["Storm", "A gold border after the first cast, then a cooldown with the second cast or when the spell ends by itself. Janna Q."],
     Rappel: ["Rappel", "The other icons and both summoner spells dim while she hangs in the air. The cooldown only starts when she lands. Elise E."],
     Recast: ["Recast · 5s", "Gold border, then a second press and cooldown before the five-second window ends."],
     Recast3: ["Recast · 3s", "Same gold border sequence with a three-second window."],

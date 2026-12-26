@@ -1,10 +1,12 @@
 //! Elise's spider E. She hangs in the air, which locks her other spells and
 //! both summoner spells. The cooldown only starts when she lands.
-use super::{lock::Lock, Layout, FPS};
+use super::{lock::{Lock, Locks}, Layout, FPS};
 use clipline_events::LeagueInput;
 
 /// Frames the other icons must stay dim.
 pub(super) const HELD: u8 = (FPS / 5) as u8;
+/// A change of form replaces Q and W, but not the summoner spells.
+const LOCKS: Locks = Locks { spells: &[0, 1], needed: 2, summoners: true };
 
 #[derive(Default)]
 pub(super) struct Rappel<'a> {
@@ -17,9 +19,7 @@ pub(super) struct Rappel<'a> {
 
 impl<'a> Rappel<'a> {
     pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], scores: &[u8], i: usize, now: f64, taps: super::Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
-        // A change of form replaces Q and W, but not the summoner spells.
-        let needed = if scores[4] < 36 || scores[5] < 36 { 1 } else { 2 };
-        if !self.lock.observe(l, rgb, scores, i, &[0, 1, 4, 5], needed) {
+        if !self.lock.observe(l, rgb, scores, i, &LOCKS) {
             self.held = 0;
             return None;
         }

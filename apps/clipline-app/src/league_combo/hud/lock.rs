@@ -2,6 +2,17 @@
 //! and the spell's own icon stays bright.
 use super::Layout;
 
+const SUMMONERS: [usize; 2] = [4, 5];
+
+/// Which icons a spell dims. Those cooling down can't show it.
+pub(super) struct Locks {
+    pub(super) spells: &'static [usize],
+    /// How many spells must be ready to tell without a summoner spell.
+    pub(super) needed: usize,
+    /// Both summoner spells dim too. Otherwise only some do, such as Flash.
+    pub(super) summoners: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Lock {
     /// Brightness of the last three frames, and the brightness before the lock.
@@ -14,16 +25,17 @@ pub(super) struct Lock {
 }
 
 impl Lock {
-    /// Whether every slot in `others` that isn't cooling down is dim while slot
-    /// `i` isn't. At least `needed` of them must be.
-    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], scores: &[u8], i: usize, others: &[usize], needed: usize) -> bool {
+    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], scores: &[u8], i: usize, locks: &Locks) -> bool {
         let light: [i32; 6] = std::array::from_fn(|n| l.icon_color(rgb, n).0.iter().sum());
         if self.off > 2 { self.before = self.recent[0]; }
         let before = &self.before;
-        let mut ready = others.iter().filter(|&&n| scores[n] < 36);
-        self.blind = ready.clone().count() < needed;
+        let ready = |n: usize| scores[n] < 36;
+        let dim = |n: usize| light[n] * 10 <= before[n] * 7;
+        let spells = || locks.spells.iter().copied().filter(|&n| ready(n));
+        let summoners = || SUMMONERS.into_iter().filter(|&n| ready(n));
+        self.blind = spells().count() < locks.needed && !summoners().any(dim);
         let on = !self.blind && scores[i] < 36 && light[i] * 5 >= before[i] * 4
-            && ready.all(|&n| light[n] * 10 <= before[n] * 7);
+            && spells().all(dim) && (!locks.summoners || summoners().all(dim));
         self.recent = [self.recent[1], self.recent[2], light];
         self.off = if on { 0 } else { self.off.saturating_add(1) };
         on
