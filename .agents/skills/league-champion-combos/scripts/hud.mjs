@@ -18,12 +18,14 @@ function read(rgb, start, slot, span) {
   const [cx, cy, size] = SLOTS[slot];
   const [x, y, r] = [WIDTH / 2 + scaled(cx), HEIGHT - scaled(cy), scaled(size)];
   const [tx, ty, summoner, timed] = [Math.floor(3 * r / 4), Math.floor(r / 2), "DF".includes(slot), "RDF".includes(slot)];
-  let blue = 0, center = 0, dark = 0, white = 0, digits = 0;
+  let blue = 0, center = 0, dark = 0, white = 0, digits = 0, corners = 0, cornerBlue = 0;
   for (let row = y - r; row <= y + r; row++) for (let col = x - r; col <= x + r; col++) {
     const o = start + (row * WIDTH + col) * 3, [red, g, b] = [rgb[o], rgb[o + 1], rgb[o + 2]];
-    const low = Math.min(red, g, b);
+    const low = Math.min(red, g, b), corner = col + ty <= x && Math.abs(row - y) > ty;
+    if (corner) corners++;
     if (red < 44 && g >= 32 && g <= 101 && b >= 79 && b <= 151 && b >= red + 68 && b - g >= 25 && b - g <= 69) {
       blue++;
+      if (corner) cornerBlue++;
       if (Math.abs(row - y) <= ty && Math.abs(col - x) <= tx) center++;
     } else if (timed && Math.abs(row - y) <= ty && low > 120 && Math.max(red, g, b) - low < 90) digits++;
     if (red < 40 && g < 55 && b < 62) dark++;
@@ -31,7 +33,8 @@ function read(rgb, start, slot, span) {
   }
   const area = (2 * r + 1) ** 2, percent = (n) => Math.floor(100 * n / area);
   let score = percent(blue);
-  if (slot === "R" && blue * 20 >= area * 7 && digits * 25 >= area) score = 100;
+  if (!timed && score >= 45 && cornerBlue * 5 >= corners * 4) score = Math.max(score, 60);
+  if (slot === "R" && digits * 25 >= area && (blue * 20 >= area * 7 || (blue * 10 >= area * 3 && cornerBlue * 20 >= corners * 13))) score = 100;
   else if (summoner) { if (blue * 5 >= area && digits * 30 >= area) score = 100; }
   else if (blue >= Math.floor(area / 2) || (slot === "R" && score >= 45)) {
     const masked = Math.floor(100 * (blue - center) / (area - (2 * tx + 1) * (2 * ty + 1)));

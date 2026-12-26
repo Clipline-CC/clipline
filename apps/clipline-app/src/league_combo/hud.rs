@@ -246,9 +246,14 @@ impl Layout {
         let r = self.scaled(r_units) as usize;
         let ((tx, ty), clone) = ((3 * r / 4, r / 2), rule == Rule::Purple);
         let (mut purple, mut blue, mut t_blue, mut digits) = (0, 0, 0, 0);
+        // The left corners, clear of the timer, cost and charge digits. The
+        // cooldown sweep reaches them last.
+        let (mut corners, mut corner_blue) = (0, 0);
         let area = self.scan_box(rgb, dx, dy, r_units, |col, row, [r, g, b]| {
-            if clone { purple += usize::from(r > g + 35 && b > g + 55 && b > 105); }
-            else if cooldown_blue(r, g, b) { blue += 1; t_blue += usize::from(row.abs_diff(y) <= ty && col.abs_diff(x) <= tx); }
+            if clone { purple += usize::from(r > g + 35 && b > g + 55 && b > 105); return; }
+            let corner = usize::from(col + ty <= x && row.abs_diff(y) > ty);
+            corners += corner;
+            if cooldown_blue(r, g, b) { blue += 1; corner_blue += corner; t_blue += usize::from(row.abs_diff(y) <= ty && col.abs_diff(x) <= tx); }
             else if matches!(index, 3..=5) && row.abs_diff(y) <= ty {
                 let low = r.min(g).min(b);
                 digits += usize::from(low > 120 && r.max(g).max(b) - low < 90);
@@ -258,9 +263,13 @@ impl Layout {
         // Three-digit summoner timers cover much of the small blue cooldown.
         // Require both the blue background and bright central digits for this path.
         // Ultimates have a bigger icon but the same digits, such as 1:10.
-        if (index == 3 && blue * 20 >= area * 7 && digits * 25 >= area)
+        // A cost such as 200 covers more of it, but leaves the left corners.
+        if (index == 3 && digits * 25 >= area
+                && (blue * 20 >= area * 7 || (blue * 10 >= area * 3 && corner_blue * 20 >= corners * 13)))
             || (index >= 4 && blue * 5 >= area && digits * 30 >= area) { return 100; }
-        let full = 100 * blue / area;
+        let mut full = 100 * blue / area;
+        // Charge and cost digits together can hold a full cooldown at 52.
+        if index < 3 && full >= 45 && corner_blue * 5 >= corners * 4 { full = full.max(60); }
         if index >= 4 || (blue < area / 2 && (index != 3 || full < 45)) { return full as u8; }
         let masked = 100 * (blue - t_blue) / (area - (2 * tx + 1) * (2 * ty + 1));
         full.max(if blue < area / 2 { masked.min(55) } else { masked }) as u8
@@ -281,7 +290,10 @@ pub(crate) struct Analysis { pub calibrated: bool, pub casts: Vec<LeagueInput> }
 const SPELL_FLOOR: u8 = 55;
 
 #[derive(Clone, Copy, Default)]
-struct Signal { clear: u8, last: u8, partial: bool, pending: Option<u8> }
+struct Signal { clear: u8, last: u8, partial: bool, pending: Option<(u8, u8)>, held: u8 }
+
+/// Longest wait for a rising score to settle.
+const ONSET_FRAMES: u8 = 5;
 
 impl Signal {
     fn edge(&mut self, slot: usize, score: u8) -> bool { self.edge_after(slot, score, 6) }
@@ -301,10 +313,16 @@ impl Signal {
             return false;
         }
         let prior = self.pending.take();
-        if self.clear >= clear_frames { self.pending = Some(score); }
+        if self.clear >= clear_frames { self.pending = Some((score, 1)); }
         self.clear = 0;
-        prior.is_some_and(|p| p.max(score) >= peak)
+        let Some((best, frames)) = prior else { return false };
+        if best.max(score) >= peak { self.held = frames; return true; }
+        // A cooldown can fade in over a pale icon for a few frames.
+        if frames + 1 < ONSET_FRAMES { self.pending = Some((best.max(score), frames + 1)); }
+        false
     }
+    /// True on the first frame of a possible cooldown.
+    fn begins(&self) -> bool { matches!(self.pending, Some((_, 1))) }
 }
 
 #[derive(Default)]
@@ -623,6 +641,7 @@ impl<'a> Detector<'a> {
                 let Some(at) = self.t.spells[i].flash.confirmation_frame(frame) else { continue };
                 seek + at.saturating_sub(1) as f64 / FPS as f64
             } else { mark.map_or(time, |(_, at)| at) };
+            let mut faded = 0;
             let (input, action, pending) = if let Some((inp, _)) = mark {
                 (inp, inp.action, false)
             } else if rule == Rule::LeeRecast || rule.recast().is_some() {
@@ -631,7 +650,7 @@ impl<'a> Detector<'a> {
                 (inp, a, p)
             } else {
                 let activated = if rule == Rule::Transformation { swap } else { self.t.signals[i].edge(i, score) };
-                if self.t.signals[i].pending.is_some() { self.onset_input[i] = self.latest[i]; }
+                if self.t.signals[i].begins() { self.onset_input[i] = self.latest[i]; }
                 if !activated { continue; }
                 let candidate = if resuming {
                     let frozen = self.flash_input[i].take();
@@ -652,8 +671,10 @@ impl<'a> Detector<'a> {
                     continue;
                 }
                 let Some(inp) = candidate else { continue };
+                if !resuming && rule != Rule::Transformation { faded = self.t.signals[i].held.saturating_sub(1); }
                 (inp, inp.action, false)
             };
+            let time = time - f64::from(faded) / FPS as f64;
             if time - input.t_s > self.profile.lookback(Some(input.action)) { continue; }
             if matches!(i, 4 | 5) { self.summoners[i - 4] = Some((input.t_s, time)); }
             // Cooldown starts after the cast time, but Flash is instant. Put E-Flash
@@ -748,6 +769,13 @@ mod tests {
         let mut half_drawn = Signal::default();
         assert!([0, 0, 0, 0, 0, 0, 44, 60].into_iter().all(|s| !half_drawn.edge(0, s)));
         assert!(half_drawn.edge(0, 60));
+        // Amumu W fades in over a pale icon.
+        let mut fading = Signal::default();
+        assert!([0, 0, 0, 0, 0, 0, 57, 57, 56].into_iter().all(|s| !fading.edge(0, s)));
+        assert!(fading.edge(0, 66));
+        // Five frames below the peak are something else.
+        let mut faint = Signal::default();
+        for s in [0, 0, 0, 0, 0, 0, 56, 56, 56, 56, 56, 70] { assert!(!faint.edge(0, s)); }
         let mut rising = Signal::default();
         for s in [0, 0, 0, 0, 0, 0, 48, 50, 66, 66] { assert!(!rising.edge(0, s)); }
         assert_eq!(run_scores(Profile::default(), 1, &[press(11.95, F)], &[(5, 60, 80)]), [press(12.0, F)]);
@@ -785,6 +813,20 @@ mod tests {
         assert_eq!(Layout::find(&rgb, None), Some(l));
         hide(&mut rgb, 30, 29..=33);
         assert_eq!(Layout::find(&rgb, None), None);
+    }
+
+    #[test]
+    fn a_fading_cooldown_keeps_its_first_frame_and_press() {
+        // A tap after the cooldown appeared belongs to nothing.
+        let keys = [press(0.95, W), press(0.96, E), press(61.5 / 60.0, W)];
+        let (mut d, l, rgb) = (Detector::new(0, &keys, Profile::default()), Layout::from_top(57), rail(57));
+        for f in 0..90 {
+            let mut s = [0; SLOTS];
+            s[1] = match f { 0..60 => 0, 60 | 61 => 57, 62 => 56, _ => 66 };
+            s[2] = if f < 61 { 0 } else { 80 };
+            d.step(f, Some(l), s, &rgb);
+        }
+        assert_eq!(d.finish().casts, [press(1.0, W), press(61.0 / 60.0, E)]);
     }
 
     #[test]
