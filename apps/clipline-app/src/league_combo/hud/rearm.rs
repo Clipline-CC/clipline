@@ -16,7 +16,7 @@ pub(super) struct Rearm<'a> {
 
 impl<'a> Rearm<'a> {
     /// Returns the first cast and its time. `now` is the time of this frame.
-    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, latest: &mut Option<&'a LeagueInput>) -> Option<(&'a LeagueInput, f64)> {
+    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, taps: super::Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
         let ([r, g, b], white, area) = l.icon_color(rgb, i);
         let flash = white * 10 >= area * 7;
         let chroma = r.max(g).max(b) - r.min(g).min(b);
@@ -27,12 +27,9 @@ impl<'a> Rearm<'a> {
             return None;
         }
         if std::mem::take(&mut self.ready) >= (FPS / 10) as u8 {
-            self.cast = latest.filter(|p| now - p.t_s <= 0.5).map(|p| (p, now));
+            self.cast = super::tap_within(taps, now, 0.03..=0.5).map(|p| (p, now));
         }
         if !flash { return None; }
-        let cast = self.cast.take().filter(|&(_, at)| now - at <= LOCK)?;
-        // A second press can already be waiting.
-        latest.take_if(|p| *p == cast.0);
-        Some(cast)
+        self.cast.take().filter(|&(_, at)| now - at <= LOCK)
     }
 }

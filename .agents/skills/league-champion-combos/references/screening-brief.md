@@ -40,7 +40,7 @@ The game runs at 1920x1080. Combine steps into as few tool calls as you can.
 8. Take one screenshot. If the champion died, moved far away or lost the dummy, say so. Don't rerun anything.
 9. Press Escape, choose to exit and confirm **LEAVE**, usually at (834,488). That prompt is the normal way out. Get back to the client's home screen, and check that the recording in the newest folder of `~\Videos\Clipline` became a finished `.mp4`.
 
-If step 7 stops early because the game lost focus, click the game once and start it again with a plan that contains only the remaining tests.
+If step 7 stops early because the game lost focus, click the game once. The cooldown refresh toggle may have been left on, so check it on a screenshot and turn it off. Then start the script again with a plan that contains the same `[reset]` block and only the remaining tests.
 
 # Report
 
