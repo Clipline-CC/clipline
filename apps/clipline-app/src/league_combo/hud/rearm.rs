@@ -15,6 +15,8 @@ const SETTLED: u8 = (FPS / 10) as u8;
 #[derive(Default)]
 pub(super) struct Rearm<'a> {
     ready: u8,
+    /// White pixels in the ready icon.
+    white: i32,
     pub(super) cast: Option<(&'a LeagueInput, f64)>,
 }
 
@@ -22,10 +24,12 @@ impl<'a> Rearm<'a> {
     /// Returns the first cast and its time. `now` is the time of this frame.
     pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, press: Option<&'a LeagueInput>) -> Option<(&'a LeagueInput, f64)> {
         let ([r, g, b], white, area) = l.icon_color(rgb, i);
-        let flash = white * 10 >= area * 7;
+        // A dropped frame can hide the brightest part of Mordekaiser W's flash.
+        let fading = self.cast.is_some() && white * 10 >= area * 4 && white >= self.white * 2;
+        let flash = white * 10 >= area * 7 || fading;
         let chroma = r.max(g).max(b) - r.min(g).min(b);
         if score < 28 && !flash && chroma > 35 {
-            if chroma >= 60 { self.ready = self.ready.saturating_add(1); }
+            if chroma >= 60 { self.ready = self.ready.saturating_add(1); self.white = white; }
             // Crowd control also grays the icon, but it ends without a flash.
             if self.ready >= SETTLED { self.cast = None; }
             return None;
