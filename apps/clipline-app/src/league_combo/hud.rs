@@ -667,7 +667,13 @@ impl<'a> Detector<'a> {
             } else if rule == Rule::Charges {
                 self.charges[i].observe(l, rgb, i, score, frame_time, &mut self.latest[i])
             } else if rule == Rule::Rearm {
-                self.rearm[i].observe(l, rgb, i, score, frame_time, &mut self.latest[i])
+                let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, &mut self.latest[i]);
+                if cast.is_some() {
+                    // A second cast's cooldown can start on this very frame.
+                    self.t.signals[i].edge(i, score);
+                    if self.t.signals[i].begins() { self.onset_input[i] = self.latest[i]; }
+                }
+                cast
             } else { None };
             if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::WeaponShot | Rule::Channel | Rule::Charges) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
