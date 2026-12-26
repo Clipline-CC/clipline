@@ -791,6 +791,28 @@ impl<'a> Detector<'a> {
                         else { self.latest[i] };
                 }
                 if !activated { continue; }
+                if rule == Rule::Palette {
+                    // Hwei's first key opens a list of three spells and the second casts
+                    // one of them. Only the first key's icon cools down.
+                    let at = time - f64::from(self.t.signals[i].held.saturating_sub(1)) / FPS as f64;
+                    // Most of them take 0.3s or more, so a newer key can open the next list.
+                    // W then E is instant.
+                    let pair = [0.25, 0.03].into_iter().find_map(|least| {
+                        let second = (0..3).filter_map(|n| tap_within(self.taps(n), at, least..=0.75)).max_by(|a, b| a.t_s.total_cmp(&b.t_s))?;
+                        let first = self.taps(i).into_iter().flatten().find(|p| p.t_s < second.t_s && at - p.t_s <= rule.lookback(i))?;
+                        Some((first, second))
+                    });
+                    let Some((first, second)) = pair else { continue };
+                    // Keep them before a Flash pressed during the cast time.
+                    let at = self.started[4..].iter().flatten().filter(|&&(pressed, cast)| pressed > second.t_s && cast <= at)
+                        .map(|&(_, cast)| cast - 1.0 / FPS as f64).fold(at, f64::min);
+                    for (n, press) in [(1, first), (0, second)] {
+                        self.claim(slot(press.action).expect("ability"), press);
+                        let t_s = at - f64::from(n) / FPS as f64;
+                        if self.in_block(at) { self.result.casts.push(LeagueInput { t_s, ..press.clone() }); }
+                    }
+                    continue;
+                }
                 // A steady cooldown settles the press. A flash after it isn't another cast.
                 let slow = self.rearm.get_mut(i).and_then(|rearm| rearm.cast.take());
                 let candidate = if resuming {
