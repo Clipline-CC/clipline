@@ -11,15 +11,25 @@ type Patch<const N: usize> = [u8; N];
 #[derive(Clone, Copy)]
 struct Look { digit: Patch<25>, art: Patch<63> }
 
+struct Change<'a> { cast: Option<(&'a LeagueInput, f64)>, before: Look, frames: usize }
+
 #[derive(Default)]
 pub(super) struct Charges<'a> {
     /// The last three frames, oldest first.
     recent: [Option<Look>; 3],
-    changed: Option<(Option<&'a LeagueInput>, f64, usize)>,
+    changed: Option<Change<'a>>,
 }
 
 fn difference<const N: usize>(a: &Patch<N>, b: &Patch<N>) -> usize {
     a.iter().zip(b).map(|(a, b)| usize::from(a.abs_diff(*b))).sum::<usize>() / N
+}
+
+/// Bard's only spend without a blue cooldown is 2 → 1. The narrower 1
+/// covers fewer bright pixels; a refill changes the same pixels in reverse.
+fn only_digit_changed(now: &Look, before: &Look) -> bool {
+    let light = |p: &Patch<25>| p.iter().copied().map(u16::from).sum::<u16>();
+    difference(&now.digit, &before.digit) >= 10 && light(&now.digit) < light(&before.digit)
+        && difference(&now.art, &before.art) <= 9
 }
 
 impl<'a> Charges<'a> {
@@ -32,21 +42,17 @@ impl<'a> Charges<'a> {
         let look = l.charge_look(rgb, i);
         let (before, last) = (self.recent[0], self.recent[2]);
         self.recent = [self.recent[1], last, Some(look)];
-        if let Some((press, at, steady)) = &mut self.changed {
-            *steady += 1;
-            if *steady < SETTLE { return None; }
-            let (press, at) = (*press, *at);
-            self.changed = None;
-            let press = press?;
-            latest.take_if(|p| *p == press);
-            return Some((press, at));
+        if let Some(change) = &mut self.changed {
+            change.frames += 1;
+            if change.cast.is_some() && !only_digit_changed(&look, &change.before) { change.cast = None; }
+            if change.frames < SETTLE { return None; }
+            let cast = self.changed.take()?.cast?;
+            latest.take_if(|p| *p == cast.0);
+            return Some(cast);
         }
-        let before = before?;
-        // Crowd control and flashes change the artwork too.
-        if difference(&look.digit, &before.digit) >= 10 && difference(&look.art, &before.art) <= 9 {
-            let press = latest.filter(|p| (0.05..=0.5).contains(&(now - p.t_s)));
-            self.changed = Some((press, now, 0));
-        }
+        let before = before.filter(|b| only_digit_changed(&look, b))?;
+        let cast = latest.filter(|p| (0.05..=0.5).contains(&(now - p.t_s))).map(|p| (p, now));
+        self.changed = Some(Change { cast, before, frames: 0 });
         None
     }
 }

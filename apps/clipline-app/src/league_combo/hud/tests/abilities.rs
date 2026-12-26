@@ -965,6 +965,9 @@ fn bard_w_counts_each_charge_used() {
     assert_eq!(run(&keys, &[(24, &two), (54, &one), (30, &none)]), [24, 78]);
     // A charge coming back isn't a cast, and neither is crowd control.
     assert!(run(&[press(0.1, W)], &[(60, &one), (30, &two)]).is_empty());
+    // The same refill shortly after an unsuccessful press, or a one-frame flicker.
+    assert!(run(&keys[..1], &[(24, &one), (30, &two)]).is_empty());
+    assert!(run(&keys[..1], &[(24, &two), (1, &one), (30, &two)]).is_empty());
     let mut stunned = one.clone();
     paint_slot(&mut stunned, 57, 1, [60, 30, 30], None);
     assert!(run(&keys[..1], &[(24, &two), (20, &stunned), (30, &two)]).is_empty());
