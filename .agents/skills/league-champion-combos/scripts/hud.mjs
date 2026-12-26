@@ -31,7 +31,7 @@ function read(rgb, start, slot, span) {
   }
   const area = (2 * r + 1) ** 2, percent = (n) => Math.floor(100 * n / area);
   let score = percent(blue);
-  if (summoner) { if (blue * 4 >= area && digits * 25 >= area) score = 100; }
+  if (summoner) { if (blue * 5 >= area && digits * 25 >= area) score = 100; }
   else if (blue >= Math.floor(area / 2) || (slot === "R" && score >= 45)) {
     const masked = Math.floor(100 * (blue - center) / (area - (2 * tx + 1) * (2 * ty + 1)));
     score = Math.max(score, blue < Math.floor(area / 2) ? Math.min(masked, 55) : masked);
@@ -101,6 +101,8 @@ export function open(video, { log } = {}) {
           if (!calibrated) console.log(`HUD not found in the 12s block at ${block * 12}s`);
           for (const c of saved) found[c.source].push((c.frame / FPS).toFixed(2));
         }
+        // Clipline saves after every 12s block, so a stopped analysis has gaps.
+        presses.forEach((p, i) => { if (!found[i].length && !blocks[Math.floor(p.t_s / 12)]) found[i].push("not analyzed"); });
       }
       const rows = presses.map((p, i) => [p.t_s, i, labels[i] ?? "", p.binding, p.t_s.toFixed(2), found[i].join(" ") || "-"]);
       // Without a single matching key there is no way to place the log on the recording.

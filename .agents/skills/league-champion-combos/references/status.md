@@ -8,7 +8,7 @@ Other rows in the CSV may already have rules from earlier work. They still need 
 |---|---|---|
 | Aatrox | Rules added before this skill | [Plan](../../../../docs/superpowers/plans/2026-12-24-aatrox-ahri-combos.md) |
 | Ahri | Rules added before this skill | [Plan](../../../../docs/superpowers/plans/2026-12-24-aatrox-ahri-combos.md) |
-| Akali | Fixed, in review | [#435](https://github.com/Clipline-CC/clipline/pull/435). Found all 74 and 19 casts in two recordings. Not checked at low levels. |
+| Akali | Fixed | [#435](https://github.com/Clipline-CC/clipline/pull/435). Found all 74 and 19 casts in two recordings. Not checked at low levels. |
 | Akshan | Tested, not fixed | 23 of 57 casts found. See below. |
 
 ## Akshan
