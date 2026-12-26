@@ -56,11 +56,11 @@ impl<'a> Channel<'a> {
             }
             icon.recent = [icon.recent[1], icon.recent[2], light];
         }
-        // Crowd control and other casts dim several icons at once.
+        // Crowd control and other casts dim several icons at once, but without a gold border.
         let alone = self.0.iter().filter(|icon| (HELD - 3..=HELD + 3).contains(&icon.dim)).count() == 1;
         std::array::from_fn(|i| {
             let icon = &mut self.0[i];
-            if !rules[i].dims() || icon.dim != HELD || !alone { return None; }
+            if !rules[i].dims() || icon.dim != HELD || !(alone || l.gold_shown(rgb, i)) { return None; }
             icon.active = !icon.fading || icon.press.is_some();
             icon.press.take()
         })
