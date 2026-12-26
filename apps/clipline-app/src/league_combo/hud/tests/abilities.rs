@@ -1271,3 +1271,13 @@ fn kayn_e_counts_after_a_lock_changed_its_color() {
     let casts = times(&run_phases(Profile::champion("Kayn"), 0, &[press(2.8, E)], &phases).casts);
     assert_eq!(casts.len(), 1, "{casts:?}");
 }
+
+#[test]
+fn pantheon_q_counts_a_cooldown_covered_by_its_refund_flash() {
+    let (ready, cooling, rest) = (icon(0, [168, 150, 60], 0), icon(0, BLUE, 0), icon(0, [58, 78, 84], 0));
+    // The flash is white over half of the icon.
+    let flash = icon(0, [105, 117, 119], 8);
+    let casts = |flash: &[u8]| run_phases(Profile::champion("Pantheon"), 0, &[press(0.4, Q)], &[(30, &ready), (1, &cooling), (4, flash), (60, &rest)]).casts;
+    assert_eq!(times(&casts(&flash)).len(), 1);
+    assert!(casts(&ready).is_empty());
+}
