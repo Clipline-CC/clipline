@@ -102,7 +102,7 @@ fn flash_held_back_by_a_cast_still_counts() {
     assert!(run(0.1).is_empty());
 }
 
-fn cooldown_flash(keys: &[LeagueInput], frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
+fn cooldown_flash(keys: &[LeagueInput], blue: usize, frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
     let mut ready = rail(57);
     paint_slot(&mut ready, 57, 0, BLUE, None);
     let mut first = ready.clone();
