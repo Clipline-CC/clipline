@@ -657,10 +657,10 @@ impl<'a> Detector<'a> {
                     if self.latest[i] == frozen { self.latest[i] = None; }
                     frozen
                 } else if rule == Rule::Transformation { self.latest[i].take() } else {
-                    // A tap after the cooldown appeared didn't cause it.
-                    let first = self.onset_input[i].take();
-                    self.latest[i].take_if(|p| Some(*p) == first);
-                    first
+                    // Taps during confirmation neither caused this cooldown nor
+                    // count as another cast when the same timer reappears.
+                    self.latest[i] = None;
+                    self.onset_input[i].take()
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
                 // Remember even unmatched edges during pre-roll so a late tap
