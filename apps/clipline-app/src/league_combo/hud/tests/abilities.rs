@@ -1240,3 +1240,10 @@ fn nidalee_w_cooling_down_in_the_other_form_is_not_a_cast() {
     let casts = run_phases(nidalee, 0, &[press(0.2, W), press(0.42, R)], &phases).casts;
     assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [R]);
 }
+
+#[test]
+fn a_tap_during_a_charge_lock_is_not_another_cast() {
+    let (ready, locked) = (icon(2, [170, 95, 40], 0), icon(2, BLUE, 0));
+    let casts = run_phases(Profile::champion("Gangplank"), 0, &[press(0.42, E), press(31.5 / 60.0, E)], &[(30, &ready), (30, &locked)]).casts;
+    assert_eq!(casts.len(), 1, "{:?}", times(&casts));
+}

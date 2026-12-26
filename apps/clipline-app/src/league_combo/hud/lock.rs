@@ -18,6 +18,8 @@ pub(super) struct Lock {
     /// Brightness of the last three frames, and the brightness before the lock.
     recent: [[i32; 6]; 3],
     before: [i32; 6],
+    /// The icons that were ready before the lock. Others can't show it.
+    ready: [bool; 6],
     /// Frames since the lock was last seen. One unclear frame does not end it.
     off: u8,
     /// Too many of the other icons are cooling down to tell.
@@ -27,9 +29,9 @@ pub(super) struct Lock {
 impl Lock {
     pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], scores: &[u8], i: usize, locks: &Locks) -> bool {
         let light: [i32; 6] = std::array::from_fn(|n| l.icon_color(rgb, n).0.iter().sum());
-        if self.off > 2 { self.before = self.recent[0]; }
+        if self.off > 2 { (self.before, self.ready) = (self.recent[0], std::array::from_fn(|n| scores[n] < 36)); }
         let before = &self.before;
-        let ready = |n: usize| scores[n] < 36;
+        let ready = |n: usize| scores[n] < 36 && self.ready[n];
         let dim = |n: usize| light[n] * 10 <= before[n] * 7;
         let spells = || locks.spells.iter().copied().filter(|&n| ready(n));
         let summoners = || SUMMONERS.into_iter().filter(|&n| ready(n));
