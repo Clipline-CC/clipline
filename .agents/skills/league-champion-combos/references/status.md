@@ -9,13 +9,13 @@ Other rows in the CSV may already have rules from earlier work. They still need 
 | Aatrox | Rules added before this skill | [Plan](../../../../docs/superpowers/plans/2026-12-24-aatrox-ahri-combos.md) |
 | Ahri | Rules added before this skill | [Plan](../../../../docs/superpowers/plans/2026-12-24-aatrox-ahri-combos.md) |
 | Akali | Fixed, in review | [#435](https://github.com/Clipline-CC/clipline/pull/435). Found all 74 and 19 casts in two recordings. Not checked at low levels. |
-| Akshan | Tested, not fixed | 23 of 57 casts found. See below. |
+| Akshan | Fixed, needs a second game | Found all 57 casts in the recording the rules were tuned on, up from 23. See below. |
 
 ## Akshan
 
 Recording: `Videos\Clipline\2026-12-25 21-05\session_1798261529.mp4`, level 18. Times are from the key press.
 
-| Cast | Found | What the icon does |
+| Cast | Found before the fix | What the icon does |
 |---|---|---|
 | Q | 3 of 11 | Blue for 1–2 frames at about 0.35s, white, then dark. The steady cooldown starts at about 1.2s, or sooner if the boomerang is back. |
 | W | 0 of 12 | Blue for 0–3 frames at about 0.6s, white, gold border with a 1s countdown, then ready to end at about 1.6s. Runs out by itself at 2.7–3.0s in the open. |
@@ -28,6 +28,6 @@ Recording: `Videos\Clipline\2026-12-25 21-05\session_1798261529.mp4`, level 18. 
 
 Still to test:
 
-- E jump: press about 0.55s after the swing starts, from a more open spot. Every jump press so far came too late, except one at 868.93s that can't be told apart from the swing ending by itself. Clipline counted that one.
+- E jump: press about 0.55s after the swing starts, from a more open spot. Every jump press so far came too late, except one at 868.93s that can't be told apart from the swing ending by itself. Clipline used to count that one. It no longer does, because the icon changed too soon after the press.
 - Ending W early in the open: press about 2s after W. Presses at 1.3s were too early.
 - W at rank 1–2, and Q pressed about 0.4s before its cooldown ends.

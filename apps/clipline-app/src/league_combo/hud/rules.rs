@@ -32,6 +32,9 @@ pub(super) enum Rule {
     Mega,
     DarkinBlade,
     MarkDash,
+    Boomerang,
+    Camouflage,
+    Swing,
     BuffDelay,
     FadeDelay,
     HealDelay,
@@ -50,7 +53,7 @@ impl Rule {
     /// `delay` is the time from the press to the visible cast.
     pub(super) fn starts_on_press(self, delay: f64) -> bool {
         match self {
-            Self::Standard | Self::DarkinBlade => true,
+            Self::Standard | Self::DarkinBlade | Self::Boomerang | Self::Camouflage => true,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
             // than 0.55s after one that waited for a dash or cooldown.
             Self::Queued | Self::MarkDash => delay <= 0.45,
@@ -75,6 +78,9 @@ impl Rule {
             Self::ShieldDelay => 3 * FPS,
             // Ahri's gold border trails the dark icon by up to 8 frames.
             Self::DarkActivation => FPS / 5,
+            Self::Boomerang | Self::Swing => 2,
+            // Akshan W shows its gold border up to 0.3s after the first flash.
+            Self::Camouflage => FPS * 3 / 5,
             Self::Delayed | Self::BuffDelay | Self::FadeDelay | Self::HealDelay | Self::MarkDash => FPS * 3 / 2,
             _ => 0,
         }
@@ -85,7 +91,7 @@ impl Rule {
             Self::LeeRecast if i == 2 => 0.65,
             Self::Windup | Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
-            Self::Buffered | Self::Queued | Self::MarkDash => 0.85,
+            Self::Buffered | Self::Queued | Self::MarkDash | Self::Camouflage => 0.85,
             Self::Aim => 3.0,
             Self::AutoCharge2 => 2.75,
             _ => 0.5,
@@ -140,6 +146,9 @@ fn parse(csv: &str) -> Result<Roster, String> {
                 || (*rule == Rule::Mega && (i == 3 || name != "gnar"))
                 || (*rule == Rule::DarkinBlade && (i != 0 || name != "aatrox"))
                 || (*rule == Rule::MarkDash && (i != 2 || name != "akali"))
+                || (*rule == Rule::Boomerang && (i != 0 || name != "akshan"))
+                || (*rule == Rule::Camouflage && (i != 1 || name != "akshan"))
+                || (*rule == Rule::Swing && (i != 2 || name != "akshan"))
             {
                 return Err(format!("Unsupported alternate artwork in {line}"));
             }
@@ -222,6 +231,8 @@ impl Profile {
             .map(|&r| match r {
                 Rule::LeeRecast => 4,
                 Rule::AutoCharge2 => 3,
+                Rule::Swing => 4,
+                Rule::Camouflage => 2,
                 _ => r.recast().map_or(1, |window| window.preroll),
             })
             .max()

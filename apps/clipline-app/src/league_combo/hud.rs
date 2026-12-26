@@ -26,6 +26,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
 mod rules;
 mod charge;
 mod mark;
+mod akshan;
 mod recast;
 mod flash;
 pub(crate) use rules::Profile;
@@ -467,6 +468,7 @@ pub(crate) struct Detector<'a> {
     t: Trackers,
     recasts: [recast::Stage; 4],
     mark: mark::MarkDash<'a>,
+    akshan: akshan::Akshan<'a>,
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
     latest: [Option<&'a LeagueInput>; SLOTS],
@@ -482,7 +484,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], latest: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
         }
     }
@@ -579,6 +581,9 @@ impl<'a> Detector<'a> {
             }
             let mark = if rule == Rule::MarkDash {
                 let Some(cast) = self.mark.observe(l, rgb, i, score, frame_time, &mut self.latest[i]) else { continue };
+                Some(cast)
+            } else if matches!(rule, Rule::Boomerang | Rule::Camouflage | Rule::Swing) {
+                let Some(cast) = self.akshan.observe(l, rgb, i, score, frame_time, self.latest[i]) else { continue };
                 Some(cast)
             } else { None };
             if mark.is_none() && rule.confirm_frames() > 0 {
