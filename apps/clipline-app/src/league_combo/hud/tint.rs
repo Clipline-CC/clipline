@@ -1,4 +1,4 @@
-//! Spells whose icon changes color while they are active, such as Kayn E.
+//! Spells whose icon changes color while they are active, such as Kayn E and Kha'Zix R.
 //! The cooldown only starts when they end.
 use super::{Layout, Taps, FPS};
 use clipline_events::LeagueInput;
@@ -6,6 +6,8 @@ use clipline_events::LeagueInput;
 /// Frames an icon must keep its color before it changes.
 const SETTLED: u8 = 6;
 const FLASH: u8 = (FPS * 3 / 4) as u8;
+/// Kha'Zix R changes by 19, and Kayn E by 33.
+const CHANGE: u32 = 15;
 /// Frames the new color must stay.
 pub(super) const HELD: usize = FPS / 10;
 /// Kayn's longest E, in frames.
@@ -15,7 +17,7 @@ const LONGEST: u16 = 8 * FPS as u16;
 enum State<'a> {
     #[default]
     Ready,
-    Changing { cast: Option<(&'a LeagueInput, f64)>, before: i32, frames: usize },
+    Changing { cast: Option<(&'a LeagueInput, f64)>, before: (i32, i32), frames: usize },
     Active(u16),
     Cooling,
 }
@@ -43,18 +45,18 @@ impl<'a> Tint<'a> {
         self.light = [self.light[1], self.light[2], light];
         self.recent = [self.recent[1], self.recent[2], shown];
         let settled = self.settled >= SETTLED;
-        self.settled = if score < 36 && shown[i].abs_diff(before[i]) < 20 { self.settled.saturating_add(1) } else { 0 };
+        self.settled = if score < 36 && shown[i].abs_diff(before[i]) < CHANGE { self.settled.saturating_add(1) } else { 0 };
         // Locks change every icon that isn't cooling down.
         let alone = (0..4).all(|j| j == i || shown[j].abs_diff(before[j]) <= 12);
         match &mut self.state {
-            State::Ready if settled && score < 36 && shown[i].abs_diff(before[i]) >= 20 && alone => {
-                let cast = super::tap_within(taps, now, 0.03..=0.4).map(|p| (p, now));
-                self.state = State::Changing { cast, before: before[i], frames: 0 };
+            State::Ready if settled && score < 36 && shown[i].abs_diff(before[i]) >= CHANGE && alone => {
+                let cast = super::tap_within(taps, now, 0.03..=0.25).map(|p| (p, now));
+                self.state = State::Changing { cast, before: (before[i], self.light[0]), frames: 0 };
             }
             State::Ready => {}
             State::Changing { cast, before, frames } => {
                 *frames += 1;
-                if shown[i].abs_diff(*before) < 15 || score >= 36 || cast.is_none() && self.flash > 0 { self.state = State::Ready; }
+                if shown[i].abs_diff(before.0) < CHANGE * 2 / 3 || light * 5 > before.1 * 6 || score >= 36 || cast.is_none() && self.flash > 0 { self.state = State::Ready; }
                 else if *frames >= HELD {
                     let cast = cast.take();
                     self.state = State::Active(0);
