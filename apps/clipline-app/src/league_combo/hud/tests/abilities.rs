@@ -93,7 +93,7 @@ fn flash_starts_on_the_first_timer_even_when_pixel_counts_fluctuate() {
     }
 }
 
-fn cooldown_flash(keys: &[LeagueInput], frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
+fn cooldown_flash(keys: &[LeagueInput], blue: usize, frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
     let mut ready = rail(57);
     paint_slot(&mut ready, 57, 0, BLUE, None);
     let mut first = ready.clone();
@@ -103,20 +103,27 @@ fn cooldown_flash(keys: &[LeagueInput], frames: usize, shared: bool, returns: bo
     paint_slot(&mut bright, 57, 2, pale, None);
     if shared { paint_slot(&mut bright, 57, 0, pale, None); }
     let after = if returns { &first } else { &ready };
-    let phases = [(12, &ready[..]), (1, &first), (frames, &bright), (6, after)];
+    let phases = [(12, &ready[..]), (blue, &first), (frames, &bright), (6, after)];
     run_phases(Profile::default(), 0, keys, &phases).casts
 }
 
 #[test]
 fn shared_flash_preserves_the_first_blue_frame_without_retriggering_q() {
     let keys = [press(0.1, E), press(0.3, E), press(0.35, Q)];
-    assert_eq!(cooldown_flash(&keys, 15, true, true), [press(0.2, E)]);
+    assert_eq!(cooldown_flash(&keys, 1, 15, true, true), [press(0.2, E)]);
+}
+
+#[test]
+fn a_tap_during_confirmation_cannot_reuse_the_returning_cooldown() {
+    let keys = [press(0.1, E), press(0.21, E)];
+    assert_eq!(cooldown_flash(&keys, 2, 27, true, true), [press(0.2, E)]);
+    assert!(cooldown_flash(&keys[1..], 2, 27, true, true).is_empty());
 }
 
 #[test]
 fn flash_cannot_borrow_a_later_press() {
     for t in [0.21, 0.35] {
-        assert!(cooldown_flash(&[press(t, E)], 15, true, true).is_empty());
+        assert!(cooldown_flash(&[press(t, E)], 1, 15, true, true).is_empty());
     }
 }
 
@@ -151,9 +158,9 @@ fn a_confirmed_flash_consumes_the_original_press_once() {
 #[test]
 fn flash_requires_another_bright_slot_and_a_prompt_return_to_blue() {
     let keys = [press(0.1, E)];
-    assert!(cooldown_flash(&keys, 15, true, false).is_empty());
-    assert!(cooldown_flash(&keys, 3, false, true).is_empty());
-    assert!(cooldown_flash(&keys, 30, true, true).is_empty());
+    assert!(cooldown_flash(&keys, 1, 15, true, false).is_empty());
+    assert!(cooldown_flash(&keys, 1, 3, false, true).is_empty());
+    assert!(cooldown_flash(&keys, 1, 30, true, true).is_empty());
 }
 
 #[test]
@@ -431,6 +438,27 @@ fn e_flash_and_flash_e_keep_their_press_order() {
     // An E that finished before the Flash does not move.
     let casts = run(&[press(0.1, E), press(0.5, F)], 0, &[(2, 20, 80), (5, 32, 80)]);
     assert_eq!(casts, [press(20.0 / 60.0, E), press(32.0 / 60.0, F)]);
+}
+
+#[test]
+fn a_tap_between_blue_frames_cannot_steal_a_pre_flash_cast() {
+    let keys = [press(11.80, Q), press(11.95, F), press(12.075, Q)];
+    let profile = Profile::default();
+    let ready = rail(57);
+    let mut flash = ready.clone();
+    paint_slot(&mut flash, 57, 5, BLUE, None);
+    let mut cast = flash.clone();
+    paint_slot(&mut cast, 57, 0, BLUE, None);
+    for block in [0, 1] {
+        let lead = ((12. - profile.seek(f64::from(block * BLOCK))) * FPS as f64) as usize;
+        let casts = run_phases(profile, block, &keys, &[(lead, &ready), (4, &flash), (12, &cast)]).casts;
+        if block == 0 {
+            assert_eq!(times(&casts), [719]);
+            assert_eq!(casts[0].action, Q);
+        } else {
+            assert_eq!(casts, [press(12., F)]);
+        }
+    }
 }
 
 #[test]
@@ -825,4 +853,202 @@ fn form_swap_requires_multiple_persistent_icon_changes() {
         run_phases(profile, 0, &keys, &[(12, &base), (5, &two)]).casts,
         [press(0.2, R)]
     );
+}
+
+fn icon(i: usize, color: [u8; 3], bright_columns: usize) -> Vec<u8> {
+    let mut rgb = rail(57);
+    paint_slot(&mut rgb, 57, i, color, None);
+    if bright_columns > 0 { paint_slot(&mut rgb, 57, i, [200, 190, 170], Some(bright_columns)); }
+    rgb
+}
+
+fn times(casts: &[LeagueInput]) -> Vec<i32> { casts.iter().map(|c| (c.t_s * FPS as f64).round() as i32).collect() }
+
+#[test]
+fn an_ultimate_behind_a_minute_timer_still_counts() {
+    let ready = icon(3, [152, 143, 68], 0);
+    let mut timer = icon(3, BLUE, 0);
+    let (x, y) = Layout::from_top(57).center(CENTERS[3].0, CENTERS[3].1);
+    let mut shade = |rows: std::ops::RangeInclusive<usize>, color: [u8; 3]| for row in rows {
+        timer[(row * WIDTH + x - 7) * 3..][..15 * 3].as_chunks_mut::<3>().0.fill(color);
+    };
+    // Blurry digits and the mana cost can leave only 39% clean blue.
+    shade(y - 7..=y - 4, [60, 100, 130]);
+    shade(y - 2..=y + 2, [60, 100, 130]);
+    for row in y - 7..=y + 7 { timer[(row * WIDTH + x - 7) * 3..][..3].fill(20); }
+    let keys = [press(0.1, R)];
+    let run = |rgb: &[u8]| run_phases(Profile::default(), 0, &keys, &[(12, &ready), (12, rgb)]).casts;
+    assert!(run(&timer).is_empty());
+    for row in y - 1..=y + 1 { for col in (x - 5..=x + 5).step_by(3) { timer[(row * WIDTH + col) * 3..][..3].fill(200); } }
+    assert_eq!(run(&timer), [press(0.2, R)]);
+}
+
+#[test]
+fn akshan_q_counts_the_throw_and_not_the_return() {
+    let (ready, blue, white, dark) = (icon(0, [94, 78, 60], 2), icon(0, BLUE, 0), icon(0, [180, 174, 150], 0), icon(0, [30, 30, 30], 0));
+    let akshan = Profile::champion("Akshan");
+    let keys = [press(0.1, Q), press(1.2, Q)];
+    // Blue can last one frame, or be missing entirely.
+    for lead in [&[(1, &blue[..]), (4, &white)][..], &[(5, &white)], &[(1, &blue), (4, &dark)]] {
+        let mut phases = vec![(24, &ready[..])];
+        phases.extend_from_slice(lead);
+        phases.extend([(40, &dark[..]), (60, &blue)]);
+        assert_eq!(times(&run_phases(akshan, 0, &keys, &phases).casts), [24]);
+    }
+    // Sometimes it goes dark without a flash. A lock dims W as well.
+    let mut locked = dark.clone();
+    paint_slot(&mut locked, 57, 1, [30, 30, 30], None);
+    assert_eq!(times(&run_phases(akshan, 0, &keys[..1], &[(27, &ready[..]), (40, &dark), (60, &blue)]).casts), [27]);
+    assert!(run_phases(akshan, 0, &keys[..1], &[(27, &ready[..]), (40, &locked), (30, &ready)]).casts.is_empty());
+    // Taps during the cast time do nothing. The first one threw it, before the Flash.
+    let mut flashed = [ready.clone(), white.clone(), dark.clone()];
+    for rgb in &mut flashed { paint_slot(rgb, 57, 5, BLUE, None); }
+    let spam = [press(0.1, Q), press(0.15, F), press(0.2, Q), press(0.28, Q), press(0.36, Q)];
+    for cast in [&flashed[1], &flashed[2]] {
+        let casts = run_phases(akshan, 0, &spam, &[(14, &ready[..]), (13, &flashed[0]), (30, cast)]).casts;
+        assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q, F]);
+    }
+    // The last blue leaves a half-dimmed icon that darkens before Q is ready.
+    let tail = icon(0, [40, 60, 72], 0);
+    assert!(run_phases(akshan, 0, &keys[..1], &[(27, &tail[..]), (6, &dark), (4, &white), (30, &ready)]).casts.is_empty());
+    // Going dark at any other time is something else.
+    assert!(run_phases(akshan, 0, &keys[..1], &[(12, &ready[..]), (40, &dark), (30, &ready)]).casts.is_empty());
+    // The swing locks Q, and a cooldown that ends flashes white.
+    assert!(run_phases(akshan, 0, &keys[..1], &[(12, &ready[..]), (30, &dark), (4, &white), (30, &ready)]).casts.is_empty());
+}
+
+#[test]
+fn akshan_q_keeps_its_place_before_flash() {
+    let (ready, white) = (icon(0, [94, 78, 60], 2), icon(0, [180, 174, 150], 0));
+    let (mut flashed, mut both) = (ready.clone(), white.clone());
+    for rgb in [&mut flashed, &mut both] { paint_slot(rgb, 57, 5, BLUE, None); }
+    let keys = [press(0.1, Q), press(0.2, F)];
+    let casts = run_phases(Profile::champion("Akshan"), 0, &keys, &[(16, &ready[..]), (8, &flashed), (8, &both)]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q, F]);
+}
+
+#[test]
+fn akshan_w_counts_the_cast_and_an_early_end_but_not_expiry() {
+    let (ready, blue, white) = (icon(1, [77, 73, 56], 2), icon(1, BLUE, 0), icon(1, [122, 136, 139], 0));
+    let mut hidden = ready.clone();
+    paint_border(&mut hidden, 57, 1, 4);
+    let akshan = Profile::champion("Akshan");
+    // Cast at 0.7s, usable again at 1.7s, over at 3s.
+    let phases = [(42, &ready[..]), (2, &blue), (8, &white), (128, &hidden), (30, &blue)];
+    assert_eq!(times(&run_phases(akshan, 0, &[press(0.1, W)], &phases).casts), [42]);
+    assert_eq!(times(&run_phases(akshan, 0, &[press(0.1, W), press(2.9, W)], &phases).casts), [42, 180]);
+    // Too early to end it, or so late that it ran out first.
+    for ignored in [1.4, 2.97] {
+        assert_eq!(times(&run_phases(akshan, 0, &[press(0.1, W), press(ignored, W)], &phases).casts), [42], "{ignored}");
+    }
+    // An attack can end it before the border shows.
+    let cut = [(42, &ready[..]), (3, &white), (30, &blue)];
+    assert_eq!(times(&run_phases(akshan, 0, &[press(0.1, W)], &cut).casts), [42]);
+    // Near terrain it can outlast the pre-roll of the next block.
+    let before = ((12.5 - akshan.seek(12.0)) * FPS as f64).round() as usize;
+    let casts = run_phases(akshan, 1, &[press(12.4, W)], &[(before, &hidden[..]), (30, &blue)]).casts;
+    assert_eq!(times(&casts), [750]);
+}
+
+/// Hook, swing, fresh swing cooldown and full cooldown icons for Akshan E.
+fn swing_icons() -> [Vec<u8>; 4] {
+    let mut full = icon(2, BLUE, 0);
+    paint_slot(&mut full, 57, 2, [60, 100, 130], Some(3));
+    [icon(2, [105, 88, 58], 0), icon(2, [101, 70, 30], 0), icon(2, BLUE, 0), full]
+}
+
+#[test]
+fn akshan_e_counts_hook_swing_and_jump() {
+    let [hook, swing, lock, full] = swing_icons();
+    let akshan = Profile::champion("Akshan");
+    let phases = [(12, &hook[..]), (42, &swing), (12, &lock), (24, &swing), (30, &full)];
+    let run = |keys: &[f64]| times(&run_phases(akshan, 0, &keys.iter().map(|&t| press(t, E)).collect::<Vec<_>>(), &phases).casts);
+    assert_eq!(run(&[0.1, 0.8, 1.4]), [12, 54, 90]);
+    // The hook icon can appear within four frames of the press.
+    assert_eq!(run(&[0.14, 0.8, 1.4]), [12, 54, 90]);
+    // A second tap right before the icon reacts must not hide the first.
+    assert_eq!(run(&[0.1, 0.8, 0.88, 1.4, 1.48]), [12, 54, 90]);
+    // The swing ended by itself, just before or without a jump.
+    for jump in [1.46, 1.52] { assert_eq!(run(&[0.1, 0.8, jump]), [12, 54], "{jump}"); }
+    assert_eq!(run(&[0.1, 0.8]), [12, 54]);
+    // A click started the swing.
+    assert_eq!(run(&[0.1, 1.4]), [12, 90]);
+}
+
+#[test]
+fn akshan_jump_at_unlock_needs_a_new_timer_and_a_press() {
+    let [hook, swing, lock, full] = swing_icons();
+    let akshan = Profile::champion("Akshan");
+    let keys = [press(0.1, E), press(0.8, E), press(1.4, E)];
+    for gap in [0, 1] {
+        let run = |keys: &[LeagueInput], end: &[u8]| {
+            let phases = [(12, &hook[..]), (42, &swing), (36 - gap, &lock), (gap, &swing), (30, end)];
+            times(&run_phases(akshan, 0, keys, &phases).casts)
+        };
+        assert_eq!(run(&keys, &full), [12, 54, 90]);
+        assert_eq!(run(&keys[..2], &full), [12, 54]);
+    }
+    let unchanged = [(12, &hook[..]), (42, &swing), (66, &lock)];
+    assert_eq!(times(&run_phases(akshan, 0, &keys, &unchanged).casts), [12, 54]);
+}
+
+#[test]
+fn akshan_hook_just_after_flash_belongs_to_the_previous_block_only() {
+    let [hook, swing, _, _] = swing_icons();
+    let akshan = Profile::champion("Akshan");
+    let keys = [press(11.85, E), press(11.95, F)];
+    let mut flashing = hook.clone();
+    let mut hooked = swing.clone();
+    for rgb in [&mut flashing, &mut hooked] { paint_slot(rgb, 57, 5, BLUE, None); }
+    for (block, expected) in [(0, E), (1, F)] {
+        let lead = ((12.0 - akshan.seek(f64::from(block * BLOCK))) * FPS as f64) as usize;
+        let phases = [(lead, &hook[..]), (3, &flashing), (2, &hooked)];
+        let casts = run_phases(akshan, block, &keys, &phases).casts;
+        assert_eq!(times(&casts), [719 + block as i32]);
+        assert_eq!(casts[0].action, expected);
+
+        // A later E belongs to this hook, not the tap before Flash.
+        let competing = [press(11.90, E), press(11.95, F), press(12.10, E)];
+        let phases = [(lead, &hook[..]), (12, &flashing), (2, &hooked)];
+        let casts = run_phases(akshan, block, &competing, &phases).casts;
+        if block == 0 {
+            assert!(casts.is_empty());
+        } else {
+            assert_eq!(casts, [press(12., F), press(12.20, E)]);
+        }
+    }
+}
+
+#[test]
+fn akshan_e_counts_a_swing_when_the_video_opens_on_the_hook() {
+    let [_, swing, lock, full] = swing_icons();
+    let akshan = Profile::champion("Akshan");
+    let run = |end: &[u8]| times(&run_phases(akshan, 0, &[press(0.4, E)], &[(30, &swing), (30, end)]).casts);
+    assert_eq!(run(&lock), [30]);
+    // Without a start time, the fainter cooldown of an unused hook isn't enough.
+    assert!(run(&full).is_empty());
+}
+
+#[test]
+fn akshan_e_ignores_a_missed_or_unused_hook() {
+    let [hook, swing, _, full] = swing_icons();
+    let akshan = Profile::champion("Akshan");
+    for (hooked, taps) in [(16, [0.3, 0.35]), (121, [2.0, 2.3])] {
+        let phases = [(12, &hook[..]), (hooked, &swing), (30, &full)];
+        let keys = [press(0.1, E), press(taps[0], E), press(taps[1], E)];
+        assert_eq!(times(&run_phases(akshan, 0, &keys, &phases).casts), [12], "{hooked}");
+    }
+}
+
+#[test]
+fn akshan_e_finds_the_swing_in_the_next_block() {
+    let [hook, swing, lock, _] = swing_icons();
+    let akshan = Profile::champion("Akshan");
+    let keys = [press(11.0, E), press(12.4, E)];
+    for (block, expected) in [(0, 11.1), (1, 12.5)] {
+        let before = ((11.1 - akshan.seek(f64::from(block * BLOCK))) * FPS as f64).round() as usize;
+        let casts = run_phases(akshan, block, &keys, &[(before, &hook[..]), (84, &swing), (12, &lock)]).casts;
+        assert_eq!(casts.len(), 1);
+        assert!((casts[0].t_s - expected).abs() < 1e-6);
+    }
 }

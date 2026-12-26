@@ -85,7 +85,7 @@ clip.strip("<work folder>/w.png", [[359.5, 4], [395, 3]]);  // contact sheets, t
 
 - `table()` reads Clipline's saved analysis of this recording, and fails if there is none. Don't move or rename the clip first, because the analysis is stored by its path.
 - Trace **every** press, not one per test. `blueNN` is the detector's cooldown score. Spells need 62 and two frames in a row.
-- Icons react about 0.08–0.1s after a key press. A change sooner than that, or before the press, was not caused by it.
+- Icons react 0.06–0.12s after a key press. A change sooner than that, or before the press, was not caused by it.
 - Compare a press against a run without it. If the effect ended at its usual time, the press did nothing.
 - Look at a strip of each state once. The trace can't tell a gold border or a swapped icon from a normal one.
 
@@ -98,7 +98,7 @@ Look for causes in the trace:
 | Blue for one frame, then white and dark | The cooldown starts later. Two blue frames are required. |
 | Blue more than 0.5s after the press | Cast time is longer than the `Standard` lookback. |
 | No blue, icon or border changes | A recast or active state. See the `Recast`, `Duration` and `DarkActivation` families. |
-| Steady blue with a score of 40–61 | Timer digits cover the blue. Probably affects other champions. |
+| Steady blue with a score of 30–61 | Timer digits cover the blue. Probably affects other champions. |
 | Blue with no press behind it | Expiry. Must not count as a cast. |
 
 ## 5. Report

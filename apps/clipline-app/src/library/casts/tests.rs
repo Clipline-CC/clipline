@@ -44,7 +44,8 @@ fn cached_half_of_pair_is_not_decoded_twice() {
     let clip = dir.path().join("game.mp4");
     std::fs::write(&clip, b"fixture").unwrap();
     let (cache, calls) = (AnalysisCache::default(), AtomicU64::new(0));
-    let pair = [Section { block: 31, inputs: &[] }, Section { block: 32, inputs: &[] }];
+    let scan = Scan::new(&clip, &[], Profile::default());
+    let pair = [scan.section(31), scan.section(32)];
     cache.resolve(&clip, &pair[1..], Profile::default(), |_| { calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis { calibrated: true, casts: vec![] }]) }).unwrap();
     let res = cache.resolve(&clip, &pair, Profile::default(), |m| { assert_eq!(m.len(), 1); calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis::default()]) }).unwrap();
     assert!(!res[0].calibrated && res[1].calibrated && calls.load(Ordering::SeqCst) == 2);
@@ -230,6 +231,24 @@ fn interrupted_decode_never_writes_a_checkpoint() {
         },
     ).unwrap();
     assert!(!complete && !saved.path.exists());
+}
+
+#[test]
+fn competing_hook_presses_reach_both_detectors_without_extending_the_scan() {
+    let keys = [press(E, 11.90), press(F, 11.95), press(E, 12.10), press(E, 15.)];
+    let scan = Scan::new(Path::new("game.mp4"), &keys, Profile::champion("Akshan"));
+    let first = scan.section(0);
+    assert_eq!(first.inputs, &keys[..3]);
+    assert_eq!(scan.section(1).inputs, &keys);
+    assert_eq!((first.limit, first.full), frame_limits(0., 12., &keys[..2], scan.profile));
+}
+
+#[test]
+fn akshan_hook_after_flash_has_time_to_confirm_in_the_previous_block() {
+    let keys = [press(E, 11.85), press(F, 11.95)];
+    let (limit, _) = frame_limits(0., 12., &keys, Profile::champion("Akshan"));
+    // Flash at 12.000 and the hook at 12.050; confirmation needs frame 724.
+    assert!(limit > 724);
 }
 
 #[test]
