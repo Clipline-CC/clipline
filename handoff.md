@@ -20,6 +20,13 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - Standalone bundles WebView2 159.0.4402.78, due for review January 24, 2027. The dev build on that runtime played the end of an H.264/Opus clip without drops, and the codec probe enabled H.264 and AV1. Playback was not checked in the packaged standalone app.
 - From now on, Dain's request for a new Nightly also covers approving `release-signing`. Stable still needs his own approval.
 
+## Checkpoint (2026-12-25) Akali combos
+
+- [Plan](docs/superpowers/plans/2026-12-25-akali-combos.md). Akali E uses the new `MarkDash` rule in `hud/mark.rs`. E1 is timed when the throw icon goes away, because a hit usually shows one blue frame and a miss turns blue about 0.6s later. A mark that expires as E is pressed no longer counts as a dash.
+- Q uses the new `Queued` rule: 0.85s for presses held behind a dash or cooldown, while a direct Q still sorts ahead of a later Flash. W reuses `DarkActivation`. R uses `Aim`, whose 3s window covers walking into range.
+- Summoner timers now need 20% blue instead of 25%, since a 5:00 Flash hid too much of the icon. That affects every champion, so detector version 5 offers **Update combos** on older clips.
+- Checked against two Practice Tool recordings at level 18: 74 of 74 casts (was 31, plus a phantom) and 19 of 19. The second includes E-Flash, E during R1 and a full combo. Not checked in a real match, at low levels, at other HUD scales, or on other champions' recordings.
+
 ## Checkpoint (2026-12-24) Ahri W and R, E-Flash order
 
 - Ahri W and R use the new `DarkActivation` rule. It times the cast when the icon goes dark and confirms it with the gold border. W's cooldown can't be used because it starts when all three flames hit or when they expire. R's full cooldown starts after the last dash or timeout.

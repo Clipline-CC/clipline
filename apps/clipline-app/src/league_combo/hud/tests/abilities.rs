@@ -688,6 +688,89 @@ fn aatrox_q_stages_follow_the_border_and_badge_through_a_ready_flash() {
     assert!(run_phases(Profile::default(), 0, &keys, &phases).casts.iter().all(|c| c.action == Q));
 }
 
+/// Ready throw, dimmed cast, ready dash and cooldown icons for Akali E.
+fn shuriken_icons() -> [Vec<u8>; 4] {
+    let icon = |color, highlight: Option<[u8; 3]>| {
+        let mut rgb = rail(57);
+        paint_slot(&mut rgb, 57, 2, color, None);
+        if let Some(c) = highlight { paint_slot(&mut rgb, 57, 2, c, Some(2)); }
+        rgb
+    };
+    [icon([72, 89, 78], None), icon([38, 41, 35], None), icon([78, 78, 58], Some([130; 3])), icon(BLUE, None)]
+}
+
+#[test]
+fn akali_e_counts_the_throw_and_the_dash_but_not_an_expiring_mark() {
+    let [ready, dim, dash, blue] = shuriken_icons();
+    // A hit may show one blue frame before the icon dims.
+    let lead = [(24, &ready[..]), (1, &blue), (20, &dim), (45, &dash), (12, &blue)];
+    let run = |keys: &[LeagueInput]| run_phases(Profile::champion("Akali"), 0, keys, &lead).casts;
+    // The cooldown starts at 1.5s.
+    assert_eq!(run(&[press(0.1, E), press(1.42, E)]), [press(0.4, E), press(1.5, E)]);
+    // A second tap right after the dash must not hide the first.
+    assert_eq!(run(&[press(0.1, E), press(1.42, E), press(1.51, E)]), [press(0.4, E), press(1.5, E)]);
+    for late in [0.95, 1.49, 1.51] {
+        assert_eq!(run(&[press(0.1, E), press(late, E)]), [press(0.4, E)], "{late}");
+    }
+}
+
+#[test]
+fn akali_e_miss_is_timed_at_the_throw_and_ignores_taps_in_flight() {
+    let [ready, dim, _, blue] = shuriken_icons();
+    let phases = [(24, &ready[..]), (36, &dim), (12, &blue)];
+    let keys = [press(0.1, E), press(0.8, E)];
+    assert_eq!(run_phases(Profile::champion("Akali"), 0, &keys, &phases).casts, [press(0.4, E)]);
+}
+
+#[test]
+fn akali_e_ignores_crowd_control_and_keeps_the_press_for_the_real_throw() {
+    let [ready, dim, dash, _] = shuriken_icons();
+    let stunned = [(24, &ready[..]), (12, &dim), (30, &ready)];
+    let akali = Profile::champion("Akali");
+    assert!(run_phases(akali, 0, &[press(0.3, E)], &stunned).casts.is_empty());
+    let mut thrown = stunned.to_vec();
+    thrown[1].0 = 4;
+    thrown[2].0 = 4;
+    thrown.extend([(20, &dim[..]), (10, &dash)]);
+    assert_eq!(run_phases(akali, 0, &[press(0.3, E)], &thrown).casts, [press(32. / 60., E)]);
+}
+
+#[test]
+fn akali_e_belongs_to_the_block_of_the_throw() {
+    let [ready, dim, dash, blue] = shuriken_icons();
+    let akali = Profile::champion("Akali");
+    let keys = [press(11.5, E), press(13.4, E)];
+    for (block, expected) in [(0, 11.8), (1, 13.5)] {
+        let before = ((11.8 - akali.seek(f64::from(block * BLOCK))) * FPS as f64).round() as usize;
+        let phases = [(before, &ready[..]), (36, &dim), (66, &dash), (6, &blue)];
+        let casts = run_phases(akali, block, &keys, &phases).casts;
+        assert_eq!(casts.len(), 1);
+        assert!((casts[0].t_s - expected).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn akali_can_queue_e_during_a_dash_and_walk_into_range_for_r() {
+    let [ready, dim, dash, blue] = shuriken_icons();
+    let akali = Profile::champion("Akali");
+    let phases = [(54, &ready[..]), (20, &dim), (45, &dash), (6, &blue)];
+    assert_eq!(run_phases(akali, 0, &[press(0.2, E)], &phases).casts, [press(0.9, E)]);
+    assert_eq!(run_scores(akali, 0, &[press(0.2, R)], &[(3, 150, 180)]), [press(2.5, R)]);
+}
+
+#[test]
+fn akali_q_waits_for_a_dash_and_stays_ahead_of_a_later_flash() {
+    let akali = Profile::champion("Akali");
+    assert_eq!(run_scores(akali, 0, &[press(0.2, Q)], &[(0, 54, 90)]), [press(0.9, Q)]);
+    // Flash during the cast time of a direct cast.
+    let keys = [press(0.2, Q), press(0.3, F)];
+    let casts = run_scores(akali, 0, &keys, &[(5, 21, 90), (0, 33, 90)]);
+    assert_eq!(casts, [press(0.35 - 1. / 60., Q), press(0.35, F)]);
+    // A queued press can fire after the Flash.
+    let casts = run_scores(akali, 0, &keys, &[(5, 21, 90), (0, 54, 90)]);
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [F, Q]);
+}
+
 #[test]
 fn delayed_slots_confirm_independently_and_keep_onset_order() {
     let profile = Profile([Standard, Delayed, Standard, Delayed]);
