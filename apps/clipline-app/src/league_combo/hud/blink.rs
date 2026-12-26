@@ -7,6 +7,8 @@ use clipline_events::LeagueInput;
 const SETTLED: u8 = 10;
 /// Frames from the ready icon to the flash.
 const RISE: u8 = 7;
+/// Longest blue before the flash, in frames.
+pub(super) const LEAD_IN: u8 = 4;
 /// Red, green and blue of an icon that isn't cooling down add up to more.
 const BRIGHT: i32 = 330;
 
@@ -17,7 +19,8 @@ pub(super) struct Blink {
     settled: u8,
     /// Frames since the icon last looked ready.
     since_ready: Option<u8>,
-    blue: bool,
+    /// Frames of blue in a row.
+    blue: u8,
 }
 
 impl Blink {
@@ -30,7 +33,8 @@ impl Blink {
         let steady = score < 28 && light >= BRIGHT && (light - before).abs() <= 12;
         self.settled = if steady { self.settled.saturating_add(1) } else { 0 };
         self.since_ready = if self.settled >= SETTLED { Some(0) } else { self.since_ready.map(|n| n.saturating_add(1)) };
-        let was_blue = std::mem::replace(&mut self.blue, score >= 36);
+        let was_blue = self.blue > 0;
+        self.blue = if score >= 36 { self.blue.saturating_add(1) } else { 0 };
         let flash = white * 10 >= area * 7 || was_blue && score < 28 && light >= BRIGHT;
         if !flash || self.settled >= SETTLED { return None; }
         // The flash after a cooldown comes from a dark icon.
@@ -38,4 +42,7 @@ impl Blink {
         // A second press can already be in.
         super::tap_within([previous, latest], now, 0.2..=0.55)
     }
+
+    /// The blue just appeared, so a white flash can still follow.
+    pub(super) fn undecided(&self) -> bool { (1..=LEAD_IN).contains(&self.blue) }
 }
