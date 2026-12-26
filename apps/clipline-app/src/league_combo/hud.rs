@@ -323,6 +323,9 @@ fn tap_within<'a>(taps: Taps<'a>, now: f64, age: std::ops::RangeInclusive<f64>) 
     taps.into_iter().flatten().find(|p| age.contains(&(now - p.t_s)))
 }
 
+/// Longest wait for a rising score to settle.
+const ONSET_FRAMES: u8 = 12;
+
 /// A rising score that may turn out to be a cooldown.
 #[derive(Clone, Copy)]
 struct Onset { frames: u8, full: u8, best: u8, lowest: u8 }
