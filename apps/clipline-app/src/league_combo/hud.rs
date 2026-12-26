@@ -32,6 +32,7 @@ mod rearm;
 mod channel;
 mod charges;
 mod lock;
+mod toggle;
 mod rappel;
 mod recast;
 mod flash;
@@ -467,7 +468,8 @@ struct Form {
 }
 
 impl Form {
-    fn observe(&mut self, l: Layout, rgb: &[u8]) -> bool {
+    /// How many ability icons just got new artwork.
+    fn observe(&mut self, l: Layout, rgb: &[u8]) -> usize {
         let mut swaps = 0;
         for (i, &(dx, dy)) in CENTERS[..4].iter().enumerate() {
             let (mut r, mut g, mut b) = (0, 0, 0);
@@ -485,7 +487,7 @@ impl Form {
             self.stable[i] = delta < 12;
             self.previous[i] = color;
         }
-        swaps >= 2
+        swaps
     }
 }
 
@@ -568,6 +570,7 @@ pub(crate) struct Detector<'a> {
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
     burst: [bool; 4],
+    toggles: [toggle::Toggle<'a>; 4],
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
     /// The newest press when a possible cooldown first showed.
@@ -587,7 +590,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -650,7 +653,7 @@ impl<'a> Detector<'a> {
             }
         }
         self.collect_inputs(frame_time);
-        let swap = self.profile.0.contains(&Rule::Transformation) && self.t.form.observe(l, rgb);
+        let swaps = if self.profile.0.iter().any(|r| matches!(r, Rule::Transformation | Rule::Toggle)) { self.t.form.observe(l, rgb) } else { 0 };
         let weapon = if l.weapons { self.weapons.observe(l, rgb, frame_time) } else { None };
         if self.weapons.hides_cooldown() { self.t.signals[0] = Signal::default(); }
         let channels = if self.profile.0.iter().any(|r| r.dims()) {
@@ -698,6 +701,12 @@ impl<'a> Detector<'a> {
                 if !burst || std::mem::replace(&mut self.burst[i], burst) { self.burst[i] = burst; continue; }
                 let Some(press) = tap_within(self.taps(i), frame_time, 0.03..=rule.lookback(i)) else { continue };
                 Some((press, frame_time))
+            } else if rule == Rule::Toggle {
+                // Switching Heimerdinger R on can skip the dim icon, but it changes the others.
+                let cast = self.toggles[i].observe(l, rgb, i, frame_time, self.taps(i));
+                let cast = cast.or_else(|| tap_within(self.taps(i), time, 0.02..=0.35).filter(|_| swaps > 0).map(|p| (p, time)));
+                let Some(cast) = cast else { continue };
+                Some(cast)
             } else if rule == Rule::MarkDash {
                 let Some(cast) = self.mark.observe(l, rgb, i, score, frame_time, &mut self.latest[i]) else { continue };
                 Some(cast)
@@ -718,7 +727,7 @@ impl<'a> Detector<'a> {
             } else if rule == Rule::Charges {
                 self.charges[i].observe(l, rgb, i, score, frame_time, self.taps(i))
             } else if rule.rearms() {
-                let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, rule.lookback(i), self.taps(i));
+                let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, tap_within(self.taps(i), frame_time, 0.03..=rule.lookback(i)));
                 if let Some((press, _)) = cast {
                     self.claim(i, press);
                     // A second cast's cooldown can start on this very frame.
@@ -727,7 +736,7 @@ impl<'a> Detector<'a> {
                 }
                 cast
             } else { None };
-            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Channel | Rule::Mist | Rule::Rappel | Rule::Burst) = (mark, rule) { self.claim(i, press); }
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Channel | Rule::Mist | Rule::Rappel | Rule::Burst | Rule::Toggle) = (mark, rule) { self.claim(i, press); }
             if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Charges | Rule::Rappel) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
@@ -765,7 +774,16 @@ impl<'a> Detector<'a> {
                 let Some(inp) = prior.or_else(|| self.latest[i].take()) else { continue };
                 (inp, a, p)
             } else {
-                let activated = if rule == Rule::Transformation { swap } else { self.t.signals[i].edge(i, score) };
+                // A spell that waited can finish its lock within a frame or two. The
+                // flash of the finished cooldown then follows the blue at once.
+                let finished = score < 36 && self.t.signals[i].onset.is_some_and(|o| o.best >= 60) && {
+                    let (_, white, area) = l.icon_color(rgb, i);
+                    white * 5 >= area * 3
+                };
+                let shown = self.t.signals[i].onset.map_or(0, |o| o.frames);
+                let settled = self.t.signals[i].edge(i, score);
+                if finished { self.t.signals[i].held = shown + 1; }
+                let activated = if rule == Rule::Transformation { swaps >= 2 } else { settled || finished };
                 if self.t.signals[i].begins() {
                     // Anivia Q also ends by itself. A press just before that was too late.
                     self.onset_input[i] = if rule.rearms() { tap_within(self.taps(i), frame_time, 0.05..=0.5) }

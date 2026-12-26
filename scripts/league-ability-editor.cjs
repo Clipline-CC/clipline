@@ -24,6 +24,7 @@ function editor(source, cards) {
     Charges: ["Charges", "Using a charge only changes the number in the icon corner, like Bard W. The last charge starts a normal cooldown."],
     Mist: ["Mist", "A gold border with a short lock, then a second cast that dims the icon until the effect ends. Gwen W."],
     Burst: ["Burst", "A bright yellow burst covers the icon on every cast, including repeated ones, like Gwen R."],
+    Toggle: ["Toggle", "The icon dims for a moment each time the spell is switched on or off, like Heimerdinger R. The full cooldown is not a cast."],
     Rappel: ["Rappel", "The other icons and both summoner spells dim while she hangs in the air. The cooldown only starts when she lands. Elise E."],
     Recast: ["Recast · 5s", "Gold border, then a second press and cooldown before the five-second window ends."],
     Recast3: ["Recast · 3s", "Same gold border sequence with a three-second window."],
