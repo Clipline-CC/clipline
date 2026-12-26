@@ -33,13 +33,15 @@ impl<'a> Channel<'a> {
                 continue;
             }
             let light = color.iter().sum::<i32>();
-            if icon.dim > 0 && light * 4 <= icon.dim_light * 5 {
+            // A finished cooldown's flash can fade as fast as an icon dims, which
+            // leaves a ready icon marked as dim.
+            let settled = icon.ready >= SETTLED || icon.dim > HELD && !icon.active;
+            if settled && light * 10 <= icon.recent[0] * 7 {
+                icon.press = super::tap_within(taps[i], now, 0.02..=0.35).map(|p| (p, now));
+                (icon.ready, icon.dim, icon.dim_light) = (0, 1, light);
+            } else if icon.dim > 0 && light * 4 <= icon.dim_light * 5 {
                 icon.dim = icon.dim.saturating_add(1);
                 icon.dim_light = icon.dim_light.min(light);
-            } else if icon.dim == 0 && icon.ready >= SETTLED && light * 10 <= icon.recent[0] * 7 {
-                // The flash of a finished cooldown fades more slowly than this.
-                icon.press = super::tap_within(taps[i], now, 0.04..=0.35).map(|p| (p, now));
-                (icon.ready, icon.dim, icon.dim_light) = (0, 1, light);
             } else {
                 icon.ready = icon.ready.saturating_add(1);
                 (icon.dim, icon.press, icon.active) = (0, None, false);
@@ -51,7 +53,7 @@ impl<'a> Channel<'a> {
         std::array::from_fn(|i| {
             let icon = &mut self.0[i];
             if rules[i] != Rule::Channel || icon.dim != HELD || !alone { return None; }
-            icon.active = true;
+            icon.active = icon.press.is_some();
             icon.press.take()
         })
     }
