@@ -12,6 +12,29 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2026-12-26) Retry failed recorder starts
+
+- [Plan](docs/superpowers/plans/2026-12-26-recorder-start-retry.md). A recorder that ends before it recorded anything now starts again after 1, 2, 4, 8, 15 and 30 seconds, as long as the same game is active and should be recorded. Before, one failed start left the whole match unrecorded. If all six retries fail, a notification says so.
+- The error is held back while retries are left. It goes to the log as `recorder_error`, followed by `recorder_start_retry` or `recorder_start_abandoned`.
+- A start counts as successful once the first video segment exists. While a retry is pending the app shows as waiting, so Stop cancels it. A full session started by hand stays a full session.
+- `plan_after_failed_start` in `app/runtime.rs` decides, and `resume_after_failed_restart` does the restart. A new game, changed settings, Stop, quitting or a full library cancels the retry. Errors after recording has started are not retried.
+- The first failure was `capture init failed: The parameter is incorrect. (0x80070057)`, a second after League opened in exclusive fullscreen. The cause is unknown.
+
+## Checkpoint (2026-12-25) Nightly 1.1.10 published
+
+- [Nightly 1.1.10](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 09:24 UTC. It adds Aatrox Q stages, Ahri W and R detection and E-Flash order (#432), plus faster clip posters and audio previews (#431). Stable remains at 1.1.2.
+- At publication, `nightly-v1.1.10` and `nightly` both pointed to `1366c7230d3372014013ea96bdc25a1518e63742` (#433). GitHub reported a tag creation rule bypass on the normal version tag push.
+- [Run 51758102657](https://github.com/Clipline-CC/clipline/actions/runs/51758102657) passed after Dain approved signing. All three installation checks passed and the published release has ten assets. A separate download confirmed the publisher, timestamp, version and updater URL of each installer, and that each manifest carries its installer's signature.
+- Standalone bundles WebView2 159.0.4402.78, due for review January 24, 2027. The dev build on that runtime played the end of an H.264/Opus clip without drops, and the codec probe enabled H.264 and AV1. Playback was not checked in the packaged standalone app.
+- From now on, Dain's request for a new Nightly also covers approving `release-signing`. Stable still needs his own approval.
+
+## Checkpoint (2026-12-25) Akali combos
+
+- [Plan](docs/superpowers/plans/2026-12-25-akali-combos.md). Akali E uses the new `MarkDash` rule in `hud/mark.rs`. E1 is timed when the throw icon goes away, because a hit usually shows one blue frame and a miss turns blue about 0.6s later. A mark that expires as E is pressed no longer counts as a dash.
+- Q uses the new `Queued` rule: 0.85s for presses held behind a dash or cooldown, while a direct Q still sorts ahead of a later Flash. W reuses `DarkActivation`. R uses `Aim`, whose 3s window covers walking into range.
+- Summoner timers now need 20% blue instead of 25%, since a 5:00 Flash hid too much of the icon. That affects every champion, so detector version 5 offers **Update combos** on older clips.
+- Checked against two Practice Tool recordings at level 18: 74 of 74 casts (was 31, plus a phantom) and 19 of 19. The second includes E-Flash, E during R1 and a full combo. Not checked in a real match, at low levels, at other HUD scales, or on other champions' recordings.
+
 ## Checkpoint (2026-12-24) Ahri W and R, E-Flash order
 
 - Ahri W and R use the new `DarkActivation` rule. It times the cast when the icon goes dark and confirms it with the gold border. W's cooldown can't be used because it starts when all three flames hit or when they expire. R's full cooldown starts after the last dash or timeout.
