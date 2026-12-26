@@ -1,6 +1,7 @@
 //! Spells with only a short lock between casts, which fades as soon as it starts.
 //! Karthus Q's icon turns dark gray, or darker if it's still gray, and E's turns blue.
 //! Also for a cooldown that can start partly done, such as Kindred Q.
+//! Nami R's blue icon looks like a cooldown to the normal detector, but it gets darker too.
 use super::{Layout, Taps, FPS};
 use clipline_events::LeagueInput;
 
@@ -41,7 +42,8 @@ impl Drop {
         let [light, was] = [color, before].map(|c| c.iter().sum::<i32>());
         let shortened = light < 200 && light * 10 <= was * 7 && color[2] >= color[0] + 15;
         if self.hidden > 0 || self.locked > wait || !dropped && !shortened { return None; }
-        let press = super::tap_within(taps, now, 0.03..=0.6)?;
+        // Nami R has a cast time.
+        let press = super::tap_within(taps, now, 0.03..=if i == 3 { 0.85 } else { 0.6 })?;
         self.locked = LOCKED + FLICKER;
         Some(press)
     }
