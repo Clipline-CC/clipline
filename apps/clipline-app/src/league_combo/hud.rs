@@ -29,6 +29,7 @@ mod mark;
 mod weapons;
 mod akshan;
 mod rearm;
+mod channel;
 mod recast;
 mod flash;
 pub(crate) use rules::Profile;
@@ -526,6 +527,7 @@ pub(crate) struct Detector<'a> {
     akshan: akshan::Akshan<'a>,
     weapons: weapons::Weapons<'a>,
     rearm: [rearm::Rearm<'a>; 4],
+    channel: channel::Channel<'a>,
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
     /// The newest press when a possible cooldown first showed.
@@ -543,7 +545,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
         }
     }
@@ -607,6 +609,9 @@ impl<'a> Detector<'a> {
         let swap = self.profile.0.contains(&Rule::Transformation) && self.t.form.observe(l, rgb);
         let weapon = if l.weapons { self.weapons.observe(l, rgb, frame_time) } else { None };
         if self.weapons.hides_cooldown() { self.t.signals[0] = Signal::default(); }
+        let channels = if self.profile.0.contains(&Rule::Channel) {
+            self.channel.observe(l, rgb, &scores, self.profile.0, frame_time, &mut self.latest)
+        } else { [None; 4] };
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] { continue; }
             let rule = self.profile.rule(i);
@@ -653,10 +658,13 @@ impl<'a> Detector<'a> {
                 Some(cast)
             } else if rule == Rule::WeaponShot {
                 self.weapons.onslaught(l, rgb, score, frame_time, &mut self.latest[i])
+            } else if rule == Rule::Channel {
+                if self.channel.active(i) { self.t.signals[i] = Signal::default(); }
+                channels[i]
             } else if rule == Rule::Rearm {
                 self.rearm[i].observe(l, rgb, i, score, frame_time, &mut self.latest[i])
             } else { None };
-            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::WeaponShot) && rule.confirm_frames() > 0 {
+            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::WeaponShot | Rule::Channel) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {

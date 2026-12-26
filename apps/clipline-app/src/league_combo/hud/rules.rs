@@ -21,6 +21,7 @@ pub(super) enum Rule {
     Transformation,
     DarkActivation,
     Rearm,
+    Channel,
     Release3,
     Release4,
     Release4250ms,
@@ -56,7 +57,7 @@ impl Rule {
     /// `delay` is the time from the press to the visible cast.
     pub(super) fn starts_on_press(self, delay: f64) -> bool {
         match self {
-            Self::Standard | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm => true,
+            Self::Standard | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::Channel => true,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
             // than 0.55s after one that waited for a dash or cooldown.
             Self::Queued | Self::MarkDash => delay <= 0.45,
@@ -85,6 +86,7 @@ impl Rule {
             // Akshan W shows its gold border up to 0.3s after the first flash.
             Self::Camouflage | Self::Rearm => FPS * 3 / 5,
             Self::WeaponSwap => 6,
+            Self::Channel => super::channel::HELD as usize,
             Self::WeaponShot => super::weapons::ONSLAUGHT,
             Self::Delayed | Self::BuffDelay | Self::FadeDelay | Self::HealDelay | Self::MarkDash => FPS * 3 / 2,
             _ => 0,

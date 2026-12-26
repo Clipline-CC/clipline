@@ -918,6 +918,38 @@ fn aphelios_counts_weapon_swaps_and_each_kind_of_q() {
     assert!(Layout::find_weapons(&rail(57)).is_none());
 }
 
+#[test]
+fn aurelion_sol_q_and_e_count_when_they_dim_alone() {
+    let sol = Profile::champion("AurelionSol");
+    // All four icons, with the listed slots dimmed.
+    let frame = |dim: &[usize]| {
+        let mut rgb = rail(57);
+        for i in 0..4 { paint_slot(&mut rgb, 57, i, if dim.contains(&i) { [61, 69, 67] } else { [103, 141, 156] }, None); }
+        rgb
+    };
+    let (ready, q, e, both, all) = (frame(&[]), frame(&[0]), frame(&[2]), frame(&[0, 2]), frame(&[0, 1, 2, 3]));
+    let mut cooling = ready.clone();
+    paint_slot(&mut cooling, 57, 0, BLUE, None);
+    let run = |keys: &[LeagueInput], phases: &[(usize, &[u8])]| run_phases(sol, 0, keys, phases).casts;
+    // Letting go of the beam starts the cooldown, which isn't another cast.
+    let keys = [press(0.1, Q), press(1.2, Q)];
+    assert_eq!(run(&keys, &[(12, &ready), (66, &q), (30, &cooling)]), [press(0.2, Q)]);
+    assert_eq!(run(&keys, &[(12, &ready), (54, &q), (12, &ready), (30, &q)]), [press(0.2, Q), press(1.3, Q)]);
+    // The beam can start while the black hole is still out.
+    assert_eq!(run(&[press(0.1, E), press(0.6, Q)], &[(12, &ready), (30, &e), (30, &both)]), [press(0.2, E), press(0.7, Q)]);
+    // Crowd control dims everything, and a cast time doesn't last as long.
+    assert!(run(&keys[..1], &[(12, &ready), (60, &all), (30, &ready)]).is_empty());
+    assert!(run(&keys[..1], &[(12, &ready), (10, &q), (30, &ready)]).is_empty());
+    // The flash of a finished cooldown doesn't count as its normal brightness.
+    let fade: Vec<_> = (0..10).map(|n| { let mut f = ready.clone(); paint_slot(&mut f, 57, 0, [190 - 8 * n, 195 - 5 * n, 190 - 3 * n], None); f }).collect();
+    let mut phases = vec![(20, &cooling[..])];
+    phases.extend(fade.iter().map(|f| (1, &f[..])));
+    phases.extend([(15, &ready[..]), (30, &q)]);
+    assert_eq!(run(&[press(0.65, Q)], &phases), [press(0.75, Q)]);
+    // Without a press it isn't a cast.
+    assert!(run(&[press(0.9, Q)], &[(12, &ready), (60, &q), (30, &ready)]).is_empty());
+}
+
 /// Paints an icon from a sketch: `#` blue, `o` digit, `.` neither.
 fn sketch(i: usize, rows: [&str; 15]) -> Vec<u8> {
     let mut rgb = rail(57);

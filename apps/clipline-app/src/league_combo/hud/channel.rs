@@ -1,0 +1,63 @@
+//! Spells whose icon goes dim while they are active, such as Aurelion Sol Q.
+//! The cooldown only starts when they end, if it shows at all.
+use super::{Layout, Rule, FPS};
+use clipline_events::LeagueInput;
+
+/// Frames an icon must look ready before it dims.
+const SETTLED: u8 = 6;
+/// Frames it must stay dim. A cast time dims some icons for less.
+pub(super) const HELD: u16 = FPS as u16 / 5;
+
+#[derive(Default)]
+struct Icon<'a> {
+    /// Brightness of the last three frames.
+    recent: [i32; 3],
+    ready: u8,
+    dim: u16,
+    dim_light: i32,
+    press: Option<(&'a LeagueInput, f64)>,
+    active: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Channel<'a>([Icon<'a>; 4]);
+
+impl<'a> Channel<'a> {
+    /// Returns a confirmed cast for each slot that uses the rule.
+    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], scores: &[u8], rules: [Rule; 4], now: f64, latest: &mut [Option<&'a LeagueInput>]) -> [Option<(&'a LeagueInput, f64)>; 4] {
+        for (i, icon) in self.0.iter_mut().enumerate() {
+            let (color, white, area) = l.icon_color(rgb, i);
+            if white * 10 >= area * 7 { continue; }
+            if scores[i] >= 28 {
+                (icon.ready, icon.dim, icon.press) = (0, 0, None);
+                continue;
+            }
+            let light = color.iter().sum::<i32>();
+            if icon.dim > 0 && light * 4 <= icon.dim_light * 5 {
+                icon.dim = icon.dim.saturating_add(1);
+                icon.dim_light = icon.dim_light.min(light);
+            } else if icon.dim == 0 && icon.ready >= SETTLED && light * 10 <= icon.recent[0] * 7 {
+                // The flash of a finished cooldown fades more slowly than this.
+                icon.press = latest[i].filter(|p| (0.04..=0.35).contains(&(now - p.t_s))).map(|p| (p, now));
+                (icon.ready, icon.dim, icon.dim_light) = (0, 1, light);
+            } else {
+                icon.ready = icon.ready.saturating_add(1);
+                (icon.dim, icon.press, icon.active) = (0, None, false);
+            }
+            icon.recent = [icon.recent[1], icon.recent[2], light];
+        }
+        // Crowd control and other casts dim several icons at once.
+        let alone = self.0.iter().filter(|icon| (HELD - 3..=HELD + 3).contains(&icon.dim)).count() == 1;
+        std::array::from_fn(|i| {
+            let icon = &mut self.0[i];
+            if rules[i] != Rule::Channel || icon.dim != HELD || !alone { return None; }
+            icon.active = true;
+            let cast = icon.press.take()?;
+            latest[i].take_if(|p| *p == cast.0);
+            Some(cast)
+        })
+    }
+
+    /// The cooldown at the end isn't another cast.
+    pub(super) fn active(&self, i: usize) -> bool { self.0[i].active }
+}
