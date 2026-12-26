@@ -59,6 +59,8 @@ impl<'a> Key<'a> {
 #[derive(Default)]
 struct Boomerang<'a> {
     key: Key<'a>,
+    /// The last few taps. Those made during the cast time do nothing.
+    taps: [Option<&'a LeagueInput>; 4],
     ready: u8,
     pending: Cast<'a>,
     thrown: Option<f64>,
@@ -67,6 +69,10 @@ struct Boomerang<'a> {
 impl<'a> Boomerang<'a> {
     fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, latest: Option<&'a LeagueInput>) -> Cast<'a> {
         self.key.update(now, latest);
+        if latest.is_some() && latest != self.taps[3] {
+            self.taps.rotate_left(1);
+            self.taps[3] = latest;
+        }
         let changed = score >= 36 || l.white_flash(rgb, i);
         let dark = !changed && l.dark_percent(rgb, i) >= 40;
         // The end of a cooldown is neither blue nor dark, but not yet warm either.
@@ -81,10 +87,14 @@ impl<'a> Boomerang<'a> {
         }
         // A quick catch can start the cooldown while the flash still fades.
         if !ready && settled && self.thrown.is_none_or(|at| now - at >= 1.0) {
-            // E, R and crowd control darken W too.
-            self.pending = self.key.within(now, Rule::Boomerang.lookback(i))
-                .filter(|p| changed || (THROW_DELAY.contains(&(now - p.t_s)) && l.dark_percent(rgb, 1) < 40))
-                .map(|p| (p, now));
+            let thrown = self.taps.into_iter().flatten().find(|p| THROW_DELAY.contains(&(now - p.t_s)));
+            let press = if changed {
+                thrown.or_else(|| self.key.within(now, Rule::Boomerang.lookback(i)))
+            } else {
+                // E, R and crowd control darken W too.
+                thrown.filter(|_| l.dark_percent(rgb, 1) < 40)
+            };
+            self.pending = press.map(|p| (p, now));
         }
         None
     }
@@ -144,10 +154,13 @@ impl<'a> Camouflage<'a> {
 
 #[derive(Clone, Copy, Default)]
 enum Stage {
+    /// Nothing seen yet. The video can open on a hook.
     #[default]
+    Unknown,
     Spent,
     Ready,
-    Hooked(f64),
+    /// When the hook was fired, if that was seen.
+    Hooked(Option<f64>),
     Swinging(f64),
 }
 
@@ -176,7 +189,7 @@ impl<'a> Swing<'a> {
         if self.hook >= SETTLED { self.stage = Stage::Ready; }
 
         let fresh = self.clear >= 2;
-        self.clear = if score < 36 { self.clear.saturating_add(1) } else { 0 };
+        self.clear = if score < COOLING { self.clear.saturating_add(1) } else { 0 };
         if score < COOLING { self.cooling = 0; }
         else if self.cooling > 0 || fresh {
             self.cooling = self.cooling.saturating_add(1);
@@ -187,7 +200,7 @@ impl<'a> Swing<'a> {
         match self.stage {
             Stage::Ready => {
                 if self.swing != 2 { return None; }
-                self.stage = Stage::Hooked(onset);
+                self.stage = Stage::Hooked(Some(onset));
                 self.key.before(onset, Rule::Swing.lookback(i)).map(|p| (p, onset))
             }
             Stage::Hooked(at) => {
@@ -195,15 +208,19 @@ impl<'a> Swing<'a> {
                 // A hook that finds no terrain returns within 0.4s, and an unused
                 // one expires after 2s. Neither hides the mana cost, so less of the
                 // icon turns blue than after a swing.
-                let swung = self.peak.max(score) >= 88 || (0.5..1.95).contains(&(onset - at));
+                let swung = self.peak.max(score) >= 88 || at.is_some_and(|at| (0.5..1.95).contains(&(onset - at)));
                 self.stage = if swung { Stage::Swinging(onset) } else { Stage::Spent };
-                self.press.take().filter(|p| swung && p.t_s > at).map(|p| (p, onset))
+                self.press.take().filter(|p| swung && at.is_none_or(|at| p.t_s > at)).map(|p| (p, onset))
             }
             Stage::Swinging(at) => {
                 if self.cooling != 2 { return None; }
                 self.stage = Stage::Spent;
                 // The jump unlocks half a second into the swing.
                 self.press.take().filter(|p| p.t_s >= at + 0.4).map(|p| (p, onset))
+            }
+            Stage::Unknown => {
+                if self.swing >= SETTLED { self.stage = Stage::Hooked(None); }
+                None
             }
             Stage::Spent => None,
         }
