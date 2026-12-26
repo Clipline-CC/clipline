@@ -16,6 +16,7 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 
 - [Plan](docs/superpowers/plans/2026-12-26-recorder-start-retry.md). A recorder that ends before it recorded anything now starts again after 1, 2, 4, 8, 15 and 30 seconds, as long as the same game is active and should be recorded. Before, one failed start left the whole match unrecorded. If all six retries fail, a notification says so.
 - The error is held back while retries are left. It goes to the log as `recorder_error`, followed by `recorder_start_retry` or `recorder_start_abandoned`.
+- A start counts as successful once the first video segment exists. While a retry is pending the app shows as waiting, so Stop cancels it. A full session started by hand stays a full session.
 - `plan_after_failed_start` in `app/runtime.rs` decides, and `resume_after_failed_restart` does the restart. A new game, changed settings, Stop, quitting or a full library cancels the retry. Errors after recording has started are not retried.
 - The first failure was `capture init failed: The parameter is incorrect. (0x80070057)`, a second after League opened in exclusive fullscreen. The cause is unknown.
 

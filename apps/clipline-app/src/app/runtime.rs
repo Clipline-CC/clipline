@@ -140,6 +140,8 @@ pub(crate) struct RuntimeInner {
     pub(crate) recording_generation: u64,
     /// Recorders in a row that failed to start for the active game.
     pub(crate) failed_starts: usize,
+    /// The recorder that ended last was asked for a full session by hand.
+    pub(crate) ended_manual_session: bool,
     pub(crate) recording_desired: bool,
     pub(crate) manual_full_session_desired: bool,
     pub(crate) settings: AppSettings,
@@ -229,6 +231,7 @@ impl RuntimeState {
             settings_restart_pending: false,
             recording_generation: 0,
             failed_starts: 0,
+            ended_manual_session: false,
             recording_desired: false,
             manual_full_session_desired: false,
             settings,
@@ -400,9 +403,7 @@ impl RuntimeState {
         if inner.recording_generation != generation || inner.tx.is_none() {
             return false;
         }
-        if recording {
-            inner.failed_starts = 0;
-        } else {
+        if !recording {
             // A matching stop is one nobody asked for. A game's recorder ends
             // when its window closes, often before the detector's next tick;
             // the detector owns the game lifecycle, so keep the intent armed
@@ -410,7 +411,7 @@ impl RuntimeState {
             let game_bound = inner.active_game.is_some();
             inner.tx = None;
             if inner.quota_blocked.is_none() {
-                inner.manual_full_session_desired = false;
+                inner.ended_manual_session = std::mem::take(&mut inner.manual_full_session_desired);
                 if !game_bound {
                     inner.recording_desired = false;
                 }
@@ -444,15 +445,18 @@ impl RuntimeState {
             || !inner.recording_desired
             || inner.quota_blocked.is_some()
             || inner.active_game.is_none()
-            || !automatic_start_allowed(&inner, &inner.settings)
+            || !(inner.ended_manual_session || automatic_start_allowed(&inner, &inner.settings))
         {
             return FailedStart::Ignore;
         }
         let attempt = inner.failed_starts;
         inner.failed_starts += 1;
-        START_RETRY_DELAYS
-            .get(attempt)
-            .map_or(FailedStart::GiveUp, |&delay| FailedStart::Retry { delay, generation })
+        let Some(&delay) = START_RETRY_DELAYS.get(attempt) else {
+            return FailedStart::GiveUp;
+        };
+        // Otherwise a retry could record only the replay buffer.
+        inner.manual_full_session_desired = inner.ended_manual_session;
+        FailedStart::Retry { delay, generation }
     }
 
     /// Start again after a failed start, unless something else changed meanwhile.
@@ -548,6 +552,10 @@ impl RuntimeState {
                 });
                 if *recording {
                     inner.recent_recorder_error = false;
+                }
+                // Capture can open and still fail on its first frame.
+                if *segments > 0 {
+                    inner.failed_starts = 0;
                 }
             }
             Event::Saved {
@@ -1273,8 +1281,16 @@ mod tests {
             _ => false,
         };
         assert!(same_delay(fail_start(&state)));
+        let recording = |segments| Event::Status {
+            recording: true, waiting_for_game: false, segments, buffered_s: 0.0, buffered_mb: 0.0,
+            full_session: false, encoder: String::new(), capture_backend: String::new(), combo: None,
+        };
+        // Capture opened but never produced any video.
         let generation = start_again(&state);
-        assert!(state.accept_service_status(generation, true));
+        assert!(state.observe_runtime_event(generation, &recording(0)));
+        assert!(!same_delay(fail_start(&state)));
+        let generation = start_again(&state);
+        assert!(state.observe_runtime_event(generation, &recording(1)));
         assert!(same_delay(fail_start(&state)));
 
         let next = super::super::detected_built_in_game(crate::game_identity::LEAGUE_OF_LEGENDS_ID, "League", 42);
@@ -1300,6 +1316,33 @@ mod tests {
             change(&mut state.0.lock().unwrap());
             assert_eq!(state.plan_after_failed_start(generation), FailedStart::Ignore, "{name}");
         }
+    }
+
+    #[test]
+    fn a_retry_keeps_a_full_session_the_user_asked_for() {
+        let state = recording_a_game();
+        state.0.lock().unwrap().manual_full_session_desired = true;
+        assert!(matches!(fail_start(&state), FailedStart::Retry { .. }));
+        let mut inner = state.0.lock().unwrap();
+        let restart = RuntimeState::prepare_service_restart(&mut inner).unwrap();
+        let (options, _) = restart.replacement.unwrap();
+        assert_eq!(options.recording_mode, service::RecordingMode::FullSession);
+        drop(inner);
+
+        // Without that request, the game's own mode decides.
+        let state = recording_a_game();
+        assert!(matches!(fail_start(&state), FailedStart::Retry { .. }));
+        assert!(!state.0.lock().unwrap().manual_full_session_desired);
+    }
+
+    #[test]
+    fn stopping_during_the_wait_cancels_the_retry() {
+        let state = recording_a_game();
+        let FailedStart::Retry { generation, .. } = fail_start(&state) else { panic!("no retry") };
+        assert!(state.observe_runtime_event(generation, &waiting_for_game_status()));
+        assert!(!state.stop_recording().unwrap());
+        assert_ne!(state.0.lock().unwrap().recording_generation, generation);
+        assert!(!state.observe_runtime_event(generation, &waiting_for_game_status()));
     }
 
     #[test]
@@ -1498,6 +1541,7 @@ mod tests {
             settings_restart_pending: false,
             recording_generation: 0,
             failed_starts: 0,
+            ended_manual_session: false,
             recording_desired: false,
             manual_full_session_desired: false,
             settings: AppSettings::default(),
@@ -1557,6 +1601,7 @@ mod tests {
             settings_restart_pending: false,
             recording_generation: 0,
             failed_starts: 0,
+            ended_manual_session: false,
             recording_desired: false,
             manual_full_session_desired: false,
             settings: AppSettings::default(),

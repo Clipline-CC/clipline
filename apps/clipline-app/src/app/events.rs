@@ -165,11 +165,13 @@ fn notify_background(handle: &AppHandle, title: &'static str, message: String) {
 pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generation: u64) {
     std::thread::spawn(move || {
         let mut was_recording = false;
+        let mut captured = false;
         // An error before anything was recorded. A retry may make it moot.
         let mut start_error = None;
         for event in event_rx {
-            if let Event::Status { recording, .. } = &event {
+            if let Event::Status { recording, segments, .. } = &event {
                 was_recording |= *recording;
+                captured |= *segments > 0;
             }
             let event = if matches!(event, Event::StorageQuotaFull { .. }) {
                 let Some(outcome) = handle.state::<RuntimeState>().route_quota(generation, event) else {
@@ -212,7 +214,7 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
                     continue;
                 }
             }
-            if was_recording {
+            if captured {
                 // It started anyway, so this was only a warning.
                 if let Some(message) = start_error.take() {
                     let _ = handle.emit("error", message);
@@ -235,7 +237,7 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
                     notify_background(&handle, title, message.clone());
                     handle.emit("encoder-timeout", &event)
                 }
-                Event::Error { message } if !was_recording => {
+                Event::Error { message } if !captured => {
                     start_error = Some(message.clone());
                     Ok(())
                 }
@@ -320,6 +322,11 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
             match state.plan_after_failed_start(generation) {
                 FailedStart::Retry { delay, generation } => {
                     tracing::info!(event = "recorder_start_retry", delay_s = delay.as_secs());
+                    // Shows as waiting, which also keeps Stop available.
+                    let waiting = waiting_for_game_status();
+                    if state.observe_runtime_event(generation, &waiting) {
+                        let _ = handle.emit("status", &waiting);
+                    }
                     std::thread::sleep(delay);
                     RuntimeState::retry_failed_start(handle.clone(), generation);
                     return;
