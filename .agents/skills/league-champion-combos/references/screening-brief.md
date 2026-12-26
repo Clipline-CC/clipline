@@ -33,6 +33,8 @@ The game runs at 1920x1080. Combine steps into as few tool calls as you can.
    - `GROUND`: a clear spot about 400 pixels to the other side, with nothing to target.
    - `REFRESH`: the cooldown refresh toggle with the panel scrolled to the top, usually `42 | 116`. It must be off when the script starts.
 
+   Turn on the mana refill toggle in the panel, the droplet at about `42 | 213` with the panel scrolled to the top, and leave it on. Cast something and check on a screenshot that mana goes back to full. Without it, most champions run dry halfway through. Champions without mana can skip this.
+
    Leave the panel scrolled to the top. If the plan spawns dummies, try that block and one ability from a small plan first, labeled `check1`. Confirm with one screenshot that a dummy appeared and was hit.
 7. Start the script with `-Plan run.txt -Log {{work folder}}\inputs.tsv -Gap 1500`. It takes about {{minutes}} minutes, so give the command a longer timeout. Don't click, type or take screenshots until it ends. It prints `done` or `STOPPED`.
 8. Take one screenshot. If the champion died, moved far away or lost the dummy, say so. Don't rerun anything.

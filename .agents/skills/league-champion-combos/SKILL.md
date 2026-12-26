@@ -73,6 +73,8 @@ Abilities can kill, push or outrun a dummy, so start each test that needs one wi
 
 That scrolls the panel down, spawns an enemy dummy and scrolls back up.
 
+An ability that is still active often can't be cast again, even with its cooldown reset. Alistar's E blocked itself for 5s. Give those tests a trailing `wait` as long as the effect, or put other abilities between them.
+
 Work out each press time from the numbers. Don't guess. Akshan lost two tests to this:
 
 - W has a 0.5s cast and then a 1s wait, so a second press at 1.3s could never work. It needed about 1.6s or later.
@@ -126,7 +128,7 @@ clip.strip("<work folder>/w.png", [[359.5, 4], [395, 3]]);  // contact sheets, t
 
 - `table()` reads Clipline's saved analysis of this recording, and fails if there is none. Don't move or rename the clip first, because the analysis is stored by its path.
 - `review()` compares each press with how its icon reacted. On the first Akshan game it flagged all 34 misses and 3 presses that were fine. It can't tell a recast from an effect that ended by itself, so also trace one run of each test, and every recast.
-- Trace every flagged press. `blueNN` is the detector's cooldown score. Spells need 62 and two frames in a row.
+- Trace every flagged press. `blueNN` is the detector's cooldown score. Spells need two frames in a row at 55 or more, one of them at 58.
 - Icons react 0.06–0.12s after a key press. A change sooner than that, or before the press, was not caused by it.
 - Compare a press against a run without it. If the effect ended at its usual time, the press did nothing.
 - Look at a strip of each state once. The trace can't tell a gold border or a swapped icon from a normal one.
@@ -140,7 +142,7 @@ Look for causes in the trace:
 | Blue for one frame, then white and dark | The cooldown starts later. Two blue frames are required. |
 | Blue more than 0.5s after the press | Cast time is longer than the `Standard` lookback. |
 | No blue, icon or border changes | A recast or active state. See the `Recast`, `Duration` and `DarkActivation` families. |
-| Steady blue with a score of 30–61 | Timer digits cover the blue. Probably affects other champions. |
+| Steady blue with a score of 30–57 | Timer digits cover the blue. Probably affects other champions. |
 | Blue with no press behind it | Expiry. Must not count as a cast. |
 
 ## 5. Report

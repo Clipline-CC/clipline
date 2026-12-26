@@ -20,6 +20,12 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - Standalone bundles WebView2 159.0.4402.78, due for review January 24, 2027. The dev build on that runtime played the end of an H.264/Opus clip without drops, and the codec probe enabled H.264 and AV1. Playback was not checked in the packaged standalone app.
 - From now on, Dain's request for a new Nightly also covers approving `release-signing`. Stable still needs his own approval.
 
+## Checkpoint (2026-12-26) Champion screening
+
+- The `league-champion-combos` skill now screens a champion with one scripted Practice Tool game of about ten minutes. `input.ps1` plays a whole list of tests, and `review()` in `hud.mjs` flags presses whose icon reaction doesn't match the detected casts. Only champions with problems get a longer game.
+- A spell cooldown now counts at a score of 58 instead of 62, and one half-drawn frame before it no longer hides it. Both affect every champion, so detector version 8 offers **Update combos** on older clips. This found one more Alistar Q. The two Akshan and two Akali recordings are unchanged.
+- Alistar uses the default rules. His first recorded game ran out of mana, so W into Q and the full combo are untested.
+
 ## Checkpoint (2026-12-25) Akshan combos
 
 - [Plan](docs/superpowers/plans/2026-12-25-akshan-combos.md). Akshan Q, W and E use the new `Boomerang`, `Camouflage` and `Swing` rules in `hud/akshan.rs`. None of them show a steady cooldown when cast. An unused hook, a hook that misses terrain, a swing that ends by itself and camouflage running out don't count as casts.

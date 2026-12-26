@@ -10,6 +10,16 @@ Other rows in the CSV may already have rules from earlier work. They still need 
 | Ahri | Rules added before this skill | [Plan](../../../../docs/superpowers/plans/2026-12-24-aatrox-ahri-combos.md) |
 | Akali | Fixed | [#435](https://github.com/Clipline-CC/clipline/pull/435). Found all 74 and 19 casts in two recordings. Not checked at low levels. |
 | Akshan | Fixed | Found all 57 and 148 casts in two recordings. On the second, before its own fixes, 143 of 148. See below. |
+| Alistar | Partly screened, no custom rules | Found 41 of 42 casts, and all 42 after a shared fix. W, Q, E, R and Flash alone work. See below. |
+
+## Alistar
+
+Recording: `Videos\Clipline\2026-12-26 00-04\session_1798272272.mp4`, level 18.
+
+- The missed Q had a half-drawn first cooldown frame, then a steady score of 60. The detector wanted 62 and forgot the press after a partial frame. Both are shared code.
+- He ran out of mana 2:41 into the recording, so most later presses did nothing.
+
+Still to test: W into Q at 0.12s and 0.25s, Q into W, the full combo, and more W casts.
 
 ## Akshan
 

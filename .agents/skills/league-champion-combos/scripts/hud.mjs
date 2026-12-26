@@ -97,7 +97,8 @@ export function open(video, { log } = {}) {
   const presses = JSON.parse(readFileSync(video.replace(/\.mp4$/i, ".markers.json"), "utf8")).league_inputs ?? [];
   const { labels, unrecorded } = labelPresses(presses, log);
   const decode = (from, seconds) => ffmpeg(["-ss", String(from), "-t", String(seconds), "-i", video, "-an", "-vf",
-    `fps=${FPS},scale=960:540:flags=bilinear,crop=${WIDTH}:${HEIGHT}:240:432`, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
+    // The same filter as the detector, in library/casts.rs. Other scaling shifts the scores.
+    `fps=${FPS},crop=trunc(ih*4/9)*2:trunc(ih/10)*2:(iw-ow)/2:ih-oh,scale=${WIDTH}:${HEIGHT}:flags=area,format=rgb24`, "-f", "rawvideo", "-"]);
 
   return {
     presses, labels, unrecorded,
@@ -169,14 +170,14 @@ export function open(video, { log } = {}) {
     },
 
     /** Icon states over time, relative to `from`: `0.35:blue73 0.37:white 0.42:icon`.
-     *  Blue is repeated when its score crosses 62, the level a spell needs. */
+     *  Blue is repeated when its score crosses 58, the level a spell needs. */
     trace(slot, from, seconds = 3, { span = 51 } = {}) {
       const rgb = decode(from, seconds);
       const out = [];
       let last;
       for (let f = 0; (f + 1) * FRAME <= rgb.length; f++) {
         const { score, dark, white } = read(rgb, f * FRAME, slot, span);
-        const state = score >= 62 ? "cooldown" : score >= 20 ? "blue" : white >= 25 ? "white" : dark >= 40 ? "dark" : "icon";
+        const state = score >= 58 ? "cooldown" : score >= 20 ? "blue" : white >= 25 ? "white" : dark >= 40 ? "dark" : "icon";
         if (state !== last) out.push(`${(f / FPS).toFixed(2)}:${score >= 20 ? `blue${score}` : state}`);
         last = state;
       }
