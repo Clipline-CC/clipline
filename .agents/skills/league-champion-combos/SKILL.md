@@ -18,7 +18,7 @@ Most champions work with the default rule, so screen first and only dig where it
 
 The user wants this to run by itself. "Next champion" covers everything above for that champion, including fixes. "Next five" means repeat it five times without asking in between. Stop and ask only when a game can't be played, a champion isn't available, or a third game for the same champion seems necessary.
 
-Paths below are relative to this skill's directory unless they start with `apps/`. Use `$env:TEMP\<champion>-test` as the work folder.
+Paths below are relative to this skill's directory unless they start with `apps/`. Use `$env:TEMP\<champion>-test` as the work folder, and a new one for every game, such as `<champion>-test2`. One log must cover one recording.
 
 ## 1. Pick and research
 
@@ -49,7 +49,7 @@ Write the plan as a batch for `scripts/input.ps1`. It plays the whole list witho
 800 | wait
 [Q x3]
 0 | key | Q | 50
-[Qready x2 noreset]
+[Qready x2]
 0 | key | Q | 50
 9800 | key | Q | 50
 ```
