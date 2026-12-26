@@ -1357,3 +1357,17 @@ fn presses_during_a_lock_or_a_long_cast_do_not_count() {
     let casts = run_phases(Profile::champion("Senna"), 0, &[press(0.3, E), press(0.6, F), press(0.9, E)], &[(40, &icon(2, [91, 158, 134], 0)), (44, &flashed), (60, &active)]).casts;
     assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [E, F]);
 }
+
+#[test]
+fn sion_charges_lock_his_other_spells() {
+    let icons = |colors: [[u8; 3]; 6]| { let mut rgb = rail(57); for (i, c) in colors.into_iter().enumerate() { paint_slot(&mut rgb, 57, i, c, None); } rgb };
+    let (q, w, e, r, d, f) = ([99, 49, 57], [74, 17, 34], [115, 79, 89], [172, 98, 105], [200, 110, 40], [150, 160, 60]);
+    let dim = [40, 36, 36];
+    let run = |keys: &[LeagueInput], phases: &[(usize, &[u8])]| run_phases(Profile::champion("Sion"), 0, keys, phases).casts.iter().map(|c| c.action).collect::<Vec<_>>();
+    let ready = icons([q, w, e, r, d, f]);
+    // Q stays lit until it goes off, and W can still be used.
+    assert_eq!(run(&[press(0.4, Q)], &[(30, &ready), (60, &icons([q, w, dim, dim, d, dim])), (40, &icons([BLUE, w, e, r, d, f]))]), [Q]);
+    assert_eq!(run(&[press(0.4, R)], &[(36, &ready), (60, &icons([dim, w, dim, [133, 87, 84], dim, dim]))]), [R]);
+    // A stun dims R too.
+    assert!(run(&[press(0.4, R)], &[(36, &ready), (60, &icons([dim; 6])), (40, &ready)]).is_empty());
+}

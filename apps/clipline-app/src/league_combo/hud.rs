@@ -368,7 +368,7 @@ fn tap_within<'a>(taps: Taps<'a>, now: f64, age: std::ops::RangeInclusive<f64>) 
 const ONSET_FRAMES: u8 = 12;
 
 /// Galio W dims Q, E, R and Flash.
-const CHARGE_LOCKS: lock::Locks = lock::Locks { spells: &[0, 2, 3], needed: 1, summoners: false };
+const CHARGE_LOCKS: lock::Locks = lock::Locks { spells: &[0, 2, 3], needed: 1, summoners: false, own: 80 };
 
 /// A rising score that may turn out to be a cooldown.
 #[derive(Clone, Copy)]
@@ -920,7 +920,7 @@ impl<'a> Detector<'a> {
                     self.onset_input[i] = if rule.rearms() { tap_within(self.taps(i), frame_time, 0.05..=0.5) }
                         // The first blue frames were held back.
                         else if rule == Rule::Blink { tap_within(self.taps(i), frame_time - f64::from(blink::LEAD_IN) / FPS as f64, 0.0..=1.0) }
-                        else if rule == Rule::Rappel && self.rappel.lands(frame_time) { None }
+                        else if rule == Rule::Rappel && i == 2 && self.rappel.lands(frame_time) { None }
                         // Tapping again during a long cast or behind a burst changes nothing.
                         else if rule == Rule::SlowDuration { self.previous[i].filter(|p| time - p.t_s <= rule.lookback(i)).or(self.latest[i]) }
                         else if let (Rule::Reset, Some(at)) = (rule, self.reset[i.min(3)]) { self.previous[i].filter(|p| p.t_s >= at - 0.1).or(self.latest[i]) }

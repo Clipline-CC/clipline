@@ -11,6 +11,8 @@ pub(super) struct Locks {
     pub(super) needed: usize,
     /// Both summoner spells dim too. Otherwise only some do, such as Flash.
     pub(super) summoners: bool,
+    /// How much of its brightness the spell's own icon keeps, in percent.
+    pub(super) own: i32,
 }
 
 #[derive(Default)]
@@ -33,10 +35,10 @@ impl Lock {
         let before = &self.before;
         let ready = |n: usize| scores[n] < 36 && self.ready[n];
         let dim = |n: usize| light[n] * 10 <= before[n] * 7;
-        let spells = || locks.spells.iter().copied().filter(|&n| ready(n));
+        let spells = || locks.spells.iter().copied().filter(|&n| n != i && ready(n));
         let summoners = || SUMMONERS.into_iter().filter(|&n| ready(n));
         self.blind = spells().count() < locks.needed && !summoners().any(dim);
-        let on = !self.blind && scores[i] < 36 && light[i] * 5 >= before[i] * 4
+        let on = !self.blind && scores[i] < 36 && light[i] * 100 >= before[i] * locks.own
             && spells().all(dim) && (!locks.summoners || summoners().all(dim));
         self.recent = [self.recent[1], self.recent[2], light];
         self.off = if on { 0 } else { self.off.saturating_add(1) };
