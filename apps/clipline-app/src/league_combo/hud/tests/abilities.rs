@@ -1229,3 +1229,14 @@ fn karthus_q_counts_every_drop() {
     assert!((30..=33).contains(&casts[0]) && (105..=108).contains(&casts[1]), "{casts:?}");
     assert_eq!(run(&[0.4]).len(), 1);
 }
+
+#[test]
+fn nidalee_w_cooling_down_in_the_other_form_is_not_a_cast() {
+    // Both icons change in the same frame.
+    let (human, mut cougar) = (icon(1, [122, 180, 57], 0), icon(1, [43, 57, 59], 0));
+    paint_slot(&mut cougar, 57, 3, BLUE, None);
+    let phases = [(30, &human[..]), (30, &cougar)];
+    let nidalee = Profile::champion("Nidalee");
+    let casts = run_phases(nidalee, 0, &[press(0.2, W), press(0.42, R)], &phases).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [R]);
+}
