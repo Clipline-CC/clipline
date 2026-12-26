@@ -855,6 +855,25 @@ fn an_ultimate_behind_a_minute_timer_still_counts() {
     assert_eq!(run(&timer), [press(0.2, R)]);
 }
 
+#[test]
+fn anivia_q_counts_the_throw_and_the_detonation_but_not_the_ice_breaking_by_itself() {
+    let (ready, locked, flash, cooldown) = (icon(0, [60, 108, 174], 0), icon(0, [90, 103, 112], 0), icon(0, [170, 183, 183], 0), icon(0, BLUE, 0));
+    let anivia = Profile::champion("Anivia");
+    let run = |block, keys: &[LeagueInput], phases: &[(usize, &[u8])]| times(&run_phases(anivia, block, keys, phases).casts);
+    let throw = [(12, &ready[..]), (14, &locked), (5, &flash)];
+    let phases = |flight: usize| [&throw[..], &[(flight, &ready[..]), (20, &cooldown[..])]].concat();
+    assert_eq!(run(0, &[press(0.1, Q)], &phases(60)), [12]);
+    assert_eq!(run(0, &[press(0.1, Q), press(1.4, Q)], &phases(60)), [12, 91]);
+    // The second press can come before the flash.
+    assert_eq!(run(0, &[press(0.1, Q), press(0.3, Q)], &phases(0)), [12, 31]);
+    // Crowd control grays the icon without a flash, and a finished cooldown flashes.
+    assert!(run(0, &[press(0.1, Q)], &[(12, &ready), (40, &locked), (30, &ready)]).is_empty());
+    assert!(run(0, &[press(0.4, Q)], &[(20, &cooldown), (14, &locked), (5, &flash), (30, &ready)]).is_empty());
+    // A throw at a block's end is confirmed in the next one but counted once.
+    let late = [(56, &ready[..]), (14, &locked), (5, &flash), (30, &ready)];
+    assert!(run(1, &[press(11.9, Q)], &late).is_empty());
+}
+
 /// Paints an icon from a sketch: `#` blue, `o` digit, `.` neither.
 fn sketch(i: usize, rows: [&str; 15]) -> Vec<u8> {
     let mut rgb = rail(57);
