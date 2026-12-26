@@ -102,6 +102,19 @@ fn flash_held_back_by_a_cast_still_counts() {
     assert!(run(0.1).is_empty());
 }
 
+#[test]
+fn a_slow_cast_keeps_its_place_around_flash() {
+    let mut flashed = rail(57);
+    paint_slot(&mut flashed, 57, 5, BLUE, None);
+    let mut both = flashed.clone();
+    paint_slot(&mut both, 57, 3, BLUE, None);
+    let order = |r, f| run_phases(Profile::champion("Cassiopeia"), 0, &[press(f64::min(r, f), if r < f { R } else { F }), press(f64::max(r, f), if r < f { F } else { R })],
+        &[(24, &rail(57)), (24, &flashed), (30, &both)]).casts.iter().map(|c| c.action).collect::<Vec<_>>();
+    // Her ultimate shows its cooldown 0.6s after the press.
+    assert_eq!(order(0.2, 0.32), [R, F]);
+    assert_eq!(order(0.4, 0.32), [F, R]);
+}
+
 fn cooldown_flash(keys: &[LeagueInput], frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
     let mut ready = rail(57);
     paint_slot(&mut ready, 57, 0, BLUE, None);
