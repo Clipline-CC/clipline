@@ -59,8 +59,9 @@ impl<'a> Key<'a> {
 #[derive(Default)]
 struct Boomerang<'a> {
     key: Key<'a>,
-    /// The last few taps. Those made during the cast time do nothing.
+    /// The last few taps. Those made before Q is ready or during its cast time do nothing.
     taps: [Option<&'a LeagueInput>; 4],
+    ready_since: f64,
     ready: u8,
     pending: Cast<'a>,
     thrown: Option<f64>,
@@ -78,6 +79,7 @@ impl<'a> Boomerang<'a> {
         // The end of a cooldown is neither blue nor dark, but not yet warm either.
         let ([r, _, b], _, _) = l.icon_color(rgb, i);
         let ready = !changed && !dark && r >= 70 && r > b + 15;
+        if ready && self.ready == 0 { self.ready_since = now; }
         let settled = self.ready >= SETTLED;
         self.ready = if ready { self.ready.saturating_add(1) } else { 0 };
         if let Some(cast) = self.pending.take() {
@@ -87,7 +89,7 @@ impl<'a> Boomerang<'a> {
         }
         // A quick catch can start the cooldown while the flash still fades.
         if !ready && settled && self.thrown.is_none_or(|at| now - at >= 1.0) {
-            let thrown = self.taps.into_iter().flatten().find(|p| THROW_DELAY.contains(&(now - p.t_s)));
+            let thrown = self.taps.into_iter().flatten().find(|p| p.t_s >= self.ready_since - 0.05 && THROW_DELAY.contains(&(now - p.t_s)));
             let press = if changed {
                 thrown.or_else(|| self.key.within(now, Rule::Boomerang.lookback(i)))
             } else {
