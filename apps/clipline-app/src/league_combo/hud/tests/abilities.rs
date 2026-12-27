@@ -2001,6 +2001,8 @@ fn a_slow_spell_starts_before_a_flash_pressed_during_it() {
     // Galio Q takes 0.34s. A later cast waited for something else.
     assert_eq!(casts_at("Galio", &[press(0.3, Q), press(0.42, F)], &[(5, 31), (0, 38)]).iter().map(|c| c.0).collect::<Vec<_>>(), [Q, F]);
     assert_eq!(casts_at("Galio", &[press(0.3, Q), press(0.42, F)], &[(5, 31), (0, 48)]).iter().map(|c| c.0).collect::<Vec<_>>(), [F, Q]);
+    // The first Q failed. Flash and the second one show almost together.
+    assert_eq!(casts_at("Galio", &[press(0.34, Q), press(0.495, Q), press(0.7, F)], &[(5, 49), (0, 50)]).iter().map(|c| c.0).collect::<Vec<_>>(), [Q, F]);
     // Tapping Q again after Flash does nothing.
     assert_eq!(casts_at("Galio", &[press(0.3, Q), press(0.42, F), press(0.55, Q)], &[(5, 31), (0, 38)]).iter().map(|c| c.0).collect::<Vec<_>>(), [Q, F]);
 }

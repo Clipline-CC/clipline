@@ -1040,7 +1040,7 @@ impl<'a> Detector<'a> {
                     let latency = self.latency(frame_time);
                     let usual = self.profile.usual(i).map(|usual| usual + latency.unwrap_or(0.0));
                     // Without a target, nothing but the first one that fits can have started it.
-                    let late = if latency.is_some() { 0.1 } else { 0.2 };
+                    let late = if latency.is_some() || rule == Rule::Buffered { 0.1 } else { 0.2 };
                     let first = usual.and_then(|usual| oldest_within(self.taps(i), frame_time, usual - 0.05..=(usual + late).min(ready)));
                     // Anivia Q also ends by itself. A press just before that was too late.
                     self.onset_input[i] = if rule.rearms() { tap_within(self.taps(i), frame_time, 0.05..=0.5) }
