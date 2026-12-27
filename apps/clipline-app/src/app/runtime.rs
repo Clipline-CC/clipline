@@ -140,6 +140,8 @@ pub(crate) struct RuntimeInner {
     pub(crate) recording_generation: u64,
     /// Recorders in a row that failed to start for the active game.
     pub(crate) failed_starts: usize,
+    /// The recorder whose first footage cleared `failed_starts`, and the count before that.
+    pub(crate) forgiven_starts: Option<(u64, usize)>,
     /// The recorder that ended last was asked for a full session by hand.
     pub(crate) ended_manual_session: bool,
     /// The generation whose pending retry will start a full session again.
@@ -233,6 +235,7 @@ impl RuntimeState {
             settings_restart_pending: false,
             recording_generation: 0,
             failed_starts: 0,
+            forgiven_starts: None,
             ended_manual_session: false,
             manual_retry: None,
             recording_desired: false,
@@ -554,7 +557,7 @@ impl RuntimeState {
         if generation != inner.recording_generation
             && matches!(
                 event,
-                Event::Status { .. } | Event::Error { .. } | Event::Failed { .. } | Event::EncoderTimeout { .. } | Event::BookmarkAdded { .. }
+                Event::Status { .. } | Event::Error { .. } | Event::Failed { .. } | Event::FootageDiscarded | Event::EncoderTimeout { .. } | Event::BookmarkAdded { .. }
             )
         {
             return false;
@@ -595,7 +598,8 @@ impl RuntimeState {
                     inner.recent_recorder_error = false;
                 }
                 // Capture can open and still fail on its first frame.
-                if *segments > 0 {
+                if *segments > 0 && inner.failed_starts > 0 {
+                    inner.forgiven_starts = Some((inner.recording_generation, inner.failed_starts));
                     inner.failed_starts = 0;
                 }
             }
@@ -615,7 +619,14 @@ impl RuntimeState {
             Event::BookmarkAdded { .. } => {}
             Event::LibraryChanged => {}
             Event::Error { .. } | Event::Failed { .. } | Event::EncoderTimeout { .. } => inner.recent_recorder_error = true,
-            Event::MediaRootResolved { .. } | Event::FootageDiscarded => {}
+            Event::FootageDiscarded => {
+                // That footage didn't prove anything. Otherwise a game that resizes
+                // on every try would be retried forever.
+                if let Some((generation, count)) = inner.forgiven_starts.take() {
+                    if generation == inner.recording_generation { inner.failed_starts = count; }
+                }
+            }
+            Event::MediaRootResolved { .. } => {}
         }
     }
 
@@ -1346,6 +1357,34 @@ mod tests {
     }
 
     #[test]
+    fn footage_that_a_resize_threw_away_does_not_restart_the_retries() {
+        let state = recording_a_game();
+        let recording = Event::Status {
+            recording: true, waiting_for_game: false, segments: 1, buffered_s: 0.0, buffered_mb: 0.0,
+            full_session: false, encoder: String::new(), capture_backend: String::new(), combo: None,
+        };
+        let resize_then_fail = || {
+            let generation = state.0.lock().unwrap().recording_generation;
+            assert!(state.observe_runtime_event(generation, &recording));
+            assert!(state.observe_runtime_event(generation, &Event::FootageDiscarded));
+            fail_start(&state)
+        };
+        for expected in START_RETRY_DELAYS {
+            assert!(matches!(resize_then_fail(), FailedStart::Retry { delay, .. } if delay == expected));
+            start_again(&state);
+        }
+        assert_eq!(resize_then_fail(), FailedStart::GiveUp);
+
+        // A later recorder starts with a clean count.
+        let generation = start_again(&state);
+        assert!(state.observe_runtime_event(generation, &recording));
+        assert!(state.accept_service_status(generation, false));
+        let generation = start_again(&state);
+        assert!(state.observe_runtime_event(generation, &Event::FootageDiscarded));
+        assert_eq!(state.0.lock().unwrap().failed_starts, 0);
+    }
+
+    #[test]
     fn a_failed_start_is_left_alone_when_recording_is_no_longer_wanted() {
         type Change = fn(&mut RuntimeInner);
         let changes: [(&str, Change); 5] = [
@@ -1667,6 +1706,7 @@ mod tests {
             settings_restart_pending: false,
             recording_generation: 0,
             failed_starts: 0,
+            forgiven_starts: None,
             ended_manual_session: false,
             manual_retry: None,
             recording_desired: false,
@@ -1728,6 +1768,7 @@ mod tests {
             settings_restart_pending: false,
             recording_generation: 0,
             failed_starts: 0,
+            forgiven_starts: None,
             ended_manual_session: false,
             manual_retry: None,
             recording_desired: false,
