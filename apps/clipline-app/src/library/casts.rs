@@ -175,10 +175,16 @@ fn trim_blocks(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f
     split(None)
 }
 
+/// Keeps the casts that an older version found in a block whose HUD can't be read now.
+fn readable_or_saved(scanned: Analysis, block: u32, saved: Option<&Snapshot<'_>>) -> Analysis {
+    if scanned.calibrated { return scanned; }
+    saved.and_then(|s| s.get(block)).unwrap_or(scanned)
+}
+
 fn trim_casts(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
     let (mut by_block, missing) = trim_blocks(scan, saved, start, end);
     for g in pair_blocks(&missing, true) {
-        for (b, a) in g.iter().copied().zip(scan.group(&g, None)?) { by_block.insert(b, a); }
+        for (b, a) in g.iter().copied().zip(scan.group(&g, None)?) { by_block.insert(b, readable_or_saved(a, b, saved)); }
     }
     let casts: Vec<_> = by_block.into_values().flat_map(|a| a.casts).collect();
     Ok(clipline_events::trim_combo(&casts, start, end))

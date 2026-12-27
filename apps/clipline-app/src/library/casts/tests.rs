@@ -118,6 +118,10 @@ fn burn_in_keeps_older_casts_only_when_they_cover_the_whole_trim() {
     let (hits, missing) = trim_blocks(&scan, Some(&saved), 0.5, 16.);
     assert!(hits.is_empty());
     assert_eq!(missing, [0, 1]);
+    // If the HUD can't be read this time, the older casts are still better than none.
+    assert_eq!(readable_or_saved(Analysis::default(), 0, Some(&saved)).casts, [press(Q, 1.25)]);
+    assert!(readable_or_saved(Analysis { calibrated: true, casts: vec![] }, 0, Some(&saved)).casts.is_empty());
+    assert!(readable_or_saved(Analysis::default(), 1, Some(&saved)).casts.is_empty());
 
     // Current results only need their gap filled.
     let mut current = open();
