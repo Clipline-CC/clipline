@@ -140,6 +140,10 @@ pub(crate) struct RuntimeInner {
     pub(crate) recording_generation: u64,
     /// Recorders in a row that failed to start for the active game.
     pub(crate) failed_starts: usize,
+    /// The recorder whose first footage cleared `failed_starts`, and the count before that.
+    pub(crate) forgiven_starts: Option<(u64, usize)>,
+    /// The user stopped the full session, so no restart for this game may bring it back.
+    pub(crate) session_declined: bool,
     /// The recorder that ended last was asked for a full session by hand.
     pub(crate) ended_manual_session: bool,
     /// The generation whose pending retry will start a full session again.
@@ -233,6 +237,8 @@ impl RuntimeState {
             settings_restart_pending: false,
             recording_generation: 0,
             failed_starts: 0,
+            forgiven_starts: None,
+            session_declined: false,
             ended_manual_session: false,
             manual_retry: None,
             recording_desired: false,
@@ -463,6 +469,17 @@ impl RuntimeState {
         FailedStart::Retry { delay, generation }
     }
 
+    pub(crate) fn reset_retries(inner: &mut RuntimeInner) {
+        (inner.failed_starts, inner.forgiven_starts) = (0, None);
+    }
+
+    /// For a new game or recording mode, or a session the user starts. Starting only the
+    /// replay buffer doesn't bring back a session they stopped.
+    pub(crate) fn forget_failed_starts(inner: &mut RuntimeInner) {
+        Self::reset_retries(inner);
+        inner.session_declined = false;
+    }
+
     /// A full session the user asked for is waiting for its next try.
     pub(crate) fn manual_retry_pending(inner: &RuntimeInner) -> bool {
         inner.tx.is_none() && inner.manual_retry == Some(inner.recording_generation)
@@ -481,6 +498,14 @@ impl RuntimeState {
         }
         Self::record_runtime_event(&mut inner, &status);
         Some(status)
+    }
+
+    /// The rail still shows a recording or a pending retry, so ending it
+    /// without a replacement has to be announced.
+    pub(crate) fn stop_needs_status(inner: &RuntimeInner) -> bool {
+        // Of the waiting states, only a retry's is recorded here.
+        inner.tx.is_some()
+            || inner.last_recorder_status.as_ref().is_some_and(|status| status.waiting_for_game)
     }
 
     /// Ask again for the full session that the last recorder never delivered.
@@ -546,10 +571,14 @@ impl RuntimeState {
         if generation != inner.recording_generation
             && matches!(
                 event,
-                Event::Status { .. } | Event::Error { .. } | Event::EncoderTimeout { .. } | Event::BookmarkAdded { .. }
+                Event::Status { .. } | Event::Error { .. } | Event::Failed { .. } | Event::FootageDiscarded | Event::EncoderTimeout { .. } | Event::BookmarkAdded { .. }
             )
         {
             return false;
+        }
+        // A saved replay proves that this recorder worked, whatever happens to the rest.
+        if generation == inner.recording_generation && matches!(event, Event::Saved { .. }) {
+            Self::reset_retries(&mut inner);
         }
         Self::record_runtime_event(&mut inner, event);
         true
@@ -587,7 +616,8 @@ impl RuntimeState {
                     inner.recent_recorder_error = false;
                 }
                 // Capture can open and still fail on its first frame.
-                if *segments > 0 {
+                if *segments > 0 && inner.failed_starts > 0 {
+                    inner.forgiven_starts = Some((inner.recording_generation, inner.failed_starts));
                     inner.failed_starts = 0;
                 }
             }
@@ -606,7 +636,14 @@ impl RuntimeState {
             Event::StorageQuotaFull { .. } | Event::ReplayNotSaved { .. } => {}
             Event::BookmarkAdded { .. } => {}
             Event::LibraryChanged => {}
-            Event::Error { .. } | Event::EncoderTimeout { .. } => inner.recent_recorder_error = true,
+            Event::Error { .. } | Event::Failed { .. } | Event::EncoderTimeout { .. } => inner.recent_recorder_error = true,
+            Event::FootageDiscarded => {
+                // That footage didn't prove anything. Otherwise a game that resizes
+                // on every try would be retried forever.
+                if let Some((generation, count)) = inner.forgiven_starts.take() {
+                    if generation == inner.recording_generation { inner.failed_starts = count; }
+                }
+            }
             Event::MediaRootResolved { .. } => {}
         }
     }
@@ -758,6 +795,9 @@ impl RuntimeState {
     ) {
         if inner.manual_full_session_desired {
             options.recording_mode = service::RecordingMode::FullSession;
+        } else if inner.session_declined {
+            // The game can ask for full sessions by itself.
+            options.recording_mode = service::RecordingMode::ReplaysOnly;
         }
         options.detection_generation = inner.recording_generation.wrapping_add(1).max(1);
         options.cs2_gsi_host = Some(inner.plugins.cs2_gsi_host.clone());
@@ -805,6 +845,7 @@ impl RuntimeState {
         } else {
             None
         };
+        let stop_needs_status = Self::stop_needs_status(inner);
         let old_tx = inner.tx.take();
         inner.recording_generation = inner.recording_generation.wrapping_add(1);
         if next_options.is_none() {
@@ -815,6 +856,7 @@ impl RuntimeState {
         inner.last_save_request = None;
         Ok(PreparedServiceRestart {
             old_tx,
+            stop_needs_status,
             replacement: next_options.map(|options| (options, generation)),
             waiting_for_game: inner.recording_desired
                 && inner.quota_blocked.is_none()
@@ -843,6 +885,7 @@ impl RuntimeState {
     ) -> Result<(Option<Sender<Cmd>>, Option<PreparedServiceRestart>), String> {
         inner.manual_full_session_desired = false;
         inner.manual_retry = None;
+        inner.session_declined = true;
         // A failed recorder can still be shutting down.
         inner.ended_manual_session = false;
         if inner.recording_desired
@@ -880,8 +923,7 @@ impl RuntimeState {
     ) -> Result<(), String> {
         let waiting_for_game = prepared.waiting_for_game;
         let waiting_generation = prepared.waiting_generation;
-        let stopped_without_replacement =
-            prepared.old_tx.is_some() && prepared.replacement.is_none() && !waiting_for_game;
+        let stopped_without_replacement = prepared.stopped_without_replacement();
         if let Some((events, generation)) =
             self.complete_service_restart(prepared, Self::spawn_recorder, |recorder, generation| {
                 Self::resume_after_failed_restart(app.clone(), Some(recorder), generation, false);
@@ -890,10 +932,11 @@ impl RuntimeState {
             pump_events(app.clone(), events, generation);
         }
         if stopped_without_replacement {
-            // The old service was stopped and nothing replaced it without a
-            // game wait (e.g. the League gate blocked an active game). Its
-            // final status is stale after the generation bump, so publish the
-            // truth here instead of leaving the rail stuck on "recording".
+            // The old service or a pending retry was stopped and nothing
+            // replaced it without a game wait (e.g. the League gate blocked an
+            // active game). Its final status is stale after the generation
+            // bump, so publish the truth here instead of leaving the rail
+            // stuck on "recording" or "waiting".
             let _ = app.emit("status", stopped_status());
         }
         if waiting_for_game
@@ -1336,6 +1379,56 @@ mod tests {
     }
 
     #[test]
+    fn footage_that_a_resize_threw_away_does_not_restart_the_retries() {
+        let state = recording_a_game();
+        let recording = Event::Status {
+            recording: true, waiting_for_game: false, segments: 1, buffered_s: 0.0, buffered_mb: 0.0,
+            full_session: false, encoder: String::new(), capture_backend: String::new(), combo: None,
+        };
+        let resize_then_fail = || {
+            let generation = state.0.lock().unwrap().recording_generation;
+            assert!(state.observe_runtime_event(generation, &recording));
+            assert!(state.observe_runtime_event(generation, &Event::FootageDiscarded));
+            fail_start(&state)
+        };
+        for expected in START_RETRY_DELAYS {
+            assert!(matches!(resize_then_fail(), FailedStart::Retry { delay, .. } if delay == expected));
+            start_again(&state);
+        }
+        assert_eq!(resize_then_fail(), FailedStart::GiveUp);
+
+        // A replay that was saved clears the count, even after the resize.
+        let generation = start_again(&state);
+        state.0.lock().unwrap().failed_starts = 2;
+        assert!(state.observe_runtime_event(generation, &recording));
+        assert!(state.observe_runtime_event(generation, &Event::FootageDiscarded));
+        assert_eq!(state.0.lock().unwrap().failed_starts, 2);
+        assert!(state.observe_runtime_event(generation, &Event::Saved {
+            path: "replay.mp4".into(), seconds: 5.0, recording_start_unix: None, recording_end_unix: None,
+            markers: 0, full_session: false, storage_total_bytes: 0, storage_quota_bytes: None,
+            storage_over_quota: false, game_process: None,
+        }));
+        assert_eq!(state.0.lock().unwrap().failed_starts, 0);
+
+        // So does starting a session by hand, for good.
+        let generation = start_again(&state);
+        state.0.lock().unwrap().failed_starts = 2;
+        assert!(state.observe_runtime_event(generation, &recording));
+        RuntimeState::forget_failed_starts(&mut state.0.lock().unwrap());
+        assert!(state.observe_runtime_event(generation, &Event::FootageDiscarded));
+        assert_eq!(state.0.lock().unwrap().failed_starts, 0);
+        state.0.lock().unwrap().failed_starts = 2;
+
+        // A later recorder starts with a clean count.
+        let generation = start_again(&state);
+        assert!(state.observe_runtime_event(generation, &recording));
+        assert!(state.accept_service_status(generation, false));
+        let generation = start_again(&state);
+        assert!(state.observe_runtime_event(generation, &Event::FootageDiscarded));
+        assert_eq!(state.0.lock().unwrap().failed_starts, 0);
+    }
+
+    #[test]
     fn a_failed_start_is_left_alone_when_recording_is_no_longer_wanted() {
         type Change = fn(&mut RuntimeInner);
         let changes: [(&str, Change); 5] = [
@@ -1399,6 +1492,74 @@ mod tests {
         ));
         start_again(&state);
         assert!(state.record_retry_waiting_status(generation).is_none());
+    }
+
+    #[test]
+    fn a_restart_does_not_bring_back_a_full_session_the_user_stopped() {
+        let state = recording_a_game();
+        state.0.lock().unwrap().active_game.as_mut().unwrap().recording_mode = GameRecordingMode::FullSession;
+        let retry_mode = || {
+            assert!(matches!(fail_start(&state), FailedStart::Retry { .. }));
+            let mut inner = state.0.lock().unwrap();
+            RuntimeState::restore_manual_session(&mut inner);
+            RuntimeState::prepare_service_restart(&mut inner).unwrap().replacement.unwrap().0.recording_mode
+        };
+        // The game asks for full sessions, so a plain retry records one.
+        assert_eq!(retry_mode(), service::RecordingMode::FullSession);
+        start_again(&state);
+        // The user stops it while the recorder reopens, and that fails.
+        RuntimeState::prepare_manual_session_stop(&mut state.0.lock().unwrap()).unwrap();
+        assert_eq!(retry_mode(), service::RecordingMode::ReplaysOnly);
+        start_again(&state);
+        assert_eq!(retry_mode(), service::RecordingMode::ReplaysOnly);
+        // A replay from an earlier recorder can still finish saving during the wait.
+        start_again(&state);
+        assert!(matches!(fail_start(&state), FailedStart::Retry { .. }));
+        let (generation, failed) = { let inner = state.0.lock().unwrap(); (inner.recording_generation, inner.failed_starts) };
+        assert!(state.observe_runtime_event(generation - 1, &Event::Saved {
+            path: "replay.mp4".into(), seconds: 5.0, recording_start_unix: None, recording_end_unix: None,
+            markers: 0, full_session: false, storage_total_bytes: 0, storage_quota_bytes: None,
+            storage_over_quota: false, game_process: None,
+        }));
+        let mode = || RuntimeState::prepare_service_restart(&mut state.0.lock().unwrap()).unwrap().replacement.unwrap().0.recording_mode;
+        assert_eq!(state.0.lock().unwrap().failed_starts, failed);
+        assert_eq!(mode(), service::RecordingMode::ReplaysOnly);
+        // Neither does saving settings later, when the recorder works again.
+        state.0.lock().unwrap().failed_starts = 0;
+        assert_eq!(mode(), service::RecordingMode::ReplaysOnly);
+        // Nor does starting the replay buffer again.
+        RuntimeState::reset_retries(&mut state.0.lock().unwrap());
+        assert_eq!(mode(), service::RecordingMode::ReplaysOnly);
+        // Asking for a session again, or a new game, forgets that.
+        RuntimeState::forget_failed_starts(&mut state.0.lock().unwrap());
+        start_again(&state);
+        assert_eq!(retry_mode(), service::RecordingMode::FullSession);
+    }
+
+    #[test]
+    fn cancelling_a_retry_that_nothing_replaces_reports_the_stop() {
+        use super::super::LeagueGateVerdict;
+        for verdict in [LeagueGateVerdict::Pending, LeagueGateVerdict::Denied] {
+            let state = recording_a_game();
+            {
+                let mut inner = state.0.lock().unwrap();
+                inner.active_game = Some(super::super::detected_built_in_game(
+                    crate::game_identity::LEAGUE_OF_LEGENDS_ID, "League", 42,
+                ));
+                inner.settings.league.record_ranked_solo_duo = false;
+                inner.league_gate = Some(verdict);
+                inner.manual_full_session_desired = true;
+            }
+            let FailedStart::Retry { generation, .. } = fail_start(&state) else { panic!("no retry") };
+            assert!(state.record_retry_waiting_status(generation).is_some());
+            let mut inner = state.0.lock().unwrap();
+            let (tx, restart) = RuntimeState::prepare_manual_session_stop(&mut inner).unwrap();
+            assert!(tx.is_none());
+            assert!(restart.expect("the gate blocks automatic recording").stopped_without_replacement());
+            // Nothing is shown any more, so a second stop has nothing to report.
+            let again = RuntimeState::prepare_service_restart(&mut inner).unwrap();
+            assert!(!again.stopped_without_replacement());
+        }
     }
 
     #[test]
@@ -1631,6 +1792,8 @@ mod tests {
             settings_restart_pending: false,
             recording_generation: 0,
             failed_starts: 0,
+            forgiven_starts: None,
+            session_declined: false,
             ended_manual_session: false,
             manual_retry: None,
             recording_desired: false,
@@ -1692,6 +1855,8 @@ mod tests {
             settings_restart_pending: false,
             recording_generation: 0,
             failed_starts: 0,
+            forgiven_starts: None,
+            session_declined: false,
             ended_manual_session: false,
             manual_retry: None,
             recording_desired: false,
