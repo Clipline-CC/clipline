@@ -8,8 +8,8 @@ pub(super) struct Guard {
     seen: bool,
     edge: f64,
     last_frame: Option<f64>,
-    /// The last frame was the first without a box that was open before.
-    closing: bool,
+    /// A box was open, and no frame has confirmed yet that it closed.
+    open: bool,
     pending: std::collections::VecDeque<LeagueInput>,
 }
 
@@ -44,10 +44,14 @@ impl Guard {
             return;
         }
         self.last_frame = Some(at);
-        self.closing = view == View::Closing;
+        match view {
+            View::Open | View::Closing => self.open = true,
+            View::Clear => self.open = false,
+            View::Unknown => {}
+        }
         // Keep post-submit casts private until the next frame confirms or
         // rejects the first observation of the panel disappearing.
-        if self.closing {
+        if view == View::Closing {
             return;
         }
         if view == View::Clear {
@@ -81,7 +85,7 @@ impl Guard {
             // No usable video feed, such as on a busy PC. The keyboard guard
             // already let the waiting inputs through, so keep them too, unless
             // they still wait for proof that a box closed.
-            if self.closing { self.pending.clear(); }
+            if self.open { self.pending.clear(); }
             self.pending.drain(..).for_each(&mut emit);
             emit(input);
         }
@@ -341,6 +345,17 @@ mod tests {
         let (_, mut gate) = submit_then_cast();
         let mut saved = Vec::new();
         let next = LeagueInput { t_s: 1.61, ..tap() };
+        gate.input(next.clone(), |i| saved.push(i));
+        assert_eq!(saved, [next]);
+    }
+
+    #[test]
+    fn late_frames_do_not_confirm_a_box_that_was_still_open() {
+        let mut gate = Guard::default();
+        let mut saved = Vec::new();
+        let next = LeagueInput { t_s: 1.6, ..tap() };
+        gate.frame(0.9, View::Open, |_| unreachable!());
+        gate.input(tap(), |_| unreachable!());
         gate.input(next.clone(), |i| saved.push(i));
         assert_eq!(saved, [next]);
     }
