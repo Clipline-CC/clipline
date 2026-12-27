@@ -1,4 +1,4 @@
-//! Lux E and Quinn R. The first cast only flashes a ready icon white, sometimes after a
+//! Lux E, Quinn R and Vel'Koz Q. The first cast only flashes a ready icon white, sometimes after a
 //! frame or two of blue. The cooldown starts with the second cast or at the end.
 use super::{Layout, Taps};
 use clipline_events::LeagueInput;
@@ -35,7 +35,9 @@ impl Blink {
         self.since_ready = if self.settled >= SETTLED { Some(0) } else { self.since_ready.map(|n| n.saturating_add(1)) };
         let was_blue = self.blue > 0;
         self.blue = if score >= 36 { self.blue.saturating_add(1) } else { 0 };
-        let flash = white * 10 >= area * 6 || was_blue && score < 28 && light >= BRIGHT;
+        // Vel'Koz Q can show a pale timer instead.
+        let timer = i == 0 && l.pale_icon(rgb, i) && !l.other_pale_icon(rgb, i);
+        let flash = timer || white * 10 >= area * 6 || was_blue && score < 28 && light >= BRIGHT;
         if !flash || self.settled >= SETTLED { return None; }
         // The flash after a cooldown comes from a dark icon.
         self.since_ready.take_if(|n| *n > 0).filter(|&n| n <= RISE)?;

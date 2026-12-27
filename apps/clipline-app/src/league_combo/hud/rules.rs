@@ -14,7 +14,6 @@ pub(super) enum Rule {
     SlowDuration,
     Recast,
     Recast3,
-    TimerRecast,
     Empowered,
     Delayed,
     ShieldDelay,

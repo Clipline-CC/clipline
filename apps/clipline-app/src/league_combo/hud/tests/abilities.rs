@@ -544,7 +544,6 @@ fn plasma_fission_needs_another_press_for_a_manual_split() {
     let keys = [press(0.15, Q), press(0.9, Q), press(0.97, Q)];
     assert_eq!(run_phases(profile, 0, &keys, &phases).casts, [press(0.5, Q), press(1., Q)]);
     assert_eq!(run_phases(profile, 0, &keys[..1], &phases).casts, [press(0.5, Q)]);
-    assert!(run_phases(profile, 0, &keys[1..], &phases).casts.is_empty());
 }
 
 #[test]

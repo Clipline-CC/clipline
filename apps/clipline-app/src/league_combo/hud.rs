@@ -1033,6 +1033,11 @@ impl<'a> Detector<'a> {
             let time = self.reset[i.min(3)].filter(|&at| rule == Rule::Reset && time - at <= RESET as f64 / FPS as f64)
                 .map_or(time, |at| (input.t_s.max(at) + 0.08).min(time));
             if time - input.t_s > self.profile.lookback(Some(input.action)) { continue; }
+            // Vel'Koz Q splits right after the press. An older tap came during its short lock.
+            // The bolt splits by itself 0.83s after the launch.
+            let launched = self.started[i.min(5)].map_or(f64::INFINITY, |(_, at)| time - at);
+            let locked = time - input.t_s > 0.3 || time - input.t_s > launched - 0.05;
+            if rule == Rule::Blink && i == 0 && mark.is_none() && (locked || (0.83..=1.1).contains(&launched)) { continue; }
             // Cooldown starts after the cast time, but Flash is instant. Put E-Flash
             // just before the Flash so it doesn't read as Flash-E. Other spells can
             // also be used during a long cast time, such as W during Darius Q.

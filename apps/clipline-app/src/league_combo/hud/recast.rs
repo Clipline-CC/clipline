@@ -25,7 +25,6 @@ impl Rule {
             Self::Recast | Self::GreenRecast => (5, 0..5 * FPS - 6, 0.5),
             Self::Recast3 => (3, 0..3 * FPS - 6, 0.5),
             Self::GlacialPath => (2, FPS * 3 / 10..FPS * 5 / 3, 0.25),
-            Self::TimerRecast => (2, FPS / 5..FPS * 5 / 6, 0.18),
             _ => return None,
         };
         Some(Window {
@@ -68,7 +67,6 @@ impl Window {
                     && b > g + 10
                     && b - r < 50
             }
-            Rule::TimerRecast => layout.pale_icon(rgb, i) && !layout.other_pale_icon(rgb, i),
             _ => layout.control_border(rgb, i),
         };
         let opened = spell.windup.edge(i, if active { 100 } else { 0 });
