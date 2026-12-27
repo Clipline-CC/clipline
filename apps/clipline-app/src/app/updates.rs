@@ -226,7 +226,7 @@ pub(crate) async fn install_update(
             .update_exit_failed(|| window::exit_app(&app))
             .is_some()
         {
-            let _ = state.start_recording(app.clone());
+            let _ = state.resume_recording(app.clone());
         }
     }
     installed
