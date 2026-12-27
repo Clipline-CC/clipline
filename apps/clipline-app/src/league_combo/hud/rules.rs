@@ -62,6 +62,8 @@ pub(super) enum Rule {
     FadeDelay,
     HealDelay,
     Aim,
+    /// Only keeps the key of old saved results. Viktor R uses `Blink` now.
+    #[cfg(windows)]
     Pulse,
     Purple,
 }

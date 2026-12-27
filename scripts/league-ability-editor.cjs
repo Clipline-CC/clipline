@@ -31,7 +31,7 @@ function editor(source, cards) {
     Reset: ["Reset", "Other spells reset this one with a bright burst. A cast right after it stays hidden until the burst fades. Ryze Q."],
     Pull: ["Quick pull", "Like Default, but the second cast can come during the short white flash that shows the first one hit. Swain E, Thresh Q."],
     Veil: ["Shining cooldown", "A shine weakens the blue of the cooldown, so watch for the green icon turning blue. Also for a lock that fades at once. Teemo W, Urgot W."],
-    Blink: ["White flash", "The first cast only flashes the icon white. The cooldown starts with the second cast or when the spell ends. Lux E, Quinn R and Vel'Koz Q."],
+    Blink: ["White flash", "The first cast only flashes the icon white. The cooldown starts with the second cast or when the spell ends. Lux E, Quinn R, Viktor R and Vel'Koz Q."],
     Mist: ["Mist", "A gold border with a short lock, then a second cast that dims the icon until the effect ends. Gwen W."],
     Burst: ["Burst", "A bright yellow burst covers the icon on every cast, including repeated ones, like Gwen R."],
     Toggle: ["Toggle", "The icon dims for a moment each time the spell is switched on or off, like Heimerdinger R. The full cooldown is not a cast."],
@@ -55,7 +55,7 @@ function editor(source, cards) {
   };
   const presets = {
     Form: "Form change", Curtain: "Curtain Call", Mega: "Mega form", LeeRecast: "Energy recast", DarkinBlade: "Three-stage Q", MarkDash: "Marked dash", Boomerang: "Returning throw", Camouflage: "Camouflage", Swing: "Hook and swing", WeaponShot: "Weapon Q", WeaponSwap: "Weapon swap", BuffDelay: "Buff delay",
-    HealDelay: "Heal delay", FadeDelay: "Fade delay", Aim: "Aimed cast", Pulse: "Reposition", Purple: "Purple icon",
+    HealDelay: "Heal delay", FadeDelay: "Fade delay", Aim: "Aimed cast", Purple: "Purple icon",
   };
   const key = cards ? "clipline.abilityReview.v1" : "clipline.abilityDraft.v1";
   const card = (i,j) => cards?.[i*4+j-1];

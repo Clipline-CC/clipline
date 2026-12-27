@@ -1,4 +1,4 @@
-//! Lux E, Quinn R and Vel'Koz Q. The first cast only flashes a ready icon white, sometimes after a
+//! Lux E, Quinn R, Viktor R and Vel'Koz Q. The first cast only flashes a ready icon white, sometimes after a
 //! frame or two of blue. The cooldown starts with the second cast or at the end.
 use super::{Layout, Taps};
 use clipline_events::LeagueInput;

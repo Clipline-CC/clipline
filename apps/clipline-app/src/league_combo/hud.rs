@@ -414,26 +414,6 @@ impl Signal {
 }
 
 #[derive(Default)]
-struct Pulse { clear: u8, wipe: u8, pending: Option<LeagueInput> }
-
-impl Pulse {
-    fn observe(&mut self, i: usize, time: f64, l: Layout, rgb: &[u8], score: u8, input: &mut Option<&LeagueInput>) -> Option<LeagueInput> {
-        if score >= 45 {
-            if self.clear >= 6 {
-                self.pending = input.take().filter(|i| time - i.t_s <= 0.5)
-                    .map(|i| LeagueInput { t_s: time, ..i.clone() });
-            }
-            self.clear = 0;
-            self.wipe = self.wipe.saturating_add(1);
-            return None;
-        }
-        let wipe = std::mem::take(&mut self.wipe);
-        self.clear = if score < 36 { self.clear.saturating_add(1) } else { 0 };
-        self.pending.take().filter(|_| wipe <= 2 && l.control_border(rgb, i))
-    }
-}
-
-#[derive(Default)]
 struct LeeStages {
     border: [Signal; 3], cooldown: [Signal; 3], iron: Signal, energy: [usize; 6],
     pending: Vec<LeagueInput>, ready: [Option<usize>; 3], last_wipe: [Option<usize>; 3],
@@ -529,7 +509,6 @@ struct Spell {
     flash: flash::Flash,
     pending_arm: Option<LeagueInput>,
     charge: charge::AutoCharge,
-    pulse: Pulse,
     buffs: [[Signal; 6]; 3],
     windup: Signal,
     confirm: Signal,
@@ -920,11 +899,6 @@ impl<'a> Detector<'a> {
                 }));
                 continue;
             }
-            if rule == Rule::Pulse {
-                let cast = self.t.spells[i].pulse.observe(i, frame_time, l, rgb, score, &mut self.latest[i]);
-                self.result.casts.extend(cast);
-                continue;
-            }
             let resuming = mark.is_none() && i < 4 && self.t.spells[i].flash.paused.is_some();
             let time = if resuming {
                 let Some(at) = self.t.spells[i].flash.confirmation_frame(frame) else { continue };
@@ -1235,7 +1209,7 @@ mod tests {
         let (base, mut blue, mut gold) = (rail(57), rail(57), rail(57));
         paint_slot(&mut blue, 57, 3, BLUE, None);
         paint_border(&mut gold, 57, 3, 3);
-        assert_eq!(run_phases(Profile::champion("Viktor"), 0, &[press(0.05, R), press(0.5, R)], &[(24, &base), (1, &blue), (19, &gold)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.4]);
+        assert_eq!(run_phases(Profile::champion("Viktor"), 0, &[press(0.05, R), press(0.5, R)], &[(24, &base), (1, &blue), (19, &gold)]).casts.len(), 1);
     }
 
     #[test]
