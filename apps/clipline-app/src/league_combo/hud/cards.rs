@@ -13,6 +13,8 @@ pub(super) struct Cards<'a> {
     vivid: u8,
     muted: u8,
     cooling: u8,
+    /// A press muted the icon, even if something else already counted it.
+    picked: bool,
     cast: Option<(&'a LeagueInput, f64)>,
     /// A card is locked, so its cooldown isn't another cast.
     pub(super) locked: bool,
@@ -34,11 +36,14 @@ impl<'a> Cards<'a> {
         if vivid {
             (self.vivid, self.muted, self.locked) = (self.vivid.saturating_add(1), 0, false);
         } else if self.vivid >= 4 {
-            if self.muted == 0 { self.cast = super::tap_within(taps, now, 0.05..=if i == 0 { 0.5 } else { 0.35 }).map(|p| (p, now)); }
+            if self.muted == 0 {
+                self.cast = super::tap_within(taps, now, 0.05..=if i == 0 { 0.5 } else { 0.35 }).map(|p| (p, now));
+                self.picked = self.cast.is_some();
+            }
             self.muted += 1;
             if self.muted == HELD {
                 self.vivid = 0;
-                self.locked = self.cast.is_some();
+                self.locked = self.picked;
                 return self.cast.take();
             }
         }
