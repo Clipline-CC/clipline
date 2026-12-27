@@ -1,6 +1,6 @@
 //! Jhin's ultimate. The whole HUD turns transparent until it ends, so its usual
 //! landmarks and cooldown colors are gone. Only R works during it, and each shot
-//! turns the warm R icon blue.
+//! turns the warm R icon blue. Xerath's does the same, but his icon only gets darker.
 use super::{Layout, Taps, FPS};
 use clipline_events::LeagueInput;
 
@@ -22,6 +22,8 @@ pub(super) struct Curtain {
     faded: bool,
     normal: u8,
     warm: u8,
+    /// Brightness of the last three frames, oldest first.
+    recent: [i32; 3],
 }
 
 impl Curtain {
@@ -40,8 +42,17 @@ impl Curtain {
         if self.normal >= RETURNED || self.active.is_some_and(over) { self.active = None; }
     }
 
-    pub(super) fn shot<'a>(&mut self, l: Layout, rgb: &[u8], now: f64, taps: Taps<'a>) -> Option<&'a LeagueInput> {
-        let ([r, _, b], _, _) = l.icon_color(rgb, 3);
+    /// `dims` is for Xerath, and otherwise the icon turns blue.
+    pub(super) fn shot<'a>(&mut self, l: Layout, rgb: &[u8], now: f64, dims: bool, taps: Taps<'a>) -> Option<&'a LeagueInput> {
+        let ([r, g, b], _, _) = l.icon_color(rgb, 3);
+        if dims {
+            let (light, before) = (r + g + b, self.recent[0]);
+            self.recent = [self.recent[1], self.recent[2], light];
+            // Each shot takes about a quarter of its brightness for 0.6s.
+            if light * 100 > before * 84 { return None; }
+            self.recent = [light; 3];
+            return super::tap_within(taps, now, 0.03..=0.35);
+        }
         let ready = self.warm >= READY;
         if r + 15 >= b { self.warm = self.warm.saturating_add(1); }
         if r + 25 > b { return None; }

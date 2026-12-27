@@ -1525,3 +1525,15 @@ fn a_first_cooldown_frame_that_is_barely_blue_does_not_hide_the_cast() {
     assert_eq!(scores(38, 74), 1);
     assert_eq!(scores(38, 38), 0);
 }
+
+#[test]
+fn xerath_shots_count_while_the_hud_is_faded() {
+    let faded = |color| { let mut f = vec![90; FRAME_BYTES]; paint_slot(&mut f, 57, 3, color, None); f };
+    let (ready, lock) = (icon(3, [61, 113, 142], 0), icon(3, BLUE, 0));
+    let (up, shot) = (faded([70, 104, 115]), faded([47, 77, 94]));
+    let phases = [(30, &ready[..]), (33, &lock), (40, &up), (36, &shot), (18, &up), (36, &shot), (18, &up)];
+    let run = |keys: &[f64]| run_phases(Profile::champion("Xerath"), 0, &keys.iter().map(|&t| press(t, R)).collect::<Vec<_>>(), &phases).casts.len();
+    assert_eq!(run(&[0.4, 1.63, 2.53]), 3);
+    // A tap during the lock after a shot does nothing.
+    assert_eq!(run(&[0.4, 1.63, 1.9]), 2);
+}

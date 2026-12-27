@@ -725,7 +725,7 @@ impl<'a> Detector<'a> {
             let rule = self.profile.rule(i);
             if i != 3 && self.curtain.faded() { continue; }
             if i == 3 && self.curtain.layout().is_some() {
-                if let Some(press) = self.curtain.shot(l, rgb, frame_time, self.taps(3)) {
+                if let Some(press) = self.curtain.shot(l, rgb, frame_time, self.profile.rule(0) == Rule::Release3, self.taps(3)) {
                     self.claim(3, press);
                     self.result.casts.push(LeagueInput { t_s: frame_time, ..press.clone() });
                 }
