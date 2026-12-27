@@ -17,6 +17,9 @@ pub(super) struct Ferocity<'a> {
     gold: Option<bool>,
     /// When the icons changed, which presses can explain it, and for how long it has lasted.
     change: Option<(f64, [Taps<'a>; 3], u8)>,
+    /// When the icons turned gold, and which of them were cooling down then.
+    pub(super) stale: Option<(f64, [bool; 3])>,
+    cooling: [bool; 3],
     /// Cooldown scores of the last three frames, oldest first.
     recent: [[u8; 3]; 3],
 }
@@ -31,14 +34,16 @@ impl<'a> Ferocity<'a> {
         let before = self.recent[0];
         self.recent = [self.recent[1], self.recent[2], [scores[0], scores[1], scores[2]]];
         if *self.gold.get_or_insert(shown) == shown { self.change = None; return None; }
+        if self.change.is_none() { self.cooling = before.map(|score| score >= 36); }
         let (at, taps, frames) = self.change.get_or_insert_with(|| {
             // A spell that was cooling down can't be the cause, unless it was gold.
-            (now, std::array::from_fn(|i| if shown && before[i] >= 36 { [None; 2] } else { taps[i] }), 0)
+            (now, std::array::from_fn(|i| if shown && before[i] >= 36 { Taps::default() } else { taps[i] }), 0)
         });
         *frames += 1;
         if *frames < HELD { return None; }
         let (at, taps) = (*at, *taps);
         (self.gold, self.change) = (Some(shown), None);
+        if shown { self.stale = Some((at, self.cooling)); }
         Some((at, std::array::from_fn(|i| super::tap_within(taps[i], at, 0.03..=WAIT[i]))))
     }
 }

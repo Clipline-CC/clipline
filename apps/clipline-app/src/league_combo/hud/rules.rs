@@ -86,9 +86,11 @@ impl Rule {
     /// `delay` is the time from the press to the visible cast.
     pub(super) fn starts_on_press(self, delay: f64) -> bool {
         match self {
-            Self::Standard | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Burst | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup => true,
+            Self::Standard | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup => true,
             // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
             Self::Drop | Self::Buffered => delay <= 0.2,
+            // Gwen's second R can wait for the lock of the first.
+            Self::Burst => delay <= 0.45,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
             // than 0.55s after one that waited for a dash or cooldown.
             Self::Queued | Self::MarkDash | Self::Blink => delay <= 0.45,
@@ -298,9 +300,16 @@ impl Profile {
         let seconds = self
             .0
             .iter()
-            .map(|&r| match r {
+            .enumerate()
+            .map(|(i, &r)| match r {
+                // Nasus Q lasts 10s.
+                Rule::Channel if i == 0 => 11,
                 // Cho'Gath E lasts 6s.
-                Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Tint | Rule::Possess => 7,
+                Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Possess => 7,
+                // Kayn E lasts up to 8s.
+                Rule::Tint => 9,
+                // A cast can show 1.25s after the press.
+                Rule::Windup | Rule::Queued | Rule::HealDelay | Rule::SlowDuration | Rule::Blink => 2,
                 Rule::LeeRecast | Rule::Rappel | Rule::Finale => 4,
                 // Skarner can hold Q for 5.5s.
                 Rule::Storm => 6,

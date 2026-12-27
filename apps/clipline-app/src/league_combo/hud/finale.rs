@@ -2,8 +2,8 @@
 //! spell ends, always 3.5s after the press.
 use clipline_events::LeagueInput;
 
-/// From the press to the first clear frame of the cooldown.
-const ENDS: std::ops::RangeInclusive<f64> = 3.35..=3.75;
+/// From the press to the first clear frame of the cooldown, with half a frame to spare.
+const ENDS: std::ops::RangeInclusive<f64> = 3.34..=3.76;
 const USUAL: f64 = 3.53;
 /// The cooldown can take a few more frames to confirm.
 pub(super) const LONGEST: f64 = 4.0;

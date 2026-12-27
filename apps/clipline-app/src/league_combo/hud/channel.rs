@@ -23,6 +23,8 @@ struct Icon<'a> {
     ready: u8,
     dim: u16,
     dim_light: i32,
+    /// Brightness before it dimmed.
+    bright: i32,
     press: Option<(&'a LeagueInput, f64)>,
     active: bool,
     /// Frames left in which a drop is a flash fading, not the icon dimming.
@@ -44,6 +46,10 @@ impl<'a> Channel<'a> {
                 // Vex R flashes as soon as it hits, before a normal cast would be sure.
                 hit[i] = icon.flash < FADE && icon.dim >= HIT && icon.dim < HELD;
                 icon.flash = FADE;
+                // Yasuo can dash again before the flash is gone.
+                if std::mem::take(&mut icon.active) {
+                    (icon.ready, icon.dim, icon.recent) = (SETTLED, 0, [icon.bright; 3]);
+                }
                 continue;
             }
             icon.flash = icon.flash.saturating_sub(1);
@@ -59,7 +65,7 @@ impl<'a> Channel<'a> {
                 icon.fading = icon.flash > 0;
                 // Vex R takes up to 0.38s.
                 icon.press = super::tap_within(taps[i], now, 0.02..=if i == 3 { 0.45 } else { 0.35 }).map(|p| (p, now));
-                (icon.ready, icon.dim, icon.dim_light) = (0, 1, light);
+                (icon.ready, icon.dim, icon.dim_light, icon.bright) = (0, 1, light, icon.recent[0]);
             } else if icon.dim > 0 && light * 4 <= icon.dim_light * 5 {
                 icon.dim = icon.dim.saturating_add(1);
                 icon.dim_light = icon.dim_light.min(light);
@@ -73,12 +79,15 @@ impl<'a> Channel<'a> {
         let alone = self.0.iter().filter(|icon| (HELD - 3..=HELD + 3).contains(&icon.dim)).count() == 1;
         let dimmed = self.0.iter().filter(|icon| icon.dim >= HIT - 3).count();
         let last = self.0.iter().filter(|icon| icon.dim > 0).count() == 1;
+        let dims: [u16; 4] = std::array::from_fn(|n| self.0[n].dim);
         std::array::from_fn(|i| {
             let icon = &mut self.0[i];
             let spent = rules[i] == Rule::Spent;
             if hit[i] && rules[i] == Rule::Channel && dimmed == 1 { return icon.press.take(); }
             let late = i == 3 && last && rules[i] == Rule::Channel && icon.dim == LATE && !icon.active;
             let held = icon.dim == if spent { SPENT } else { HELD };
+            // A stun can last that long too, but then the others are still dim.
+            if spent && held && (0..4).any(|n| n != i && dims[n].abs_diff(SPENT) <= 3) { return None; }
             if !rules[i].dims() || !(late || held && (spent || alone || l.gold_shown(rgb, i))) { return None; }
             icon.active = !icon.fading || icon.press.is_some();
             icon.press.take()

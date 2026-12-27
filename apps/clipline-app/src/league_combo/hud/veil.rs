@@ -26,12 +26,13 @@ pub(super) struct Veil<'a> {
 
 impl<'a> Veil<'a> {
     /// Returns a confirmed cast and its time. `now` is the time of this frame.
-    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, now: f64, to: Color, taps: Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
-        let ([r, g, b], _, _) = l.icon_color(rgb, i);
+    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], (i, score): (usize, u8), now: f64, to: Color, taps: Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
+        let ([r, g, b], white, area) = l.icon_color(rgb, i);
         let (ready, turned) = match to {
-            Color::Blue => (b <= r + 5, b >= r + 45),
+            // Teemo's shine can leave a strong cooldown with a pale mean color.
+            Color::Blue => (b <= r + 5, b >= r + 45 || score >= super::SPELL_FLOOR),
             Color::Red => (g >= r + 8 && g >= b + 15, r >= g + 20),
-            Color::Green => (b >= g && b < r + 60, g >= r + 40 && g >= b + 15),
+            Color::Green => (score < 36 && b >= g && b < r + 60, g >= r + 40 && g >= b + 15),
         };
         if turned {
             if self.turned == 0 {
@@ -45,7 +46,9 @@ impl<'a> Veil<'a> {
         self.turned = 0;
         // The cooldown can be half drawn at first.
         self.between = if ready { 0 } else { self.between.saturating_add(1) };
-        self.ready = if ready { self.ready.saturating_add(1) } else if self.between <= 3 { self.ready } else { 0 };
+        // Zoe can use Q again while its lock still flashes.
+        let step = if white * 10 >= area * 7 { 2 } else { 1 };
+        self.ready = if ready { self.ready.saturating_add(step) } else if self.between <= 3 && score < 36 { self.ready } else { 0 };
         None
     }
 }

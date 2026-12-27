@@ -20,6 +20,8 @@ pub(super) struct Drop {
     since_blue: u8,
     /// Frames left in which the return to blue after a shared flash is not a cast.
     hidden: u8,
+    /// Brightness of the ready icon while a counted cast can still turn into a full cooldown.
+    ready: Option<i32>,
 }
 
 fn gray(c: [i32; 3]) -> bool { c.iter().max().unwrap() - c.iter().min().unwrap() <= 15 }
@@ -27,24 +29,37 @@ fn gray(c: [i32; 3]) -> bool { c.iter().max().unwrap() - c.iter().min().unwrap()
 impl Drop {
     /// Returns the press that started a lock. `now` is the time of this frame.
     pub(super) fn observe<'a>(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, taps: Taps<'a>) -> Option<&'a LeagueInput> {
-        let (color, _, _) = l.icon_color(rgb, i);
+        let (color, white, area) = l.icon_color(rgb, i);
         let before = self.recent[0];
         self.recent = [self.recent[1], self.recent[2], color];
         self.locked = self.locked.saturating_sub(1);
         self.since_blue = if score >= 36 { 0 } else { self.since_blue.saturating_add(1) };
         let flash = (1..=3).contains(&self.since_blue) && l.shared_flash(rgb, i);
-        self.hidden = if flash { HIDDEN } else { self.hidden.saturating_sub(1) };
+        self.hidden = if flash && self.hidden == 0 { HIDDEN } else { self.hidden.saturating_sub(1) };
+        // The flash at the end of Riven Q's lock means that she can use it again.
+        if i == 0 && white * 10 >= area * 7 { self.locked = 0; }
         let (least, wait) = if gray(before) { (7, 0) } else { (25, FLICKER) };
         // A flash after the lock fades too, but to the ready icon.
         let dimmed = gray(color) || color[2] > color[1] + 15;
         let dropped = dimmed && before[1] - color[1] >= least;
         // Kindred Q and Nidalee W can start with most of the cooldown gone, so there's little blue.
         let [light, was] = [color, before].map(|c| c.iter().sum::<i32>());
+        // The cooldown is here, or the lock is over.
+        let arrived = self.ready.is_some() && score >= super::SPELL_FLOOR;
+        self.ready.take_if(|ready| score >= super::SPELL_FLOOR || light * 10 >= *ready * 9);
         let shortened = light < 200 && light * 4 <= was * 3 && color[2] >= color[0] + 12;
-        if self.hidden > 0 || self.locked > wait || !dropped && !shortened { return None; }
+        if arrived { self.locked = LOCKED; }
+        if arrived || self.hidden > 0 || self.locked > wait || !dropped && !shortened { return None; }
         // Nami R has a cast time.
         let press = super::tap_within(taps, now, 0.03..=if i == 3 { 0.85 } else { 0.6 })?;
         self.locked = LOCKED + FLICKER;
+        self.ready = (score < super::SPELL_FLOOR).then_some(was);
         Some(press)
     }
+
+    /// The last cast's lock hasn't turned into a cooldown or ended yet.
+    pub(super) fn settling(&self) -> bool { self.ready.is_some() }
+
+    /// A shared flash covers a cooldown that was already running.
+    pub(super) fn covered(&self) -> bool { self.hidden > 0 }
 }

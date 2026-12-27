@@ -33,6 +33,8 @@ impl<'a> Cards<'a> {
             return None;
         }
         self.cooling = 0;
+        // A flash of the whole bar mutes the icon too.
+        if self.muted == 0 && l.shared_flash(rgb, i) { return None; }
         if vivid {
             (self.vivid, self.muted, self.locked) = (self.vivid.saturating_add(1), 0, false);
         } else if self.vivid >= 4 {
@@ -51,5 +53,5 @@ impl<'a> Cards<'a> {
     }
 
     /// Something else already counted this press, such as blue frames before the icon was muted.
-    pub(super) fn forget(&mut self, press: &LeagueInput) { self.cast.take_if(|(p, _)| *p == press); }
+    pub(super) fn forget(&mut self, press: &LeagueInput) { self.cast.take_if(|(p, _)| p.action == press.action && p.t_s <= press.t_s); }
 }

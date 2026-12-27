@@ -20,7 +20,7 @@ pub(super) struct Toggle<'a> {
 }
 
 impl<'a> Toggle<'a> {
-    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, now: f64, taps: Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
+    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], scores: &[u8], i: usize, now: f64, taps: Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
         let lights: [i32; 4] = std::array::from_fn(|n| l.icon_color(rgb, n).0.iter().sum());
         let before = self.recent[0];
         self.recent = [self.recent[1], self.recent[2], lights];
@@ -30,8 +30,11 @@ impl<'a> Toggle<'a> {
             return if self.dim == HELD { self.press.take() } else { None };
         }
         if self.ready >= SETTLED && light * 10 <= before[i] * 7 {
-            // Crowd control dims the others too.
-            let alone = (0..4).filter(|&n| lights[n] * 10 <= before[n] * 7).count() < 3;
+            // Crowd control dims the others too. Those cooling down can't show it.
+            let dims = |n: usize| lights[n] * 10 <= before[n] * 7;
+            let mut others = (0..4).filter(|&n| n != i && scores[n] < 36).peekable();
+            let stunned = others.peek().is_some() && others.all(dims);
+            let alone = !stunned && (0..4).filter(|&n| dims(n)).count() < 3;
             self.press = super::tap_within(taps, now, 0.02..=0.35).filter(|_| alone).map(|p| (p, now));
             (self.ready, self.dim, self.dim_light) = (0, 1, light);
         } else {

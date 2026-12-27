@@ -21,15 +21,15 @@ pub(super) struct Blink {
     settled: u8,
     /// Frames since the icon last looked ready.
     since_ready: Option<u8>,
-    /// Frames that another icon has been pale.
-    others: u8,
+    /// Frames that each of the other icons has been pale.
+    others: [u8; 4],
     /// Frames of blue in a row.
     blue: u8,
 }
 
 impl Blink {
     /// Returns the press of a first cast. `now` is the time of this frame.
-    pub(super) fn observe<'a>(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, [latest, previous]: Taps<'a>) -> Option<&'a LeagueInput> {
+    pub(super) fn observe<'a>(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, taps: Taps<'a>) -> Option<&'a LeagueInput> {
         let (color, white, area) = l.icon_color(rgb, i);
         let light = color.iter().sum::<i32>();
         let before = self.recent[0];
@@ -41,15 +41,17 @@ impl Blink {
         self.blue = if score >= 36 { self.blue.saturating_add(1) } else { 0 };
         // Vel'Koz Q can show a pale timer instead.
         // Another icon that was pale before has nothing to do with it.
-        self.others = if i == 0 && l.other_pale_icon(rgb, i) { self.others.saturating_add(1) } else { 0 };
-        let shared = (1..=SHARED).contains(&self.others);
+        for (n, pale) in self.others.iter_mut().enumerate() {
+            *pale = if i == 0 && n != i && l.pale_icon(rgb, n) { pale.saturating_add(1) } else { 0 };
+        }
+        let shared = self.others.iter().any(|pale| (1..=SHARED).contains(pale));
         let timer = i == 0 && l.pale_icon(rgb, i);
         let flash = timer || white * 10 >= area * 6 || was_blue && score < 28 && light >= BRIGHT;
         if !flash || shared || self.settled >= SETTLED { return None; }
         // The flash after a cooldown comes from a dark icon.
         self.since_ready.take_if(|n| *n > 0).filter(|&n| n <= RISE)?;
-        // A second press can already be in.
-        super::tap_within([previous, latest], now, 0.2..=0.55)
+        // More presses can already be in.
+        super::oldest_within(taps, now, 0.2..=0.55)
     }
 
     /// The blue just appeared, so a white flash can still follow.

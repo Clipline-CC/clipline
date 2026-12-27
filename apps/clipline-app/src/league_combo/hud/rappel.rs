@@ -40,5 +40,5 @@ impl<'a> Rappel<'a> {
     }
 
     /// She comes down by herself after 2.5s, so a late press didn't do it.
-    pub(super) fn lands(&self, now: f64) -> bool { self.up.is_some_and(|up| (2.5..=3.0).contains(&(now - up))) }
+    pub(super) fn lands(&self, now: f64) -> bool { self.up.is_some_and(|up| (2.49..=3.01).contains(&(now - up))) }
 }

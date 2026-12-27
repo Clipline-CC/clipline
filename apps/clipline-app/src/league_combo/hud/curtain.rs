@@ -51,6 +51,8 @@ impl Curtain {
                 self.recent = [0; 3];
                 return None;
             }
+            // The bar may be back for good. A shot is still darker if it fades again.
+            if self.normal > 0 { return None; }
             let (light, before) = (r + g + b, self.recent[0]);
             self.recent = [self.recent[1], self.recent[2], light];
             // Each shot takes about a quarter of its brightness for 0.6s.

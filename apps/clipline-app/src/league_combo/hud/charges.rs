@@ -52,6 +52,8 @@ impl<'a> Charges<'a> {
             (self.recent, self.changed) = Default::default();
             return None;
         }
+        // Gangplank E always locks, so a new number alone is a refill.
+        if i == 2 { return None; }
         let look = l.charge_look(rgb, i);
         let (before, last) = (self.recent[0], self.recent[2]);
         self.recent = [self.recent[1], last, Some(look)];
