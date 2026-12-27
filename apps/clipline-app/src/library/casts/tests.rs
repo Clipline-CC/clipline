@@ -152,6 +152,13 @@ fn a_press_too_early_for_the_strip_is_not_a_gap() {
     let scan = Scan::new(&clip, &keys, saved.profile);
     let missing = |start| trim_blocks(&scan, Some(&saved), start, 36.).1;
     assert!(missing(32.).is_empty());
+    let missing_for = |champion, t| {
+        let keys = [press(Q, t), press(W, 34.)];
+        trim_blocks(&Scan::new(&clip, &keys, Profile::champion(champion)), None, 32., 36.).1
+    };
+    // Only a charge can still turn into a cast this late.
+    assert_eq!(missing_for("Ezreal", 16.), [2]);
+    assert_eq!(missing_for("Galio", 16.), [1, 2]);
     // It can still be on screen, or carried by later casts, at an earlier cut.
     assert_eq!(missing(24.), [1, 2]);
 }
