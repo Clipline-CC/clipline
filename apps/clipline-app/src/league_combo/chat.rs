@@ -8,6 +8,8 @@ pub(super) struct Guard {
     seen: bool,
     edge: f64,
     last_frame: Option<f64>,
+    /// The last frame was the first without a box that was open before.
+    closing: bool,
     pending: std::collections::VecDeque<LeagueInput>,
 }
 
@@ -42,9 +44,10 @@ impl Guard {
             return;
         }
         self.last_frame = Some(at);
+        self.closing = view == View::Closing;
         // Keep post-submit casts private until the next frame confirms or
         // rejects the first observation of the panel disappearing.
-        if view == View::Closing {
+        if self.closing {
             return;
         }
         if view == View::Clear {
@@ -76,7 +79,9 @@ impl Guard {
             self.pending.push_back(input);
         } else {
             // No usable video feed, such as on a busy PC. The keyboard guard
-            // already let the waiting inputs through, so keep them too.
+            // already let the waiting inputs through, so keep them too, unless
+            // they still wait for proof that a box closed.
+            if self.closing { self.pending.clear(); }
             self.pending.drain(..).for_each(&mut emit);
             emit(input);
         }
@@ -329,6 +334,15 @@ mod tests {
         // No frame arrives in between.
         gate.input(next.clone(), |i| saved.push(i));
         assert_eq!(saved, [tap(), next]);
+    }
+
+    #[test]
+    fn late_frames_do_not_confirm_a_closing_box() {
+        let (_, mut gate) = submit_then_cast();
+        let mut saved = Vec::new();
+        let next = LeagueInput { t_s: 1.61, ..tap() };
+        gate.input(next.clone(), |i| saved.push(i));
+        assert_eq!(saved, [next]);
     }
 
     #[test]
