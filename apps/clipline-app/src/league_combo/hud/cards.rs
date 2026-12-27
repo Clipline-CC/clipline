@@ -39,7 +39,8 @@ impl<'a> Cards<'a> {
             if self.muted == HELD {
                 self.vivid = 0;
                 self.locked = self.cast.is_some();
-                return self.cast.take();
+                // The first blue frames can have counted already.
+                return self.cast.take().filter(|(press, _)| taps.contains(&Some(press)));
             }
         }
         None

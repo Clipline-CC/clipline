@@ -750,7 +750,7 @@ impl<'a> Detector<'a> {
             }
             if rule == Rule::Finale {
                 let ended = self.t.signals[i].edge(i, score)
-                    .then(|| frame_time - f64::from(self.t.signals[i].held.saturating_sub(1)) / FPS as f64);
+                    .then(|| frame_time - f64::from(self.t.signals[i].held) / FPS as f64);
                 if let Some(press) = self.finale.observe(frame_time, score >= 36, ended, self.latest[i]) {
                     // It locks Q about 0.1s after the press.
                     self.result.casts.push(LeagueInput { t_s: press.t_s + 0.1, ..press.clone() });

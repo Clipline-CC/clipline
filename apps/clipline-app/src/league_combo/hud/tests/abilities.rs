@@ -1560,6 +1560,7 @@ fn yuumi_r_counts_at_its_press_once_it_ends() {
     assert_eq!(run(&[0.5, 1.0, 3.8], 240), [36]);
     // A first tap without enough mana did nothing.
     assert_eq!(run(&[0.1, 0.5], 240), [36]);
+    assert_eq!(run(&[0.27, 0.5], 240), [36]);
     // The cooldown came too soon or too late to belong to the press.
     assert!(run(&[0.5], 120).is_empty());
     assert!(run(&[0.1], 270).is_empty());
