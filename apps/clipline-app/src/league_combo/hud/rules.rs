@@ -89,8 +89,9 @@ impl Rule {
     /// `delay` is the time from the press to the visible cast, and `usual` the
     /// time it takes when nothing holds it up, if known.
     pub(super) fn starts_on_press(self, delay: f64, usual: Option<f64>) -> bool {
-        if let (Self::Drop | Self::Descent | Self::Buffered | Self::Queued, Some(usual)) = (self, usual) {
-            return delay <= usual + 0.08;
+        // A bad connection adds up to 0.1s.
+        if let (Self::Drop | Self::Descent | Self::Buffered, Some(usual)) = (self, usual) {
+            return delay <= usual + 0.1;
         }
         match self {
             Self::Standard | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup | Self::UntargetedWindup => true,

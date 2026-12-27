@@ -57,10 +57,13 @@ impl<'a> Weapons<'a> {
     pub(super) fn onslaught(&mut self, l: Layout, rgb: &[u8], score: u8, now: f64, taps: super::Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
         let light = l.icon_color(rgb, 0).0.iter().sum::<i32>();
         let severum = self.held.is_some_and(|c| distance(c, SEVERUM) < 16);
-        if light >= 270 || score >= 36 && self.changed.is_none() {
-            (self.shot, self.lit) = (None, light >= 270);
-        } else if light < 230 && std::mem::take(&mut self.lit) && !severum {
-            self.shot = super::tap_within(taps, now, 0.04..=0.35).map(|p| (p, now));
+        // The next weapon's icon says nothing about the last shot.
+        if self.changed.is_none() {
+            if light >= 270 || score >= 36 {
+                (self.shot, self.lit) = (None, light >= 270);
+            } else if light < 230 && std::mem::take(&mut self.lit) && !severum {
+                self.shot = super::tap_within(taps, now, 0.04..=0.35).map(|p| (p, now));
+            }
         }
         if light >= 270 {
             (self.ready, self.dim, self.attacking) = (self.ready.saturating_add(1), 0, false);

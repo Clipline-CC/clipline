@@ -1988,17 +1988,19 @@ fn a_press_as_old_as_the_cast_time_beats_mashing_and_failed_ones() {
     assert_eq!(order("Mel", &[press(0.3, R), press(0.5, D), press(0.7, R)], &[(4, 34), (3, 72)]), [R, D]);
     // Viego R takes 0.6s. The first press failed while he was grounded.
     assert_eq!(order("Viego", &[press(0.3, R), press(0.5, F), press(0.7, R)], &[(5, 34), (3, 78)]), [F, R]);
+    // Lux R takes 1.1s. Two quick presses around Flash both fit, and the first one fits best.
+    assert_eq!(order("Lux", &[press(0.3, R), press(0.32, F), press(0.345, R)], &[(5, 24), (3, 84)]), [R, F]);
     // The same first press counts if the cooldown comes in time for it.
     assert_eq!(order("Viego", &[press(0.3, R), press(0.5, F), press(0.7, R)], &[(5, 34), (3, 54)]), [R, F]);
 }
 
 #[test]
 fn a_slow_spell_starts_before_a_flash_pressed_during_it() {
-    // Galio Q takes 0.34s and Karthus Q 0.09s. A later cast waited for something else.
+    // Galio Q takes 0.34s. A later cast waited for something else.
     assert_eq!(casts_at("Galio", &[press(0.3, Q), press(0.42, F)], &[(5, 31), (0, 38)]).iter().map(|c| c.0).collect::<Vec<_>>(), [Q, F]);
     assert_eq!(casts_at("Galio", &[press(0.3, Q), press(0.42, F)], &[(5, 31), (0, 48)]).iter().map(|c| c.0).collect::<Vec<_>>(), [F, Q]);
-    assert!(Drop.starts_on_press(0.11, Profile::champion("Karthus").usual(0)));
-    assert!(!Drop.starts_on_press(0.18, Profile::champion("Karthus").usual(0)));
+    // Tapping Q again after Flash does nothing.
+    assert_eq!(casts_at("Galio", &[press(0.3, Q), press(0.42, F), press(0.55, Q)], &[(5, 31), (0, 38)]).iter().map(|c| c.0).collect::<Vec<_>>(), [Q, F]);
 }
 
 #[test]
@@ -2017,6 +2019,11 @@ fn aphelios_q_counts_when_it_uses_the_last_ammo() {
     let next = weapon_bar(CRESCENDUM, [56, 69, 79]);
     let casts = run(&[press(0.1, Q)], &[(18, &ready), (20, &dim), (30, &next)]);
     assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q]);
+    // The next weapon's Q can be ready, or cooling down.
+    for color in [[166, 188, 179], BLUE] {
+        let next = weapon_bar(CRESCENDUM, color);
+        assert_eq!(run(&[press(0.1, Q)], &[(18, &ready), (20, &dim), (30, &next)]).len(), 1);
+    }
     // An attack used the last ammo, or W changed the weapon.
     assert!(run(&[press(0.1, Q)], &[(38, &ready), (30, &next)]).is_empty());
     assert!(run(&[], &[(18, &ready), (20, &dim), (30, &next)]).is_empty());
@@ -2049,4 +2056,35 @@ fn a_spell_that_confirms_before_flash_still_comes_first() {
     paint_slot(&mut both, 57, 5, BLUE, None);
     let casts = run_phases(Profile::champion("Nami"), 0, &[press(0.4, R), press(0.6, F)], &[(60, &ready), (1, &flash), (40, &both)]).casts;
     assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [R, F]);
+}
+
+#[test]
+fn a_slow_connection_does_not_change_the_order() {
+    let order = |champion, keys: &[LeagueInput], blue: &[(usize, usize)]| casts_at(champion, keys, blue).iter().map(|c| c.0).collect::<Vec<_>>();
+    // Akali Q and Flash both show 83 ms late.
+    assert_eq!(order("Akali", &[press(0.2, Q), press(0.3, F)], &[(5, 26), (0, 38)]), [Q, F]);
+    // Xin Zhao W too. The second press came while he was already casting.
+    assert_eq!(order("Xin Zhao", &[press(0.3, W), press(0.4, F), press(0.42, W)], &[(5, 35), (1, 59)]), [W, F]);
+}
+
+#[test]
+fn a_press_during_the_cooldown_does_not_beat_one_after_it() {
+    // Warwick Q takes 0.27s. The first press failed, then he flashed into range.
+    let (keys, mut d) = ([press(0.55, Q), press(0.6, F), press(0.7, Q)], None);
+    let (l, rgb) = (Layout::from_top(57), rail(57));
+    let detector = d.insert(Detector::new(0, &keys, Profile::champion("Warwick")));
+    for f in 0..120 {
+        let mut s = [0; SLOTS];
+        s[0] = if f < 39 || f >= 54 { 80 } else { 0 };
+        s[5] = if f >= 41 { 80 } else { 0 };
+        detector.step(f, Some(l), s, &rgb);
+    }
+    assert_eq!(d.unwrap().finish().casts.iter().map(|c| c.action).collect::<Vec<_>>(), [F, Q]);
+}
+
+#[test]
+fn reksai_changing_form_is_not_a_cast_of_the_spells_still_cooling_down() {
+    // E failed 1.6s earlier and Q 0.6s earlier. W then shows both burrowed cooldowns.
+    let keys = [press(0.4, E), press(1.4, Q), press(1.9, W)];
+    assert_eq!(casts_at("Rek'Sai", &keys, &[(0, 120), (1, 120), (2, 120)]).iter().map(|c| c.0).collect::<Vec<_>>(), [W]);
 }
