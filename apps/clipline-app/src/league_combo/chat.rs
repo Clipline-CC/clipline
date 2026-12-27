@@ -75,9 +75,9 @@ impl Guard {
         if self.last_frame.is_some_and(|t| input.t_s - t < 0.5) {
             self.pending.push_back(input);
         } else {
-            // No usable video feed. Keep the keyboard guard, and discard
-            // candidates that were waiting on an unavailable frame.
-            self.pending.clear();
+            // No usable video feed, such as on a busy PC. The keyboard guard
+            // already let the waiting inputs through, so keep them too.
+            self.pending.drain(..).for_each(&mut emit);
             emit(input);
         }
     }
@@ -317,6 +317,18 @@ mod tests {
         ));
         gate.frame(1.2, View::Clear, |_| unreachable!());
         assert!(!gate.keys(&idle, Some(&idle), 1.3));
+    }
+
+    #[test]
+    fn late_frames_do_not_lose_a_waiting_input() {
+        let mut gate = Guard::default();
+        let mut saved = Vec::new();
+        let next = LeagueInput { t_s: 1.6, ..tap() };
+        gate.frame(0.9, View::Clear, |_| unreachable!());
+        gate.input(tap(), |_| unreachable!());
+        // No frame arrives in between.
+        gate.input(next.clone(), |i| saved.push(i));
+        assert_eq!(saved, [tap(), next]);
     }
 
     #[test]
