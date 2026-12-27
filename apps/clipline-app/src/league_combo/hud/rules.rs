@@ -62,6 +62,8 @@ pub(super) enum Rule {
     Boomerang,
     Camouflage,
     Swing,
+    /// Like `Standard`, but Q and E change as it starts to cool down.
+    Burrow,
     WeaponShot,
     WeaponSwap,
     BuffDelay,
@@ -81,15 +83,20 @@ impl Rule {
     pub(super) fn dims(self) -> bool { matches!(self, Self::Channel | Self::Burial | Self::Mist | Self::Spent) }
 
     pub(super) fn tracks_flash(self) -> bool {
-        matches!(self, Self::Standard | Self::Ferocity | Self::Storm | Self::Cards | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::UntargetedWindup | Self::Aim | Self::DarkinBlade)
+        matches!(self, Self::Standard | Self::Burrow | Self::Ferocity | Self::Storm | Self::Cards | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::UntargetedWindup | Self::Aim | Self::DarkinBlade)
     }
 
     /// A press before a summoner spell started this cast first. Buffered and
     /// aimed spells can start later, so their press order proves nothing.
-    /// `delay` is the time from the press to the visible cast.
-    pub(super) fn starts_on_press(self, delay: f64) -> bool {
+    /// `delay` is the time from the press to the visible cast, and `usual` the
+    /// time it takes when nothing holds it up, if known.
+    pub(super) fn starts_on_press(self, delay: f64, usual: Option<f64>) -> bool {
+        // A bad connection adds up to 0.1s.
+        if let (Self::Drop | Self::Buffered, Some(usual)) = (self, usual) {
+            return delay <= usual + 0.1;
+        }
         match self {
-            Self::Standard | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup | Self::UntargetedWindup => true,
+            Self::Standard | Self::Burrow | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup | Self::UntargetedWindup => true,
             // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
             Self::Drop | Self::Descent | Self::Buffered => delay <= 0.2,
             // Gwen's second R can wait for the lock of the first.
@@ -146,8 +153,10 @@ impl Rule {
     pub(super) fn lookback(self, i: usize) -> f64 {
         match self {
             Self::LeeRecast if i == 2 => 0.65,
+            // Singed walked for 1.55s before E.
+            Self::Windup => 2.0,
             // Cho'Gath can walk for a while before R.
-            Self::Windup | Self::UntargetedWindup | Self::Queued | Self::HealDelay => 1.25,
+            Self::UntargetedWindup | Self::Queued | Self::HealDelay => WINDUP,
             Self::Mega if i == 1 => 0.85,
             Self::Buffered | Self::MarkDash | Self::Camouflage | Self::WeaponShot | Self::Charges | Self::Drop | Self::Descent | Self::Burst => 0.85,
             // The orb has to land first.
@@ -156,6 +165,8 @@ impl Rule {
             Self::Duration if i == 3 => 1.1,
             // Senna E.
             Self::SlowDuration => 1.25,
+            // Rek'Sai Q can wait for her to surface.
+            Self::Channel => 0.7,
             // Draven R locks 0.6s after the press.
             Self::SlowRearm => 0.75,
             // Naafiri Q's border can be a little late.
@@ -171,11 +182,18 @@ impl Rule {
 }
 
 const SUMMONER_WAIT: f64 = 0.89;
+/// A press this old can start a slow spell even if there are newer ones.
+pub(super) const WINDUP: f64 = 1.25;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Profile(pub(super) [Rule; 4]);
+/// The rule of each ability, and the frames it usually takes to show a cooldown after
+/// the press, or 0 if unknown.
+pub(crate) struct Profile(pub(super) [Rule; 4], pub(super) [u8; 4]);
 
 const ROSTER: &str = include_str!("../../../league-abilities.csv");
+/// Seconds, measured in Practice Tool recordings from casts with a single press. Spells that
+/// walk into range have the time without the walk.
+const CAST_TIMES: &str = include_str!("../../../league-cast-times.csv");
 type Roster = BTreeMap<String, Profile>;
 
 fn key(name: &str) -> String {
@@ -221,6 +239,7 @@ fn parse(csv: &str) -> Result<Roster, String> {
                 || (*rule == Rule::MarkDash && (i != 2 || name != "akali"))
                 || (*rule == Rule::Boomerang && (i != 0 || name != "akshan"))
                 || (*rule == Rule::Camouflage && (i != 1 || name != "akshan"))
+                || (*rule == Rule::Burrow && (i != 1 || name != "reksai"))
                 || (*rule == Rule::Swing && (i != 2 || name != "akshan"))
                 || (*rule == Rule::WeaponSwap && (i != 1 || name != "aphelios"))
                 || (*rule == Rule::WeaponShot && (i != 0 || name != "aphelios"))
@@ -233,6 +252,21 @@ fn parse(csv: &str) -> Result<Roster, String> {
         }
     }
     Ok(roster)
+}
+
+fn add_cast_times(roster: &mut Roster, csv: &str) -> Result<(), String> {
+    for line in csv.lines().skip(1) {
+        let mut cells = line.split(',');
+        let name = key(cells.next().unwrap_or_default());
+        let profile = roster.get_mut(&name).ok_or_else(|| format!("Unknown champion in {line}"))?;
+        for frames in &mut profile.1 {
+            let cell = cells.next().ok_or_else(|| format!("Missing slot in {line}"))?;
+            if cell.is_empty() { continue; }
+            let seconds: f64 = cell.parse().map_err(|e| format!("{line}: {e}"))?;
+            *frames = (seconds * FPS as f64).round() as u8;
+        }
+    }
+    Ok(())
 }
 
 impl Profile {
@@ -273,18 +307,26 @@ impl Profile {
             "viktor" => [S, S, Aim, Pulse],
             "zac" => [S, S, Release4500ms, S],
             _ => [S; 4],
-        })
+        }, [0; 4])
     }
 
     pub(crate) fn champion(name: &str) -> Self {
         static TABLE: OnceLock<Roster> = OnceLock::new();
-        let table =
-            TABLE.get_or_init(|| parse(ROSTER).expect("invalid bundled league-abilities.csv"));
+        let table = TABLE.get_or_init(|| {
+            let mut roster = parse(ROSTER).expect("invalid bundled league-abilities.csv");
+            add_cast_times(&mut roster, CAST_TIMES).expect("invalid bundled league-cast-times.csv");
+            roster
+        });
         table.get(&key(name)).copied().unwrap_or_default()
     }
 
     pub(super) fn rule(self, i: usize) -> Rule {
         self.0.get(i).copied().unwrap_or_default()
+    }
+
+    /// Seconds from the press to the cooldown when nothing holds the spell up.
+    pub(super) fn usual(self, i: usize) -> Option<f64> {
+        self.1.get(i).filter(|&&frames| frames > 0).map(|&frames| f64::from(frames) / FPS as f64)
     }
 
     #[cfg(windows)]
@@ -311,8 +353,9 @@ impl Profile {
                 Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Possess => 7,
                 // Kayn E lasts up to 8s.
                 Rule::Tint => 9,
+                Rule::Windup => 3,
                 // A cast can show 1.25s after the press.
-                Rule::Windup | Rule::UntargetedWindup | Rule::Queued | Rule::HealDelay | Rule::SlowDuration | Rule::Blink => 2,
+                Rule::UntargetedWindup | Rule::Queued | Rule::HealDelay | Rule::SlowDuration | Rule::Blink => 2,
                 Rule::LeeRecast | Rule::Rappel | Rule::Finale => 4,
                 // Skarner can hold Q for 5.5s.
                 Rule::Storm => 6,
@@ -357,7 +400,7 @@ impl Profile {
 
     pub(crate) fn cache_key(self) -> String {
         // Keep existing standard checkpoints valid, including newly reviewed Standard cells.
-        if self == Self::default() {
+        if self.0 == [Rule::Standard; 4] {
             "Standard".into()
         } else if self.0.contains(&Rule::Empowered) {
             // Recheck arming when the cast spends the last mana.
