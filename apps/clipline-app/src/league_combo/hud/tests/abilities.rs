@@ -1743,6 +1743,11 @@ fn a_repeated_press_does_not_move_a_slow_cast_behind_flash() {
     paint_slot(&mut cooling, 57, 0, BLUE, None);
     let casts = run_phases(Profile::champion("Warwick"), 0, &[press(0.32, Q), press(0.4, F), press(0.7, Q)], &[(30, &icon(0, BLUE, 0)), (6, &cooling), (18, &flashed), (30, &cooling)]).casts;
     assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [F, Q]);
+    // This W came right after the last blue frame, and the repeat did nothing.
+    let mut both = flashed.clone();
+    paint_slot(&mut both, 57, 1, BLUE, None);
+    let casts = run_phases(Profile::champion("Xin Zhao"), 0, &[press(0.99, W), press(1.1, F), press(1.2, W)], &[(60, &icon(1, BLUE, 0)), (12, &rail(57)), (24, &flashed), (30, &both)]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [W, F]);
     // Kha'Zix Q needs a target, so the first press failed.
     let mut both = flashed.clone();
     paint_slot(&mut both, 57, 0, BLUE, None);
