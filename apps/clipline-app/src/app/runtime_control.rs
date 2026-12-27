@@ -124,7 +124,7 @@ impl RuntimeState {
         };
         let _ = app.emit("storage-quota-resolved", ());
         if should_restart {
-            self.start_recording_if_current(app, Some(generation), false)?;
+            self.start_recording_if_current(app, Some(generation))?;
         }
         Ok(true)
     }
@@ -361,19 +361,13 @@ impl RuntimeState {
     }
 
     pub(crate) fn start_recording(&self, app: AppHandle) -> Result<bool, String> {
-        self.start_recording_if_current(app, None, true)
-    }
-
-    /// Record again after Clipline paused by itself. This isn't the user asking for a session.
-    pub(crate) fn resume_recording(&self, app: AppHandle) -> Result<bool, String> {
-        self.start_recording_if_current(app, None, false)
+        self.start_recording_if_current(app, None)
     }
 
     fn start_recording_if_current(
         &self,
         app: AppHandle,
         generation: Option<u64>,
-        by_user: bool,
     ) -> Result<bool, String> {
         let (started, blocked) = {
             let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
@@ -388,9 +382,7 @@ impl RuntimeState {
             if inner.exiting || inner.settings_restart_pending {
                 return Err("the recorder is shutting down".into());
             }
-            let declined = inner.session_declined;
-            Self::forget_failed_starts(&mut inner);
-            inner.session_declined = declined && !by_user;
+            Self::reset_retries(&mut inner);
             if let Some(event) = inner.quota_blocked.clone() {
                 inner.recording_desired = true;
                 (None, Some(event))

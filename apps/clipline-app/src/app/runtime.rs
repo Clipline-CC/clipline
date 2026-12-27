@@ -469,9 +469,14 @@ impl RuntimeState {
         FailedStart::Retry { delay, generation }
     }
 
-    /// A new game or a start by hand gets all retries again.
-    pub(crate) fn forget_failed_starts(inner: &mut RuntimeInner) {
+    pub(crate) fn reset_retries(inner: &mut RuntimeInner) {
         (inner.failed_starts, inner.forgiven_starts) = (0, None);
+    }
+
+    /// For a new game or recording mode, or a session the user starts. Starting only the
+    /// replay buffer doesn't bring back a session they stopped.
+    pub(crate) fn forget_failed_starts(inner: &mut RuntimeInner) {
+        Self::reset_retries(inner);
         inner.session_declined = false;
     }
 
@@ -573,7 +578,7 @@ impl RuntimeState {
         }
         // A saved replay proves that this recorder worked, whatever happens to the rest.
         if generation == inner.recording_generation && matches!(event, Event::Saved { .. }) {
-            (inner.failed_starts, inner.forgiven_starts) = (0, None);
+            Self::reset_retries(&mut inner);
         }
         Self::record_runtime_event(&mut inner, event);
         true
@@ -1521,6 +1526,9 @@ mod tests {
         assert_eq!(mode(), service::RecordingMode::ReplaysOnly);
         // Neither does saving settings later, when the recorder works again.
         state.0.lock().unwrap().failed_starts = 0;
+        assert_eq!(mode(), service::RecordingMode::ReplaysOnly);
+        // Nor does starting the replay buffer again.
+        RuntimeState::reset_retries(&mut state.0.lock().unwrap());
         assert_eq!(mode(), service::RecordingMode::ReplaysOnly);
         // Asking for a session again, or a new game, forgets that.
         RuntimeState::forget_failed_starts(&mut state.0.lock().unwrap());
