@@ -139,6 +139,24 @@ fn burn_in_keeps_older_casts_only_when_they_cover_the_whole_trim() {
 }
 
 #[test]
+fn a_press_too_early_for_the_strip_is_not_a_gap() {
+    let dir = TestDir::new("combo", "trim-early");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let keys = [press(Q, 13.), press(W, 34.)];
+    let open = || Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();
+    let mut old = open();
+    old.data.rules = Some("older rules".into());
+    old.save(2, &Analysis { calibrated: true, casts: vec![press(W, 34.25)] }).unwrap();
+    let saved = open();
+    let scan = Scan::new(&clip, &keys, saved.profile);
+    let missing = |start| trim_blocks(&scan, Some(&saved), start, 36.).1;
+    assert!(missing(32.).is_empty());
+    // It can still be on screen, or carried by later casts, at an earlier cut.
+    assert_eq!(missing(24.), [1, 2]);
+}
+
+#[test]
 fn a_cast_at_the_edge_of_an_unreadable_block_is_not_burned_in_twice() {
     let dir = TestDir::new("combo", "trim-edge");
     let clip = dir.path().join("game.mp4");

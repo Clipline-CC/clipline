@@ -157,8 +157,11 @@ pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueIn
 fn trim_blocks(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f64) -> (ComboBlocks, Vec<u32>) {
     let first = ((start - f64::from(BLOCK)).max(0.0) / f64::from(BLOCK)).floor() as u32;
     let last = ((end / f64::from(BLOCK)).ceil() as u32).min(86400 / BLOCK);
-    // A press after the cut can't be missing from the trim.
-    let inputs = &scan.inputs[..scan.inputs.partition_point(|i| i.t_s < end + 0.05)];
+    // Presses after the cut, or too early for the strip to carry into it, can't be missing
+    // from the trim. The strip holds six casts that are less than 2s apart.
+    let earliest = start - 12.05 - scan.profile.lookback(None);
+    let index = |t: f64| scan.inputs.partition_point(|i| i.t_s < t);
+    let inputs = &scan.inputs[index(earliest)..index(end + 0.05)];
     let split = |saved: Option<&Snapshot<'_>>| {
         let (mut hits, mut missing) = (ComboBlocks::new(), Vec::new());
         for b in first..last {
