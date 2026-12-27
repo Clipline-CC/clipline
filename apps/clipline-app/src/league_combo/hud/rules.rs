@@ -35,6 +35,7 @@ pub(super) enum Rule {
     Cards,
     Charges,
     Drop,
+    Descent,
     Blink,
     Tint,
     Possess,
@@ -88,7 +89,7 @@ impl Rule {
         match self {
             Self::Standard | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup => true,
             // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
-            Self::Drop | Self::Buffered => delay <= 0.2,
+            Self::Drop | Self::Descent | Self::Buffered => delay <= 0.2,
             // Gwen's second R can wait for the lock of the first.
             Self::Burst => delay <= 0.45,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
@@ -146,7 +147,7 @@ impl Rule {
             // Cho'Gath can walk for a while before R.
             Self::Windup | Self::Queued | Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
-            Self::Buffered | Self::MarkDash | Self::Camouflage | Self::WeaponShot | Self::Charges | Self::Drop | Self::Burst => 0.85,
+            Self::Buffered | Self::MarkDash | Self::Camouflage | Self::WeaponShot | Self::Charges | Self::Drop | Self::Descent | Self::Burst => 0.85,
             // The orb has to land first.
             Self::Blink => 1.0,
             // K'Sante R turns gold 0.6–0.9s after the press.

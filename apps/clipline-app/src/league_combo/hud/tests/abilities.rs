@@ -1541,6 +1541,11 @@ fn teemo_w_counts_under_its_shine() {
     assert_eq!(run(&[0.4], &[(30, &ready), (40, &stunned), (40, &ready)]), 0);
     // Half drawn, it is neither green nor blue.
     assert_eq!(run(&[0.4], &[(30, &ready), (2, &icon(1, [49, 88, 81], 0)), (40, &shining)]), 1);
+    // The sweep of the cooldown has only started.
+    let mut swept = ready.clone();
+    let (x, y) = Layout::from_top(57).center(CENTERS[1].0, CENTERS[1].1);
+    for row in y - 7..=y + 7 { rgb_row(&mut swept, row, x - 7, 6); }
+    assert_eq!(run(&[0.4], &[(30, &ready), (2, &swept), (40, &shining)]), 1);
 }
 
 #[test]
@@ -1590,12 +1595,16 @@ fn udyr_stances_count_once_per_use() {
     // W was tapped while it was locked, and E locks it again.
     let (cooling, second) = (paint([q, BLUE, BLUE, BLUE], Some(0)), paint([BLUE, BLUE, e, BLUE], Some(2)));
     assert_eq!(run(&[press(0.4, Q), press(1.1, W), press(1.55, E)], &[(30, &ready), (45, &cooling), (25, &ready), (40, &second)]), [Q, E]);
-    // E came on the first frame that it was ready.
+    // Q came on the first frame that it was ready.
+    assert_eq!(run(&[press(1.25, Q)], &[(75, &awakened), (7, &ready), (40, &awakened)]), [Q]);
+    // So did E.
     assert_eq!(run(&[press(0.4, Q), press(1.1, W), press(1.25, E)], &[(30, &ready), (45, &cooling), (7, &ready), (40, &second)]), [Q, E]);
     // The first tap came while Q was still locked.
     assert_eq!(run(&[press(0.4, Q), press(0.8, Q)], &[(30, &awakened), (22, &ready), (40, &awakened)]), [Q]);
+    // Tapping Q again right before it shows changes nothing.
+    assert_eq!(run(&[press(0.4, Q), press(2.45, Q), press(2.53, Q)], &[(30, &ready), (123, &stance), (40, &awakened)]), [Q, Q]);
     // W was tapped too late to stop Q, or so early that it was still locked.
-    assert_eq!(run(&[press(0.4, Q), press(0.48, W)], &[(30, &ready), (66, &stance)]), [Q]);
+    for w in [0.43, 0.45, 0.48] { assert_eq!(run(&[press(0.4, Q), press(w, W)], &[(30, &ready), (66, &stance)]), [Q]); }
     let freed = paint([q, w, BLUE, BLUE], Some(0));
     assert_eq!(run(&[press(0.4, Q), press(2.45, Q), press(2.48, W)], &[(30, &ready), (120, &stance), (3, &freed), (40, &awakened)]), [Q, Q]);
 }
@@ -1655,7 +1664,7 @@ fn xerath_shots_count_while_the_hud_is_faded() {
     // So does one while the bar fades.
     assert_eq!(run(&[0.4, 0.9]), 1);
     // So does one whose icon gets darker as the bar goes or comes back.
-    let dark = faded([47, 77, 94]);
+    let dark = faded([35, 50, 65]);
     let run = |keys: &[f64], phases: &[(usize, &[u8])]| run_phases(Profile::champion("Xerath"), 0, &keys.iter().map(|&t| press(t, R)).collect::<Vec<_>>(), phases).casts.len();
     assert_eq!(run(&[0.4, 0.95], &[(30, &ready), (33, &lock), (20, &dark)]), 1);
     assert_eq!(run(&[0.4, 1.6], &[(30, &ready), (33, &lock), (39, &up), (60, &lock)]), 1);
@@ -1720,8 +1729,9 @@ fn a_repeated_press_does_not_move_a_slow_cast_behind_flash() {
     paint_slot(&mut both, 57, 1, BLUE, None);
     let order = |keys: &[LeagueInput], wait: usize, blue: usize| run_phases(Profile::champion("Xin Zhao"), 0, keys, &[(wait, &rail(57)), (blue, &flashed), (30, &both)]).casts.iter().map(|c| c.action).collect::<Vec<_>>();
     assert_eq!(order(&[press(0.4, W), press(0.55, F), press(0.7, W), press(0.99, W)], 39, 21), [W, F]);
-    // He did press W after Flash here.
+    // He did press W after Flash here, once after a tap that did nothing.
     assert_eq!(order(&[press(0.4, F), press(0.5, W)], 29, 31), [F, W]);
+    assert_eq!(order(&[press(0.3, W), press(0.4, F), press(0.5, W)], 29, 31), [F, W]);
 }
 
 #[test]
@@ -1745,6 +1755,11 @@ fn only_janna_can_cast_twice_before_her_border() {
     let count = |name, action, keys: &[f64], i| run_phases(Profile::champion(name), 0, &keys.iter().map(|&t| press(t, action)).collect::<Vec<_>>(), &[(48, &rail(57)), (40, &blue(i))]).casts.len();
     assert_eq!(count("Janna", Q, &[0.6, 0.7], 0), 2);
     assert_eq!(count("Naafiri", Q, &[0.4, 0.7], 0), 1);
+    // Two blue frames and a flash come before the border.
+    let (white, mut open) = (icon(0, [230, 230, 225], 0), rail(57));
+    paint_border(&mut open, 57, 0, 4);
+    let casts = run_phases(Profile::champion("Naafiri"), 0, &[press(0.4, Q)], &[(43, &rail(57)), (2, &blue(0)), (4, &white), (60, &open)]).casts;
+    assert_eq!(casts.len(), 1);
     assert_eq!(count("Nunu", W, &[0.62, 0.7], 1), 1);
     assert_eq!(count("Viego", W, &[0.4, 0.7], 1), 1);
 }
@@ -1756,12 +1771,27 @@ fn a_border_that_ends_by_itself_is_not_a_late_tap() {
     let run = |late: f64| run_phases(Profile::champion("Janna"), 0, &[press(0.4, Q), press(late, Q)], &[(30, &rail(57)), (90, &open), (40, &icon(0, BLUE, 0))]).casts.len();
     assert_eq!(run(1.97), 1);
     assert_eq!(run(1.9), 2);
+    // A flash of the bar right after it ends changes nothing.
+    let mut blue = icon(0, BLUE, 0);
+    paint_slot(&mut blue, 57, 2, [120, 80, 60], None);
+    let mut flash = blue.clone();
+    for slot in [0, 2] { paint_slot(&mut flash, 57, slot, [115, 132, 147], None); }
+    let phases = [(30, &rail(57)[..]), (90, &open), (1, &blue), (15, &flash), (40, &blue)];
+    assert_eq!(run_phases(Profile::champion("Janna"), 0, &[press(0.4, Q), press(1.99, Q)], &phases).casts.len(), 1);
+    // A tap from the last cooldown can't open it.
+    let phases = [(36, &icon(0, BLUE, 0)[..]), (24, &rail(57)), (60, &open)];
+    let casts = run_phases(Profile::champion("Janna"), 0, &[press(0.4, Q), press(0.8, Q)], &phases).casts;
+    assert_eq!(casts.len(), 1);
 }
 
 #[test]
 fn a_pale_lock_that_becomes_the_cooldown_is_one_cast() {
-    for (name, slot, action, late, ready, pale) in [("Samira", 3, R, 0.6, [120, 170, 150], [90, 125, 160]), ("Master Yi", 0, Q, 1.1, [130, 120, 100], [60, 80, 110])] {
+    for (name, slot, action, late, ready, pale) in [("Samira", 3, R, 0.6, [120, 170, 150], [106, 135, 163]), ("Samira", 3, R, 0.6, [120, 170, 150], [90, 125, 160]), ("Master Yi", 0, Q, 1.1, [130, 120, 100], [60, 80, 110])] {
         let casts = run_phases(Profile::champion(name), 0, &[press(0.4, action), press(late, action)], &[(30, &icon(slot, ready, 0)), (((late - 0.4) * 60.0) as usize, &icon(slot, pale, 0)), (40, &icon(slot, BLUE, 0))]).casts;
+        assert_eq!(casts.len(), 1, "{name}: {casts:?}");
+        // It can get darker on the way.
+        let darker = pale.map(|c: u8| c / 3 * 2);
+        let casts = run_phases(Profile::champion(name), 0, &[press(0.4, action), press(late, action)], &[(30, &icon(slot, ready, 0)), (((late - 0.4) * 60.0) as usize, &icon(slot, pale, 0)), (1, &icon(slot, darker, 0)), (40, &icon(slot, BLUE, 0))]).casts;
         assert_eq!(casts.len(), 1, "{name}: {casts:?}");
     }
 }
@@ -1824,6 +1854,8 @@ fn yasuo_can_dash_twice_in_a_row() {
 fn hwei_gives_each_list_its_own_spell() {
     let casts = run_phases(Profile::champion("Hwei"), 0, &[press(1.0, Q), press(1.18, E), press(1.27, W)], &[(93, &rail(57)), (40, &icon(0, BLUE, 0))]).casts;
     assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q, E]);
+    let casts = run_phases(Profile::champion("Hwei"), 0, &[press(1.0, Q), press(1.18, Q), press(1.27, E)], &[(93, &rail(57)), (40, &icon(0, BLUE, 0))]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q, Q]);
     // R closed the first list.
     let keys = [press(1.0, W), press(1.1, R), press(1.4, W), press(1.75, E), press(1.81, R)];
     let casts = run_phases(Profile::champion("Hwei"), 0, &keys, &[(111, &rail(57)), (40, &icon(1, BLUE, 0))]).casts;
@@ -1840,8 +1872,10 @@ fn heimerdinger_r_is_not_a_stun_while_two_spells_cool_down() {
 
 #[test]
 fn a_barrel_that_comes_back_is_not_a_cast() {
+    // Garen's E uses the same rule without a lock.
     let barrels = |bright: bool| { let mut f = icon(2, [170, 95, 40], 0); let l = Layout::from_top(57); let (x, y) = l.center(CENTERS[2].0 + 5, CENTERS[2].1 - 5); for row in y - 2..=y + 2 { for col in x - 2..=x + 2 { f[(row * WIDTH + col) * 3..][..3].fill(if bright { 230 } else { 60 }); } } f };
     assert!(run_phases(Profile::champion("Gangplank"), 0, &[press(0.4, E)], &[(40, &barrels(false)), (40, &barrels(true))]).casts.is_empty());
+    assert_eq!(run_phases(Profile::champion("Garen"), 0, &[press(0.5, E)], &[(40, &barrels(false)), (40, &barrels(true))]).casts.len(), 1);
 }
 
 #[test]
@@ -1851,4 +1885,35 @@ fn a_shared_flash_over_kindred_q_is_not_a_cast() {
     let mut flash = blue.clone();
     for slot in [0, 2] { paint_slot(&mut flash, 57, slot, [115, 132, 147], None); }
     assert!(run_phases(Profile::champion("Kindred"), 0, &[press(0.35, Q)], &[(13, &blue), (15, &flash), (40, &blue)]).casts.is_empty());
+    // Q was ready again under the flash.
+    let mut ready = blue.clone();
+    paint_slot(&mut ready, 57, 0, [70, 80, 90], None);
+    let casts = run_phases(Profile::champion("Kindred"), 0, &[press(0.5, Q)], &[(13, &blue), (8, &flash), (12, &ready), (40, &blue)]).casts;
+    assert_eq!(times(&casts), [33]);
+}
+
+#[test]
+fn a_flash_over_an_armed_attack_is_not_another_cast() {
+    let bar = |q: [u8; 3], rest: [u8; 3]| { let mut f = icon(0, q, 0); for i in 1..4 { paint_slot(&mut f, 57, i, rest, None); } f };
+    let (ready, armed, flash) = (bar([140, 100, 70], [140, 90, 60]), bar([50, 40, 30], [140, 90, 60]), bar([130, 150, 170], [130, 150, 170]));
+    let casts = run_phases(Profile::champion("Nasus"), 0, &[press(0.4, Q), press(1.4, Q)], &[(30, &ready), (57, &armed), (3, &flash), (60, &armed)]).casts;
+    assert_eq!(times(&casts), [30]);
+}
+
+#[test]
+fn senna_e_ignores_a_tap_from_its_last_cooldown() {
+    let (ready, cooling) = (rail(57), icon(2, BLUE, 0));
+    let mut gold = rail(57);
+    paint_border(&mut gold, 57, 2, 4);
+    let casts = run_phases(Profile::champion("Senna"), 0, &[press(0.14, E), press(0.3, E), press(0.9, E)], &[(12, &cooling), (72, &ready), (40, &gold)]).casts;
+    assert_eq!(times(&casts), [84]);
+}
+
+#[test]
+fn a_shot_during_a_glimpse_of_the_bar_keeps_its_time() {
+    let faded = |color| { let mut f = vec![90; FRAME_BYTES]; paint_slot(&mut f, 57, 3, color, None); f };
+    let (ready, lock) = (icon(3, [61, 113, 142], 0), icon(3, BLUE, 0));
+    let (up, shot, seen) = (faded([70, 104, 115]), faded([47, 77, 94]), icon(3, [47, 77, 94], 0));
+    let casts = run_phases(Profile::champion("Xerath"), 0, &[press(0.4, R), press(1.6, R)], &[(30, &ready), (33, &lock), (39, &up), (3, &seen), (40, &shot)]).casts;
+    assert_eq!(times(&casts), [30, 102]);
 }

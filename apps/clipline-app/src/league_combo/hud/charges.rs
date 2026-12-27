@@ -20,6 +20,8 @@ pub(super) struct Charges<'a> {
     /// The mean colors of the last three frames, oldest first.
     colors: [[i32; 3]; 3],
     changed: Option<Change<'a>>,
+    /// Gangplank E locks on every use.
+    pub(super) always_locks: bool,
 }
 
 fn difference<const N: usize>(a: &Patch<N>, b: &Patch<N>) -> usize {
@@ -52,8 +54,8 @@ impl<'a> Charges<'a> {
             (self.recent, self.changed) = Default::default();
             return None;
         }
-        // Gangplank E always locks, so a new number alone is a refill.
-        if i == 2 { return None; }
+        // A new number alone is a refill then.
+        if self.always_locks { return None; }
         let look = l.charge_look(rgb, i);
         let (before, last) = (self.recent[0], self.recent[2]);
         self.recent = [self.recent[1], last, Some(look)];

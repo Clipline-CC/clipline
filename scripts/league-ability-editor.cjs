@@ -27,6 +27,7 @@ function editor(source, cards) {
     Spent: ["Spent", "The icon goes dark and stays dark until the spell can be used again, with no cooldown. Shyvana R."],
     Charges: ["Charges", "Using a charge only changes the number in the icon corner, like Bard W. The last charge starts a normal cooldown."],
     Drop: ["Fading lock", "The icon turns gray or blue at once and recovers by itself, with no cooldown. Karthus Q and E."],
+    Descent: ["Pale until it cools down", "The icon turns pale at once and gets its cooldown when the spell ends, which is not another cast. Master Yi Q and Samira R."],
     Tint: ["Changed color", "The icon changes color by itself while the spell is active. A cooldown at the end is not another cast. Kayn E."],
     Possess: ["Hide inside", "The icon goes gray, then shows other art while he hides in the target. Leaving early is a second cast, and leaving by himself is not. Kayn R."],
     Ferocity: ["Ferocity", "Q, W and E turn gold together with four stacks and back with the next spell, which shows no cooldown. Use it on W and E. Rengar."],

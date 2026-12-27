@@ -47,7 +47,7 @@ impl<'a> Channel<'a> {
                 hit[i] = icon.flash < FADE && icon.dim >= HIT && icon.dim < HELD;
                 icon.flash = FADE;
                 // Yasuo can dash again before the flash is gone.
-                if std::mem::take(&mut icon.active) {
+                if i == 2 && !l.shared_flash(rgb, i) && std::mem::take(&mut icon.active) {
                     (icon.ready, icon.dim, icon.recent) = (SETTLED, 0, [icon.bright; 3]);
                 }
                 continue;

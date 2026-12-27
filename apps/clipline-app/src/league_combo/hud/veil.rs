@@ -48,7 +48,7 @@ impl<'a> Veil<'a> {
         self.between = if ready { 0 } else { self.between.saturating_add(1) };
         // Zoe can use Q again while its lock still flashes.
         let step = if white * 10 >= area * 7 { 2 } else { 1 };
-        self.ready = if ready { self.ready.saturating_add(step) } else if self.between <= 3 && score < 36 { self.ready } else { 0 };
+        self.ready = if ready { self.ready.saturating_add(step) } else if self.between <= 3 && !(score >= 36 && matches!(to, Color::Green)) { self.ready } else { 0 };
         None
     }
 }
