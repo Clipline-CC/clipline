@@ -6,7 +6,7 @@ Recording: `Videos\Clipline\2026-12-26 04-24\session_1798287863.mp4`, level 18.
 
 | Cast | What the icon does |
 |---|---|
-| Q | Blue about 0.6s after the press. It uses the `Windup` rule. |
+| Q | Blue about 0.6s after the press. It uses the `UntargetedWindup` rule. |
 | W | A gold border with a fading 0.5s lock, about 0.1s after the press. It uses the new `Mist` rule. |
 | W again | Dims alone about 0.1s after the press until the mist ends. |
 | E | Blue about 0.1s after the press. |

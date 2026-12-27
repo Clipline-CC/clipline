@@ -9,7 +9,7 @@ Recording: `Videos\Clipline\2026-12-26 14-00\session_1798322457.mp4`, level 18.
 | Q, E | Blue about 0.35s after the press, 0.2s if Flash follows. |
 | Q again, while the target is rooted | Blue about 0.1s after the press. |
 | W | Blue about 0.1s after the press. |
-| R | Blue about 0.85s after the press. It uses the `SlowWindup` rule. |
+| R | Blue about 0.85s after the press. It uses the `UntargetedWindup` rule. |
 
 - W was cast on herself.
 

@@ -7,7 +7,7 @@ Recording: `Videos\Clipline\2026-12-26 19-53\session_1798343615.mp4`, level 18.
 | Cast | What the icon does |
 |---|---|
 | Q | Goes dark about 0.1s after the press and stays dark until the third hit or until it runs out. It uses the `Channel` rule. |
-| W | Blue about 0.6s after the press. It uses the `Windup` rule. |
+| W | Blue about 0.6s after the press. It uses the `UntargetedWindup` rule. |
 | E | Blue about 0.1s after the press. |
 | R | Blue about 0.45s after the press, 0.3s if Flash follows. |
 

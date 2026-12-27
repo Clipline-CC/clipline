@@ -1731,9 +1731,18 @@ fn a_repeated_press_does_not_move_a_slow_cast_behind_flash() {
     paint_slot(&mut both, 57, 1, BLUE, None);
     let order = |keys: &[LeagueInput], wait: usize, blue: usize| run_phases(Profile::champion("Xin Zhao"), 0, keys, &[(wait, &rail(57)), (blue, &flashed), (30, &both)]).casts.iter().map(|c| c.action).collect::<Vec<_>>();
     assert_eq!(order(&[press(0.4, W), press(0.55, F), press(0.7, W), press(0.99, W)], 39, 21), [W, F]);
-    // He did press W after Flash here, once after a tap that did nothing.
+    assert_eq!(order(&[press(0.38, W), press(0.5, F), press(0.52, W)], 36, 24), [W, F]);
+    // He did press W after Flash here, once after a tap that did nothing because W was blue.
     assert_eq!(order(&[press(0.4, F), press(0.5, W)], 29, 31), [F, W]);
-    assert_eq!(order(&[press(0.3, W), press(0.4, F), press(0.5, W)], 29, 31), [F, W]);
+    let mut cooling = flashed.clone();
+    paint_slot(&mut cooling, 57, 1, BLUE, None);
+    let casts = run_phases(Profile::champion("Xin Zhao"), 0, &[press(0.32, W), press(0.4, F), press(0.7, W)], &[(29, &icon(1, BLUE, 0)), (7, &cooling), (40, &flashed), (30, &both)]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [F, W]);
+    // Kha'Zix Q needs a target, so the first press failed.
+    let mut both = flashed.clone();
+    paint_slot(&mut both, 57, 0, BLUE, None);
+    let casts = run_phases(Profile::champion("Kha'Zix"), 0, &[press(0.3, Q), press(0.5, F), press(0.7, Q)], &[(36, &rail(57)), (42, &flashed), (30, &both)]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [F, Q]);
 }
 
 #[test]

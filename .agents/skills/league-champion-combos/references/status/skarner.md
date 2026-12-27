@@ -11,7 +11,7 @@ Recording: `Videos\Clipline\2026-12-26 15-40\session_1798328422.mp4`, level 18.
 | W | Blue about 0.4s after the press, 0.2s if Flash follows. |
 | E | Blue about 0.1s after the press, with a 1s countdown before it can be ended. |
 | Second E | Blue about 0.15s after the press. Pressed 0.9s after the first it did nothing. |
-| R | Blue about 0.85s after the press. It uses the `SlowWindup` rule. |
+| R | Blue about 0.85s after the press. It uses the `UntargetedWindup` rule. |
 
 - Flash pressed 0.3s into R, and Q pressed while R locked it, did nothing. Combo counted neither.
 

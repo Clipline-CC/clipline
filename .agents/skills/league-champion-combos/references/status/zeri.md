@@ -7,7 +7,7 @@ Recording: `Videos\Clipline\2026-12-26 20-59\session_1798347582.mp4`, level 18.
 | Cast | What the icon does |
 |---|---|
 | Q | Blue about 0.1s after the press, with R active too. |
-| W | Blue about 0.6s after the press. It uses the `Windup` rule. |
+| W | Blue about 0.6s after the press. It uses the `UntargetedWindup` rule. |
 | E | Blue about 0.1s after the press. |
 | R | Goes gray with a gold border about 0.35s after the press, or 0.2s if Flash follows. It uses the `Storm` rule. |
 

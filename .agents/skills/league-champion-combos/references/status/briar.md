@@ -11,7 +11,7 @@ Recording: `Videos\Clipline\2026-12-26 02-16\session_1798280178.mp4`, level 18.
 | E | Gold border while charging, then blue when the key is released. A tap turns blue at 0.15s. |
 | R | Blue about 1.1s after the press, when its cast time ends. |
 
-- E and R use the `Windup` rule. For E that's to allow for a full charge of 1s.
+- E and R use the `UntargetedWindup` rule. For E that's to allow for a full charge of 1s.
 
 ## Not tested
 

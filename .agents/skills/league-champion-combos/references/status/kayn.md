@@ -10,7 +10,7 @@ Recordings, both at level 18, before choosing a form:
 | Cast | What the icon does |
 |---|---|
 | Q | Blue about 0.1s after the press. |
-| W | Dark with a red mark at once, like every other spell. Blue about 0.65s after the press. It uses the `Windup` rule. |
+| W | Dark with a red mark at once, like every other spell. Blue about 0.65s after the press. It uses the `UntargetedWindup` rule. |
 | E | Changes color about 0.1s after the press while he's in shadow form. Blue when that ends, 1.7s later in the open. It uses the `Tint` rule. |
 | R | Gray about 0.1s after the press, then new art about 0.9s after it while he's inside. A second press makes it dark again and ends R early. Blue about 0.7s later. It uses the `Possess` rule. |
 

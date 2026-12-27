@@ -1019,19 +1019,24 @@ impl<'a> Detector<'a> {
                 if finished { self.t.signals[i].held = shown; }
                 let activated = if rule == Rule::Transformation { swaps.stable >= 2 } else { settled || finished };
                 if self.t.signals[i].begins() {
-                    let ready = (frame_time - self.ready_since[i.min(3)] + 0.3).min(rule.lookback(i));
+                    let ready = (frame_time - self.ready_since[i.min(3)]).min(rule.lookback(i));
+                    // A press can wait for the end of the last cooldown.
+                    let waited = (ready + 0.3).min(rule.lookback(i));
                     // Anivia Q also ends by itself. A press just before that was too late.
                     self.onset_input[i] = if rule.rearms() { tap_within(self.taps(i), frame_time, 0.05..=0.5) }
                         // The first blue frames were held back.
                         else if rule == Rule::Blink { tap_within(self.taps(i), frame_time - f64::from(blink::LEAD_IN) / FPS as f64, 0.0..=1.0) }
                         else if rule == Rule::Rappel && i == 2 && self.rappel.lands(frame_time) || rule == Rule::Cards && self.cards.locked { None }
                         // Tapping again during a long cast or behind a burst changes nothing.
-                        else if matches!(rule, Rule::SlowDuration | Rule::SlowWindup) { oldest_within(self.taps(i), frame_time, 0.06..=ready).or(self.latest[i]) }
-                        // These take 0.5s or more, or a bit less if Flash cuts them short. A newer tap did
-                        // nothing, and an older one can have failed out of range or on cooldown.
+                        else if matches!(rule, Rule::SlowDuration | Rule::UntargetedWindup) {
+                            oldest_within(self.taps(i), frame_time, 0.06..=ready)
+                                .or(oldest_within(self.taps(i), frame_time, 0.06..=waited)).or(self.latest[i])
+                        }
+                        // These need a target, so an older tap can have failed out of range. They take 0.5s
+                        // or more, or a bit less if Flash cuts them short, so a newer one did nothing.
                         else if rule == Rule::Windup {
                             tap_within(self.taps(i), frame_time, 0.45..=ready)
-                                .or(oldest_within(self.taps(i), frame_time, 0.06..=ready)).or(self.latest[i])
+                                .or(oldest_within(self.taps(i), frame_time, 0.06..=waited)).or(self.latest[i])
                         }
                         // A border that ends by itself can follow a tap that came too late. Nocturne's
                         // second R shows at once.
@@ -1098,7 +1103,7 @@ impl<'a> Detector<'a> {
                     if let Some(press) = first { self.claim(i, press); }
                     // Taps during confirmation did nothing, so they can't count when the same
                     // timer returns. Other rules can have a second cast by then.
-                    if matches!(rule, Rule::Standard | Rule::Windup | Rule::SlowWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
+                    if matches!(rule, Rule::Standard | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
                     first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
@@ -1133,7 +1138,7 @@ impl<'a> Detector<'a> {
             // Lux's second E waits for the orb to land.
             let landed = rule == Rule::Blink && mark.is_none() && time - input.t_s > 0.2;
             let time = if i < 4 && !landed && rule.starts_on_press(time - input.t_s) {
-                before_later(&self.started[if matches!(rule, Rule::Windup | Rule::SlowWindup) { 0 } else { 4 }..], input.t_s, time)
+                before_later(&self.started[if matches!(rule, Rule::Windup | Rule::UntargetedWindup) { 0 } else { 4 }..], input.t_s, time)
             } else { time };
             if let Some(started) = self.started.get_mut(i) { *started = Some((input.t_s, time)); }
             // The border of a stance can show just after the others are locked. Then the lock
@@ -1152,7 +1157,7 @@ impl<'a> Detector<'a> {
             // Channel confirms late, so a long cast this one followed can already be in.
             if mark.is_some() {
                 for (j, &(pressed, cast)) in self.started[..4].iter().enumerate().filter_map(|(j, s)| Some((j, s.as_ref()?))) {
-                    if j == i || pressed >= input.t_s || cast < time || !matches!(self.profile.rule(j), Rule::Windup | Rule::SlowWindup) { continue; }
+                    if j == i || pressed >= input.t_s || cast < time || !matches!(self.profile.rule(j), Rule::Windup | Rule::UntargetedWindup) { continue; }
                     let earlier = time - 1.0 / FPS as f64;
                     if let Some(c) = self.result.casts.iter_mut().rfind(|c| slot(c.action) == Some(j) && c.t_s == cast) { c.t_s = earlier; }
                 }

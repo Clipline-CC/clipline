@@ -7,7 +7,7 @@ Recording: `Videos\Clipline\2026-12-26 20-20\session_1798345251.mp4`, level 18.
 | Cast | What the icon does |
 |---|---|
 | Q, once it's stacked | Goes dark 0.1–0.25s after the press while it's active. It uses the `Channel` rule. |
-| W | Blue about 0.45s after the press, 0.3s if Flash follows. It uses the `Windup` rule. |
+| W | Blue about 0.45s after the press, 0.3s if Flash follows. It uses the `UntargetedWindup` rule. |
 | E, R | Blue or dark about 0.1s after the press. |
 | W and E during R | Blue about 0.1s after the press. |
 

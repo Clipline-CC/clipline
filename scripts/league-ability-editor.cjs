@@ -16,7 +16,7 @@ function editor(source, cards) {
     Buffered: ["Buffered", "Allow up to 0.85 seconds from the press to a fresh cooldown, like Tahm Kench Q after W."],
     Queued: ["Queued", "Allow up to 1.25 seconds, and keep a direct cast ahead of a later Flash, like Akali Q."],
     Windup: ["Windup", "Allow up to 1.25 seconds for a fresh cooldown. Count the cast when the spell fires, like Ezreal R."],
-    SlowWindup: ["Slow windup", "Like Windup, for spells that always take 0.8 seconds or more. Pressing again while it winds up changes nothing. Ezreal R, Sejuani W and others."],
+    UntargetedWindup: ["Untargeted windup", "Like Windup, for spells that need no target. They can only fail while cooling down, so pressing again while one winds up changes nothing. Ezreal R and Sejuani W."],
     Duration: ["Duration", "The gold border appears when the effect starts. Ignore expiry, like Braum E."],
     SlowDuration: ["Slow duration", "Like Duration, but the gold border comes up to 1.25 seconds after the press. Senna E."],
     DarkActivation: ["Dark activation", "The icon goes dark with a gold border on every cast. Cooldown may start much later, like Ahri W and R."],
