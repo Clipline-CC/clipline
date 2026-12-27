@@ -47,7 +47,7 @@ impl Curtain {
         let ([r, g, b], _, _) = l.icon_color(rgb, 3);
         if dims {
             // The lock before the fade and the cooldown after it are darker too.
-            if !self.faded || self.normal > 0 {
+            if !self.faded() {
                 self.recent = [0; 3];
                 return None;
             }

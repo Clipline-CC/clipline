@@ -1549,4 +1549,16 @@ fn yorick_q_counts_armed_or_raising_a_grave() {
     assert_eq!(run(&[0.4], &[(30, &ready), (60, &raise), (40, &cooling)]), 1);
     // A grave can also appear by itself.
     assert_eq!(run(&[], &[(30, &ready), (60, &raise)]), 0);
+    assert_eq!(run(&[0.4, 1.8], &[(30, &ready), (30, &armed), (60, &cooling), (40, &raise)]), 1);
+}
+
+#[test]
+fn yuumi_r_counts_at_its_press_once_it_ends() {
+    let (ready, cooling) = (icon(3, [153, 100, 117], 0), icon(3, BLUE, 0));
+    let run = |keys: &[f64], frames: usize| times(&run_phases(Profile::champion("Yuumi"), 0, &keys.iter().map(|&t| press(t, R)).collect::<Vec<_>>(), &[(frames, &ready[..]), (60, &cooling)]).casts);
+    // Tapping again during the spell changes nothing.
+    assert_eq!(run(&[0.5, 1.0, 3.8], 240), [36]);
+    // The cooldown came too soon or too late to belong to the press.
+    assert!(run(&[0.5], 120).is_empty());
+    assert!(run(&[0.1], 270).is_empty());
 }

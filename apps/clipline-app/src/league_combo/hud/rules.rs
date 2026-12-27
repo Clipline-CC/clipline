@@ -20,6 +20,7 @@ pub(super) enum Rule {
     Transformation,
     Form,
     Curtain,
+    Finale,
     DarkActivation,
     Rearm,
     SlowRearm,
@@ -127,6 +128,7 @@ impl Rule {
             Self::Tint => super::tint::HELD + 2,
             Self::Possess => FPS * 6 / 5,
             Self::Veil | Self::Hue => super::veil::HELD as usize,
+            Self::Finale => FPS * 4,
             Self::Reset => super::RESET,
             Self::Rappel => super::rappel::HELD as usize,
             Self::Toggle => super::toggle::HELD as usize,
@@ -153,6 +155,7 @@ impl Rule {
             Self::SlowRearm => 0.75,
             // Naafiri Q's border can be a little late.
             Self::Storm | Self::Cards => 0.7,
+            Self::Finale => super::finale::LONGEST,
             // W waits for Onslaught to end.
             Self::WeaponSwap => 2.0,
             Self::Aim | Self::Palette => 3.0,
@@ -298,7 +301,7 @@ impl Profile {
             .map(|&r| match r {
                 // Cho'Gath E lasts 6s.
                 Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Tint | Rule::Possess => 7,
-                Rule::LeeRecast | Rule::Rappel => 4,
+                Rule::LeeRecast | Rule::Rappel | Rule::Finale => 4,
                 // Skarner can hold Q for 5.5s.
                 Rule::Storm => 6,
                 // The cards take turns for 6s.

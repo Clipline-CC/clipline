@@ -31,7 +31,7 @@ impl<'a> Veil<'a> {
         let (ready, turned) = match to {
             Color::Blue => (b <= r + 5, b >= r + 45),
             Color::Red => (g >= r + 8 && g >= b + 15, r >= g + 20),
-            Color::Green => (b >= g, g >= r + 40 && g >= b + 15),
+            Color::Green => (b >= g && b < r + 60, g >= r + 40 && g >= b + 15),
         };
         if turned {
             if self.turned == 0 {

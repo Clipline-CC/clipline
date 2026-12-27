@@ -38,6 +38,7 @@ mod blink;
 mod channel;
 mod charges;
 mod curtain;
+mod finale;
 mod drop;
 mod lock;
 mod tint;
@@ -590,6 +591,7 @@ pub(crate) struct Detector<'a> {
     white: [usize; 4],
     veil: veil::Veil<'a>,
     cards: cards::Cards<'a>,
+    finale: finale::Finale<'a>,
     /// When a burst last showed that something reset the spell.
     reset: [Option<f64>; 4],
     /// A gold border, the press that opened it and when it was last seen to open.
@@ -620,7 +622,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], launched: f64::NEG_INFINITY, tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], launched: f64::NEG_INFINITY, tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), finale: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -735,6 +737,14 @@ impl<'a> Detector<'a> {
                 if let Some(cast) = self.t.spells[i].pending_arm.take() {
                     if score >= 55 { self.result.casts.push(cast); }
                 }
+            }
+            if rule == Rule::Finale {
+                let ended = self.t.signals[i].edge(i, score);
+                if let Some(press) = self.finale.observe(frame_time, score >= 36, ended, self.latest[i]) {
+                    // It locks Q about 0.1s after the press.
+                    self.result.casts.push(LeagueInput { t_s: press.t_s + 0.1, ..press.clone() });
+                }
+                continue;
             }
             if rule == Rule::AutoCharge2 {
                 let cooldown = self.t.signals[i].edge(i, score);
