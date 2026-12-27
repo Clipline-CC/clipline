@@ -1020,7 +1020,7 @@ impl<'a> Detector<'a> {
                 let activated = if rule == Rule::Transformation { swaps.stable >= 2 } else { settled || finished };
                 if self.t.signals[i].begins() {
                     // One between the last blue frame and the first ready one can count.
-                    let ready = (frame_time - self.ready_since[i.min(3)] + 0.02).min(rule.lookback(i));
+                    let ready = (frame_time - self.ready_since[i.min(3)] + 1.0 / FPS as f64).min(rule.lookback(i));
                     // A press can wait for the end of the last cooldown.
                     let waited = (ready + 0.3).min(rule.lookback(i));
                     // Anivia Q also ends by itself. A press just before that was too late.
