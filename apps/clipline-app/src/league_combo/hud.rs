@@ -1037,9 +1037,11 @@ impl<'a> Detector<'a> {
                     // A press can wait for the end of the last cooldown.
                     let waited = (ready + 0.3).min(rule.lookback(i));
                     // A press as old as the spell usually takes beats mashing and failed ones.
-                    let usual = self.profile.usual(i).map(|usual| usual + self.latency(frame_time));
+                    let latency = self.latency(frame_time);
+                    let usual = self.profile.usual(i).map(|usual| usual + latency.unwrap_or(0.0));
                     // Without a target, nothing but the first one that fits can have started it.
-                    let first = usual.and_then(|usual| oldest_within(self.taps(i), frame_time, usual - 0.05..=(usual + 0.1).min(ready)));
+                    let late = if latency.is_some() { 0.1 } else { 0.2 };
+                    let first = usual.and_then(|usual| oldest_within(self.taps(i), frame_time, usual - 0.05..=(usual + late).min(ready)));
                     // Anivia Q also ends by itself. A press just before that was too late.
                     self.onset_input[i] = if rule.rearms() { tap_within(self.taps(i), frame_time, 0.05..=0.5) }
                         // The first blue frames were held back.
@@ -1231,11 +1233,12 @@ impl<'a> Detector<'a> {
         [self.latest[i], a, b, c, d]
     }
 
-    /// How much later than usual a recent Flash or Ignite showed. Other spells are as late then.
-    /// One that's much later had to wait for a cast.
-    fn latency(&self, now: f64) -> f64 {
+    /// How much later than usual the last Flash or Ignite showed. Other spells are as late then.
+    /// One that's much later had to wait for a cast, so it says nothing.
+    fn latency(&self, now: f64) -> Option<f64> {
         self.started[4..].iter().flatten().filter(|&&(_, cast)| now - cast < 1.5)
-            .map(|&(pressed, cast)| cast - pressed - 0.1).filter(|late| (0.0..=0.15).contains(late)).fold(0.0, f64::max)
+            .map(|&(pressed, cast)| (cast, cast - pressed - 0.1)).filter(|&(_, late)| late <= 0.15)
+            .max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, late)| late.max(0.0))
     }
 
     /// Whether the cooldown on Rek'Sai's Q or E came with the icons of her other form. Only an

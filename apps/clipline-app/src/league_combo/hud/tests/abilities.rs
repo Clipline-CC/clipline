@@ -2068,6 +2068,10 @@ fn a_slow_connection_does_not_change_the_order() {
     // Xin Zhao W too. The second press came while he was already casting.
     assert_eq!(order("Xin Zhao", &[press(0.3, W), press(0.4, F), press(0.42, W)], &[(5, 35), (1, 59)]), [W, F]);
     assert_eq!(order("Xin Zhao", &[press(0.38, W), press(0.5, F), press(0.52, W)], &[(5, 41), (1, 65)]), [W, F]);
+    // Jhin W is 83 ms late as well, but without Flash nothing shows that.
+    assert_eq!(order("Jhin", &[press(0.3, W), press(0.4, E), press(0.44, W)], &[(2, 45), (1, 77)]), [W, E]);
+    // An Ignite that had to wait says less than the Flash after it. Mel R takes 0.89s.
+    assert_eq!(order("Mel", &[press(0.1, D), press(0.4, R), press(0.55, F), press(0.7, R)], &[(4, 20), (5, 39), (3, 78)]), [D, R, F]);
     // Shen's dash takes longer the further he goes, and a second press does nothing.
     assert_eq!(order("Shen", &[press(0.3, E), press(0.4, F), press(0.46, E)], &[(5, 30), (2, 54)]), [E, F]);
     // Cassiopeia E needs a target. The first press had none.
