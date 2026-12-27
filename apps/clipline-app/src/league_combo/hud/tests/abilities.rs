@@ -1309,6 +1309,10 @@ fn ryze_q_counts_behind_the_burst_of_its_reset() {
     assert!((54..=57).contains(&casts[1]), "{casts:?}");
     // Without another Q the icon is ready after the burst.
     assert_eq!(run(&[0.25, 0.8], &ready).len(), 1);
+    // A tap that did nothing during a later cooldown isn't the next cast.
+    let keys = [0.25, 1.0, 3.0].map(|t| press(t, Q));
+    let casts = run_phases(Profile::champion("Ryze"), 0, &keys, &[(20, &ready[..]), (30, &cooling), (3, &burst), (24, &fading), (103, &ready), (40, &cooling)]).casts;
+    assert_eq!(casts.len(), 2, "{casts:?}");
 }
 
 #[test]
@@ -1370,4 +1374,18 @@ fn sion_charges_lock_his_other_spells() {
     assert_eq!(run(&[press(0.4, R)], &[(36, &ready), (60, &icons([dim, w, dim, [133, 87, 84], dim, dim]))]), [R]);
     // A stun dims R too.
     assert!(run(&[press(0.4, R)], &[(36, &ready), (60, &icons([dim; 6])), (40, &ready)]).is_empty());
+}
+
+#[test]
+fn skarner_second_q_counts_as_its_cooldown_fades_in() {
+    let (ready, cooling) = (icon(0, [80, 92, 78], 0), icon(0, BLUE, 0));
+    let (mut rock, pale) = (icon(0, [137, 157, 126], 0), icon(0, [106, 131, 142], 0));
+    paint_border(&mut rock, 57, 0, 4);
+    // The blue spreads over the pale icon.
+    let spread: Vec<_> = (0..25).rev().map(|rows| { let mut f = cooling.clone(); paint_slot(&mut f, 57, 0, [106, 131, 142], Some(rows)); f }).collect();
+    let mut phases = vec![(40, &ready[..]), (60, &rock), (12, &pale)];
+    phases.extend(spread.iter().map(|f| (1, &f[..])));
+    phases.push((40, &cooling));
+    let casts = run_phases(Profile::champion("Skarner"), 0, &[press(0.3, Q), press(1.6, Q)], &phases).casts;
+    assert_eq!(casts.len(), 2, "{casts:?}");
 }

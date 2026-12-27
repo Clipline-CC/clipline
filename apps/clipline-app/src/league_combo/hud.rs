@@ -784,7 +784,9 @@ impl<'a> Detector<'a> {
             else if rule == Rule::Reset { self.burst[i] = l.burst(rgb, i); }
             // A cooldown comes through slowly while the burst fades.
             let fading = rule == Rule::Reset && score < SPELL_FLOOR && self.reset[i].is_some_and(|at| frame_time - at <= RESET as f64 / FPS as f64);
-            let score = if fading { 0 } else { score };
+            // So does the one after Skarner's second Q, over its pale art.
+            let armed = rule == Rule::Storm && score < 40 && self.t.signals[i].onset.is_none() && self.gold_seen[i].is_some_and(|at| frame_time - at <= 6.0);
+            let score = if fading || armed { 0 } else { score };
             let mark = if rule == Rule::Burst {
                 let burst = l.burst(rgb, i);
                 if !burst || std::mem::replace(&mut self.burst[i], burst) { self.burst[i] = burst; continue; }
@@ -923,7 +925,7 @@ impl<'a> Detector<'a> {
                         else if rule == Rule::Rappel && i == 2 && self.rappel.lands(frame_time) { None }
                         // Tapping again during a long cast or behind a burst changes nothing.
                         else if rule == Rule::SlowDuration { self.previous[i].filter(|p| time - p.t_s <= rule.lookback(i)).or(self.latest[i]) }
-                        else if let (Rule::Reset, Some(at)) = (rule, self.reset[i.min(3)]) { self.previous[i].filter(|p| p.t_s >= at - 0.1).or(self.latest[i]) }
+                        else if let (Rule::Reset, Some(at)) = (rule, self.reset[i.min(3)]) { self.previous[i].filter(|p| p.t_s >= at - 0.1 && time - p.t_s <= rule.lookback(i)).or(self.latest[i]) }
                         else { self.latest[i] };
                 }
                 if i < 4 && self.t.signals[i].begins() { self.began[i] = frame; }
