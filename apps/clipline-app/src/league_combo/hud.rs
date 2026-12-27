@@ -601,6 +601,8 @@ pub(crate) struct Detector<'a> {
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
     burst: [bool; 4],
+    /// When Vel'Koz Q last left, before any Flash moved it.
+    launched: f64,
     /// When each ability was last pressed while ready.
     tapped: [f64; 4],
     /// Whether a summoner spell had a red or yellow icon.
@@ -639,7 +641,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], launched: f64::NEG_INFINITY, tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -1039,8 +1041,9 @@ impl<'a> Detector<'a> {
             if time - input.t_s > self.profile.lookback(Some(input.action)) { continue; }
             // Vel'Koz Q splits right after the press. An older tap came during its short lock.
             // The bolt splits by itself 0.83s after the launch.
-            let launched = self.started[i.min(5)].map_or(f64::INFINITY, |(_, at)| time - at);
-            let locked = time - input.t_s > 0.3 || time - input.t_s > launched - 0.05;
+            if let (Rule::Blink, 0, Some((_, at))) = (rule, i, mark) { self.launched = at; }
+            let launched = time - self.launched;
+            let locked = time - input.t_s > 0.3 || time - input.t_s > launched - 0.09;
             if rule == Rule::Blink && i == 0 && mark.is_none() && (locked || (0.83..=1.1).contains(&launched)) { continue; }
             // Cooldown starts after the cast time, but Flash is instant. Put E-Flash
             // just before the Flash so it doesn't read as Flash-E. Other spells can

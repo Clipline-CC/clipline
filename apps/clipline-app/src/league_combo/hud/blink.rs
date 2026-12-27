@@ -36,9 +36,10 @@ impl Blink {
         let was_blue = self.blue > 0;
         self.blue = if score >= 36 { self.blue.saturating_add(1) } else { 0 };
         // Vel'Koz Q can show a pale timer instead.
-        let timer = i == 0 && l.pale_icon(rgb, i) && !l.other_pale_icon(rgb, i);
+        let shared = i == 0 && l.other_pale_icon(rgb, i);
+        let timer = i == 0 && l.pale_icon(rgb, i);
         let flash = timer || white * 10 >= area * 6 || was_blue && score < 28 && light >= BRIGHT;
-        if !flash || self.settled >= SETTLED { return None; }
+        if !flash || shared || self.settled >= SETTLED { return None; }
         // The flash after a cooldown comes from a dark icon.
         self.since_ready.take_if(|n| *n > 0).filter(|&n| n <= RISE)?;
         // A second press can already be in.

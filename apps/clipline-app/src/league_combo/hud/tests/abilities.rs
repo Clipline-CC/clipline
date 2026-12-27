@@ -567,6 +567,10 @@ fn a_shared_rail_flash_cannot_launch_a_projectile() {
     for slot in [0, 1, 2, 3] { paint_slot(&mut flash, 57, slot, [115, 132, 147], None); }
     let phases = [(30, &ready[..]), (6, &flash), (30, &ready)];
     assert!(run_phases(Profile::champion("Vel'Koz"), 0, &[press(0.15, Q)], &phases).casts.is_empty());
+    let mut blue = ready.clone();
+    paint_slot(&mut blue, 57, 0, BLUE, None);
+    let phases = [(30, &ready[..]), (1, &blue), (6, &flash), (30, &ready)];
+    assert!(run_phases(Profile::champion("Vel'Koz"), 0, &[press(0.15, Q)], &phases).casts.is_empty());
 }
 
 #[test]
