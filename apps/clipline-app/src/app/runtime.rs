@@ -614,6 +614,8 @@ impl RuntimeState {
                 storage_over_quota,
                 ..
             } => {
+                // A saved replay is proof enough, whatever happens to the rest.
+                Self::forget_failed_starts(inner);
                 inner.last_storage_status = Some(StorageDiagnosticStatus {
                     total_bytes: *storage_total_bytes,
                     quota_bytes: *storage_quota_bytes,
@@ -1380,7 +1382,20 @@ mod tests {
         }
         assert_eq!(resize_then_fail(), FailedStart::GiveUp);
 
-        // Starting a session by hand clears the count for good.
+        // A replay that was saved clears the count, even after the resize.
+        let generation = start_again(&state);
+        state.0.lock().unwrap().failed_starts = 2;
+        assert!(state.observe_runtime_event(generation, &recording));
+        assert!(state.observe_runtime_event(generation, &Event::FootageDiscarded));
+        assert_eq!(state.0.lock().unwrap().failed_starts, 2);
+        assert!(state.observe_runtime_event(generation, &Event::Saved {
+            path: "replay.mp4".into(), seconds: 5.0, recording_start_unix: None, recording_end_unix: None,
+            markers: 0, full_session: false, storage_total_bytes: 0, storage_quota_bytes: None,
+            storage_over_quota: false, game_process: None,
+        }));
+        assert_eq!(state.0.lock().unwrap().failed_starts, 0);
+
+        // So does starting a session by hand, for good.
         let generation = start_again(&state);
         state.0.lock().unwrap().failed_starts = 2;
         assert!(state.observe_runtime_event(generation, &recording));
