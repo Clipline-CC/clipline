@@ -1558,6 +1558,8 @@ fn yuumi_r_counts_at_its_press_once_it_ends() {
     let run = |keys: &[f64], frames: usize| times(&run_phases(Profile::champion("Yuumi"), 0, &keys.iter().map(|&t| press(t, R)).collect::<Vec<_>>(), &[(frames, &ready[..]), (60, &cooling)]).casts);
     // Tapping again during the spell changes nothing.
     assert_eq!(run(&[0.5, 1.0, 3.8], 240), [36]);
+    // A first tap without enough mana did nothing.
+    assert_eq!(run(&[0.1, 0.5], 240), [36]);
     // The cooldown came too soon or too late to belong to the press.
     assert!(run(&[0.5], 120).is_empty());
     assert!(run(&[0.1], 270).is_empty());
