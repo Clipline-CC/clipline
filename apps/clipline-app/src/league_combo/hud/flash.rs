@@ -1,4 +1,4 @@
-use super::{Layout, CENTERS, FPS, SPELL_FLOOR};
+use super::{Layout, FPS, SPELL_FLOOR};
 
 pub(super) const MAX_GAP: usize = FPS / 3;
 
@@ -28,7 +28,7 @@ impl Flash {
 
 impl Layout {
     pub(super) fn pale_icon(self, rgb: &[u8], i: usize) -> bool {
-        let (x, y) = CENTERS[i];
+        let (x, y) = self.icon(i);
         let mut count = 0;
         let area = self.scan_box(rgb, x, y, 7, |_, _, [r, g, b]| {
             count += usize::from((60..=165).contains(&r) && g >= r + 10 && b >= g + 8 && b >= r + 25);

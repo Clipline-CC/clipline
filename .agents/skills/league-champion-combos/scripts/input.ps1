@@ -1,5 +1,6 @@
 param([Parameter(Mandatory)][string]$Plan, [string]$Label, [Parameter(Mandatory)][string]$Log, [int]$Gap = 2500)
 # Plan lines: delay_ms | action | arg1 | arg2
+# A delay counts from the start of the line before it, or from the release of a key held for more than 100 ms.
 # actions: key <vk-hex|name> <hold_ms>, kd <vk>, ku <vk>, move <x> <y>, lclick, rclick, ldown, lup, rdown, rup, wait <ms>
 Add-Type @"
 using System;
@@ -50,7 +51,10 @@ public static class Runner {
       string detail = p.Length > 2 ? string.Join(" ", p, 2, p.Length - 2) : "";
       if (act == "key") {
         ushort vk = ParseVk(p[2]); int hold = p.Length > 3 ? int.Parse(p[3]) : 40;
-        Key(vk, false); WaitUntil(sw, nextAt + hold); Key(vk, true);
+        // Count from the real press, or a late key goes up again at once and Clipline can't see it.
+        double up = Math.Max(nextAt, at) + hold;
+        Key(vk, false); WaitUntil(sw, up); Key(vk, true);
+        if (hold > 100) nextAt = up;
         detail += " hold=" + hold;
       } else if (act == "kd") { held.Add(ParseVk(p[2])); Key(ParseVk(p[2]), false); }
       else if (act == "ku") { held.Remove(ParseVk(p[2])); Key(ParseVk(p[2]), true); }

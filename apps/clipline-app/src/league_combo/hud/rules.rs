@@ -10,17 +10,43 @@ pub(super) enum Rule {
     Buffered,
     Queued,
     Windup,
+    /// A windup that needs no target, so its first press after the last cooldown counts.
+    UntargetedWindup,
     Duration,
+    SlowDuration,
     Recast,
     Recast3,
-    TimerRecast,
-    HitRecast,
     Empowered,
     Delayed,
     ShieldDelay,
     Transformation,
+    Form,
+    Curtain,
+    Finale,
     DarkActivation,
     Rearm,
+    SlowRearm,
+    Channel,
+    Burial,
+    Mist,
+    Spent,
+    Burst,
+    Toggle,
+    Palette,
+    Storm,
+    Cards,
+    Charges,
+    Drop,
+    Descent,
+    Blink,
+    Tint,
+    Possess,
+    Ferocity,
+    Reset,
+    Pull,
+    Veil,
+    Hue,
+    Rappel,
     Release3,
     Release4,
     Release4250ms,
@@ -36,17 +62,26 @@ pub(super) enum Rule {
     Boomerang,
     Camouflage,
     Swing,
+    WeaponShot,
+    WeaponSwap,
     BuffDelay,
     FadeDelay,
     HealDelay,
     Aim,
+    /// Only keeps the key of old saved results. Viktor R uses `Blink` now.
+    #[cfg(windows)]
     Pulse,
     Purple,
 }
 
 impl Rule {
+    pub(super) fn rearms(self) -> bool { matches!(self, Self::Rearm | Self::SlowRearm) }
+
+    /// The icon dims alone while the spell is active.
+    pub(super) fn dims(self) -> bool { matches!(self, Self::Channel | Self::Burial | Self::Mist | Self::Spent) }
+
     pub(super) fn tracks_flash(self) -> bool {
-        matches!(self, Self::Standard | Self::Buffered | Self::Queued | Self::Windup | Self::Aim | Self::DarkinBlade)
+        matches!(self, Self::Standard | Self::Ferocity | Self::Storm | Self::Cards | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::UntargetedWindup | Self::Aim | Self::DarkinBlade)
     }
 
     /// A press before a summoner spell started this cast first. Buffered and
@@ -54,10 +89,16 @@ impl Rule {
     /// `delay` is the time from the press to the visible cast.
     pub(super) fn starts_on_press(self, delay: f64) -> bool {
         match self {
-            Self::Standard | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm => true,
+            Self::Standard | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup | Self::UntargetedWindup => true,
+            // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
+            Self::Drop | Self::Descent | Self::Buffered => delay <= 0.2,
+            // Gwen's second R can wait for the lock of the first.
+            Self::Burst => delay <= 0.45,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
             // than 0.55s after one that waited for a dash or cooldown.
-            Self::Queued | Self::MarkDash => delay <= 0.45,
+            Self::Queued | Self::MarkDash | Self::Blink => delay <= 0.45,
+            // Rakan Q shows 0.35–0.45s after the press.
+            Self::HealDelay => delay <= 0.5,
             Self::Swing => true,
             _ => false,
         }
@@ -82,7 +123,21 @@ impl Rule {
             Self::DarkActivation => FPS / 5,
             Self::Boomerang | Self::Swing => 2,
             // Akshan W shows its gold border up to 0.3s after the first flash.
-            Self::Camouflage | Self::Rearm => FPS * 3 / 5,
+            Self::Camouflage => FPS * 3 / 5,
+            // Bel'Veth E flashes 0.75s after it starts.
+            Self::Rearm | Self::SlowRearm => FPS,
+            Self::WeaponSwap => 6,
+            Self::Channel | Self::Burial | Self::Mist => super::channel::LATE as usize,
+            Self::Spent => super::channel::SPENT as usize,
+            Self::Charges => super::charges::SETTLE + 1,
+            Self::Tint => super::tint::HELD + 2,
+            Self::Possess => FPS * 6 / 5,
+            Self::Veil | Self::Hue => super::veil::HELD as usize,
+            Self::Finale => FPS * 4,
+            Self::Reset => super::RESET,
+            Self::Rappel => super::rappel::HELD as usize,
+            Self::Toggle => super::toggle::HELD as usize,
+            Self::WeaponShot => super::weapons::ONSLAUGHT,
             Self::Delayed | Self::BuffDelay | Self::FadeDelay | Self::HealDelay | Self::MarkDash => FPS * 3 / 2,
             _ => 0,
         }
@@ -91,15 +146,31 @@ impl Rule {
     pub(super) fn lookback(self, i: usize) -> f64 {
         match self {
             Self::LeeRecast if i == 2 => 0.65,
-            Self::Windup | Self::HealDelay => 1.25,
+            // Cho'Gath can walk for a while before R.
+            Self::Windup | Self::UntargetedWindup | Self::Queued | Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
-            Self::Buffered | Self::Queued | Self::MarkDash | Self::Camouflage => 0.85,
-            Self::Aim => 3.0,
+            Self::Buffered | Self::MarkDash | Self::Camouflage | Self::WeaponShot | Self::Charges | Self::Drop | Self::Descent | Self::Burst => 0.85,
+            // The orb has to land first.
+            Self::Blink => 1.0,
+            // K'Sante R turns gold 0.6–0.9s after the press.
+            Self::Duration if i == 3 => 1.1,
+            // Senna E.
+            Self::SlowDuration => 1.25,
+            // Draven R locks 0.6s after the press.
+            Self::SlowRearm => 0.75,
+            // Naafiri Q's border can be a little late.
+            Self::Storm | Self::Cards => 0.7,
+            Self::Finale => super::finale::LONGEST,
+            // W waits for Onslaught to end.
+            Self::WeaponSwap => 2.0,
+            Self::Aim | Self::Palette => 3.0,
             Self::AutoCharge2 => 2.75,
             _ => 0.5,
         }
     }
 }
+
+const SUMMONER_WAIT: f64 = 0.89;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Profile(pub(super) [Rule; 4]);
@@ -151,6 +222,8 @@ fn parse(csv: &str) -> Result<Roster, String> {
                 || (*rule == Rule::Boomerang && (i != 0 || name != "akshan"))
                 || (*rule == Rule::Camouflage && (i != 1 || name != "akshan"))
                 || (*rule == Rule::Swing && (i != 2 || name != "akshan"))
+                || (*rule == Rule::WeaponSwap && (i != 1 || name != "aphelios"))
+                || (*rule == Rule::WeaponShot && (i != 0 || name != "aphelios"))
             {
                 return Err(format!("Unsupported alternate artwork in {line}"));
             }
@@ -230,11 +303,25 @@ impl Profile {
         let seconds = self
             .0
             .iter()
-            .map(|&r| match r {
-                Rule::LeeRecast => 4,
+            .enumerate()
+            .map(|(i, &r)| match r {
+                // Nasus Q lasts 10s.
+                Rule::Channel if i == 0 => 11,
+                // Cho'Gath E lasts 6s.
+                Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Possess => 7,
+                // Kayn E lasts up to 8s.
+                Rule::Tint => 9,
+                // A cast can show 1.25s after the press.
+                Rule::Windup | Rule::UntargetedWindup | Rule::Queued | Rule::HealDelay | Rule::SlowDuration | Rule::Blink => 2,
+                Rule::LeeRecast | Rule::Rappel | Rule::Finale => 4,
+                // Skarner can hold Q for 5.5s.
+                Rule::Storm => 6,
+                // The cards take turns for 6s.
+                Rule::Cards => 7,
+                Rule::Curtain => 12,
                 Rule::AutoCharge2 => 3,
                 Rule::Swing => 4,
-                Rule::Camouflage => 2,
+                Rule::Camouflage | Rule::WeaponShot => 2,
                 _ => r.recast().map_or(1, |window| window.preroll),
             })
             .max()
@@ -244,13 +331,14 @@ impl Profile {
 
     pub(crate) fn lookback(self, action: Option<LeagueAction>) -> f64 {
         if let Some(a) = action {
-            return slot(a).map_or(0.5, |i| self.rule(i).lookback(i));
+            // Flash waits for a cast that blocks it, such as Blitzcrank Q.
+            return slot(a).map_or(0.5, |i| if matches!(i, 4 | 5) { SUMMONER_WAIT } else { self.rule(i).lookback(i) });
         }
         self.0
             .iter()
             .enumerate()
             .map(|(i, r)| r.lookback(i))
-            .fold(0.5, f64::max)
+            .fold(SUMMONER_WAIT, f64::max)
     }
 
     /// Artwork variants a press can resolve to. Checkpoints store the index, so keep the order.
