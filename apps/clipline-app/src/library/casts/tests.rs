@@ -179,6 +179,7 @@ fn a_cast_at_the_edge_of_an_unreadable_block_is_not_burned_in_twice() {
     // Tapping again before the cast shows doesn't make it two.
     let keys = [press(Q, 11.7), press(Q, 11.92)];
     let mut old = Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();
+    old.save(0, &Analysis { calibrated: true, casts: vec![] }).unwrap();
     old.save(1, &Analysis { calibrated: true, casts: vec![press(Q, 12.05)] }).unwrap();
     let mut blocks = ComboBlocks::from([(0, Analysis { calibrated: true, casts: vec![press(Q, 11.95)] })]);
     keep_saved(&mut blocks, &[1], &old);
@@ -192,6 +193,23 @@ fn a_cast_at_the_edge_of_an_unreadable_block_is_not_burned_in_twice() {
     let mut blocks = ComboBlocks::from([(0, one(11.9))]);
     keep_saved(&mut blocks, &[1], &old);
     assert_eq!(blocks[&1].casts, [press(Q, 12.05)]);
+    // Hwei's two keys show one frame apart, after both presses.
+    let keys = [press(Q, 11.7), press(Q, 11.85)];
+    let mut hwei = Snapshot::open_in(dir.path(), &clip, &keys, "Hwei").unwrap();
+    hwei.save(0, &one(719. / 60.)).unwrap();
+    hwei.save(1, &one(12.)).unwrap();
+    let mut blocks = ComboBlocks::from([(0, one(719. / 60.))]);
+    keep_saved(&mut blocks, &[1], &hwei);
+    assert_eq!(blocks[&1].casts.len(), 1);
+
+    // Combo can show a cast just before its press, to put it before a Flash.
+    let keys = [press(Q, 11.99)];
+    let mut flash = Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();
+    flash.save(1, &one(12.05)).unwrap();
+    let mut blocks = ComboBlocks::from([(0, one(719. / 60.))]);
+    keep_saved(&mut blocks, &[1], &flash);
+    assert!(blocks[&1].casts.is_empty());
+
     // Saved blocks are never compared with each other.
     old.save(0, &one(11.9)).unwrap();
     let mut blocks = ComboBlocks::new();
