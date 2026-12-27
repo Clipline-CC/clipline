@@ -15,7 +15,6 @@ pub(super) enum Rule {
     Recast,
     Recast3,
     TimerRecast,
-    HitRecast,
     Empowered,
     Delayed,
     ShieldDelay,

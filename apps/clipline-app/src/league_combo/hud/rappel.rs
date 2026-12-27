@@ -7,9 +7,9 @@ use clipline_events::LeagueInput;
 /// Frames the other icons must stay dim.
 pub(super) const HELD: u8 = (FPS / 5) as u8;
 /// A change of form replaces Q and W, but not the summoner spells.
-const LOCKS: Locks = Locks { spells: &[0, 1], needed: 2, summoners: true, own: 80 };
-/// Sion can use W while he charges, and R changes to slightly darker art. Taliyah R locks everything.
-const CHARGE: Locks = Locks { spells: &[0, 2], needed: 1, summoners: true, own: 70 };
+const LOCKS: Locks = Locks { spells: &[0, 1], needed: 2, summoners: true, maybe: &[], own: 80 };
+/// Sion can use W while he charges, and R changes to slightly darker art. Taliyah R locks W too.
+const CHARGE: Locks = Locks { spells: &[0, 2], needed: 1, summoners: true, maybe: &[1], own: 70 };
 
 #[derive(Default)]
 pub(super) struct Rappel<'a> {

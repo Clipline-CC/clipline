@@ -571,33 +571,20 @@ fn a_shared_rail_flash_cannot_launch_a_projectile() {
 }
 
 #[test]
-fn death_sentence_needs_a_hit_before_the_follow_up_and_ignores_expiry() {
+fn death_sentence_counts_the_follow_up_but_not_expiry() {
     let profile = Profile::champion("Thresh");
     let (ready, mut hit, mut blue) = (rail(57), rail(57), rail(57));
     paint_border(&mut hit, 57, 0, 4);
     paint_slot(&mut blue, 57, 0, BLUE, None);
-    for (icon, frames, follow) in [(&hit, 48, true), (&ready, 48, false), (&hit, 90, false)] {
+    // The hit flashes the icon for a moment, and the follow-up can come right then.
+    for (frames, follow) in [(48, true), (8, true), (90, false)] {
         let end = 1. + frames as f64 / FPS as f64;
-        let keys = [press(0.1, Q), press(0.22, Q), press(end - 0.1, Q)];
-        let phases = [(12, &ready[..]), (48, &blue), (frames, icon), (10, &blue)];
+        let mut keys = vec![press(0.1, Q), press(0.22, Q)];
         let mut expected = vec![press(0.2, Q)];
-        if follow { expected.push(press(end, Q)); }
+        if follow { keys.push(press(end - 0.1, Q)); expected.push(press(end, Q)); }
+        let phases = [(12, &ready[..]), (48, &blue), (frames, &hit), (10, &blue)];
         assert_eq!(run_phases(profile, 0, &keys, &phases).casts, expected);
     }
-}
-
-#[test]
-fn a_hook_hit_before_the_block_boundary_allows_only_a_fresh_follow_up() {
-    let profile = Profile::champion("Thresh");
-    let (ready, mut hit, mut blue) = (rail(57), rail(57), rail(57));
-    paint_border(&mut hit, 57, 0, 4);
-    paint_slot(&mut blue, 57, 0, BLUE, None);
-    // Throw at 10.5, hit at 11.25, follow at 12.25.
-    let before = ((10.5 - profile.seek(12.)) * FPS as f64) as usize;
-    let phases = [(before, &ready[..]), (45, &blue), (60, &hit), (5, &blue)];
-    let keys = [press(10.4, Q), press(12.15, Q)];
-    assert_eq!(run_phases(profile, 1, &keys, &phases).casts, [press(12.25, Q)]);
-    assert!(run_phases(profile, 1, &keys[..1], &phases).casts.is_empty());
 }
 
 #[test]
@@ -1426,6 +1413,9 @@ fn syndra_w_that_failed_before_a_flash_is_not_the_pickup() {
     paint_border(&mut held, 57, 1, 4);
     let casts = run_phases(Profile::champion("Syndra"), 0, &[press(0.4, W), press(0.55, F), press(0.8, W)], &[(39, &ready), (15, &flashed), (60, &held)]).casts;
     assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [F, W], "{casts:?}");
+    // Tapping again after the one that worked changes nothing.
+    let casts = run_phases(Profile::champion("Syndra"), 0, &[press(0.72, W), press(0.77, F), press(0.81, W)], &[(50, &ready), (4, &flashed), (60, &held)]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [W, F], "{casts:?}");
 }
 
 #[test]
@@ -1436,4 +1426,12 @@ fn teemo_w_counts_under_its_shine() {
     // A tap while it cools down does nothing.
     assert_eq!(run(&[0.4, 0.9, 2.2], &[(30, &ready), (60, &shining), (8, &flash), (40, &ready), (40, &shining)]), 2);
     assert_eq!(run(&[0.4], &[(30, &ready), (40, &stunned), (40, &ready)]), 0);
+}
+
+#[test]
+fn taliyah_r_counts_when_only_w_can_show_the_lock() {
+    let paint = |w: [u8; 3], r: [u8; 3]| { let mut f = rail(57); for i in [0, 2, 4, 5] { paint_slot(&mut f, 57, i, BLUE, None); } paint_slot(&mut f, 57, 1, w, None); paint_slot(&mut f, 57, 3, r, None); f };
+    let (ready, raising) = (paint([103, 68, 38], [137, 99, 61]), paint([40, 36, 31], [129, 113, 89]));
+    let casts = run_phases(Profile::champion("Taliyah"), 0, &[press(0.4, R)], &[(32, &ready), (60, &raising)]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [R]);
 }

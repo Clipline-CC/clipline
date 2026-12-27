@@ -369,7 +369,7 @@ fn tap_within<'a>(taps: Taps<'a>, now: f64, age: std::ops::RangeInclusive<f64>) 
 const ONSET_FRAMES: u8 = 12;
 
 /// Galio W dims Q, E, R and Flash.
-const CHARGE_LOCKS: lock::Locks = lock::Locks { spells: &[0, 2, 3], needed: 1, summoners: false, own: 80 };
+const CHARGE_LOCKS: lock::Locks = lock::Locks { spells: &[0, 2, 3], needed: 1, summoners: false, maybe: &[], own: 80 };
 
 /// A rising score that may turn out to be a cooldown.
 #[derive(Clone, Copy)]
@@ -600,7 +600,7 @@ pub(crate) struct Detector<'a> {
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
     burst: [bool; 4],
-    /// The last frame Swain E's icon was white.
+    /// The last frame each `Pull` icon was white.
     white: [usize; 4],
     veil: veil::Veil<'a>,
     /// When a burst last showed that something reset the spell.
@@ -776,7 +776,7 @@ impl<'a> Detector<'a> {
                     // A second tap can already be in when the border shows.
                     let [latest, previous] = self.taps(i);
                     // Syndra W and LeBlanc W show it 0.1–0.2s after the press, so an older one failed.
-                    let quick = if rule == Rule::Storm && i == 1 { tap_within([latest, None], frame_time, 0.06..=0.25) } else { None };
+                    let quick = if rule == Rule::Storm && i == 1 { tap_within([previous, latest], frame_time, 0.06..=0.25) } else { None };
                     self.gold[i].1 = quick.or(tap_within([previous, latest], frame_time, 0.03..=rule.lookback(i)));
                 }
                 if opened {
@@ -923,12 +923,12 @@ impl<'a> Detector<'a> {
                     white * 20 >= area * 9
                 };
                 let shown = self.t.signals[i].onset.map_or(0, |o| o.frames);
-                // Swain E can be used again in the two frames that its flash lasts.
+                // Swain E and Thresh Q can be used again as soon as the flash of a hit shows.
                 if rule == Rule::Pull && score < 36 {
                     let (_, white, area) = l.icon_color(rgb, i);
                     if white * 20 >= area * 9 { self.white[i] = frame; }
                 }
-                let clear = if rule == Rule::Pull && self.white[i] > 0 && frame - self.white[i] <= 3 { 1 } else { 6 };
+                let clear = if rule == Rule::Pull && self.white[i] > 0 && frame - self.white[i] <= 12 { 1 } else { 6 };
                 let settled = self.t.signals[i].edge_after(i, score, clear);
                 if finished { self.t.signals[i].held = shown + 1; }
                 let activated = if rule == Rule::Transformation { swaps.stable >= 2 } else { settled || finished };
