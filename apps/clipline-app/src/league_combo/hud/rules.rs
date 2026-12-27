@@ -161,7 +161,7 @@ impl Rule {
     }
 }
 
-const SUMMONER_WAIT: f64 = 0.85;
+const SUMMONER_WAIT: f64 = 0.89;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Profile(pub(super) [Rule; 4]);

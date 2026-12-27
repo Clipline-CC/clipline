@@ -1536,4 +1536,6 @@ fn xerath_shots_count_while_the_hud_is_faded() {
     assert_eq!(run(&[0.4, 1.63, 2.53]), 3);
     // A tap during the lock after a shot does nothing.
     assert_eq!(run(&[0.4, 1.63, 1.9]), 2);
+    // So does one while the bar fades.
+    assert_eq!(run(&[0.4, 0.9]), 1);
 }

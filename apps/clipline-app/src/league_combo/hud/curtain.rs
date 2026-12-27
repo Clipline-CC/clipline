@@ -46,6 +46,11 @@ impl Curtain {
     pub(super) fn shot<'a>(&mut self, l: Layout, rgb: &[u8], now: f64, dims: bool, taps: Taps<'a>) -> Option<&'a LeagueInput> {
         let ([r, g, b], _, _) = l.icon_color(rgb, 3);
         if dims {
+            // The lock before the fade and the cooldown after it are darker too.
+            if !self.faded || self.normal > 0 {
+                self.recent = [0; 3];
+                return None;
+            }
             let (light, before) = (r + g + b, self.recent[0]);
             self.recent = [self.recent[1], self.recent[2], light];
             // Each shot takes about a quarter of its brightness for 0.6s.
