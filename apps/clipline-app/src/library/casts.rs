@@ -175,17 +175,26 @@ fn trim_blocks(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f
     split(None)
 }
 
-/// Keeps the casts that an older version found in a block whose HUD can't be read now.
-fn readable_or_saved(scanned: Analysis, block: u32, saved: Option<&Snapshot<'_>>) -> Analysis {
-    if scanned.calibrated { return scanned; }
-    saved.and_then(|s| s.get(block)).unwrap_or(scanned)
+/// Keeps the casts that an older version found in blocks whose HUD can't be read now.
+fn keep_saved(by_block: &mut ComboBlocks, unreadable: &[u32], saved: &Snapshot<'_>) {
+    for &b in unreadable {
+        let Some(mut old) = saved.get(b) else { continue };
+        // The new version can place a cast on the other side of the edge. It's in already then.
+        old.casts.retain(|c| !by_block.range(b.saturating_sub(1)..=b + 1).flat_map(|(_, a)| &a.casts)
+            .any(|n| n.binding == c.binding && (n.t_s - c.t_s).abs() < 0.25));
+        by_block.insert(b, old);
+    }
 }
 
 fn trim_casts(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
     let (mut by_block, missing) = trim_blocks(scan, saved, start, end);
+    let mut unreadable = Vec::new();
     for g in pair_blocks(&missing, true) {
-        for (b, a) in g.iter().copied().zip(scan.group(&g, None)?) { by_block.insert(b, readable_or_saved(a, b, saved)); }
+        for (b, a) in g.iter().copied().zip(scan.group(&g, None)?) {
+            if a.calibrated { by_block.insert(b, a); } else { unreadable.push(b); }
+        }
     }
+    if let Some(saved) = saved { keep_saved(&mut by_block, &unreadable, saved); }
     let casts: Vec<_> = by_block.into_values().flat_map(|a| a.casts).collect();
     Ok(clipline_events::trim_combo(&casts, start, end))
 }

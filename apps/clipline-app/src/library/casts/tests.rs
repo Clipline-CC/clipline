@@ -119,9 +119,13 @@ fn burn_in_keeps_older_casts_only_when_they_cover_the_whole_trim() {
     assert!(hits.is_empty());
     assert_eq!(missing, [0, 1]);
     // If the HUD can't be read this time, the older casts are still better than none.
-    assert_eq!(readable_or_saved(Analysis::default(), 0, Some(&saved)).casts, [press(Q, 1.25)]);
-    assert!(readable_or_saved(Analysis { calibrated: true, casts: vec![] }, 0, Some(&saved)).casts.is_empty());
-    assert!(readable_or_saved(Analysis::default(), 1, Some(&saved)).casts.is_empty());
+    let kept = |fresh: Option<(u32, LeagueInput)>, unreadable: &[u32]| {
+        let mut blocks: ComboBlocks = fresh.into_iter().map(|(b, c)| (b, Analysis { calibrated: true, casts: vec![c] })).collect();
+        keep_saved(&mut blocks, unreadable, &saved);
+        blocks.into_values().flat_map(|a| a.casts).collect::<Vec<_>>()
+    };
+    assert_eq!(kept(None, &[0, 1]), [press(Q, 1.25)]);
+    assert_eq!(kept(Some((1, press(W, 14.25))), &[0]), [press(Q, 1.25), press(W, 14.25)]);
 
     // Current results only need their gap filled.
     let mut current = open();
@@ -130,6 +134,20 @@ fn burn_in_keeps_older_casts_only_when_they_cover_the_whole_trim() {
     let (hits, missing) = trim_blocks(&scan, Some(&current), 0.5, 16.);
     assert_eq!(hits.into_keys().collect::<Vec<_>>(), [0]);
     assert_eq!(missing, [1]);
+}
+
+#[test]
+fn a_cast_at_the_edge_of_an_unreadable_block_is_not_burned_in_twice() {
+    let dir = TestDir::new("combo", "trim-edge");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let keys = [press(Q, 11.8), press(Q, 13.)];
+    let mut old = Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();
+    old.save(1, &Analysis { calibrated: true, casts: vec![press(Q, 12.05), press(Q, 13.25)] }).unwrap();
+    // The new version moved the first cast into block 0.
+    let mut blocks = ComboBlocks::from([(0, Analysis { calibrated: true, casts: vec![press(Q, 11.95)] })]);
+    keep_saved(&mut blocks, &[1], &old);
+    assert_eq!(blocks[&1].casts, [press(Q, 13.25)]);
 }
 
 #[test]
