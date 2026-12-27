@@ -31,6 +31,7 @@ pub(super) enum Rule {
     Toggle,
     Palette,
     Storm,
+    Cards,
     Charges,
     Drop,
     Blink,
@@ -73,7 +74,7 @@ impl Rule {
     pub(super) fn dims(self) -> bool { matches!(self, Self::Channel | Self::Mist | Self::Spent) }
 
     pub(super) fn tracks_flash(self) -> bool {
-        matches!(self, Self::Standard | Self::Ferocity | Self::Storm | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::Aim | Self::DarkinBlade)
+        matches!(self, Self::Standard | Self::Ferocity | Self::Storm | Self::Cards | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::Aim | Self::DarkinBlade)
     }
 
     /// A press before a summoner spell started this cast first. Buffered and
@@ -81,7 +82,7 @@ impl Rule {
     /// `delay` is the time from the press to the visible cast.
     pub(super) fn starts_on_press(self, delay: f64) -> bool {
         match self {
-            Self::Standard | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Mist | Self::Spent | Self::Storm | Self::Burst | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup => true,
+            Self::Standard | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Burst | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup => true,
             // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
             Self::Drop | Self::Buffered => delay <= 0.2,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
@@ -148,7 +149,7 @@ impl Rule {
             // Draven R locks 0.6s after the press.
             Self::SlowRearm => 0.75,
             // Naafiri Q's border can be a little late.
-            Self::Storm => 0.7,
+            Self::Storm | Self::Cards => 0.7,
             // W waits for Onslaught to end.
             Self::WeaponSwap => 2.0,
             Self::Aim | Self::Palette => 3.0,
@@ -297,6 +298,8 @@ impl Profile {
                 Rule::LeeRecast | Rule::Rappel => 4,
                 // Skarner can hold Q for 5.5s.
                 Rule::Storm => 6,
+                // The cards take turns for 6s.
+                Rule::Cards => 7,
                 Rule::Curtain => 12,
                 Rule::AutoCharge2 => 3,
                 Rule::Swing => 4,

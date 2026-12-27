@@ -26,6 +26,7 @@ fn slot(action: LeagueAction) -> Option<usize> {
 }
 
 mod rules;
+mod cards;
 mod charge;
 mod mark;
 mod possess;
@@ -605,6 +606,7 @@ pub(crate) struct Detector<'a> {
     /// The last frame each `Pull` icon was white.
     white: [usize; 4],
     veil: veil::Veil<'a>,
+    cards: cards::Cards<'a>,
     /// When a burst last showed that something reset the spell.
     reset: [Option<f64>; 4],
     /// A gold border, the press that opened it and when it was last seen to open.
@@ -635,7 +637,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -778,7 +780,7 @@ impl<'a> Detector<'a> {
             // but its gold border shows at once. The second cast darkens the icon.
             // Janna Q has only the border until its second cast or its end.
             let mut bordered = None;
-            if matches!(rule, Rule::Mist | Rule::Storm) {
+            if matches!(rule, Rule::Mist | Rule::Storm | Rule::Cards) {
                 let gold = l.gold_shown(rgb, i) && l.dark_percent(rgb, i) < 40;
                 let signal = &mut self.gold[i].0;
                 let opened = signal.edge(0, if gold { 100 } else { 0 });
@@ -786,7 +788,7 @@ impl<'a> Detector<'a> {
                     // A second tap can already be in when the border shows.
                     let [latest, previous] = self.taps(i);
                     // Syndra W and LeBlanc W show it 0.1–0.2s after the press, so an older one failed.
-                    let quick = if rule == Rule::Storm && i == 1 { tap_within([previous, latest], frame_time, 0.06..=0.25) } else { None };
+                    let quick = if matches!(rule, Rule::Storm | Rule::Cards) && i == 1 { tap_within([previous, latest], frame_time, 0.06..=0.25) } else { None };
                     self.gold[i].1 = quick.or(tap_within([previous, latest], frame_time, 0.03..=rule.lookback(i)));
                 }
                 if opened {
@@ -838,6 +840,8 @@ impl<'a> Detector<'a> {
                 channels[i].or(bordered)
             } else if rule == Rule::Storm {
                 bordered
+            } else if rule == Rule::Cards {
+                bordered.or(self.cards.observe(l, rgb, i, score, frame_time, self.taps(i)))
             } else if rule == Rule::Rappel {
                 self.rappel.observe(l, rgb, &scores, i, frame_time, self.taps(i))
             } else if rule == Rule::Tint {
@@ -876,13 +880,13 @@ impl<'a> Detector<'a> {
                 }
                 cast
             } else { None };
-            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Veil | Rule::Storm) = (mark, rule) { self.claim(i, press); }
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Veil | Rule::Storm | Rule::Cards) = (mark, rule) { self.claim(i, press); }
             if mark.is_some() && matches!(rule, Rule::Charges | Rule::Drop) {
                 // The lock is blue too. A tap during it isn't another cast.
                 self.t.signals[i].edge(i, score);
                 self.onset_input[i] = None;
             }
-            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Spent | Rule::Storm | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Reset | Rule::Rappel) && rule.confirm_frames() > 0 {
+            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Spent | Rule::Storm | Rule::Cards | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Reset | Rule::Rappel) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {
@@ -947,7 +951,7 @@ impl<'a> Detector<'a> {
                     self.onset_input[i] = if rule.rearms() { tap_within(self.taps(i), frame_time, 0.05..=0.5) }
                         // The first blue frames were held back.
                         else if rule == Rule::Blink { tap_within(self.taps(i), frame_time - f64::from(blink::LEAD_IN) / FPS as f64, 0.0..=1.0) }
-                        else if rule == Rule::Rappel && i == 2 && self.rappel.lands(frame_time) { None }
+                        else if rule == Rule::Rappel && i == 2 && self.rappel.lands(frame_time) || rule == Rule::Cards && self.cards.locked { None }
                         // Tapping again during a long cast or behind a burst changes nothing.
                         else if rule == Rule::SlowDuration { self.previous[i].filter(|p| time - p.t_s <= rule.lookback(i)).or(self.latest[i]) }
                         else if let (Rule::Reset, Some(at)) = (rule, self.reset[i.min(3)]) { self.previous[i].filter(|p| p.t_s >= at - 0.1 && (time - at <= RESET as f64 / FPS as f64 || time - p.t_s <= rule.lookback(i))).or(self.latest[i]) }

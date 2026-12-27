@@ -1447,3 +1447,18 @@ fn flash_counts_when_the_video_washes_out_its_blue() {
     // A lock turns it gray.
     assert_eq!(run(&icon(5, [48, 53, 42], 0)), 0);
 }
+
+#[test]
+fn twisted_fate_w_counts_the_pick_but_not_the_throw() {
+    let card = |color| { let mut f = icon(1, color, 0); paint_border(&mut f, 57, 1, 4); f };
+    let (ready, cooling) = (icon(1, [113, 71, 76], 0), icon(1, BLUE, 0));
+    let (red, gold, locked) = (card([116, 17, 34]), card([144, 119, 24]), card([133, 123, 74]));
+    let run = |keys: &[f64], phases: &[(usize, &[u8])]| times(&run_phases(Profile::champion("Twisted Fate"), 0, &keys.iter().map(|&t| press(t, W)).collect::<Vec<_>>(), phases).casts);
+    // Tapping again before the throw changes nothing.
+    let casts = run(&[0.4, 1.6, 2.9], &[(30, &ready), (36, &red), (36, &gold), (80, &locked), (40, &cooling)]);
+    assert_eq!(casts.len(), 2, "{casts:?}");
+    assert!((101..=104).contains(&casts[1]), "{casts:?}");
+    // An attack can throw it before the pick shows.
+    assert_eq!(run(&[0.4, 1.6], &[(30, &ready), (36, &red), (36, &gold), (40, &cooling)]).len(), 2);
+    assert_eq!(run(&[0.4], &[(30, &ready), (36, &red), (36, &gold), (40, &cooling)]).len(), 1);
+}
