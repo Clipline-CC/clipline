@@ -2075,7 +2075,7 @@ fn a_press_during_the_cooldown_does_not_beat_one_after_it() {
     let detector = d.insert(Detector::new(0, &keys, Profile::champion("Warwick")));
     for f in 0..120 {
         let mut s = [0; SLOTS];
-        s[0] = if f < 39 || f >= 54 { 80 } else { 0 };
+        s[0] = if (39..54).contains(&f) { 0 } else { 80 };
         s[5] = if f >= 41 { 80 } else { 0 };
         detector.step(f, Some(l), s, &rgb);
     }
