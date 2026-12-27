@@ -1514,3 +1514,14 @@ fn warwick_e_counts_when_it_turns_red_and_when_he_howls() {
     assert_eq!(run(&[0.4], &[(30, &ready), (150, &active), (40, &cooling)]), 1);
     assert_eq!(run(&[0.4], &[(30, &ready), (40, &stunned), (40, &ready)]), 0);
 }
+
+#[test]
+fn a_first_cooldown_frame_that_is_barely_blue_does_not_hide_the_cast() {
+    // The scores of a Xayah E.
+    let scores = |first: u8, then: u8| {
+        let mut signal = Signal::default();
+        [vec![0; 20], vec![first; 2], vec![then; 10]].concat().into_iter().filter(|&s| signal.edge(2, s)).count()
+    };
+    assert_eq!(scores(38, 74), 1);
+    assert_eq!(scores(38, 38), 0);
+}

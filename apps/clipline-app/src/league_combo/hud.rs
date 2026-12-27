@@ -393,7 +393,7 @@ impl Signal {
         let clear = std::mem::take(&mut self.clear) >= clear_frames;
         // The first cooldown frames can be half drawn or fade in over a pale
         // icon. A slow rise is a refill or an effect, not a cooldown.
-        let sudden = score >= 40 && jump >= 36;
+        let sudden = jump >= 36;
         let Some(start) = prior.or_else(|| (clear && (score >= floor || sudden))
             .then_some(Onset { frames: 0, full: 0, best: 0, lowest: u8::MAX })) else { return false };
         let onset = Onset {
