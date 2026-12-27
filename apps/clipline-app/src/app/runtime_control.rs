@@ -382,7 +382,7 @@ impl RuntimeState {
             if inner.exiting || inner.settings_restart_pending {
                 return Err("the recorder is shutting down".into());
             }
-            inner.failed_starts = 0;
+            Self::forget_failed_starts(&mut inner);
             if let Some(event) = inner.quota_blocked.clone() {
                 inner.recording_desired = true;
                 (None, Some(event))
@@ -466,7 +466,7 @@ impl RuntimeState {
             if inner.tx.is_none() && !Self::recorder_available(&mut inner) {
                 return Err("the previous recorder is still shutting down".into());
             }
-            inner.failed_starts = 0;
+            Self::forget_failed_starts(&mut inner);
             if let Some(event) = Self::arm_manual_session_unless_blocked(&mut inner) {
                 (None, Some(event))
             } else if let Some(tx) = inner.tx.as_ref() {

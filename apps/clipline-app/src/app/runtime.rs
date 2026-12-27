@@ -466,6 +466,11 @@ impl RuntimeState {
         FailedStart::Retry { delay, generation }
     }
 
+    /// A new game or a start by hand gets all retries again.
+    pub(crate) fn forget_failed_starts(inner: &mut RuntimeInner) {
+        (inner.failed_starts, inner.forgiven_starts) = (0, None);
+    }
+
     /// A full session the user asked for is waiting for its next try.
     pub(crate) fn manual_retry_pending(inner: &RuntimeInner) -> bool {
         inner.tx.is_none() && inner.manual_retry == Some(inner.recording_generation)
@@ -1374,6 +1379,15 @@ mod tests {
             start_again(&state);
         }
         assert_eq!(resize_then_fail(), FailedStart::GiveUp);
+
+        // Starting a session by hand clears the count for good.
+        let generation = start_again(&state);
+        state.0.lock().unwrap().failed_starts = 2;
+        assert!(state.observe_runtime_event(generation, &recording));
+        RuntimeState::forget_failed_starts(&mut state.0.lock().unwrap());
+        assert!(state.observe_runtime_event(generation, &Event::FootageDiscarded));
+        assert_eq!(state.0.lock().unwrap().failed_starts, 0);
+        state.0.lock().unwrap().failed_starts = 2;
 
         // A later recorder starts with a clean count.
         let generation = start_again(&state);
