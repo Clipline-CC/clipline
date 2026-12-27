@@ -580,8 +580,10 @@ function updateCaptureStatus() {
     : fullSessionRecordingActive
       ? "Stop full-session recording"
       : "Start full-session recording";
-  $("rail-status-text").textContent = fullSessionRecordingActive ? "Rec" : "Record";
-  $("rail-dot").className = `dot${fullSessionRecordingActive ? " on" : ""}`;
+  // A session waiting for its next try isn't recording yet.
+  const sessionWaiting = fullSessionRecordingActive && recorderWaitingForGame;
+  $("rail-status-text").textContent = sessionWaiting ? "Waiting" : fullSessionRecordingActive ? "Rec" : "Record";
+  $("rail-dot").className = `dot${fullSessionRecordingActive && !sessionWaiting ? " on" : ""}`;
 
   const game = $("rail-game");
   const state = storageQuotaBlocked ? "blocked"
