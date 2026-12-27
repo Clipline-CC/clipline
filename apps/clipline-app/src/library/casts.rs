@@ -157,12 +157,14 @@ pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueIn
 fn trim_blocks(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f64) -> (ComboBlocks, Vec<u32>) {
     let first = ((start - f64::from(BLOCK)).max(0.0) / f64::from(BLOCK)).floor() as u32;
     let last = ((end / f64::from(BLOCK)).ceil() as u32).min(86400 / BLOCK);
+    // A press after the cut can't be missing from the trim.
+    let inputs = &scan.inputs[..scan.inputs.partition_point(|i| i.t_s < end + 0.05)];
     let split = |saved: Option<&Snapshot<'_>>| {
         let (mut hits, mut missing) = (ComboBlocks::new(), Vec::new());
         for b in first..last {
             if let Some(hit) = saved.and_then(|s| s.get(b)) {
                 hits.insert(b, hit);
-            } else if has_candidates(scan.inputs, b, scan.profile) {
+            } else if has_candidates(inputs, b, scan.profile) {
                 missing.push(b);
             }
         }

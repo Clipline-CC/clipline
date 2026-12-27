@@ -114,6 +114,8 @@ fn burn_in_keeps_older_casts_only_when_they_cover_the_whole_trim() {
     let scan = Scan::new(&clip, &keys, saved.profile);
     assert_eq!(trim_casts(&scan, Some(&saved), 0.5, 11.).unwrap(), [press(Q, 0.75)]);
     assert!(scan.ffmpeg.get().is_none());
+    // W comes after this cut, so nothing is missing.
+    assert_eq!(trim_casts(&scan, Some(&saved), 0.5, 13.).unwrap(), [press(Q, 0.75)]);
     // W was never analyzed. Scan both blocks again instead of dropping it.
     let (hits, missing) = trim_blocks(&scan, Some(&saved), 0.5, 16.);
     assert!(hits.is_empty());
