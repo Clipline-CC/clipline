@@ -31,6 +31,7 @@ function editor(source, cards) {
     Reset: ["Reset", "Other spells reset this one with a bright burst. A cast right after it stays hidden until the burst fades. Ryze Q."],
     Pull: ["Quick pull", "Like Default, but the second cast can come during the short white flash that shows the first one hit. Swain E, Thresh Q."],
     Veil: ["Shining cooldown", "A shine weakens the blue of the cooldown, so watch for the green icon turning blue. Also for a lock that fades at once. Teemo W, Urgot W."],
+    Hue: ["Color swap", "The first cast turns the green icon red. The cooldown starts with the second cast or when the spell ends. Warwick E."],
     Blink: ["White flash", "The first cast only flashes the icon white. The cooldown starts with the second cast or when the spell ends. Lux E, Quinn R, Viktor R and Vel'Koz Q."],
     Mist: ["Mist", "A gold border with a short lock, then a second cast that dims the icon until the effect ends. Gwen W."],
     Burst: ["Burst", "A bright yellow burst covers the icon on every cast, including repeated ones, like Gwen R."],
@@ -223,7 +224,8 @@ function editor(source, cards) {
       if (file.size > 100000) throw Error("File too large");
       const [head, ...data] = (await file.text()).trim().split(/\r?\n/);
       if (head !== header) throw Error("Expected " + header);
-      const next = validate(data.map(s => s.split(",")));
+      // Viktor R was Pulse before it became Blink.
+      const next = validate(data.map(s => s.replace(/^(Viktor,.*),Pulse$/, "$1,Blink").split(",")));
       if (!confirm("Replace this browser draft with the imported CSV?")) return;
       rows = next;
       save(); render();

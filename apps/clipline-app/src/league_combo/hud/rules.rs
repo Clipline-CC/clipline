@@ -40,6 +40,7 @@ pub(super) enum Rule {
     Reset,
     Pull,
     Veil,
+    Hue,
     Rappel,
     Release3,
     Release4,
@@ -83,7 +84,7 @@ impl Rule {
     /// `delay` is the time from the press to the visible cast.
     pub(super) fn starts_on_press(self, delay: f64) -> bool {
         match self {
-            Self::Standard | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Burst | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup => true,
+            Self::Standard | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Burst | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup => true,
             // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
             Self::Drop | Self::Buffered => delay <= 0.2,
             // Akali Q and E react 0.3–0.38s after a direct press and no sooner
@@ -124,7 +125,7 @@ impl Rule {
             Self::Charges => super::charges::SETTLE + 1,
             Self::Tint => super::tint::HELD + 2,
             Self::Possess => FPS * 6 / 5,
-            Self::Veil => super::veil::HELD as usize,
+            Self::Veil | Self::Hue => super::veil::HELD as usize,
             Self::Reset => super::RESET,
             Self::Rappel => super::rappel::HELD as usize,
             Self::Toggle => super::toggle::HELD as usize,

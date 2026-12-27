@@ -813,8 +813,10 @@ impl<'a> Detector<'a> {
                 let Some(cast) = self.akshan.observe(l, rgb, i, score, frame_time, self.latest[i]) else { continue };
                 Some(cast)
             } else if rule == Rule::Veil {
-                let Some(cast) = self.veil.observe(l, rgb, i, frame_time, self.taps(i)) else { continue };
+                let Some(cast) = self.veil.observe(l, rgb, i, frame_time, false, self.taps(i)) else { continue };
                 Some(cast)
+            } else if rule == Rule::Hue {
+                self.veil.observe(l, rgb, i, frame_time, true, self.taps(i))
             } else if rule == Rule::WeaponSwap {
                 // The orb also changes by itself when a weapon runs out.
                 let Some(cast) = weapon.and_then(|at| Some((tap_within(self.taps(i), at, 0.03..=self.weapons.swap_wait(at))?, at))) else { continue };
@@ -868,13 +870,13 @@ impl<'a> Detector<'a> {
                 }
                 cast
             } else { None };
-            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Veil | Rule::Storm | Rule::Cards) = (mark, rule) { self.claim(i, press); }
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Veil | Rule::Hue | Rule::Storm | Rule::Cards) = (mark, rule) { self.claim(i, press); }
             if mark.is_some() && matches!(rule, Rule::Charges | Rule::Drop) {
                 // The lock is blue too. A tap during it isn't another cast.
                 self.t.signals[i].edge(i, score);
                 self.onset_input[i] = None;
             }
-            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Spent | Rule::Storm | Rule::Cards | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Reset | Rule::Rappel) && rule.confirm_frames() > 0 {
+            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Spent | Rule::Hue | Rule::Storm | Rule::Cards | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Reset | Rule::Rappel) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {
@@ -1013,6 +1015,8 @@ impl<'a> Detector<'a> {
             let time = self.reset[i.min(3)].filter(|&at| rule == Rule::Reset && time - at <= RESET as f64 / FPS as f64)
                 .map_or(time, |at| (input.t_s.max(at) + 0.08).min(time));
             if time - input.t_s > self.profile.lookback(Some(input.action)) { continue; }
+            // Viktor's storm only cools down when it ends. Moving it isn't a cast.
+            if rule == Rule::Blink && self.profile.rule(2) == Rule::Aim && mark.is_none() { continue; }
             // Vel'Koz Q splits right after the press. An older tap came during its short lock.
             // The bolt splits by itself 0.83s after the launch.
             if let (Rule::Blink, 0, Some((_, at))) = (rule, i, mark) { self.launched = at; }
@@ -1210,6 +1214,7 @@ mod tests {
         paint_slot(&mut blue, 57, 3, BLUE, None);
         paint_border(&mut gold, 57, 3, 3);
         assert_eq!(run_phases(Profile::champion("Viktor"), 0, &[press(0.05, R), press(0.5, R)], &[(24, &base), (1, &blue), (19, &gold)]).casts.len(), 1);
+        assert_eq!(run_phases(Profile::champion("Viktor"), 0, &[press(0.05, R), press(0.95, R)], &[(24, &base), (1, &blue), (38, &gold), (40, &blue)]).casts.len(), 1);
     }
 
     #[test]

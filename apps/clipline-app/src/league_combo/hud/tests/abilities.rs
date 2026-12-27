@@ -1503,3 +1503,14 @@ fn velkoz_q_launches_next_to_an_icon_that_was_already_pale() {
     let casts = run_phases(Profile::champion("Vel'Koz"), 0, &[press(0.4, Q)], &[(46, &ready), (1, &blue), (6, &pale), (40, &ready)]).casts;
     assert_eq!(casts.len(), 1, "{casts:?}");
 }
+
+#[test]
+fn warwick_e_counts_when_it_turns_red_and_when_he_howls() {
+    let (ready, active) = (icon(2, [60, 72, 49], 0), icon(2, [82, 49, 63], 0));
+    let (stunned, cooling) = (icon(2, [34, 40, 30], 0), icon(2, BLUE, 0));
+    let run = |keys: &[f64], phases: &[(usize, &[u8])]| run_phases(Profile::champion("Warwick"), 0, &keys.iter().map(|&t| press(t, E)).collect::<Vec<_>>(), phases).casts.len();
+    assert_eq!(run(&[0.4, 1.8], &[(30, &ready), (84, &active), (40, &cooling)]), 2);
+    // It ends by itself after 2.5s.
+    assert_eq!(run(&[0.4], &[(30, &ready), (150, &active), (40, &cooling)]), 1);
+    assert_eq!(run(&[0.4], &[(30, &ready), (40, &stunned), (40, &ready)]), 0);
+}
