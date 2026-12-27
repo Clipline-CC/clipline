@@ -1309,6 +1309,10 @@ fn ryze_q_counts_behind_the_burst_of_its_reset() {
     assert!((54..=57).contains(&casts[1]), "{casts:?}");
     // Without another Q the icon is ready after the burst.
     assert_eq!(run(&[0.25, 0.8], &ready).len(), 1);
+    // A second tap behind the burst doesn't replace the first.
+    let casts = run_phases(Profile::champion("Ryze"), 0, &[0.25, 0.8, 1.35].map(|t| press(t, Q)), &[(20, &ready[..]), (30, &cooling), (3, &burst), (24, &fading), (8, &half), (30, &cooling)]).casts;
+    assert_eq!(casts.len(), 2, "{casts:?}");
+    assert!(casts[1].t_s < 1.0, "{casts:?}");
     // A tap that did nothing during a later cooldown isn't the next cast.
     let keys = [0.25, 1.0, 3.0].map(|t| press(t, Q));
     let casts = run_phases(Profile::champion("Ryze"), 0, &keys, &[(20, &ready[..]), (30, &cooling), (3, &burst), (24, &fading), (103, &ready), (40, &cooling)]).casts;
@@ -1400,4 +1404,14 @@ fn swain_e_can_be_used_again_during_its_flash() {
     assert_eq!(run(&[0.35], &pulled), 1);
     // A blink without the flash is noise.
     assert_eq!(run(&[0.35, 1.35], &[(40, &ready), (50, &cooling), (2, &ready), (60, &cooling)]), 1);
+}
+
+#[test]
+fn skarner_second_q_after_five_seconds_is_one_cast() {
+    let (ready, cooling) = (icon(0, [80, 92, 78], 0), icon(0, BLUE, 0));
+    let mut rock = icon(0, [137, 157, 126], 0);
+    paint_border(&mut rock, 57, 0, 4);
+    let keys = [0.3, 5.5, 5.7].map(|t| press(t, Q));
+    let casts = run_phases(Profile::champion("Skarner"), 0, &keys, &[(40, &ready), (310, &rock), (40, &cooling)]).casts;
+    assert_eq!(casts.len(), 2, "{casts:?}");
 }

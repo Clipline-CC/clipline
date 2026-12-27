@@ -293,7 +293,9 @@ impl Profile {
             .map(|&r| match r {
                 // Cho'Gath E lasts 6s.
                 Rule::Channel | Rule::Mist | Rule::Spent | Rule::Tint | Rule::Possess => 7,
-                Rule::LeeRecast | Rule::Rappel | Rule::Storm => 4,
+                Rule::LeeRecast | Rule::Rappel => 4,
+                // Skarner can hold Q for 5.5s.
+                Rule::Storm => 6,
                 Rule::Curtain => 12,
                 Rule::AutoCharge2 => 3,
                 Rule::Swing => 4,

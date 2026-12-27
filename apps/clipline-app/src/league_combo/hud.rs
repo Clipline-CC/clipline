@@ -933,7 +933,7 @@ impl<'a> Detector<'a> {
                         else if rule == Rule::Rappel && i == 2 && self.rappel.lands(frame_time) { None }
                         // Tapping again during a long cast or behind a burst changes nothing.
                         else if rule == Rule::SlowDuration { self.previous[i].filter(|p| time - p.t_s <= rule.lookback(i)).or(self.latest[i]) }
-                        else if let (Rule::Reset, Some(at)) = (rule, self.reset[i.min(3)]) { self.previous[i].filter(|p| p.t_s >= at - 0.1 && time - p.t_s <= rule.lookback(i)).or(self.latest[i]) }
+                        else if let (Rule::Reset, Some(at)) = (rule, self.reset[i.min(3)]) { self.previous[i].filter(|p| p.t_s >= at - 0.1 && (time - at <= RESET as f64 / FPS as f64 || time - p.t_s <= rule.lookback(i))).or(self.latest[i]) }
                         else { self.latest[i] };
                 }
                 if i < 4 && self.t.signals[i].begins() { self.began[i] = frame; }
@@ -969,7 +969,7 @@ impl<'a> Detector<'a> {
                 }
                 // Two quick taps fire Janna Q before its border can show.
                 // LeBlanc R can copy a spell with only one cast, so it needs the border.
-                let (taps, shown) = (self.taps(i), i < 4 && self.gold_seen[i].is_some_and(|at| time - at <= 4.0));
+                let (taps, shown) = (self.taps(i), i < 4 && self.gold_seen[i].is_some_and(|at| time - at <= 6.0));
                 let first_tap = |second: Option<&LeagueInput>| second.filter(|_| rule == Rule::Storm && i < 3 && !shown)
                     .and_then(|second| taps.into_iter().flatten().find(|p| p.t_s < second.t_s && time - p.t_s <= 0.6));
                 // A steady cooldown settles the press. A flash after it isn't another cast.
