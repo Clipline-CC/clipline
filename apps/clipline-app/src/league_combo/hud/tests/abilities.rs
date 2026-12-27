@@ -1564,3 +1564,12 @@ fn yuumi_r_counts_at_its_press_once_it_ends() {
     assert!(run(&[0.5], 120).is_empty());
     assert!(run(&[0.1], 270).is_empty());
 }
+
+#[test]
+fn zed_w_swaps_back_to_an_icon_with_little_cooldown_left() {
+    let (shadow, black) = (icon(1, [82, 47, 59], 0), icon(1, [32, 46, 54], 0));
+    let run = |keys: &[f64]| run_phases(Profile::champion("Zed"), 0, &keys.iter().map(|&t| press(t, W)).collect::<Vec<_>>(), &[(30, &shadow), (60, &black)]).casts.len();
+    assert_eq!(run(&[0.4]), 1);
+    // The shadow can also end by itself.
+    assert_eq!(run(&[0.1, 0.7]), 0);
+}

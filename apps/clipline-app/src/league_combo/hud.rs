@@ -44,6 +44,7 @@ mod lock;
 mod tint;
 mod toggle;
 mod veil;
+mod swapback;
 mod rappel;
 mod recast;
 mod flash;
@@ -101,20 +102,27 @@ impl Layout {
         CENTERS[..4].iter().any(|&(x, _)| [x - 9, x + 9].into_iter().all(|e| self.vertical_hits(rgb, e, |[r, g, b]| g > 90 && g > r + 30 && b > r + 30) >= 4))
     }
 
+    /// How many of 40 samples along the top rail are gold, and how many stand out from below.
+    fn rail(self, rgb: &[u8]) -> (usize, usize) {
+        let (mut gold, mut contrast) = (0, 0);
+        let top = HEIGHT as i32 - self.span;
+        let below = (top + self.scaled(3)) as usize;
+        for x in (-77..=42).step_by(3) {
+            let col = self.center(x, 0).0;
+            let [r, g, b] = pixel(rgb, col, top as usize);
+            if r >= 55 && r >= g && g >= b + 5 && r > b + 18 { gold += 1; }
+            if r >= 64 && g >= 55 {
+                let [dr, dg, db] = pixel(rgb, col, below);
+                if dr < 40 && dg < 50 && db < 55 && r + g - dr - dg >= 70 { contrast += 1; }
+            }
+        }
+        (gold, contrast)
+    }
     fn find(rgb: &[u8], tracking: Option<Self>) -> Option<Self> {
         let (mut best, mut found) = (0, None);
         for top in 6..=71 {
-            let (l, mut gold, mut contrast) = (Self::from_top(top), 0, 0);
-            let below = (top + l.scaled(3)) as usize;
-            for x in (-77..=42).step_by(3) {
-                let col = l.center(x, 0).0;
-                let [r, g, b] = pixel(rgb, col, top as usize);
-                if r >= 55 && r >= g && g >= b + 5 && r > b + 18 { gold += 1; }
-                if r >= 64 && g >= 55 {
-                    let [dr, dg, db] = pixel(rgb, col, below);
-                    if dr < 40 && dg < 50 && db < 55 && r + g - dr - dg >= 70 { contrast += 1; }
-                }
-            }
+            let l = Self::from_top(top);
+            let (gold, contrast) = l.rail(rgb);
             let obscured = gold < 20 && contrast < 18;
             if obscured && (contrast < 12 || (gold < 12 && contrast < 16)) { continue; }
             let gaps = [-78, -56, -34, -12, 10].map(|dx| l.divider(rgb, dx));
@@ -592,6 +600,7 @@ pub(crate) struct Detector<'a> {
     veil: veil::Veil<'a>,
     cards: cards::Cards<'a>,
     finale: finale::Finale<'a>,
+    swapback: swapback::Swapback<'a>,
     /// When a burst last showed that something reset the spell.
     reset: [Option<f64>; 4],
     /// A gold border, the press that opened it and when it was last seen to open.
@@ -622,7 +631,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], launched: f64::NEG_INFINITY, tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), finale: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], launched: f64::NEG_INFINITY, tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), finale: Default::default(), swapback: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -638,7 +647,8 @@ impl<'a> Detector<'a> {
             // Effects can hide the top rail mid-cast. Recheck every frame during
             // a short gap and never establish a new layout from dividers alone.
             self.missed_frames = if found.is_some() { 0 } else { self.missed_frames + 1 };
-            found.or_else(|| self.layout.filter(|l| self.missed_frames <= 2 * FPS && l.still_visible(rgb)))
+            // Gold borders, such as those of Zed W and R, can hide the dividers for longer.
+            found.or_else(|| self.layout.filter(|l| l.rail(rgb).1 >= 38 || self.missed_frames <= 2 * FPS && l.still_visible(rgb)))
         } else { self.layout };
         let mut scores = [0; SLOTS];
         // A lock shows on the other icons.
@@ -842,7 +852,9 @@ impl<'a> Detector<'a> {
                 if raised.is_some() { self.channel.forget(i); }
                 channels[i].or(bordered).or(raised)
             } else if rule == Rule::Storm {
-                bordered
+                // Zed and LeBlanc, whose W brings them back.
+                let shadow = i == 1 && self.profile.0 == [Rule::Standard, Rule::Storm, Rule::Standard, Rule::Storm];
+                bordered.or(if shadow { self.swapback.observe(l, rgb, &scores, i, frame_time, self.taps(i)) } else { None })
             } else if rule == Rule::Cards {
                 bordered.or(self.cards.observe(l, rgb, i, score, frame_time, self.taps(i)))
             } else if rule == Rule::Rappel {
