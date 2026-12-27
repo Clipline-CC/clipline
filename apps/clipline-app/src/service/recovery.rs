@@ -85,6 +85,7 @@ pub(super) fn record_until_stopped(
             RunEnd::Stopped => return Ok(()),
             RunEnd::StartupResize { full_session } => {
                 attempt.resizes += 1;
+                let _ = events.send(Event::FootageDiscarded);
                 full_session
             }
             RunEnd::InputTimeout {
@@ -339,6 +340,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(attempts, 4);
+        assert!(matches!(rx.try_recv(), Ok(Event::FootageDiscarded)));
         let alerts: Vec<_> = rx.try_iter().collect();
         assert!(
             matches!(&alerts[1], Event::EncoderTimeout { message, .. } if message.contains("different encoder"))

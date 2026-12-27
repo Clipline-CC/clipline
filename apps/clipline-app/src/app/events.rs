@@ -162,19 +162,41 @@ fn notify_background(handle: &AppHandle, title: &'static str, message: String) {
     }
 }
 
+/// Whether a recorder has produced video that still exists. If it fails
+/// before that, the start failed and is worth another try.
+#[derive(Default)]
+struct Footage {
+    recorded: bool,
+    saved: bool,
+}
+
+impl Footage {
+    fn observe(&mut self, event: &Event) {
+        match event {
+            Event::Status { segments, .. } => self.recorded |= *segments > 0,
+            // Finalizing can still save video the last status didn't count.
+            Event::Saved { .. } => self.saved = true,
+            Event::FootageDiscarded => self.recorded = false,
+            _ => {}
+        }
+    }
+
+    fn exists(&self) -> bool {
+        self.recorded || self.saved
+    }
+}
+
 pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generation: u64) {
     std::thread::spawn(move || {
         let mut was_recording = false;
-        let mut captured = false;
-        // An error before anything was recorded. A retry may make it moot.
-        let mut start_error = None;
+        let mut footage = Footage::default();
+        // Why the recorder ended. A retry may make it moot.
+        let mut failure = None;
         for event in event_rx {
-            if let Event::Status { recording, segments, .. } = &event {
+            if let Event::Status { recording, .. } = &event {
                 was_recording |= *recording;
-                captured |= *segments > 0;
             }
-            // Finalizing can still save video the last status didn't count.
-            captured |= matches!(event, Event::Saved { .. });
+            footage.observe(&event);
             let event = if matches!(event, Event::StorageQuotaFull { .. }) {
                 let Some(outcome) = handle.state::<RuntimeState>().route_quota(generation, event) else {
                     continue;
@@ -184,7 +206,7 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
                 }
                 outcome
             } else {
-                if let Event::Error { message } = &event {
+                if let Event::Error { message } | Event::Failed { message } = &event {
                     tracing::warn!(event = "recorder_error", message = %message);
                 }
                 if !handle
@@ -216,14 +238,8 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
                     continue;
                 }
             }
-            if captured {
-                // It started anyway, so this was only a warning.
-                if let Some(message) = start_error.take() {
-                    let _ = handle.emit("error", message);
-                }
-            }
             let _ = match &event {
-                Event::MediaRootResolved { .. } => Ok(()),
+                Event::MediaRootResolved { .. } | Event::FootageDiscarded => Ok(()),
                 Event::Status { .. } => handle.emit("status", &event),
                 Event::Saved { .. } => handle.emit("saved", &event),
                 Event::StorageQuotaFull { .. } => handle.emit("storage-quota-full", &event),
@@ -239,12 +255,18 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
                     notify_background(&handle, title, message.clone());
                     handle.emit("encoder-timeout", &event)
                 }
-                Event::Error { message } if !captured => {
-                    start_error = Some(message.clone());
+                Event::Failed { message } => {
+                    failure = Some(message.clone());
                     Ok(())
                 }
                 Event::Error { message } => handle.emit("error", message.clone()),
             };
+            // Not a failed start, so there's no retry to wait for.
+            if footage.exists() {
+                if let Some(message) = failure.take() {
+                    let _ = handle.emit("error", message);
+                }
+            }
             if let Event::BookmarkAdded { .. } = &event {
                 crate::sound::play_bookmark_added();
             }
@@ -320,7 +342,7 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
         }
         let state = handle.state::<RuntimeState>();
         state.accept_service_channel_closed(generation);
-        if let Some(message) = start_error {
+        if let Some(message) = failure {
             match state.plan_after_failed_start(generation) {
                 FailedStart::Retry { delay, generation } => {
                     tracing::info!(event = "recorder_start_retry", delay_s = delay.as_secs());
@@ -358,6 +380,52 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
 mod tests {
     use super::*;
     use crate::app::{detected_game};
+
+    fn status(segments: usize) -> Event {
+        Event::Status {
+            recording: true,
+            waiting_for_game: false,
+            segments,
+            buffered_s: 0.0,
+            buffered_mb: 0.0,
+            full_session: false,
+            encoder: String::new(),
+            capture_backend: String::new(),
+            combo: None,
+        }
+    }
+
+    fn saved() -> Event {
+        Event::Saved {
+            path: "clip.mp4".into(),
+            seconds: 5.0,
+            recording_start_unix: None,
+            recording_end_unix: None,
+            markers: 0,
+            full_session: false,
+            storage_total_bytes: 0,
+            storage_quota_bytes: None,
+            storage_over_quota: false,
+            game_process: None,
+        }
+    }
+
+    #[test]
+    fn a_startup_resize_only_forgets_footage_that_was_thrown_away() {
+        let exists = |events: &[Event]| {
+            let mut footage = Footage::default();
+            events.iter().for_each(|event| footage.observe(event));
+            footage.exists()
+        };
+        assert!(!exists(&[status(0)]));
+        assert!(exists(&[status(1)]));
+        // The restarted recorder can still fail to start.
+        assert!(!exists(&[status(1), Event::FootageDiscarded, status(0)]));
+        assert!(exists(&[status(1), Event::FootageDiscarded, status(1)]));
+        // A replay saved before the resize is kept, even if it finishes later.
+        assert!(exists(&[status(1), saved(), Event::FootageDiscarded]));
+        assert!(exists(&[status(1), Event::FootageDiscarded, saved()]));
+    }
 
     #[test]
     fn media_root_old_service_cannot_replace_committed_replacement_root() {

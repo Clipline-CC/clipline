@@ -152,6 +152,12 @@ pub enum Event {
         required_bytes: u64,
     },
     ReplayNotSaved { message: &'static str },
+    /// A startup resize threw away the footage so far; recording starts over.
+    FootageDiscarded,
+    /// The recorder ended with this error. Warnings use `Error` instead.
+    Failed {
+        message: String,
+    },
     /// A user-placed bookmark landed on the recording timeline, `t_s` seconds
     /// from the start of this recorder run — the marker log's own origin, not
     /// an offset in any clip. `session_t_s` is that bookmark's position inside
@@ -378,7 +384,7 @@ pub(crate) fn spawn(opts: ServiceOptions) -> Result<SpawnedRecorder, String> {
                 run(opts, &cmd_rx, &event_tx, attempt, plugin_controller.as_ref(), &save_finalizer)
             });
             if let Err(message) = result {
-                let _ = event_tx.send(Event::Error { message });
+                let _ = event_tx.send(Event::Failed { message });
                 send_stopped(&event_tx);
             }
 

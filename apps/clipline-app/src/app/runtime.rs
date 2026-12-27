@@ -483,6 +483,14 @@ impl RuntimeState {
         Some(status)
     }
 
+    /// The rail still shows a recording or a pending retry, so ending it
+    /// without a replacement has to be announced.
+    pub(crate) fn stop_needs_status(inner: &RuntimeInner) -> bool {
+        // Of the waiting states, only a retry's is recorded here.
+        inner.tx.is_some()
+            || inner.last_recorder_status.as_ref().is_some_and(|status| status.waiting_for_game)
+    }
+
     /// Ask again for the full session that the last recorder never delivered.
     /// Without this, a retry could record only the replay buffer.
     pub(crate) fn restore_manual_session(inner: &mut RuntimeInner) {
@@ -546,7 +554,7 @@ impl RuntimeState {
         if generation != inner.recording_generation
             && matches!(
                 event,
-                Event::Status { .. } | Event::Error { .. } | Event::EncoderTimeout { .. } | Event::BookmarkAdded { .. }
+                Event::Status { .. } | Event::Error { .. } | Event::Failed { .. } | Event::EncoderTimeout { .. } | Event::BookmarkAdded { .. }
             )
         {
             return false;
@@ -606,8 +614,8 @@ impl RuntimeState {
             Event::StorageQuotaFull { .. } | Event::ReplayNotSaved { .. } => {}
             Event::BookmarkAdded { .. } => {}
             Event::LibraryChanged => {}
-            Event::Error { .. } | Event::EncoderTimeout { .. } => inner.recent_recorder_error = true,
-            Event::MediaRootResolved { .. } => {}
+            Event::Error { .. } | Event::Failed { .. } | Event::EncoderTimeout { .. } => inner.recent_recorder_error = true,
+            Event::MediaRootResolved { .. } | Event::FootageDiscarded => {}
         }
     }
 
@@ -805,6 +813,7 @@ impl RuntimeState {
         } else {
             None
         };
+        let stop_needs_status = Self::stop_needs_status(inner);
         let old_tx = inner.tx.take();
         inner.recording_generation = inner.recording_generation.wrapping_add(1);
         if next_options.is_none() {
@@ -815,6 +824,7 @@ impl RuntimeState {
         inner.last_save_request = None;
         Ok(PreparedServiceRestart {
             old_tx,
+            stop_needs_status,
             replacement: next_options.map(|options| (options, generation)),
             waiting_for_game: inner.recording_desired
                 && inner.quota_blocked.is_none()
@@ -880,8 +890,7 @@ impl RuntimeState {
     ) -> Result<(), String> {
         let waiting_for_game = prepared.waiting_for_game;
         let waiting_generation = prepared.waiting_generation;
-        let stopped_without_replacement =
-            prepared.old_tx.is_some() && prepared.replacement.is_none() && !waiting_for_game;
+        let stopped_without_replacement = prepared.stopped_without_replacement();
         if let Some((events, generation)) =
             self.complete_service_restart(prepared, Self::spawn_recorder, |recorder, generation| {
                 Self::resume_after_failed_restart(app.clone(), Some(recorder), generation, false);
@@ -890,10 +899,11 @@ impl RuntimeState {
             pump_events(app.clone(), events, generation);
         }
         if stopped_without_replacement {
-            // The old service was stopped and nothing replaced it without a
-            // game wait (e.g. the League gate blocked an active game). Its
-            // final status is stale after the generation bump, so publish the
-            // truth here instead of leaving the rail stuck on "recording".
+            // The old service or a pending retry was stopped and nothing
+            // replaced it without a game wait (e.g. the League gate blocked an
+            // active game). Its final status is stale after the generation
+            // bump, so publish the truth here instead of leaving the rail
+            // stuck on "recording" or "waiting".
             let _ = app.emit("status", stopped_status());
         }
         if waiting_for_game
@@ -1399,6 +1409,32 @@ mod tests {
         ));
         start_again(&state);
         assert!(state.record_retry_waiting_status(generation).is_none());
+    }
+
+    #[test]
+    fn cancelling_a_retry_that_nothing_replaces_reports_the_stop() {
+        use super::super::LeagueGateVerdict;
+        for verdict in [LeagueGateVerdict::Pending, LeagueGateVerdict::Denied] {
+            let state = recording_a_game();
+            {
+                let mut inner = state.0.lock().unwrap();
+                inner.active_game = Some(super::super::detected_built_in_game(
+                    crate::game_identity::LEAGUE_OF_LEGENDS_ID, "League", 42,
+                ));
+                inner.settings.league.record_ranked_solo_duo = false;
+                inner.league_gate = Some(verdict);
+                inner.manual_full_session_desired = true;
+            }
+            let FailedStart::Retry { generation, .. } = fail_start(&state) else { panic!("no retry") };
+            assert!(state.record_retry_waiting_status(generation).is_some());
+            let mut inner = state.0.lock().unwrap();
+            let (tx, restart) = RuntimeState::prepare_manual_session_stop(&mut inner).unwrap();
+            assert!(tx.is_none());
+            assert!(restart.expect("the gate blocks automatic recording").stopped_without_replacement());
+            // Nothing is shown any more, so a second stop has nothing to report.
+            let again = RuntimeState::prepare_service_restart(&mut inner).unwrap();
+            assert!(!again.stopped_without_replacement());
+        }
     }
 
     #[test]

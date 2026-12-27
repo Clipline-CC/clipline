@@ -162,18 +162,20 @@ impl RuntimeState {
         &self,
         app: AppHandle,
     ) -> Result<SettingsRecorderRetirement, String> {
-        let (old_tx, recorder, timeout) = {
+        let (old_tx, stopped, recorder, timeout) = {
             let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
             if inner.exiting || inner.settings_restart_pending {
                 return Err("the recorder is already shutting down".into());
             }
             inner.settings_restart_pending = true;
+            let stopped = Self::stop_needs_status(&inner);
             let old_tx = inner.tx.take();
             inner.recording_generation = inner.recording_generation.wrapping_add(1);
             Self::record_stopped_status(&mut inner);
             inner.last_save_request = None;
             (
                 old_tx,
+                stopped,
                 inner.recorder.clone(),
                 Self::retirement_deadline(&inner),
             )
@@ -181,7 +183,7 @@ impl RuntimeState {
         let retirement = SettingsRecorderRetirement {
             app,
             completion: recorder,
-            stopped: old_tx.is_some(),
+            stopped,
             committed: false,
         };
         if let Some(tx) = old_tx {
