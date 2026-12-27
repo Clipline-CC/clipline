@@ -2065,6 +2065,11 @@ fn a_slow_connection_does_not_change_the_order() {
     assert_eq!(order("Akali", &[press(0.2, Q), press(0.3, F)], &[(5, 26), (0, 38)]), [Q, F]);
     // Xin Zhao W too. The second press came while he was already casting.
     assert_eq!(order("Xin Zhao", &[press(0.3, W), press(0.4, F), press(0.42, W)], &[(5, 35), (1, 59)]), [W, F]);
+    assert_eq!(order("Xin Zhao", &[press(0.38, W), press(0.5, F), press(0.52, W)], &[(5, 41), (1, 65)]), [W, F]);
+    // Shen's dash takes longer the further he goes, and a second press does nothing.
+    assert_eq!(order("Shen", &[press(0.3, E), press(0.4, F), press(0.46, E)], &[(5, 30), (2, 54)]), [E, F]);
+    // Cassiopeia E needs a target. The first press had none.
+    assert_eq!(order("Cassiopeia", &[press(0.3, E), press(0.35, F), press(0.41, E)], &[(5, 27), (2, 36)]), [F, E]);
 }
 
 #[test]
@@ -2086,5 +2091,15 @@ fn a_press_during_the_cooldown_does_not_beat_one_after_it() {
 fn reksai_changing_form_is_not_a_cast_of_the_spells_still_cooling_down() {
     // E failed 1.6s earlier and Q 0.6s earlier. W then shows both burrowed cooldowns.
     let keys = [press(0.4, E), press(1.4, Q), press(1.9, W)];
-    assert_eq!(casts_at("Rek'Sai", &keys, &[(0, 120), (1, 120), (2, 120)]).iter().map(|c| c.0).collect::<Vec<_>>(), [W]);
+    for delay in 0..=2 {
+        let casts = casts_at("Rek'Sai", &keys, &[(0, 120), (1, 120 + delay), (2, 120)]);
+        assert_eq!(casts.iter().map(|c| c.0).collect::<Vec<_>>(), [W], "{delay}");
+    }
+}
+
+#[test]
+fn nasus_w_beside_e_counts_both() {
+    // He has the same rules as Rek'Sai apart from W.
+    let casts = casts_at("Nasus", &[press(0.3, E), press(0.6, W)], &[(2, 41), (1, 42)]);
+    assert_eq!(casts.iter().map(|c| c.0).collect::<Vec<_>>(), [E, W]);
 }

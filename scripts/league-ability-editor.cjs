@@ -59,7 +59,7 @@ function editor(source, cards) {
     AutoCharge2: ["Auto charge · 2s", "Follow the lock on the other spells until it ends, including automatic release after two seconds, like Galio W."],
   };
   const presets = {
-    Form: "Form change", Curtain: "Ultimate that hides the bar (Jhin, Xerath)", Mega: "Mega form", LeeRecast: "Energy recast", DarkinBlade: "Three-stage Q", MarkDash: "Marked dash", Boomerang: "Returning throw", Camouflage: "Camouflage", Swing: "Hook and swing", WeaponShot: "Weapon Q", WeaponSwap: "Weapon swap", BuffDelay: "Buff delay",
+    Form: "Form change", Curtain: "Ultimate that hides the bar (Jhin, Xerath)", Mega: "Mega form", LeeRecast: "Energy recast", DarkinBlade: "Three-stage Q", MarkDash: "Marked dash", Boomerang: "Returning throw", Camouflage: "Camouflage", Swing: "Hook and swing", Burrow: "Burrow", WeaponShot: "Weapon Q", WeaponSwap: "Weapon swap", BuffDelay: "Buff delay",
     HealDelay: "Heal delay", FadeDelay: "Fade delay", Aim: "Aimed cast", Purple: "Purple icon",
   };
   const key = cards ? "clipline.abilityReview.v1" : "clipline.abilityDraft.v1";

@@ -62,6 +62,8 @@ pub(super) enum Rule {
     Boomerang,
     Camouflage,
     Swing,
+    /// Like `Standard`, but Q and E change as it starts to cool down.
+    Burrow,
     WeaponShot,
     WeaponSwap,
     BuffDelay,
@@ -81,7 +83,7 @@ impl Rule {
     pub(super) fn dims(self) -> bool { matches!(self, Self::Channel | Self::Burial | Self::Mist | Self::Spent) }
 
     pub(super) fn tracks_flash(self) -> bool {
-        matches!(self, Self::Standard | Self::Ferocity | Self::Storm | Self::Cards | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::UntargetedWindup | Self::Aim | Self::DarkinBlade)
+        matches!(self, Self::Standard | Self::Burrow | Self::Ferocity | Self::Storm | Self::Cards | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::UntargetedWindup | Self::Aim | Self::DarkinBlade)
     }
 
     /// A press before a summoner spell started this cast first. Buffered and
@@ -94,7 +96,7 @@ impl Rule {
             return delay <= usual + 0.1;
         }
         match self {
-            Self::Standard | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup | Self::UntargetedWindup => true,
+            Self::Standard | Self::Burrow | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup | Self::UntargetedWindup => true,
             // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
             Self::Drop | Self::Descent | Self::Buffered => delay <= 0.2,
             // Gwen's second R can wait for the lock of the first.
@@ -237,6 +239,7 @@ fn parse(csv: &str) -> Result<Roster, String> {
                 || (*rule == Rule::MarkDash && (i != 2 || name != "akali"))
                 || (*rule == Rule::Boomerang && (i != 0 || name != "akshan"))
                 || (*rule == Rule::Camouflage && (i != 1 || name != "akshan"))
+                || (*rule == Rule::Burrow && (i != 1 || name != "reksai"))
                 || (*rule == Rule::Swing && (i != 2 || name != "akshan"))
                 || (*rule == Rule::WeaponSwap && (i != 1 || name != "aphelios"))
                 || (*rule == Rule::WeaponShot && (i != 0 || name != "aphelios"))

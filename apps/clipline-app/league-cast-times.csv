@@ -1,5 +1,4 @@
 Champion,Q,W,E,R
-Akali,0.355,,,
 Ambessa,,,,0.79
 Aphelios,,,,0.61
 Aurelion Sol,,0.49,,
@@ -9,7 +8,7 @@ Bel'Veth,,0.59,,
 Braum,,,,0.595
 Briar,,,0.15,1.08
 Caitlyn,0.71,,,0.475
-Cassiopeia,,,0.215,0.61
+Cassiopeia,,,,0.61
 Cho'Gath,0.6,0.59,,
 Darius,0.86,,,
 Ezreal,,,,1.095
@@ -58,14 +57,13 @@ Senna,,,,1.09
 Seraphine,,,,0.59
 Sett,,0.845,,
 Shaco,,0.35,,
-Shen,,,0.45,
 Singed,,,0.7,
 Skarner,,,,0.84
 Swain,,,,0.345
 Sylas,0.495,,,
 Tahm Kench,0.335,,,
 Thresh,,,0.495,0.555
-Urgot,0.335,,0.55,0.59
+Urgot,,,0.55,0.59
 Viego,,,,0.595
 Warwick,0.27,0.59,,
 Xin Zhao,,0.6,,

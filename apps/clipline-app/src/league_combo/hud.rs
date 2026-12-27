@@ -393,8 +393,6 @@ const ONSET_FRAMES: u8 = 12;
 
 /// Zed and LeBlanc, whose W and R can both be used again.
 const SHADOWS: [Rule; 4] = [Rule::Standard, Rule::Storm, Rule::Standard, Rule::Storm];
-/// Rek'Sai.
-const TUNNELS: [Rule; 4] = [Rule::Channel, Rule::Standard, Rule::Windup, Rule::Standard];
 /// Gangplank.
 const BARRELS: [Rule; 4] = [Rule::Standard, Rule::Standard, Rule::Charges, Rule::Standard];
 /// Janna. Two quick taps fire her Q before its border can show.
@@ -1041,7 +1039,7 @@ impl<'a> Detector<'a> {
                     // A press as old as the spell usually takes beats mashing and failed ones.
                     let usual = self.profile.usual(i);
                     // Without a target, nothing but the first one that fits can have started it.
-                    let first = usual.and_then(|usual| oldest_within(self.taps(i), frame_time, usual - 0.05..=(usual + 0.1).min(ready)));
+                    let first = usual.and_then(|usual| oldest_within(self.taps(i), frame_time, usual - 0.05..=(usual + 0.2).min(ready)));
                     // Anivia Q also ends by itself. A press just before that was too late.
                     self.onset_input[i] = if rule.rearms() { tap_within(self.taps(i), frame_time, 0.05..=0.5) }
                         // The first blue frames were held back.
@@ -1066,7 +1064,7 @@ impl<'a> Detector<'a> {
                             tap_within(self.taps(i), frame_time, 0.05..=if i == 3 { 0.3 } else { rule.lookback(i) })
                         }
                         else if let (Rule::Reset, Some(at)) = (rule, self.reset[i.min(3)]) { oldest_within(self.taps(i), time, 0.0..=time - at + 0.1).filter(|_| time - at <= RESET as f64 / FPS as f64).or(self.latest[i]) }
-                        else if matches!(rule, Rule::Buffered | Rule::Queued) { first.or(self.latest[i]) }
+                        else if rule == Rule::Buffered { first.or(self.latest[i]) }
                         else { self.latest[i] };
                 }
                 // Each of Udyr's stances locks the others, so only the newest press can be a cast.
@@ -1082,7 +1080,7 @@ impl<'a> Detector<'a> {
                 // The other form can already be cooling down when its icons appear.
                 if i < 3 && self.form_changed.is_some_and(|at| at.abs_diff(self.began[i]) <= 1) { continue; }
                 // Rek'Sai's W changes Q and E as it starts to cool down.
-                if matches!(i, 0 | 2) && self.profile.0 == TUNNELS && self.began[1].abs_diff(self.began[i]) <= 2 { continue; }
+                if matches!(i, 0 | 2) && self.profile.rule(1) == Rule::Burrow && self.began[1].abs_diff(self.began[i]) <= 2 { continue; }
                 if rule == Rule::Palette {
                     // Hwei's first key opens a list of three spells and the second casts
                     // one of them. Only the first key's icon cools down.
@@ -1128,7 +1126,7 @@ impl<'a> Detector<'a> {
                     if let Some(press) = first { self.claim(i, press); }
                     // Taps during confirmation did nothing, so they can't count when the same
                     // timer returns. Other rules can have a second cast by then.
-                    if matches!(rule, Rule::Standard | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
+                    if matches!(rule, Rule::Standard | Rule::Burrow | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
                     first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
@@ -1176,6 +1174,13 @@ impl<'a> Detector<'a> {
                 // Those that were quicker to confirm are already in, maybe moved before a Flash.
                 for j in (0..3).filter(|&j| self.counted[j].abs_diff(self.began[3]) <= 1) {
                     let Some((_, cast)) = self.started[j] else { continue };
+                    self.result.casts.retain(|c| slot(c.action) != Some(j) || c.t_s != cast);
+                }
+            }
+            // The same for Rek'Sai's spells that turned blue just before W did.
+            if i == 1 && self.profile.rule(1) == Rule::Burrow {
+                for j in [0, 2].into_iter().filter(|&j| self.counted[j].abs_diff(self.began[1]) <= 2) {
+                    let Some((_, cast)) = self.started[j].filter(|&(_, cast)| (cast - time).abs() < 0.1) else { continue };
                     self.result.casts.retain(|c| slot(c.action) != Some(j) || c.t_s != cast);
                 }
             }

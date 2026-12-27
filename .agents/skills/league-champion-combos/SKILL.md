@@ -160,7 +160,7 @@ Follow `AGENTS.md`: a plan in `docs/superpowers/plans/`, a failing test, the cha
 
 - Prefer an existing `Rule` in the CSV over a new one. Add a rule only when none fits the trace, and restrict it to the champion if it depends on that icon's colors.
 - Fix shared causes in shared code, in their own commit. Bump `VERSION` in `apps/clipline-app/src/library/casts.rs` for those. A change to one champion's rules already changes its own cache key.
-- For a spell on `Windup`, `UntargetedWindup`, `Buffered`, `Queued`, `Drop` or `Descent`, also add its usual time from the press to the cooldown in `apps/clipline-app/league-cast-times.csv`. Take the median of casts with a single press, without Flash and without walking into range. Leave it blank if the casts disagree by more than about 0.1s.
+- For a spell on `Windup`, `UntargetedWindup`, `Buffered`, `Drop` or `Descent`, also add its usual time from the press to the cooldown in `apps/clipline-app/league-cast-times.csv`. Take the median of casts with a single press, without Flash and without walking into range. Leave it blank if the casts disagree by more than about 0.1s.
 - Add new rules to the rule list in `scripts/league-ability-editor.cjs`, or to `presets` there if they only fit one champion.
 - Write tests in `hud/tests/abilities.rs` with synthetic frames that copy the traced states and timings. Cover each miss, each expiry that must stay silent, and a cast next to a 12s block boundary.
 
