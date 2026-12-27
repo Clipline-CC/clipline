@@ -617,6 +617,11 @@ fn death_sentence_counts_the_follow_up_but_not_expiry() {
         let phases = [(12, &ready[..]), (48, &blue), (frames, &hit), (10, &blue)];
         assert_eq!(run_phases(profile, 0, &keys, &phases).casts, expected);
     }
+    // The first flash frame alone lets the follow-up count, before six clear frames.
+    let white = icon(0, [230, 230, 225], 0);
+    let end = 65.0 / 60.0;
+    let phases = [(12, &ready[..]), (48, &blue), (1, &white), (4, &hit), (10, &blue)];
+    assert_eq!(run_phases(profile, 0, &[press(0.1, Q), press(end - 0.05, Q)], &phases).casts, [press(0.2, Q), press(end, Q)]);
 }
 
 #[test]
