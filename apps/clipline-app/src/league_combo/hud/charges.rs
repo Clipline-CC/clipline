@@ -43,8 +43,11 @@ impl<'a> Charges<'a> {
         let (before, last) = (self.recent[0], self.recent[2]);
         self.recent = [self.recent[1], last, Some(look)];
         if let Some(change) = &mut self.changed {
+            if !only_digit_changed(&look, &change.before) {
+                self.changed = None;
+                return None;
+            }
             change.frames += 1;
-            if change.cast.is_some() && !only_digit_changed(&look, &change.before) { change.cast = None; }
             if change.frames < SETTLE { return None; }
             return self.changed.take()?.cast;
         }
