@@ -1462,3 +1462,14 @@ fn twisted_fate_w_counts_the_pick_but_not_the_throw() {
     assert_eq!(run(&[0.4, 1.6], &[(30, &ready), (36, &red), (36, &gold), (40, &cooling)]).len(), 2);
     assert_eq!(run(&[0.4], &[(30, &ready), (36, &red), (36, &gold), (40, &cooling)]).len(), 1);
 }
+
+#[test]
+fn udyr_stances_count_once_per_use() {
+    let paint = |colors: [[u8; 3]; 4], gold: Option<usize>| { let mut f = rail(57); for (i, c) in colors.into_iter().enumerate() { paint_slot(&mut f, 57, i, c, None); } if let Some(i) = gold { paint_border(&mut f, 57, i, 4); } f };
+    let (q, w, e, r) = ([90, 50, 170], [70, 120, 110], [160, 80, 40], [90, 200, 190]);
+    let run = |keys: &[LeagueInput], phases: &[(usize, &[u8])]| run_phases(Profile::champion("Udyr"), 0, keys, phases).casts.iter().map(|c| c.action).collect::<Vec<_>>();
+    let (ready, stance, awakened) = (paint([q, w, e, r], None), paint([q, BLUE, BLUE, BLUE], Some(0)), paint([BLUE; 4], None));
+    assert_eq!(run(&[press(0.4, Q), press(1.5, Q)], &[(30, &ready), (66, &stance), (40, &awakened)]), [Q, Q]);
+    // The first tap came while Q was still locked.
+    assert_eq!(run(&[press(0.4, Q), press(0.8, Q)], &[(12, &awakened), (40, &ready), (40, &awakened)]), [Q]);
+}
