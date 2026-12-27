@@ -1389,3 +1389,15 @@ fn skarner_second_q_counts_as_its_cooldown_fades_in() {
     let casts = run_phases(Profile::champion("Skarner"), 0, &[press(0.3, Q), press(1.6, Q)], &phases).casts;
     assert_eq!(casts.len(), 2, "{casts:?}");
 }
+
+#[test]
+fn swain_e_can_be_used_again_during_its_flash() {
+    let (ready, cooling) = (icon(2, [118, 28, 52], 0), icon(2, BLUE, 0));
+    let flash = icon(2, [225, 200, 185], 0);
+    let run = |keys: &[f64], phases: &[(usize, &[u8])]| run_phases(Profile::champion("Swain"), 0, &keys.iter().map(|&t| press(t, E)).collect::<Vec<_>>(), phases).casts.len();
+    let pulled = [(40, &ready[..]), (50, &cooling), (2, &flash), (60, &cooling)];
+    assert_eq!(run(&[0.35, 1.35], &pulled), 2);
+    assert_eq!(run(&[0.35], &pulled), 1);
+    // A blink without the flash is noise.
+    assert_eq!(run(&[0.35, 1.35], &[(40, &ready), (50, &cooling), (2, &ready), (60, &cooling)]), 1);
+}

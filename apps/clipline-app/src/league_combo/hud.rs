@@ -599,6 +599,8 @@ pub(crate) struct Detector<'a> {
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
     burst: [bool; 4],
+    /// The last frame Swain E's icon was white.
+    white: [usize; 4],
     /// When a burst last showed that something reset the spell.
     reset: [Option<f64>; 4],
     /// A gold border, the press that opened it and when it was last seen to open.
@@ -629,7 +631,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], white: [0; 4], reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -914,7 +916,13 @@ impl<'a> Detector<'a> {
                     white * 20 >= area * 9
                 };
                 let shown = self.t.signals[i].onset.map_or(0, |o| o.frames);
-                let settled = self.t.signals[i].edge(i, score);
+                // Swain E can be used again in the two frames that its flash lasts.
+                if rule == Rule::Pull && score < 36 {
+                    let (_, white, area) = l.icon_color(rgb, i);
+                    if white * 20 >= area * 9 { self.white[i] = frame; }
+                }
+                let clear = if rule == Rule::Pull && self.white[i] > 0 && frame - self.white[i] <= 3 { 1 } else { 6 };
+                let settled = self.t.signals[i].edge_after(i, score, clear);
                 if finished { self.t.signals[i].held = shown + 1; }
                 let activated = if rule == Rule::Transformation { swaps.stable >= 2 } else { settled || finished };
                 if self.t.signals[i].begins() {
