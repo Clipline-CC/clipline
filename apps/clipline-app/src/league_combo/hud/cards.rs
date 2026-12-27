@@ -1,6 +1,6 @@
 //! Twisted Fate W. The first cast shows a gold border and three cards that take turns.
 //! The second locks one, which only mutes its color. The cooldown starts with the attack
-//! that throws it, or when time runs out.
+//! that throws it, or when time runs out. Varus W mutes its icon the same way, without a border.
 use super::{Layout, Taps, FPS};
 use clipline_events::LeagueInput;
 
@@ -20,7 +20,7 @@ impl<'a> Cards<'a> {
     /// Returns the press that locked a card and its time. `now` is the time of this frame.
     pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, taps: Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
         let (color, _, _) = l.icon_color(rgb, i);
-        // At least 80 for a card that can still be picked, and at most 59 for a locked one.
+        // Cards that can still be picked have at least 80, and Varus W has 75. Muted icons have at most 59.
         let vivid = color.iter().max().unwrap() - color.iter().min().unwrap() >= 70;
         if score >= 36 {
             (self.vivid, self.muted) = (0, 0);

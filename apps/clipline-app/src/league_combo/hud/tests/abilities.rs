@@ -1470,6 +1470,9 @@ fn udyr_stances_count_once_per_use() {
     let run = |keys: &[LeagueInput], phases: &[(usize, &[u8])]| run_phases(Profile::champion("Udyr"), 0, keys, phases).casts.iter().map(|c| c.action).collect::<Vec<_>>();
     let (ready, stance, awakened) = (paint([q, w, e, r], None), paint([q, BLUE, BLUE, BLUE], Some(0)), paint([BLUE; 4], None));
     assert_eq!(run(&[press(0.4, Q), press(1.5, Q)], &[(30, &ready), (66, &stance), (40, &awakened)]), [Q, Q]);
+    // W was tapped while it was locked, and E locks it again.
+    let (cooling, second) = (paint([q, BLUE, BLUE, BLUE], Some(0)), paint([BLUE, BLUE, e, BLUE], Some(2)));
+    assert_eq!(run(&[press(0.4, Q), press(1.1, W), press(1.55, E)], &[(30, &ready), (45, &cooling), (25, &ready), (40, &second)]), [Q, E]);
     // The first tap came while Q was still locked.
     assert_eq!(run(&[press(0.4, Q), press(0.8, Q)], &[(12, &awakened), (40, &ready), (40, &awakened)]), [Q]);
 }

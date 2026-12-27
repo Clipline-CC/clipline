@@ -601,6 +601,8 @@ pub(crate) struct Detector<'a> {
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
     burst: [bool; 4],
+    /// When each ability was last pressed.
+    tapped: [f64; 4],
     /// Whether a summoner spell had a red or yellow icon.
     warm: [bool; 2],
     /// The last frame each `Pull` icon was white.
@@ -637,7 +639,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -732,6 +734,7 @@ impl<'a> Detector<'a> {
                 self.result.casts.push(LeagueInput { t_s, ..press.clone() });
             }
         }
+        let stances = self.profile.0 == [Rule::Storm; 4];
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] { continue; }
             let rule = self.profile.rule(i);
@@ -957,6 +960,11 @@ impl<'a> Detector<'a> {
                         else if let (Rule::Reset, Some(at)) = (rule, self.reset[i.min(3)]) { self.previous[i].filter(|p| p.t_s >= at - 0.1 && (time - at <= RESET as f64 / FPS as f64 || time - p.t_s <= rule.lookback(i))).or(self.latest[i]) }
                         else { self.latest[i] };
                 }
+                // Each of Udyr's stances locks the others, so only the newest press can be a cast.
+                if stances && self.t.signals[i].begins() {
+                    let newest = self.tapped.iter().copied().filter(|at| frame_time - at >= 0.06).fold(f64::NEG_INFINITY, f64::max);
+                    self.onset_input[i].take_if(|p| p.t_s < newest);
+                }
                 if i < 4 && self.t.signals[i].begins() { self.began[i] = frame; }
                 if !activated { continue; }
                 if rule == Rule::Curtain { self.curtain.start(l, time); }
@@ -991,8 +999,6 @@ impl<'a> Detector<'a> {
                 // Two quick taps fire Janna Q before its border can show.
                 // LeBlanc R can copy a spell with only one cast, so it needs the border.
                 let (taps, shown) = (self.taps(i), i < 4 && self.gold_seen[i].is_some_and(|at| time - at <= 6.0));
-                // Udyr's stances lock each other, so an earlier tap did nothing.
-                let stances = self.profile.0 == [Rule::Storm; 4];
                 let first_tap = |second: Option<&LeagueInput>| second.filter(|_| rule == Rule::Storm && i < 3 && !shown && !stances)
                     .and_then(|second| taps.into_iter().flatten().find(|p| p.t_s < second.t_s && time - p.t_s <= 0.6));
                 // A steady cooldown settles the press. A flash after it isn't another cast.
@@ -1069,7 +1075,10 @@ impl<'a> Detector<'a> {
         while let Some((input, rest)) = self.inputs.split_first() {
             if input.t_s > until { break; }
             self.inputs = rest;
-            if let Some(i) = slot(input.action) { self.previous[i] = self.latest[i].replace(input); }
+            if let Some(i) = slot(input.action) {
+                self.previous[i] = self.latest[i].replace(input);
+                if let Some(at) = self.tapped.get_mut(i) { *at = input.t_s; }
+            }
         }
     }
 
