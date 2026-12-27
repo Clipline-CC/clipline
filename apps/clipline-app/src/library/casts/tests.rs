@@ -100,7 +100,7 @@ fn legacy_profile_digests_still_require_the_same_recording_and_inputs() {
 }
 
 #[test]
-fn burn_in_uses_only_the_older_saved_casts_even_with_missing_blocks() {
+fn burn_in_keeps_older_casts_only_when_they_cover_the_whole_trim() {
     let dir = TestDir::new("combo", "trim");
     let clip = dir.path().join("game.mp4");
     std::fs::write(&clip, b"fixture").unwrap();
@@ -112,8 +112,20 @@ fn burn_in_uses_only_the_older_saved_casts_even_with_missing_blocks() {
     let saved = open();
     assert!(saved.outdated());
     let scan = Scan::new(&clip, &keys, saved.profile);
-    assert_eq!(trim_casts(&scan, Some(&saved), 0.5, 16.).unwrap(), [press(Q, 0.75)]);
+    assert_eq!(trim_casts(&scan, Some(&saved), 0.5, 11.).unwrap(), [press(Q, 0.75)]);
     assert!(scan.ffmpeg.get().is_none());
+    // W was never analyzed. Scan both blocks again instead of dropping it.
+    let (hits, missing) = trim_blocks(&scan, Some(&saved), 0.5, 16.);
+    assert!(hits.is_empty());
+    assert_eq!(missing, [0, 1]);
+
+    // Current results only need their gap filled.
+    let mut current = open();
+    current.begin_update().unwrap();
+    current.save(0, &Analysis { calibrated: true, casts: vec![press(Q, 1.25)] }).unwrap();
+    let (hits, missing) = trim_blocks(&scan, Some(&current), 0.5, 16.);
+    assert_eq!(hits.into_keys().collect::<Vec<_>>(), [0]);
+    assert_eq!(missing, [1]);
 }
 
 #[test]

@@ -153,19 +153,30 @@ pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueIn
     trim_casts(&scan, saved.as_ref(), start, end)
 }
 
-fn trim_casts(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
+/// The saved blocks a trim can use, and the ones it still has to scan.
+fn trim_blocks(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f64) -> (ComboBlocks, Vec<u32>) {
     let first = ((start - f64::from(BLOCK)).max(0.0) / f64::from(BLOCK)).floor() as u32;
-    let last = (end / f64::from(BLOCK)).ceil() as u32;
-    let frozen = saved.is_some_and(Snapshot::outdated);
-    let mut missing = Vec::new();
-    let mut by_block = BTreeMap::new();
-    for b in first..last.min(86400 / BLOCK) {
-        if let Some(hit) = saved.and_then(|s| s.get(b)) {
-            by_block.insert(b, hit);
-        } else if !frozen && has_candidates(scan.inputs, b, scan.profile) {
-            missing.push(b);
+    let last = ((end / f64::from(BLOCK)).ceil() as u32).min(86400 / BLOCK);
+    let split = |saved: Option<&Snapshot<'_>>| {
+        let (mut hits, mut missing) = (ComboBlocks::new(), Vec::new());
+        for b in first..last {
+            if let Some(hit) = saved.and_then(|s| s.get(b)) {
+                hits.insert(b, hit);
+            } else if has_candidates(scan.inputs, b, scan.profile) {
+                missing.push(b);
+            }
         }
-    }
+        (hits, missing)
+    };
+    let (hits, missing) = split(saved);
+    if missing.is_empty() || !saved.is_some_and(Snapshot::outdated) { return (hits, missing); }
+    // Two detector versions can place a cast near a block's edge differently,
+    // so don't fill the gaps of older results. Scan the whole range instead.
+    split(None)
+}
+
+fn trim_casts(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
+    let (mut by_block, missing) = trim_blocks(scan, saved, start, end);
     for g in pair_blocks(&missing, true) {
         for (b, a) in g.iter().copied().zip(scan.group(&g, None)?) { by_block.insert(b, a); }
     }
