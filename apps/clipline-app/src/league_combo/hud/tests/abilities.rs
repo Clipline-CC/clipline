@@ -1461,6 +1461,8 @@ fn twisted_fate_w_counts_the_pick_but_not_the_throw() {
     let casts = run(&[0.4, 1.6, 2.9], &[(30, &ready), (36, &red), (36, &gold), (80, &locked), (40, &cooling)]);
     assert_eq!(casts.len(), 2, "{casts:?}");
     assert!((101..=104).contains(&casts[1]), "{casts:?}");
+    // More taps right after the pick don't replace it.
+    assert_eq!(run(&[0.4, 1.6, 1.68, 1.74], &[(30, &ready), (36, &red), (36, &gold), (80, &locked), (40, &cooling)]), casts);
     // An attack can throw it before the pick shows.
     assert_eq!(run(&[0.4, 1.6], &[(30, &ready), (36, &red), (36, &gold), (40, &cooling)]).len(), 2);
     assert_eq!(run(&[0.4], &[(30, &ready), (36, &red), (36, &gold), (40, &cooling)]).len(), 1);
@@ -1573,4 +1575,21 @@ fn zed_w_swaps_back_to_an_icon_with_little_cooldown_left() {
     assert_eq!(run(&[0.4]), 1);
     // The shadow can also end by itself.
     assert_eq!(run(&[0.1, 0.7]), 0);
+}
+
+#[test]
+fn zoe_r_stays_dim_after_the_others_recover() {
+    let ready = icon(3, [136, 67, 108], 0);
+    let paint = |spells: &[(usize, [u8; 3])]| {
+        let mut frame = ready.clone();
+        for &(slot, color) in spells { paint_slot(&mut frame, 57, slot, color, None); }
+        frame
+    };
+    let all = paint(&[(0, [122, 64, 101]), (2, [117, 69, 116])]);
+    let locked = paint(&[(0, [71, 34, 42]), (2, [73, 34, 45]), (3, [60, 47, 54])]);
+    let gone = paint(&[(0, [122, 64, 101]), (2, [117, 69, 116]), (3, [60, 47, 54])]);
+    let run = |phases: &[(usize, &[u8])]| times(&run_phases(Profile::champion("Zoe"), 0, &[press(0.4, R)], phases).casts);
+    assert_eq!(run(&[(30, &all), (40, &locked), (30, &gone), (30, &all)]), [30]);
+    // Crowd control ends for every icon at once.
+    assert!(run(&[(30, &all), (70, &locked), (30, &all)]).is_empty());
 }

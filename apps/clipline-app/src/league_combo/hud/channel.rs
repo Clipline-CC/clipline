@@ -7,6 +7,8 @@ use clipline_events::LeagueInput;
 const SETTLED: u8 = 6;
 /// Frames it must stay dim. A cast time dims some icons for less.
 pub(super) const HELD: u16 = FPS as u16 / 5;
+/// Zoe R dims the other icons too, but they are back within 0.7s.
+pub(super) const LATE: u16 = FPS as u16 * 4 / 5;
 /// It can stay dim for less if a white flash ends it.
 const HIT: u16 = FPS as u16 * 2 / 15;
 /// Shyvana R dims other spells for 0.8s, but only R stays dim until her fury is back.
@@ -70,11 +72,14 @@ impl<'a> Channel<'a> {
         // Crowd control and other casts dim several icons at once, but without a gold border.
         let alone = self.0.iter().filter(|icon| (HELD - 3..=HELD + 3).contains(&icon.dim)).count() == 1;
         let dimmed = self.0.iter().filter(|icon| icon.dim >= HIT - 3).count();
+        let last = self.0.iter().filter(|icon| icon.dim > 0).count() == 1;
         std::array::from_fn(|i| {
             let icon = &mut self.0[i];
             let spent = rules[i] == Rule::Spent;
             if hit[i] && rules[i] == Rule::Channel && dimmed == 1 { return icon.press.take(); }
-            if !rules[i].dims() || icon.dim != (if spent { SPENT } else { HELD }) || !(spent || alone || l.gold_shown(rgb, i)) { return None; }
+            let late = i == 3 && last && rules[i] == Rule::Channel && icon.dim == LATE && !icon.active;
+            let held = icon.dim == if spent { SPENT } else { HELD };
+            if !rules[i].dims() || !(late || held && (spent || alone || l.gold_shown(rgb, i))) { return None; }
             icon.active = !icon.fading || icon.press.is_some();
             icon.press.take()
         })

@@ -39,10 +39,12 @@ impl<'a> Cards<'a> {
             if self.muted == HELD {
                 self.vivid = 0;
                 self.locked = self.cast.is_some();
-                // The first blue frames can have counted already.
-                return self.cast.take().filter(|(press, _)| taps.contains(&Some(press)));
+                return self.cast.take();
             }
         }
         None
     }
+
+    /// Something else already counted this press, such as blue frames before the icon was muted.
+    pub(super) fn forget(&mut self, press: &LeagueInput) { self.cast.take_if(|(p, _)| *p == press); }
 }

@@ -122,7 +122,7 @@ impl Rule {
             // Bel'Veth E flashes 0.75s after it starts.
             Self::Rearm | Self::SlowRearm => FPS,
             Self::WeaponSwap => 6,
-            Self::Channel | Self::Burial | Self::Mist => super::channel::HELD as usize,
+            Self::Channel | Self::Burial | Self::Mist => super::channel::LATE as usize,
             Self::Spent => super::channel::SPENT as usize,
             Self::Charges => super::charges::SETTLE + 1,
             Self::Tint => super::tint::HELD + 2,

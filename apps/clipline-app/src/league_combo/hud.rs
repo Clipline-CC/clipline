@@ -1098,6 +1098,7 @@ impl<'a> Detector<'a> {
 
     /// Uses up a press and any before it. Later ones can still cause a second cast.
     fn claim(&mut self, i: usize, press: &LeagueInput) {
+        self.cards.forget(press);
         self.latest[i].take_if(|p| *p == press);
         self.previous[i].take_if(|p| p.t_s <= press.t_s);
     }
