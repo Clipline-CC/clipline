@@ -92,7 +92,7 @@ impl Rule {
     /// time it takes when nothing holds it up, if known.
     pub(super) fn starts_on_press(self, delay: f64, usual: Option<f64>) -> bool {
         // A bad connection adds up to 0.1s.
-        if let (Self::Drop | Self::Descent | Self::Buffered, Some(usual)) = (self, usual) {
+        if let (Self::Drop | Self::Buffered, Some(usual)) = (self, usual) {
             return delay <= usual + 0.1;
         }
         match self {

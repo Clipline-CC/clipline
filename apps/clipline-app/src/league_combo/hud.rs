@@ -1037,9 +1037,9 @@ impl<'a> Detector<'a> {
                     // A press can wait for the end of the last cooldown.
                     let waited = (ready + 0.3).min(rule.lookback(i));
                     // A press as old as the spell usually takes beats mashing and failed ones.
-                    let usual = self.profile.usual(i);
+                    let usual = self.profile.usual(i).map(|usual| usual + self.latency(frame_time));
                     // Without a target, nothing but the first one that fits can have started it.
-                    let first = usual.and_then(|usual| oldest_within(self.taps(i), frame_time, usual - 0.05..=(usual + 0.2).min(ready)));
+                    let first = usual.and_then(|usual| oldest_within(self.taps(i), frame_time, usual - 0.05..=(usual + 0.1).min(ready)));
                     // Anivia Q also ends by itself. A press just before that was too late.
                     self.onset_input[i] = if rule.rearms() { tap_within(self.taps(i), frame_time, 0.05..=0.5) }
                         // The first blue frames were held back.
@@ -1080,7 +1080,7 @@ impl<'a> Detector<'a> {
                 // The other form can already be cooling down when its icons appear.
                 if i < 3 && self.form_changed.is_some_and(|at| at.abs_diff(self.began[i]) <= 1) { continue; }
                 // Rek'Sai's W changes Q and E as it starts to cool down.
-                if matches!(i, 0 | 2) && self.profile.rule(1) == Rule::Burrow && self.began[1].abs_diff(self.began[i]) <= 2 { continue; }
+                if matches!(i, 0 | 2) && self.profile.rule(1) == Rule::Burrow && self.onset_input[i].is_some_and(|p| self.surfaced(i, p.t_s)) { continue; }
                 if rule == Rule::Palette {
                     // Hwei's first key opens a list of three spells and the second casts
                     // one of them. Only the first key's icon cools down.
@@ -1178,9 +1178,9 @@ impl<'a> Detector<'a> {
                 }
             }
             // The same for Rek'Sai's spells that turned blue just before W did.
-            if i == 1 && self.profile.rule(1) == Rule::Burrow {
-                for j in [0, 2].into_iter().filter(|&j| self.counted[j].abs_diff(self.began[1]) <= 2) {
-                    let Some((_, cast)) = self.started[j].filter(|&(_, cast)| (cast - time).abs() < 0.1) else { continue };
+            if rule == Rule::Burrow {
+                for j in [0, 2].into_iter().filter(|&j| self.counted[j] == self.began[j]) {
+                    let Some((_, cast)) = self.started[j].filter(|&(pressed, _)| self.surfaced(j, pressed)) else { continue };
                     self.result.casts.retain(|c| slot(c.action) != Some(j) || c.t_s != cast);
                 }
             }
@@ -1229,6 +1229,20 @@ impl<'a> Detector<'a> {
     fn taps(&self, i: usize) -> Taps<'a> { 
         let [a, b, c, d] = self.older[i];
         [self.latest[i], a, b, c, d]
+    }
+
+    /// How much later than usual a recent Flash or Ignite showed. Other spells are as late then.
+    /// One that's much later had to wait for a cast.
+    fn latency(&self, now: f64) -> f64 {
+        self.started[4..].iter().flatten().filter(|&&(_, cast)| now - cast < 1.5)
+            .map(|&(pressed, cast)| cast - pressed - 0.1).filter(|late| (0.0..=0.15).contains(late)).fold(0.0, f64::max)
+    }
+
+    /// Whether the cooldown on Rek'Sai's Q or E came with the icons of her other form. Only an
+    /// old press can be wrong. A newer one can be a real cast that ended just then.
+    fn surfaced(&self, i: usize, pressed: f64) -> bool {
+        let shown = self.profile.seek(self.start) + self.began[i] as f64 / FPS as f64;
+        self.began[1].abs_diff(self.began[i]) <= 2 && shown - pressed > if i == 0 { 0.5 } else { rules::WINDUP }
     }
 
     /// Uses up a press and any before it. Later ones can still cause a second cast.

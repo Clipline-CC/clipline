@@ -6,7 +6,7 @@ Azir,,,,0.6
 Bard,,,,0.6
 Bel'Veth,,0.59,,
 Braum,,,,0.595
-Briar,,,0.15,1.08
+Briar,,,,1.08
 Caitlyn,0.71,,,0.475
 Cassiopeia,,,,0.61
 Cho'Gath,0.6,0.59,,
@@ -17,41 +17,33 @@ Fiora,,0.855,,
 Galio,0.335,,0.49,
 Gwen,0.59,,,
 Heimerdinger,0.675,,,
-Illaoi,0.85,,,0.625
+Illaoi,0.85,,,
 Irelia,,,,0.505
 Jarvan IV,0.49,,,
 Jayce,,,0.64,
 Jhin,,0.85,,
 Jinx,,,,0.7
-Kai'Sa,0.09,0.495,,
+Kai'Sa,,0.495,,
 Kalista,,0.57,,
-Karthus,0.085,,0.09,
 Kayn,,0.64,,
 Kha'Zix,0.585,,,
-Kindred,0.1,,,
-Kled,,,0.36,
 Lee Sin,,,,0.52
 Lillia,,,,0.495
 Lissandra,,,,0.5
 Lux,,,,1.1
 Maokai,0.465,,,
-Master Yi,0.08,,,
 Mel,0.455,,,0.89
-Milio,,,0.095,
 Mordekaiser,0.6,,,0.6
 Morgana,,,,0.45
 Nami,,,,0.6
 Nasus,,,0.36,
 Nautilus,,,,0.57
-Nidalee,,0.095,,
 Olaf,,,0.45,
 Orianna,,,,0.595
 Pyke,,,,0.61
 Rek'Sai,,,0.57,
 Rell,0.49,,,
 Renata Glasc,,,,0.85
-Riven,0.1,,,
-Samira,,,,0.09
 Sejuani,,1.13,,
 Senna,,,,1.09
 Seraphine,,,,0.59
@@ -59,7 +51,6 @@ Sett,,0.845,,
 Shaco,,0.35,,
 Singed,,,0.7,
 Skarner,,,,0.84
-Swain,,,,0.345
 Sylas,0.495,,,
 Tahm Kench,0.335,,,
 Thresh,,,0.495,0.555
@@ -67,7 +58,6 @@ Urgot,,,0.55,0.59
 Viego,,,,0.595
 Warwick,0.27,0.59,,
 Xin Zhao,,0.6,,
-Yasuo,0.095,,,
 Yone,,,,0.86
 Yorick,,,,0.565
 Yunara,,0.46,,

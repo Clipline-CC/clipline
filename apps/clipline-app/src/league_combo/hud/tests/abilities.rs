@@ -1990,6 +1990,8 @@ fn a_press_as_old_as_the_cast_time_beats_mashing_and_failed_ones() {
     assert_eq!(order("Viego", &[press(0.3, R), press(0.5, F), press(0.7, R)], &[(5, 34), (3, 78)]), [F, R]);
     // Lux R takes 1.1s. Two quick presses around Flash both fit, and the first one fits best.
     assert_eq!(order("Lux", &[press(0.3, R), press(0.32, F), press(0.345, R)], &[(5, 24), (3, 84)]), [R, F]);
+    // Even when the two presses are close together.
+    assert_eq!(order("Viego", &[press(0.3, R), press(0.38, F), press(0.45, R)], &[(5, 29), (3, 63)]), [F, R]);
     // The same first press counts if the cooldown comes in time for it.
     assert_eq!(order("Viego", &[press(0.3, R), press(0.5, F), press(0.7, R)], &[(5, 34), (3, 54)]), [R, F]);
 }
@@ -2070,6 +2072,9 @@ fn a_slow_connection_does_not_change_the_order() {
     assert_eq!(order("Shen", &[press(0.3, E), press(0.4, F), press(0.46, E)], &[(5, 30), (2, 54)]), [E, F]);
     // Cassiopeia E needs a target. The first press had none.
     assert_eq!(order("Cassiopeia", &[press(0.3, E), press(0.35, F), press(0.41, E)], &[(5, 27), (2, 36)]), [F, E]);
+    // Kled's dash varies too, and Kai'Sa Q needs an enemy nearby.
+    assert_eq!(order("Kled", &[press(0.3, E), press(0.45, D), press(0.53, E)], &[(4, 33), (2, 54)]), [E, D]);
+    assert_eq!(order("Kai'Sa", &[press(0.32, Q), press(0.36, F), press(0.41, Q)], &[(5, 27), (0, 30)]), [F, Q]);
 }
 
 #[test]
@@ -2094,7 +2099,17 @@ fn reksai_changing_form_is_not_a_cast_of_the_spells_still_cooling_down() {
     for delay in 0..=2 {
         let casts = casts_at("Rek'Sai", &keys, &[(0, 120), (1, 120 + delay), (2, 120)]);
         assert_eq!(casts.iter().map(|c| c.0).collect::<Vec<_>>(), [W], "{delay}");
+        // Flash can have moved the wrong cast to an earlier time.
+        let keys = [press(0.4, E), press(1.5, F), press(1.9, W)];
+        let casts = casts_at("Rek'Sai", &keys, &[(5, 96), (1, 120 + delay), (2, 120)]);
+        assert_eq!(casts.iter().map(|c| c.0).collect::<Vec<_>>(), [F, W], "{delay}");
     }
+}
+
+#[test]
+fn reksai_can_burrow_right_as_her_bite_ends() {
+    let casts = casts_at("Rek'Sai", &[press(1.43, E), press(1.95, W)], &[(2, 120), (1, 122)]);
+    assert_eq!(casts.iter().map(|c| c.0).collect::<Vec<_>>(), [E, W]);
 }
 
 #[test]
