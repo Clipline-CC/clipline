@@ -120,6 +120,7 @@ impl RuntimeState {
             }
             if game_recording_mode_changed(inner.active_game.as_ref(), detected.as_ref()) {
                 inner.active_game = detected;
+                Self::forget_failed_starts(inner);
                 Ok((
                     Some(Self::prepare_service_restart(inner)?),
                     true,

@@ -142,6 +142,8 @@ pub(crate) struct RuntimeInner {
     pub(crate) failed_starts: usize,
     /// The recorder whose first footage cleared `failed_starts`, and the count before that.
     pub(crate) forgiven_starts: Option<(u64, usize)>,
+    /// The user stopped the full session, so a retry must not bring it back.
+    pub(crate) session_declined: bool,
     /// The recorder that ended last was asked for a full session by hand.
     pub(crate) ended_manual_session: bool,
     /// The generation whose pending retry will start a full session again.
@@ -236,6 +238,7 @@ impl RuntimeState {
             recording_generation: 0,
             failed_starts: 0,
             forgiven_starts: None,
+            session_declined: false,
             ended_manual_session: false,
             manual_retry: None,
             recording_desired: false,
@@ -469,6 +472,7 @@ impl RuntimeState {
     /// A new game or a start by hand gets all retries again.
     pub(crate) fn forget_failed_starts(inner: &mut RuntimeInner) {
         (inner.failed_starts, inner.forgiven_starts) = (0, None);
+        inner.session_declined = false;
     }
 
     /// A full session the user asked for is waiting for its next try.
@@ -784,6 +788,9 @@ impl RuntimeState {
     ) {
         if inner.manual_full_session_desired {
             options.recording_mode = service::RecordingMode::FullSession;
+        } else if inner.session_declined && inner.failed_starts > 0 {
+            // The game can ask for full sessions by itself.
+            options.recording_mode = service::RecordingMode::ReplaysOnly;
         }
         options.detection_generation = inner.recording_generation.wrapping_add(1).max(1);
         options.cs2_gsi_host = Some(inner.plugins.cs2_gsi_host.clone());
@@ -871,6 +878,7 @@ impl RuntimeState {
     ) -> Result<(Option<Sender<Cmd>>, Option<PreparedServiceRestart>), String> {
         inner.manual_full_session_desired = false;
         inner.manual_retry = None;
+        inner.session_declined = true;
         // A failed recorder can still be shutting down.
         inner.ended_manual_session = false;
         if inner.recording_desired
@@ -1480,6 +1488,30 @@ mod tests {
     }
 
     #[test]
+    fn a_retry_does_not_bring_back_a_full_session_the_user_stopped() {
+        let state = recording_a_game();
+        state.0.lock().unwrap().active_game.as_mut().unwrap().recording_mode = GameRecordingMode::FullSession;
+        let retry_mode = || {
+            assert!(matches!(fail_start(&state), FailedStart::Retry { .. }));
+            let mut inner = state.0.lock().unwrap();
+            RuntimeState::restore_manual_session(&mut inner);
+            RuntimeState::prepare_service_restart(&mut inner).unwrap().replacement.unwrap().0.recording_mode
+        };
+        // The game asks for full sessions, so a plain retry records one.
+        assert_eq!(retry_mode(), service::RecordingMode::FullSession);
+        start_again(&state);
+        // The user stops it while the recorder reopens, and that fails.
+        RuntimeState::prepare_manual_session_stop(&mut state.0.lock().unwrap()).unwrap();
+        assert_eq!(retry_mode(), service::RecordingMode::ReplaysOnly);
+        start_again(&state);
+        assert_eq!(retry_mode(), service::RecordingMode::ReplaysOnly);
+        // Asking for a session again, or a new game, forgets that.
+        RuntimeState::forget_failed_starts(&mut state.0.lock().unwrap());
+        start_again(&state);
+        assert_eq!(retry_mode(), service::RecordingMode::FullSession);
+    }
+
+    #[test]
     fn cancelling_a_retry_that_nothing_replaces_reports_the_stop() {
         use super::super::LeagueGateVerdict;
         for verdict in [LeagueGateVerdict::Pending, LeagueGateVerdict::Denied] {
@@ -1736,6 +1768,7 @@ mod tests {
             recording_generation: 0,
             failed_starts: 0,
             forgiven_starts: None,
+            session_declined: false,
             ended_manual_session: false,
             manual_retry: None,
             recording_desired: false,
@@ -1798,6 +1831,7 @@ mod tests {
             recording_generation: 0,
             failed_starts: 0,
             forgiven_starts: None,
+            session_declined: false,
             ended_manual_session: false,
             manual_retry: None,
             recording_desired: false,
