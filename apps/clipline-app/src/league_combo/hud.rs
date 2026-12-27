@@ -736,6 +736,8 @@ impl<'a> Detector<'a> {
         self.collect_inputs(frame_time);
         let swaps = if self.profile.0.iter().any(|r| matches!(r, Rule::Transformation | Rule::Toggle)) { self.t.form.observe(l, rgb) } else { Swaps::default() };
         let weapon = if l.weapons { self.weapons.observe(l, rgb, frame_time) } else { None };
+        // Q's new icon can look like Onslaught, so match W before looking at it.
+        let swap = weapon.and_then(|at| Some((tap_within(self.taps(1), at, 0.03..=self.weapons.swap_wait(at))?, at)));
         if self.weapons.hides_cooldown() { self.t.signals[0] = Signal::default(); }
         let channels = if self.profile.0.iter().any(|r| r.dims()) {
             self.channel.observe(l, rgb, &scores, self.profile.0, frame_time, std::array::from_fn(|i| self.taps(i)))
@@ -900,11 +902,10 @@ impl<'a> Detector<'a> {
                 self.veil.observe(l, rgb, (i, score), frame_time, veil::Color::Red, self.taps(i))
             } else if rule == Rule::WeaponSwap {
                 // The orb also changes by itself when a weapon runs out.
-                let Some(cast) = weapon.and_then(|at| Some((tap_within(self.taps(i), at, 0.03..=self.weapons.swap_wait(at))?, at))) else { continue };
+                let Some(cast) = swap else { continue };
                 Some(cast)
             } else if rule == Rule::WeaponShot {
-                let swaps = self.taps(1);
-                let ran_out = weapon.filter(|&at| tap_within(swaps, at, 0.03..=self.weapons.swap_wait(at)).is_none());
+                let ran_out = weapon.filter(|_| swap.is_none());
                 let attack = self.weapons.onslaught(l, rgb, score, frame_time, self.taps(i));
                 attack.or_else(|| self.weapons.last_shot(ran_out))
             } else if rule.dims() {

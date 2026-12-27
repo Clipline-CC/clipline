@@ -2032,6 +2032,10 @@ fn aphelios_q_counts_when_it_uses_the_last_ammo() {
     assert!(run(&[press(0.1, Q)], &[(38, &ready), (30, &next)]).is_empty());
     assert!(run(&[], &[(18, &ready), (20, &dim), (30, &next)]).is_empty());
     assert_eq!(run(&[press(0.5, W)], &[(18, &ready), (20, &dim), (30, &next)]).len(), 1);
+    // An old W tap can't explain the same change as well, even if the next Q looks like Onslaught.
+    let (bright, attacking) = (weapon_bar([154, 70, 145], [119, 73, 122]), weapon_bar([154, 70, 145], [61, 59, 66]));
+    let casts = run(&[press(0.3, W), press(0.8, Q)], &[(54, &ready), (12, &dim), (2, &bright), (30, &attacking)]);
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q]);
     // A cooldown that shows in time counts once.
     let spent = weapon_bar(INFERNUM, BLUE);
     assert_eq!(run(&[press(0.1, Q)], &[(18, &ready), (12, &dim), (20, &spent), (30, &next)]).len(), 1);
