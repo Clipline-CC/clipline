@@ -168,6 +168,21 @@ fn a_cast_at_the_edge_of_an_unreadable_block_is_not_burned_in_twice() {
     let mut blocks = ComboBlocks::from([(0, Analysis { calibrated: true, casts: vec![press(Q, 11.95)] })]);
     keep_saved(&mut blocks, &[1], &old);
     assert_eq!(blocks[&1].casts, [press(Q, 13.25)]);
+
+    // Two quick presses are two casts, even beside the edge.
+    let keys = [press(Q, 11.7), press(Q, 11.95)];
+    let mut old = Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();
+    let one = |t| Analysis { calibrated: true, casts: vec![press(Q, t)] };
+    old.save(1, &one(12.05)).unwrap();
+    let mut blocks = ComboBlocks::from([(0, one(11.9))]);
+    keep_saved(&mut blocks, &[1], &old);
+    assert_eq!(blocks[&1].casts, [press(Q, 12.05)]);
+    // Saved blocks are never compared with each other.
+    old.save(0, &one(11.9)).unwrap();
+    let mut blocks = ComboBlocks::new();
+    keep_saved(&mut blocks, &[0, 1], &old);
+    assert_eq!(blocks.len(), 2);
+    assert!(blocks.values().all(|a| a.casts.len() == 1));
 }
 
 #[test]

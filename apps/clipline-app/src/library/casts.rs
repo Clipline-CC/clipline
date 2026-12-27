@@ -158,8 +158,9 @@ fn trim_blocks(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f
     let first = ((start - f64::from(BLOCK)).max(0.0) / f64::from(BLOCK)).floor() as u32;
     let last = ((end / f64::from(BLOCK)).ceil() as u32).min(86400 / BLOCK);
     // Presses after the cut, or too early for the strip to carry into it, can't be missing
-    // from the trim. The strip holds six casts that are less than 2s apart.
-    let earliest = start - 12.05 - scan.profile.lookback(None);
+    // from the trim. The strip holds six casts that are less than 2s apart. Galio can charge W
+    // for a while, so a cast can come up to 4.5s after its press.
+    let earliest = start - 12.05 - scan.profile.lookback(None).max(5.0);
     let index = |t: f64| scan.inputs.partition_point(|i| i.t_s < t);
     let inputs = &scan.inputs[index(earliest)..index(end + 0.05)];
     let split = |saved: Option<&Snapshot<'_>>| {
@@ -181,14 +182,21 @@ fn trim_blocks(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f
 }
 
 /// Keeps the casts that an older version found in blocks whose HUD can't be read now.
-fn keep_saved(by_block: &mut ComboBlocks, unreadable: &[u32], saved: &Snapshot<'_>) {
+fn keep_saved(fresh: &mut ComboBlocks, unreadable: &[u32], saved: &Snapshot<'_>) {
+    let mut kept = ComboBlocks::new();
     for &b in unreadable {
         let Some(mut old) = saved.get(b) else { continue };
-        // The new version can place a cast on the other side of the edge. It's in already then.
-        old.casts.retain(|c| !by_block.range(b.saturating_sub(1)..=b + 1).flat_map(|(_, a)| &a.casts)
-            .any(|n| n.binding == c.binding && (n.t_s - c.t_s).abs() < 0.25));
-        by_block.insert(b, old);
+        // The new version can place a cast on the other side of the edge. It's in already then,
+        // unless a second press explains the other one.
+        let same = |a: &LeagueInput, b: &LeagueInput| {
+            let (first, last) = (a.t_s.min(b.t_s), a.t_s.max(b.t_s));
+            a.binding == b.binding && last - first < 0.25
+                && saved.inputs.iter().filter(|i| i.binding == a.binding && (first - 0.5..=last).contains(&i.t_s)).count() < 2
+        };
+        old.casts.retain(|c| !fresh.range(b.saturating_sub(1)..=b + 1).flat_map(|(_, a)| &a.casts).any(|n| same(n, c)));
+        kept.insert(b, old);
     }
+    fresh.extend(kept);
 }
 
 fn trim_casts(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
