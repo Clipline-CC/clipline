@@ -600,6 +600,8 @@ pub(crate) struct Detector<'a> {
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
     burst: [bool; 4],
+    /// Whether a summoner spell had a red or yellow icon.
+    warm: [bool; 2],
     /// The last frame each `Pull` icon was white.
     white: [usize; 4],
     veil: veil::Veil<'a>,
@@ -633,7 +635,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], white: [0; 4], veil: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -658,6 +660,14 @@ impl<'a> Detector<'a> {
             for (i, score) in scores.iter_mut().enumerate() {
                 let rule = self.profile.rule(i);
                 if (self.used[i] || i < compared) && rule != Rule::FadeDelay { *score = g.activation(rgb, i, rule); }
+                // The video can keep the wrong colors for a second. Flash and Ignite have
+                // warm icons, so a clear turn to blue is a cooldown too.
+                if self.used[i] && matches!(i, 4 | 5) {
+                    let ([r, green, b], white, area) = g.icon_color(rgb, i);
+                    let warm = &mut self.warm[i - 4];
+                    *warm |= b + 30 <= r;
+                    if *warm && *score < 36 && b >= r + 40 && b >= green + 8 && white * 5 < area { *score = 100; }
+                }
             }
         }
         self.step(self.frame, layout, scores, rgb);

@@ -1435,3 +1435,13 @@ fn taliyah_r_counts_when_only_w_can_show_the_lock() {
     let casts = run_phases(Profile::champion("Taliyah"), 0, &[press(0.4, R)], &[(32, &ready), (60, &raising)]).casts;
     assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [R]);
 }
+
+#[test]
+fn flash_counts_when_the_video_washes_out_its_blue() {
+    // From a Tristana recording. The colors stayed wrong for a second.
+    let (ready, washed) = (icon(5, [102, 106, 55], 0), icon(5, [35, 68, 82], 0));
+    let run = |last: &[u8]| run_phases(Profile::default(), 0, &[press(0.4, F)], &[(30, &ready), (40, last)]).casts.len();
+    assert_eq!(run(&washed), 1);
+    // A lock turns it gray.
+    assert_eq!(run(&icon(5, [48, 53, 42], 0)), 0);
+}
