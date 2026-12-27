@@ -349,7 +349,7 @@ impl Signal {
         // icon. A slow rise is a refill or an effect, not a cooldown.
         // Preserve the ready run through one weak, half-drawn frame. An
         // intermediate score alone must not confirm a cast.
-        if clear && score < 40 && jump >= 36 { self.clear = clear_frames; return false; }
+        if clear && score < floor.min(40) && jump >= 36 { self.clear = clear_frames; return false; }
         let sudden = score >= 40 && jump >= 36;
         let Some(start) = prior.or_else(|| (clear && (score >= floor || sudden))
             .then_some(Onset { frames: 0, full: 0, best: 0, lowest: score })) else { return false };
@@ -725,10 +725,11 @@ impl<'a> Detector<'a> {
                     if self.latest[i] == frozen { self.latest[i] = None; }
                     frozen
                 } else if rule == Rule::Transformation { self.latest[i].take() } else {
-                    // A tap after the cooldown appeared didn't cause it.
-                    let first = self.onset_input[i].take();
-                    if let Some(press) = first { self.claim(i, press); }
-                    first
+                    // Taps during confirmation neither caused this cooldown nor
+                    // count as another cast when the same timer reappears.
+                    self.latest[i] = None;
+                    self.previous[i] = None;
+                    self.onset_input[i].take()
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
                 // Remember even unmatched edges during pre-roll so a late tap
@@ -841,6 +842,16 @@ mod tests {
         assert!(run_scores(Profile::default(), 0, &[press(0.2, R)], &[(3, 16, 17)]).is_empty());
         let mut sig = Signal::default();
         for s in [0, 0, 0, 0, 0, 0, 23, 28, 33, 43, 44, 56, 70, 70] { assert!(!sig.edge(2, s)); }
+        // A weak spell frame is a full timer for summoners and items.
+        for slot in 4..SLOTS {
+            for score in 36..40 {
+                let mut timer = Signal::default();
+                assert!([0, 0, 0, 0, 0, 0, score].into_iter().all(|s| !timer.edge(slot, s)));
+                assert!(timer.begins());
+                assert!(timer.edge(slot, score));
+                assert!(!timer.edge(slot, 0));
+            }
+        }
         // The first cooldown frame can be half drawn. One such frame is not a slow rise.
         let mut half_drawn = Signal::default();
         assert!([0, 0, 0, 0, 0, 0, 44, 60].into_iter().all(|s| !half_drawn.edge(0, s)));
