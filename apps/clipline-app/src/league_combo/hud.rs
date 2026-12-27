@@ -1016,10 +1016,12 @@ impl<'a> Detector<'a> {
                     if self.latest[i] == frozen { self.latest[i] = None; }
                     frozen
                 } else if rule == Rule::Transformation { self.latest[i].take() } else {
-                    // A tap after the cooldown appeared didn't cause it.
+                    // Taps during confirmation neither caused this cooldown nor
+                    // count as another cast when the same timer reappears.
                     let first = self.onset_input[i].take().or(slow.map(|(press, _)| press));
                     opener = first_tap(first);
-                    if let Some(press) = first { self.claim(i, press); }
+                    self.latest[i] = None;
+                    self.previous[i] = None;
                     first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
@@ -1166,10 +1168,25 @@ mod tests {
         assert!(run_scores(Profile::default(), 0, &[press(0.2, R)], &[(3, 16, 17)]).is_empty());
         let mut sig = Signal::default();
         for s in [0, 0, 0, 0, 0, 0, 23, 28, 33, 43, 44, 56, 70, 70] { assert!(!sig.edge(2, s)); }
+        // A weak spell frame is a full timer for summoners and items.
+        for slot in 4..SLOTS {
+            for score in 36..40 {
+                let mut timer = Signal::default();
+                assert!([0, 0, 0, 0, 0, 0, score].into_iter().all(|s| !timer.edge(slot, s)));
+                assert!(timer.begins());
+                assert!(timer.edge(slot, score));
+                assert!(!timer.edge(slot, 0));
+            }
+        }
         // The first cooldown frame can be half drawn. One such frame is not a slow rise.
         let mut half_drawn = Signal::default();
         assert!([0, 0, 0, 0, 0, 0, 44, 60].into_iter().all(|s| !half_drawn.edge(0, s)));
         assert!(half_drawn.edge(0, 60));
+        for first in 36..44 {
+            let mut weak = Signal::default();
+            assert!([0, 0, 0, 0, 0, 0, first, 80].into_iter().all(|s| !weak.edge(0, s)));
+            assert!(weak.edge(0, 80));
+        }
         // Amumu W fades in over a pale icon.
         let mut fading = Signal::default();
         assert!([0, 0, 0, 0, 0, 0, 57, 57, 56].into_iter().all(|s| !fading.edge(0, s)));
@@ -1360,5 +1377,10 @@ mod tests {
         for icon in [&mut flash_ready, &mut flash_gray] { paint_slot(icon, 57, 5, BLUE, None); }
         let casts = run_phases(Profile::champion("Rakan"), 0, &[press(0.4, Q), press(0.5, F)], &[(35, &q_ready), (10, &flash_ready), (60, &flash_gray), (60, &q_heal)]).casts;
         assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q, F]);
+        let mut mixed = rail(57);
+        paint_slot(&mut mixed, 57, 0, [140, 80, 100], None);
+        let phases = [(30, &q_ready[..]), (1, &mixed), (17, &q_gray), (30, &q_heal)];
+        // The mixed frame starts the edge; the first gray frame dates the cast.
+        assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, Q)], &phases).casts, [press(31. / FPS as f64, Q)]);
     }
 }

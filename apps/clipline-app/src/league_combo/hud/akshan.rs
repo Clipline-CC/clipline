@@ -177,6 +177,7 @@ struct Swing<'a> {
     cooling: u8,
     clear: u8,
     peak: u8,
+    previous: u8,
     press: Option<&'a LeagueInput>,
 }
 
@@ -190,7 +191,15 @@ impl<'a> Swing<'a> {
         self.swing = if swing { self.swing.saturating_add(1) } else { 0 };
         if self.hook >= SETTLED { self.stage = Stage::Ready; }
 
-        let fresh = self.clear >= 2;
+        // The short swing lock can run straight into the full timer. At
+        // unlock, a single clear frame or a change from the solid blue lock
+        // to the less blue full timer is enough to start a new candidate.
+        let unlocked = matches!(self.stage, Stage::Swinging(at) if now - at >= 0.5);
+        let previous = std::mem::replace(&mut self.previous, score);
+        let new_timer = unlocked && self.cooling > 2 && previous >= 88
+            && (super::SPELL_FLOOR..88).contains(&score) && previous - score >= 10;
+        if new_timer { self.cooling = 0; }
+        let fresh = self.clear >= 2 || (unlocked && self.clear == 1) || new_timer;
         self.clear = if score < COOLING { self.clear.saturating_add(1) } else { 0 };
         if score < COOLING { self.cooling = 0; }
         else if self.cooling > 0 || fresh {

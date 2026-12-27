@@ -44,7 +44,8 @@ fn cached_half_of_pair_is_not_decoded_twice() {
     let clip = dir.path().join("game.mp4");
     std::fs::write(&clip, b"fixture").unwrap();
     let (cache, calls) = (AnalysisCache::default(), AtomicU64::new(0));
-    let pair = [Section { block: 31, inputs: &[] }, Section { block: 32, inputs: &[] }];
+    let scan = Scan::new(&clip, &[], Profile::default());
+    let pair = [scan.section(31), scan.section(32)];
     cache.resolve(&clip, &pair[1..], Profile::default(), |_| { calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis { calibrated: true, casts: vec![] }]) }).unwrap();
     let res = cache.resolve(&clip, &pair, Profile::default(), |m| { assert_eq!(m.len(), 1); calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis::default()]) }).unwrap();
     assert!(!res[0].calibrated && res[1].calibrated && calls.load(Ordering::SeqCst) == 2);
@@ -233,11 +234,44 @@ fn interrupted_decode_never_writes_a_checkpoint() {
 }
 
 #[test]
+fn competing_hook_presses_reach_both_detectors_without_extending_the_scan() {
+    let keys = [press(E, 11.90), press(F, 11.95), press(E, 12.10), press(E, 15.)];
+    let scan = Scan::new(Path::new("game.mp4"), &keys, Profile::champion("Akshan"));
+    let first = scan.section(0);
+    assert_eq!(first.inputs, &keys[..3]);
+    assert_eq!(scan.section(1).inputs, &keys);
+    assert_eq!((first.limit, first.full), frame_limits(0., 12., &keys[..2], scan.profile));
+}
+
+#[test]
+fn akshan_hook_after_flash_has_time_to_confirm_in_the_previous_block() {
+    let keys = [press(E, 11.85), press(F, 11.95)];
+    let (limit, _) = frame_limits(0., 12., &keys, Profile::champion("Akshan"));
+    // Flash at 12.000 and the hook at 12.050; confirmation needs frame 724.
+    assert!(limit > 724);
+}
+
+#[test]
 fn shield_confirmation_can_cross_the_end_of_a_block() {
     let p = Profile::champion("Tahm Kench");
     let (limit, _) = frame_limits(11., 24., &[press(E, 23.8)], p);
     assert!(limit > 16 * FPS);
     assert_eq!(frame_limits(11., 24., &[press(W, 14.)], p), (3 * FPS + FPS / 2 + FPS / 3 + 3, 13 * FPS + 2));
+}
+
+#[test]
+fn belveth_e_can_flash_in_the_next_block() {
+    // Lock at 11.95s; the flash at 12.70s confirms a cast owned by block zero.
+    let (limit, _) = frame_limits(0., 12., &[press(E, 11.48)], Profile::champion("Bel'Veth"));
+    assert!(limit > 12 * FPS + 42);
+}
+
+#[test]
+fn held_cooldown_can_finish_fading_across_a_block_boundary() {
+    let p = Profile::champion("Varus");
+    // The cooldown starts on the last frame of the block and can take 12 frames to confirm.
+    let (limit, _) = frame_limits(11., 24., &[press(Q, 23.5)], p);
+    assert!(limit >= 13 * FPS + 11);
 }
 
 #[test]
