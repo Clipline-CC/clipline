@@ -65,9 +65,16 @@ pub(crate) struct PreparedRuntimeRestart {
 
 pub(crate) struct PreparedServiceRestart {
     pub(crate) old_tx: Option<Sender<Cmd>>,
+    pub(crate) stop_needs_status: bool,
     pub(crate) replacement: Option<(ServiceOptions, u64)>,
     pub(crate) waiting_for_game: bool,
     pub(crate) waiting_generation: Option<u64>,
+}
+
+impl PreparedServiceRestart {
+    pub(crate) fn stopped_without_replacement(&self) -> bool {
+        self.stop_needs_status && self.replacement.is_none() && !self.waiting_for_game
+    }
 }
 
 #[derive(Debug)]

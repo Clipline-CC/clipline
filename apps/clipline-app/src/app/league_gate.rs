@@ -120,6 +120,7 @@ impl RuntimeState {
             }
             if game_recording_mode_changed(inner.active_game.as_ref(), detected.as_ref()) {
                 inner.active_game = detected;
+                Self::forget_failed_starts(inner);
                 Ok((
                     Some(Self::prepare_service_restart(inner)?),
                     true,
@@ -133,7 +134,7 @@ impl RuntimeState {
             }
         } else {
             inner.active_game = detected;
-            inner.failed_starts = 0;
+            Self::forget_failed_starts(inner);
             if league_gate_applies(&inner.settings, inner.active_game.as_ref()) {
                 // The factory comes from a settings snapshot taken before the
                 // runtime lock. If policy tightened meanwhile, stay pending
