@@ -13,16 +13,16 @@ Ashe,DarkActivation,,,
 Aurelion Sol,Channel,Buffered,Channel,
 Aurora,Rearm,,,
 Azir,,,,UntargetedWindup
-Bard,,Charges,,UntargetedWindup
+Bard,,Charges,,Windup
 Bel'Veth,,UntargetedWindup,Rearm,
 Blitzcrank,,,Empowered,
 Brand,,,,
 Braum,,,Duration,UntargetedWindup
 Briar,,,UntargetedWindup,UntargetedWindup
-Caitlyn,UntargetedWindup,Charges,,UntargetedWindup
+Caitlyn,UntargetedWindup,Charges,,Windup
 Camille,Channel,,,
 Cassiopeia,,,Queued,UntargetedWindup
-Cho'Gath,UntargetedWindup,UntargetedWindup,Channel,Queued
+Cho'Gath,Windup,UntargetedWindup,Channel,Queued
 Corki,,,,
 Darius,UntargetedWindup,Channel,,
 Diana,,Channel,Rearm,
@@ -32,7 +32,7 @@ Ekko,,,Channel,
 Elise,,,Rappel,Form
 Evelynn,Charges,,Windup,
 Ezreal,,,,UntargetedWindup
-Fiddlesticks,,,UntargetedWindup,
+Fiddlesticks,,,Windup,
 Fiora,,UntargetedWindup,Channel,
 Fizz,,Channel,Rearm,
 Galio,Buffered,AutoCharge2,UntargetedWindup,
@@ -45,7 +45,7 @@ Gwen,UntargetedWindup,Mist,,Burst
 Hecarim,,,,
 Heimerdinger,Windup,,,Toggle
 Hwei,Palette,Palette,Palette,
-Illaoi,UntargetedWindup,Channel,Rearm,Windup
+Illaoi,UntargetedWindup,Channel,Rearm,UntargetedWindup
 Irelia,,AutoCharge2,Rearm,UntargetedWindup
 Ivern,,Charges,,DarkActivation
 Janna,Storm,,,
@@ -55,7 +55,7 @@ Jayce,,Channel,Windup,Form
 Jhin,,UntargetedWindup,,Curtain
 Jinx,Charges,,,UntargetedWindup
 Kai'Sa,Buffered,UntargetedWindup,BuffDelay,
-Kalista,,Windup,,
+Kalista,,UntargetedWindup,,
 Karma,,,,
 Karthus,Drop,,Drop,
 Kassadin,,DarkActivation,,
@@ -71,7 +71,7 @@ K'Sante,,AutoCharge2,,Duration
 LeBlanc,,Storm,,Storm
 Lee Sin,LeeRecast,LeeRecast,LeeRecast,Windup
 Leona,Channel,,,
-Lillia,,,,UntargetedWindup
+Lillia,,,,Windup
 Lissandra,,,GlacialPath,Windup
 Locke,,,Channel,
 Lucian,,,,
@@ -81,7 +81,7 @@ Malphite,,,,
 Malzahar,,,,
 Maokai,UntargetedWindup,,,
 Master Yi,Descent,,,
-Mel,UntargetedWindup,,,UntargetedWindup
+Mel,Windup,,,Windup
 Milio,,,Drop,
 Miss Fortune,,,,
 Mordekaiser,UntargetedWindup,Rearm,,Windup
@@ -100,7 +100,7 @@ Orianna,,,,UntargetedWindup
 Ornn,,,,
 Pantheon,Release4,,,
 Poppy,,,,Release4
-Pyke,Release3,Channel,,UntargetedWindup
+Pyke,Release3,Channel,,Windup
 Qiyana,,,,
 Quinn,,,,Blink
 Rakan,HealDelay,,GreenRecast,Duration
@@ -150,7 +150,7 @@ Veigar,,,,
 Vel'Koz,Blink,,,SlowRearm
 Vex,,,,Channel
 Vi,Release4250ms,,Channel,
-Viego,,Storm,Channel,Windup
+Viego,,Storm,Channel,UntargetedWindup
 Viktor,,,Aim,Blink
 Vladimir,,,,
 Volibear,Channel,Windup,,
@@ -161,14 +161,14 @@ Xerath,Release3,,,Curtain
 Xin Zhao,Channel,UntargetedWindup,,
 Yasuo,Drop,,Channel,
 Yone,,,Veil,UntargetedWindup
-Yorick,Burial,,,Windup
+Yorick,Burial,,,UntargetedWindup
 Yunara,Channel,UntargetedWindup,,
 Yuumi,,,,Finale
 Zaahen,Channel,UntargetedWindup,,UntargetedWindup
 Zac,Cards,,Release4500ms,
 Zed,,Storm,,Storm
 Zeri,,UntargetedWindup,,Storm
-Ziggs,,SlowRearm,,UntargetedWindup
+Ziggs,,SlowRearm,,Windup
 Zilean,,,,
 Zoe,Veil,,,Channel
 Zyra,,Charges,,

@@ -1036,6 +1036,7 @@ impl<'a> Detector<'a> {
                         // or more, or a bit less if Flash cuts them short, so a newer one did nothing.
                         else if rule == Rule::Windup {
                             tap_within(self.taps(i), frame_time, 0.45..=ready)
+                                .or(oldest_within(self.taps(i), frame_time, 0.06..=ready))
                                 .or(oldest_within(self.taps(i), frame_time, 0.06..=waited)).or(self.latest[i])
                         }
                         // A border that ends by itself can follow a tap that came too late. Nocturne's

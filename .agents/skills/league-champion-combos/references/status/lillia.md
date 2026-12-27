@@ -8,7 +8,7 @@ Recording: `Videos\Clipline\2026-12-26 07-00\session_1798297250.mp4`, level 18.
 |---|---|
 | Q, W | Blue about 0.35s after the press. |
 | E | Blue about 0.45s after the press. |
-| R | Blue about 0.5s after the press. It uses the `UntargetedWindup` rule. |
+| R | Blue about 0.5s after the press. It uses the `Windup` rule. |
 
 - Flash pressed during W did nothing in this test. Combo didn't count it.
 
