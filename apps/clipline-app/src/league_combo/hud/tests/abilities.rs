@@ -93,7 +93,7 @@ fn flash_starts_on_the_first_timer_even_when_pixel_counts_fluctuate() {
     }
 }
 
-fn cooldown_flash(keys: &[LeagueInput], frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
+fn cooldown_flash(keys: &[LeagueInput], blue: usize, frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
     let mut ready = rail(57);
     paint_slot(&mut ready, 57, 0, BLUE, None);
     let mut first = ready.clone();
@@ -103,20 +103,27 @@ fn cooldown_flash(keys: &[LeagueInput], frames: usize, shared: bool, returns: bo
     paint_slot(&mut bright, 57, 2, pale, None);
     if shared { paint_slot(&mut bright, 57, 0, pale, None); }
     let after = if returns { &first } else { &ready };
-    let phases = [(12, &ready[..]), (1, &first), (frames, &bright), (6, after)];
+    let phases = [(12, &ready[..]), (blue, &first), (frames, &bright), (6, after)];
     run_phases(Profile::default(), 0, keys, &phases).casts
 }
 
 #[test]
 fn shared_flash_preserves_the_first_blue_frame_without_retriggering_q() {
     let keys = [press(0.1, E), press(0.3, E), press(0.35, Q)];
-    assert_eq!(cooldown_flash(&keys, 15, true, true), [press(0.2, E)]);
+    assert_eq!(cooldown_flash(&keys, 1, 15, true, true), [press(0.2, E)]);
+}
+
+#[test]
+fn a_tap_during_confirmation_cannot_reuse_the_returning_cooldown() {
+    let keys = [press(0.1, E), press(0.21, E)];
+    assert_eq!(cooldown_flash(&keys, 2, 27, true, true), [press(0.2, E)]);
+    assert!(cooldown_flash(&keys[1..], 2, 27, true, true).is_empty());
 }
 
 #[test]
 fn flash_cannot_borrow_a_later_press() {
     for t in [0.21, 0.35] {
-        assert!(cooldown_flash(&[press(t, E)], 15, true, true).is_empty());
+        assert!(cooldown_flash(&[press(t, E)], 1, 15, true, true).is_empty());
     }
 }
 
@@ -151,9 +158,9 @@ fn a_confirmed_flash_consumes_the_original_press_once() {
 #[test]
 fn flash_requires_another_bright_slot_and_a_prompt_return_to_blue() {
     let keys = [press(0.1, E)];
-    assert!(cooldown_flash(&keys, 15, true, false).is_empty());
-    assert!(cooldown_flash(&keys, 3, false, true).is_empty());
-    assert!(cooldown_flash(&keys, 30, true, true).is_empty());
+    assert!(cooldown_flash(&keys, 1, 15, true, false).is_empty());
+    assert!(cooldown_flash(&keys, 1, 3, false, true).is_empty());
+    assert!(cooldown_flash(&keys, 1, 30, true, true).is_empty());
 }
 
 #[test]
@@ -431,6 +438,27 @@ fn e_flash_and_flash_e_keep_their_press_order() {
     // An E that finished before the Flash does not move.
     let casts = run(&[press(0.1, E), press(0.5, F)], 0, &[(2, 20, 80), (5, 32, 80)]);
     assert_eq!(casts, [press(20.0 / 60.0, E), press(32.0 / 60.0, F)]);
+}
+
+#[test]
+fn a_tap_between_blue_frames_cannot_steal_a_pre_flash_cast() {
+    let keys = [press(11.80, Q), press(11.95, F), press(12.075, Q)];
+    let profile = Profile::default();
+    let ready = rail(57);
+    let mut flash = ready.clone();
+    paint_slot(&mut flash, 57, 5, BLUE, None);
+    let mut cast = flash.clone();
+    paint_slot(&mut cast, 57, 0, BLUE, None);
+    for block in [0, 1] {
+        let lead = ((12. - profile.seek(f64::from(block * BLOCK))) * FPS as f64) as usize;
+        let casts = run_phases(profile, block, &keys, &[(lead, &ready), (4, &flash), (12, &cast)]).casts;
+        if block == 0 {
+            assert_eq!(times(&casts), [719]);
+            assert_eq!(casts[0].action, Q);
+        } else {
+            assert_eq!(casts, [press(12., F)]);
+        }
+    }
 }
 
 #[test]
@@ -1046,6 +1074,16 @@ fn akshan_hook_just_after_flash_belongs_to_the_previous_block_only() {
         let casts = run_phases(akshan, block, &keys, &phases).casts;
         assert_eq!(times(&casts), [719 + block as i32]);
         assert_eq!(casts[0].action, expected);
+
+        // A later E belongs to this hook, not the tap before Flash.
+        let competing = [press(11.90, E), press(11.95, F), press(12.10, E)];
+        let phases = [(lead, &hook[..]), (12, &flashing), (2, &hooked)];
+        let casts = run_phases(akshan, block, &competing, &phases).casts;
+        if block == 0 {
+            assert!(casts.is_empty());
+        } else {
+            assert_eq!(casts, [press(12., F), press(12.20, E)]);
+        }
     }
 }
 
