@@ -1474,6 +1474,20 @@ fn udyr_stances_count_once_per_use() {
     // W was tapped while it was locked, and E locks it again.
     let (cooling, second) = (paint([q, BLUE, BLUE, BLUE], Some(0)), paint([BLUE, BLUE, e, BLUE], Some(2)));
     assert_eq!(run(&[press(0.4, Q), press(1.1, W), press(1.55, E)], &[(30, &ready), (45, &cooling), (25, &ready), (40, &second)]), [Q, E]);
+    // E came on the first frame that it was ready.
+    assert_eq!(run(&[press(0.4, Q), press(1.1, W), press(1.255, E)], &[(30, &ready), (45, &cooling), (7, &ready), (40, &second)]), [Q, E]);
     // The first tap came while Q was still locked.
     assert_eq!(run(&[press(0.4, Q), press(0.8, Q)], &[(12, &awakened), (40, &ready), (40, &awakened)]), [Q]);
+}
+
+#[test]
+fn vex_r_counts_when_it_hits_at_once() {
+    let (ready, dark) = (icon(3, [70, 40, 130], 0), icon(3, [24, 18, 38], 0));
+    let (flash, face, cooling) = (icon(3, [205, 215, 205], 0), icon(3, [90, 100, 150], 0), icon(3, BLUE, 0));
+    let run = |keys: &[f64], phases: &[(usize, &[u8])]| run_phases(Profile::champion("Vex"), 0, &keys.iter().map(|&t| press(t, R)).collect::<Vec<_>>(), phases).casts.len();
+    assert_eq!(run(&[0.4, 1.8], &[(46, &ready), (11, &dark), (4, &flash), (52, &face), (40, &cooling)]), 2);
+    // A miss stays dark until the cooldown.
+    assert_eq!(run(&[0.4], &[(46, &ready), (115, &dark), (40, &cooling)]), 1);
+    // Something dimmed it for a moment.
+    assert_eq!(run(&[0.4], &[(45, &ready), (10, &dark), (60, &ready)]), 0);
 }

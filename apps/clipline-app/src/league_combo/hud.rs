@@ -735,6 +735,10 @@ impl<'a> Detector<'a> {
             }
         }
         let stances = self.profile.0 == [Rule::Storm; 4];
+        // A tap while its spell was cooling down did nothing.
+        for (i, at) in self.tapped.iter_mut().enumerate().filter(|_| stances) {
+            if let Some(p) = self.latest[i].filter(|_| scores[i] < 36) { *at = at.max(p.t_s); }
+        }
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] { continue; }
             let rule = self.profile.rule(i);
@@ -1080,11 +1084,7 @@ impl<'a> Detector<'a> {
         while let Some((input, rest)) = self.inputs.split_first() {
             if input.t_s > until { break; }
             self.inputs = rest;
-            if let Some(i) = slot(input.action) {
-                self.previous[i] = self.latest[i].replace(input);
-                // One that was still cooling down did nothing.
-                if i < 4 && self.t.signals[i].last < 36 { self.tapped[i] = input.t_s; }
-            }
+            if let Some(i) = slot(input.action) { self.previous[i] = self.latest[i].replace(input); }
         }
     }
 

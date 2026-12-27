@@ -7,6 +7,8 @@ use clipline_events::LeagueInput;
 const SETTLED: u8 = 6;
 /// Frames it must stay dim. A cast time dims some icons for less.
 pub(super) const HELD: u16 = FPS as u16 / 5;
+/// It can stay dim for less if a white flash ends it.
+const HIT: u16 = FPS as u16 * 2 / 15;
 /// Shyvana R dims other spells for 0.8s, but only R stays dim until her fury is back.
 pub(super) const SPENT: u16 = FPS as u16 * 5 / 4;
 /// Longest fade of the flash after a cooldown, in frames.
@@ -33,9 +35,15 @@ pub(super) struct Channel<'a>([Icon<'a>; 4]);
 impl<'a> Channel<'a> {
     /// Returns a confirmed cast for each slot that uses the rule.
     pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], scores: &[u8], rules: [Rule; 4], now: f64, taps: [super::Taps<'a>; 4]) -> [Option<(&'a LeagueInput, f64)>; 4] {
+        let mut hit = [false; 4];
         for (i, icon) in self.0.iter_mut().enumerate() {
             let (color, white, area) = l.icon_color(rgb, i);
-            if white * 10 >= area * 7 { icon.flash = FADE; continue; }
+            if white * 10 >= area * 7 {
+                // Vex R flashes as soon as it hits, before a normal cast would be sure.
+                hit[i] = icon.flash < FADE && icon.dim >= HIT && icon.dim < HELD;
+                icon.flash = FADE;
+                continue;
+            }
             icon.flash = icon.flash.saturating_sub(1);
             if scores[i] >= 36 {
                 (icon.ready, icon.dim, icon.press) = (0, 0, None);
@@ -47,7 +55,8 @@ impl<'a> Channel<'a> {
             let settled = icon.ready >= SETTLED || icon.dim > HELD && !icon.active;
             if settled && light * 10 <= icon.recent[0] * 7 {
                 icon.fading = icon.flash > 0;
-                icon.press = super::tap_within(taps[i], now, 0.02..=0.35).map(|p| (p, now));
+                // Vex R takes up to 0.38s.
+                icon.press = super::tap_within(taps[i], now, 0.02..=if i == 3 { 0.45 } else { 0.35 }).map(|p| (p, now));
                 (icon.ready, icon.dim, icon.dim_light) = (0, 1, light);
             } else if icon.dim > 0 && light * 4 <= icon.dim_light * 5 {
                 icon.dim = icon.dim.saturating_add(1);
@@ -60,9 +69,11 @@ impl<'a> Channel<'a> {
         }
         // Crowd control and other casts dim several icons at once, but without a gold border.
         let alone = self.0.iter().filter(|icon| (HELD - 3..=HELD + 3).contains(&icon.dim)).count() == 1;
+        let dimmed = self.0.iter().filter(|icon| icon.dim >= HIT - 3).count();
         std::array::from_fn(|i| {
             let icon = &mut self.0[i];
             let spent = rules[i] == Rule::Spent;
+            if hit[i] && rules[i] == Rule::Channel && dimmed == 1 { return icon.press.take(); }
             if !rules[i].dims() || icon.dim != (if spent { SPENT } else { HELD }) || !(spent || alone || l.gold_shown(rgb, i)) { return None; }
             icon.active = !icon.fading || icon.press.is_some();
             icon.press.take()
