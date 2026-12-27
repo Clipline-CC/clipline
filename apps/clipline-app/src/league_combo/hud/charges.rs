@@ -26,11 +26,12 @@ fn difference<const N: usize>(a: &Patch<N>, b: &Patch<N>) -> usize {
     a.iter().zip(b).map(|(a, b)| usize::from(a.abs_diff(*b))).sum::<usize>() / N
 }
 
-/// Bard's only spend without a blue cooldown is 2 → 1. The narrower 1
-/// covers fewer bright pixels; a refill changes the same pixels in reverse.
-fn only_digit_changed(now: &Look, before: &Look) -> bool {
+/// Crowd control and flashes change the artwork too. W spells such as Bard's only go
+/// from 2 to 1 without a blue cooldown. The narrower 1 covers fewer bright pixels, and a
+/// refill changes the same pixels in reverse. Evelynn Q counts down from higher numbers.
+fn only_digit_changed(now: &Look, before: &Look, i: usize) -> bool {
     let light = |p: &Patch<25>| p.iter().copied().map(u16::from).sum::<u16>();
-    difference(&now.digit, &before.digit) >= 10 && light(&now.digit) < light(&before.digit)
+    difference(&now.digit, &before.digit) >= 10 && (i != 1 || light(&now.digit) < light(&before.digit))
         && difference(&now.art, &before.art) <= 9
 }
 
@@ -55,7 +56,7 @@ impl<'a> Charges<'a> {
         let (before, last) = (self.recent[0], self.recent[2]);
         self.recent = [self.recent[1], last, Some(look)];
         if let Some(change) = &mut self.changed {
-            if !only_digit_changed(&look, &change.before) {
+            if !only_digit_changed(&look, &change.before, i) {
                 self.changed = None;
                 return None;
             }
@@ -63,7 +64,7 @@ impl<'a> Charges<'a> {
             if change.frames < SETTLE { return None; }
             return self.changed.take()?.cast;
         }
-        let before = before.filter(|b| only_digit_changed(&look, b))?;
+        let before = before.filter(|b| only_digit_changed(&look, b, i))?;
         let cast = super::tap_within(taps, now, 0.05..=0.5).map(|p| (p, now));
         self.changed = Some(Change { cast, before, frames: 0 });
         None

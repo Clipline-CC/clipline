@@ -1016,12 +1016,13 @@ impl<'a> Detector<'a> {
                     if self.latest[i] == frozen { self.latest[i] = None; }
                     frozen
                 } else if rule == Rule::Transformation { self.latest[i].take() } else {
-                    // Taps during confirmation neither caused this cooldown nor
-                    // count as another cast when the same timer reappears.
+                    // A tap after the cooldown appeared didn't cause it.
                     let first = self.onset_input[i].take().or(slow.map(|(press, _)| press));
                     opener = first_tap(first);
-                    self.latest[i] = None;
-                    self.previous[i] = None;
+                    if let Some(press) = first { self.claim(i, press); }
+                    // Taps during confirmation did nothing, so they can't count when the same
+                    // timer returns. Other rules can have a second cast by then.
+                    if rule == Rule::Standard { (self.latest[i], self.previous[i]) = (None, None); }
                     first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
