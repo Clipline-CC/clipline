@@ -601,7 +601,7 @@ pub(crate) struct Detector<'a> {
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
     burst: [bool; 4],
-    /// When each ability was last pressed.
+    /// When each ability was last pressed while ready.
     tapped: [f64; 4],
     /// Whether a summoner spell had a red or yellow icon.
     warm: [bool; 2],
@@ -1077,7 +1077,8 @@ impl<'a> Detector<'a> {
             self.inputs = rest;
             if let Some(i) = slot(input.action) {
                 self.previous[i] = self.latest[i].replace(input);
-                if let Some(at) = self.tapped.get_mut(i) { *at = input.t_s; }
+                // One that was still cooling down did nothing.
+                if i < 4 && self.t.signals[i].last < 36 { self.tapped[i] = input.t_s; }
             }
         }
     }
