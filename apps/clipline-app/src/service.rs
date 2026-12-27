@@ -574,6 +574,7 @@ fn run(
     // folder per detected match. Folders are created lazily at save time.
     let mut session = SessionTracker::new(local_session_label(false));
     let mut last_status = Instant::now();
+    let mut reported_segment = false;
     let mut warned_short_replay = false;
     let mut full_session = begin_full_session_recording(
         &mut rec,
@@ -738,7 +739,11 @@ fn run(
             }
         }
 
-        if last_status.elapsed() >= Duration::from_secs(1) {
+        // Report the first segment at once: until then, an error counts as a
+        // failed start.
+        let first_segment = !reported_segment && rec.ring_len() > 0;
+        reported_segment |= first_segment;
+        if first_segment || last_status.elapsed() >= Duration::from_secs(1) {
             last_status = Instant::now();
             if !warned_short_replay && rec.replay_window_shortened(opts.replay_window_s) {
                 warned_short_replay = true;
