@@ -2580,7 +2580,7 @@ fn clips_dir_resolved_with_probe(
                 super::Event::Saved { path, full_session: true, .. } => {
                     self.published.push(PathBuf::from(path))
                 }
-                super::Event::Error { message } => self.errors.push(message),
+                super::Event::Error { message } | super::Event::Failed { message } => self.errors.push(message),
                 super::Event::MediaRootResolved { .. } => self.runs += 1,
                 super::Event::Status { recording, .. } => return recording,
                 _ => {}
@@ -2640,7 +2640,7 @@ fn clips_dir_resolved_with_probe(
                         eprintln!("disk={disk} encoder={encoder} sealed={segments}");
                         break;
                     }
-                    Event::Error { message } if !message.starts_with("saving recordings to a temporary folder") => panic!("{message}"),
+                    Event::Error { message } | Event::Failed { message } if !message.starts_with("saving recordings to a temporary folder") => panic!("{message}"),
                     _ => (),
                 }
             }
@@ -2656,7 +2656,7 @@ fn clips_dir_resolved_with_probe(
                         assert!(seconds > 0. && (seconds - duration).abs() < 0.05);
                         saved += 1;
                     }
-                    Event::Error { message } if !message.starts_with("saving recordings to a temporary folder") => panic!("{message}"),
+                    Event::Error { message } | Event::Failed { message } if !message.starts_with("saving recordings to a temporary folder") => panic!("{message}"),
                     _ => (),
                 }
             }
