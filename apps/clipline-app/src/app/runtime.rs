@@ -142,7 +142,7 @@ pub(crate) struct RuntimeInner {
     pub(crate) failed_starts: usize,
     /// The recorder whose first footage cleared `failed_starts`, and the count before that.
     pub(crate) forgiven_starts: Option<(u64, usize)>,
-    /// The user stopped the full session, so a retry must not bring it back.
+    /// The user stopped the full session, so no restart for this game may bring it back.
     pub(crate) session_declined: bool,
     /// The recorder that ended last was asked for a full session by hand.
     pub(crate) ended_manual_session: bool,
@@ -571,6 +571,10 @@ impl RuntimeState {
         {
             return false;
         }
+        // A saved replay proves that this recorder worked, whatever happens to the rest.
+        if generation == inner.recording_generation && matches!(event, Event::Saved { .. }) {
+            (inner.failed_starts, inner.forgiven_starts) = (0, None);
+        }
         Self::record_runtime_event(&mut inner, event);
         true
     }
@@ -618,9 +622,6 @@ impl RuntimeState {
                 storage_over_quota,
                 ..
             } => {
-                // A saved replay is proof enough, whatever happens to the rest. It can come from
-                // an older recorder, so it says nothing about a session the user stopped.
-                (inner.failed_starts, inner.forgiven_starts) = (0, None);
                 inner.last_storage_status = Some(StorageDiagnosticStatus {
                     total_bytes: *storage_total_bytes,
                     quota_bytes: *storage_quota_bytes,
@@ -789,7 +790,7 @@ impl RuntimeState {
     ) {
         if inner.manual_full_session_desired {
             options.recording_mode = service::RecordingMode::FullSession;
-        } else if inner.session_declined && inner.failed_starts > 0 {
+        } else if inner.session_declined {
             // The game can ask for full sessions by itself.
             options.recording_mode = service::RecordingMode::ReplaysOnly;
         }
@@ -1489,7 +1490,7 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_does_not_bring_back_a_full_session_the_user_stopped() {
+    fn a_restart_does_not_bring_back_a_full_session_the_user_stopped() {
         let state = recording_a_game();
         state.0.lock().unwrap().active_game.as_mut().unwrap().recording_mode = GameRecordingMode::FullSession;
         let retry_mode = || {
@@ -1506,15 +1507,21 @@ mod tests {
         assert_eq!(retry_mode(), service::RecordingMode::ReplaysOnly);
         start_again(&state);
         assert_eq!(retry_mode(), service::RecordingMode::ReplaysOnly);
-        // A replay from an earlier recorder can still finish saving.
+        // A replay from an earlier recorder can still finish saving during the wait.
         start_again(&state);
-        let generation = state.0.lock().unwrap().recording_generation;
+        assert!(matches!(fail_start(&state), FailedStart::Retry { .. }));
+        let (generation, failed) = { let inner = state.0.lock().unwrap(); (inner.recording_generation, inner.failed_starts) };
         assert!(state.observe_runtime_event(generation - 1, &Event::Saved {
             path: "replay.mp4".into(), seconds: 5.0, recording_start_unix: None, recording_end_unix: None,
             markers: 0, full_session: false, storage_total_bytes: 0, storage_quota_bytes: None,
             storage_over_quota: false, game_process: None,
         }));
-        assert_eq!(retry_mode(), service::RecordingMode::ReplaysOnly);
+        let mode = || RuntimeState::prepare_service_restart(&mut state.0.lock().unwrap()).unwrap().replacement.unwrap().0.recording_mode;
+        assert_eq!(state.0.lock().unwrap().failed_starts, failed);
+        assert_eq!(mode(), service::RecordingMode::ReplaysOnly);
+        // Neither does saving settings later, when the recorder works again.
+        state.0.lock().unwrap().failed_starts = 0;
+        assert_eq!(mode(), service::RecordingMode::ReplaysOnly);
         // Asking for a session again, or a new game, forgets that.
         RuntimeState::forget_failed_starts(&mut state.0.lock().unwrap());
         start_again(&state);
