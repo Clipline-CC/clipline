@@ -718,7 +718,7 @@ impl<'a> Detector<'a> {
         let stances = self.profile.0 == [Rule::Storm; 4];
         // A tap while its spell was cooling down did nothing.
         for (i, at) in self.tapped.iter_mut().enumerate().filter(|_| stances) {
-            if let Some(p) = self.latest[i].filter(|_| scores[i] < 36) { *at = at.max(p.t_s); }
+            if let Some(p) = self.latest[i].filter(|p| scores[i] < 36 && frame_time - p.t_s < 2.0 / FPS as f64) { *at = at.max(p.t_s); }
         }
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] { continue; }

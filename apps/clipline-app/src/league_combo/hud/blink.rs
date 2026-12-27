@@ -9,6 +9,8 @@ const SETTLED: u8 = 10;
 const RISE: u8 = 7;
 /// Longest blue before the flash, in frames.
 pub(super) const LEAD_IN: u8 = 4;
+/// Longest flash of the whole bar, in frames.
+const SHARED: u8 = 12;
 /// Red, green and blue of an icon that isn't cooling down add up to more.
 const BRIGHT: i32 = 270;
 
@@ -19,6 +21,8 @@ pub(super) struct Blink {
     settled: u8,
     /// Frames since the icon last looked ready.
     since_ready: Option<u8>,
+    /// Frames that another icon has been pale.
+    others: u8,
     /// Frames of blue in a row.
     blue: u8,
 }
@@ -36,7 +40,9 @@ impl Blink {
         let was_blue = self.blue > 0;
         self.blue = if score >= 36 { self.blue.saturating_add(1) } else { 0 };
         // Vel'Koz Q can show a pale timer instead.
-        let shared = i == 0 && l.other_pale_icon(rgb, i);
+        // Another icon that was pale before has nothing to do with it.
+        self.others = if i == 0 && l.other_pale_icon(rgb, i) { self.others.saturating_add(1) } else { 0 };
+        let shared = (1..=SHARED).contains(&self.others);
         let timer = i == 0 && l.pale_icon(rgb, i);
         let flash = timer || white * 10 >= area * 6 || was_blue && score < 28 && light >= BRIGHT;
         if !flash || shared || self.settled >= SETTLED { return None; }

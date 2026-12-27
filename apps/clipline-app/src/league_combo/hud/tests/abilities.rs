@@ -1495,3 +1495,11 @@ fn vex_r_counts_when_it_hits_at_once() {
     // Something dimmed it for a moment.
     assert_eq!(run(&[0.4], &[(45, &ready), (10, &dark), (60, &ready)]), 0);
 }
+
+#[test]
+fn velkoz_q_launches_next_to_an_icon_that_was_already_pale() {
+    let paint = |q: [u8; 3]| { let mut f = rail(57); paint_slot(&mut f, 57, 0, q, None); paint_slot(&mut f, 57, 1, [115, 132, 147], None); f };
+    let (ready, blue, pale) = (paint([120, 70, 170]), paint(BLUE), paint([215, 210, 220]));
+    let casts = run_phases(Profile::champion("Vel'Koz"), 0, &[press(0.4, Q)], &[(46, &ready), (1, &blue), (6, &pale), (40, &ready)]).casts;
+    assert_eq!(casts.len(), 1, "{casts:?}");
+}
