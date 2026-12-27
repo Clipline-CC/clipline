@@ -1,6 +1,6 @@
 # Swain
 
-Fixed. Found all 49 casts in one recording, 43 before. No phantoms.
+Fixed. Found all 49 casts whose key presses were saved, 43 before. Six more casts have no saved press (see below). No phantoms.
 
 Recording: `Videos\Clipline\2026-12-26 16-00\session_1798329657.mp4`, level 18.
 
@@ -12,7 +12,7 @@ Recording: `Videos\Clipline\2026-12-26 16-00\session_1798329657.mp4`, level 18.
 | R again, Demonflare | Blue about 0.35s after the press. |
 
 - R pressed again before its lock ended did nothing. Combo didn't count it.
-- Clipline didn't save 6 of the 64 keys sent. The spells went off, so they're missing from the 49. That's a separate problem, fixed in #564.
+- Clipline didn't save 6 of the 64 keys sent. The spells went off, so they're missing from the 49. That's a separate problem with saving key presses, which #564 fixes for new recordings.
 
 ## Not tested
 

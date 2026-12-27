@@ -8,7 +8,7 @@ Recording: `Videos\Clipline\2026-12-26 02-39\session_1798281582.mp4`, level 18.
 |---|---|
 | Q, W | Blue about 0.6s after the press, when their cast time ends. They use the `Windup` rule. |
 | E | Dims alone about 0.1–0.15s after the press while its three attacks are ready, then turns blue, which isn't counted. It uses the `Channel` rule. |
-| R | Blue 0.2–0.8s after the press, because he first walks into range. It uses the `Windup` rule. |
+| R | Blue 0.2–0.8s after the press, because he first walks into range. It uses the `Queued` rule. |
 
 - E pressed again while it's active does nothing.
 

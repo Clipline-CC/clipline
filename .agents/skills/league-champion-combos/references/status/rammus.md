@@ -16,4 +16,4 @@ Recording: `Videos\Clipline\2026-12-26 13-43\session_1798321393.mp4`, level 18.
 
 ## Not tested
 
-E and R during Q, low ranks and a real match.
+R during Q, low ranks and a real match.

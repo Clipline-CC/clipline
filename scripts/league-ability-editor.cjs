@@ -226,8 +226,9 @@ function editor(source, cards) {
       if (file.size > 100000) throw Error("File too large");
       const [head, ...data] = (await file.text()).trim().split(/\r?\n/);
       if (head !== header) throw Error("Expected " + header);
-      // Viktor R was Pulse before it became Blink.
-      const next = validate(data.map(s => s.replace(/^(Viktor,.*),Pulse$/, "$1,Blink").split(",")));
+      // Viktor R was Pulse and Vel'Koz Q was TimerRecast before they became Blink.
+      const next = validate(data.map(s => s.replace(/^(Viktor,.*),Pulse$/, "$1,Blink")
+        .replace(/^(Vel'Koz),TimerRecast,/, "$1,Blink,").split(",")));
       if (!confirm("Replace this browser draft with the imported CSV?")) return;
       rows = next;
       save(); render();
