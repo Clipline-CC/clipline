@@ -8,6 +8,8 @@ pub(super) struct Guard {
     seen: bool,
     edge: f64,
     last_frame: Option<f64>,
+    /// A box was open, and no frame has confirmed yet that it closed.
+    open: bool,
     pending: std::collections::VecDeque<LeagueInput>,
 }
 
@@ -42,6 +44,11 @@ impl Guard {
             return;
         }
         self.last_frame = Some(at);
+        match view {
+            View::Open | View::Closing => self.open = true,
+            View::Clear => self.open = false,
+            View::Unknown => {}
+        }
         // Keep post-submit casts private until the next frame confirms or
         // rejects the first observation of the panel disappearing.
         if view == View::Closing {
@@ -75,9 +82,11 @@ impl Guard {
         if self.last_frame.is_some_and(|t| input.t_s - t < 0.5) {
             self.pending.push_back(input);
         } else {
-            // No usable video feed. Keep the keyboard guard, and discard
-            // candidates that were waiting on an unavailable frame.
-            self.pending.clear();
+            // No usable video feed, such as on a busy PC. The keyboard guard
+            // already let the waiting inputs through, so keep them too, unless
+            // they still wait for proof that a box closed.
+            if self.open { self.pending.clear(); }
+            self.pending.drain(..).for_each(&mut emit);
             emit(input);
         }
     }
@@ -317,6 +326,38 @@ mod tests {
         ));
         gate.frame(1.2, View::Clear, |_| unreachable!());
         assert!(!gate.keys(&idle, Some(&idle), 1.3));
+    }
+
+    #[test]
+    fn late_frames_do_not_lose_a_waiting_input() {
+        let mut gate = Guard::default();
+        let mut saved = Vec::new();
+        let next = LeagueInput { t_s: 1.6, ..tap() };
+        gate.frame(0.9, View::Clear, |_| unreachable!());
+        gate.input(tap(), |_| unreachable!());
+        // No frame arrives in between.
+        gate.input(next.clone(), |i| saved.push(i));
+        assert_eq!(saved, [tap(), next]);
+    }
+
+    #[test]
+    fn late_frames_do_not_confirm_a_closing_box() {
+        let (_, mut gate) = submit_then_cast();
+        let mut saved = Vec::new();
+        let next = LeagueInput { t_s: 1.61, ..tap() };
+        gate.input(next.clone(), |i| saved.push(i));
+        assert_eq!(saved, [next]);
+    }
+
+    #[test]
+    fn late_frames_do_not_confirm_a_box_that_was_still_open() {
+        let mut gate = Guard::default();
+        let mut saved = Vec::new();
+        let next = LeagueInput { t_s: 1.6, ..tap() };
+        gate.frame(0.9, View::Open, |_| unreachable!());
+        gate.input(tap(), |_| unreachable!());
+        gate.input(next.clone(), |i| saved.push(i));
+        assert_eq!(saved, [next]);
     }
 
     #[test]
