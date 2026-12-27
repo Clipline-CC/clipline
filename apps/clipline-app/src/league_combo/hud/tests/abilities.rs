@@ -1415,3 +1415,15 @@ fn skarner_second_q_after_five_seconds_is_one_cast() {
     let casts = run_phases(Profile::champion("Skarner"), 0, &keys, &[(40, &ready), (310, &rock), (40, &cooling)]).casts;
     assert_eq!(casts.len(), 2, "{casts:?}");
 }
+
+#[test]
+fn syndra_w_that_failed_before_a_flash_is_not_the_pickup() {
+    let ready = icon(1, [70, 40, 120], 0);
+    let mut flashed = ready.clone();
+    paint_slot(&mut flashed, 57, 5, BLUE, None);
+    let mut held = flashed.clone();
+    paint_slot(&mut held, 57, 1, [110, 90, 190], None);
+    paint_border(&mut held, 57, 1, 4);
+    let casts = run_phases(Profile::champion("Syndra"), 0, &[press(0.4, W), press(0.55, F), press(0.8, W)], &[(39, &ready), (15, &flashed), (60, &held)]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [F, W], "{casts:?}");
+}

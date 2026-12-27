@@ -773,7 +773,9 @@ impl<'a> Detector<'a> {
                 if signal.begins() {
                     // A second tap can already be in when the border shows.
                     let [latest, previous] = self.taps(i);
-                    self.gold[i].1 = tap_within([previous, latest], frame_time, 0.03..=rule.lookback(i));
+                    // Syndra W and LeBlanc W show it 0.1–0.2s after the press, so an older one failed.
+                    let quick = if rule == Rule::Storm && i == 1 { tap_within([latest, None], frame_time, 0.06..=0.25) } else { None };
+                    self.gold[i].1 = quick.or(tap_within([previous, latest], frame_time, 0.03..=rule.lookback(i)));
                 }
                 if opened {
                     self.gold_seen[i] = Some(time);
