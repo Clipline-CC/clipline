@@ -113,6 +113,8 @@ impl Rule {
     }
 }
 
+const SUMMONER_WAIT: f64 = 0.85;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Profile(pub(super) [Rule; 4]);
 
@@ -260,13 +262,14 @@ impl Profile {
 
     pub(crate) fn lookback(self, action: Option<LeagueAction>) -> f64 {
         if let Some(a) = action {
-            return slot(a).map_or(0.5, |i| self.rule(i).lookback(i));
+            // Flash waits for a cast that blocks it, such as Blitzcrank Q.
+            return slot(a).map_or(0.5, |i| if matches!(i, 4 | 5) { SUMMONER_WAIT } else { self.rule(i).lookback(i) });
         }
         self.0
             .iter()
             .enumerate()
             .map(|(i, r)| r.lookback(i))
-            .fold(0.5, f64::max)
+            .fold(SUMMONER_WAIT, f64::max)
     }
 
     /// Artwork variants a press can resolve to. Checkpoints store the index, so keep the order.

@@ -34,7 +34,7 @@ fn only_digit_changed(now: &Look, before: &Look) -> bool {
 
 impl<'a> Charges<'a> {
     /// Returns a confirmed cast and its time. `now` is the time of this frame.
-    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, latest: &mut Option<&'a LeagueInput>) -> Option<(&'a LeagueInput, f64)> {
+    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, taps: super::Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
         if score >= 36 {
             *self = Self::default();
             return None;
@@ -49,12 +49,10 @@ impl<'a> Charges<'a> {
             }
             change.frames += 1;
             if change.frames < SETTLE { return None; }
-            let cast = self.changed.take()?.cast?;
-            latest.take_if(|p| *p == cast.0);
-            return Some(cast);
+            return self.changed.take()?.cast;
         }
         let before = before.filter(|b| only_digit_changed(&look, b))?;
-        let cast = latest.filter(|p| (0.05..=0.5).contains(&(now - p.t_s))).map(|p| (p, now));
+        let cast = super::tap_within(taps, now, 0.05..=0.5).map(|p| (p, now));
         self.changed = Some(Change { cast, before, frames: 0 });
         None
     }

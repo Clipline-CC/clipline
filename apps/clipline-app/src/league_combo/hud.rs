@@ -207,7 +207,7 @@ impl Layout {
             gray += usize::from(chroma < 25);
             light += usize::from(low > 115 && chroma < 55);
         });
-        if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (45, false) }
+        if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (44, false) }
     }
 
     fn green_icon(self, rgb: &[u8], i: usize) -> bool {
@@ -285,10 +285,10 @@ impl Layout {
         // Ultimates have a bigger icon but the same digits, such as 1:10.
         // A cost such as 200 covers more of it, but leaves the left corners.
         if (index == 3 && digits * 25 >= area
-                && (blue * 20 >= area * 7 || (blue * 10 >= area * 3 && corner_blue * 20 >= corners * 11)))
+                && (blue * 20 >= area * 7 || (blue * 4 >= area && corner_blue * 20 >= corners * 11)))
             || (index >= 4 && blue * 5 >= area && digits * 30 >= area) { return 100; }
         // A blurry 5:00 can hide more, but then the whole icon has turned bluish.
-        if matches!(index, 4 | 5) && blue * 20 >= area * 3 && digits * 45 >= area && bluish * 5 >= area * 2 { return 100; }
+        if matches!(index, 4 | 5) && blue * 25 >= area * 3 && digits * 45 >= area && bluish * 5 >= area * 2 { return 100; }
         // The curved frames of Aphelios's Q and R cover some of the blue.
         if self.weapons && corner_blue * 2 >= corners
             && ((index == 0 && blue * 10 >= area * 3) || (index == 3 && blue * 5 >= area && digits * 25 >= area)) { return 100; }
@@ -355,14 +355,14 @@ impl Signal {
         if clear && score < floor.min(40) && jump >= 36 { self.clear = clear_frames; return false; }
         let sudden = score >= 40 && jump >= 36;
         let Some(start) = prior.or_else(|| (clear && (score >= floor || sudden))
-            .then_some(Onset { frames: 0, full: 0, best: 0, lowest: score })) else { return false };
+            .then_some(Onset { frames: 0, full: 0, best: 0, lowest: u8::MAX })) else { return false };
         let onset = Onset {
             frames: start.frames + 1,
             full: start.full + u8::from(score >= floor),
             best: start.best.max(score),
-            lowest: start.lowest.min(score),
+            lowest: if start.frames == 0 { u8::MAX } else { start.lowest.min(score) },
         };
-        if (onset.full >= 2 && onset.best >= peak) || (onset.frames >= 6 && onset.lowest > 45) {
+        if (onset.full >= 2 && onset.best >= peak) || (onset.frames >= 6 && onset.lowest >= 45) {
             self.held = onset.frames - 1;
             return true;
         }
@@ -681,7 +681,7 @@ impl<'a> Detector<'a> {
                 if self.channel.active(i) { self.t.signals[i] = Signal::default(); }
                 channels[i]
             } else if rule == Rule::Charges {
-                self.charges[i].observe(l, rgb, i, score, frame_time, &mut self.latest[i])
+                self.charges[i].observe(l, rgb, i, score, frame_time, self.taps(i))
             } else if rule == Rule::Rearm {
                 let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, self.taps(i));
                 if let Some((press, _)) = cast {
@@ -692,7 +692,7 @@ impl<'a> Detector<'a> {
                 }
                 cast
             } else { None };
-            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Channel) = (mark, rule) { self.claim(i, press); }
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Channel) = (mark, rule) { self.claim(i, press); }
             if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::WeaponShot | Rule::Channel | Rule::Charges) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
@@ -797,10 +797,10 @@ impl<'a> Detector<'a> {
 
     fn taps(&self, i: usize) -> Taps<'a> { [self.latest[i], self.previous[i]] }
 
-    /// Uses up a press and any before it.
+    /// Uses up a press and any before it. Later ones can still cause a second cast.
     fn claim(&mut self, i: usize, press: &LeagueInput) {
         self.latest[i].take_if(|p| *p == press);
-        self.previous[i] = None;
+        self.previous[i].take_if(|p| p.t_s <= press.t_s);
     }
 
     pub fn finish(mut self) -> Analysis {
@@ -1063,5 +1063,10 @@ mod tests {
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.11, E), press(0.15, E), press(2.12, E)], &[(12, &ready), (120, &green), (10, &r_blue)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.2, 2.2]);
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, R), press(4.1, R)], &[(12, &base), (150, &r_gold), (90, &base)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.2]);
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, Q), press(0.8, Q)], &[(30, &q_ready), (18, &q_gray), (180, &q_heal)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.5]);
+        let mut mixed = rail(57);
+        paint_slot(&mut mixed, 57, 0, [140, 80, 100], None);
+        let phases = [(30, &q_ready[..]), (1, &mixed), (17, &q_gray), (30, &q_heal)];
+        // The mixed frame starts the edge; the first gray frame dates the cast.
+        assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, Q)], &phases).casts, [press(31. / FPS as f64, Q)]);
     }
 }

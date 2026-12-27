@@ -93,6 +93,15 @@ fn flash_starts_on_the_first_timer_even_when_pixel_counts_fluctuate() {
     }
 }
 
+#[test]
+fn flash_held_back_by_a_cast_still_counts() {
+    let mut flashed = rail(57);
+    paint_slot(&mut flashed, 57, 5, BLUE, None);
+    let run = |at| run_phases(Profile::default(), 0, &[press(at, F)], &[(60, &rail(57)), (12, &flashed)]).casts;
+    assert_eq!(run(0.27), [press(1.0, F)]);
+    assert!(run(0.1).is_empty());
+}
+
 fn cooldown_flash(keys: &[LeagueInput], blue: usize, frames: usize, shared: bool, returns: bool) -> Vec<LeagueInput> {
     let mut ready = rail(57);
     paint_slot(&mut ready, 57, 0, BLUE, None);
@@ -897,6 +906,10 @@ fn anivia_q_counts_the_throw_and_the_detonation_but_not_the_ice_breaking_by_itse
     assert_eq!(run(0, &[press(0.1, Q), press(1.4, Q), press(1.5, Q)], &phases(60)), [12, 91]);
     // The second press can come before the flash.
     assert_eq!(run(0, &[press(0.1, Q), press(0.3, Q)], &phases(0)), [12, 31]);
+    // The first cast is still pending when two more taps arrive. Only the earlier
+    // of those taps could have caused the cooldown just after the flash.
+    let quick = [(12, &ready[..]), (14, &locked), (1, &flash), (20, &cooldown)];
+    assert_eq!(run(0, &[press(0.1, Q), press(0.3, Q), press(0.42, Q)], &quick), [12, 27]);
     // Crowd control grays the icon without a flash, and a finished cooldown flashes.
     assert!(run(0, &[press(0.1, Q)], &[(12, &ready), (40, &locked), (30, &ready)]).is_empty());
     assert!(run(0, &[press(0.4, Q)], &[(20, &cooldown), (14, &locked), (5, &flash), (30, &ready)]).is_empty());
