@@ -813,10 +813,10 @@ impl<'a> Detector<'a> {
                 let Some(cast) = self.akshan.observe(l, rgb, i, score, frame_time, self.latest[i]) else { continue };
                 Some(cast)
             } else if rule == Rule::Veil {
-                let Some(cast) = self.veil.observe(l, rgb, i, frame_time, false, self.taps(i)) else { continue };
+                let Some(cast) = self.veil.observe(l, rgb, i, frame_time, veil::Color::Blue, self.taps(i)) else { continue };
                 Some(cast)
             } else if rule == Rule::Hue {
-                self.veil.observe(l, rgb, i, frame_time, true, self.taps(i))
+                self.veil.observe(l, rgb, i, frame_time, veil::Color::Red, self.taps(i))
             } else if rule == Rule::WeaponSwap {
                 // The orb also changes by itself when a weapon runs out.
                 let Some(cast) = weapon.and_then(|at| Some((tap_within(self.taps(i), at, 0.03..=self.weapons.swap_wait(at))?, at))) else { continue };
@@ -827,7 +827,9 @@ impl<'a> Detector<'a> {
                 if self.channel.active(i) { self.t.signals[i] = Signal::default(); }
                 // A press that Gwen W's border counted isn't the channel's too.
                 if bordered.is_some() { self.channel.forget(i); }
-                channels[i].or(bordered)
+                let raised = if rule == Rule::Burial { self.veil.observe(l, rgb, i, frame_time, veil::Color::Green, self.taps(i)) } else { None };
+                if raised.is_some() { self.channel.forget(i); }
+                channels[i].or(bordered).or(raised)
             } else if rule == Rule::Storm {
                 bordered
             } else if rule == Rule::Cards {
@@ -870,13 +872,13 @@ impl<'a> Detector<'a> {
                 }
                 cast
             } else { None };
-            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Veil | Rule::Hue | Rule::Storm | Rule::Cards) = (mark, rule) { self.claim(i, press); }
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Veil | Rule::Hue | Rule::Storm | Rule::Cards) = (mark, rule) { self.claim(i, press); }
             if mark.is_some() && matches!(rule, Rule::Charges | Rule::Drop) {
                 // The lock is blue too. A tap during it isn't another cast.
                 self.t.signals[i].edge(i, score);
                 self.onset_input[i] = None;
             }
-            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Mist | Rule::Spent | Rule::Hue | Rule::Storm | Rule::Cards | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Reset | Rule::Rappel) && rule.confirm_frames() > 0 {
+            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Hue | Rule::Storm | Rule::Cards | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Reset | Rule::Rappel) && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {

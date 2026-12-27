@@ -1539,3 +1539,14 @@ fn xerath_shots_count_while_the_hud_is_faded() {
     // So does one while the bar fades.
     assert_eq!(run(&[0.4, 0.9]), 1);
 }
+
+#[test]
+fn yorick_q_counts_armed_or_raising_a_grave() {
+    let (ready, armed) = (icon(0, [42, 82, 91], 0), icon(0, [27, 36, 32], 0));
+    let (raise, cooling) = (icon(0, [45, 120, 96], 0), icon(0, BLUE, 0));
+    let run = |keys: &[f64], phases: &[(usize, &[u8])]| run_phases(Profile::champion("Yorick"), 0, &keys.iter().map(|&t| press(t, Q)).collect::<Vec<_>>(), phases).casts.len();
+    assert_eq!(run(&[0.4], &[(30, &ready), (40, &armed), (40, &cooling)]), 1);
+    assert_eq!(run(&[0.4], &[(30, &ready), (60, &raise), (40, &cooling)]), 1);
+    // A grave can also appear by itself.
+    assert_eq!(run(&[], &[(30, &ready), (60, &raise)]), 0);
+}

@@ -3,6 +3,7 @@
 //! So does Urgot W when he switches it on or off, but that lock fades at once.
 //! Yone E does the same with a purple icon, for both casts.
 //! Warwick E turns from green to red while it lasts, and only the second cast cools down.
+//! Yorick Q turns from blue to green if there is a grave to raise.
 use super::{Layout, Taps, FPS};
 use clipline_events::LeagueInput;
 
@@ -10,6 +11,9 @@ use clipline_events::LeagueInput;
 const READY: u8 = (FPS / 10) as u8;
 /// Frames it must keep the new color.
 pub(super) const HELD: u8 = 3;
+
+#[derive(Clone, Copy)]
+pub(super) enum Color { Blue, Red, Green }
 
 #[derive(Default)]
 pub(super) struct Veil<'a> {
@@ -22,9 +26,14 @@ pub(super) struct Veil<'a> {
 
 impl<'a> Veil<'a> {
     /// Returns a confirmed cast and its time. `now` is the time of this frame.
-    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, now: f64, red: bool, taps: Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
+    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, now: f64, to: Color, taps: Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
         let ([r, g, b], _, _) = l.icon_color(rgb, i);
-        if if red { r >= g + 20 } else { b >= r + 45 } {
+        let (ready, turned) = match to {
+            Color::Blue => (b <= r + 5, b >= r + 45),
+            Color::Red => (g >= r + 8 && g >= b + 15, r >= g + 20),
+            Color::Green => (b >= g, g >= r + 40 && g >= b + 15),
+        };
+        if turned {
             if self.turned == 0 {
                 self.cast = super::tap_within(taps, now, 0.03..=0.35).filter(|_| self.ready >= READY).map(|p| (p, now));
             }
@@ -35,7 +44,6 @@ impl<'a> Veil<'a> {
         }
         self.turned = 0;
         // The cooldown can be half drawn at first.
-        let ready = if red { g >= r + 8 && g >= b + 15 } else { b <= r + 5 };
         self.between = if ready { 0 } else { self.between.saturating_add(1) };
         self.ready = if ready { self.ready.saturating_add(1) } else if self.between <= 3 { self.ready } else { 0 };
         None

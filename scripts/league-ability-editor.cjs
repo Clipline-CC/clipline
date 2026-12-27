@@ -22,6 +22,7 @@ function editor(source, cards) {
     Rearm: ["Locked second cast", "The icon turns gray for a moment and flashes white before a second cast. The cooldown starts with that second cast or when the spell ends, like Anivia Q."],
     SlowRearm: ["Slow locked second cast", "Like Locked second cast, but the first change comes up to 0.75 seconds after the press. Draven R."],
     Channel: ["Channel", "The icon stays dim by itself while the spell is active, like Aurelion Sol Q and E. A cooldown at the end is not another cast."],
+    Burial: ["Burial", "Like Channel, and it also counts when the blue icon turns green at once. Yorick Q."],
     Spent: ["Spent", "The icon goes dark and stays dark until the spell can be used again, with no cooldown. Shyvana R."],
     Charges: ["Charges", "Using a charge only changes the number in the icon corner, like Bard W. The last charge starts a normal cooldown."],
     Drop: ["Fading lock", "The icon turns gray or blue at once and recovers by itself, with no cooldown. Karthus Q and E."],
