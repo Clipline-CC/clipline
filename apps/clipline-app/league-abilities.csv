@@ -24,16 +24,16 @@ Camille,Channel,,,
 Cassiopeia,,,Queued,Windup
 Cho'Gath,Windup,Windup,Channel,Queued
 Corki,,,,
-Darius,Windup,Channel,,
+Darius,SlowWindup,Channel,,
 Diana,,Channel,Rearm,
 Draven,,,,SlowRearm
 Dr. Mundo,,,Channel,
 Ekko,,,Channel,
 Elise,,,Rappel,Form
 Evelynn,Charges,,Windup,
-Ezreal,,,,Windup
+Ezreal,,,,SlowWindup
 Fiddlesticks,,,Windup,
-Fiora,,Windup,Channel,
+Fiora,,SlowWindup,Channel,
 Fizz,,Channel,Rearm,
 Galio,Buffered,AutoCharge2,Windup,
 Gangplank,,,Charges,
@@ -45,14 +45,14 @@ Gwen,Windup,Mist,,Burst
 Hecarim,,,,
 Heimerdinger,Windup,,,Toggle
 Hwei,Palette,Palette,Palette,
-Illaoi,Windup,Channel,Rearm,Windup
+Illaoi,SlowWindup,Channel,Rearm,Windup
 Irelia,,AutoCharge2,Rearm,Windup
 Ivern,,Charges,,DarkActivation
 Janna,Storm,,,
 Jarvan IV,Windup,,,Rearm
 Jax,,Channel,Storm,
 Jayce,,Channel,Windup,Form
-Jhin,,Windup,,Curtain
+Jhin,,SlowWindup,,Curtain
 Jinx,Charges,,,Windup
 Kai'Sa,Buffered,Windup,BuffDelay,
 Kalista,,Windup,,
@@ -76,12 +76,12 @@ Lissandra,,,GlacialPath,Windup
 Locke,,,Channel,
 Lucian,,,,
 Lulu,,,,
-Lux,,,Blink,Windup
+Lux,,,Blink,SlowWindup
 Malphite,,,,
 Malzahar,,,,
 Maokai,Windup,,,
 Master Yi,Descent,,,
-Mel,Windup,,,Windup
+Mel,Windup,,,SlowWindup
 Milio,,,Drop,
 Miss Fortune,,,,
 Mordekaiser,Windup,Rearm,,Windup
@@ -107,24 +107,24 @@ Rakan,HealDelay,,GreenRecast,Duration
 Rammus,,,Windup,
 Rek'Sai,Channel,,Windup,
 Rell,Windup,,,
-Renata Glasc,,,,Windup
+Renata Glasc,,,,SlowWindup
 Renekton,,Channel,,
 Rengar,Channel,Ferocity,Ferocity,Channel
 Riven,Drop,,,SlowRearm
 Rumble,,,,
 Ryze,Reset,,,
 Samira,,,,Descent
-Sejuani,,Windup,,
-Senna,,,SlowDuration,Windup
+Sejuani,,SlowWindup,,
+Senna,,,SlowDuration,SlowWindup
 Seraphine,,,,Windup
-Sett,Channel,Windup,,Queued
+Sett,Channel,SlowWindup,,Queued
 Shaco,Channel,Windup,,
 Shen,,Channel,Windup,
 Shyvana,Tint,,,Spent
 Singed,Storm,,Windup,
 Sion,AutoCharge2,,,Rappel
 Sivir,,,,
-Skarner,Storm,,,Windup
+Skarner,Storm,,,SlowWindup
 Smolder,,,,
 Sona,,,,
 Soraka,,,,
@@ -160,7 +160,7 @@ Xayah,,,,
 Xerath,Release3,,,Curtain
 Xin Zhao,Channel,Windup,,
 Yasuo,Drop,,Channel,
-Yone,,,Veil,Windup
+Yone,,,Veil,SlowWindup
 Yorick,Burial,,,Windup
 Yunara,Channel,Windup,,
 Yuumi,,,,Finale

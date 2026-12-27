@@ -916,7 +916,7 @@ impl<'a> Detector<'a> {
                 let cast = self.tints[i].observe(l, rgb, i, score, frame_time, taps);
                 if self.tints[i].active() { self.t.signals[i] = Signal::default(); }
                 // Kha'Zix can use R again as soon as its blue lock is over.
-                else if active && i == 3 && !l.shared_flash(rgb, i) { self.t.signals[i].clear = 6; }
+                else if active && i == 3 { self.t.signals[i].clear = 6; }
                 cast
             } else if rule == Rule::Possess {
                 let taps = self.taps(i);
@@ -959,7 +959,7 @@ impl<'a> Detector<'a> {
                 self.onset_input[i] = None;
             }
             // The pale icon turns into the full cooldown of the same cast.
-            if self.drops[i.min(3)].settling() { self.t.signals[i] = Signal::default(); }
+            if rule == Rule::Descent && self.drops[i].settling() { self.t.signals[i] = Signal::default(); }
             if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Hue | Rule::Storm | Rule::Cards | Rule::Charges | Rule::Drop | Rule::Descent | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Reset | Rule::Rappel) && rule.confirm_frames() > 0 {
                 let first_cast = oldest_within(self.taps(i), time, 0.3..=0.5);
                 let spell = &mut self.t.spells[i];
@@ -1026,7 +1026,7 @@ impl<'a> Detector<'a> {
                         else if rule == Rule::Blink { tap_within(self.taps(i), frame_time - f64::from(blink::LEAD_IN) / FPS as f64, 0.0..=1.0) }
                         else if rule == Rule::Rappel && i == 2 && self.rappel.lands(frame_time) || rule == Rule::Cards && self.cards.locked { None }
                         // Tapping again during a long cast or behind a burst changes nothing.
-                        else if rule == Rule::SlowDuration { oldest_within(self.taps(i), frame_time, 0.06..=ready).or(self.latest[i]) }
+                        else if matches!(rule, Rule::SlowDuration | Rule::SlowWindup) { oldest_within(self.taps(i), frame_time, 0.06..=ready).or(self.latest[i]) }
                         // These take 0.5s or more, or a bit less if Flash cuts them short. A newer tap did
                         // nothing, and an older one can have failed out of range or on cooldown.
                         else if rule == Rule::Windup {
@@ -1063,11 +1063,12 @@ impl<'a> Detector<'a> {
                     let mut taps: Vec<_> = (0..3).flat_map(|n| self.taps(n)).flatten().collect();
                     taps.sort_by(|a, b| a.t_s.total_cmp(&b.t_s));
                     let ready = (at - self.ready_since[i] + 0.05).min(rule.lookback(i));
-                    let pair = self.taps(i).into_iter().rev().flatten().filter(|p| at - p.t_s <= ready).find_map(|first| {
+                    // The spells show 0.05–0.4s after the second key.
+                    let pair = [0.45, 0.75].into_iter().find_map(|longest| self.taps(i).into_iter().rev().flatten().filter(|p| at - p.t_s <= ready).find_map(|first| {
                         let second = *taps.iter().find(|p| p.t_s > first.t_s)?;
                         let open = !closed.iter().flatten().any(|r| (first.t_s..second.t_s).contains(&r.t_s));
-                        (open && (0.03..=0.75).contains(&(at - second.t_s))).then_some((first, second))
-                    });
+                        (open && (0.03..=longest).contains(&(at - second.t_s))).then_some((first, second))
+                    }));
                     let Some((first, second)) = pair else { continue };
                     // Keep them before a Flash pressed during the cast time.
                     let at = self.started[4..].iter().flatten().filter(|&&(pressed, cast)| pressed > second.t_s && cast <= at)
@@ -1097,7 +1098,7 @@ impl<'a> Detector<'a> {
                     if let Some(press) = first { self.claim(i, press); }
                     // Taps during confirmation did nothing, so they can't count when the same
                     // timer returns. Other rules can have a second cast by then.
-                    if matches!(rule, Rule::Standard | Rule::Windup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
+                    if matches!(rule, Rule::Standard | Rule::Windup | Rule::SlowWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
                     first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
@@ -1132,9 +1133,12 @@ impl<'a> Detector<'a> {
             // Lux's second E waits for the orb to land.
             let landed = rule == Rule::Blink && mark.is_none() && time - input.t_s > 0.2;
             let time = if i < 4 && !landed && rule.starts_on_press(time - input.t_s) {
-                before_later(&self.started[if rule == Rule::Windup { 0 } else { 4 }..], input.t_s, time)
+                before_later(&self.started[if matches!(rule, Rule::Windup | Rule::SlowWindup) { 0 } else { 4 }..], input.t_s, time)
             } else { time };
             if let Some(started) = self.started.get_mut(i) { *started = Some((input.t_s, time)); }
+            // The border of a stance can show just after the others are locked. Then the lock
+            // wasn't a cast.
+            if stances && mark.is_some() { self.result.casts.retain(|c| slot(c.action).is_none_or(|n| n == i || n > 3) || time - c.t_s > 0.12); }
             if i < 4 { self.counted[i] = self.began[i]; }
             self.result.casts.extend(opener.map(|p| LeagueInput { t_s: before_later(&self.started[4..], p.t_s, time - 1.0 / FPS as f64), ..p.clone() }));
             if rule == Rule::Form {
@@ -1148,7 +1152,7 @@ impl<'a> Detector<'a> {
             // Channel confirms late, so a long cast this one followed can already be in.
             if mark.is_some() {
                 for (j, &(pressed, cast)) in self.started[..4].iter().enumerate().filter_map(|(j, s)| Some((j, s.as_ref()?))) {
-                    if j == i || pressed >= input.t_s || cast < time || self.profile.rule(j) != Rule::Windup { continue; }
+                    if j == i || pressed >= input.t_s || cast < time || !matches!(self.profile.rule(j), Rule::Windup | Rule::SlowWindup) { continue; }
                     let earlier = time - 1.0 / FPS as f64;
                     if let Some(c) = self.result.casts.iter_mut().rfind(|c| slot(c.action) == Some(j) && c.t_s == cast) { c.t_s = earlier; }
                 }

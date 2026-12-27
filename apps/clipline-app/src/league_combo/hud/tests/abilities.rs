@@ -1544,7 +1544,7 @@ fn teemo_w_counts_under_its_shine() {
     // The sweep of the cooldown has only started.
     let mut swept = ready.clone();
     let (x, y) = Layout::from_top(57).center(CENTERS[1].0, CENTERS[1].1);
-    for row in y - 7..=y + 7 { rgb_row(&mut swept, row, x - 7, 6); }
+    for row in y - 7..=y + 7 { rgb_row(&mut swept, row, x + 2, 6); }
     assert_eq!(run(&[0.4], &[(30, &ready), (2, &swept), (40, &shining)]), 1);
 }
 
@@ -1605,6 +1605,8 @@ fn udyr_stances_count_once_per_use() {
     assert_eq!(run(&[press(0.4, Q), press(2.45, Q), press(2.53, Q)], &[(30, &ready), (123, &stance), (40, &awakened)]), [Q, Q]);
     // W was tapped too late to stop Q, or so early that it was still locked.
     for w in [0.43, 0.45, 0.48] { assert_eq!(run(&[press(0.4, Q), press(w, W)], &[(30, &ready), (66, &stance)]), [Q]); }
+    // The gold border can be a few frames late.
+    assert_eq!(run(&[press(0.4, Q), press(0.45, W)], &[(30, &ready), (3, &paint([[230, 225, 190], BLUE, BLUE, BLUE], None)), (66, &stance)]), [Q]);
     let freed = paint([q, w, BLUE, BLUE], Some(0));
     assert_eq!(run(&[press(0.4, Q), press(2.45, Q), press(2.48, W)], &[(30, &ready), (120, &stance), (3, &freed), (40, &awakened)]), [Q, Q]);
 }
@@ -1782,6 +1784,10 @@ fn a_border_that_ends_by_itself_is_not_a_late_tap() {
     let phases = [(36, &icon(0, BLUE, 0)[..]), (24, &rail(57)), (60, &open)];
     let casts = run_phases(Profile::champion("Janna"), 0, &[press(0.4, Q), press(0.8, Q)], &phases).casts;
     assert_eq!(casts.len(), 1);
+    let flashed = |frame: &[u8]| { let mut f = frame.to_vec(); paint_slot(&mut f, 57, 5, BLUE, None); f };
+    let phases = [(36, &icon(0, BLUE, 0)[..]), (7, &rail(57)), (17, &flashed(&rail(57))), (60, &flashed(&open))];
+    let casts = run_phases(Profile::champion("Janna"), 0, &[press(0.4, Q), press(0.62, F), press(0.8, Q)], &phases).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [F, Q]);
 }
 
 #[test]
@@ -1856,6 +1862,9 @@ fn hwei_gives_each_list_its_own_spell() {
     assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q, E]);
     let casts = run_phases(Profile::champion("Hwei"), 0, &[press(1.0, Q), press(1.18, Q), press(1.27, E)], &[(93, &rail(57)), (40, &icon(0, BLUE, 0))]).casts;
     assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q, Q]);
+    // He was stunned when he first pressed Q.
+    let casts = run_phases(Profile::champion("Hwei"), 0, &[press(0.5, Q), press(0.8, Q), press(1.05, E)], &[(84, &rail(57)), (40, &icon(0, BLUE, 0))]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q, E]);
     // R closed the first list.
     let keys = [press(1.0, W), press(1.1, R), press(1.4, W), press(1.75, E), press(1.81, R)];
     let casts = run_phases(Profile::champion("Hwei"), 0, &keys, &[(111, &rail(57)), (40, &icon(1, BLUE, 0))]).casts;
@@ -1916,4 +1925,33 @@ fn a_shot_during_a_glimpse_of_the_bar_keeps_its_time() {
     let (up, shot, seen) = (faded([70, 104, 115]), faded([47, 77, 94]), icon(3, [47, 77, 94], 0));
     let casts = run_phases(Profile::champion("Xerath"), 0, &[press(0.4, R), press(1.6, R)], &[(30, &ready), (33, &lock), (39, &up), (3, &seen), (40, &shot)]).casts;
     assert_eq!(times(&casts), [30, 102]);
+}
+
+#[test]
+fn a_repeat_during_a_very_slow_cast_does_not_move_it_behind_flash() {
+    for (name, slot, action) in [("Sejuani", 1, W), ("Senna", 3, R), ("Lux", 3, R)] {
+        let flashed = icon(5, BLUE, 0);
+        let mut both = flashed.clone();
+        paint_slot(&mut both, 57, slot, BLUE, None);
+        let casts = run_phases(Profile::champion(name), 0, &[press(0.3, action), press(0.6, F), press(0.9, action)], &[(40, &rail(57)), (44, &flashed), (30, &both)]).casts;
+        assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [action, F], "{name}");
+    }
+}
+
+#[test]
+fn samira_r_does_not_hide_a_summoner_spell() {
+    let bar = |r: [u8; 3], cooling: bool| { let mut f = icon(3, r, 0); if cooling { paint_slot(&mut f, 57, 5, BLUE, None); } f };
+    let (ready, pale) = ([120, 170, 150], [90, 125, 160]);
+    let casts = run_phases(Profile::champion("Samira"), 0, &[press(0.4, R), press(0.46, F)], &[(30, &bar(ready, false)), (3, &bar(pale, false)), (9, &bar(pale, true)), (40, &bar(BLUE, true))]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [R, F]);
+}
+
+#[test]
+fn a_flash_over_the_lock_of_khazix_r_is_not_the_second_cast() {
+    let bar = |r: [u8; 3]| { let mut f = icon(3, r, 0); paint_slot(&mut f, 57, 0, [120, 90, 140], None); f };
+    let (ready, tinted, lock) = (bar([110, 90, 120]), bar([85, 95, 135]), bar(BLUE));
+    let mut flash = lock.clone();
+    for slot in [0, 3] { paint_slot(&mut flash, 57, slot, [115, 132, 147], None); }
+    let casts = run_phases(Profile::champion("Kha'Zix"), 0, &[press(0.4, R), press(2.1, R)], &[(30, &ready), (10, &tinted), (92, &lock), (15, &flash), (40, &lock)]).casts;
+    assert_eq!(casts.len(), 1, "{casts:?}");
 }

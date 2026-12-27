@@ -10,6 +10,7 @@ pub(super) enum Rule {
     Buffered,
     Queued,
     Windup,
+    SlowWindup,
     Duration,
     SlowDuration,
     Recast,
@@ -79,7 +80,7 @@ impl Rule {
     pub(super) fn dims(self) -> bool { matches!(self, Self::Channel | Self::Burial | Self::Mist | Self::Spent) }
 
     pub(super) fn tracks_flash(self) -> bool {
-        matches!(self, Self::Standard | Self::Ferocity | Self::Storm | Self::Cards | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::Aim | Self::DarkinBlade)
+        matches!(self, Self::Standard | Self::Ferocity | Self::Storm | Self::Cards | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::SlowWindup | Self::Aim | Self::DarkinBlade)
     }
 
     /// A press before a summoner spell started this cast first. Buffered and
@@ -87,7 +88,7 @@ impl Rule {
     /// `delay` is the time from the press to the visible cast.
     pub(super) fn starts_on_press(self, delay: f64) -> bool {
         match self {
-            Self::Standard | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup => true,
+            Self::Standard | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup | Self::SlowWindup => true,
             // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
             Self::Drop | Self::Descent | Self::Buffered => delay <= 0.2,
             // Gwen's second R can wait for the lock of the first.
@@ -145,7 +146,7 @@ impl Rule {
         match self {
             Self::LeeRecast if i == 2 => 0.65,
             // Cho'Gath can walk for a while before R.
-            Self::Windup | Self::Queued | Self::HealDelay => 1.25,
+            Self::Windup | Self::SlowWindup | Self::Queued | Self::HealDelay => 1.25,
             Self::Mega if i == 1 => 0.85,
             Self::Buffered | Self::MarkDash | Self::Camouflage | Self::WeaponShot | Self::Charges | Self::Drop | Self::Descent | Self::Burst => 0.85,
             // The orb has to land first.
@@ -310,7 +311,7 @@ impl Profile {
                 // Kayn E lasts up to 8s.
                 Rule::Tint => 9,
                 // A cast can show 1.25s after the press.
-                Rule::Windup | Rule::Queued | Rule::HealDelay | Rule::SlowDuration | Rule::Blink => 2,
+                Rule::Windup | Rule::SlowWindup | Rule::Queued | Rule::HealDelay | Rule::SlowDuration | Rule::Blink => 2,
                 Rule::LeeRecast | Rule::Rappel | Rule::Finale => 4,
                 // Skarner can hold Q for 5.5s.
                 Rule::Storm => 6,

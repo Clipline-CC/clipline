@@ -85,8 +85,8 @@ impl<'a> Tint<'a> {
                 if let Some(press) = press { self.state = State::Changing { cast: Some((press, now)), before, frames: 0 }; }
                 else if score >= 36 { self.state = State::Cooling; } else if *frames >= LONGEST || *back >= SETTLED { self.state = State::Ready; }
             }
-            // A second cast can come right after the lock.
-            State::Cooling => if score < 28 { self.state = State::Ready; }
+            // A second cast can come right after the lock, but a flash can also just cover it.
+            State::Cooling => if score < 28 && !l.shared_flash(rgb, i) { self.state = State::Ready; }
         }
         None
     }
