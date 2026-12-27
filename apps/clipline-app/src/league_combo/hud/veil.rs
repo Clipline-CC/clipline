@@ -9,6 +9,8 @@ pub(super) const HELD: u8 = (FPS / 10) as u8;
 #[derive(Default)]
 pub(super) struct Veil<'a> {
     green: u8,
+    /// Frames since the icon was either color.
+    between: u8,
     blue: u8,
     cast: Option<(&'a LeagueInput, f64)>,
 }
@@ -22,11 +24,15 @@ impl<'a> Veil<'a> {
                 self.cast = super::tap_within(taps, now, 0.03..=0.35).filter(|_| self.green >= HELD).map(|p| (p, now));
             }
             self.green = 0;
+            self.between = 0;
             self.blue = self.blue.saturating_add(1);
             return self.cast.take_if(|_| self.blue >= HELD);
         }
         self.blue = 0;
-        self.green = if g >= r + 20 && r > b { self.green.saturating_add(1) } else { 0 };
+        // The cooldown can be half drawn at first.
+        let green = g >= r + 20 && r > b;
+        self.between = if green { 0 } else { self.between.saturating_add(1) };
+        self.green = if green { self.green.saturating_add(1) } else if self.between <= 3 { self.green } else { 0 };
         None
     }
 }

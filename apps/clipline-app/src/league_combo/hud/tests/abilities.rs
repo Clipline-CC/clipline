@@ -1426,6 +1426,8 @@ fn teemo_w_counts_under_its_shine() {
     // A tap while it cools down does nothing.
     assert_eq!(run(&[0.4, 0.9, 2.2], &[(30, &ready), (60, &shining), (8, &flash), (40, &ready), (40, &shining)]), 2);
     assert_eq!(run(&[0.4], &[(30, &ready), (40, &stunned), (40, &ready)]), 0);
+    // Half drawn, it is neither green nor blue.
+    assert_eq!(run(&[0.4], &[(30, &ready), (2, &icon(1, [49, 88, 81], 0)), (40, &shining)]), 1);
 }
 
 #[test]
