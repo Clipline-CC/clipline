@@ -176,6 +176,14 @@ fn a_cast_at_the_edge_of_an_unreadable_block_is_not_burned_in_twice() {
     keep_saved(&mut blocks, &[1], &old);
     assert_eq!(blocks[&1].casts, [press(Q, 13.25)]);
 
+    // Tapping again before the cast shows doesn't make it two.
+    let keys = [press(Q, 11.7), press(Q, 11.92)];
+    let mut old = Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();
+    old.save(1, &Analysis { calibrated: true, casts: vec![press(Q, 12.05)] }).unwrap();
+    let mut blocks = ComboBlocks::from([(0, Analysis { calibrated: true, casts: vec![press(Q, 11.95)] })]);
+    keep_saved(&mut blocks, &[1], &old);
+    assert!(blocks[&1].casts.is_empty());
+
     // Two quick presses are two casts, even beside the edge.
     let keys = [press(Q, 11.7), press(Q, 11.95)];
     let mut old = Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();

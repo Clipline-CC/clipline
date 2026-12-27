@@ -186,12 +186,9 @@ fn keep_saved(fresh: &mut ComboBlocks, unreadable: &[u32], saved: &Snapshot<'_>)
     for &b in unreadable {
         let Some(mut old) = saved.get(b) else { continue };
         // The new version can place a cast on the other side of the edge. It's in already then,
-        // unless a second press explains the other one.
-        let same = |a: &LeagueInput, b: &LeagueInput| {
-            let (first, last) = (a.t_s.min(b.t_s), a.t_s.max(b.t_s));
-            a.binding == b.binding && last - first < 0.25
-                && saved.inputs.iter().filter(|i| i.binding == a.binding && (first - 0.5..=last).contains(&i.t_s)).count() < 2
-        };
+        // unless a second press came between the two.
+        let press = |c: &LeagueInput| saved.inputs.iter().rposition(|i| i.binding == c.binding && i.t_s <= c.t_s);
+        let same = |a: &LeagueInput, b: &LeagueInput| a.binding == b.binding && (a.t_s - b.t_s).abs() < 0.25 && press(a) == press(b);
         old.casts.retain(|c| !fresh.range(b.saturating_sub(1)..=b + 1).flat_map(|(_, a)| &a.casts).any(|n| same(n, c)));
         kept.insert(b, old);
     }
