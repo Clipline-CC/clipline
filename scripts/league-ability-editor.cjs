@@ -18,6 +18,7 @@ function editor(source, cards) {
     Windup: ["Windup", "Allow up to 1.25 seconds for a fresh cooldown. Count the cast when the spell fires, like Ezreal R."],
     Duration: ["Duration", "The gold border appears when the effect starts. Ignore expiry, like Braum E."],
     DarkActivation: ["Dark activation", "The icon goes dark with a gold border on every cast. Cooldown may start much later, like Ahri W and R."],
+    Rearm: ["Locked second cast", "The icon turns gray for a moment and flashes white before a second cast. The cooldown starts with that second cast or when the spell ends, like Anivia Q."],
     Recast: ["Recast · 5s", "Gold border, then a second press and cooldown before the five-second window ends."],
     Recast3: ["Recast · 3s", "Same gold border sequence with a three-second window."],
     TimerRecast: ["Projectile recast", "A brief timer marks launch. Count a second press only when cooldown starts before automatic expiry, like Vel'Koz Q."],

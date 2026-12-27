@@ -27,6 +27,7 @@ mod rules;
 mod charge;
 mod mark;
 mod akshan;
+mod rearm;
 mod recast;
 mod flash;
 pub(crate) use rules::Profile;
@@ -290,10 +291,22 @@ pub(crate) struct Analysis { pub calibrated: bool, pub casts: Vec<LeagueInput> }
 const SPELL_FLOOR: u8 = 55;
 
 #[derive(Clone, Copy, Default)]
-struct Signal { clear: u8, last: u8, partial: bool, pending: Option<(u8, u8)>, held: u8 }
+struct Signal { clear: u8, last: u8, onset: Option<Onset>, held: u8 }
+
+/// The newest and the previous unused press of a key.
+type Taps<'a> = [Option<&'a LeagueInput>; 2];
+
+/// The newest press that is `age` old. One right before an icon changes didn't cause it.
+fn tap_within<'a>(taps: Taps<'a>, now: f64, age: std::ops::RangeInclusive<f64>) -> Option<&'a LeagueInput> {
+    taps.into_iter().flatten().find(|p| age.contains(&(now - p.t_s)))
+}
 
 /// Longest wait for a rising score to settle.
-const ONSET_FRAMES: u8 = 5;
+const ONSET_FRAMES: u8 = 12;
+
+/// A rising score that may turn out to be a cooldown.
+#[derive(Clone, Copy)]
+struct Onset { frames: u8, full: u8, best: u8, lowest: u8 }
 
 impl Signal {
     fn edge(&mut self, slot: usize, score: u8) -> bool { self.edge_after(slot, score, 6) }
@@ -301,28 +314,38 @@ impl Signal {
         // Compression can hold a real cooldown at 60.
         let (floor, peak) = if slot < 4 { (SPELL_FLOOR, 58) } else { (36, 36) };
         let jump = score.saturating_sub(std::mem::replace(&mut self.last, score));
-        // The first cooldown frame can be half drawn. Keep the clear run for
-        // that one frame. A slow rise is an effect, not a cooldown.
-        self.partial = (36..floor).contains(&score) && jump >= 36 && !self.partial;
-        if score < floor {
-            self.clear = if score < 36 { self.clear.saturating_add(1) } else if self.partial { self.clear } else { 0 };
+        let prior = self.onset.take();
+        if score < 36 {
+            self.clear = self.clear.saturating_add(1);
             // A summoner timer can flicker for one frame before settling.
             // Keep the preceding clear run until a second frame confirms it.
-            if matches!(slot, 4 | 5) && self.pending.is_some() { self.clear = clear_frames; }
-            self.pending = None;
+            if matches!(slot, 4 | 5) && prior.is_some() { self.clear = clear_frames; }
             return false;
         }
-        let prior = self.pending.take();
-        if self.clear >= clear_frames { self.pending = Some((score, 1)); }
-        self.clear = 0;
-        let Some((best, frames)) = prior else { return false };
-        if best.max(score) >= peak { self.held = frames; return true; }
-        // A cooldown can fade in over a pale icon for a few frames.
-        if frames + 1 < ONSET_FRAMES { self.pending = Some((best.max(score), frames + 1)); }
+        let clear = std::mem::take(&mut self.clear) >= clear_frames;
+        // The first cooldown frames can be half drawn or fade in over a pale
+        // icon. A slow rise is a refill or an effect, not a cooldown.
+        // Preserve the ready run through one weak, half-drawn frame. An
+        // intermediate score alone must not confirm a cast.
+        if clear && score < floor.min(40) && jump >= 36 { self.clear = clear_frames; return false; }
+        let sudden = score >= 40 && jump >= 36;
+        let Some(start) = prior.or_else(|| (clear && (score >= floor || sudden))
+            .then_some(Onset { frames: 0, full: 0, best: 0, lowest: score })) else { return false };
+        let onset = Onset {
+            frames: start.frames + 1,
+            full: start.full + u8::from(score >= floor),
+            best: start.best.max(score),
+            lowest: start.lowest.min(score),
+        };
+        if (onset.full >= 2 && onset.best >= peak) || (onset.frames >= 6 && onset.lowest > 45) {
+            self.held = onset.frames - 1;
+            return true;
+        }
+        if onset.frames < ONSET_FRAMES { self.onset = Some(onset); }
         false
     }
     /// True on the first frame of a possible cooldown.
-    fn begins(&self) -> bool { matches!(self.pending, Some((_, 1))) }
+    fn begins(&self) -> bool { self.onset.is_some_and(|o| o.frames == 1) }
 }
 
 #[derive(Default)]
@@ -493,11 +516,14 @@ pub(crate) struct Detector<'a> {
     recasts: [recast::Stage; 4],
     mark: mark::MarkDash<'a>,
     akshan: akshan::Akshan<'a>,
+    rearm: [rearm::Rearm<'a>; 4],
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
     /// The newest press when a possible cooldown first showed.
     onset_input: [Option<&'a LeagueInput>; SLOTS],
     latest: [Option<&'a LeagueInput>; SLOTS],
+    /// The press before `latest`, if nothing claimed it.
+    previous: [Option<&'a LeagueInput>; SLOTS],
     used: [bool; SLOTS],
     /// Press and cast times of the last D and F, including those outside the block.
     summoners: [Option<(f64, f64)>; 2],
@@ -510,8 +536,8 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), last_release_edge: [None; 4],
-            flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), rearm: Default::default(), last_release_edge: [None; 4],
+            flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
         }
     }
 
@@ -611,8 +637,12 @@ impl<'a> Detector<'a> {
             } else if matches!(rule, Rule::Boomerang | Rule::Camouflage | Rule::Swing) {
                 let Some(cast) = self.akshan.observe(l, rgb, i, score, frame_time, self.latest[i]) else { continue };
                 Some(cast)
+            } else if rule == Rule::Rearm {
+                let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, self.taps(i));
+                if let Some((press, _)) = cast { self.claim(i, press); }
+                cast
             } else { None };
-            if mark.is_none() && rule.confirm_frames() > 0 {
+            if mark.is_none() && rule != Rule::Rearm && rule.confirm_frames() > 0 {
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {
@@ -650,8 +680,13 @@ impl<'a> Detector<'a> {
                 (inp, a, p)
             } else {
                 let activated = if rule == Rule::Transformation { swap } else { self.t.signals[i].edge(i, score) };
-                if self.t.signals[i].begins() { self.onset_input[i] = self.latest[i]; }
+                if self.t.signals[i].begins() {
+                    // Anivia Q also ends by itself. A press just before that was too late.
+                    self.onset_input[i] = if rule == Rule::Rearm { tap_within(self.taps(i), frame_time, 0.05..=0.5) } else { self.latest[i] };
+                }
                 if !activated { continue; }
+                // A steady cooldown settles the press. A flash after it isn't another cast.
+                if let Some(rearm) = self.rearm.get_mut(i) { rearm.cast = None; }
                 let candidate = if resuming {
                     let frozen = self.flash_input[i].take();
                     if self.latest[i] == frozen { self.latest[i] = None; }
@@ -660,6 +695,7 @@ impl<'a> Detector<'a> {
                     // Taps during confirmation neither caused this cooldown nor
                     // count as another cast when the same timer reappears.
                     self.latest[i] = None;
+                    self.previous[i] = None;
                     self.onset_input[i].take()
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
@@ -704,8 +740,16 @@ impl<'a> Detector<'a> {
         while let Some((input, rest)) = self.inputs.split_first() {
             if input.t_s > until { break; }
             self.inputs = rest;
-            if let Some(i) = slot(input.action) { self.latest[i] = Some(input); }
+            if let Some(i) = slot(input.action) { self.previous[i] = self.latest[i].replace(input); }
         }
+    }
+
+    fn taps(&self, i: usize) -> Taps<'a> { [self.latest[i], self.previous[i]] }
+
+    /// Uses up a press and any before it.
+    fn claim(&mut self, i: usize, press: &LeagueInput) {
+        self.latest[i].take_if(|p| *p == press);
+        self.previous[i] = None;
     }
 
     pub fn finish(mut self) -> Analysis {
@@ -765,19 +809,37 @@ mod tests {
         assert!(run_scores(Profile::default(), 0, &[press(0.2, R)], &[(3, 16, 17)]).is_empty());
         let mut sig = Signal::default();
         for s in [0, 0, 0, 0, 0, 0, 23, 28, 33, 43, 44, 56, 70, 70] { assert!(!sig.edge(2, s)); }
+        // A weak spell frame is a full timer for summoners and items.
+        for slot in 4..SLOTS {
+            for score in 36..40 {
+                let mut timer = Signal::default();
+                assert!([0, 0, 0, 0, 0, 0, score].into_iter().all(|s| !timer.edge(slot, s)));
+                assert!(timer.begins());
+                assert!(timer.edge(slot, score));
+                assert!(!timer.edge(slot, 0));
+            }
+        }
         // The first cooldown frame can be half drawn. One such frame is not a slow rise.
         let mut half_drawn = Signal::default();
         assert!([0, 0, 0, 0, 0, 0, 44, 60].into_iter().all(|s| !half_drawn.edge(0, s)));
         assert!(half_drawn.edge(0, 60));
+        for first in 36..44 {
+            let mut weak = Signal::default();
+            assert!([0, 0, 0, 0, 0, 0, first, 80].into_iter().all(|s| !weak.edge(0, s)));
+            assert!(weak.edge(0, 80));
+        }
         // Amumu W fades in over a pale icon.
         let mut fading = Signal::default();
         assert!([0, 0, 0, 0, 0, 0, 57, 57, 56].into_iter().all(|s| !fading.edge(0, s)));
         assert!(fading.edge(0, 66));
-        // Five frames below the peak are something else.
+        // Anivia's effects keep a new cooldown faint for up to 0.2s.
         let mut faint = Signal::default();
-        for s in [0, 0, 0, 0, 0, 0, 56, 56, 56, 56, 56, 70] { assert!(!faint.edge(0, s)); }
-        let mut rising = Signal::default();
-        for s in [0, 0, 0, 0, 0, 0, 48, 50, 66, 66] { assert!(!rising.edge(0, s)); }
+        assert!([0, 0, 0, 0, 0, 0, 48, 48, 47, 48, 48].into_iter().all(|s| !faint.edge(0, s)));
+        assert!(faint.edge(0, 48));
+        assert!([48, 63, 70, 70].into_iter().all(|s| !faint.edge(0, s)));
+        // A jump that stays below that is an effect, even if blue follows later.
+        let mut effect = Signal::default();
+        for s in [[0; 12], [44; 12]].concat().into_iter().chain([70, 70]) { assert!(!effect.edge(0, s)); }
         assert_eq!(run_scores(Profile::default(), 1, &[press(11.95, F)], &[(5, 60, 80)]), [press(12.0, F)]);
         assert!(run_scores(Profile::default(), 1, &[press(11.95, F)], &[(5, 59, 80)]).is_empty());
         let item = Item { slot: 3, id: 3157 };
