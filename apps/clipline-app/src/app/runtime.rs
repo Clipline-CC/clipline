@@ -618,8 +618,9 @@ impl RuntimeState {
                 storage_over_quota,
                 ..
             } => {
-                // A saved replay is proof enough, whatever happens to the rest.
-                Self::forget_failed_starts(inner);
+                // A saved replay is proof enough, whatever happens to the rest. It can come from
+                // an older recorder, so it says nothing about a session the user stopped.
+                (inner.failed_starts, inner.forgiven_starts) = (0, None);
                 inner.last_storage_status = Some(StorageDiagnosticStatus {
                     total_bytes: *storage_total_bytes,
                     quota_bytes: *storage_quota_bytes,
@@ -1504,6 +1505,15 @@ mod tests {
         RuntimeState::prepare_manual_session_stop(&mut state.0.lock().unwrap()).unwrap();
         assert_eq!(retry_mode(), service::RecordingMode::ReplaysOnly);
         start_again(&state);
+        assert_eq!(retry_mode(), service::RecordingMode::ReplaysOnly);
+        // A replay from an earlier recorder can still finish saving.
+        start_again(&state);
+        let generation = state.0.lock().unwrap().recording_generation;
+        assert!(state.observe_runtime_event(generation - 1, &Event::Saved {
+            path: "replay.mp4".into(), seconds: 5.0, recording_start_unix: None, recording_end_unix: None,
+            markers: 0, full_session: false, storage_total_bytes: 0, storage_quota_bytes: None,
+            storage_over_quota: false, game_process: None,
+        }));
         assert_eq!(retry_mode(), service::RecordingMode::ReplaysOnly);
         // Asking for a session again, or a new game, forgets that.
         RuntimeState::forget_failed_starts(&mut state.0.lock().unwrap());
