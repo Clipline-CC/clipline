@@ -1427,3 +1427,13 @@ fn syndra_w_that_failed_before_a_flash_is_not_the_pickup() {
     let casts = run_phases(Profile::champion("Syndra"), 0, &[press(0.4, W), press(0.55, F), press(0.8, W)], &[(39, &ready), (15, &flashed), (60, &held)]).casts;
     assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [F, W], "{casts:?}");
 }
+
+#[test]
+fn teemo_w_counts_under_its_shine() {
+    let (ready, shining) = (icon(1, [78, 124, 53], 0), icon(1, [46, 89, 111], 0));
+    let (stunned, flash) = (icon(1, [36, 52, 28], 0), icon(1, [215, 225, 210], 0));
+    let run = |keys: &[f64], phases: &[(usize, &[u8])]| run_phases(Profile::champion("Teemo"), 0, &keys.iter().map(|&t| press(t, W)).collect::<Vec<_>>(), phases).casts.len();
+    // A tap while it cools down does nothing.
+    assert_eq!(run(&[0.4, 0.9, 2.2], &[(30, &ready), (60, &shining), (8, &flash), (40, &ready), (40, &shining)]), 2);
+    assert_eq!(run(&[0.4], &[(30, &ready), (40, &stunned), (40, &ready)]), 0);
+}

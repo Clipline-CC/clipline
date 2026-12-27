@@ -1,0 +1,32 @@
+//! Teemo W. A shine covers the icon while he runs, which weakens the blue of the cooldown
+//! too much for the normal detector. The green icon still turns clearly blue.
+use super::{Layout, Taps, FPS};
+use clipline_events::LeagueInput;
+
+/// Frames each color must stay.
+pub(super) const HELD: u8 = (FPS / 10) as u8;
+
+#[derive(Default)]
+pub(super) struct Veil<'a> {
+    green: u8,
+    blue: u8,
+    cast: Option<(&'a LeagueInput, f64)>,
+}
+
+impl<'a> Veil<'a> {
+    /// Returns a confirmed cast and its time. `now` is the time of this frame.
+    pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, now: f64, taps: Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
+        let ([r, g, b], _, _) = l.icon_color(rgb, i);
+        if b >= r + 45 {
+            if self.blue == 0 {
+                self.cast = super::tap_within(taps, now, 0.03..=0.35).filter(|_| self.green >= HELD).map(|p| (p, now));
+            }
+            self.green = 0;
+            self.blue = self.blue.saturating_add(1);
+            return self.cast.take_if(|_| self.blue >= HELD);
+        }
+        self.blue = 0;
+        self.green = if g >= r + 20 && r > b { self.green.saturating_add(1) } else { 0 };
+        None
+    }
+}

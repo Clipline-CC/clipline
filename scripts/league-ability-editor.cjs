@@ -30,6 +30,7 @@ function editor(source, cards) {
     Ferocity: ["Ferocity", "Q, W and E turn gold together with four stacks and back with the next spell, which shows no cooldown. Use it on W and E. Rengar."],
     Reset: ["Reset", "Other spells reset this one with a bright burst. A cast right after it stays hidden until the burst fades. Ryze Q."],
     Pull: ["Quick pull", "Like Default, but the second cast can come during the short white flash that shows the first one hit. Swain E."],
+    Veil: ["Shining cooldown", "A shine weakens the blue of the cooldown, so watch for the green icon turning blue. Teemo W."],
     Blink: ["White flash", "The first cast only flashes the icon white. The cooldown starts with the second cast or when the spell ends. Lux E and Quinn R."],
     Mist: ["Mist", "A gold border with a short lock, then a second cast that dims the icon until the effect ends. Gwen W."],
     Burst: ["Burst", "A bright yellow burst covers the icon on every cast, including repeated ones, like Gwen R."],

@@ -41,6 +41,7 @@ mod drop;
 mod lock;
 mod tint;
 mod toggle;
+mod veil;
 mod rappel;
 mod recast;
 mod flash;
@@ -601,6 +602,7 @@ pub(crate) struct Detector<'a> {
     burst: [bool; 4],
     /// The last frame Swain E's icon was white.
     white: [usize; 4],
+    veil: veil::Veil<'a>,
     /// When a burst last showed that something reset the spell.
     reset: [Option<f64>; 4],
     /// A gold border, the press that opened it and when it was last seen to open.
@@ -631,7 +633,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], white: [0; 4], reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], white: [0; 4], veil: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -810,6 +812,9 @@ impl<'a> Detector<'a> {
             } else if matches!(rule, Rule::Boomerang | Rule::Camouflage | Rule::Swing) {
                 let Some(cast) = self.akshan.observe(l, rgb, i, score, frame_time, self.latest[i]) else { continue };
                 Some(cast)
+            } else if rule == Rule::Veil {
+                let Some(cast) = self.veil.observe(l, rgb, i, frame_time, self.taps(i)) else { continue };
+                Some(cast)
             } else if rule == Rule::WeaponSwap {
                 // The orb also changes by itself when a weapon runs out.
                 let Some(cast) = weapon.and_then(|at| Some((tap_within(self.taps(i), at, 0.03..=self.weapons.swap_wait(at))?, at))) else { continue };
@@ -861,7 +866,7 @@ impl<'a> Detector<'a> {
                 }
                 cast
             } else { None };
-            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Storm) = (mark, rule) { self.claim(i, press); }
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Veil | Rule::Storm) = (mark, rule) { self.claim(i, press); }
             if mark.is_some() && matches!(rule, Rule::Charges | Rule::Drop) {
                 // The lock is blue too. A tap during it isn't another cast.
                 self.t.signals[i].edge(i, score);
