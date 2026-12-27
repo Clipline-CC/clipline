@@ -1,6 +1,6 @@
 # Singed
 
-Fixed. Found 67 of 68 casts in one recording, 43 before. No phantoms.
+Fixed. Found all 68 casts in one recording, 43 before. No phantoms.
 
 Recording: `Videos\Clipline\2026-12-26 15-23\session_1798327433.mp4`, level 18.
 
@@ -12,7 +12,7 @@ Recording: `Videos\Clipline\2026-12-26 15-23\session_1798327433.mp4`, level 18.
 | E | Blue 0.65s to 0.9s after the press. It uses the `Windup` rule. |
 | R | Blue about 0.1s after the press. |
 
-- One E was missed. He walked for 1.55s before it went off, and Combo waits 1.25s.
+- He walked for 1.55s before one E went off. Combo waits up to 2s when no newer press explains the cast.
 
 ## Not tested
 

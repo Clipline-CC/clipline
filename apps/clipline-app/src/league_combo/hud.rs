@@ -507,7 +507,8 @@ impl Form {
             let [x, y] = self.previous[i];
             let delta = (color[0] - x).abs() + (color[1] - y).abs();
             swaps.stable += usize::from(self.changed[i] && delta < 12);
-            self.changed[i] = self.stable[i] && delta >= 55;
+            // Heimerdinger W changes by 53.
+            self.changed[i] = self.stable[i] && delta >= 48;
             self.stable[i] = delta < 12;
             self.previous[i] = color;
         }
@@ -894,7 +895,10 @@ impl<'a> Detector<'a> {
                 let Some(cast) = weapon.and_then(|at| Some((tap_within(self.taps(i), at, 0.03..=self.weapons.swap_wait(at))?, at))) else { continue };
                 Some(cast)
             } else if rule == Rule::WeaponShot {
-                self.weapons.onslaught(l, rgb, score, frame_time, self.taps(i))
+                let swaps = self.taps(1);
+                let ran_out = weapon.filter(|&at| tap_within(swaps, at, 0.03..=self.weapons.swap_wait(at)).is_none());
+                let attack = self.weapons.onslaught(l, rgb, score, frame_time, self.taps(i));
+                attack.or_else(|| self.weapons.last_shot(ran_out))
             } else if rule.dims() {
                 if self.channel.active(i) { self.t.signals[i] = Signal::default(); }
                 // A press that Gwen W's border counted isn't the channel's too.
@@ -981,7 +985,7 @@ impl<'a> Detector<'a> {
                 let cast = spell.confirm_delay(i, rule, time, &mut self.latest[i], onset, confirmed);
                 let start = spell.pressed;
                 self.result.casts.extend(cast.map(|mut cast| {
-                    if rule.starts_on_press(cast.t_s - start) {
+                    if rule.starts_on_press(cast.t_s - start, None) {
                         cast.t_s = before_later(&self.started[4..], start, cast.t_s);
                     }
                     cast
@@ -1023,6 +1027,8 @@ impl<'a> Detector<'a> {
                     let ready = (frame_time - self.ready_since[i.min(3)] + 1.0 / FPS as f64).min(rule.lookback(i));
                     // A press can wait for the end of the last cooldown.
                     let waited = (ready + 0.3).min(rule.lookback(i));
+                    // A press as old as the spell usually takes beats mashing and failed ones.
+                    let usual = self.profile.usual(i).and_then(|usual| tap_within(self.taps(i), frame_time, usual - 0.05..=(usual + 0.1).min(waited)));
                     // Anivia Q also ends by itself. A press just before that was too late.
                     self.onset_input[i] = if rule.rearms() { tap_within(self.taps(i), frame_time, 0.05..=0.5) }
                         // The first blue frames were held back.
@@ -1030,15 +1036,15 @@ impl<'a> Detector<'a> {
                         else if rule == Rule::Rappel && i == 2 && self.rappel.lands(frame_time) || rule == Rule::Cards && self.cards.locked { None }
                         // Tapping again during a long cast or behind a burst changes nothing.
                         else if matches!(rule, Rule::SlowDuration | Rule::UntargetedWindup) {
-                            oldest_within(self.taps(i), frame_time, 0.06..=ready)
+                            usual.or(oldest_within(self.taps(i), frame_time, 0.06..=ready))
                                 .or(oldest_within(self.taps(i), frame_time, 0.06..=waited)).or(self.latest[i])
                         }
                         // These need a target, so an older tap can have failed out of range. They take 0.5s
                         // or more, or a bit less if Flash cuts them short, so a newer one did nothing.
                         else if rule == Rule::Windup {
-                            tap_within(self.taps(i), frame_time, 0.45..=ready)
-                                .or(oldest_within(self.taps(i), frame_time, 0.06..=ready))
-                                .or(oldest_within(self.taps(i), frame_time, 0.06..=waited)).or(self.latest[i])
+                            usual.or(tap_within(self.taps(i), frame_time, 0.45..=ready.min(rules::WINDUP)))
+                                .or(oldest_within(self.taps(i), frame_time, 0.06..=ready.min(rules::WINDUP)))
+                                .or(oldest_within(self.taps(i), frame_time, 0.06..=waited.min(rules::WINDUP))).or(self.latest[i])
                         }
                         // A border that ends by itself can follow a tap that came too late. Nocturne's
                         // second R shows at once.
@@ -1139,7 +1145,7 @@ impl<'a> Detector<'a> {
             // also be used during a long cast time, such as W during Darius Q.
             // Lux's second E waits for the orb to land.
             let landed = rule == Rule::Blink && mark.is_none() && time - input.t_s > 0.2;
-            let time = if i < 4 && !landed && rule.starts_on_press(time - input.t_s) {
+            let time = if i < 4 && !landed && rule.starts_on_press(time - input.t_s, self.profile.usual(i)) {
                 before_later(&self.started[if matches!(rule, Rule::Windup | Rule::UntargetedWindup) { 0 } else { 4 }..], input.t_s, time)
             } else { time };
             if let Some(started) = self.started.get_mut(i) { *started = Some((input.t_s, time)); }
@@ -1154,6 +1160,14 @@ impl<'a> Detector<'a> {
                 for j in (0..3).filter(|&j| self.counted[j].abs_diff(self.began[3]) <= 1) {
                     let Some((_, cast)) = self.started[j] else { continue };
                     self.result.casts.retain(|c| slot(c.action) != Some(j) || c.t_s != cast);
+                }
+            }
+            // Flash takes a frame or two to confirm, so a spell it followed can already be in.
+            if matches!(i, 4 | 5) {
+                for (j, &(pressed, cast)) in self.started[..4].iter().enumerate().filter_map(|(j, s)| Some((j, s.as_ref()?))) {
+                    if pressed >= input.t_s || cast <= time || !self.profile.rule(j).starts_on_press(cast - pressed, self.profile.usual(j)) { continue; }
+                    let earlier = time - 1.0 / FPS as f64;
+                    if let Some(c) = self.result.casts.iter_mut().rfind(|c| slot(c.action) == Some(j) && c.t_s == cast) { c.t_s = earlier; }
                 }
             }
             // Channel confirms late, so a long cast this one followed can already be in.

@@ -23,6 +23,9 @@ pub(super) struct Weapons<'a> {
     attacking: bool,
     /// Last frame Q was dim for Severum.
     attacked: f64,
+    /// A press that dimmed Q and hasn't shown a cooldown yet.
+    shot: Option<(&'a LeagueInput, f64)>,
+    lit: bool,
 }
 
 fn distance(a: [i32; 2], b: [i32; 2]) -> i32 { (a[0] - b[0]).abs() + (a[1] - b[1]).abs() }
@@ -54,6 +57,11 @@ impl<'a> Weapons<'a> {
     pub(super) fn onslaught(&mut self, l: Layout, rgb: &[u8], score: u8, now: f64, taps: super::Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
         let light = l.icon_color(rgb, 0).0.iter().sum::<i32>();
         let severum = self.held.is_some_and(|c| distance(c, SEVERUM) < 16);
+        if light >= 270 || score >= 36 && self.changed.is_none() {
+            (self.shot, self.lit) = (None, light >= 270);
+        } else if light < 230 && std::mem::take(&mut self.lit) && !severum {
+            self.shot = super::tap_within(taps, now, 0.04..=0.35).map(|p| (p, now));
+        }
         if light >= 270 {
             (self.ready, self.dim, self.attacking) = (self.ready.saturating_add(1), 0, false);
         } else if severum && light < 230 && score < 20 {
@@ -65,6 +73,13 @@ impl<'a> Weapons<'a> {
             }
         } else if self.dim < ONSLAUGHT { (self.dim, self.press) = (0, None); }
         None
+    }
+
+    /// A Q that used the last ammo. The weapon is gone before its cooldown shows.
+    /// `ran_out` is when the weapon changed without W.
+    pub(super) fn last_shot(&mut self, ran_out: Option<f64>) -> Option<(&'a LeagueInput, f64)> {
+        let at = ran_out?;
+        self.shot.take().filter(|&(_, dimmed)| at > dimmed && at - dimmed <= 0.6)
     }
 }
 
