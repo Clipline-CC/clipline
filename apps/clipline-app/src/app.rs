@@ -71,7 +71,7 @@ pub(crate) use runtime_types::discovered_steam_game;
 pub(crate) use league_gate::{automatic_start_allowed, league_gate_allows, league_gate_applies, spawn_gate_lookup};
 #[cfg(test)]
 pub(crate) use league_gate::same_game_window;
-pub(crate) use runtime::{CLOUD_SETTINGS_SAVE_LOCK, RuntimeInner, RuntimeState};
+pub(crate) use runtime::{CLOUD_SETTINGS_SAVE_LOCK, FailedStart, RuntimeInner, RuntimeState};
 pub(crate) use commands::{AudioDeviceLists, autostart_should_mutate_for_current_build, parse_quota_gb, probe_encoders, saved_autostart_preference_for_current_build, set_autostart};
 #[cfg(feature = "tauri-shell")]
 pub(crate) use commands::is_standalone_install;
