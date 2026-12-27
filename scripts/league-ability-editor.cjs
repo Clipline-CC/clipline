@@ -14,17 +14,38 @@ function editor(source, cards) {
     "": ["Unreviewed", "Uses Standard until you choose a rule."],
     Standard: ["Standard", "A blue cooldown starts on each cast, including repeated casts like Riven Q."],
     Buffered: ["Buffered", "Allow up to 0.85 seconds from the press to a fresh cooldown, like Tahm Kench Q after W."],
-    Queued: ["Queued", "Allow up to 0.85 seconds like Buffered, but keep a direct cast ahead of a later Flash, like Akali Q."],
-    Windup: ["Windup", "Allow up to 1.25 seconds for a fresh cooldown. Count the cast when the spell fires, like Ezreal R."],
+    Queued: ["Queued", "Allow up to 1.25 seconds, and keep a direct cast ahead of a later Flash, like Akali Q."],
+    Windup: ["Windup", "Allow up to 1.25 seconds for a fresh cooldown. Count the cast when the spell fires. For spells that need a target or can walk into range first, like Garen R."],
+    UntargetedWindup: ["Untargeted windup", "Like Windup, for spells that need no target. They rarely fail once they are ready, so pressing again while one winds up changes nothing. Ezreal R and Sejuani W."],
     Duration: ["Duration", "The gold border appears when the effect starts. Ignore expiry, like Braum E."],
+    SlowDuration: ["Slow duration", "Like Duration, but the gold border comes up to 1.25 seconds after the press. Senna E."],
     DarkActivation: ["Dark activation", "The icon goes dark with a gold border on every cast. Cooldown may start much later, like Ahri W and R."],
     Rearm: ["Locked second cast", "The icon turns gray for a moment and flashes white before a second cast. The cooldown starts with that second cast or when the spell ends, like Anivia Q."],
+    SlowRearm: ["Slow locked second cast", "Like Locked second cast, but the first change comes up to 0.75 seconds after the press. Draven R."],
+    Finale: ["Ends late", "Nothing shows the cast. The cooldown starts 3.5 seconds after the press, when the spell ends. Yuumi R."],
     Channel: ["Channel", "The icon stays dim by itself while the spell is active, like Aurelion Sol Q and E. A cooldown at the end is not another cast."],
+    Burial: ["Burial", "Like Channel, and it also counts when the blue icon turns green at once. Yorick Q."],
+    Spent: ["Spent", "The icon goes dark and stays dark until the spell can be used again, with no cooldown. Shyvana R."],
     Charges: ["Charges", "Using a charge only changes the number in the icon corner, like Bard W. The last charge starts a normal cooldown."],
+    Drop: ["Fading lock", "The icon turns gray or blue at once and recovers by itself, with no cooldown. Karthus Q and E."],
+    Descent: ["Pale until it cools down", "The icon turns pale at once and gets its cooldown when the spell ends, which is not another cast. Master Yi Q and Samira R."],
+    Tint: ["Changed color", "The icon changes color by itself while the spell is active. A cooldown at the end is not another cast. Kayn E."],
+    Possess: ["Hide inside", "The icon goes gray, then shows other art while he hides in the target. Leaving early is a second cast, and leaving by himself is not. Kayn R."],
+    Ferocity: ["Ferocity", "Q, W and E turn gold together with four stacks and back with the next spell, which shows no cooldown. Use it on W and E. Rengar."],
+    Reset: ["Reset", "Other spells reset this one with a bright burst. A cast right after it stays hidden until the burst fades. Ryze Q."],
+    Pull: ["Quick pull", "Like Default, but the second cast can come during the short white flash that shows the first one hit. Swain E, Thresh Q."],
+    Veil: ["Shining cooldown", "A shine weakens the blue of the cooldown, so watch for the green icon turning blue. Also for a lock that fades at once. Teemo W, Urgot W, Yone E."],
+    Hue: ["Color swap", "The first cast turns the green icon red. The cooldown starts with the second cast or when the spell ends. Warwick E."],
+    Blink: ["White flash", "The first cast only flashes the icon white. The cooldown starts with the second cast or when the spell ends. Lux E, Quinn R, Viktor R and Vel'Koz Q."],
+    Mist: ["Mist", "A gold border with a short lock, then a second cast that dims the icon until the effect ends. Gwen W."],
+    Burst: ["Burst", "A bright yellow burst covers the icon on every cast, including repeated ones, like Gwen R."],
+    Toggle: ["Toggle", "The icon dims for a moment each time the spell is switched on or off, like Heimerdinger R. The full cooldown is not a cast."],
+    Palette: ["Palette", "The first key opens a list of three spells and the second casts one. Both count when the first key starts to cool down, like Hwei Q then E."],
+    Storm: ["Storm", "A gold border after the first cast, then a cooldown with the second cast or when the spell ends by itself. Janna Q."],
+    Cards: ["Cards", "Like Storm, and the second cast mutes the icon until an attack starts the cooldown. Twisted Fate W, Varus W, Zac Q."],
+    Rappel: ["Rappel", "The other icons and both summoner spells dim while she hangs in the air. The cooldown only starts when she lands. Elise E. Also Sion R and Taliyah R."],
     Recast: ["Recast · 5s", "Gold border, then a second press and cooldown before the five-second window ends."],
     Recast3: ["Recast · 3s", "Same gold border sequence with a three-second window."],
-    TimerRecast: ["Projectile recast", "A brief timer marks launch. Count a second press only when cooldown starts before automatic expiry, like Vel'Koz Q."],
-    HitRecast: ["Recast on hit", "Cooldown starts on launch. A gold border on hit opens a short follow-up window, like Thresh Q."],
     GlacialPath: ["Muted timer recast", "A countdown over muted blue artwork opens the second cast, like Lissandra E."],
     GreenRecast: ["Green recast", "A green icon opens a five-second window for the second cast, like Rakan E."],
     Empowered: ["Empowered", "The icon turns dim gray while the next attack is armed. Needs a visible mana bar."],
@@ -35,11 +56,11 @@ function editor(source, cards) {
     Release4: ["Release · 4s", "Use a 4-second limit for Varus Q, Pantheon Q and Poppy R. Ignore repeated flashes."],
     Release4250ms: ["Release · 4.25s", "Allow a small timing margin for late Vi Q releases. This limit is experimental."],
     Release4500ms: ["Release · 4.5s", "Use a 4.5-second limit for Zac E. A gold border is optional."],
-    AutoCharge2: ["Auto charge · 2s", "Follow the gold border until it ends, including automatic release after two seconds. Experimental for Galio W."],
+    AutoCharge2: ["Auto charge · 2s", "Follow the lock on the other spells until it ends, including automatic release after two seconds, like Galio W."],
   };
   const presets = {
-    Mega: "Mega form", LeeRecast: "Energy recast", DarkinBlade: "Three-stage Q", MarkDash: "Marked dash", Boomerang: "Returning throw", Camouflage: "Camouflage", Swing: "Hook and swing", WeaponShot: "Weapon Q", WeaponSwap: "Weapon swap", BuffDelay: "Buff delay",
-    HealDelay: "Heal delay", FadeDelay: "Fade delay", Aim: "Aimed cast", Pulse: "Reposition", Purple: "Purple icon",
+    Form: "Form change", Curtain: "Ultimate that hides the bar (Jhin, Xerath)", Mega: "Mega form", LeeRecast: "Energy recast", DarkinBlade: "Three-stage Q", MarkDash: "Marked dash", Boomerang: "Returning throw", Camouflage: "Camouflage", Swing: "Hook and swing", WeaponShot: "Weapon Q", WeaponSwap: "Weapon swap", BuffDelay: "Buff delay",
+    HealDelay: "Heal delay", FadeDelay: "Fade delay", Aim: "Aimed cast", Purple: "Purple icon",
   };
   const key = cards ? "clipline.abilityReview.v1" : "clipline.abilityDraft.v1";
   const card = (i,j) => cards?.[i*4+j-1];
@@ -207,7 +228,9 @@ function editor(source, cards) {
       if (file.size > 100000) throw Error("File too large");
       const [head, ...data] = (await file.text()).trim().split(/\r?\n/);
       if (head !== header) throw Error("Expected " + header);
-      const next = validate(data.map(s => s.split(",")));
+      // Viktor R was Pulse and Vel'Koz Q was TimerRecast before they became Blink.
+      const next = validate(data.map(s => s.replace(/^(Viktor,.*),Pulse$/, "$1,Blink")
+        .replace(/^(Vel'Koz),TimerRecast,/, "$1,Blink,").split(",")));
       if (!confirm("Replace this browser draft with the imported CSV?")) return;
       rows = next;
       save(); render();

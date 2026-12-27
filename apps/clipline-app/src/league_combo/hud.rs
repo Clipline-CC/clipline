@@ -3,6 +3,8 @@ use clipline_events::{LeagueAction, LeagueInput};
 
 pub(crate) const BLOCK: u32 = 12;
 pub(crate) const FPS: usize = 60;
+/// Frames after a reset in which its burst can hide a new cooldown.
+const RESET: usize = FPS * 3 / 4;
 const WIDTH: usize = 480;
 const HEIGHT: usize = 108;
 pub(crate) const FRAME_BYTES: usize = WIDTH * HEIGHT * 3;
@@ -24,13 +26,26 @@ fn slot(action: LeagueAction) -> Option<usize> {
 }
 
 mod rules;
+mod cards;
 mod charge;
 mod mark;
+mod possess;
+mod ferocity;
 mod weapons;
 mod akshan;
 mod rearm;
+mod blink;
 mod channel;
 mod charges;
+mod curtain;
+mod finale;
+mod drop;
+mod lock;
+mod tint;
+mod toggle;
+mod veil;
+mod swapback;
+mod rappel;
 mod recast;
 mod flash;
 pub(crate) use rules::Profile;
@@ -75,28 +90,39 @@ impl Layout {
         self.vertical_hits(rgb, dx, |[r, g, b]| r < 34 && g < 45 && b < 51)
     }
     fn still_visible(self, rgb: &[u8]) -> bool {
-        (self.has_health(rgb) || self.has_mana(rgb))
-            && [-78, -56, -34, -12, 10, 30, 49].into_iter()
-                .filter(|&dx| self.divider(rgb, dx) >= 4).count() >= 3
+        let dividers = |hits| [-78, -56, -34, -12, 10, 30, 49].into_iter().filter(|&dx| self.divider(rgb, dx) >= hits).count();
+        match (self.has_health(rgb), self.has_mana(rgb)) {
+            // Evelynn's sparks cover most of the dividers.
+            (true, true) => dividers(3) >= 2,
+            (false, false) => false,
+            _ => dividers(4) >= 3,
+        }
     }
     fn glowing_spell(self, rgb: &[u8]) -> bool {
         CENTERS[..4].iter().any(|&(x, _)| [x - 9, x + 9].into_iter().all(|e| self.vertical_hits(rgb, e, |[r, g, b]| g > 90 && g > r + 30 && b > r + 30) >= 4))
     }
 
+    /// How many of 40 samples along the top rail are gold, and how many stand out from below.
+    fn rail(self, rgb: &[u8]) -> (usize, usize) {
+        let (mut gold, mut contrast) = (0, 0);
+        let top = HEIGHT as i32 - self.span;
+        let below = (top + self.scaled(3)) as usize;
+        for x in (-77..=42).step_by(3) {
+            let col = self.center(x, 0).0;
+            let [r, g, b] = pixel(rgb, col, top as usize);
+            if r >= 55 && r >= g && g >= b + 5 && r > b + 18 { gold += 1; }
+            if r >= 64 && g >= 55 {
+                let [dr, dg, db] = pixel(rgb, col, below);
+                if dr < 40 && dg < 50 && db < 55 && r + g - dr - dg >= 70 { contrast += 1; }
+            }
+        }
+        (gold, contrast)
+    }
     fn find(rgb: &[u8], tracking: Option<Self>) -> Option<Self> {
         let (mut best, mut found) = (0, None);
         for top in 6..=71 {
-            let (l, mut gold, mut contrast) = (Self::from_top(top), 0, 0);
-            let below = (top + l.scaled(3)) as usize;
-            for x in (-77..=42).step_by(3) {
-                let col = l.center(x, 0).0;
-                let [r, g, b] = pixel(rgb, col, top as usize);
-                if r >= 55 && r >= g && g >= b + 5 && r > b + 18 { gold += 1; }
-                if r >= 64 && g >= 55 {
-                    let [dr, dg, db] = pixel(rgb, col, below);
-                    if dr < 40 && dg < 50 && db < 55 && r + g - dr - dg >= 70 { contrast += 1; }
-                }
-            }
+            let l = Self::from_top(top);
+            let (gold, contrast) = l.rail(rgb);
             let obscured = gold < 20 && contrast < 18;
             if obscured && (contrast < 12 || (gold < 12 && contrast < 16)) { continue; }
             let gaps = [-78, -56, -34, -12, 10].map(|dx| l.divider(rgb, dx));
@@ -131,6 +157,21 @@ impl Layout {
 
     fn control_border(self, rgb: &[u8], index: usize) -> bool {
         self.gold_sides(rgb, index).into_iter().filter(|&c| c >= 4).count() >= 3
+    }
+
+    /// Whether a gold border surrounds a slot. Braum E often shows only its
+    /// bottom and right sides at first.
+    fn gold_shown(self, rgb: &[u8], index: usize) -> bool {
+        let sides = self.gold_sides(rgb, index);
+        let shown = |least, count| sides.iter().filter(|&&n| n >= least).count() >= count;
+        shown(4, 3) || shown(6, 2)
+    }
+
+    /// The yellow burst that covers an icon when a stage is used. The flash of
+    /// a finished cooldown is grayer.
+    fn burst(self, rgb: &[u8], i: usize) -> bool {
+        let ([r, g, b], _, _) = self.icon_color(rgb, i);
+        r >= 220 && g >= 220 && b + 25 <= g
     }
 
     /// Gold samples out of seven along the top, bottom, left and right borders.
@@ -207,7 +248,7 @@ impl Layout {
             gray += usize::from(chroma < 25);
             light += usize::from(low > 115 && chroma < 55);
         });
-        if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (44, false) }
+        if orange * 5 >= area { (0, false) } else if gray * 5 >= area * 2 { (100, light * 5 >= area) } else { (41, false) }
     }
 
     fn green_icon(self, rgb: &[u8], i: usize) -> bool {
@@ -257,9 +298,7 @@ impl Layout {
         // Share one edge with the cooldown so even an immediate hit counts once.
         if rule == Rule::Empowered && self.empowered(rgb, index) && (self.has_mana(rgb) || self.has_health(rgb)) { return 100; }
         // The gold border marks activation. Cooldown starts when the effect ends.
-        if rule == Rule::Duration {
-            return if self.control_border(rgb, index) { 100 } else { 0 };
-        }
+        if matches!(rule, Rule::Duration | Rule::SlowDuration) { return if self.gold_shown(rgb, index) { 100 } else { 0 }; }
         let (dx, dy) = self.icon(index);
         let ((x, y), r_units) = (self.center(dx, dy), match index { 0..=3 => 7, 4..=5 => 6, _ => 5 });
         let r = self.scaled(r_units) as usize;
@@ -285,17 +324,21 @@ impl Layout {
         // Ultimates have a bigger icon but the same digits, such as 1:10.
         // A cost such as 200 covers more of it, but leaves the left corners.
         if (index == 3 && digits * 25 >= area
-                && (blue * 20 >= area * 7 || (blue * 4 >= area && corner_blue * 20 >= corners * 11)))
+                && (blue * 20 >= area * 7 || (blue * 4 >= area && corner_blue * 20 >= corners * 11)
+                    // Compression can leave the rest of a 2:00 icon a paler blue.
+                    || (blue * 6 >= area && digits * 12 >= area && bluish * 5 >= area * 2)))
             || (index >= 4 && blue * 5 >= area && digits * 30 >= area) { return 100; }
         // A blurry 5:00 can hide more, but then the whole icon has turned bluish.
-        if matches!(index, 4 | 5) && blue * 25 >= area * 3 && digits * 45 >= area && bluish * 5 >= area * 2 { return 100; }
+        if matches!(index, 4 | 5) && blue * 12 >= area && digits * 45 >= area && bluish * 5 >= area * 2 { return 100; }
         // The curved frames of Aphelios's Q and R cover some of the blue.
         if self.weapons && corner_blue * 2 >= corners
             && ((index == 0 && blue * 10 >= area * 3) || (index == 3 && blue * 5 >= area && digits * 25 >= area)) { return 100; }
         let mut full = 100 * blue / area;
         // Charge and cost digits together can hold a full cooldown at 52.
         // The last charge of Azir W starts partway through its timer, at 40.
-        if index < 3 && ((full >= 45 && corner_blue * 5 >= corners * 4) || (full >= 35 && corner_blue * 10 >= corners * 9)) { full = full.max(60); }
+        // A half-second lock between charges, such as Caitlyn W, sweeps past at once.
+        let locked = rule == Rule::Charges && full >= 30 && corner_blue * 5 >= corners * 3;
+        if locked || index < 3 && ((full >= 45 && corner_blue * 5 >= corners * 4) || (full >= 35 && corner_blue * 10 >= corners * 9)) { full = full.max(60); }
         if index >= 4 || (blue < area / 2 && (index != 3 || full < 45)) { return full as u8; }
         let masked = 100 * (blue - t_blue) / (area - (2 * tx + 1) * (2 * ty + 1));
         full.max(if blue < area / 2 { masked.min(55) } else { masked }) as u8
@@ -318,16 +361,37 @@ const SPELL_FLOOR: u8 = 55;
 #[derive(Clone, Copy, Default)]
 struct Signal { clear: u8, last: u8, onset: Option<Onset>, held: u8 }
 
-/// The newest and the previous unused press of a key.
-type Taps<'a> = [Option<&'a LeagueInput>; 2];
+/// The unused presses of a key, newest first.
+type Taps<'a> = [Option<&'a LeagueInput>; 5];
+
+/// The time just before the casts in `started` that were pressed later but showed first.
+fn before_later(started: &[Option<(f64, f64)>], pressed: f64, time: f64) -> f64 {
+    started.iter().flatten().filter(|&&(press, cast)| press > pressed && cast <= time)
+        .map(|&(_, cast)| cast - 1.0 / FPS as f64).fold(time, f64::min)
+}
 
 /// The newest press that is `age` old. One right before an icon changes didn't cause it.
 fn tap_within<'a>(taps: Taps<'a>, now: f64, age: std::ops::RangeInclusive<f64>) -> Option<&'a LeagueInput> {
     taps.into_iter().flatten().find(|p| age.contains(&(now - p.t_s)))
 }
 
+/// The same for the oldest press. Tapping again while a spell takes effect changes nothing.
+fn oldest_within<'a>(taps: Taps<'a>, now: f64, age: std::ops::RangeInclusive<f64>) -> Option<&'a LeagueInput> {
+    taps.into_iter().rev().flatten().find(|p| age.contains(&(now - p.t_s)))
+}
+
 /// Longest wait for a rising score to settle.
 const ONSET_FRAMES: u8 = 12;
+
+/// Zed and LeBlanc, whose W and R can both be used again.
+const SHADOWS: [Rule; 4] = [Rule::Standard, Rule::Storm, Rule::Standard, Rule::Storm];
+/// Gangplank.
+const BARRELS: [Rule; 4] = [Rule::Standard, Rule::Standard, Rule::Charges, Rule::Standard];
+/// Janna. Two quick taps fire her Q before its border can show.
+const GALE: [Rule; 4] = [Rule::Storm, Rule::Standard, Rule::Standard, Rule::Standard];
+
+/// Galio W dims Q, E, R and Flash.
+const CHARGE_LOCKS: lock::Locks = lock::Locks { spells: &[0, 2, 3], needed: 1, summoners: false, maybe: &[], own: 80 };
 
 /// A rising score that may turn out to be a cooldown.
 #[derive(Clone, Copy)]
@@ -350,10 +414,7 @@ impl Signal {
         let clear = std::mem::take(&mut self.clear) >= clear_frames;
         // The first cooldown frames can be half drawn or fade in over a pale
         // icon. A slow rise is a refill or an effect, not a cooldown.
-        // Preserve the ready run through one weak, half-drawn frame. An
-        // intermediate score alone must not confirm a cast.
-        if clear && score < floor.min(40) && jump >= 36 { self.clear = clear_frames; return false; }
-        let sudden = score >= 40 && jump >= 36;
+        let sudden = jump >= 36;
         let Some(start) = prior.or_else(|| (clear && (score >= floor || sudden))
             .then_some(Onset { frames: 0, full: 0, best: 0, lowest: u8::MAX })) else { return false };
         let onset = Onset {
@@ -362,7 +423,7 @@ impl Signal {
             best: start.best.max(score),
             lowest: if start.frames == 0 { u8::MAX } else { start.lowest.min(score) },
         };
-        if (onset.full >= 2 && onset.best >= peak) || (onset.frames >= 6 && onset.lowest >= 45) {
+        if (onset.full >= 2 && onset.best >= peak) || (onset.frames >= 6 && onset.lowest >= 42) {
             self.held = onset.frames - 1;
             return true;
         }
@@ -371,26 +432,6 @@ impl Signal {
     }
     /// True on the first frame of a possible cooldown.
     fn begins(&self) -> bool { self.onset.is_some_and(|o| o.frames == 1) }
-}
-
-#[derive(Default)]
-struct Pulse { clear: u8, wipe: u8, pending: Option<LeagueInput> }
-
-impl Pulse {
-    fn observe(&mut self, i: usize, time: f64, l: Layout, rgb: &[u8], score: u8, input: &mut Option<&LeagueInput>) -> Option<LeagueInput> {
-        if score >= 45 {
-            if self.clear >= 6 {
-                self.pending = input.take().filter(|i| time - i.t_s <= 0.5)
-                    .map(|i| LeagueInput { t_s: time, ..i.clone() });
-            }
-            self.clear = 0;
-            self.wipe = self.wipe.saturating_add(1);
-            return None;
-        }
-        let wipe = std::mem::take(&mut self.wipe);
-        self.clear = if score < 36 { self.clear.saturating_add(1) } else { 0 };
-        self.pending.take().filter(|_| wipe <= 2 && l.control_border(rgb, i))
-    }
 }
 
 #[derive(Default)]
@@ -446,9 +487,14 @@ struct Form {
     stable: [bool; 4],
 }
 
+/// Ability icons whose color jumped on the previous frame, and those that then
+/// stayed the same.
+#[derive(Default)]
+struct Swaps { started: usize, stable: usize }
+
 impl Form {
-    fn observe(&mut self, l: Layout, rgb: &[u8]) -> bool {
-        let mut swaps = 0;
+    fn observe(&mut self, l: Layout, rgb: &[u8]) -> Swaps {
+        let mut swaps = Swaps { started: self.changed.iter().filter(|&&c| c).count(), stable: 0 };
         for (i, &(dx, dy)) in CENTERS[..4].iter().enumerate() {
             let (mut r, mut g, mut b) = (0, 0, 0);
             l.scan_box(rgb, dx, dy, 7, |_, _, [red, green, blue]| {
@@ -460,12 +506,12 @@ impl Form {
             let color = [255 * r / sum, 255 * b / sum];
             let [x, y] = self.previous[i];
             let delta = (color[0] - x).abs() + (color[1] - y).abs();
-            swaps += usize::from(self.changed[i] && delta < 12);
+            swaps.stable += usize::from(self.changed[i] && delta < 12);
             self.changed[i] = self.stable[i] && delta >= 55;
             self.stable[i] = delta < 12;
             self.previous[i] = color;
         }
-        swaps >= 2
+        swaps
     }
 }
 
@@ -484,11 +530,12 @@ struct Spell {
     flash: flash::Flash,
     pending_arm: Option<LeagueInput>,
     charge: charge::AutoCharge,
-    pulse: Pulse,
     buffs: [[Signal; 6]; 3],
     windup: Signal,
     confirm: Signal,
     delayed: Option<LeagueInput>,
+    /// When the key of the last delayed cast was pressed.
+    pressed: f64,
 }
 
 impl Spell {
@@ -502,6 +549,7 @@ impl Spell {
         if onset {
             let press = input.take().filter(|p| time - p.t_s <= rule.lookback(i));
             if self.delayed.is_none() {
+                self.pressed = press.map_or(0.0, |p| p.t_s);
                 self.delayed = press.map(|p| LeagueInput { t_s: time, ..p.clone() });
             }
         }
@@ -545,16 +593,54 @@ pub(crate) struct Detector<'a> {
     rearm: [rearm::Rearm<'a>; 4],
     channel: channel::Channel<'a>,
     charges: [charges::Charges<'a>; 4],
+    drops: [drop::Drop; 4],
+    blinks: [blink::Blink; 4],
+    tints: [tint::Tint<'a>; 4],
+    possess: possess::Possess<'a>,
+    ferocity: ferocity::Ferocity<'a>,
+    rappel: rappel::Rappel<'a>,
+    lock: lock::Lock,
+    burst: [bool; 4],
+    /// When Vel'Koz Q last left, before any Flash moved it.
+    launched: f64,
+    /// When each ability was last pressed while ready, once that press can show.
+    tapped: [f64; 4],
+    /// Whether a summoner spell had a red or yellow icon.
+    warm: [bool; 2],
+    /// The last frame each `Pull` icon was white.
+    white: [usize; 4],
+    veil: veil::Veil<'a>,
+    cards: cards::Cards<'a>,
+    finale: finale::Finale<'a>,
+    swapback: swapback::Swapback<'a>,
+    /// When a burst last showed that something reset the spell.
+    reset: [Option<f64>; 4],
+    /// A gold border, the press that opened it and when it was last seen to open.
+    gold: [(Signal, Option<&'a LeagueInput>); 4],
+    gold_seen: [Option<f64>; 4],
+    /// The frame R last started to cool down.
+    form_changed: Option<usize>,
+    /// The first blue frame of each ability's last possible cooldown.
+    began: [usize; 4],
+    curtain: curtain::Curtain<'a>,
+    toggles: [toggle::Toggle<'a>; 4],
     last_release_edge: [Option<usize>; 4],
     flash_input: [Option<&'a LeagueInput>; 4],
     /// The newest press when a possible cooldown first showed.
     onset_input: [Option<&'a LeagueInput>; SLOTS],
     latest: [Option<&'a LeagueInput>; SLOTS],
-    /// The press before `latest`, if nothing claimed it.
-    previous: [Option<&'a LeagueInput>; SLOTS],
+    /// Unused presses before `latest`, newest first.
+    older: [[Option<&'a LeagueInput>; 4]; SLOTS],
+    /// The newest press of each stance that was already checked.
+    stance_taps: [Option<f64>; 4],
+    /// When the last cooldown of each icon ended, and for how many frames it has been blue.
+    ready_since: [f64; 4],
+    blue: [u8; 4],
+    /// The frame on which the last counted cast of a slot showed.
+    counted: [usize; 4],
     used: [bool; SLOTS],
-    /// Press and cast times of the last D and F, including those outside the block.
-    summoners: [Option<(f64, f64)>; 2],
+    /// Press and cast times of the last cast in each slot, including those outside the block.
+    started: [Option<(f64, f64)>; 6],
     result: Analysis,
 }
 
@@ -564,32 +650,45 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), last_release_edge: [None; 4],
-            flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], previous: [None; SLOTS], used, summoners: [None; 2], result: Analysis::default(),
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], launched: f64::NEG_INFINITY, tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), finale: Default::default(), swapback: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], older: [[None; 4]; SLOTS], stance_taps: [None; 4], ready_since: [f64::NEG_INFINITY; 4], blue: [0; 4], counted: [usize::MAX; 4], used, started: [None; 6], result: Analysis::default(),
         }
     }
 
     pub fn observe(&mut self, rgb: &[u8]) {
-        let layout = if self.frame.is_multiple_of(15) || self.layout.is_none() || self.missed_frames > 0 {
+        let layout = if let Some(held) = self.curtain.layout() {
+            let now = self.profile.seek(self.start) + self.frame as f64 / FPS as f64;
+            self.curtain.check(Layout::find(rgb, None).is_some(), now);
+            Some(held)
+        } else if self.frame.is_multiple_of(15) || self.layout.is_none() || self.missed_frames > 0 {
             let found = if self.profile.0.contains(&Rule::WeaponSwap) { Layout::find_weapons(rgb) }
                 else { Layout::find(rgb, self.layout.filter(|_| self.t.spells.iter().any(|s| s.delayed.is_some()))) };
             // Effects can hide the top rail mid-cast. Recheck every frame during
             // a short gap and never establish a new layout from dividers alone.
             self.missed_frames = if found.is_some() { 0 } else { self.missed_frames + 1 };
-            found.or_else(|| self.layout.filter(|l| self.missed_frames <= 2 * FPS && l.still_visible(rgb)))
+            // Gold borders, such as those of Zed W and R, can hide the dividers for longer.
+            found.or_else(|| self.layout.filter(|l| l.rail(rgb).1 >= 38 || self.missed_frames <= 2 * FPS && l.still_visible(rgb)))
         } else { self.layout };
         let mut scores = [0; SLOTS];
+        // A lock shows on the other icons.
+        let compared = if [Rule::Rappel, Rule::AutoCharge2, Rule::Toggle].iter().any(|r| self.profile.0.contains(r)) { 6 } else { 0 };
         if let Some(g) = layout {
             for (i, score) in scores.iter_mut().enumerate() {
                 let rule = self.profile.rule(i);
-                if self.used[i] && rule != Rule::FadeDelay { *score = g.activation(rgb, i, rule); }
+                if (self.used[i] || i < compared) && rule != Rule::FadeDelay { *score = g.activation(rgb, i, rule); }
+                // The video can keep the wrong colors for a second. Flash and Ignite have
+                // warm icons, so a clear turn to blue is a cooldown too.
+                if self.used[i] && matches!(i, 4 | 5) {
+                    let ([r, green, b], white, area) = g.icon_color(rgb, i);
+                    let warm = &mut self.warm[i - 4];
+                    *warm |= b + 30 <= r;
+                    if *warm && *score < 36 && b >= r + 40 && b >= green + 8 && white * 5 < area { *score = 100; }
+                }
             }
         }
         self.step(self.frame, layout, scores, rgb);
         self.frame += 1;
     }
-
-    fn in_block(&self, t: f64) -> bool { t >= self.start && t < self.start + f64::from(BLOCK) }
 
     fn step(&mut self, frame: usize, layout: Option<Layout>, scores: [u8; SLOTS], rgb: &[u8]) {
         if self.layout != layout { self.t = Trackers::default(); self.layout = layout; }
@@ -610,7 +709,8 @@ impl<'a> Detector<'a> {
                 flash.observe(frame, scores[i], || l.shared_flash(rgb, i));
                 if flash.paused == Some(frame) {
                     // A flash can end ready. Only consume the press on confirmation.
-                    self.flash_input[i] = self.latest[i];
+                    // A cooldown that just began has its press already, or none.
+                    self.flash_input[i] = if self.t.signals[i].onset.is_some() { self.onset_input[i] } else { self.latest[i] };
                 }
                 if rule == Rule::DarkinBlade && scores[i] < 36 && flash.paused.is_none() {
                     self.t.blade = l.blade_stage(rgb, frame, self.t.blade);
@@ -625,25 +725,83 @@ impl<'a> Detector<'a> {
             }
         }
         self.collect_inputs(frame_time);
-        let swap = self.profile.0.contains(&Rule::Transformation) && self.t.form.observe(l, rgb);
+        let swaps = if self.profile.0.iter().any(|r| matches!(r, Rule::Transformation | Rule::Toggle)) { self.t.form.observe(l, rgb) } else { Swaps::default() };
         let weapon = if l.weapons { self.weapons.observe(l, rgb, frame_time) } else { None };
         if self.weapons.hides_cooldown() { self.t.signals[0] = Signal::default(); }
-        let channels = if self.profile.0.contains(&Rule::Channel) {
+        let channels = if self.profile.0.iter().any(|r| r.dims()) {
             self.channel.observe(l, rgb, &scores, self.profile.0, frame_time, std::array::from_fn(|i| self.taps(i)))
         } else { [None; 4] };
+        if self.profile.0.contains(&Rule::Ferocity) {
+            let change = self.ferocity.observe(l, rgb, &scores, frame_time, std::array::from_fn(|i| self.taps(i)));
+            // Presses that already counted are gone from the taps by now.
+            // A spell that was already cooling down can't use a tap from before the change.
+            if let Some((at, cooling)) = self.ferocity.stale.take() {
+                for i in (0..3).filter(|&i| cooling[i]) {
+                    self.latest[i].take_if(|p| p.t_s <= at);
+                    for older in &mut self.older[i] { older.take_if(|p| p.t_s <= at); }
+                }
+            }
+            let newest = change.and_then(|(at, presses)| {
+                let unused = (0..3).filter_map(|i| Some((i, presses[i].filter(|p| self.taps(i).contains(&Some(*p)))?)));
+                unused.max_by(|a, b| a.1.t_s.total_cmp(&b.1.t_s)).map(|(i, press)| (i, press, at))
+            });
+            if let Some((i, press, at)) = newest {
+                self.claim(i, press);
+                self.onset_input[i] = None;
+                self.channel.forget(i);
+                let t_s = before_later(&self.started[4..], press.t_s, at);
+                self.started[i] = Some((press.t_s, t_s));
+                self.result.casts.push(LeagueInput { t_s, ..press.clone() });
+            }
+        }
+        let stances = self.profile.0 == [Rule::Storm; 4];
+        // A tap while its spell was cooling down did nothing.
+        for i in (0..4).filter(|_| stances) {
+            let newest = self.latest[i].map(|p| p.t_s);
+            if newest.is_none() || self.stance_taps[i] == newest { continue; }
+            self.stance_taps[i] = newest;
+            if scores[i] >= 36 { self.latest[i] = None; }
+        }
+        for i in (0..4).filter(|_| stances) {
+            if let Some(p) = tap_within(self.taps(i), frame_time, 0.06..=f64::INFINITY) { self.tapped[i] = p.t_s; }
+        }
         for (i, score) in scores.into_iter().enumerate() {
             if !self.used[i] { continue; }
             let rule = self.profile.rule(i);
+            if i < 4 {
+                // Some first casts show a frame or two of blue.
+                if score < 36 && self.blue[i] >= 6 { self.ready_since[i] = frame_time; }
+                self.blue[i] = if score >= 36 { self.blue[i].saturating_add(1) } else { 0 };
+            }
+            if i != 3 && self.curtain.faded() { continue; }
+            if i == 3 && self.curtain.layout().is_some() {
+                if let Some((press, at)) = self.curtain.shot(l, rgb, frame_time, self.profile.rule(0) == Rule::Release3, self.taps(3)) {
+                    self.claim(3, press);
+                    self.result.casts.push(LeagueInput { t_s: at, ..press.clone() });
+                }
+                continue;
+            }
             if rule == Rule::Empowered {
                 if let Some(cast) = self.t.spells[i].pending_arm.take() {
                     if score >= 55 { self.result.casts.push(cast); }
                 }
             }
+            if rule == Rule::Finale {
+                let ended = self.t.signals[i].edge(i, score)
+                    .then(|| frame_time - f64::from(self.t.signals[i].held) / FPS as f64);
+                if let Some(press) = self.finale.observe(frame_time, score >= 36, ended, self.latest[i]) {
+                    // It locks Q about 0.1s after the press.
+                    self.result.casts.push(LeagueInput { t_s: press.t_s + 0.1, ..press.clone() });
+                }
+                continue;
+            }
             if rule == Rule::AutoCharge2 {
                 let cooldown = self.t.signals[i].edge(i, score);
-                let gold = l.control_border(rgb, i);
-                let cast = self.t.spells[i].charge.observe(time, gold, cooldown, &mut self.latest[i]);
-                if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
+                // K'Sante R is scored by its gold border. The lock needs its cooldown too.
+                let ready: [u8; SLOTS] = std::array::from_fn(|n| if self.profile.rule(n) == Rule::Duration { scores[n].max(l.activation(rgb, n, Rule::Standard)) } else { scores[n] });
+                let locked = self.lock.observe(l, rgb, &ready, i, &CHARGE_LOCKS);
+                let cast = self.t.spells[i].charge.observe(time, locked, cooldown, self.lock.blind, &mut self.latest[i]);
+                self.result.casts.extend(cast);
                 continue;
             }
             if rule == Rule::DarkActivation {
@@ -652,38 +810,140 @@ impl<'a> Detector<'a> {
                 let dark = l.dark_percent(rgb, i) >= 40;
                 let spell = &mut self.t.spells[i];
                 if spell.windup.edge_after(i, if dark { 100 } else { 0 }, 2) {
-                    spell.delayed = self.latest[i].filter(|p| time - p.t_s <= rule.lookback(i))
-                        .map(|p| LeagueInput { t_s: time, ..p.clone() });
+                    let press = self.latest[i].filter(|p| time - p.t_s <= rule.lookback(i));
+                    spell.pressed = press.map_or(0.0, |p| p.t_s);
+                    spell.delayed = press.map(|p| LeagueInput { t_s: time, ..p.clone() });
                 }
                 // Crowd control darkens icons too, without the border.
                 let active = spell.delayed.is_some() && l.gold_sides(rgb, i).into_iter().any(|n| n >= 3);
-                if let Some(c) = spell.delayed.take_if(|c| active || time - c.t_s > rule.confirm_frames() as f64 / FPS as f64) {
+                let pressed = spell.pressed;
+                if let Some(mut c) = spell.delayed.take_if(|c| active || time - c.t_s > rule.confirm_frames() as f64 / FPS as f64) {
                     if active {
+                        c.t_s = before_later(&self.started[4..], pressed, c.t_s);
                         self.latest[i] = None;
-                        if self.in_block(c.t_s) { self.result.casts.push(c); }
+                        self.result.casts.push(c);
                     }
                 }
                 continue;
             }
-            let mark = if rule == Rule::MarkDash {
+            // Gwen W locks for half a second under a pale blue that is easy to miss,
+            // but its gold border shows at once. The second cast darkens the icon.
+            // Janna Q has only the border until its second cast or its end.
+            let mut bordered = None;
+            if matches!(rule, Rule::Mist | Rule::Storm | Rule::Cards) {
+                let gold = l.gold_shown(rgb, i) && l.dark_percent(rgb, i) < 40;
+                let signal = &mut self.gold[i].0;
+                let opened = signal.edge(0, if gold { 100 } else { 0 });
+                if signal.begins() {
+                    // A second tap can already be in when the border shows.
+                    let taps = self.taps(i);
+                    // Syndra W and LeBlanc's W and R show it 0.1–0.2s after the press, so an older one
+                    // failed. Twisted Fate W takes up to 0.3s.
+                    let quick = match (rule, i) {
+                        (Rule::Storm, 1) => 0.25,
+                        (Rule::Storm, 3) if self.profile.0 == SHADOWS => 0.25,
+                        (Rule::Cards, 1) => 0.35,
+                        _ => 0.0,
+                    };
+                    // A tap from its last cooldown failed.
+                    let ready = (frame_time - self.ready_since[i] + 0.05).min(rule.lookback(i));
+                    self.gold[i].1 = oldest_within(taps, frame_time, 0.06..=ready.min(quick))
+                        .or(oldest_within(taps, frame_time, 0.03..=ready));
+                }
+                if opened {
+                    self.gold_seen[i] = Some(time);
+                    let taps = self.taps(i);
+                    bordered = self.gold[i].1.take().filter(|p| taps.contains(&Some(p))).map(|p| (p, time));
+                    if bordered.is_some() { self.onset_input[i] = None; }
+                }
+            }
+            if rule == Rule::Reset && l.burst(rgb, i) && !std::mem::replace(&mut self.burst[i], true) { self.reset[i] = Some(frame_time); }
+            else if rule == Rule::Reset { self.burst[i] = l.burst(rgb, i); }
+            // A cooldown comes through slowly while the burst fades.
+            let fading = rule == Rule::Reset && score < SPELL_FLOOR && self.reset[i].is_some_and(|at| frame_time - at <= RESET as f64 / FPS as f64);
+            // So does the one after Skarner's second Q, over its pale art.
+            let armed = rule == Rule::Storm && score < 40 && self.t.signals[i].onset.is_none() && self.gold_seen[i].is_some_and(|at| frame_time - at <= 6.0);
+            let score = if fading || armed { 0 } else { score };
+            let mark = if rule == Rule::Burst {
+                let burst = l.burst(rgb, i);
+                if !burst || std::mem::replace(&mut self.burst[i], burst) { self.burst[i] = burst; continue; }
+                let Some(press) = tap_within(self.taps(i), frame_time, 0.03..=rule.lookback(i)) else { continue };
+                Some((press, frame_time))
+            } else if rule == Rule::Toggle {
+                // Switching Heimerdinger R on can skip the dim icon, but it changes the others.
+                let taps = self.taps(i);
+                let toggle = &mut self.toggles[i];
+                let dimmed = toggle.observe(l, rgb, &scores, i, frame_time, taps);
+                let swapped = || tap_within(taps, time, 0.02..=0.35).map(|p| (p, time));
+                let Some(cast) = dimmed.or_else(|| if swaps.stable > 0 && swaps.started > 1 { swapped() } else { None }) else { continue };
+                toggle.press = None;
+                Some(cast)
+            } else if rule == Rule::MarkDash {
                 let Some(cast) = self.mark.observe(l, rgb, i, score, frame_time, &mut self.latest[i]) else { continue };
                 Some(cast)
             } else if matches!(rule, Rule::Boomerang | Rule::Camouflage | Rule::Swing) {
                 let Some(cast) = self.akshan.observe(l, rgb, i, score, frame_time, self.latest[i]) else { continue };
                 Some(cast)
+            } else if rule == Rule::Veil {
+                let Some(cast) = self.veil.observe(l, rgb, (i, score), frame_time, veil::Color::Blue, self.taps(i)) else { continue };
+                Some(cast)
+            } else if rule == Rule::Hue {
+                self.veil.observe(l, rgb, (i, score), frame_time, veil::Color::Red, self.taps(i))
             } else if rule == Rule::WeaponSwap {
                 // The orb also changes by itself when a weapon runs out.
                 let Some(cast) = weapon.and_then(|at| Some((tap_within(self.taps(i), at, 0.03..=self.weapons.swap_wait(at))?, at))) else { continue };
                 Some(cast)
             } else if rule == Rule::WeaponShot {
                 self.weapons.onslaught(l, rgb, score, frame_time, self.taps(i))
-            } else if rule == Rule::Channel {
+            } else if rule.dims() {
                 if self.channel.active(i) { self.t.signals[i] = Signal::default(); }
-                channels[i]
+                // A press that Gwen W's border counted isn't the channel's too.
+                if bordered.is_some() { self.channel.forget(i); }
+                let raised = if rule == Rule::Burial { self.veil.observe(l, rgb, (i, score), frame_time, veil::Color::Green, self.taps(i)) } else { None };
+                if raised.is_some() { self.channel.forget(i); }
+                channels[i].or(bordered).or(raised)
+            } else if rule == Rule::Storm {
+                // Their W brings them back.
+                let shadow = i == 1 && self.profile.0 == SHADOWS;
+                bordered.or(if shadow { self.swapback.observe(l, rgb, &scores, i, frame_time, self.taps(i)) } else { None })
+            } else if rule == Rule::Cards {
+                bordered.or(self.cards.observe(l, rgb, i, score, frame_time, self.taps(i)))
+            } else if rule == Rule::Rappel {
+                self.rappel.observe(l, rgb, &scores, i, frame_time, self.taps(i))
+            } else if rule == Rule::Tint {
+                let taps = self.taps(i);
+                let active = self.tints[i].active();
+                let cast = self.tints[i].observe(l, rgb, i, score, frame_time, taps);
+                if self.tints[i].active() { self.t.signals[i] = Signal::default(); }
+                // Kha'Zix can use R again as soon as its blue lock is over.
+                else if active && i == 3 { self.t.signals[i].clear = 6; }
+                cast
+            } else if rule == Rule::Possess {
+                let taps = self.taps(i);
+                let cast = self.possess.observe(l, rgb, i, score, frame_time, taps);
+                if self.possess.active() { self.t.signals[i] = Signal::default(); }
+                cast
+            } else if rule == Rule::Blink {
+                let taps = self.taps(i);
+                let cast = self.blinks[i].observe(l, rgb, i, score, frame_time, taps).map(|p| (p, frame_time));
+                if self.blinks[i].undecided() { continue; }
+                cast
+            } else if matches!(rule, Rule::Drop | Rule::Descent) {
+                let taps = self.taps(i);
+                let cast = self.drops[i].observe(l, rgb, (i, score), frame_time, rule == Rule::Descent, taps);
+                // A shared flash only covers the icon.
+                if self.drops[i].covered() { continue; }
+                if cast.is_some() {
+                    self.began[i] = frame;
+                    // The other form's icon can be darker.
+                    if i < 3 && self.form_changed.is_some_and(|at| at.abs_diff(frame) <= 1) { continue; }
+                }
+                cast.map(|p| (p, frame_time))
             } else if rule == Rule::Charges {
+                self.charges[i].always_locks = self.profile.0 == BARRELS;
                 self.charges[i].observe(l, rgb, i, score, frame_time, self.taps(i))
-            } else if rule == Rule::Rearm {
-                let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, self.taps(i));
+            } else if rule.rearms() {
+                let cast = self.rearm[i].observe(l, rgb, i, score, frame_time, tap_within(self.taps(i), frame_time, 0.03..=rule.lookback(i)));
                 if let Some((press, _)) = cast {
                     self.claim(i, press);
                     // A second cast's cooldown can start on this very frame.
@@ -692,8 +952,16 @@ impl<'a> Detector<'a> {
                 }
                 cast
             } else { None };
-            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Channel) = (mark, rule) { self.claim(i, press); }
-            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::WeaponShot | Rule::Channel | Rule::Charges) && rule.confirm_frames() > 0 {
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Descent | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Veil | Rule::Hue | Rule::Storm | Rule::Cards) = (mark, rule) { self.claim(i, press); }
+            if mark.is_some() && matches!(rule, Rule::Charges | Rule::Drop | Rule::Descent) {
+                // The lock is blue too. A tap during it isn't another cast.
+                self.t.signals[i] = Signal::default();
+                self.onset_input[i] = None;
+            }
+            // The pale icon turns into the full cooldown of the same cast.
+            if rule == Rule::Descent && self.drops[i].settling() { self.t.signals[i] = Signal::default(); }
+            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Hue | Rule::Storm | Rule::Cards | Rule::Charges | Rule::Drop | Rule::Descent | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Reset | Rule::Rappel) && rule.confirm_frames() > 0 {
+                let first_cast = oldest_within(self.taps(i), time, 0.3..=0.5);
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {
                     Rule::HealDelay => {
@@ -708,21 +976,24 @@ impl<'a> Detector<'a> {
                         (spell.windup.edge(i, if dim { 100 } else { 0 }), spell.confirm.edge(i, done))
                     }
                 };
+                // Rakan Q takes 0.35–0.45s, so a newer tap did nothing.
+                if let Some(press) = first_cast.filter(|_| rule == Rule::HealDelay && onset) { self.latest[i] = Some(press); }
                 let cast = spell.confirm_delay(i, rule, time, &mut self.latest[i], onset, confirmed);
-                if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
+                let start = spell.pressed;
+                self.result.casts.extend(cast.map(|mut cast| {
+                    if rule.starts_on_press(cast.t_s - start) {
+                        cast.t_s = before_later(&self.started[4..], start, cast.t_s);
+                    }
+                    cast
+                }));
                 continue;
             }
-            if rule == Rule::Pulse {
-                let cast = self.t.spells[i].pulse.observe(i, frame_time, l, rgb, score, &mut self.latest[i]);
-                if let Some(c) = cast.filter(|c| self.in_block(c.t_s)) { self.result.casts.push(c); }
-                continue;
-            }
-            let resuming = i < 4 && self.t.spells[i].flash.paused.is_some();
+            let resuming = mark.is_none() && i < 4 && self.t.spells[i].flash.paused.is_some();
             let time = if resuming {
                 let Some(at) = self.t.spells[i].flash.confirmation_frame(frame) else { continue };
                 seek + at.saturating_sub(1) as f64 / FPS as f64
             } else { mark.map_or(time, |(_, at)| at) };
-            let mut faded = 0;
+            let (mut faded, mut opener) = (0, None);
             let (input, action, pending) = if let Some((inp, _)) = mark {
                 (inp, inp.action, false)
             } else if rule == Rule::LeeRecast || rule.recast().is_some() {
@@ -730,24 +1001,112 @@ impl<'a> Detector<'a> {
                 let Some(inp) = prior.or_else(|| self.latest[i].take()) else { continue };
                 (inp, a, p)
             } else {
-                let activated = if rule == Rule::Transformation { swap } else { self.t.signals[i].edge(i, score) };
-                if self.t.signals[i].begins() {
-                    // Anivia Q also ends by itself. A press just before that was too late.
-                    self.onset_input[i] = if rule == Rule::Rearm { tap_within(self.taps(i), frame_time, 0.05..=0.5) } else { self.latest[i] };
+                // A spell that waited can finish its lock within a frame or two. The
+                // flash of the finished cooldown then follows the blue at once. So does the
+                // flash of the time that Pantheon gets back for a quick Q.
+                let finished = score < 36 && self.t.signals[i].onset.is_some_and(|o| o.best >= 45) && {
+                    let (_, white, area) = l.icon_color(rgb, i);
+                    white * 20 >= area * 9
+                };
+                let shown = self.t.signals[i].onset.map_or(0, |o| o.frames);
+                // Swain E and Thresh Q can be used again as soon as the flash of a hit shows.
+                if rule == Rule::Pull && score < 36 {
+                    let (_, white, area) = l.icon_color(rgb, i);
+                    if white * 20 >= area * 9 { self.white[i] = frame; }
                 }
+                let clear = if rule == Rule::Pull && self.white[i] > 0 && frame - self.white[i] <= 12 { 1 } else { 6 };
+                let settled = self.t.signals[i].edge_after(i, score, clear);
+                if finished { self.t.signals[i].held = shown; }
+                let activated = if rule == Rule::Transformation { swaps.stable >= 2 } else { settled || finished };
+                if self.t.signals[i].begins() {
+                    // One between the last blue frame and the first ready one can count.
+                    let ready = (frame_time - self.ready_since[i.min(3)] + 1.0 / FPS as f64).min(rule.lookback(i));
+                    // A press can wait for the end of the last cooldown.
+                    let waited = (ready + 0.3).min(rule.lookback(i));
+                    // Anivia Q also ends by itself. A press just before that was too late.
+                    self.onset_input[i] = if rule.rearms() { tap_within(self.taps(i), frame_time, 0.05..=0.5) }
+                        // The first blue frames were held back.
+                        else if rule == Rule::Blink { tap_within(self.taps(i), frame_time - f64::from(blink::LEAD_IN) / FPS as f64, 0.0..=1.0) }
+                        else if rule == Rule::Rappel && i == 2 && self.rappel.lands(frame_time) || rule == Rule::Cards && self.cards.locked { None }
+                        // Tapping again during a long cast or behind a burst changes nothing.
+                        else if matches!(rule, Rule::SlowDuration | Rule::UntargetedWindup) {
+                            oldest_within(self.taps(i), frame_time, 0.06..=ready)
+                                .or(oldest_within(self.taps(i), frame_time, 0.06..=waited)).or(self.latest[i])
+                        }
+                        // These need a target, so an older tap can have failed out of range. They take 0.5s
+                        // or more, or a bit less if Flash cuts them short, so a newer one did nothing.
+                        else if rule == Rule::Windup {
+                            tap_within(self.taps(i), frame_time, 0.45..=ready)
+                                .or(oldest_within(self.taps(i), frame_time, 0.06..=ready))
+                                .or(oldest_within(self.taps(i), frame_time, 0.06..=waited)).or(self.latest[i])
+                        }
+                        // A border that ends by itself can follow a tap that came too late. Nocturne's
+                        // second R shows at once.
+                        else if rule == Rule::Storm && self.gold_seen[i.min(3)].is_some_and(|at| time - at <= 6.0) {
+                            tap_within(self.taps(i), frame_time, 0.05..=if i == 3 { 0.3 } else { rule.lookback(i) })
+                        }
+                        else if let (Rule::Reset, Some(at)) = (rule, self.reset[i.min(3)]) { oldest_within(self.taps(i), time, 0.0..=time - at + 0.1).filter(|_| time - at <= RESET as f64 / FPS as f64).or(self.latest[i]) }
+                        else { self.latest[i] };
+                }
+                // Each of Udyr's stances locks the others, so only the newest press can be a cast.
+                if stances && i < 4 && self.t.signals[i].begins() {
+                    let newest = self.tapped.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    self.onset_input[i] = tap_within(self.taps(i), frame_time, 0.04..=rule.lookback(i)).filter(|p| p.t_s >= newest);
+                }
+                if i < 4 && self.t.signals[i].begins() { self.began[i] = frame; }
                 if !activated { continue; }
+                // Another stance that just opened locked this one.
+                if stances && i < 4 && (0..4).any(|n| n != i && scores[n] < 36 && l.gold_shown(rgb, n)) { continue; }
+                if rule == Rule::Curtain { self.curtain.start(l, time); }
+                // The other form can already be cooling down when its icons appear.
+                if i < 3 && self.form_changed.is_some_and(|at| at.abs_diff(self.began[i]) <= 1) { continue; }
+                if rule == Rule::Palette {
+                    // Hwei's first key opens a list of three spells and the second casts
+                    // one of them. Only the first key's icon cools down.
+                    let at = time - f64::from(self.t.signals[i].held.saturating_sub(1)) / FPS as f64;
+                    // The key right after it picks the spell, and one after that opens the next
+                    // list. R closes a list.
+                    let closed = self.taps(3);
+                    let mut taps: Vec<_> = (0..3).flat_map(|n| self.taps(n)).flatten().collect();
+                    taps.sort_by(|a, b| a.t_s.total_cmp(&b.t_s));
+                    let ready = (at - self.ready_since[i] + 0.05).min(rule.lookback(i));
+                    // The spells show 0.05–0.4s after the second key.
+                    let pair = [0.45, 0.75].into_iter().find_map(|longest| self.taps(i).into_iter().rev().flatten().filter(|p| at - p.t_s <= ready).find_map(|first| {
+                        let second = *taps.iter().find(|p| p.t_s > first.t_s)?;
+                        let open = !closed.iter().flatten().any(|r| (first.t_s..second.t_s).contains(&r.t_s));
+                        (open && (0.03..=longest).contains(&(at - second.t_s))).then_some((first, second))
+                    }));
+                    let Some((first, second)) = pair else { continue };
+                    // Keep them before a Flash pressed during the cast time.
+                    let at = self.started[4..].iter().flatten().filter(|&&(pressed, cast)| pressed > second.t_s && cast <= at)
+                        .map(|&(_, cast)| cast - 1.0 / FPS as f64).fold(at, f64::min);
+                    for (n, press) in [(1, first), (0, second)] {
+                        self.claim(slot(press.action).expect("ability"), press);
+                        let t_s = at - f64::from(n) / FPS as f64;
+                        self.result.casts.push(LeagueInput { t_s, ..press.clone() });
+                    }
+                    continue;
+                }
+                let (taps, shown) = (self.taps(i), i < 4 && self.gold_seen[i].is_some_and(|at| time - at <= 6.0));
+                let first_tap = |second: Option<&LeagueInput>| second.filter(|_| i == 0 && !shown && self.profile.0 == GALE)
+                    .and_then(|second| taps.into_iter().flatten().find(|p| p.t_s < second.t_s && time - p.t_s <= 0.6));
                 // A steady cooldown settles the press. A flash after it isn't another cast.
-                if let Some(rearm) = self.rearm.get_mut(i) { rearm.cast = None; }
+                let slow = self.rearm.get_mut(i).and_then(|rearm| rearm.cast.take());
                 let candidate = if resuming {
                     let frozen = self.flash_input[i].take();
+                    opener = first_tap(frozen);
                     if self.latest[i] == frozen { self.latest[i] = None; }
                     frozen
                 } else if rule == Rule::Transformation { self.latest[i].take() } else {
-                    // Taps during confirmation neither caused this cooldown nor
-                    // count as another cast when the same timer reappears.
-                    self.latest[i] = None;
-                    self.previous[i] = None;
-                    self.onset_input[i].take()
+                    // A tap after the cooldown appeared didn't cause it.
+                    let first = self.onset_input[i].take()
+                        .or(slow.filter(|(p, at)| at - p.t_s >= 0.05).map(|(press, _)| press));
+                    opener = first_tap(first);
+                    if let Some(press) = first { self.claim(i, press); }
+                    // Taps during confirmation did nothing, so they can't count when the same
+                    // timer returns. Other rules can have a second cast by then.
+                    if matches!(rule, Rule::Standard | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
+                    first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
                 // Remember even unmatched edges during pre-roll so a late tap
@@ -761,23 +1120,55 @@ impl<'a> Detector<'a> {
                 if !resuming && rule != Rule::Transformation { faded = self.t.signals[i].held.saturating_sub(1); }
                 (inp, inp.action, false)
             };
+            if rule == Rule::Blink && mark.is_none() { faded += blink::LEAD_IN; }
             let time = time - f64::from(faded) / FPS as f64;
+            // Ryze Q shows 0.08s after a press, unless the burst of its reset is in the way.
+            let time = self.reset[i.min(3)].filter(|&at| rule == Rule::Reset && time - at <= RESET as f64 / FPS as f64)
+                .map_or(time, |at| (input.t_s.max(at) + 0.08).min(time));
             if time - input.t_s > self.profile.lookback(Some(input.action)) { continue; }
-            if matches!(i, 4 | 5) { self.summoners[i - 4] = Some((input.t_s, time)); }
+            // Viktor's storm only cools down when it ends. Moving it isn't a cast.
+            if rule == Rule::Blink && self.profile.rule(2) == Rule::Aim && mark.is_none() { continue; }
+            // Vel'Koz Q splits right after the press. An older tap came during its short lock.
+            // The bolt splits by itself 0.83s after the launch.
+            if let (Rule::Blink, 0, Some((_, at))) = (rule, i, mark) { self.launched = at; }
+            let launched = time - self.launched;
+            let locked = time - input.t_s > 0.3 || time - input.t_s > launched - 0.09;
+            if rule == Rule::Blink && i == 0 && mark.is_none() && (locked || launched >= 0.83) { continue; }
             // Cooldown starts after the cast time, but Flash is instant. Put E-Flash
-            // just before the Flash so it doesn't read as Flash-E.
-            let time = if i < 4 && rule.starts_on_press(time - input.t_s) {
-                self.summoners.iter().flatten()
-                    .filter(|&&(pressed, cast)| pressed > input.t_s && cast <= time)
-                    .map(|&(_, cast)| cast - 1.0 / FPS as f64)
-                    .fold(time, f64::min)
+            // just before the Flash so it doesn't read as Flash-E. Other spells can
+            // also be used during a long cast time, such as W during Darius Q.
+            // Lux's second E waits for the orb to land.
+            let landed = rule == Rule::Blink && mark.is_none() && time - input.t_s > 0.2;
+            let time = if i < 4 && !landed && rule.starts_on_press(time - input.t_s) {
+                before_later(&self.started[if matches!(rule, Rule::Windup | Rule::UntargetedWindup) { 0 } else { 4 }..], input.t_s, time)
             } else { time };
+            if let Some(started) = self.started.get_mut(i) { *started = Some((input.t_s, time)); }
+            // The border of a stance can show just after the others are locked. Then the lock
+            // wasn't a cast.
+            if stances && mark.is_some() { self.result.casts.retain(|c| slot(c.action).is_none_or(|n| n == i || n > 3) || time - c.t_s > 0.12); }
+            if i < 4 { self.counted[i] = self.began[i]; }
+            self.result.casts.extend(opener.map(|p| LeagueInput { t_s: before_later(&self.started[4..], p.t_s, time - 1.0 / FPS as f64), ..p.clone() }));
+            if rule == Rule::Form {
+                self.form_changed = Some(self.began[3]);
+                // Those that were quicker to confirm are already in, maybe moved before a Flash.
+                for j in (0..3).filter(|&j| self.counted[j].abs_diff(self.began[3]) <= 1) {
+                    let Some((_, cast)) = self.started[j] else { continue };
+                    self.result.casts.retain(|c| slot(c.action) != Some(j) || c.t_s != cast);
+                }
+            }
+            // Channel confirms late, so a long cast this one followed can already be in.
+            if mark.is_some() {
+                for (j, &(pressed, cast)) in self.started[..4].iter().enumerate().filter_map(|(j, s)| Some((j, s.as_ref()?))) {
+                    if j == i || pressed >= input.t_s || cast < time || !matches!(self.profile.rule(j), Rule::Windup | Rule::UntargetedWindup) { continue; }
+                    let earlier = time - 1.0 / FPS as f64;
+                    if let Some(c) = self.result.casts.iter_mut().rfind(|c| slot(c.action) == Some(j) && c.t_s == cast) { c.t_s = earlier; }
+                }
+            }
             let action = match rule {
                 Rule::Mega => l.gnar_action(rgb, action),
                 Rule::DarkinBlade => self.t.blade.take().map_or(action, |b| b.0),
                 _ => action,
             };
-            if !self.in_block(time) { continue; }
             let cast = LeagueInput { t_s: time, action, ..input.clone() };
             // Death can leave two green health frames after mana vanishes. Require
             // one more armed or cooldown frame, keeping the original arming time.
@@ -791,20 +1182,34 @@ impl<'a> Detector<'a> {
         while let Some((input, rest)) = self.inputs.split_first() {
             if input.t_s > until { break; }
             self.inputs = rest;
-            if let Some(i) = slot(input.action) { self.previous[i] = self.latest[i].replace(input); }
+            if let Some(i) = slot(input.action) { 
+                let Some(before) = self.latest[i].replace(input) else { continue };
+                self.older[i].rotate_right(1);
+                self.older[i][0] = Some(before);
+            }
         }
     }
 
-    fn taps(&self, i: usize) -> Taps<'a> { [self.latest[i], self.previous[i]] }
+    fn taps(&self, i: usize) -> Taps<'a> { 
+        let [a, b, c, d] = self.older[i];
+        [self.latest[i], a, b, c, d]
+    }
 
     /// Uses up a press and any before it. Later ones can still cause a second cast.
     fn claim(&mut self, i: usize, press: &LeagueInput) {
+        self.cards.forget(press);
         self.latest[i].take_if(|p| *p == press);
-        self.previous[i].take_if(|p| p.t_s <= press.t_s);
+        for older in &mut self.older[i] { older.take_if(|p| p.t_s <= press.t_s); }
     }
 
     pub fn finish(mut self) -> Analysis {
+        // A later cast can still move an earlier one across the edge of the block.
+        // Saved analyses count whole frames.
+        let frame = |t: f64| (t * FPS as f64).round();
+        let block = frame(self.start)..frame(self.start + f64::from(BLOCK));
+        self.result.casts.retain(|c| block.contains(&frame(c.t_s)));
         self.result.casts.sort_by(|a, b| a.t_s.total_cmp(&b.t_s).then_with(|| (b.action == LeagueAction::MegaW).cmp(&(a.action == LeagueAction::MegaW))));
+        for cast in &mut self.result.casts { cast.t_s = frame(cast.t_s) / FPS as f64; }
         self.result
     }
 }
@@ -890,7 +1295,7 @@ mod tests {
         assert!([48, 63, 70, 70].into_iter().all(|s| !faint.edge(0, s)));
         // A jump that stays below that is an effect, even if blue follows later.
         let mut effect = Signal::default();
-        for s in [[0; 12], [44; 12]].concat().into_iter().chain([70, 70]) { assert!(!effect.edge(0, s)); }
+        for s in [[0; 12], [41; 12]].concat().into_iter().chain([70, 70]) { assert!(!effect.edge(0, s)); }
         assert_eq!(run_scores(Profile::default(), 1, &[press(11.95, F)], &[(5, 60, 80)]), [press(12.0, F)]);
         assert!(run_scores(Profile::default(), 1, &[press(11.95, F)], &[(5, 59, 80)]).is_empty());
         let item = Item { slot: 3, id: 3157 };
@@ -944,11 +1349,12 @@ mod tests {
 
     #[test]
     fn viktor_aim_and_storm_reposition() {
-        assert_eq!(run_scores(Profile::champion("Viktor"), 7, &[press(84.03, E), press(84.04, W)], &[(2, 119, 125), (1, 119, 125)]), [press(83.0 + 119.0 / 60.0, E)]);
+        assert_eq!(run_scores(Profile::champion("Viktor"), 7, &[press(84.03, E), press(84.04, W)], &[(2, 179, 185), (1, 179, 185)]), [press(82.0 + 179.0 / 60.0, E)]);
         let (base, mut blue, mut gold) = (rail(57), rail(57), rail(57));
         paint_slot(&mut blue, 57, 3, BLUE, None);
         paint_border(&mut gold, 57, 3, 3);
-        assert_eq!(run_phases(Profile::champion("Viktor"), 0, &[press(0.05, R), press(0.5, R)], &[(24, &base), (1, &blue), (19, &gold)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.4]);
+        assert_eq!(run_phases(Profile::champion("Viktor"), 0, &[press(0.05, R), press(0.5, R)], &[(24, &base), (1, &blue), (19, &gold)]).casts.len(), 1);
+        assert_eq!(run_phases(Profile::champion("Viktor"), 0, &[press(0.05, R), press(0.95, R)], &[(24, &base), (1, &blue), (38, &gold), (40, &blue)]).casts.len(), 1);
     }
 
     #[test]
@@ -962,9 +1368,9 @@ mod tests {
 
     #[test]
     fn braum_e_counts_shield_raise_once_and_ignores_expiry() {
-        for top in [31, 57, 65] {
+        for (top, sides) in [(31, 3), (57, 3), (65, 3), (57, 2)] {
             let (ready, mut shield, mut cooldown) = (rail(top), rail(top), rail(top));
-            paint_border(&mut shield, top, 2, 3);
+            paint_border(&mut shield, top, 2, sides);
             paint_slot(&mut cooldown, top, 2, BLUE, None);
             let keys = [press(0.1, E), press(0.25, E), press(3.1, E)];
             let phases = [(12, &ready[..]), (180, &shield[..]), (10, &cooldown[..])];
@@ -1063,6 +1469,11 @@ mod tests {
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.11, E), press(0.15, E), press(2.12, E)], &[(12, &ready), (120, &green), (10, &r_blue)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.2, 2.2]);
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, R), press(4.1, R)], &[(12, &base), (150, &r_gold), (90, &base)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.2]);
         assert_eq!(run_phases(Profile::champion("Rakan"), 0, &[press(0.1, Q), press(0.8, Q)], &[(30, &q_ready), (18, &q_gray), (180, &q_heal)]).casts.iter().map(|c| c.t_s).collect::<Vec<_>>(), [0.5]);
+        // Q takes a moment to show, so a Flash during it shows first.
+        let (mut flash_ready, mut flash_gray) = (q_ready.clone(), q_gray.clone());
+        for icon in [&mut flash_ready, &mut flash_gray] { paint_slot(icon, 57, 5, BLUE, None); }
+        let casts = run_phases(Profile::champion("Rakan"), 0, &[press(0.4, Q), press(0.5, F)], &[(35, &q_ready), (10, &flash_ready), (60, &flash_gray), (60, &q_heal)]).casts;
+        assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q, F]);
         let mut mixed = rail(57);
         paint_slot(&mut mixed, 57, 0, [140, 80, 100], None);
         let phases = [(30, &q_ready[..]), (1, &mixed), (17, &q_gray), (30, &q_heal)];

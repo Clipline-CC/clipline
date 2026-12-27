@@ -7,7 +7,6 @@ use std::ops::Range;
 pub(super) enum Stage {
     #[default]
     Idle,
-    InFlight(usize),
     Open(usize),
 }
 
@@ -26,8 +25,6 @@ impl Rule {
             Self::Recast | Self::GreenRecast => (5, 0..5 * FPS - 6, 0.5),
             Self::Recast3 => (3, 0..3 * FPS - 6, 0.5),
             Self::GlacialPath => (2, FPS * 3 / 10..FPS * 5 / 3, 0.25),
-            Self::TimerRecast => (2, FPS / 5..FPS * 5 / 6, 0.18),
-            Self::HitRecast => (3, FPS / 2..FPS * 7 / 5, 0.25),
             _ => return None,
         };
         Some(Window {
@@ -70,7 +67,6 @@ impl Window {
                     && b > g + 10
                     && b - r < 50
             }
-            Rule::TimerRecast => layout.pale_icon(rgb, i) && !layout.other_pale_icon(rgb, i),
             _ => layout.control_border(rgb, i),
         };
         let opened = spell.windup.edge(i, if active { 100 } else { 0 });
@@ -90,7 +86,7 @@ impl Window {
         age: Option<f64>,
     ) -> bool {
         use Stage::*;
-        if matches!(*stage, Open(start) | InFlight(start) if frame - start > self.preroll * FPS) {
+        if matches!(*stage, Open(start) if frame - start > self.preroll * FPS) {
             *stage = Idle;
         }
         if let Open(start) = *stage {
@@ -101,22 +97,10 @@ impl Window {
             return self.follow.contains(&(frame - start))
                 && age.is_some_and(|dt| dt <= self.press_age);
         }
-        if matches!(stage, InFlight(_)) {
-            // The hit starts the follow-up window.
-            if cue.opened {
-                *stage = Open(frame);
-            }
-            return false;
-        }
         if age.is_none_or(|dt| dt > 0.5) {
             return false;
         }
-        if self.rule == Rule::HitRecast {
-            if !cue.cooldown {
-                return false;
-            }
-            *stage = InFlight(frame);
-        } else if cue.opened {
+        if cue.opened {
             *stage = Open(frame);
         } else {
             return cue.direct && age.is_some_and(|dt| dt <= self.press_age);

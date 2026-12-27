@@ -17,33 +17,50 @@ struct Change<'a> { cast: Option<(&'a LeagueInput, f64)>, before: Look, frames: 
 pub(super) struct Charges<'a> {
     /// The last three frames, oldest first.
     recent: [Option<Look>; 3],
+    /// The mean colors of the last three frames, oldest first.
+    colors: [[i32; 3]; 3],
     changed: Option<Change<'a>>,
+    /// Gangplank E locks on every use.
+    pub(super) always_locks: bool,
 }
 
 fn difference<const N: usize>(a: &Patch<N>, b: &Patch<N>) -> usize {
     a.iter().zip(b).map(|(a, b)| usize::from(a.abs_diff(*b))).sum::<usize>() / N
 }
 
-/// Bard's only spend without a blue cooldown is 2 → 1. The narrower 1
-/// covers fewer bright pixels; a refill changes the same pixels in reverse.
-fn only_digit_changed(now: &Look, before: &Look) -> bool {
+/// Crowd control and flashes change the artwork too. W spells such as Bard's only go
+/// from 2 to 1 without a blue cooldown. The narrower 1 covers fewer bright pixels, and a
+/// refill changes the same pixels in reverse. Evelynn Q counts down from higher numbers.
+fn only_digit_changed(now: &Look, before: &Look, i: usize) -> bool {
     let light = |p: &Patch<25>| p.iter().copied().map(u16::from).sum::<u16>();
-    difference(&now.digit, &before.digit) >= 10 && light(&now.digit) < light(&before.digit)
+    difference(&now.digit, &before.digit) >= 10 && (i != 1 || light(&now.digit) < light(&before.digit))
         && difference(&now.art, &before.art) <= 9
 }
 
 impl<'a> Charges<'a> {
     /// Returns a confirmed cast and its time. `now` is the time of this frame.
     pub(super) fn observe(&mut self, l: Layout, rgb: &[u8], i: usize, score: u8, now: f64, taps: super::Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
+        // Evelynn Q locks her pink icon, and Gangplank E his brown one, for 0.5s, with a fading blue tint.
+        let color = l.icon_color(rgb, i).0;
+        let ([r, _, _], [was_red, was_green, _]) = (color, self.colors[0]);
+        let locked = |[r, g, b]: [i32; 3]| g >= r + 25 && b >= r + 45;
+        let started = was_red >= was_green + 15 && was_red >= r + 60 && locked(color) && !locked(self.colors[2]);
+        self.colors = [self.colors[1], self.colors[2], color];
+        if started {
+            self.changed = None;
+            if let Some(press) = super::tap_within(taps, now, 0.03..=0.5) { return Some((press, now)); }
+        }
         if score >= 36 {
-            *self = Self::default();
+            (self.recent, self.changed) = Default::default();
             return None;
         }
+        // A new number alone is a refill then.
+        if self.always_locks { return None; }
         let look = l.charge_look(rgb, i);
         let (before, last) = (self.recent[0], self.recent[2]);
         self.recent = [self.recent[1], last, Some(look)];
         if let Some(change) = &mut self.changed {
-            if !only_digit_changed(&look, &change.before) {
+            if !only_digit_changed(&look, &change.before, i) {
                 self.changed = None;
                 return None;
             }
@@ -51,7 +68,7 @@ impl<'a> Charges<'a> {
             if change.frames < SETTLE { return None; }
             return self.changed.take()?.cast;
         }
-        let before = before.filter(|b| only_digit_changed(&look, b))?;
+        let before = before.filter(|b| only_digit_changed(&look, b, i))?;
         let cast = super::tap_within(taps, now, 0.05..=0.5).map(|p| (p, now));
         self.changed = Some(Change { cast, before, frames: 0 });
         None
