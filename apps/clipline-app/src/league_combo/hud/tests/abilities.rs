@@ -2040,6 +2040,11 @@ fn a_shared_flash_over_kindred_q_is_not_a_cast() {
     let mut dark = blue.clone();
     paint_slot(&mut dark, 57, 0, [60, 70, 80], None);
     assert!(run_phases(Profile::champion("Kindred"), 0, &[press(46. / 60., Q)], &[(60, &dark), (8, &flash), (60, &ready)]).casts.is_empty());
+    // Q again as its cooldown ends, with little blue.
+    let look = |c| { let mut f = blue.clone(); paint_slot(&mut f, 57, 0, c, None); f };
+    let fade = [[178, 186, 182], [165, 174, 160], [150, 157, 136], [137, 148, 139]].map(look);
+    let casts = run_phases(Profile::champion("Kindred"), 0, &[press(1.0, Q)], &[(60, &dark), (2, &fade[0]), (1, &fade[1]), (1, &fade[2]), (2, &fade[3]), (60, &dark)]).casts;
+    assert_eq!(times(&casts), [66]);
 }
 
 #[test]
