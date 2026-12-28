@@ -33,6 +33,7 @@ mod possess;
 mod ferocity;
 mod weapons;
 mod akshan;
+mod attach;
 mod rearm;
 mod blink;
 mod channel;
@@ -606,6 +607,7 @@ pub(crate) struct Detector<'a> {
     blinks: [blink::Blink; 4],
     tints: [tint::Tint<'a>; 4],
     possess: possess::Possess<'a>,
+    attach: attach::Attach<'a>,
     ferocity: ferocity::Ferocity<'a>,
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
@@ -659,7 +661,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], launched: f64::NEG_INFINITY, tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), finale: Default::default(), swapback: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), attach: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], launched: f64::NEG_INFINITY, tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), finale: Default::default(), swapback: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], older: [[None; 4]; SLOTS], stance_taps: [None; 4], ready_since: [f64::NEG_INFINITY; 4], blue: [0; 4], counted: [usize::MAX; 4], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -805,6 +807,15 @@ impl<'a> Detector<'a> {
                     self.result.casts.push(LeagueInput { t_s: press.t_s + 0.1, ..press.clone() });
                 }
                 continue;
+            }
+            if rule == Rule::Attach {
+                let taps = self.taps(i);
+                if let Some(press) = self.attach.observe(l, rgb, i, score, frame_time, taps) {
+                    self.claim(i, press);
+                    // She's on her way long before the icon shows it.
+                    self.result.casts.push(LeagueInput { t_s: press.t_s + 0.1, ..press.clone() });
+                    continue;
+                }
             }
             if rule == Rule::AutoCharge2 {
                 let cooldown = self.t.signals[i].edge(i, score);
@@ -974,7 +985,7 @@ impl<'a> Detector<'a> {
             }
             // The pale icon turns into the full cooldown of the same cast.
             if rule == Rule::Descent && self.drops[i].settling() { self.t.signals[i] = Signal::default(); }
-            if mark.is_none() && !matches!(rule, Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Hue | Rule::Storm | Rule::Cards | Rule::Charges | Rule::Drop | Rule::Descent | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Reset | Rule::Rappel) && rule.confirm_frames() > 0 {
+            if mark.is_none() && !matches!(rule, Rule::Attach | Rule::Rearm | Rule::SlowRearm | Rule::WeaponShot | Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Hue | Rule::Storm | Rule::Cards | Rule::Charges | Rule::Drop | Rule::Descent | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Reset | Rule::Rappel) && rule.confirm_frames() > 0 {
                 let first_cast = oldest_within(self.taps(i), time, 0.3..=0.5);
                 let spell = &mut self.t.spells[i];
                 let (onset, confirmed) = match rule {

@@ -1699,6 +1699,22 @@ fn yuumi_r_counts_at_its_press_once_it_ends() {
 }
 
 #[test]
+fn yuumi_w_counts_when_she_attaches_and_when_she_leaves() {
+    let look = |color| icon(1, color, 0);
+    let (ready, dark, blue, art, cooling) = (look([164, 124, 135]), look([86, 47, 53]), look([57, 95, 120]), look([171, 156, 113]), look(BLUE));
+    let run = |keys: &[f64], phases: &[(usize, &[u8])]| times(&run_phases(Profile::champion("Yuumi"), 0, &keys.iter().map(|&t| press(t, W)).collect::<Vec<_>>(), phases).casts);
+    let jump: [(usize, &[u8]); 6] = [(53, &ready), (17, &dark), (18, &blue), (90, &art), (20, &cooling), (30, &ready)];
+    assert_eq!(run(&[0.5, 2.88], &jump), [36, 178]);
+    // Tapping again on the way changes nothing.
+    assert_eq!(run(&[0.5, 0.7], &jump), [36]);
+    // Nobody pressed W, or no ally was in reach.
+    assert!(run(&[], &jump).is_empty());
+    assert!(run(&[0.5], &[(200, &ready)]).is_empty());
+    // A lock that ends with the same icon isn't a jump.
+    assert!(run(&[0.5], &[(53, &ready), (17, &dark), (90, &ready)]).is_empty());
+}
+
+#[test]
 fn zed_w_swaps_back_to_an_icon_with_little_cooldown_left() {
     let (shadow, black) = (icon(1, [82, 47, 59], 0), icon(1, [32, 46, 54], 0));
     let run = |keys: &[f64]| run_phases(Profile::champion("Zed"), 0, &keys.iter().map(|&t| press(t, W)).collect::<Vec<_>>(), &[(30, &shadow), (60, &black)]).casts.len();
