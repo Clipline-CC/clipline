@@ -73,6 +73,8 @@ Abilities can kill, push or outrun a dummy, so start each test that needs one wi
 
 That scrolls the panel down, spawns an enemy dummy and scrolls back up.
 
+For spells that need an ally, an **allied** dummy works. Move the cursor to the spot, send Shift+N (`kd SHIFT`, `key 4E 60`, `ku SHIFT`) and left-click to place it. It stays there for the whole game. Shift+M (`4D`) removes all dummies. If a spell moves the ally, put both steps at the end of `[reset]`.
+
 An ability that is still active often can't be cast again, even with its cooldown reset. Alistar's E blocked itself for 5s. Give those tests a trailing `wait` as long as the effect, or put other abilities between them.
 
 Work out each press time from the numbers. Don't guess. Akshan lost two tests to this:

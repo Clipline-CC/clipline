@@ -378,6 +378,13 @@ fn shield_confirmation_can_cross_the_end_of_a_block() {
 }
 
 #[test]
+fn yuumi_can_land_on_an_ally_in_the_next_block() {
+    // Dark from frame 735, and back at 774 after a long jump.
+    let (limit, _) = frame_limits(0., 12., &[press(W, 11.8)], Profile::champion("Yuumi"));
+    assert!(limit > 774);
+}
+
+#[test]
 fn belveth_e_can_flash_in_the_next_block() {
     // Lock at 11.95s; the flash at 12.70s confirms a cast owned by block zero.
     let (limit, _) = frame_limits(0., 12., &[press(E, 11.48)], Profile::champion("Bel'Veth"));

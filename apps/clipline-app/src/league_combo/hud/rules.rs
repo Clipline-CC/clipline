@@ -41,6 +41,8 @@ pub(super) enum Rule {
     Blink,
     Tint,
     Possess,
+    /// Like `Standard`, but attaching to an ally only darkens the icon.
+    Attach,
     Ferocity,
     Reset,
     Pull,
@@ -83,7 +85,7 @@ impl Rule {
     pub(super) fn dims(self) -> bool { matches!(self, Self::Channel | Self::Burial | Self::Mist | Self::Spent) }
 
     pub(super) fn tracks_flash(self) -> bool {
-        matches!(self, Self::Standard | Self::Burrow | Self::Ferocity | Self::Storm | Self::Cards | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::UntargetedWindup | Self::Aim | Self::DarkinBlade)
+        matches!(self, Self::Standard | Self::Attach | Self::Burrow | Self::Ferocity | Self::Storm | Self::Cards | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::UntargetedWindup | Self::Aim | Self::DarkinBlade)
     }
 
     /// A press before a summoner spell started this cast first. Buffered and
@@ -96,7 +98,7 @@ impl Rule {
             return delay <= usual + 0.1;
         }
         match self {
-            Self::Standard | Self::Burrow | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup | Self::UntargetedWindup => true,
+            Self::Standard | Self::Attach | Self::Burrow | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup | Self::UntargetedWindup => true,
             // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
             Self::Drop | Self::Descent | Self::Buffered => delay <= 0.2,
             // Gwen's second R can wait for the lock of the first.
@@ -139,6 +141,7 @@ impl Rule {
             Self::Charges => super::charges::SETTLE + 1,
             Self::Tint => super::tint::HELD + 2,
             Self::Possess => FPS * 6 / 5,
+            Self::Attach => FPS * 3 / 2,
             Self::Veil | Self::Hue => super::veil::HELD as usize,
             Self::Finale => FPS * 4,
             Self::Reset => super::RESET,
@@ -167,6 +170,7 @@ impl Rule {
             Self::SlowDuration => 1.25,
             // Rek'Sai Q can wait for her to surface.
             Self::Channel => 0.7,
+            Self::Attach => 0.7,
             // Draven R locks 0.6s after the press.
             Self::SlowRearm => 0.75,
             // Naafiri Q's border can be a little late.
@@ -333,7 +337,7 @@ impl Profile {
     pub(crate) fn confirm_frames(self, action: LeagueAction) -> usize {
         slot(action).filter(|&i| i < 4).map_or(0, |i| {
             let rule = self.rule(i);
-            if rule.tracks_flash() { super::flash::MAX_GAP } else { rule.confirm_frames().max(super::ONSET_FRAMES.into()) }
+            if rule.tracks_flash() && rule != Rule::Attach { super::flash::MAX_GAP } else { rule.confirm_frames().max(super::ONSET_FRAMES.into()) }
         })
     }
 
@@ -355,7 +359,7 @@ impl Profile {
                 Rule::Tint => 9,
                 Rule::Windup => 3,
                 // A cast can show 1.25s after the press.
-                Rule::UntargetedWindup | Rule::Queued | Rule::HealDelay | Rule::SlowDuration | Rule::Blink => 2,
+                Rule::UntargetedWindup | Rule::Queued | Rule::HealDelay | Rule::SlowDuration | Rule::Blink | Rule::Attach => 2,
                 Rule::LeeRecast | Rule::Rappel | Rule::Finale => 4,
                 // Skarner can hold Q for 5.5s.
                 Rule::Storm => 6,

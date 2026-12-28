@@ -60,7 +60,7 @@ function editor(source, cards) {
   };
   const presets = {
     Form: "Form change", Curtain: "Ultimate that hides the bar (Jhin, Xerath)", Mega: "Mega form", LeeRecast: "Energy recast", DarkinBlade: "Three-stage Q", MarkDash: "Marked dash", Boomerang: "Returning throw", Camouflage: "Camouflage", Swing: "Hook and swing", Burrow: "Burrow", WeaponShot: "Weapon Q", WeaponSwap: "Weapon swap", BuffDelay: "Buff delay",
-    HealDelay: "Heal delay", FadeDelay: "Fade delay", Aim: "Aimed cast", Purple: "Purple icon",
+    Attach: "Attached to an ally", HealDelay: "Heal delay", FadeDelay: "Fade delay", Aim: "Aimed cast", Purple: "Purple icon",
   };
   const key = cards ? "clipline.abilityReview.v1" : "clipline.abilityDraft.v1";
   const card = (i,j) => cards?.[i*4+j-1];
