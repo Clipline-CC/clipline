@@ -1197,8 +1197,11 @@ impl<'a> Detector<'a> {
             // also be used during a long cast time, such as W during Darius Q.
             // Lux's second E waits for the orb to land.
             let landed = rule == Rule::Blink && mark.is_none() && time - input.t_s > 0.2;
-            // She started eating this long ago, and other spells may have come since.
-            let time = if rule == Rule::Devour { time - EATING } else if i < 4 && !landed && rule.starts_on_press(time - input.t_s, self.profile.usual(i)) {
+            let time = if rule == Rule::Devour {
+                // She started eating this long ago. Without a walk that was right at the press, which takes 1.08s in all.
+                let walked = time - input.t_s > 1.12;
+                if walked { time - EATING } else { before_later(&self.started[4..], input.t_s, time - EATING) }
+            } else if i < 4 && !landed && rule.starts_on_press(time - input.t_s, self.profile.usual(i)) {
                 before_later(&self.started[if matches!(rule, Rule::Windup | Rule::UntargetedWindup) { 0 } else { 4 }..], input.t_s, time)
             } else { time };
             if let Some(started) = self.started.get_mut(i) { *started = Some((input.t_s, time)); }

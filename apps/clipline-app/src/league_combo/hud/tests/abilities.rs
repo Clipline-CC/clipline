@@ -1965,6 +1965,10 @@ fn belveth_r_counts_once_the_coral_is_eaten() {
     let phases: [(usize, &[u8]); 5] = [(60, &ready), (30, &eating), (29, &eating_d), (12, &timer_d), (60, &used_d)];
     let casts = run_phases(Profile::champion("Bel'Veth"), 0, &[press(0.9, R), press(1.4, D)], &phases).casts;
     assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [R, D]);
+    // Ignite right after R shows just as she starts.
+    let phases: [(usize, &[u8]); 4] = [(61, &ready), (57, &eating_d), (12, &timer_d), (60, &used_d)];
+    let casts = run_phases(Profile::champion("Bel'Veth"), 0, &[press(0.9, R), press(0.933, D)], &phases).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [R, D]);
     // Tapping while she eats changes nothing, and neither does R without a coral.
     assert_eq!(run(&[0.9, 1.3], &[(60, &ready), (59, &eating), (20, &timer), (60, &used)]), [63]);
     assert!(run(&[0.9], &[(200, &ready)]).is_empty());
