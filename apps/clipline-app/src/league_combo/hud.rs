@@ -824,6 +824,9 @@ impl<'a> Detector<'a> {
                 let (taps, left) = (self.taps(i), self.attach.left);
                 if let Some((press, at)) = self.attach.observe(l, rgb, i, score, frame_time, taps) {
                     self.claim(i, press);
+                    // If a cooldown cut the jump short, it isn't another cast.
+                    self.t.signals[i] = Signal::default();
+                    self.onset_input[i] = None;
                     self.result.casts.push(LeagueInput { t_s: at, ..press.clone() });
                     continue;
                 }

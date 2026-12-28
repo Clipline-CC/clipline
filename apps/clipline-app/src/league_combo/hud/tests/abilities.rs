@@ -1829,6 +1829,11 @@ fn yuumi_w_counts_from_ally_to_ally_and_after_a_walk() {
     // Something stopped her on the way.
     assert_eq!(run(&[0.9], &[(60, &art), (12, &dark), (90, &cooling)]).len(), 1);
     assert_eq!(run(&[0.5], &[(98, &ready), (12, &dark), (90, &cooling)]).len(), 1);
+    // She tapped again on the way, or the cooldown was only half drawn at first.
+    assert_eq!(run(&[0.9, 1.1], &[(60, &art), (12, &dark), (90, &cooling)]).len(), 1);
+    let mut sweeping = cooling.clone();
+    paint_slot(&mut sweeping, 57, 1, [85, 47, 52], Some(9));
+    assert_eq!(run(&[0.9], &[(60, &art), (12, &dark), (1, &sweeping), (90, &cooling)]).len(), 1);
     assert_eq!(run(&[0.5], &[(180, &ready), (30, &dark), (18, &blue), (60, &art)]), [162]);
     // The ally was out of range, so she walked first.
     assert_eq!(run(&[0.5], &[(98, &ready), (30, &dark), (18, &blue), (60, &art)]), [80]);
