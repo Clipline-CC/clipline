@@ -12,6 +12,12 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2026-12-27) Spells on allies
+
+- Sixteen champions were tested on an allied dummy in the Practice Tool, which counts as an ally for every spell tried. Fifteen worked as they were. See the champion files in `.agents/skills/league-champion-combos/references/status`.
+- Yuumi's W onto an ally wasn't counted. The icon only goes dark while she jumps and comes back tinted blue. It has a rule of its own now, `Attach` in `hud/attach.rs`. Her Q while attached uses `Channel`, because its cooldown only starts when the missile ends.
+- Still open: enemy bots, for example resets on a kill (#617), and real matches (#618).
+
 ## Checkpoint (2026-12-26) Retry failed recorder starts
 
 - [Plan](docs/superpowers/plans/2026-12-26-recorder-start-retry.md). A recorder that ends before it recorded anything now starts again after 1, 2, 4, 8, 15 and 30 seconds, as long as the same game is active and should be recorded. Before, one failed start left the whole match unrecorded. If all six retries fail, a notification says so.
