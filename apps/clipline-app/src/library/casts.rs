@@ -153,22 +153,67 @@ pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueIn
     trim_casts(&scan, saved.as_ref(), start, end)
 }
 
-fn trim_casts(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
+/// The saved blocks a trim can use, and the ones it still has to scan.
+fn trim_blocks(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f64) -> (ComboBlocks, Vec<u32>) {
     let first = ((start - f64::from(BLOCK)).max(0.0) / f64::from(BLOCK)).floor() as u32;
-    let last = (end / f64::from(BLOCK)).ceil() as u32;
-    let frozen = saved.is_some_and(Snapshot::outdated);
-    let mut missing = Vec::new();
-    let mut by_block = BTreeMap::new();
-    for b in first..last.min(86400 / BLOCK) {
-        if let Some(hit) = saved.and_then(|s| s.get(b)) {
-            by_block.insert(b, hit);
-        } else if !frozen && has_candidates(scan.inputs, b, scan.profile) {
-            missing.push(b);
+    let last = ((end / f64::from(BLOCK)).ceil() as u32).min(86400 / BLOCK);
+    // Presses after the cut, or too early for the strip to carry into it, can't be missing
+    // from the trim. The strip holds six casts that are less than 2s apart.
+    let earliest = start - 12.05 - scan.profile.longest_delay();
+    let index = |t: f64| scan.inputs.partition_point(|i| i.t_s < t);
+    let inputs = &scan.inputs[index(earliest)..index(end + 0.05)];
+    let split = |saved: Option<&Snapshot<'_>>| {
+        let (mut hits, mut missing) = (ComboBlocks::new(), Vec::new());
+        for b in first..last {
+            if let Some(hit) = saved.and_then(|s| s.get(b)) {
+                hits.insert(b, hit);
+            } else if has_candidates(inputs, b, scan.profile) {
+                missing.push(b);
+            }
+        }
+        (hits, missing)
+    };
+    let (hits, missing) = split(saved);
+    if missing.is_empty() || !saved.is_some_and(Snapshot::outdated) { return (hits, missing); }
+    // Two detector versions can place a cast near a block's edge differently,
+    // so don't fill the gaps of older results. Scan the whole range instead.
+    split(None)
+}
+
+/// Keeps the casts that an older version found in blocks whose HUD can't be read now.
+fn keep_saved(fresh: &mut ComboBlocks, unreadable: &[u32], saved: &Snapshot<'_>) {
+    let mut kept = ComboBlocks::new();
+    for &b in unreadable {
+        let Some(mut old) = saved.get(b) else { continue };
+        // The new version can place a cast on the other side of the edge. It's in already then.
+        // If the older version had that neighbor too, they were always two casts.
+        let near = |a: &LeagueInput, b: &LeagueInput| a.binding == b.binding && (a.t_s - b.t_s).abs() < 0.25;
+        // Otherwise two casts need two presses, one of them between the casts. Hwei's two keys show one frame apart.
+        let two = |a: &LeagueInput, b: &LeagueInput| {
+            let (first, last) = (a.t_s.min(b.t_s), a.t_s.max(b.t_s));
+            let presses = |from: f64| saved.inputs.iter().filter(|i| i.binding == a.binding && (from..=last).contains(&i.t_s)).count();
+            presses(first - 0.5) > 1 && (last - first < 0.025 || presses(first) > 0)
+        };
+        for side in [b.wrapping_sub(1), b + 1] {
+            let Some(next) = fresh.get(&side) else { continue };
+            let before = saved.get(side);
+            let known = |n: &LeagueInput| before.as_ref().is_some_and(|a| a.casts.iter().any(|o| near(o, n)));
+            old.casts.retain(|c| !next.casts.iter().any(|n| near(n, c) && !known(n) && !two(n, c)));
+        }
+        kept.insert(b, old);
+    }
+    fresh.extend(kept);
+}
+
+fn trim_casts(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
+    let (mut by_block, missing) = trim_blocks(scan, saved, start, end);
+    let mut unreadable = Vec::new();
+    for g in pair_blocks(&missing, true) {
+        for (b, a) in g.iter().copied().zip(scan.group(&g, None)?) {
+            if a.calibrated { by_block.insert(b, a); } else { unreadable.push(b); }
         }
     }
-    for g in pair_blocks(&missing, true) {
-        for (b, a) in g.iter().copied().zip(scan.group(&g, None)?) { by_block.insert(b, a); }
-    }
+    if let Some(saved) = saved { keep_saved(&mut by_block, &unreadable, saved); }
     let casts: Vec<_> = by_block.into_values().flat_map(|a| a.casts).collect();
     Ok(clipline_events::trim_combo(&casts, start, end))
 }

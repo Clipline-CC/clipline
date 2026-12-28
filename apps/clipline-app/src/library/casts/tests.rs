@@ -100,7 +100,7 @@ fn legacy_profile_digests_still_require_the_same_recording_and_inputs() {
 }
 
 #[test]
-fn burn_in_uses_only_the_older_saved_casts_even_with_missing_blocks() {
+fn burn_in_keeps_older_casts_only_when_they_cover_the_whole_trim() {
     let dir = TestDir::new("combo", "trim");
     let clip = dir.path().join("game.mp4");
     std::fs::write(&clip, b"fixture").unwrap();
@@ -112,8 +112,126 @@ fn burn_in_uses_only_the_older_saved_casts_even_with_missing_blocks() {
     let saved = open();
     assert!(saved.outdated());
     let scan = Scan::new(&clip, &keys, saved.profile);
-    assert_eq!(trim_casts(&scan, Some(&saved), 0.5, 16.).unwrap(), [press(Q, 0.75)]);
+    assert_eq!(trim_casts(&scan, Some(&saved), 0.5, 11.).unwrap(), [press(Q, 0.75)]);
     assert!(scan.ffmpeg.get().is_none());
+    // W comes after this cut, so nothing is missing.
+    assert_eq!(trim_casts(&scan, Some(&saved), 0.5, 13.).unwrap(), [press(Q, 0.75)]);
+    // W was never analyzed. Scan both blocks again instead of dropping it.
+    let (hits, missing) = trim_blocks(&scan, Some(&saved), 0.5, 16.);
+    assert!(hits.is_empty());
+    assert_eq!(missing, [0, 1]);
+    // If the HUD can't be read this time, the older casts are still better than none.
+    let kept = |fresh: Option<(u32, LeagueInput)>, unreadable: &[u32]| {
+        let mut blocks: ComboBlocks = fresh.into_iter().map(|(b, c)| (b, Analysis { calibrated: true, casts: vec![c] })).collect();
+        keep_saved(&mut blocks, unreadable, &saved);
+        blocks.into_values().flat_map(|a| a.casts).collect::<Vec<_>>()
+    };
+    assert_eq!(kept(None, &[0, 1]), [press(Q, 1.25)]);
+    assert_eq!(kept(Some((1, press(W, 14.25))), &[0]), [press(Q, 1.25), press(W, 14.25)]);
+
+    // Current results only need their gap filled.
+    let mut current = open();
+    current.begin_update().unwrap();
+    current.save(0, &Analysis { calibrated: true, casts: vec![press(Q, 1.25)] }).unwrap();
+    let (hits, missing) = trim_blocks(&scan, Some(&current), 0.5, 16.);
+    assert_eq!(hits.into_keys().collect::<Vec<_>>(), [0]);
+    assert_eq!(missing, [1]);
+}
+
+#[test]
+fn a_press_too_early_for_the_strip_is_not_a_gap() {
+    let dir = TestDir::new("combo", "trim-early");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let keys = [press(Q, 13.), press(W, 34.)];
+    let open = || Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();
+    let mut old = open();
+    old.data.rules = Some("older rules".into());
+    old.save(2, &Analysis { calibrated: true, casts: vec![press(W, 34.25)] }).unwrap();
+    let saved = open();
+    let scan = Scan::new(&clip, &keys, saved.profile);
+    let missing = |start| trim_blocks(&scan, Some(&saved), start, 36.).1;
+    assert!(missing(32.).is_empty());
+    let missing_for = |champion, t| {
+        let keys = [press(Q, t), press(W, 34.)];
+        trim_blocks(&Scan::new(&clip, &keys, Profile::champion(champion)), None, 32., 36.).1
+    };
+    // Only a charge can still turn into a cast this late.
+    assert_eq!(missing_for("Ezreal", 16.), [2]);
+    assert_eq!(missing_for("Galio", 16.), [1, 2]);
+    // It can still be on screen, or carried by later casts, at an earlier cut.
+    assert_eq!(missing(24.), [1, 2]);
+}
+
+#[test]
+fn a_cast_at_the_edge_of_an_unreadable_block_is_not_burned_in_twice() {
+    let dir = TestDir::new("combo", "trim-edge");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let keys = [press(Q, 11.8), press(Q, 13.)];
+    let mut old = Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();
+    old.save(1, &Analysis { calibrated: true, casts: vec![press(Q, 12.05), press(Q, 13.25)] }).unwrap();
+    // The new version moved the first cast into block 0.
+    let mut blocks = ComboBlocks::from([(0, Analysis { calibrated: true, casts: vec![press(Q, 11.95)] })]);
+    keep_saved(&mut blocks, &[1], &old);
+    assert_eq!(blocks[&1].casts, [press(Q, 13.25)]);
+
+    // Tapping again before the cast shows doesn't make it two.
+    let keys = [press(Q, 11.7), press(Q, 11.92)];
+    let mut old = Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();
+    old.save(0, &Analysis { calibrated: true, casts: vec![] }).unwrap();
+    old.save(1, &Analysis { calibrated: true, casts: vec![press(Q, 12.05)] }).unwrap();
+    let mut blocks = ComboBlocks::from([(0, Analysis { calibrated: true, casts: vec![press(Q, 11.95)] })]);
+    keep_saved(&mut blocks, &[1], &old);
+    assert!(blocks[&1].casts.is_empty());
+
+    // Two quick presses are two casts, even beside the edge.
+    let keys = [press(Q, 11.7), press(Q, 11.95)];
+    let mut old = Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();
+    let one = |t| Analysis { calibrated: true, casts: vec![press(Q, t)] };
+    old.save(1, &one(12.05)).unwrap();
+    let mut blocks = ComboBlocks::from([(0, one(11.9))]);
+    keep_saved(&mut blocks, &[1], &old);
+    assert_eq!(blocks[&1].casts, [press(Q, 12.05)]);
+    // Hwei's two keys show one frame apart, after both presses.
+    let keys = [press(Q, 11.7), press(Q, 11.85)];
+    let mut hwei = Snapshot::open_in(dir.path(), &clip, &keys, "Hwei").unwrap();
+    hwei.save(0, &one(719. / 60.)).unwrap();
+    hwei.save(1, &one(12.)).unwrap();
+    let mut blocks = ComboBlocks::from([(0, one(719. / 60.))]);
+    keep_saved(&mut blocks, &[1], &hwei);
+    assert_eq!(blocks[&1].casts.len(), 1);
+
+    // Also when the older version missed the first key.
+    let mut missed = Snapshot::open_in(dir.path(), &clip, &keys, "Hwei").unwrap();
+    missed.save(0, &Analysis { calibrated: true, casts: vec![] }).unwrap();
+    missed.save(1, &one(12.)).unwrap();
+    let mut blocks = ComboBlocks::from([(0, one(719. / 60.))]);
+    keep_saved(&mut blocks, &[1], &missed);
+    assert_eq!(blocks[&1].casts.len(), 1);
+
+    // Two frames apart isn't Hwei. This cast moved to before a Flash.
+    let mut ahri = Snapshot::open_in(dir.path(), &clip, &keys, "Ahri").unwrap();
+    ahri.save(0, &Analysis { calibrated: true, casts: vec![] }).unwrap();
+    ahri.save(1, &one(721. / 60.)).unwrap();
+    let mut blocks = ComboBlocks::from([(0, one(719. / 60.))]);
+    keep_saved(&mut blocks, &[1], &ahri);
+    assert!(blocks[&1].casts.is_empty());
+
+    // Combo can show a cast just before its press, to put it before a Flash.
+    let keys = [press(Q, 11.99)];
+    let mut flash = Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();
+    flash.save(1, &one(12.05)).unwrap();
+    let mut blocks = ComboBlocks::from([(0, one(719. / 60.))]);
+    keep_saved(&mut blocks, &[1], &flash);
+    assert!(blocks[&1].casts.is_empty());
+
+    // Saved blocks are never compared with each other.
+    old.save(0, &one(11.9)).unwrap();
+    let mut blocks = ComboBlocks::new();
+    keep_saved(&mut blocks, &[0, 1], &old);
+    assert_eq!(blocks.len(), 2);
+    assert!(blocks.values().all(|a| a.casts.len() == 1));
 }
 
 #[test]

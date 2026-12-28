@@ -384,6 +384,14 @@ impl Profile {
             .fold(SUMMONER_WAIT, f64::max)
     }
 
+    /// Longest time from a press to its cast. Galio can charge W for 2.2s after a press that
+    /// is already 2.3s old, which `lookback` leaves out.
+    #[cfg(windows)]
+    pub(crate) fn longest_delay(self) -> f64 {
+        let charge = if self.0.contains(&Rule::AutoCharge2) { 4.5 } else { 0.0 };
+        self.lookback(None).max(charge)
+    }
+
     /// Artwork variants a press can resolve to. Checkpoints store the index, so keep the order.
     pub(crate) fn alternates(self, input: LeagueAction) -> &'static [LeagueAction] {
         use LeagueAction::*;
