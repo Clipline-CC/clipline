@@ -393,11 +393,11 @@ fn closest_to<'a>(taps: Taps<'a>, now: f64, usual: f64, longest: f64) -> Option<
 const ONSET_FRAMES: u8 = 12;
 
 /// Zed and LeBlanc, whose W and R can both be used again.
-const SHADOWS: [Rule; 4] = [Rule::Standard, Rule::Storm, Rule::Standard, Rule::Storm];
+fn shadows(p: Profile) -> bool { matches!(p.0, [_, Rule::Storm, Rule::Standard, Rule::Storm]) }
 /// Gangplank.
-const BARRELS: [Rule; 4] = [Rule::Standard, Rule::Standard, Rule::Charges, Rule::Standard];
+const BARRELS: [Rule; 4] = [Rule::Targeted, Rule::Standard, Rule::Charges, Rule::Standard];
 /// Janna. Two quick taps fire her Q before its border can show.
-const GALE: [Rule; 4] = [Rule::Storm, Rule::Standard, Rule::Standard, Rule::Standard];
+const GALE: [Rule; 4] = [Rule::Storm, Rule::Targeted, Rule::Targeted, Rule::Standard];
 
 /// Galio W dims Q, E, R and Flash.
 const CHARGE_LOCKS: lock::Locks = lock::Locks { spells: &[0, 2, 3], needed: 1, summoners: false, maybe: &[], own: 80 };
@@ -865,7 +865,7 @@ impl<'a> Detector<'a> {
                     // failed. Twisted Fate W takes up to 0.3s.
                     let quick = match (rule, i) {
                         (Rule::Storm, 1) => 0.25,
-                        (Rule::Storm, 3) if self.profile.0 == SHADOWS => 0.25,
+                        (Rule::Storm, 3) if shadows(self.profile) => 0.25,
                         (Rule::Cards, 1) => 0.35,
                         _ => 0.0,
                     };
@@ -941,7 +941,7 @@ impl<'a> Detector<'a> {
                 cast.or(bordered).or(raised)
             } else if rule == Rule::Storm {
                 // Their W brings them back.
-                let shadow = i == 1 && self.profile.0 == SHADOWS;
+                let shadow = i == 1 && shadows(self.profile);
                 bordered.or(if shadow { self.swapback.observe(l, rgb, &scores, i, frame_time, self.taps(i)) } else { None })
             } else if rule == Rule::Cards {
                 bordered.or(self.cards.observe(l, rgb, i, score, frame_time, self.taps(i)))
@@ -1153,7 +1153,7 @@ impl<'a> Detector<'a> {
                     if let Some(press) = first { self.claim(i, press); }
                     // Taps during confirmation did nothing, so they can't count when the same
                     // timer returns. Other rules can have a second cast by then.
-                    if matches!(rule, Rule::Standard | Rule::Attach | Rule::Burrow | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
+                    if matches!(rule, Rule::Standard | Rule::Targeted | Rule::Attach | Rule::Burrow | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
                     first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
@@ -1323,7 +1323,7 @@ mod tests {
     }
     fn run_scores(profile: Profile, block: u32, inputs: &[LeagueInput], flashes: &[(usize, usize, usize)]) -> Vec<LeagueInput> {
         let (mut d, l, rgb) = (Detector::new(block, inputs, profile), Layout::from_top(57), rail(57));
-        for f in 0..200 {
+        for f in 0..260 {
             let mut s = [0; SLOTS];
             for &(sl, a, b) in flashes { if (a..b).contains(&f) { s[sl] = 80; } }
             d.step(f, Some(l), s, &rgb);
@@ -1427,7 +1427,7 @@ mod tests {
 
     #[test]
     fn viktor_aim_and_storm_reposition() {
-        assert_eq!(run_scores(Profile::champion("Viktor"), 7, &[press(84.03, E), press(84.04, W)], &[(2, 179, 185), (1, 179, 185)]), [press(82.0 + 179.0 / 60.0, E)]);
+        assert_eq!(run_scores(Profile::champion("Viktor"), 7, &[press(84.03, E), press(84.04, W)], &[(2, 239, 245), (1, 239, 245)]), [press(81.0 + 239.0 / 60.0, E)]);
         let (base, mut blue, mut gold) = (rail(57), rail(57), rail(57));
         paint_slot(&mut blue, 57, 3, BLUE, None);
         paint_border(&mut gold, 57, 3, 3);
