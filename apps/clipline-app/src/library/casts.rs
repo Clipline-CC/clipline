@@ -188,17 +188,17 @@ fn keep_saved(fresh: &mut ComboBlocks, unreadable: &[u32], saved: &Snapshot<'_>)
         // The new version can place a cast on the other side of the edge. It's in already then.
         // If the older version had that neighbor too, they were always two casts.
         let near = |a: &LeagueInput, b: &LeagueInput| a.binding == b.binding && (a.t_s - b.t_s).abs() < 0.25;
-        let presses = |a: &LeagueInput, b: &LeagueInput| {
-            let window = a.t_s.min(b.t_s) - 0.5..=a.t_s.max(b.t_s);
-            saved.inputs.iter().filter(|i| i.binding == a.binding && window.contains(&i.t_s)).count()
+        // Otherwise two casts need two presses, one of them between the casts. Hwei's two keys show one frame apart.
+        let two = |a: &LeagueInput, b: &LeagueInput| {
+            let (first, last) = (a.t_s.min(b.t_s), a.t_s.max(b.t_s));
+            let presses = |from: f64| saved.inputs.iter().filter(|i| i.binding == a.binding && (from..=last).contains(&i.t_s)).count();
+            presses(first - 0.5) > 1 && (last - first < 0.04 || presses(first) > 0)
         };
         for side in [b.wrapping_sub(1), b + 1] {
             let Some(next) = fresh.get(&side) else { continue };
             let before = saved.get(side);
-            old.casts.retain(|c| !next.casts.iter().any(|n| near(n, c) && match &before {
-                Some(before) => !before.casts.iter().any(|o| near(o, n)),
-                None => presses(n, c) < 2,
-            }));
+            let known = |n: &LeagueInput| before.as_ref().is_some_and(|a| a.casts.iter().any(|o| near(o, n)));
+            old.casts.retain(|c| !next.casts.iter().any(|n| near(n, c) && !known(n) && !two(n, c)));
         }
         kept.insert(b, old);
     }
