@@ -154,6 +154,8 @@ pub enum Event {
     ReplayNotSaved { message: &'static str },
     /// A startup resize threw away the footage so far; recording starts over.
     FootageDiscarded,
+    /// The encoder stalled. The footage so far is kept, and the recorder starts again.
+    Restarting,
     /// The recorder ended with this error. Warnings use `Error` instead.
     Failed {
         message: String,
