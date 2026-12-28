@@ -12,7 +12,7 @@ Against enemy bots: `Videos\Clipline\2026-12-27 21-28\session_1798435716.mp4`, l
 | W | Blue about 0.6s after the press, when its cast time ends. It uses the `UntargetedWindup` rule. |
 | E | Gray with a gold border and a 0.75s countdown, a white flash, then usable again. It uses the `Rearm` rule. |
 | E to end it | Blue about 0.15s after the press. An unused E turns blue about 1.6s after the first press, which isn't counted. Flash ends it too. |
-| R on a coral | Dark at once with the other spells while she eats it, then blue about 1.1s after the press. It uses the `Windup` rule. |
+| R on a coral | Dark at once with the other spells while she eats it, then blue about 1.1s after the press, or later if she has to walk to it. It uses the `Devour` rule. |
 
 - The cooldown refresh toggle doesn't reset Q's directions, so 21 of the Q presses did nothing.
 

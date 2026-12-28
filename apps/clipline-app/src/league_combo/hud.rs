@@ -1086,7 +1086,7 @@ impl<'a> Detector<'a> {
                         }
                         // These need a target, so an older tap can have failed out of range. They take 0.5s
                         // or more, or a bit less if Flash cuts them short, so a newer one did nothing.
-                        else if rule == Rule::Windup {
+                        else if matches!(rule, Rule::Windup | Rule::Devour) {
                             usual.and_then(|usual| closest_to(self.taps(i), frame_time, usual, ready))
                                 .or(tap_within(self.taps(i), frame_time, 0.45..=ready.min(rules::WINDUP)))
                                 .or(oldest_within(self.taps(i), frame_time, 0.06..=ready.min(rules::WINDUP)))
@@ -1160,7 +1160,7 @@ impl<'a> Detector<'a> {
                     if let Some(press) = first { self.claim(i, press); }
                     // Taps during confirmation did nothing, so they can't count when the same
                     // timer returns. Other rules can have a second cast by then.
-                    if matches!(rule, Rule::Standard | Rule::Targeted | Rule::Chain | Rule::Attach | Rule::Burrow | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
+                    if matches!(rule, Rule::Standard | Rule::Targeted | Rule::Chain | Rule::Attach | Rule::Burrow | Rule::Windup | Rule::Devour | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
                     first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
@@ -1195,7 +1195,7 @@ impl<'a> Detector<'a> {
             // Lux's second E waits for the orb to land.
             let landed = rule == Rule::Blink && mark.is_none() && time - input.t_s > 0.2;
             let time = if i < 4 && !landed && rule.starts_on_press(time - input.t_s, self.profile.usual(i)) {
-                before_later(&self.started[if matches!(rule, Rule::Windup | Rule::UntargetedWindup) { 0 } else { 4 }..], input.t_s, time)
+                before_later(&self.started[if matches!(rule, Rule::Windup | Rule::Devour | Rule::UntargetedWindup) { 0 } else { 4 }..], input.t_s, time)
             } else { time };
             if let Some(started) = self.started.get_mut(i) { *started = Some((input.t_s, time)); }
             // The border of a stance can show just after the others are locked. Then the lock

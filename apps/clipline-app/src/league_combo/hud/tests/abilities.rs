@@ -1947,6 +1947,15 @@ fn belveth_r_counts_once_the_coral_is_eaten() {
     let (ready, eating, timer, used) = (look([88, 61, 61]), look([34, 34, 32]), look([15, 69, 106]), look([80, 73, 71]));
     let run = |keys: &[f64], phases: &[(usize, &[u8])]| times(&run_phases(Profile::champion("Bel'Veth"), 0, &keys.iter().map(|&t| press(t, R)).collect::<Vec<_>>(), phases).casts);
     assert_eq!(run(&[0.9], &[(60, &ready), (59, &eating), (20, &timer), (60, &used)]), [119]);
+    // She walks to the coral for 1.1s.
+    assert_eq!(run(&[0.9], &[(126, &ready), (59, &eating), (20, &timer), (60, &used)]), [185]);
+    // Flash brings her into range, so it comes first.
+    let flashed = |rgb: &Vec<u8>| { let mut f = rgb.clone(); let (x, y) = Layout::from_top(57).center(CENTERS[5].0, CENTERS[5].1);
+        for row in y - 6..=y + 6 { f[(row * WIDTH + x - 6) * 3..][..39].as_chunks_mut::<3>().0.fill(BLUE); } f };
+    let (ready_f, eating_f, timer_f, used_f) = (flashed(&ready), flashed(&eating), flashed(&timer), flashed(&used));
+    let phases: [(usize, &[u8]); 5] = [(54, &ready), (1, &ready_f), (59, &eating_f), (12, &timer_f), (60, &used_f)];
+    let casts = run_phases(Profile::champion("Bel'Veth"), 0, &[press(0.4, R), press(0.8, F)], &phases).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [F, R]);
     // Tapping while she eats changes nothing, and neither does R without a coral.
     assert_eq!(run(&[0.9, 1.3], &[(60, &ready), (59, &eating), (20, &timer), (60, &used)]), [119]);
     assert!(run(&[0.9], &[(200, &ready)]).is_empty());
