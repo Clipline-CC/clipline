@@ -83,8 +83,8 @@ pub(super) fn record_until_stopped(
     loop {
         let ended = record(opts.clone(), attempt);
         // Only a game gets more tries later.
-        if ended.is_err() && attempt.recovering() && opts.active_game.is_none() {
-            alert(events, "Recording stopped.", "Press Record in Clipline to start again.");
+        if let (Err(error), true, None) = (&ended, attempt.recovering(), &opts.active_game) {
+            let _ = events.send(Event::EncoderTimeout { title: "Recording stopped", message: error.clone() });
         }
         let resume_full = match ended? {
             RunEnd::Stopped => return Ok(()),
@@ -243,7 +243,7 @@ mod tests {
         let events: Vec<_> = rx.try_iter().collect();
         assert!(matches!(
             &events[..],
-            [Event::EncoderTimeout { .. }, Event::Restarting, Event::EncoderTimeout { message, .. }] if message.contains("Recording stopped")
+            [Event::EncoderTimeout { .. }, Event::Restarting, Event::EncoderTimeout { title: "Recording stopped", message }] if message.contains("no frame")
         ));
     }
 
