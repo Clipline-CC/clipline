@@ -521,7 +521,7 @@ fn e_flash_across_an_analysis_boundary_is_counted_once_and_in_order() {
 
 #[test]
 fn duration_and_standard_can_share_a_frame_without_double_counting() {
-    let profile = Profile([Duration, Standard, Duration, Standard]);
+    let profile = Profile([Duration, Standard, Duration, Standard], [0; 4]);
     let ready = rail(57);
     let mut active = ready.clone();
     for i in 0..3 {
@@ -679,7 +679,7 @@ fn a_blue_lockout_or_a_timer_without_input_cannot_start_glacial_path() {
 
 #[test]
 fn gold_recasts_can_overlap_without_counting_expiry_or_changing_art() {
-    let profile = Profile([Recast3, Standard, Standard, Recast]);
+    let profile = Profile([Recast3, Standard, Standard, Recast], [0; 4]);
     let ready = rail(57);
     let mut active = ready.clone();
     for i in [0, 3] {
@@ -837,7 +837,7 @@ fn akali_q_waits_for_a_dash_and_stays_ahead_of_a_later_flash() {
 
 #[test]
 fn delayed_slots_confirm_independently_and_keep_onset_order() {
-    let profile = Profile([Standard, Delayed, Standard, Delayed]);
+    let profile = Profile([Standard, Delayed, Standard, Delayed], [0; 4]);
     let ready = rail(57);
     let mut first = ready.clone();
     paint_slot(&mut first, 57, 1, [20; 3], Some(9));
@@ -868,7 +868,7 @@ fn delayed_slots_confirm_independently_and_keep_onset_order() {
 
 #[test]
 fn form_swap_requires_multiple_persistent_icon_changes() {
-    let profile = Profile([Standard, Standard, Standard, Transformation]);
+    let profile = Profile([Standard, Standard, Standard, Transformation], [0; 4]);
     let base = rail(57);
     let mut one = base.clone();
     paint_slot(&mut one, 57, 0, [200, 60, 25], None);
@@ -1973,4 +1973,158 @@ fn a_flash_over_the_lock_of_khazix_r_is_not_the_second_cast() {
     for slot in [0, 3] { paint_slot(&mut flash, 57, slot, [115, 132, 147], None); }
     let casts = run_phases(Profile::champion("Kha'Zix"), 0, &[press(0.4, R), press(2.1, R)], &[(30, &ready), (10, &tinted), (92, &lock), (15, &flash), (40, &lock)]).casts;
     assert_eq!(casts.len(), 1, "{casts:?}");
+}
+
+/// Casts of a champion whose icons turn blue at the given frames.
+fn casts_at(champion: &str, keys: &[LeagueInput], blue: &[(usize, usize)]) -> Vec<(LeagueAction, f64)> {
+    let flashes: Vec<_> = blue.iter().map(|&(slot, at)| (slot, at, 200)).collect();
+    run_scores(Profile::champion(champion), 0, keys, &flashes).iter().map(|c| (c.action, c.t_s)).collect()
+}
+
+#[test]
+fn a_press_as_old_as_the_cast_time_beats_mashing_and_failed_ones() {
+    let order = |champion, keys: &[LeagueInput], blue: &[(usize, usize)]| casts_at(champion, keys, blue).iter().map(|c| c.0).collect::<Vec<_>>();
+    // Mel R takes 0.89s. Pressing it again after Barrier does nothing.
+    assert_eq!(order("Mel", &[press(0.3, R), press(0.5, D), press(0.7, R)], &[(4, 34), (3, 72)]), [R, D]);
+    // Viego R takes 0.6s. The first press failed while he was grounded.
+    assert_eq!(order("Viego", &[press(0.3, R), press(0.5, F), press(0.7, R)], &[(5, 34), (3, 78)]), [F, R]);
+    // Lux R takes 1.1s. Two quick presses around Flash both fit, and the first one fits best.
+    assert_eq!(order("Lux", &[press(0.3, R), press(0.32, F), press(0.345, R)], &[(5, 24), (3, 84)]), [R, F]);
+    // Even when the two presses are close together.
+    assert_eq!(order("Viego", &[press(0.3, R), press(0.38, F), press(0.45, R)], &[(5, 29), (3, 63)]), [F, R]);
+    // The same first press counts if the cooldown comes in time for it.
+    assert_eq!(order("Viego", &[press(0.3, R), press(0.5, F), press(0.7, R)], &[(5, 34), (3, 54)]), [R, F]);
+}
+
+#[test]
+fn a_slow_spell_starts_before_a_flash_pressed_during_it() {
+    // Galio Q takes 0.34s. A later cast waited for something else.
+    assert_eq!(casts_at("Galio", &[press(0.3, Q), press(0.42, F)], &[(5, 31), (0, 38)]).iter().map(|c| c.0).collect::<Vec<_>>(), [Q, F]);
+    assert_eq!(casts_at("Galio", &[press(0.3, Q), press(0.42, F)], &[(5, 31), (0, 48)]).iter().map(|c| c.0).collect::<Vec<_>>(), [F, Q]);
+    // The first Q failed. Flash and the second one show almost together.
+    assert_eq!(casts_at("Galio", &[press(0.34, Q), press(0.495, Q), press(0.7, F)], &[(5, 49), (0, 50)]).iter().map(|c| c.0).collect::<Vec<_>>(), [Q, F]);
+    // Tapping Q again after Flash does nothing.
+    assert_eq!(casts_at("Galio", &[press(0.3, Q), press(0.42, F), press(0.55, Q)], &[(5, 31), (0, 38)]).iter().map(|c| c.0).collect::<Vec<_>>(), [Q, F]);
+}
+
+#[test]
+fn a_long_walk_still_counts_when_no_newer_press_explains_the_cast() {
+    // Singed walks into range before E.
+    assert_eq!(casts_at("Singed", &[press(0.3, E)], &[(2, 112)]), [(E, 112.0 / 60.0)]);
+    assert!(casts_at("Singed", &[press(0.3, E)], &[(2, 142)]).is_empty());
+}
+
+#[test]
+fn aphelios_q_counts_when_it_uses_the_last_ammo() {
+    const INFERNUM: [u8; 3] = [88, 139, 189];
+    const CRESCENDUM: [u8; 3] = [166, 188, 179];
+    let run = |keys: &[LeagueInput], phases: &[(usize, &[u8])]| run_phases(Profile::champion("Aphelios"), 0, keys, phases).casts;
+    let (ready, dim) = (weapon_bar(INFERNUM, [55, 68, 154]), weapon_bar(INFERNUM, [45, 48, 61]));
+    let next = weapon_bar(CRESCENDUM, [56, 69, 79]);
+    let casts = run(&[press(0.1, Q)], &[(18, &ready), (20, &dim), (30, &next)]);
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q]);
+    // The next weapon's Q can be ready, or cooling down.
+    for color in [[166, 188, 179], BLUE] {
+        let next = weapon_bar(CRESCENDUM, color);
+        assert_eq!(run(&[press(0.1, Q)], &[(18, &ready), (20, &dim), (30, &next)]).len(), 1);
+    }
+    // An attack used the last ammo, or W changed the weapon.
+    assert!(run(&[press(0.1, Q)], &[(38, &ready), (30, &next)]).is_empty());
+    assert!(run(&[], &[(18, &ready), (20, &dim), (30, &next)]).is_empty());
+    assert_eq!(run(&[press(0.5, W)], &[(18, &ready), (20, &dim), (30, &next)]).len(), 1);
+    // An old W tap can't explain the same change as well, even if the next Q looks like Onslaught.
+    let (bright, attacking) = (weapon_bar([154, 70, 145], [119, 73, 122]), weapon_bar([154, 70, 145], [61, 59, 66]));
+    let casts = run(&[press(0.3, W), press(0.8, Q)], &[(54, &ready), (12, &dim), (2, &bright), (30, &attacking)]);
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q]);
+    // A cooldown that shows in time counts once.
+    let spent = weapon_bar(INFERNUM, BLUE);
+    assert_eq!(run(&[press(0.1, Q)], &[(18, &ready), (12, &dim), (20, &spent), (30, &next)]).len(), 1);
+}
+
+#[test]
+fn heimerdinger_r_counts_when_one_spell_barely_changes() {
+    let bar = |w: [u8; 3], e: [u8; 3]| { let mut f = icon(0, [150, 110, 70], 0); for (i, c) in [(1, w), (2, e), (3, [120, 140, 90])] { paint_slot(&mut f, 57, i, c, None); } f };
+    let (off, on) = (bar([100; 3], [100; 3]), bar([130, 100, 70], [160, 60, 60]));
+    let casts = run_phases(Profile::champion("Heimerdinger"), 0, &[press(0.4, R)], &[(30, &off), (30, &on)]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [R]);
+}
+
+#[test]
+fn reksai_q_can_wait_for_her_to_surface() {
+    assert_eq!(casts_at("Rek'Sai", &[press(0.2, Q)], &[(0, 48)]).len(), 1);
+    assert!(casts_at("Rek'Sai", &[press(0.2, Q)], &[(0, 60)]).is_empty());
+}
+
+#[test]
+fn a_spell_that_confirms_before_flash_still_comes_first() {
+    // Nami R takes 0.6s, and its icon shows the cast at once. Flash needs another frame.
+    let (ready, mut flash) = (icon(3, [120, 150, 160], 0), icon(3, [120, 150, 160], 0));
+    paint_slot(&mut flash, 57, 5, BLUE, None);
+    let mut both = icon(3, [40, 60, 70], 0);
+    paint_slot(&mut both, 57, 5, BLUE, None);
+    let casts = run_phases(Profile::champion("Nami"), 0, &[press(0.4, R), press(0.6, F)], &[(60, &ready), (1, &flash), (40, &both)]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [R, F]);
+}
+
+#[test]
+fn a_slow_connection_does_not_change_the_order() {
+    let order = |champion, keys: &[LeagueInput], blue: &[(usize, usize)]| casts_at(champion, keys, blue).iter().map(|c| c.0).collect::<Vec<_>>();
+    // Akali Q and Flash both show 83 ms late.
+    assert_eq!(order("Akali", &[press(0.2, Q), press(0.3, F)], &[(5, 26), (0, 38)]), [Q, F]);
+    // Xin Zhao W too. The second press came while he was already casting.
+    assert_eq!(order("Xin Zhao", &[press(0.3, W), press(0.4, F), press(0.42, W)], &[(5, 35), (1, 59)]), [W, F]);
+    assert_eq!(order("Xin Zhao", &[press(0.38, W), press(0.5, F), press(0.52, W)], &[(5, 41), (1, 65)]), [W, F]);
+    // Jhin W is 83 ms late as well, but without Flash nothing shows that.
+    assert_eq!(order("Jhin", &[press(0.3, W), press(0.4, E), press(0.44, W)], &[(2, 45), (1, 77)]), [W, E]);
+    // An Ignite that had to wait says less than the Flash after it. Mel R takes 0.89s.
+    assert_eq!(order("Mel", &[press(0.1, D), press(0.4, R), press(0.55, F), press(0.7, R)], &[(4, 20), (5, 39), (3, 78)]), [D, R, F]);
+    // Shen's dash takes longer the further he goes, and a second press does nothing.
+    assert_eq!(order("Shen", &[press(0.3, E), press(0.4, F), press(0.46, E)], &[(5, 30), (2, 54)]), [E, F]);
+    // Cassiopeia E needs a target. The first press had none.
+    assert_eq!(order("Cassiopeia", &[press(0.3, E), press(0.35, F), press(0.41, E)], &[(5, 27), (2, 36)]), [F, E]);
+    // Kled's dash varies too, and Kai'Sa Q needs an enemy nearby.
+    assert_eq!(order("Kled", &[press(0.3, E), press(0.45, D), press(0.53, E)], &[(4, 33), (2, 54)]), [E, D]);
+    assert_eq!(order("Kai'Sa", &[press(0.32, Q), press(0.36, F), press(0.41, Q)], &[(5, 27), (0, 30)]), [F, Q]);
+}
+
+#[test]
+fn a_press_during_the_cooldown_does_not_beat_one_after_it() {
+    // Warwick Q takes 0.27s. The first press failed, then he flashed into range.
+    let (keys, mut d) = ([press(0.55, Q), press(0.6, F), press(0.7, Q)], None);
+    let (l, rgb) = (Layout::from_top(57), rail(57));
+    let detector = d.insert(Detector::new(0, &keys, Profile::champion("Warwick")));
+    for f in 0..120 {
+        let mut s = [0; SLOTS];
+        s[0] = if (39..54).contains(&f) { 0 } else { 80 };
+        s[5] = if f >= 41 { 80 } else { 0 };
+        detector.step(f, Some(l), s, &rgb);
+    }
+    assert_eq!(d.unwrap().finish().casts.iter().map(|c| c.action).collect::<Vec<_>>(), [F, Q]);
+}
+
+#[test]
+fn reksai_changing_form_is_not_a_cast_of_the_spells_still_cooling_down() {
+    // E failed 1.6s earlier and Q 0.6s earlier. W then shows both burrowed cooldowns.
+    let keys = [press(0.4, E), press(1.4, Q), press(1.9, W)];
+    for delay in 0..=2 {
+        let casts = casts_at("Rek'Sai", &keys, &[(0, 120), (1, 120 + delay), (2, 120)]);
+        assert_eq!(casts.iter().map(|c| c.0).collect::<Vec<_>>(), [W], "{delay}");
+        // Flash can have moved the wrong cast to an earlier time.
+        let keys = [press(0.4, E), press(1.5, F), press(1.9, W)];
+        let casts = casts_at("Rek'Sai", &keys, &[(5, 96), (1, 120 + delay), (2, 120)]);
+        assert_eq!(casts.iter().map(|c| c.0).collect::<Vec<_>>(), [F, W], "{delay}");
+    }
+}
+
+#[test]
+fn reksai_can_burrow_right_as_her_bite_ends() {
+    let casts = casts_at("Rek'Sai", &[press(1.43, E), press(1.95, W)], &[(2, 120), (1, 122)]);
+    assert_eq!(casts.iter().map(|c| c.0).collect::<Vec<_>>(), [E, W]);
+}
+
+#[test]
+fn nasus_w_beside_e_counts_both() {
+    // He has the same rules as Rek'Sai apart from W.
+    let casts = casts_at("Nasus", &[press(0.3, E), press(0.6, W)], &[(2, 41), (1, 42)]);
+    assert_eq!(casts.iter().map(|c| c.0).collect::<Vec<_>>(), [E, W]);
 }

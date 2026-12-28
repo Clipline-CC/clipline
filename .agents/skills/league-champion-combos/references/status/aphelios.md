@@ -1,6 +1,6 @@
 # Aphelios
 
-Fixed. Found 56 of 57 casts in one recording, 0 before. No phantoms.
+Fixed. Found all 57 casts in one recording, 0 before. No phantoms.
 
 Recording: `Videos\Clipline\2026-12-26 01-16\session_1798276594.mp4`, level 18.
 
@@ -15,7 +15,7 @@ His ability bar is different from everyone else's: a silver rail, a weapon orb l
 | R | Blue about 0.6s after the press, when its cast time ends. Flash still works during it. |
 
 - Swapping to a weapon whose Q is on cooldown also turns the icon blue. That isn't counted.
-- The missed cast is an Infernum Q that used its last ammo, so the weapon was replaced before a cooldown showed.
+- A Q that uses the last ammo shows no cooldown, because the weapon is replaced first. It counts when Q dimmed and the weapon then changed without W.
 
 ## Not tested
 

@@ -380,6 +380,14 @@ fn oldest_within<'a>(taps: Taps<'a>, now: f64, age: std::ops::RangeInclusive<f64
     taps.into_iter().rev().flatten().find(|p| age.contains(&(now - p.t_s)))
 }
 
+/// The press whose age is closest to the time a spell usually takes, the older one if two are.
+/// A bad connection adds to it, so there's more room for that.
+fn closest_to<'a>(taps: Taps<'a>, now: f64, usual: f64, longest: f64) -> Option<&'a LeagueInput> {
+    let error = |p: &&LeagueInput| (now - p.t_s - usual).abs();
+    taps.into_iter().rev().flatten().filter(|p| (usual - 0.05..=(usual + 0.1).min(longest)).contains(&(now - p.t_s)))
+        .min_by(|a, b| error(a).total_cmp(&error(b)))
+}
+
 /// Longest wait for a rising score to settle.
 const ONSET_FRAMES: u8 = 12;
 
@@ -507,7 +515,8 @@ impl Form {
             let [x, y] = self.previous[i];
             let delta = (color[0] - x).abs() + (color[1] - y).abs();
             swaps.stable += usize::from(self.changed[i] && delta < 12);
-            self.changed[i] = self.stable[i] && delta >= 55;
+            // Heimerdinger W changes by 53.
+            self.changed[i] = self.stable[i] && delta >= 48;
             self.stable[i] = delta < 12;
             self.previous[i] = color;
         }
@@ -727,6 +736,8 @@ impl<'a> Detector<'a> {
         self.collect_inputs(frame_time);
         let swaps = if self.profile.0.iter().any(|r| matches!(r, Rule::Transformation | Rule::Toggle)) { self.t.form.observe(l, rgb) } else { Swaps::default() };
         let weapon = if l.weapons { self.weapons.observe(l, rgb, frame_time) } else { None };
+        // Q's new icon can look like Onslaught, so match W before looking at it.
+        let swap = weapon.and_then(|at| Some((tap_within(self.taps(1), at, 0.03..=self.weapons.swap_wait(at))?, at)));
         if self.weapons.hides_cooldown() { self.t.signals[0] = Signal::default(); }
         let channels = if self.profile.0.iter().any(|r| r.dims()) {
             self.channel.observe(l, rgb, &scores, self.profile.0, frame_time, std::array::from_fn(|i| self.taps(i)))
@@ -891,10 +902,12 @@ impl<'a> Detector<'a> {
                 self.veil.observe(l, rgb, (i, score), frame_time, veil::Color::Red, self.taps(i))
             } else if rule == Rule::WeaponSwap {
                 // The orb also changes by itself when a weapon runs out.
-                let Some(cast) = weapon.and_then(|at| Some((tap_within(self.taps(i), at, 0.03..=self.weapons.swap_wait(at))?, at))) else { continue };
+                let Some(cast) = swap else { continue };
                 Some(cast)
             } else if rule == Rule::WeaponShot {
-                self.weapons.onslaught(l, rgb, score, frame_time, self.taps(i))
+                let ran_out = weapon.filter(|_| swap.is_none());
+                let attack = self.weapons.onslaught(l, rgb, score, frame_time, self.taps(i));
+                attack.or_else(|| self.weapons.last_shot(ran_out))
             } else if rule.dims() {
                 if self.channel.active(i) { self.t.signals[i] = Signal::default(); }
                 // A press that Gwen W's border counted isn't the channel's too.
@@ -930,7 +943,8 @@ impl<'a> Detector<'a> {
                 cast
             } else if matches!(rule, Rule::Drop | Rule::Descent) {
                 let taps = self.taps(i);
-                let cast = self.drops[i].observe(l, rgb, (i, score), frame_time, rule == Rule::Descent, taps);
+                let cast = self.drops[i].observe(l, rgb, (i, score), frame_time, rule == Rule::Descent, taps)
+                    .map(|press| self.profile.usual(i).filter(|_| i == 3).and_then(|usual| closest_to(taps, frame_time, usual, rule.lookback(i))).unwrap_or(press));
                 // A shared flash only covers the icon.
                 if self.drops[i].covered() { continue; }
                 if cast.is_some() {
@@ -981,7 +995,7 @@ impl<'a> Detector<'a> {
                 let cast = spell.confirm_delay(i, rule, time, &mut self.latest[i], onset, confirmed);
                 let start = spell.pressed;
                 self.result.casts.extend(cast.map(|mut cast| {
-                    if rule.starts_on_press(cast.t_s - start) {
+                    if rule.starts_on_press(cast.t_s - start, None) {
                         cast.t_s = before_later(&self.started[4..], start, cast.t_s);
                     }
                     cast
@@ -1023,6 +1037,12 @@ impl<'a> Detector<'a> {
                     let ready = (frame_time - self.ready_since[i.min(3)] + 1.0 / FPS as f64).min(rule.lookback(i));
                     // A press can wait for the end of the last cooldown.
                     let waited = (ready + 0.3).min(rule.lookback(i));
+                    // A press as old as the spell usually takes beats mashing and failed ones.
+                    let latency = self.latency(frame_time);
+                    let usual = self.profile.usual(i).map(|usual| usual + latency.unwrap_or(0.0));
+                    // Without a target, nothing but the first one that fits can have started it.
+                    let late = if latency.is_some() || rule == Rule::Buffered { 0.1 } else { 0.2 };
+                    let first = usual.and_then(|usual| oldest_within(self.taps(i), frame_time, usual - 0.05..=(usual + late).min(ready)));
                     // Anivia Q also ends by itself. A press just before that was too late.
                     self.onset_input[i] = if rule.rearms() { tap_within(self.taps(i), frame_time, 0.05..=0.5) }
                         // The first blue frames were held back.
@@ -1030,15 +1050,16 @@ impl<'a> Detector<'a> {
                         else if rule == Rule::Rappel && i == 2 && self.rappel.lands(frame_time) || rule == Rule::Cards && self.cards.locked { None }
                         // Tapping again during a long cast or behind a burst changes nothing.
                         else if matches!(rule, Rule::SlowDuration | Rule::UntargetedWindup) {
-                            oldest_within(self.taps(i), frame_time, 0.06..=ready)
+                            first.or(oldest_within(self.taps(i), frame_time, 0.06..=ready))
                                 .or(oldest_within(self.taps(i), frame_time, 0.06..=waited)).or(self.latest[i])
                         }
                         // These need a target, so an older tap can have failed out of range. They take 0.5s
                         // or more, or a bit less if Flash cuts them short, so a newer one did nothing.
                         else if rule == Rule::Windup {
-                            tap_within(self.taps(i), frame_time, 0.45..=ready)
-                                .or(oldest_within(self.taps(i), frame_time, 0.06..=ready))
-                                .or(oldest_within(self.taps(i), frame_time, 0.06..=waited)).or(self.latest[i])
+                            usual.and_then(|usual| closest_to(self.taps(i), frame_time, usual, ready))
+                                .or(tap_within(self.taps(i), frame_time, 0.45..=ready.min(rules::WINDUP)))
+                                .or(oldest_within(self.taps(i), frame_time, 0.06..=ready.min(rules::WINDUP)))
+                                .or(oldest_within(self.taps(i), frame_time, 0.06..=waited.min(rules::WINDUP))).or(self.latest[i])
                         }
                         // A border that ends by itself can follow a tap that came too late. Nocturne's
                         // second R shows at once.
@@ -1046,6 +1067,7 @@ impl<'a> Detector<'a> {
                             tap_within(self.taps(i), frame_time, 0.05..=if i == 3 { 0.3 } else { rule.lookback(i) })
                         }
                         else if let (Rule::Reset, Some(at)) = (rule, self.reset[i.min(3)]) { oldest_within(self.taps(i), time, 0.0..=time - at + 0.1).filter(|_| time - at <= RESET as f64 / FPS as f64).or(self.latest[i]) }
+                        else if rule == Rule::Buffered { first.or(self.latest[i]) }
                         else { self.latest[i] };
                 }
                 // Each of Udyr's stances locks the others, so only the newest press can be a cast.
@@ -1060,6 +1082,8 @@ impl<'a> Detector<'a> {
                 if rule == Rule::Curtain { self.curtain.start(l, time); }
                 // The other form can already be cooling down when its icons appear.
                 if i < 3 && self.form_changed.is_some_and(|at| at.abs_diff(self.began[i]) <= 1) { continue; }
+                // Rek'Sai's W changes Q and E as it starts to cool down.
+                if matches!(i, 0 | 2) && self.profile.rule(1) == Rule::Burrow && self.onset_input[i].is_some_and(|p| self.surfaced(i, p.t_s)) { continue; }
                 if rule == Rule::Palette {
                     // Hwei's first key opens a list of three spells and the second casts
                     // one of them. Only the first key's icon cools down.
@@ -1105,7 +1129,7 @@ impl<'a> Detector<'a> {
                     if let Some(press) = first { self.claim(i, press); }
                     // Taps during confirmation did nothing, so they can't count when the same
                     // timer returns. Other rules can have a second cast by then.
-                    if matches!(rule, Rule::Standard | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
+                    if matches!(rule, Rule::Standard | Rule::Burrow | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
                     first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
@@ -1139,7 +1163,7 @@ impl<'a> Detector<'a> {
             // also be used during a long cast time, such as W during Darius Q.
             // Lux's second E waits for the orb to land.
             let landed = rule == Rule::Blink && mark.is_none() && time - input.t_s > 0.2;
-            let time = if i < 4 && !landed && rule.starts_on_press(time - input.t_s) {
+            let time = if i < 4 && !landed && rule.starts_on_press(time - input.t_s, self.profile.usual(i)) {
                 before_later(&self.started[if matches!(rule, Rule::Windup | Rule::UntargetedWindup) { 0 } else { 4 }..], input.t_s, time)
             } else { time };
             if let Some(started) = self.started.get_mut(i) { *started = Some((input.t_s, time)); }
@@ -1154,6 +1178,21 @@ impl<'a> Detector<'a> {
                 for j in (0..3).filter(|&j| self.counted[j].abs_diff(self.began[3]) <= 1) {
                     let Some((_, cast)) = self.started[j] else { continue };
                     self.result.casts.retain(|c| slot(c.action) != Some(j) || c.t_s != cast);
+                }
+            }
+            // The same for Rek'Sai's spells that turned blue just before W did.
+            if rule == Rule::Burrow {
+                for j in [0, 2].into_iter().filter(|&j| self.counted[j] == self.began[j]) {
+                    let Some((_, cast)) = self.started[j].filter(|&(pressed, _)| self.surfaced(j, pressed)) else { continue };
+                    self.result.casts.retain(|c| slot(c.action) != Some(j) || c.t_s != cast);
+                }
+            }
+            // Flash takes a frame or two to confirm, so a spell it followed can already be in.
+            if matches!(i, 4 | 5) {
+                for (j, &(pressed, cast)) in self.started[..4].iter().enumerate().filter_map(|(j, s)| Some((j, s.as_ref()?))) {
+                    if pressed >= input.t_s || cast <= time || !self.profile.rule(j).starts_on_press(cast - pressed, self.profile.usual(j)) { continue; }
+                    let earlier = time - 1.0 / FPS as f64;
+                    if let Some(c) = self.result.casts.iter_mut().rfind(|c| slot(c.action) == Some(j) && c.t_s == cast) { c.t_s = earlier; }
                 }
             }
             // Channel confirms late, so a long cast this one followed can already be in.
@@ -1193,6 +1232,21 @@ impl<'a> Detector<'a> {
     fn taps(&self, i: usize) -> Taps<'a> { 
         let [a, b, c, d] = self.older[i];
         [self.latest[i], a, b, c, d]
+    }
+
+    /// How much later than usual the last Flash or Ignite showed. Other spells are as late then.
+    /// One that's much later had to wait for a cast, so it says nothing.
+    fn latency(&self, now: f64) -> Option<f64> {
+        self.started[4..].iter().flatten().filter(|&&(_, cast)| now - cast < 1.5)
+            .map(|&(pressed, cast)| (cast, cast - pressed - 0.1)).filter(|&(_, late)| late <= 0.15)
+            .max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, late)| late.max(0.0))
+    }
+
+    /// Whether the cooldown on Rek'Sai's Q or E came with the icons of her other form. Only an
+    /// old press can be wrong. A newer one can be a real cast that ended just then.
+    fn surfaced(&self, i: usize, pressed: f64) -> bool {
+        let shown = self.profile.seek(self.start) + self.began[i] as f64 / FPS as f64;
+        self.began[1].abs_diff(self.began[i]) <= 2 && shown - pressed > if i == 0 { 0.5 } else { rules::WINDUP }
     }
 
     /// Uses up a press and any before it. Later ones can still cause a second cast.

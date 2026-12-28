@@ -15,7 +15,7 @@ function editor(source, cards) {
     Standard: ["Standard", "A blue cooldown starts on each cast, including repeated casts like Riven Q."],
     Buffered: ["Buffered", "Allow up to 0.85 seconds from the press to a fresh cooldown, like Tahm Kench Q after W."],
     Queued: ["Queued", "Allow up to 1.25 seconds, and keep a direct cast ahead of a later Flash, like Akali Q."],
-    Windup: ["Windup", "Allow up to 1.25 seconds for a fresh cooldown. Count the cast when the spell fires. For spells that need a target or can walk into range first, like Garen R."],
+    Windup: ["Windup", "Allow up to 2 seconds for a fresh cooldown. Count the cast when the spell fires. For spells that need a target or can walk into range first, like Garen R."],
     UntargetedWindup: ["Untargeted windup", "Like Windup, for spells that need no target. They rarely fail once they are ready, so pressing again while one winds up changes nothing. Ezreal R and Sejuani W."],
     Duration: ["Duration", "The gold border appears when the effect starts. Ignore expiry, like Braum E."],
     SlowDuration: ["Slow duration", "Like Duration, but the gold border comes up to 1.25 seconds after the press. Senna E."],
@@ -59,7 +59,7 @@ function editor(source, cards) {
     AutoCharge2: ["Auto charge · 2s", "Follow the lock on the other spells until it ends, including automatic release after two seconds, like Galio W."],
   };
   const presets = {
-    Form: "Form change", Curtain: "Ultimate that hides the bar (Jhin, Xerath)", Mega: "Mega form", LeeRecast: "Energy recast", DarkinBlade: "Three-stage Q", MarkDash: "Marked dash", Boomerang: "Returning throw", Camouflage: "Camouflage", Swing: "Hook and swing", WeaponShot: "Weapon Q", WeaponSwap: "Weapon swap", BuffDelay: "Buff delay",
+    Form: "Form change", Curtain: "Ultimate that hides the bar (Jhin, Xerath)", Mega: "Mega form", LeeRecast: "Energy recast", DarkinBlade: "Three-stage Q", MarkDash: "Marked dash", Boomerang: "Returning throw", Camouflage: "Camouflage", Swing: "Hook and swing", Burrow: "Burrow", WeaponShot: "Weapon Q", WeaponSwap: "Weapon swap", BuffDelay: "Buff delay",
     HealDelay: "Heal delay", FadeDelay: "Fade delay", Aim: "Aimed cast", Purple: "Purple icon",
   };
   const key = cards ? "clipline.abilityReview.v1" : "clipline.abilityDraft.v1";
