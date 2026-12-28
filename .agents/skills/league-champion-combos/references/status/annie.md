@@ -4,6 +4,8 @@ Fixed. Found all 80 casts in one recording, 74 before. No phantoms.
 
 Recording: `Videos\Clipline\2026-12-26 01-10\session_1798276245.mp4`, level 18.
 
+Walking to a dummy out of range: `Videos\Clipline\2026-12-27 18-58\session_1798426725.mp4`, level 18. Found all 17 casts, 8 before the `Targeted` rule. The cooldown starts up to 0.95s after the press.
+
 | Cast | What the icon does |
 |---|---|
 | Q, W | Blue about 0.35s after the press. |

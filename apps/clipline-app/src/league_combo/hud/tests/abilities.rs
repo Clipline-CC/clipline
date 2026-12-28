@@ -1933,6 +1933,17 @@ fn zoe_q_can_follow_its_own_lock() {
 }
 
 #[test]
+fn yasuo_q_counts_right_after_its_cooldown() {
+    let bars: Vec<_> = [[77, 92, 100], [178, 186, 182], [165, 174, 160], [150, 157, 136], [137, 148, 139], [118, 135, 140], [105, 128, 140], [93, 122, 140], [62, 99, 145], [42, 75, 101], [22, 71, 107]].map(|c| icon(0, c, 0)).into();
+    let frames = [57, 2, 1, 1, 2, 3, 5, 3, 30, 18, 60];
+    let phases: Vec<_> = frames.into_iter().zip(bars.iter().map(|b| &b[..])).collect();
+    let run = |keys: &[f64]| run_phases(Profile::champion("Yasuo"), 0, &keys.iter().map(|&t| press(t, Q)).collect::<Vec<_>>(), &phases).casts;
+    // The first press came too early, and the icon still flashed.
+    assert_eq!(times(&run(&[0.5, 1.62])), [104]);
+    assert!(run(&[0.5]).is_empty());
+}
+
+#[test]
 fn yasuo_can_dash_twice_in_a_row() {
     let (ready, used, flash) = (icon(2, [100, 130, 150], 0), icon(2, [40, 52, 60], 0), icon(2, [230, 230, 230], 0));
     let casts = run_phases(Profile::champion("Yasuo"), 0, &[press(0.4, E), press(0.93, E)], &[(30, &ready), (24, &used), (6, &flash), (2, &ready), (60, &used)]).casts;

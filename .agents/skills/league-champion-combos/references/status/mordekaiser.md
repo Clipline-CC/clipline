@@ -4,6 +4,8 @@ Fixed. Found all 54 casts in one recording, 28 before. No phantoms.
 
 Recording: `Videos\Clipline\2026-12-26 07-59\session_1798300745.mp4`, level 18.
 
+Against enemy bots: `Videos\Clipline\2026-12-27 18-48\session_1798426099.mp4`, level 18. Found all 28 casts, no phantoms. Q, W, both parts of W and E look the same inside the Death Realm.
+
 | Cast | What the icon does |
 |---|---|
 | Q, R | Blue about 0.6s after the press. Q uses the `UntargetedWindup` rule and R the `Windup` rule. |
@@ -15,4 +17,4 @@ Recording: `Videos\Clipline\2026-12-26 07-59\session_1798300745.mp4`, level 18.
 
 ## Not tested
 
-Fighting inside the Death Realm, low ranks and a real match.
+Low ranks and a real match.
