@@ -5,8 +5,9 @@ pub(crate) const BLOCK: u32 = 12;
 pub(crate) const FPS: usize = 60;
 /// Frames after a reset in which its burst can hide a new cooldown.
 const RESET: usize = FPS * 3 / 4;
-/// From the start of Bel'Veth's R to its cooldown, in seconds.
-const EATING: f64 = 0.97;
+/// From the start of Bel'Veth's R to its cooldown, in seconds. It took 0.95 to 0.98. A bit less
+/// keeps the cast behind a Flash that brought her into range.
+const EATING: f64 = 0.93;
 const WIDTH: usize = 480;
 const HEIGHT: usize = 108;
 pub(crate) const FRAME_BYTES: usize = WIDTH * HEIGHT * 3;
