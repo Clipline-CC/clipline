@@ -7,6 +7,8 @@ use std::{collections::BTreeMap, sync::OnceLock};
 pub(super) enum Rule {
     #[default]
     Standard,
+    /// Like `Standard`, but the champion first walks to a target that's out of range.
+    Targeted,
     Buffered,
     Queued,
     Windup,
@@ -85,7 +87,7 @@ impl Rule {
     pub(super) fn dims(self) -> bool { matches!(self, Self::Channel | Self::Burial | Self::Mist | Self::Spent) }
 
     pub(super) fn tracks_flash(self) -> bool {
-        matches!(self, Self::Standard | Self::Attach | Self::Burrow | Self::Ferocity | Self::Storm | Self::Cards | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::UntargetedWindup | Self::Aim | Self::DarkinBlade)
+        matches!(self, Self::Standard | Self::Targeted | Self::Attach | Self::Burrow | Self::Ferocity | Self::Storm | Self::Cards | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::UntargetedWindup | Self::Aim | Self::DarkinBlade)
     }
 
     /// A press before a summoner spell started this cast first. Buffered and
@@ -98,6 +100,8 @@ impl Rule {
             return delay <= usual + 0.1;
         }
         match self {
+            // A Flash during the walk really came first.
+            Self::Targeted => delay <= 0.5,
             Self::Standard | Self::Attach | Self::Burrow | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup | Self::UntargetedWindup => true,
             // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
             Self::Drop | Self::Descent | Self::Buffered => delay <= 0.2,
@@ -157,7 +161,7 @@ impl Rule {
         match self {
             Self::LeeRecast if i == 2 => 0.65,
             // Singed walked for 1.55s before E.
-            Self::Windup => 2.0,
+            Self::Windup | Self::Targeted => 2.0,
             // Cho'Gath can walk for a while before R.
             Self::UntargetedWindup | Self::Queued | Self::HealDelay => WINDUP,
             Self::Mega if i == 1 => 0.85,
@@ -357,7 +361,7 @@ impl Profile {
                 Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Possess => 7,
                 // Kayn E lasts up to 8s.
                 Rule::Tint => 9,
-                Rule::Windup => 3,
+                Rule::Windup | Rule::Targeted => 3,
                 // A cast can show 1.25s after the press.
                 Rule::UntargetedWindup | Rule::Queued | Rule::HealDelay | Rule::SlowDuration | Rule::Blink | Rule::Attach => 2,
                 Rule::LeeRecast | Rule::Rappel | Rule::Finale => 4,

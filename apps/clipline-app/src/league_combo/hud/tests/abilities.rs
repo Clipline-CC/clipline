@@ -1699,6 +1699,18 @@ fn yuumi_r_counts_at_its_press_once_it_ends() {
 }
 
 #[test]
+fn a_targeted_spell_counts_after_a_walk_into_range() {
+    let (ready, cooling) = (icon(0, [150, 90, 40], 0), icon(0, BLUE, 0));
+    let run = |keys: &[LeagueInput], ready_for: usize| run_phases(Profile::champion("Annie"), 0, keys, &[(ready_for, &ready), (60, &cooling)]).casts;
+    assert_eq!(times(&run(&[press(0.5, Q)], 90)), [90]);
+    assert_eq!(times(&run(&[press(0.5, Q), press(1.3, Q)], 90)), [90]);
+    assert!(run(&[press(0.1, Q)], 150).is_empty());
+    // Skillshots go off where she stands, so a late cooldown isn't theirs.
+    let (ready, cooling) = (icon(1, [150, 90, 40], 0), icon(1, BLUE, 0));
+    assert!(run_phases(Profile::champion("Annie"), 0, &[press(0.5, W)], &[(90, &ready), (60, &cooling)]).casts.is_empty());
+}
+
+#[test]
 fn yuumi_q_does_not_count_when_r_locks_it() {
     let (ready, dark) = (icon(0, [150, 110, 60], 0), icon(0, [45, 45, 45], 0));
     let run = |keys: &[LeagueInput]| times(&run_phases(Profile::champion("Yuumi"), 0, keys, &[(66, &ready), (150, &dark), (40, &ready)]).casts);
