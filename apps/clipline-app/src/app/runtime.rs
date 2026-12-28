@@ -571,7 +571,7 @@ impl RuntimeState {
         if generation != inner.recording_generation
             && matches!(
                 event,
-                Event::Status { .. } | Event::Error { .. } | Event::Failed { .. } | Event::FootageDiscarded | Event::EncoderTimeout { .. } | Event::BookmarkAdded { .. }
+                Event::Status { .. } | Event::Error { .. } | Event::Failed { .. } | Event::FootageDiscarded | Event::Restarting | Event::EncoderTimeout { .. } | Event::BookmarkAdded { .. }
             )
         {
             return false;
@@ -644,7 +644,7 @@ impl RuntimeState {
                     if generation == inner.recording_generation { inner.failed_starts = count; }
                 }
             }
-            Event::MediaRootResolved { .. } => {}
+            Event::MediaRootResolved { .. } | Event::Restarting => {}
         }
     }
 

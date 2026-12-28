@@ -168,6 +168,7 @@ fn notify_background(handle: &AppHandle, title: &'static str, message: String) {
 struct Footage {
     recorded: bool,
     saved: bool,
+    restarted: bool,
 }
 
 impl Footage {
@@ -177,12 +178,14 @@ impl Footage {
             // Finalizing can still save video the last status didn't count.
             Event::Saved { .. } => self.saved = true,
             Event::FootageDiscarded => self.recorded = false,
+            // The old video can still finish saving, but the new start has to prove itself.
+            Event::Restarting => (self.recorded, self.restarted) = (false, true),
             _ => {}
         }
     }
 
     fn exists(&self) -> bool {
-        self.recorded || self.saved
+        self.recorded || self.saved && !self.restarted
     }
 }
 
@@ -239,7 +242,7 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
                 }
             }
             let _ = match &event {
-                Event::MediaRootResolved { .. } | Event::FootageDiscarded => Ok(()),
+                Event::MediaRootResolved { .. } | Event::FootageDiscarded | Event::Restarting => Ok(()),
                 Event::Status { .. } => handle.emit("status", &event),
                 Event::Saved { .. } => handle.emit("saved", &event),
                 Event::StorageQuotaFull { .. } => handle.emit("storage-quota-full", &event),
@@ -425,6 +428,20 @@ mod tests {
         // A replay saved before the resize is kept, even if it finishes later.
         assert!(exists(&[status(1), saved(), Event::FootageDiscarded]));
         assert!(exists(&[status(1), Event::FootageDiscarded, saved()]));
+    }
+
+    #[test]
+    fn a_failed_restart_after_an_encoder_stall_counts_as_a_failed_start() {
+        let exists = |events: &[Event]| {
+            let mut footage = Footage::default();
+            events.iter().for_each(|event| footage.observe(event));
+            footage.exists()
+        };
+        assert!(!exists(&[status(9), Event::Restarting]));
+        // The recording from before the stall can be saved before or after the restart.
+        assert!(!exists(&[status(9), saved(), Event::Restarting, status(0)]));
+        assert!(!exists(&[status(9), Event::Restarting, saved()]));
+        assert!(exists(&[status(9), Event::Restarting, status(1)]));
     }
 
     #[test]

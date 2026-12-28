@@ -81,7 +81,12 @@ pub(super) fn record_until_stopped(
 ) -> Result<(), String> {
     let mut attempt = Attempt::default();
     loop {
-        let resume_full = match record(opts.clone(), attempt)? {
+        let ended = record(opts.clone(), attempt);
+        // Only a game gets more tries later.
+        if let (Err(error), true, None) = (&ended, attempt.recovering(), &opts.active_game) {
+            let _ = events.send(Event::EncoderTimeout { title: "Recording stopped", message: error.clone() });
+        }
+        let resume_full = match ended? {
             RunEnd::Stopped => return Ok(()),
             RunEnd::StartupResize { full_session } => {
                 attempt.resizes += 1;
@@ -135,6 +140,7 @@ pub(super) fn record_until_stopped(
                     "The replay buffer resets."
                 };
                 alert(events, action, detail);
+                let _ = events.send(Event::Restarting);
                 full_session
             }
         };
@@ -219,7 +225,26 @@ mod tests {
         ] {
             assert!(message.contains(detail), "{message}");
         }
+        assert!(matches!(rx.try_recv(), Ok(Event::Restarting)));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_restart_that_fails_without_a_game_says_that_recording_stopped() {
+        let (tx, rx) = mpsc::channel();
+        let (_send, commands) = mpsc::channel();
+        let result = record_until_stopped(ServiceOptions::default(), &tx, &commands, |_, attempt| {
+            if attempt.first() {
+                return Ok(RunEnd::InputTimeout { active: AMD, full_session: true });
+            }
+            Err("init: no frame arrived within 5s".into())
+        });
+        assert!(result.is_err());
+        let events: Vec<_> = rx.try_iter().collect();
+        assert!(matches!(
+            &events[..],
+            [Event::EncoderTimeout { .. }, Event::Restarting, Event::EncoderTimeout { title: "Recording stopped", message }] if message.contains("no frame")
+        ));
     }
 
     #[test]
@@ -341,7 +366,9 @@ mod tests {
         .unwrap();
         assert_eq!(attempts, 4);
         assert!(matches!(rx.try_recv(), Ok(Event::FootageDiscarded)));
-        let alerts: Vec<_> = rx.try_iter().collect();
+        let events: Vec<_> = rx.try_iter().collect();
+        assert_eq!(events.iter().filter(|e| matches!(e, Event::Restarting)).count(), 2);
+        let alerts: Vec<_> = events.into_iter().filter(|e| !matches!(e, Event::Restarting)).collect();
         assert!(
             matches!(&alerts[1], Event::EncoderTimeout { message, .. } if message.contains("different encoder"))
         );
