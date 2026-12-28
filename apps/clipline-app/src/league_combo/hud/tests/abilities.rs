@@ -1942,6 +1942,17 @@ fn a_stun_is_not_nami_r_and_master_yi_can_use_q_during_the_flash() {
 }
 
 #[test]
+fn belveth_r_counts_once_the_coral_is_eaten() {
+    let look = |c| icon(3, c, 0);
+    let (ready, eating, timer, used) = (look([88, 61, 61]), look([34, 34, 32]), look([15, 69, 106]), look([80, 73, 71]));
+    let run = |keys: &[f64], phases: &[(usize, &[u8])]| times(&run_phases(Profile::champion("Bel'Veth"), 0, &keys.iter().map(|&t| press(t, R)).collect::<Vec<_>>(), phases).casts);
+    assert_eq!(run(&[0.9], &[(60, &ready), (59, &eating), (20, &timer), (60, &used)]), [119]);
+    // Tapping while she eats changes nothing, and neither does R without a coral.
+    assert_eq!(run(&[0.9, 1.3], &[(60, &ready), (59, &eating), (20, &timer), (60, &used)]), [119]);
+    assert!(run(&[0.9], &[(200, &ready)]).is_empty());
+}
+
+#[test]
 fn irelia_q_counts_again_under_the_burst_of_a_kill() {
     let look = |c| icon(0, c, 0);
     let (ready, cooling, burst, fade, gone) = (look([84, 88, 171]), look([26, 72, 105]), look([249, 249, 204]), look([157, 156, 131]), look([109, 101, 99]));
