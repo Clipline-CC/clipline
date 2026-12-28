@@ -81,7 +81,12 @@ pub(super) fn record_until_stopped(
 ) -> Result<(), String> {
     let mut attempt = Attempt::default();
     loop {
-        let resume_full = match record(opts.clone(), attempt)? {
+        let ended = record(opts.clone(), attempt);
+        // Only a game gets more tries later.
+        if ended.is_err() && attempt.recovering() && opts.active_game.is_none() {
+            alert(events, "Recording stopped.", "Press Record in Clipline to start again.");
+        }
+        let resume_full = match ended? {
             RunEnd::Stopped => return Ok(()),
             RunEnd::StartupResize { full_session } => {
                 attempt.resizes += 1;
@@ -225,7 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_that_cannot_open_the_screen_is_reported_after_the_alert() {
+    fn a_restart_that_fails_without_a_game_says_that_recording_stopped() {
         let (tx, rx) = mpsc::channel();
         let (_send, commands) = mpsc::channel();
         let result = record_until_stopped(ServiceOptions::default(), &tx, &commands, |_, attempt| {
@@ -236,7 +241,10 @@ mod tests {
         });
         assert!(result.is_err());
         let events: Vec<_> = rx.try_iter().collect();
-        assert!(matches!(&events[..], [Event::EncoderTimeout { .. }, Event::Restarting]));
+        assert!(matches!(
+            &events[..],
+            [Event::EncoderTimeout { .. }, Event::Restarting, Event::EncoderTimeout { message, .. }] if message.contains("Recording stopped")
+        ));
     }
 
     #[test]
