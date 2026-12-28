@@ -18,7 +18,7 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - At publication, `nightly-v1.1.11` and `nightly` both pointed to `1410f96b2e331650ff97f093fe9193bd96787209` (#633). GitHub reported a tag creation rule bypass on the normal version tag push.
 - [Run 52278654274](https://github.com/Clipline-CC/clipline/actions/runs/52278654274) passed, with signing approved under Dain's Nightly request. All three installation checks passed and the published release has ten assets. A separate download matched every GitHub digest, all three installers have a valid timestamped signature, and each manifest carries its installer's signature.
 - Standalone bundles WebView2 159.0.4402.78, due for review January 27, 2027. The dev build on that runtime played an H.264/Opus clip to its end, with 9 of 334 frames dropped, and the codec probe enabled H.264 and AV1. Playback was not checked in the packaged standalone app.
-- The `rustsec` check failed on #633 because of RUSTSEC-2026-0724 in `zbus` 5.16.0. It isn't a required check, and only Linux builds use `zbus`, so the Windows release isn't affected. The fix needs `zbus` 6.9.0 or newer.
+- The `rustsec` check failed on #633 because of RUSTSEC-2026-0724 in `zbus` 5.16.0. It isn't a required check. `zbus` is only in `Cargo.lock`, as a Linux dependency of `tauri-plugin-single-instance`, which Clipline only uses on Windows. No Clipline build contains it. `zbus` 5.19.1 fixes the flaw.
 
 ## Checkpoint (2026-12-27) Spells on allies
 
