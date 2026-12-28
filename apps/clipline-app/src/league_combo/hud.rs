@@ -36,6 +36,7 @@ mod akshan;
 mod attach;
 mod rearm;
 mod blink;
+mod chain;
 mod channel;
 mod charges;
 mod curtain;
@@ -608,6 +609,7 @@ pub(crate) struct Detector<'a> {
     tints: [tint::Tint<'a>; 4],
     possess: possess::Possess<'a>,
     attach: attach::Attach<'a>,
+    chain: chain::Chain,
     /// A Q of Yuumi's that R may have locked instead.
     unsure: Option<(&'a LeagueInput, f64)>,
     ferocity: ferocity::Ferocity<'a>,
@@ -663,7 +665,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), attach: Default::default(), unsure: None, ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], launched: f64::NEG_INFINITY, tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), finale: Default::default(), swapback: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), attach: Default::default(), chain: Default::default(), unsure: None, ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], launched: f64::NEG_INFINITY, tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), finale: Default::default(), swapback: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], older: [[None; 4]; SLOTS], stance_taps: [None; 4], ready_since: [f64::NEG_INFINITY; 4], blue: [0; 4], counted: [usize::MAX; 4], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -893,6 +895,11 @@ impl<'a> Detector<'a> {
                 if !burst || std::mem::replace(&mut self.burst[i], burst) { self.burst[i] = burst; continue; }
                 let Some(press) = tap_within(self.taps(i), frame_time, 0.03..=rule.lookback(i)) else { continue };
                 Some((press, frame_time))
+            } else if rule == Rule::Chain {
+                let taps = self.taps(i);
+                let cast = self.chain.observe(l, rgb, i, frame_time, taps).map(|p| (p, frame_time));
+                if self.chain.counted() && cast.is_none() { self.t.signals[i] = Signal::default(); continue; }
+                cast
             } else if rule == Rule::Toggle {
                 // Switching Heimerdinger R on can skip the dim icon, but it changes the others.
                 let taps = self.taps(i);
@@ -990,7 +997,7 @@ impl<'a> Detector<'a> {
                 }
                 cast
             } else { None };
-            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Descent | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Veil | Rule::Hue | Rule::Storm | Rule::Cards) = (mark, rule) { self.claim(i, press); }
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Descent | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Chain | Rule::Toggle | Rule::Veil | Rule::Hue | Rule::Storm | Rule::Cards) = (mark, rule) { self.claim(i, press); }
             if mark.is_some() && matches!(rule, Rule::Charges | Rule::Drop | Rule::Descent) {
                 // The lock is blue too. A tap during it isn't another cast.
                 self.t.signals[i] = Signal::default();
@@ -1153,7 +1160,7 @@ impl<'a> Detector<'a> {
                     if let Some(press) = first { self.claim(i, press); }
                     // Taps during confirmation did nothing, so they can't count when the same
                     // timer returns. Other rules can have a second cast by then.
-                    if matches!(rule, Rule::Standard | Rule::Targeted | Rule::Attach | Rule::Burrow | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
+                    if matches!(rule, Rule::Standard | Rule::Targeted | Rule::Chain | Rule::Attach | Rule::Burrow | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
                     first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.

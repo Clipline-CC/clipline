@@ -55,7 +55,7 @@ impl Drop {
         // The cooldown is here, or the icon is ready again.
         let descending = self.ready.is_some();
         self.ready.take_if(|ready| score >= super::SPELL_FLOOR || ready.iter().zip(color).all(|(a, b)| (a - b).abs() <= 12));
-        let shortened = light < if quick { 240 } else { 200 } && light * 4 <= was * 3 && color[2] >= color[0] + 12;
+        let shortened = if quick { light < 250 && light * 5 <= was * 4 } else { light < 200 && light * 4 <= was * 3 } && color[2] >= color[0] + 12;
         if descending { self.locked = LOCKED; }
         if descending || self.hidden > 0 || self.locked > wait || !dropped && !shortened { return None; }
         // Nami R has a cast time.
