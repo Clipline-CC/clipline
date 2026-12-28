@@ -1582,6 +1582,24 @@ fn taliyah_r_counts_when_only_w_can_show_the_lock() {
 }
 
 #[test]
+fn taliyah_second_r_counts_when_she_rides_the_wall() {
+    let paint = |q: [u8; 3], e: [u8; 3], r: [u8; 3]| { let mut f = rail(57); paint_slot(&mut f, 57, 1, BLUE, None); for i in [4, 5] { paint_slot(&mut f, 57, i, BLUE, None); } paint_slot(&mut f, 57, 0, q, None); paint_slot(&mut f, 57, 2, e, None); paint_slot(&mut f, 57, 3, r, None); f };
+    let (q, e, lock_q, lock_e, raising, gone) = ([145, 106, 72], [116, 87, 51], [64, 61, 53], [51, 48, 45], [129, 114, 90], [58, 51, 43]);
+    let (ready, raise, ride, done) = (paint(q, e, [138, 99, 61]), paint(lock_q, lock_e, raising), paint(lock_q, lock_e, gone), paint(q, e, gone));
+    let run = |champion: &str, keys: &[f64], phases: &[(usize, &[u8])]| times(&run_phases(Profile::champion(champion), 0, &keys.iter().map(|&t| press(t, R)).collect::<Vec<_>>(), phases).casts);
+    let rides: [(usize, &[u8]); 4] = [(32, &ready), (66, &raise), (38, &ride), (60, &done)];
+    assert_eq!(run("Taliyah", &[0.4, 1.0], &rides).len(), 2);
+    // Tapping on changes nothing.
+    assert_eq!(run("Taliyah", &[0.4, 1.0, 1.2, 1.4], &rides), run("Taliyah", &[0.4, 1.0], &rides));
+    assert_eq!(run("Taliyah", &[0.4], &rides).len(), 1);
+    // A second press that failed, with the spells back a few frames after R went dark.
+    assert_eq!(run("Taliyah", &[0.4, 1.0], &[(32, &ready), (66, &raise), (4, &ride), (90, &done)]).len(), 1);
+    // Sion R ends in a cooldown.
+    let stopped = paint(lock_q, lock_e, BLUE);
+    assert_eq!(run("Sion", &[0.4, 1.0], &[(32, &ready), (66, &raise), (38, &stopped)]).len(), 1);
+}
+
+#[test]
 fn flash_counts_when_the_video_washes_out_its_blue() {
     // From a Tristana recording. The colors stayed wrong for a second.
     let (ready, washed) = (icon(5, [102, 106, 55], 0), icon(5, [35, 68, 82], 0));
@@ -1788,6 +1806,26 @@ fn yuumi_w_counts_when_she_attaches_and_when_she_leaves() {
 }
 
 #[test]
+fn yuumi_w_counts_from_ally_to_ally_and_after_a_walk() {
+    let look = |color| icon(1, color, 0);
+    let (ready, dark, blue, art, cooling) = (look([163, 124, 137]), look([85, 47, 52]), look([55, 96, 121]), look([170, 155, 113]), look(BLUE));
+    let run = |keys: &[f64], phases: &[(usize, &[u8])]| times(&run_phases(Profile::champion("Yuumi"), 0, &keys.iter().map(|&t| press(t, W)).collect::<Vec<_>>(), phases).casts);
+    let hop: [(usize, &[u8]); 7] = [(53, &ready), (17, &dark), (18, &blue), (62, &art), (18, &dark), (18, &blue), (60, &art)];
+    assert_eq!(run(&[0.5, 2.42], &hop), [36, 151]);
+    // Nobody pressed W the second time.
+    assert_eq!(run(&[0.5], &hop), [36]);
+    // A stun while she is attached ends with the same art.
+    assert!(run(&[1.95], &[(120, &art), (18, &dark), (60, &art)]).is_empty());
+    // The ally was out of range, so she walked first.
+    assert_eq!(run(&[0.5], &[(98, &ready), (30, &dark), (18, &blue), (60, &art)]), [80]);
+    // Only the first frame of the cooldown for leaving is fully blue.
+    let half = { let mut f = cooling.clone(); paint_slot(&mut f, 57, 1, [69, 78, 87], Some(9)); f };
+    assert_eq!(run(&[0.9], &[(60, &art), (1, &cooling), (1, &half), (60, &look([69, 78, 87]))]).len(), 1);
+    // An old press that failed can't explain why she was thrown off.
+    assert!(run(&[0.5], &[(100, &art), (60, &cooling)]).is_empty());
+}
+
+#[test]
 fn zed_w_swaps_back_to_an_icon_with_little_cooldown_left() {
     let (shadow, black) = (icon(1, [82, 47, 59], 0), icon(1, [32, 46, 54], 0));
     let run = |keys: &[f64]| run_phases(Profile::champion("Zed"), 0, &keys.iter().map(|&t| press(t, W)).collect::<Vec<_>>(), &[(30, &shadow), (60, &black)]).casts.len();
@@ -1932,6 +1970,15 @@ fn zac_q_counts_once_when_it_is_tapped_again_as_it_goes_off() {
     let phases: Vec<_> = phases.iter().map(|(n, f)| (*n, &f[..])).collect();
     let casts = run_phases(Profile::champion("Zac"), 0, &[press(0.1, Q), press(0.51, Q)], &phases).casts;
     assert_eq!(casts.len(), 1, "{casts:?}");
+}
+
+#[test]
+fn zac_q_counts_when_its_icon_flickers_first() {
+    let (ready, blue, dark, cooling) = (icon(0, [39, 135, 74], 0), icon(0, [23, 72, 105], 0), icon(0, [38, 49, 46], 0), icon(0, [21, 70, 106], 0));
+    for flicker in 1..=2 {
+        let casts = run_phases(Profile::champion("Zac"), 0, &[press(0.4, Q)], &[(49, &ready), (1, &blue), (flicker, &dark), (60, &cooling)]).casts;
+        assert_eq!(casts.len(), 1, "{casts:?}");
+    }
 }
 
 #[test]

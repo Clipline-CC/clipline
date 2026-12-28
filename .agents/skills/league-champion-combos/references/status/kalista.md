@@ -4,6 +4,8 @@ Fixed. Found all 38 casts in one recording, 35 before. No phantoms.
 
 Recording: `Videos\Clipline\2026-12-26 05-40\session_1798292419.mp4`, level 18.
 
+With a bound ally: `Videos\Clipline\2026-12-27 23-26\session_1798442802.mp4`, level 18. Found all 3 Rs, no phantoms. R with the ally too far away did nothing.
+
 | Cast | What the icon does |
 |---|---|
 | Q, E | Blue about 0.35s after the press. |
@@ -13,4 +15,4 @@ Recording: `Videos\Clipline\2026-12-26 05-40\session_1798292419.mp4`, level 18.
 
 ## Not tested
 
-R with a bonded ally, W's second charge, low ranks and a real match.
+W's second charge, low ranks and a real match.

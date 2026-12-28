@@ -820,15 +820,15 @@ impl<'a> Detector<'a> {
                 }
                 continue;
             }
-            if rule == Rule::Attach {
-                let taps = self.taps(i);
-                if let Some(press) = self.attach.observe(l, rgb, i, score, frame_time, taps) {
+            let score = if rule == Rule::Attach {
+                let (taps, left) = (self.taps(i), self.attach.left);
+                if let Some((press, at)) = self.attach.observe(l, rgb, i, score, frame_time, taps) {
                     self.claim(i, press);
-                    // She's on her way long before the icon shows it.
-                    self.result.casts.push(LeagueInput { t_s: press.t_s + 0.1, ..press.clone() });
+                    self.result.casts.push(LeagueInput { t_s: at, ..press.clone() });
                     continue;
                 }
-            }
+                self.attach.hold(left, score)
+            } else { score };
             if rule == Rule::AutoCharge2 {
                 let cooldown = self.t.signals[i].edge(i, score);
                 // K'Sante R is scored by its gold border. The lock needs its cooldown too.
@@ -1189,6 +1189,8 @@ impl<'a> Detector<'a> {
             let time = self.reset[i.min(3)].filter(|&at| rule == Rule::Reset && time - at <= RESET as f64 / FPS as f64)
                 .map_or(time, |at| (input.t_s.max(at) + 0.08).min(time));
             if time - input.t_s > self.profile.lookback(Some(input.action)) { continue; }
+            // Leaving an ally shows at once. Only the way to one can take longer.
+            if rule == Rule::Attach && time - input.t_s > 0.7 { continue; }
             // Viktor's storm only cools down when it ends. Moving it isn't a cast.
             if rule == Rule::Blink && self.profile.rule(2) == Rule::Aim && mark.is_none() { continue; }
             // Vel'Koz Q splits right after the press. An older tap came during its short lock.

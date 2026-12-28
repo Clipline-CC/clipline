@@ -153,7 +153,8 @@ impl Rule {
             Self::Veil | Self::Hue => super::veil::HELD as usize,
             Self::Finale => FPS * 4,
             Self::Reset => super::RESET,
-            Self::Rappel => super::rappel::HELD as usize,
+            // Whether Taliyah rides her wall is clear up to 1.3s after the press.
+            Self::Rappel => FPS,
             Self::Toggle => super::toggle::HELD as usize,
             Self::WeaponShot => super::weapons::ONSLAUGHT,
             Self::Delayed | Self::BuffDelay | Self::FadeDelay | Self::HealDelay | Self::MarkDash => FPS * 3 / 2,
@@ -165,7 +166,7 @@ impl Rule {
         match self {
             Self::LeeRecast if i == 2 => 0.65,
             // Singed walked for 1.55s before E.
-            Self::Windup | Self::Targeted | Self::Chain => 2.0,
+            Self::Windup | Self::Targeted | Self::Chain | Self::Attach => 2.0,
             Self::Devour => 3.0,
             // Cho'Gath can walk for a while before R.
             Self::UntargetedWindup | Self::Queued | Self::HealDelay => WINDUP,
@@ -179,7 +180,6 @@ impl Rule {
             Self::SlowDuration => 1.25,
             // Rek'Sai Q can wait for her to surface.
             Self::Channel => 0.7,
-            Self::Attach => 0.7,
             // Draven R locks 0.6s after the press.
             Self::SlowRearm => 0.75,
             // Naafiri Q's border can be a little late.
@@ -366,10 +366,10 @@ impl Profile {
                 Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Possess => 7,
                 // Kayn E lasts up to 8s.
                 Rule::Tint => 9,
-                Rule::Windup | Rule::Targeted | Rule::Chain => 3,
+                Rule::Windup | Rule::Targeted | Rule::Chain | Rule::Attach => 3,
                 Rule::Devour => 4,
                 // A cast can show 1.25s after the press.
-                Rule::UntargetedWindup | Rule::Queued | Rule::HealDelay | Rule::SlowDuration | Rule::Blink | Rule::Attach => 2,
+                Rule::UntargetedWindup | Rule::Queued | Rule::HealDelay | Rule::SlowDuration | Rule::Blink => 2,
                 Rule::LeeRecast | Rule::Rappel | Rule::Finale => 4,
                 // Skarner can hold Q for 5.5s.
                 Rule::Storm => 6,
