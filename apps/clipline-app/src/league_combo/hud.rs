@@ -129,8 +129,13 @@ impl Layout {
             let l = Self::from_top(top);
             let (gold, contrast) = l.rail(rgb);
             let obscured = gold < 20 && contrast < 18;
-            if obscured && (contrast < 12 || (gold < 12 && contrast < 16)) { continue; }
-            let gaps = [-78, -56, -34, -12, 10].map(|dx| l.divider(rgb, dx));
+            let gaps = || [-78, -56, -34, -12, 10].map(|dx| l.divider(rgb, dx));
+            if obscured && (contrast < 12 || (gold < 12 && contrast < 16)) {
+                // Kha'Zix's evolve buttons cover most of the rail, and bright ground hides the rest.
+                let covered = gold >= 12 && contrast >= 4 && l.has_health(rgb) && gaps() == [5; 5];
+                if !covered { continue; }
+            }
+            let gaps = gaps();
             let total: usize = gaps.iter().sum();
             let supported = || {
                 // Bright summoner icons can wash out part of one of their dividers.

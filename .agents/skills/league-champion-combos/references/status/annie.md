@@ -6,6 +6,8 @@ Recording: `Videos\Clipline\2026-12-26 01-10\session_1798276245.mp4`, level 18.
 
 Walking to a dummy out of range: `Videos\Clipline\2026-12-27 18-58\session_1798426725.mp4`, level 18. Found all 17 casts, 8 before the `Targeted` rule. The cooldown starts up to 0.95s after the press.
 
+On minions: `Videos\Clipline\2026-12-27 22-20\session_1798438851.mp4`, level 18. Found all 9 casts, no phantoms, including Q again after a kill.
+
 | Cast | What the icon does |
 |---|---|
 | Q, W | Blue about 0.35s after the press. |
@@ -18,4 +20,4 @@ Walking to a dummy out of range: `Videos\Clipline\2026-12-27 18-58\session_17984
 
 ## Not tested
 
-Pressing R just as Tibbers dies, which starts the cooldown. Q getting its cooldown back after a kill, low ranks and a real match.
+Pressing R just as Tibbers dies, which starts the cooldown. Low ranks and a real match.

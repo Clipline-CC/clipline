@@ -265,6 +265,31 @@ fn level_up_arrows_and_glow_keep_the_ready_frames_before_q() {
 }
 
 #[test]
+fn evolve_buttons_over_the_rail_do_not_hide_the_ability_bar() {
+    // Fifteen gold samples are left, and only six of them stand out from the buttons below.
+    let l = Layout::from_top(57);
+    let mut covered = rail(57);
+    covered[57 * WIDTH * 3..58 * WIDTH * 3].fill(120);
+    covered[60 * WIDTH * 3..61 * WIDTH * 3].fill(110);
+    for dx in [30, 49] { for dy in 29..=41 { let (x, y) = l.center(dx, dy); covered[(y * WIDTH + x) * 3..][..3].fill(15); } }
+    for (n, x) in (-77..=42).step_by(3).enumerate().take(15) {
+        let col = l.center(x, 0).0;
+        covered[(57 * WIDTH + col) * 3..][..3].copy_from_slice(&[108, 94, 41]);
+        if n < 6 { covered[(60 * WIDTH + col) * 3..][..3].fill(15); }
+    }
+    let (x, y) = l.center(-82, 14);
+    let mut healthy = covered.clone();
+    healthy[(y * WIDTH + x) * 3..][..3].copy_from_slice(&[20, 180, 30]);
+    assert_eq!(Layout::find(&healthy, None), Some(l));
+    // Without a health bar it could be anything dark.
+    assert_eq!(Layout::find(&covered, None), None);
+    // One hidden divider is enough to doubt it.
+    let (x, y) = l.center(-34, 35);
+    for row in y - 7..=y + 7 { healthy[(row * WIDTH + x - 2) * 3..][..15].fill(120); }
+    assert_eq!(Layout::find(&healthy, None), None);
+}
+
+#[test]
 fn buffered_tahm_q_still_needs_a_fresh_cooldown_within_its_window() {
     let p = Profile::champion("Tahm Kench");
     let keys = [press(0.2, Q), press(0.2, W), press(1.1, Q)];

@@ -6,6 +6,7 @@ Recordings, both at level 18:
 
 - `Videos\Clipline\2026-12-26 04-08\session_1798286936.mp4`: 40 casts, Mini form only.
 - `Videos\Clipline\2026-12-26 12-50\session_1798318209.mp4`: 24 casts, Mini and Mega.
+- `Videos\Clipline\2026-12-27 22-49\session_1798440591.mp4`: 9 casts, all found, with three boulders picked up for a second Q.
 
 | Cast | What the icon does |
 |---|---|
@@ -19,4 +20,4 @@ Recordings, both at level 18:
 
 ## Not tested
 
-Picking up the boulder for a second Q in Mega form, low ranks and a real match.
+Low ranks and a real match.
