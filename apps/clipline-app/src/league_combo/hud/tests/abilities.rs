@@ -1699,6 +1699,16 @@ fn yuumi_r_counts_at_its_press_once_it_ends() {
 }
 
 #[test]
+fn yuumi_q_does_not_count_when_r_locks_it() {
+    let (ready, dark) = (icon(0, [150, 110, 60], 0), icon(0, [45, 45, 45], 0));
+    let run = |keys: &[LeagueInput]| times(&run_phases(Profile::champion("Yuumi"), 0, keys, &[(66, &ready), (150, &dark), (40, &ready)]).casts);
+    assert_eq!(run(&[press(1.0, Q)]), [66]);
+    assert!(run(&[press(1.0, R), press(1.05, Q)]).is_empty());
+    // Q went first.
+    assert_eq!(run(&[press(1.0, Q), press(1.05, R)]), [66]);
+}
+
+#[test]
 fn yuumi_w_counts_when_she_attaches_and_when_she_leaves() {
     let look = |color| icon(1, color, 0);
     let (ready, dark, blue, art, cooling) = (look([164, 124, 135]), look([86, 47, 53]), look([57, 95, 120]), look([171, 156, 113]), look(BLUE));
@@ -1707,6 +1717,16 @@ fn yuumi_w_counts_when_she_attaches_and_when_she_leaves() {
     assert_eq!(run(&[0.5, 2.88], &jump), [36, 178]);
     // Tapping again on the way changes nothing.
     assert_eq!(run(&[0.5, 0.7], &jump), [36]);
+    // The first press missed the ally.
+    assert_eq!(run(&[0.3, 0.5], &jump), [36]);
+    // Flash can show a frame before the W that let her go.
+    let mut flashed = art.clone();
+    let (x, y) = Layout::from_top(57).center(CENTERS[5].0, CENTERS[5].1);
+    for row in y - 6..=y + 6 { flashed[(row * WIDTH + x - 6) * 3..][..39].as_chunks_mut::<3>().0.fill(BLUE); }
+    let mut left = cooling.clone();
+    for row in y - 6..=y + 6 { left[(row * WIDTH + x - 6) * 3..][..39].as_chunks_mut::<3>().0.fill(BLUE); }
+    let casts = run_phases(Profile::champion("Yuumi"), 0, &[press(0.9, W), press(0.95, F)], &[(60, &art), (1, &flashed), (40, &left)]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [W, F]);
     // Nobody pressed W, or no ally was in reach.
     assert!(run(&[], &jump).is_empty());
     assert!(run(&[0.5], &[(200, &ready)]).is_empty());

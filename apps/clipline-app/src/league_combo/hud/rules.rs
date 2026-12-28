@@ -98,7 +98,7 @@ impl Rule {
             return delay <= usual + 0.1;
         }
         match self {
-            Self::Standard | Self::Burrow | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup | Self::UntargetedWindup => true,
+            Self::Standard | Self::Attach | Self::Burrow | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup | Self::UntargetedWindup => true,
             // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
             Self::Drop | Self::Descent | Self::Buffered => delay <= 0.2,
             // Gwen's second R can wait for the lock of the first.
@@ -337,7 +337,7 @@ impl Profile {
     pub(crate) fn confirm_frames(self, action: LeagueAction) -> usize {
         slot(action).filter(|&i| i < 4).map_or(0, |i| {
             let rule = self.rule(i);
-            if rule.tracks_flash() { super::flash::MAX_GAP } else { rule.confirm_frames().max(super::ONSET_FRAMES.into()) }
+            if rule.tracks_flash() && rule != Rule::Attach { super::flash::MAX_GAP } else { rule.confirm_frames().max(super::ONSET_FRAMES.into()) }
         })
     }
 

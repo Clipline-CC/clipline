@@ -925,7 +925,10 @@ impl<'a> Detector<'a> {
                 if bordered.is_some() { self.channel.forget(i); }
                 let raised = if rule == Rule::Burial { self.veil.observe(l, rgb, (i, score), frame_time, veil::Color::Green, self.taps(i)) } else { None };
                 if raised.is_some() { self.channel.forget(i); }
-                channels[i].or(bordered).or(raised)
+                // Yuumi's R locks Q, which looks like a missile to a Q pressed after it.
+                let locked = |&(press, at): &(&LeagueInput, f64)| i == 0 && self.profile.rule(3) == Rule::Finale && scores[3] < 36
+                    && self.taps(3).into_iter().flatten().any(|r| r.t_s < press.t_s && at - r.t_s < 0.2);
+                channels[i].filter(|c| !locked(c)).or(bordered).or(raised)
             } else if rule == Rule::Storm {
                 // Their W brings them back.
                 let shadow = i == 1 && self.profile.0 == SHADOWS;
@@ -1140,7 +1143,7 @@ impl<'a> Detector<'a> {
                     if let Some(press) = first { self.claim(i, press); }
                     // Taps during confirmation did nothing, so they can't count when the same
                     // timer returns. Other rules can have a second cast by then.
-                    if matches!(rule, Rule::Standard | Rule::Burrow | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
+                    if matches!(rule, Rule::Standard | Rule::Attach | Rule::Burrow | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
                     first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
