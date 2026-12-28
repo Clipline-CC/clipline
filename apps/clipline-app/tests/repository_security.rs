@@ -274,7 +274,7 @@ fn protected_bundling_scopes_credentials_and_verifies_before_updater_signing() {
     assert!(sign.contains("persist-credentials: false"));
     assert!(!sign.contains("cargo install") && !sign.contains("cargo tauri build"));
     assert!(sign.contains("install-pinned-tauri-cli.ps1"));
-    let login = "azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0";
+    let login = "azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1";
     assert_eq!(sign.matches(login).count(), 3);
     let mut tail = sign;
     for marker in [
@@ -1606,7 +1606,7 @@ fn ffmpeg_runtime_releases_are_signed_in_isolation_and_published_immutably() {
     assert!(sign.contains("'^ffmpeg-runtime-[1-9][0-9]*$'"));
 
     // Azure is held only around signing, through the one pinned entry point.
-    let login = sign.find("uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0");
+    let login = sign.find("uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1");
     let prepare = sign.find("-Phase Prepare");
     let signing = sign.find(r".\scripts\sign-authenticode.ps1 @files");
     let logout = sign.find("az logout");
