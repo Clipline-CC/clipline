@@ -1603,7 +1603,7 @@ fn taliyah_second_r_counts_when_she_rides_the_wall() {
     let (warm, dull) = ([120, 90, 40], [58, 42, 20]);
     let bars = [with(&ready, warm), with(&raise, dull), with(&ride, dull), with(&ride, warm)];
     assert_eq!(run("Taliyah", &[0.4, 1.0], &[(32, &bars[0]), (66, &bars[1]), (60, &bars[3])]).len(), 1);
-    assert_eq!(run("Taliyah", &[0.4, 1.0], &[(32, &bars[0]), (66, &bars[1]), (30, &bars[2]), (30, &bars[3])]).len(), 2);
+    assert_eq!(run("Taliyah", &[0.4, 1.0], &[(32, &bars[0]), (66, &bars[1]), (3, &bars[2]), (57, &bars[3])]).len(), 2);
     // Sion R ends in a cooldown.
     let stopped = paint(lock_q, lock_e, BLUE);
     assert_eq!(run("Sion", &[0.4, 1.0], &[(32, &ready), (66, &raise), (38, &stopped)]).len(), 1);
@@ -1828,6 +1828,7 @@ fn yuumi_w_counts_from_ally_to_ally_and_after_a_walk() {
     assert!(run(&[1.95], &[(120, &art), (18, &dark), (60, &art)]).is_empty());
     // Something stopped her on the way.
     assert_eq!(run(&[0.9], &[(60, &art), (12, &dark), (90, &cooling)]).len(), 1);
+    assert_eq!(run(&[0.5], &[(98, &ready), (12, &dark), (90, &cooling)]).len(), 1);
     assert_eq!(run(&[0.5], &[(180, &ready), (30, &dark), (18, &blue), (60, &art)]), [162]);
     // The ally was out of range, so she walked first.
     assert_eq!(run(&[0.5], &[(98, &ready), (30, &dark), (18, &blue), (60, &art)]), [80]);
@@ -1991,6 +1992,12 @@ fn zac_q_counts_when_its_icon_flickers_first() {
     for flicker in 1..=2 {
         let casts = run_phases(Profile::champion("Zac"), 0, &[press(0.4, Q)], &[(49, &ready), (1, &blue), (flicker, &dark), (60, &cooling)]).casts;
         assert_eq!(casts.len(), 1, "{casts:?}");
+    }
+    // The blue fades in slowly after the dark frame.
+    let faint = |w| { let mut f = dark.clone(); let (x, y) = Layout::from_top(57).center(CENTERS[0].0, CENTERS[0].1); for row in y - 7..=y + 7 { for col in x + 8 - w..=x + 7 { f[(row * WIDTH + col) * 3..][..3].copy_from_slice(&BLUE); } } f };
+    for (a, b) in [(6, 7), (6, 8), (7, 8), (7, 9), (8, 9)] {
+        let casts = run_phases(Profile::champion("Zac"), 0, &[press(0.4, Q)], &[(49, &ready), (1, &dark), (1, &faint(a)), (1, &faint(b)), (60, &cooling)]).casts;
+        assert_eq!(casts.len(), 1, "{a} {b} {casts:?}");
     }
 }
 

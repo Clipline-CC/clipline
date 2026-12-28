@@ -1007,8 +1007,8 @@ impl<'a> Detector<'a> {
                 cast
             } else { None };
             if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Descent | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Chain | Rule::Toggle | Rule::Veil | Rule::Hue | Rule::Storm | Rule::Cards) = (mark, rule) { self.claim(i, press); }
-            if mark.is_some() && matches!(rule, Rule::Charges | Rule::Drop | Rule::Descent) {
-                // The lock is blue too. A tap during it isn't another cast.
+            if mark.is_some() && (matches!(rule, Rule::Charges | Rule::Drop | Rule::Descent) || rule == Rule::Cards && score >= 36) {
+                // The lock is blue too. A tap during it isn't another cast. Zac Q can still be fading in.
                 self.t.signals[i] = Signal::default();
                 self.onset_input[i] = None;
             }

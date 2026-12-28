@@ -85,11 +85,11 @@ impl<'a> Rappel<'a> {
         // A stun or a silence can darken all of them before the wall is up.
         let early = wall.gone == 0 && !RAISED.contains(&(now - wall.up));
         let ready = |n: &usize| wall.ready[*n] && scores[*n] < 36;
-        // Ignite comes back soon after she gets on the wall, and Flash stays locked. If neither
-        // is dim, there may just not be enough mana for the spells.
+        // Ignite can come back soon after she gets on the wall. If neither is dim right away,
+        // there may just not be enough mana for the spells.
         let (mut spells, mut summoners) = ((0..3).filter(ready), [4, 5].into_iter().filter(ready).peekable());
         let known = spells.clone().next().is_some() || summoners.peek().is_some();
-        let locked = known && spells.all(dim) && (summoners.peek().is_none() || summoners.any(dim));
+        let locked = known && spells.all(dim) && (wall.gone > 0 || summoners.peek().is_none() || summoners.any(dim));
         if early || !locked {
             self.wall = None;
             return None;

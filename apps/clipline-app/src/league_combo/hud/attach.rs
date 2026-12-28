@@ -44,8 +44,9 @@ impl<'a> Attach<'a> {
         let before = self.recent[0].iter().sum::<i32>();
         self.recent = [self.recent[1], self.recent[2], color];
         if let Some(jump) = &mut self.jump {
-            // Something stopped her on the way. The cooldown is this press already.
-            if score >= super::SPELL_FLOOR || jump.frames >= LONGEST {
+            // Something stopped her on the way, which starts the cooldown.
+            if score >= super::SPELL_FLOOR { return self.jump.take().map(|jump| (jump.press, jump.at)); }
+            if jump.frames >= LONGEST {
                 self.jump = None;
                 return None;
             }
