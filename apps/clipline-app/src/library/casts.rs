@@ -192,7 +192,7 @@ fn keep_saved(fresh: &mut ComboBlocks, unreadable: &[u32], saved: &Snapshot<'_>)
         let two = |a: &LeagueInput, b: &LeagueInput| {
             let (first, last) = (a.t_s.min(b.t_s), a.t_s.max(b.t_s));
             let presses = |from: f64| saved.inputs.iter().filter(|i| i.binding == a.binding && (from..=last).contains(&i.t_s)).count();
-            presses(first - 0.5) > 1 && (last - first < 0.04 || presses(first) > 0)
+            presses(first - 0.5) > 1 && (last - first < 0.025 || presses(first) > 0)
         };
         for side in [b.wrapping_sub(1), b + 1] {
             let Some(next) = fresh.get(&side) else { continue };

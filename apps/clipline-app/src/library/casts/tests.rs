@@ -210,6 +210,14 @@ fn a_cast_at_the_edge_of_an_unreadable_block_is_not_burned_in_twice() {
     keep_saved(&mut blocks, &[1], &missed);
     assert_eq!(blocks[&1].casts.len(), 1);
 
+    // Two frames apart isn't Hwei. This cast moved to before a Flash.
+    let mut ahri = Snapshot::open_in(dir.path(), &clip, &keys, "Ahri").unwrap();
+    ahri.save(0, &Analysis { calibrated: true, casts: vec![] }).unwrap();
+    ahri.save(1, &one(721. / 60.)).unwrap();
+    let mut blocks = ComboBlocks::from([(0, one(719. / 60.))]);
+    keep_saved(&mut blocks, &[1], &ahri);
+    assert!(blocks[&1].casts.is_empty());
+
     // Combo can show a cast just before its press, to put it before a Flash.
     let keys = [press(Q, 11.99)];
     let mut flash = Snapshot::open_in(dir.path(), &clip, &keys, "Ezreal").unwrap();
