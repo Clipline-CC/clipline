@@ -1933,6 +1933,15 @@ fn zoe_q_can_follow_its_own_lock() {
 }
 
 #[test]
+fn a_stun_is_not_nami_r_and_master_yi_can_use_q_during_the_flash() {
+    let (ready, stunned) = (icon(3, [120, 150, 160], 0), icon(3, [60, 75, 80], 0));
+    assert!(run_phases(Profile::champion("Nami"), 0, &[press(0.95, R)], &[(60, &ready), (30, &stunned), (60, &ready)]).casts.is_empty());
+    let bars = [[178, 186, 182], [150, 157, 136], [60, 80, 110], [8, 62, 112]].map(|c| icon(0, c, 0));
+    let casts = run_phases(Profile::champion("Master Yi"), 0, &[press(20. / 60., Q)], &[(24, &bars[0]), (6, &bars[1]), (42, &bars[2]), (60, &bars[3])]).casts;
+    assert_eq!(times(&casts), [30]);
+}
+
+#[test]
 fn yasuo_q_counts_right_after_its_cooldown() {
     let bars: Vec<_> = [[77, 92, 100], [178, 186, 182], [165, 174, 160], [150, 157, 136], [137, 148, 139], [118, 135, 140], [105, 128, 140], [93, 122, 140], [62, 99, 145], [42, 75, 101], [22, 71, 107]].map(|c| icon(0, c, 0)).into();
     let frames = [57, 2, 1, 1, 2, 3, 5, 3, 30, 18, 60];
