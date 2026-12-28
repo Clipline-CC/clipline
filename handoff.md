@@ -18,6 +18,7 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - Yuumi's W onto an ally wasn't counted. The icon only goes dark while she jumps and comes back tinted blue. It has a rule of its own now, `Attach` in `hud/attach.rs`. Her Q while attached uses `Channel`, because its cooldown only starts when the missile ends.
 - Spells that need a target make the champion walk into range first. Combo only waited 0.5s for them, so it missed a Darius R after a kill. 73 such spells use the new `Targeted` rule now, which waits up to 2s.
 - Yasuo Q right after its cooldown was missed or counted from an earlier press. The white flash at the end of a cooldown no longer looks like a cast in the `Drop` rule. Detector version 55.
+- Irelia Q resets with a yellow burst when it kills, and the next Q hides under it. It has its own rule now, `Chain` in `hud/chain.rs`. Rek'Sai R uses `Targeted`, because it takes up to 0.5s. Detector version 56.
 - Still open: enemy bots, for example resets on a kill (#617), and real matches (#618).
 
 ## Checkpoint (2026-12-26) Retry failed recorder starts
