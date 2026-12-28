@@ -21,9 +21,9 @@ pub(super) struct Locks {
 pub(super) struct Lock {
     /// Brightness of the last three frames, and the brightness before the lock.
     recent: [[i32; 6]; 3],
-    before: [i32; 6],
+    pub(super) before: [i32; 6],
     /// The icons that were ready before the lock. Others can't show it.
-    ready: [bool; 6],
+    pub(super) ready: [bool; 6],
     /// Frames since the lock was last seen. One unclear frame does not end it.
     off: u8,
     /// Too many of the other icons are cooling down to tell.

@@ -820,15 +820,18 @@ impl<'a> Detector<'a> {
                 }
                 continue;
             }
-            if rule == Rule::Attach {
-                let taps = self.taps(i);
-                if let Some(press) = self.attach.observe(l, rgb, i, score, frame_time, taps) {
+            let score = if rule == Rule::Attach {
+                let (taps, left) = (self.taps(i), self.attach.left);
+                if let Some((press, at)) = self.attach.observe(l, rgb, i, score, frame_time, taps) {
                     self.claim(i, press);
-                    // She's on her way long before the icon shows it.
-                    self.result.casts.push(LeagueInput { t_s: press.t_s + 0.1, ..press.clone() });
+                    // If a cooldown cut the jump short, it isn't another cast.
+                    self.t.signals[i] = Signal::default();
+                    self.onset_input[i] = None;
+                    self.result.casts.push(LeagueInput { t_s: at, ..press.clone() });
                     continue;
                 }
-            }
+                self.attach.hold(left, score)
+            } else { score };
             if rule == Rule::AutoCharge2 {
                 let cooldown = self.t.signals[i].edge(i, score);
                 // K'Sante R is scored by its gold border. The lock needs its cooldown too.
@@ -961,6 +964,7 @@ impl<'a> Detector<'a> {
             } else if rule == Rule::Cards {
                 bordered.or(self.cards.observe(l, rgb, i, score, frame_time, self.taps(i)))
             } else if rule == Rule::Rappel {
+                self.rappel.rides_wall = i == 3 && self.profile.rule(0) != Rule::AutoCharge2;
                 self.rappel.observe(l, rgb, &scores, i, frame_time, self.taps(i))
             } else if rule == Rule::Tint {
                 let taps = self.taps(i);
@@ -1006,8 +1010,8 @@ impl<'a> Detector<'a> {
                 cast
             } else { None };
             if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Descent | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Chain | Rule::Toggle | Rule::Veil | Rule::Hue | Rule::Storm | Rule::Cards) = (mark, rule) { self.claim(i, press); }
-            if mark.is_some() && matches!(rule, Rule::Charges | Rule::Drop | Rule::Descent) {
-                // The lock is blue too. A tap during it isn't another cast.
+            if mark.is_some() && (matches!(rule, Rule::Charges | Rule::Drop | Rule::Descent) || rule == Rule::Cards && score >= 36) {
+                // The lock is blue too. A tap during it isn't another cast. Zac Q can still be fading in.
                 self.t.signals[i] = Signal::default();
                 self.onset_input[i] = None;
             }
@@ -1189,6 +1193,8 @@ impl<'a> Detector<'a> {
             let time = self.reset[i.min(3)].filter(|&at| rule == Rule::Reset && time - at <= RESET as f64 / FPS as f64)
                 .map_or(time, |at| (input.t_s.max(at) + 0.08).min(time));
             if time - input.t_s > self.profile.lookback(Some(input.action)) { continue; }
+            // Leaving an ally shows at once. Only the way to one can take longer.
+            if rule == Rule::Attach && time - input.t_s > 0.7 { continue; }
             // Viktor's storm only cools down when it ends. Moving it isn't a cast.
             if rule == Rule::Blink && self.profile.rule(2) == Rule::Aim && mark.is_none() { continue; }
             // Vel'Koz Q splits right after the press. An older tap came during its short lock.

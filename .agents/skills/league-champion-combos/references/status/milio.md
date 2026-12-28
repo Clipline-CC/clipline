@@ -6,6 +6,8 @@ Recording: `Videos\Clipline\2026-12-26 07-49\session_1798300161.mp4`, level 18.
 
 With an allied dummy: `Videos\Clipline\2026-12-27 17-22\session_1798420958.mp4`, level 18. Found all 27 casts, no phantoms.
 
+With two allied dummies: `Videos\Clipline\2026-12-27 23-37\session_1798443437.mp4`, level 18. Found all 6 Ws, including three that moved the campfire.
+
 | Cast | What the icon does |
 |---|---|
 | Q | Blue about 0.35s after the press. |
@@ -19,4 +21,4 @@ With an allied dummy: `Videos\Clipline\2026-12-27 17-22\session_1798420958.mp4`,
 
 ## Not tested
 
-Moving the campfire to an ally with a second W, low ranks and a real match.
+Low ranks and a real match.

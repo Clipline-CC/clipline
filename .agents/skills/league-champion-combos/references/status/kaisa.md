@@ -4,6 +4,8 @@ Fixed. Found all 56 casts in one recording, 49 before. No phantoms.
 
 Recording: `Videos\Clipline\2026-12-26 05-35\session_1798292111.mp4`, level 18.
 
+Before and after evolving: `Videos\Clipline\2026-12-27 23-43\session_1798443817.mp4`, level 18. Found all 18 casts, no phantoms.
+
 | Cast | What the icon does |
 |---|---|
 | Q | Blue about 0.1s after the press, or 0.75s when it waits for E to charge. It uses the `Buffered` rule. |
@@ -13,4 +15,4 @@ Recording: `Videos\Clipline\2026-12-26 05-35\session_1798292111.mp4`, level 18.
 
 ## Not tested
 
-Evolved abilities, low ranks and a real match.
+Low ranks and a real match.
