@@ -4,6 +4,8 @@ Fixed. Found all 47 casts in one recording, 21 before. No phantoms.
 
 Recording: `Videos\Clipline\2026-12-26 19-00\session_1798340410.mp4`, level 18.
 
+Against enemy bots: `Videos\Clipline\2026-12-27 21-45\session_1798436705.mp4`, level 18. Found all 29 casts, no phantoms, including Q, W and E of Swain, whose body he took over twice, and R to leave it.
+
 | Cast | What the icon does |
 |---|---|
 | Q | Blue about 0.3s after the press. |
@@ -16,4 +18,4 @@ Recording: `Videos\Clipline\2026-12-26 19-00\session_1798340410.mp4`, level 18.
 
 ## Not tested
 
-Spells of a champion he possesses, low ranks and a real match.
+Bodies other than Swain's, low ranks and a real match.

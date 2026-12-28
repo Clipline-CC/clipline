@@ -5,6 +5,9 @@ pub(crate) const BLOCK: u32 = 12;
 pub(crate) const FPS: usize = 60;
 /// Frames after a reset in which its burst can hide a new cooldown.
 const RESET: usize = FPS * 3 / 4;
+/// From the start of Bel'Veth's R to its cooldown, in seconds. It took 0.95 to 0.98. A bit less
+/// keeps the cast behind a Flash that brought her into range.
+const EATING: f64 = 0.93;
 const WIDTH: usize = 480;
 const HEIGHT: usize = 108;
 pub(crate) const FRAME_BYTES: usize = WIDTH * HEIGHT * 3;
@@ -1086,7 +1089,7 @@ impl<'a> Detector<'a> {
                         }
                         // These need a target, so an older tap can have failed out of range. They take 0.5s
                         // or more, or a bit less if Flash cuts them short, so a newer one did nothing.
-                        else if rule == Rule::Windup {
+                        else if matches!(rule, Rule::Windup | Rule::Devour) {
                             usual.and_then(|usual| closest_to(self.taps(i), frame_time, usual, ready))
                                 .or(tap_within(self.taps(i), frame_time, 0.45..=ready.min(rules::WINDUP)))
                                 .or(oldest_within(self.taps(i), frame_time, 0.06..=ready.min(rules::WINDUP)))
@@ -1160,7 +1163,7 @@ impl<'a> Detector<'a> {
                     if let Some(press) = first { self.claim(i, press); }
                     // Taps during confirmation did nothing, so they can't count when the same
                     // timer returns. Other rules can have a second cast by then.
-                    if matches!(rule, Rule::Standard | Rule::Targeted | Rule::Chain | Rule::Attach | Rule::Burrow | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
+                    if matches!(rule, Rule::Standard | Rule::Targeted | Rule::Chain | Rule::Attach | Rule::Burrow | Rule::Windup | Rule::Devour | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
                     first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
@@ -1194,7 +1197,11 @@ impl<'a> Detector<'a> {
             // also be used during a long cast time, such as W during Darius Q.
             // Lux's second E waits for the orb to land.
             let landed = rule == Rule::Blink && mark.is_none() && time - input.t_s > 0.2;
-            let time = if i < 4 && !landed && rule.starts_on_press(time - input.t_s, self.profile.usual(i)) {
+            let time = if rule == Rule::Devour {
+                // She started eating this long ago. Without a walk that was right at the press, which takes 1.08s in all.
+                let walked = time - input.t_s > 1.12;
+                if walked { time - EATING } else { before_later(&self.started[4..], input.t_s, time - EATING) }
+            } else if i < 4 && !landed && rule.starts_on_press(time - input.t_s, self.profile.usual(i)) {
                 before_later(&self.started[if matches!(rule, Rule::Windup | Rule::UntargetedWindup) { 0 } else { 4 }..], input.t_s, time)
             } else { time };
             if let Some(started) = self.started.get_mut(i) { *started = Some((input.t_s, time)); }

@@ -378,6 +378,12 @@ fn shield_confirmation_can_cross_the_end_of_a_block() {
 }
 
 #[test]
+fn belveth_can_walk_to_a_coral_across_the_end_of_a_block() {
+    // R shows at 12.1s.
+    assert_eq!(candidates(&[press(R, 9.9)], Profile::champion("Bel'Veth")), [0, 1]);
+}
+
+#[test]
 fn yuumi_can_land_on_an_ally_in_the_next_block() {
     // Dark from frame 735, and back at 774 after a long jump.
     let (limit, _) = frame_limits(0., 12., &[press(W, 11.8)], Profile::champion("Yuumi"));
