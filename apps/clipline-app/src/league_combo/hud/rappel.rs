@@ -10,6 +10,8 @@ pub(super) const HELD: u8 = (FPS / 5) as u8;
 /// A change of form replaces Q and W, but not the summoner spells.
 const LOCKS: Locks = Locks { spells: &[0, 1], needed: 2, summoners: true, maybe: &[], own: 80 };
 /// Sion can use W while he charges, and R changes to slightly darker art. Taliyah R locks W too.
+/// Seconds from the lock until R goes dark. It took 1.05–1.12s.
+const RAISED: std::ops::RangeInclusive<f64> = 0.85..=1.4;
 const CHARGE: Locks = Locks { spells: &[0, 2], needed: 1, summoners: true, maybe: &[1], own: 70 };
 
 #[derive(Default)]
@@ -19,6 +21,8 @@ pub(super) struct Rappel<'a> {
     /// When she last left the ground.
     up: Option<f64>,
     press: Option<(&'a LeagueInput, f64)>,
+    /// Taliyah, not Sion.
+    pub(super) rides_wall: bool,
     wall: Option<Wall<'a>>,
 }
 
@@ -48,19 +52,20 @@ impl<'a> Rappel<'a> {
         if self.held <= 3 && self.press.is_none() {
             // The icons can dim within a frame of the press.
             let age = f64::from(self.held - 1) / FPS as f64;
-            self.press = super::tap_within(taps, now, 0.02..=0.35 + age).map(|p| (p, now - age));
+            // The second of two quick taps can be the one that gets Taliyah on the wall.
+            let find = if self.rides_wall && i == 3 { super::oldest_within } else { super::tap_within };
+            self.press = find(taps, now, 0.02..=0.35 + age).map(|p| (p, now - age));
         }
         if self.held != HELD { return None; }
         let cast = self.press.take()?;
         self.up = Some(cast.1);
-        if i == 3 {
+        if self.rides_wall && i == 3 {
             self.wall = Some(Wall { first: cast.0, up: cast.1, before: self.lock.before, ready: self.lock.ready, second: None, gone: 0 });
         }
         Some(cast)
     }
 
-    /// Without a ride, the other spells are back on the frame that R goes dark, about 1.1s later.
-    /// Sion R turns blue instead.
+    /// Without a ride, the other spells are back on the frame that R goes dark.
     fn rides(&mut self, l: Layout, rgb: &[u8], scores: &[u8], now: f64, taps: super::Taps<'a>) -> Option<(&'a LeagueInput, f64)> {
         let wall = self.wall.as_mut()?;
         if now - wall.up > 2.0 || scores[3] >= 36 {
@@ -77,10 +82,15 @@ impl<'a> Rappel<'a> {
             }
             return None;
         }
-        // Ignite can be used on the wall, so the summoner spells only matter without any other.
-        let mut spells = (0..3).filter(|&n| wall.ready[n] && scores[n] < 36).peekable();
-        let locked = if spells.peek().is_some() { spells.all(dim) } else { [4, 5].into_iter().any(|n| wall.ready[n] && scores[n] < 36 && dim(n)) };
-        if !locked {
+        // A stun or a silence can darken all of them before the wall is up.
+        let early = wall.gone == 0 && !RAISED.contains(&(now - wall.up));
+        let ready = |n: &usize| wall.ready[*n] && scores[*n] < 36;
+        // Ignite comes back soon after she gets on the wall, and Flash stays locked. If neither
+        // is dim, there may just not be enough mana for the spells.
+        let (mut spells, mut summoners) = ((0..3).filter(ready), [4, 5].into_iter().filter(ready).peekable());
+        let known = spells.clone().next().is_some() || summoners.peek().is_some();
+        let locked = known && spells.all(dim) && (summoners.peek().is_none() || summoners.any(dim));
+        if early || !locked {
             self.wall = None;
             return None;
         }

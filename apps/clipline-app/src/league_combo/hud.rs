@@ -961,6 +961,7 @@ impl<'a> Detector<'a> {
             } else if rule == Rule::Cards {
                 bordered.or(self.cards.observe(l, rgb, i, score, frame_time, self.taps(i)))
             } else if rule == Rule::Rappel {
+                self.rappel.rides_wall = i == 3 && self.profile.rule(0) != Rule::AutoCharge2;
                 self.rappel.observe(l, rgb, &scores, i, frame_time, self.taps(i))
             } else if rule == Rule::Tint {
                 let taps = self.taps(i);

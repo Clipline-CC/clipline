@@ -14,8 +14,8 @@ const LONGEST: u8 = FPS as u8;
 /// From the press to the first dark frame. It took 0.35–0.45s, and a bad connection adds to it.
 const USUAL: RangeInclusive<f64> = 0.33..=0.48;
 const LONGEST_AGE: RangeInclusive<f64> = 0.25..=0.6;
-/// With an ally out of range it took 1.1–1.2s.
-const WALK: RangeInclusive<f64> = 0.6..=2.0;
+/// With an ally out of range it took 1.1–1.2s. This leaves about 2s for the walk.
+const WALK: RangeInclusive<f64> = 0.6..=2.5;
 /// From one ally to another it goes dark right after the press.
 const HOP: RangeInclusive<f64> = 0.03..=0.3;
 /// Blue minus red. The icon has -27 before the jump, -34 during it and 64 after it.
@@ -44,9 +44,14 @@ impl<'a> Attach<'a> {
         let before = self.recent[0].iter().sum::<i32>();
         self.recent = [self.recent[1], self.recent[2], color];
         if let Some(jump) = &mut self.jump {
+            // Something stopped her on the way. The cooldown is this press already.
+            if score >= super::SPELL_FLOOR || jump.frames >= LONGEST {
+                self.jump = None;
+                return None;
+            }
             jump.frames += 1;
             jump.light = jump.light.min(light);
-            if light * 4 <= jump.light * 5 && jump.frames < LONGEST { return None; }
+            if light * 4 <= jump.light * 5 { return None; }
             // Without the blue, something else locked it for a moment.
             return self.jump.take().filter(|_| color[2] - color[0] >= TINTED).map(|jump| (jump.press, jump.at));
         }

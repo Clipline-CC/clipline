@@ -166,7 +166,9 @@ impl Rule {
         match self {
             Self::LeeRecast if i == 2 => 0.65,
             // Singed walked for 1.55s before E.
-            Self::Windup | Self::Targeted | Self::Chain | Self::Attach => 2.0,
+            Self::Windup | Self::Targeted | Self::Chain => 2.0,
+            // Yuumi can walk for 2s before her W starts.
+            Self::Attach => 2.5,
             Self::Devour => 3.0,
             // Cho'Gath can walk for a while before R.
             Self::UntargetedWindup | Self::Queued | Self::HealDelay => WINDUP,

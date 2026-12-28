@@ -1592,8 +1592,18 @@ fn taliyah_second_r_counts_when_she_rides_the_wall() {
     // Tapping on changes nothing.
     assert_eq!(run("Taliyah", &[0.4, 1.0, 1.2, 1.4], &rides), run("Taliyah", &[0.4, 1.0], &rides));
     assert_eq!(run("Taliyah", &[0.4], &rides).len(), 1);
+    // Both taps came before the icon changed.
+    assert_eq!(run("Taliyah", &[0.4, 0.5], &rides).len(), 2);
+    // A silence that landed with the second press, long before the wall was up.
+    assert_eq!(run("Taliyah", &[0.4, 0.98], &[(32, &ready), (28, &raise), (30, &ride), (60, &done)]).len(), 1);
     // A second press that failed, with the spells back a few frames after R went dark.
     assert_eq!(run("Taliyah", &[0.4, 1.0], &[(32, &ready), (66, &raise), (4, &ride), (90, &done)]).len(), 1);
+    // R left too little mana for the other spells, but the summoner spells came back.
+    let with = |f: &[u8], c: [u8; 3]| { let mut f = f.to_vec(); for i in [4, 5] { paint_slot(&mut f, 57, i, c, None); } f };
+    let (warm, dull) = ([120, 90, 40], [58, 42, 20]);
+    let bars = [with(&ready, warm), with(&raise, dull), with(&ride, dull), with(&ride, warm)];
+    assert_eq!(run("Taliyah", &[0.4, 1.0], &[(32, &bars[0]), (66, &bars[1]), (60, &bars[3])]).len(), 1);
+    assert_eq!(run("Taliyah", &[0.4, 1.0], &[(32, &bars[0]), (66, &bars[1]), (30, &bars[2]), (30, &bars[3])]).len(), 2);
     // Sion R ends in a cooldown.
     let stopped = paint(lock_q, lock_e, BLUE);
     assert_eq!(run("Sion", &[0.4, 1.0], &[(32, &ready), (66, &raise), (38, &stopped)]).len(), 1);
@@ -1816,6 +1826,9 @@ fn yuumi_w_counts_from_ally_to_ally_and_after_a_walk() {
     assert_eq!(run(&[0.5], &hop), [36]);
     // A stun while she is attached ends with the same art.
     assert!(run(&[1.95], &[(120, &art), (18, &dark), (60, &art)]).is_empty());
+    // Something stopped her on the way.
+    assert_eq!(run(&[0.9], &[(60, &art), (12, &dark), (90, &cooling)]).len(), 1);
+    assert_eq!(run(&[0.5], &[(180, &ready), (30, &dark), (18, &blue), (60, &art)]), [162]);
     // The ally was out of range, so she walked first.
     assert_eq!(run(&[0.5], &[(98, &ready), (30, &dark), (18, &blue), (60, &art)]), [80]);
     // Only the first frame of the cooldown for leaving is fully blue.
