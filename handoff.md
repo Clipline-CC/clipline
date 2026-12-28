@@ -12,6 +12,14 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2026-12-28) Nightly 1.1.11 published
+
+- [Nightly 1.1.11](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 11:56 UTC. It adds League combo detection for every champion (#619 to #632) and retries after a failed recording start or restart (#620, #628). Stable remains at 1.1.2.
+- At publication, `nightly-v1.1.11` and `nightly` both pointed to `1410f96b2e331650ff97f093fe9193bd96787209` (#633). GitHub reported a tag creation rule bypass on the normal version tag push.
+- [Run 52278654274](https://github.com/Clipline-CC/clipline/actions/runs/52278654274) passed, with signing approved under Dain's Nightly request. All three installation checks passed and the published release has ten assets. A separate download matched every GitHub digest, all three installers have a valid timestamped signature, and each manifest carries its installer's signature.
+- Standalone bundles WebView2 159.0.4402.78, due for review January 27, 2027. The dev build on that runtime played an H.264/Opus clip to its end, with 9 of 334 frames dropped, and the codec probe enabled H.264 and AV1. Playback was not checked in the packaged standalone app.
+- The `rustsec` check failed on #633 because of RUSTSEC-2026-0724 in `zbus` 5.16.0. It isn't a required check, and only Linux builds use `zbus`, so the Windows release isn't affected. The fix needs `zbus` 6.9.0 or newer.
+
 ## Checkpoint (2026-12-27) Spells on allies
 
 - Sixteen champions were tested on an allied dummy in the Practice Tool, which counts as an ally for every spell tried. Fifteen worked as they were. See the champion files in `.agents/skills/league-champion-combos/references/status`.
