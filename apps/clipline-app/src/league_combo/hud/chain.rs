@@ -31,9 +31,14 @@ impl Chain {
             self.counted = cooling || color.iter().sum::<i32>() < BRIGHT;
             return None;
         }
-        if !cooling || bursting || self.burst.is_none_or(|at| now - at > FADE) { return None; }
-        // A press before the burst came too early.
-        let press = super::oldest_within(taps, now, 0.03..=0.4).filter(|p| self.burst.is_some_and(|at| p.t_s > at - 0.05))?;
+        if !cooling || bursting { return None; }
+        // This cooldown gets one decision. A later tap can't have caused it.
+        let burst = self.burst.take().filter(|&at| now - at <= FADE)?;
+        // She may have to walk. A press just before the burst can still count if there's no better one.
+        let since = now - burst;
+        let press = super::oldest_within(taps, now, 0.03..=since.min(0.4))
+            .or_else(|| super::oldest_within(taps, now, 0.03..=since))
+            .or_else(|| super::tap_within(taps, now, 0.03..=since + 0.05))?;
         self.counted = true;
         Some(press)
     }

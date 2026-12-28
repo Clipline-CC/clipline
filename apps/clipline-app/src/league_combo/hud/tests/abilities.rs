@@ -1953,6 +1953,19 @@ fn irelia_q_counts_again_under_the_burst_of_a_kill() {
     // The second one doesn't kill, and a tap during its cooldown does nothing.
     let survives: [(usize, &[u8]); 8] = [(60, &ready), (10, &cooling), (3, &burst), (6, &fade), (6, &gone), (9, &tinted), (10, &under), (90, &cooling)];
     assert_eq!(run(&[0.9, 1.35, 1.65], &survives), [60, 85]);
+    // She mashes Q before the first one hits.
+    assert_eq!(run(&[0.9, 1.08, 1.35], &kills), [60, 85]);
+    // Ignite between the two Qs keeps its place, even after a tap during the cooldown.
+    let lit = |rgb: &Vec<u8>| { let mut f = rgb.clone(); let (x, y) = Layout::from_top(57).center(CENTERS[4].0, CENTERS[4].1);
+        for row in y - 6..=y + 6 { f[(row * WIDTH + x - 6) * 3..][..39].as_chunks_mut::<3>().0.fill(BLUE); } f };
+    let (gone_lit, tinted_lit, burst_lit, fade_lit, ready_lit) = (lit(&gone), lit(&tinted), lit(&burst), lit(&fade), lit(&ready));
+    let ignite: [(usize, &[u8]); 9] = [(60, &ready), (10, &cooling), (3, &burst), (6, &fade), (6, &gone_lit), (2, &tinted_lit), (3, &burst_lit), (12, &fade_lit), (60, &ready_lit)];
+    let keys = [press(0.9, Q), press(68. / 60., Q), press(73. / 60., D), press(81. / 60., Q)];
+    let casts = run_phases(Profile::champion("Irelia"), 0, &keys, &ignite).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [Q, D, Q]);
+    // She walks to the second target, and a tap during its cooldown does nothing.
+    let walks: [(usize, &[u8]); 7] = [(60, &ready), (10, &cooling), (3, &burst), (6, &fade), (21, &gone), (4, &under), (90, &cooling)];
+    assert_eq!(run(&[0.9, 74. / 60., 109. / 60.], &walks), [60, 100]);
     // Pressed again before the first one hit.
     let once: [(usize, &[u8]); 6] = [(60, &ready), (10, &cooling), (3, &burst), (6, &fade), (20, &gone), (60, &ready)];
     assert_eq!(run(&[0.9, 1.08], &once), [60]);
@@ -2023,6 +2036,10 @@ fn a_shared_flash_over_kindred_q_is_not_a_cast() {
     paint_slot(&mut ready, 57, 0, [70, 80, 90], None);
     let casts = run_phases(Profile::champion("Kindred"), 0, &[press(0.5, Q)], &[(13, &blue), (8, &flash), (12, &ready), (40, &blue)]).casts;
     assert_eq!(times(&casts), [33]);
+    // Its last cooldown was almost over, too dark to show any blue.
+    let mut dark = blue.clone();
+    paint_slot(&mut dark, 57, 0, [60, 70, 80], None);
+    assert!(run_phases(Profile::champion("Kindred"), 0, &[press(46. / 60., Q)], &[(60, &dark), (8, &flash), (60, &ready)]).casts.is_empty());
 }
 
 #[test]
