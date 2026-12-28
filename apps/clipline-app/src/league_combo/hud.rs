@@ -932,9 +932,11 @@ impl<'a> Detector<'a> {
                     // Yuumi's R also darkens Q, for 3.5s. Only a Q that was cast turns blue, within 2s.
                     if score >= 36 { cast = self.unsure.take().filter(|&(_, at)| frame_time - at < 2.5); }
                     else if let Some((press, at)) = cast {
-                        let locked = self.taps(3).into_iter().flatten().any(|r| r.t_s < press.t_s && at - r.t_s < 0.2);
+                        let locked = scores[3] < 36 && self.taps(3).into_iter().flatten().any(|r| r.t_s < press.t_s && at - r.t_s < 0.2);
                         if locked { self.unsure = cast.take(); }
                     }
+                    // It's ready again, so R only locked it.
+                    else if !self.channel.active(i) { self.unsure = None; }
                 }
                 cast.or(bordered).or(raised)
             } else if rule == Rule::Storm {

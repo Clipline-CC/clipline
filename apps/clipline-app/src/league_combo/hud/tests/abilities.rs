@@ -1708,6 +1708,9 @@ fn yuumi_q_does_not_count_when_r_locks_it() {
     let cooling = icon(0, BLUE, 0);
     let casts = times(&run_phases(Profile::champion("Yuumi"), 0, &[press(1.0, R), press(1.05, Q)], &[(69, &ready), (110, &dark), (60, &cooling)]).casts);
     assert_eq!(casts, [69]);
+    // A stun ended R early, and the next Q was real.
+    let casts = times(&run_phases(Profile::champion("Yuumi"), 0, &[press(1.0, R), press(1.05, Q), press(2.4, Q)], &[(66, &ready), (69, &dark), (15, &ready), (24, &dark), (60, &cooling)]).casts);
+    assert_eq!(casts, [150]);
     // Q went first.
     assert_eq!(run(&[press(1.0, Q), press(1.05, R)]), [66]);
 }
