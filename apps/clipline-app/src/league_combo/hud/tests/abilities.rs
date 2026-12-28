@@ -1705,6 +1705,12 @@ fn a_targeted_spell_counts_after_a_walk_into_range() {
     assert_eq!(times(&run(&[press(0.5, Q)], 90)), [90]);
     assert_eq!(times(&run(&[press(0.5, Q), press(1.3, Q)], 90)), [90]);
     assert!(run(&[press(0.1, Q)], 150).is_empty());
+    // Darius's first R missed. He flashed into range, and the second one hit.
+    let bar = |r, f| { let mut rgb = icon(3, r, 0); let (x, y) = Layout::from_top(57).center(CENTERS[5].0, CENTERS[5].1);
+        for row in y - 6..=y + 6 { rgb[(row * WIDTH + x - 6) * 3..][..39].as_chunks_mut::<3>().0.fill(f); } rgb };
+    let (r, f) = ([150, 90, 40], [120, 120, 40]);
+    let casts = run_phases(Profile::champion("Darius"), 0, &[press(1.0, R), press(1.4, F), press(1.6, R)], &[(90, &bar(r, f)), (27, &bar(r, BLUE)), (60, &bar(BLUE, BLUE))]).casts;
+    assert_eq!(casts.iter().map(|c| c.action).collect::<Vec<_>>(), [F, R]);
     // Skillshots go off where she stands, so a late cooldown isn't theirs.
     let (ready, cooling) = (icon(1, [150, 90, 40], 0), icon(1, BLUE, 0));
     assert!(run_phases(Profile::champion("Annie"), 0, &[press(0.5, W)], &[(90, &ready), (60, &cooling)]).casts.is_empty());

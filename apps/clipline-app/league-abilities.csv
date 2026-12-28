@@ -18,21 +18,21 @@ Bel'Veth,,UntargetedWindup,Rearm,
 Blitzcrank,,,Empowered,
 Brand,,,Targeted,Targeted
 Braum,,Targeted,Duration,UntargetedWindup
-Briar,,,UntargetedWindup,UntargetedWindup
+Briar,Targeted,,UntargetedWindup,UntargetedWindup
 Caitlyn,UntargetedWindup,Charges,,Windup
 Camille,Channel,,,Targeted
 Cassiopeia,,,Queued,UntargetedWindup
 Cho'Gath,Windup,UntargetedWindup,Channel,Queued
 Corki,,,,
-Darius,UntargetedWindup,Channel,,Windup
+Darius,UntargetedWindup,Channel,,Targeted
 Diana,,Channel,Rearm,
 Draven,,,,SlowRearm
 Dr. Mundo,,,Channel,
 Ekko,,,Channel,
 Elise,,,Rappel,Form
-Evelynn,Charges,,Windup,
+Evelynn,Charges,Targeted,Windup,
 Ezreal,,,,UntargetedWindup
-Fiddlesticks,,,Windup,
+Fiddlesticks,Targeted,,Windup,
 Fiora,,UntargetedWindup,Channel,Targeted
 Fizz,Targeted,Channel,Rearm,
 Galio,Buffered,AutoCharge2,UntargetedWindup,
@@ -52,14 +52,14 @@ Janna,Storm,Targeted,Targeted,
 Jarvan IV,UntargetedWindup,,,Rearm
 Jax,Targeted,Channel,Storm,
 Jayce,,Channel,Windup,Form
-Jhin,,UntargetedWindup,,Curtain
+Jhin,Targeted,UntargetedWindup,,Curtain
 Jinx,Charges,,,UntargetedWindup
 Kai'Sa,Buffered,UntargetedWindup,BuffDelay,
 Kalista,,UntargetedWindup,,
 Karma,,Targeted,Targeted,
 Karthus,Drop,,Drop,
 Kassadin,Targeted,DarkActivation,,
-Katarina,Targeted,,,
+Katarina,Targeted,,Targeted,
 Kayle,,Targeted,Channel,Targeted
 Kayn,,UntargetedWindup,Tint,Possess
 Kennen,,,,
@@ -101,7 +101,7 @@ Ornn,,,,
 Pantheon,Release4,Targeted,,
 Poppy,,,Targeted,Release4
 Pyke,Release3,Channel,,Windup
-Qiyana,,,,
+Qiyana,,,Targeted,
 Quinn,,,Targeted,Blink
 Rakan,HealDelay,,GreenRecast,Duration
 Rammus,,,Windup,
@@ -113,9 +113,9 @@ Rengar,Channel,Ferocity,Ferocity,Channel
 Riven,Drop,,,SlowRearm
 Rumble,,,,
 Ryze,Reset,Targeted,Targeted,
-Samira,,,,Descent
+Samira,,,Targeted,Descent
 Sejuani,,UntargetedWindup,,
-Senna,,,SlowDuration,UntargetedWindup
+Senna,Targeted,,SlowDuration,UntargetedWindup
 Seraphine,,,,UntargetedWindup
 Sett,Channel,UntargetedWindup,,Queued
 Shaco,Channel,Windup,Targeted,
@@ -125,13 +125,13 @@ Singed,Storm,,Windup,
 Sion,AutoCharge2,,,Rappel
 Sivir,,,,
 Skarner,Storm,,,UntargetedWindup
-Smolder,,,,
+Smolder,Targeted,,,
 Sona,,,,
 Soraka,,Targeted,,
 Swain,,,Pull,UntargetedWindup
-Sylas,UntargetedWindup,,Storm,
+Sylas,UntargetedWindup,Targeted,Storm,
 Syndra,,Storm,,Targeted
-Tahm Kench,Buffered,,ShieldDelay,Targeted
+Tahm Kench,Buffered,,ShieldDelay,
 Taliyah,,,,Rappel
 Talon,Targeted,,,
 Taric,,Targeted,,
@@ -149,7 +149,7 @@ Vayne,Duration,,Targeted,
 Veigar,,,,Targeted
 Vel'Koz,Blink,,,SlowRearm
 Vex,,,,Channel
-Vi,Release4250ms,,Channel,
+Vi,Release4250ms,,Channel,Targeted
 Viego,,Storm,Channel,UntargetedWindup
 Viktor,Targeted,,Aim,Blink
 Vladimir,Targeted,,,
