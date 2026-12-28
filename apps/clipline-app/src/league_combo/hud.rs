@@ -608,6 +608,8 @@ pub(crate) struct Detector<'a> {
     tints: [tint::Tint<'a>; 4],
     possess: possess::Possess<'a>,
     attach: attach::Attach<'a>,
+    /// A Q of Yuumi's that R may have locked instead.
+    unsure: Option<(&'a LeagueInput, f64)>,
     ferocity: ferocity::Ferocity<'a>,
     rappel: rappel::Rappel<'a>,
     lock: lock::Lock,
@@ -661,7 +663,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), attach: Default::default(), ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], launched: f64::NEG_INFINITY, tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), finale: Default::default(), swapback: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), attach: Default::default(), unsure: None, ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], launched: f64::NEG_INFINITY, tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), finale: Default::default(), swapback: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], older: [[None; 4]; SLOTS], stance_taps: [None; 4], ready_since: [f64::NEG_INFINITY; 4], blue: [0; 4], counted: [usize::MAX; 4], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -925,10 +927,16 @@ impl<'a> Detector<'a> {
                 if bordered.is_some() { self.channel.forget(i); }
                 let raised = if rule == Rule::Burial { self.veil.observe(l, rgb, (i, score), frame_time, veil::Color::Green, self.taps(i)) } else { None };
                 if raised.is_some() { self.channel.forget(i); }
-                // Yuumi's R locks Q, which looks like a missile to a Q pressed after it.
-                let locked = |&(press, at): &(&LeagueInput, f64)| i == 0 && self.profile.rule(3) == Rule::Finale && scores[3] < 36
-                    && self.taps(3).into_iter().flatten().any(|r| r.t_s < press.t_s && at - r.t_s < 0.2);
-                channels[i].filter(|c| !locked(c)).or(bordered).or(raised)
+                let mut cast = channels[i];
+                if i == 0 && self.profile.rule(3) == Rule::Finale {
+                    // Yuumi's R also darkens Q, for 3.5s. Only a Q that was cast turns blue, within 2s.
+                    if score >= 36 { cast = self.unsure.take().filter(|&(_, at)| frame_time - at < 2.5); }
+                    else if let Some((press, at)) = cast {
+                        let locked = self.taps(3).into_iter().flatten().any(|r| r.t_s < press.t_s && at - r.t_s < 0.2);
+                        if locked { self.unsure = cast.take(); }
+                    }
+                }
+                cast.or(bordered).or(raised)
             } else if rule == Rule::Storm {
                 // Their W brings them back.
                 let shadow = i == 1 && self.profile.0 == SHADOWS;

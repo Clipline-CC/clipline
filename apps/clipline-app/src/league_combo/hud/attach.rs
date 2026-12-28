@@ -7,9 +7,9 @@ use clipline_events::LeagueInput;
 const SETTLED: u8 = 6;
 /// It was dark for 13–18 frames.
 const LONGEST: u8 = FPS as u8;
-/// From the press to the first dark frame. It took 0.35–0.45s.
-const AGE: std::ops::RangeInclusive<f64> = 0.25..=0.6;
-const USUAL: f64 = 0.4;
+/// From the press to the first dark frame. It took 0.35–0.45s, and a bad connection adds to it.
+const USUAL: std::ops::RangeInclusive<f64> = 0.33..=0.48;
+const LONGEST_AGE: std::ops::RangeInclusive<f64> = 0.25..=0.6;
 /// Blue minus red. The icon has -27 before the jump, -34 during it and 64 after it.
 const TINTED: i32 = 20;
 
@@ -39,8 +39,7 @@ impl<'a> Attach<'a> {
         }
         if self.settled >= SETTLED && score < 36 && light * 10 <= before * 7 {
             // An earlier press can have missed the ally, and a later one changes nothing.
-            let off = |p: &&LeagueInput| (now - p.t_s - USUAL).abs();
-            let press = taps.into_iter().flatten().filter(|p| AGE.contains(&(now - p.t_s))).min_by(|a, b| off(a).total_cmp(&off(b)));
+            let press = super::oldest_within(taps, now, USUAL).or_else(|| super::oldest_within(taps, now, LONGEST_AGE));
             self.jump = press.map(|press| Jump { press, light, frames: 0 });
         }
         self.settled = if score < 36 && (light - before).abs() <= 12 { self.settled.saturating_add(1) } else { 0 };
