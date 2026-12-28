@@ -20,6 +20,7 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - Yasuo Q right after its cooldown was missed or counted from an earlier press. The white flash at the end of a cooldown no longer looks like a cast in the `Drop` rule. Detector version 55.
 - Irelia Q resets with a yellow burst when it kills, and the next Q hides under it. It has its own rule now, `Chain` in `hud/chain.rs`. Rek'Sai R uses `Targeted`, because it takes up to 0.5s. Detector version 56.
 - Bel'Veth R on a coral counts now. The cooldown only shows after she has eaten it, 1.1s after the press.
+- With Kha'Zix's evolve buttons above the abilities, the detector could lose the ability bar and miss every cast. `Layout::find` accepts a covered top edge now if all dividers and the health bar are visible. Detector version 57.
 - Still open: enemy bots, for example resets on a kill (#617), and real matches (#618).
 
 ## Checkpoint (2026-12-26) Retry failed recorder starts

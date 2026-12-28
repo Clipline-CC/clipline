@@ -6,6 +6,8 @@ Recording: `Videos\Clipline\2026-12-26 16-52\session_1798332741.mp4`, level 18.
 
 With an allied dummy: `Videos\Clipline\2026-12-27 17-00\session_1798419603.mp4`, level 18. Found all 25 casts, no phantoms.
 
+Against an enemy bot: `Videos\Clipline\2026-12-27 22-41\session_1798440088.mp4`, level 18. Found all 3 Es with gray health, no phantoms. E without gray health did nothing.
+
 | Cast | What the icon does |
 |---|---|
 | Q | Blue about 0.35s after the press. It uses the `Buffered` rule. |
@@ -19,4 +21,4 @@ With an allied dummy: `Videos\Clipline\2026-12-27 17-00\session_1798419603.mp4`,
 
 ## Not tested
 
-E, because dummies don't hurt him and it needs gray health. Low ranks and a real match.
+Low ranks and a real match.

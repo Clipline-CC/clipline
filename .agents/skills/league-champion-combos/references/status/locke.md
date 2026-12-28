@@ -4,6 +4,8 @@ Fixed. Found all 77 casts in one recording, 68 before. No phantoms.
 
 Recording: `Videos\Clipline\2026-12-26 22-01\session_1798351284.mp4`, level 18.
 
+Against enemy bots: `Videos\Clipline\2026-12-27 22-30\session_1798439450.mp4`, level 18. Found all 23 casts, no phantoms, including two Rs that sealed a bot and E twice around a kill.
+
 | Cast | What the icon does |
 |---|---|
 | Q, all three | Blue about 0.1s after the press. |
@@ -15,4 +17,4 @@ Recording: `Videos\Clipline\2026-12-26 22-01\session_1798351284.mp4`, level 18.
 
 ## Not tested
 
-R executing a champion and picking up its totem, E resetting on a takedown, low ranks and a real match.
+Low ranks and a real match.
