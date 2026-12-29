@@ -856,6 +856,7 @@ mod tests {
             class: OVERLAY_CLASS,
             title: OVERLAY_TITLE,
             exe_name,
+            exe_aliases: &[],
             steam_app_id: 0,
         };
         let (device, _context) = d3d11::create_device().expect("hardware D3D11 device");
