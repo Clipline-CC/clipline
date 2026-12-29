@@ -12,6 +12,14 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2026-12-29) Nightly 1.1.12 published
+
+- [Nightly 1.1.12](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 05:26 UTC. Clipline now recognizes YoloMouse launcher aliases such as `YmHappyPanda.exe` when recording cursor effects (#644). Stable remains at 1.1.2.
+- At publication, `nightly-v1.1.12` and `nightly` both pointed to `bead8191fa5ad7232b8fd553d8d5a4ef4bc44577` (#645). GitHub reported a tag creation rule bypass on the normal version tag push.
+- [Run 52445906933](https://github.com/Clipline-CC/clipline/actions/runs/52445906933) passed on attempt three after separate Windows failures in the MFT event pump and clip metadata cache tests. All three installation checks passed. Independent public downloads matched all ten GitHub SHA-256 digests, and the updater verifier validated each installer against its manifest and the embedded public key.
+- [Standalone playback](https://github.com/Clipline-CC/clipline/actions/runs/52449546523) on the staged unsigned app used WebView2 159.0.4402.78, due for review January 28, 2027. H.264/Opus and AV1/Opus each played all 36 frames without drops. The probe excluded HEVC, which produced audio but no video on that runner.
+- Dain approved signing despite two inaccurate PR titles in the generated notes: the lockfile pins Tokio 1.54.2 and thiserror 2.0.27, not 1.55.0 and 2.0.24.
+
 ## Checkpoint (2026-12-28) Nightly 1.1.11 published
 
 - [Nightly 1.1.11](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 11:56 UTC. It adds League combo detection for every champion (#619 to #632) and retries after a failed recording start or restart (#620, #628). Stable remains at 1.1.2.
