@@ -12,8 +12,7 @@ use crate::fallback_policy::ScreenRect;
 pub struct OverlayIdentity {
     pub class: &'static str,
     pub title: &'static str,
-    pub exe_name: &'static str,
-    pub exe_aliases: &'static [&'static str],
+    pub exe_names: &'static [&'static str],
     pub steam_app_id: u32,
 }
 
@@ -22,10 +21,9 @@ pub struct OverlayIdentity {
 pub const YOLOMOUSE_OVERLAY: OverlayIdentity = OverlayIdentity {
     class: "YoloMouseClass",
     title: "YoloMouseOverlay",
-    exe_name: "YoloMouse.exe",
-    // YoloLauncher 1.27.1 also runs the overlay under one of these names.
-    // Match whole filenames, never an arbitrary Ym* process.
-    exe_aliases: &[
+    exe_names: &[
+        "YoloMouse.exe",
+        // YoloLauncher 1.27.1 can also use these exact names, not arbitrary Ym* processes.
         "YmFurryPanda.exe", "YmFurryKoala.exe", "YmFurryKitten.exe",
         "YmLittlePanda.exe", "YmLittleKoala.exe", "YmLittleKitten.exe",
         "YmHappyPanda.exe", "YmHappyKoala.exe", "YmHappyKitten.exe",
@@ -56,8 +54,7 @@ impl OverlayIdentity {
             && window.class == self.class
             && window.title == self.title
             && window.exe_name.is_none_or(|exe| {
-                exe.eq_ignore_ascii_case(self.exe_name)
-                    || self.exe_aliases.iter().any(|alias| exe.eq_ignore_ascii_case(alias))
+                self.exe_names.iter().any(|name| exe.eq_ignore_ascii_case(name))
             })
     }
 }

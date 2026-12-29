@@ -547,7 +547,7 @@ fn on_overlay_frame(
 mod tests {
     use super::*;
     use crate::windows::nv12::read_bgra;
-    use std::sync::mpsc;
+    use std::sync::{mpsc, LazyLock};
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{COLORREF, LPARAM, POINT, SIZE, WPARAM};
     use windows::Win32::Graphics::Gdi::{
@@ -844,19 +844,14 @@ mod tests {
         let windows = spawn_windows((x, 100));
         std::thread::sleep(Duration::from_millis(300));
 
-        let exe = std::env::current_exe().unwrap();
-        let exe_name: &'static str = Box::leak(
-            exe.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-                .into_boxed_str(),
-        );
+        static EXE: LazyLock<std::path::PathBuf> =
+            LazyLock::new(|| std::env::current_exe().unwrap());
+        static EXE_NAMES: LazyLock<[&str; 1]> =
+            LazyLock::new(|| [EXE.file_name().unwrap().to_str().unwrap()]);
         let identity = OverlayIdentity {
             class: OVERLAY_CLASS,
             title: OVERLAY_TITLE,
-            exe_name,
-            exe_aliases: &[],
+            exe_names: EXE_NAMES.as_slice(),
             steam_app_id: 0,
         };
         let (device, _context) = d3d11::create_device().expect("hardware D3D11 device");
