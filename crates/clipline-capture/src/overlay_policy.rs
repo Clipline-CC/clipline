@@ -12,7 +12,7 @@ use crate::fallback_policy::ScreenRect;
 pub struct OverlayIdentity {
     pub class: &'static str,
     pub title: &'static str,
-    pub exe_name: &'static str,
+    pub exe_names: &'static [&'static str],
     pub steam_app_id: u32,
 }
 
@@ -21,7 +21,15 @@ pub struct OverlayIdentity {
 pub const YOLOMOUSE_OVERLAY: OverlayIdentity = OverlayIdentity {
     class: "YoloMouseClass",
     title: "YoloMouseOverlay",
-    exe_name: "YoloMouse.exe",
+    exe_names: &[
+        "YoloMouse.exe",
+        // YoloLauncher 1.27.1 can also use these exact names, not arbitrary Ym* processes.
+        "YmFurryPanda.exe", "YmFurryKoala.exe", "YmFurryKitten.exe",
+        "YmLittlePanda.exe", "YmLittleKoala.exe", "YmLittleKitten.exe",
+        "YmHappyPanda.exe", "YmHappyKoala.exe", "YmHappyKitten.exe",
+        "YmCutePanda.exe", "YmCuteKoala.exe", "YmCuteKitten.exe",
+        "YmFluffyPanda.exe", "YmFluffyKoala.exe", "YmFluffyKitten.exe",
+    ],
     steam_app_id: 1_283_970,
 };
 
@@ -45,9 +53,9 @@ impl OverlayIdentity {
             && window.click_through
             && window.class == self.class
             && window.title == self.title
-            && window
-                .exe_name
-                .is_none_or(|exe| exe.eq_ignore_ascii_case(self.exe_name))
+            && window.exe_name.is_none_or(|exe| {
+                self.exe_names.iter().any(|name| exe.eq_ignore_ascii_case(name))
+            })
     }
 }
 
@@ -221,6 +229,52 @@ mod tests {
     #[test]
     fn accepts_the_live_yolomouse_overlay() {
         assert!(YOLOMOUSE_OVERLAY.accepts(&yolomouse()));
+    }
+
+    #[test]
+    fn accepts_yolomouse_launcher_names_only_on_the_real_overlay() {
+        for adjective in ["Furry", "Little", "Happy", "Cute", "Fluffy"] {
+            for animal in ["Panda", "Koala", "Kitten"] {
+                let exe = format!("Ym{adjective}{animal}.exe");
+                let window = OverlayCandidate {
+                    exe_name: Some(&exe),
+                    ..yolomouse()
+                };
+                assert!(YOLOMOUSE_OVERLAY.accepts(&window), "{exe}");
+            }
+        }
+
+        let panda = OverlayCandidate {
+            exe_name: Some("YMHAPPYPANDA.EXE"),
+            ..yolomouse()
+        };
+        assert!(YOLOMOUSE_OVERLAY.accepts(&panda));
+        for invalid in [
+            OverlayCandidate { class: "YoloMouseUiShellClass", ..panda },
+            OverlayCandidate { title: "Settings", ..panda },
+            OverlayCandidate { click_through: false, ..panda },
+            OverlayCandidate { shown: false, ..panda },
+        ] {
+            assert!(!YOLOMOUSE_OVERLAY.accepts(&invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_ym_executables_and_partial_matches() {
+        for exe in [
+            "YmHappyFox.exe",
+            "YmOtherPanda.exe",
+            "YmHappyPanda.exe.bak",
+            "NotYmHappyPanda.exe",
+            "YmHappyPanda",
+            "YoloLauncher.exe",
+        ] {
+            let window = OverlayCandidate {
+                exe_name: Some(exe),
+                ..yolomouse()
+            };
+            assert!(!YOLOMOUSE_OVERLAY.accepts(&window), "{exe}");
+        }
     }
 
     #[test]
