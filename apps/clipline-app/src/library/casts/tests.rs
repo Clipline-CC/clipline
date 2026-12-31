@@ -5,6 +5,40 @@ use clipline_test_utils::TestDir;
 fn press(action: LeagueAction, t_s: f64) -> LeagueInput { LeagueInput { t_s, action, binding: "Shift+Q".into() } }
 
 #[test]
+fn upload_reads_updated_casts_from_the_replay_even_when_audio_is_remuxed() {
+    let dir = TestDir::new("combo", "upload");
+    let clip = dir.path().join("old.mp4");
+    let video = crate::cloud::two_audio_mp4();
+    std::fs::write(&clip, &video).unwrap();
+    let mut markers = crate::cloud::audio_markers();
+    markers.league_inputs.push(press(Q, 0.25));
+    write_marker_sidecar_atomically(&clip, &markers).unwrap();
+    let open = || Snapshot::open(&clip, &markers.league_inputs, "").unwrap();
+    let mut old = open();
+    old.data.version = 2;
+    old.save(0, &Analysis { calibrated: true, casts: vec![] }).unwrap();
+    let upload = |selected| crate::cloud::prepare_upload_payload(
+        &clip, Some(&markers), selected,
+        Some(combo_export::Overlay { tiles: HashMap::new(), corner: Default::default(), size_percent: 100 }),
+    );
+    // No casts: a checked strip needs neither artwork nor a new video.
+    assert_eq!(upload(None).unwrap().path(), clip);
+    let mut refreshed = open();
+    refreshed.begin_update().unwrap();
+    refreshed.save(0, &Analysis { calibrated: true, casts: vec![press(Q, 0.5)] }).unwrap();
+    refreshed.persist().unwrap();
+    // Reject missing artwork before FFmpeg, rather than uploading a bare video.
+    let selected = ["output".to_string()];
+    for tracks in [None, Some(selected.as_slice())] {
+        let error = upload(tracks).err().expect("updated Q requires artwork");
+        assert!(error.contains("Missing combo artwork"), "{error}");
+    }
+    std::fs::remove_file(refreshed.path).unwrap();
+    assert_eq!(std::fs::read(&clip).unwrap(), video);
+    assert_eq!(read_inputs(&clip).unwrap().0, markers.league_inputs);
+}
+
+#[test]
 fn auto_charge_end_survives_idle_tail_and_checkpoint_reload() {
     let dir = TestDir::new("combo", "casts");
     let clip = dir.path().join("game.mp4");

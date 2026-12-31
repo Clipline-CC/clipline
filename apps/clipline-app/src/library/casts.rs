@@ -146,7 +146,7 @@ fn pair_blocks(blocks: &[u32], pair: bool) -> VecDeque<Vec<u32>> {
     out
 }
 
-pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
+pub(crate) fn casts_for_range(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
     let (inputs, champion) = read_inputs(clip)?;
     let scan = Scan::new(clip, &inputs, Profile::champion(&champion));
     let saved = Snapshot::open(clip, &inputs, &champion);

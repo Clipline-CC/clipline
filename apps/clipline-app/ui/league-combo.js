@@ -242,6 +242,7 @@ const LeagueCombo = (() => {
     const {tiles} = active;
     return {
       tiles: async () => {
+        if (updates.has(clip.path)) throw new Error("Wait for the combo update to finish and try again.");
         await Promise.race([Promise.all([...tiles.values()].map(t => t.ready)), new Promise(r => setTimeout(r, 2000))]);
         const res = {};
         for (const [k, {canvas}] of tiles) res[k] = btoa(String.fromCharCode(...canvas.getContext("2d").getImageData(0, 0, size, size).data));

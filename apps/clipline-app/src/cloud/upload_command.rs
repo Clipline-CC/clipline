@@ -54,7 +54,7 @@ pub async fn upload_clip_to_cloud(
     let lookup_app = app.clone();
     let requested_path = request.path.clone();
     let expected_account = request.expected_account.clone();
-    let (target, media_root, cloud, command, meta, markers) =
+    let (target, media_root, cloud, command, meta, markers, payload) =
         crate::ipc::async_runtime::spawn_blocking(move || {
             let state = lookup_app.state::<RuntimeState>();
             let storage = lookup_app.state::<StorageSettings>();
@@ -76,16 +76,18 @@ pub async fn upload_clip_to_cloud(
                 return Err("clip file is empty".into());
             }
             let markers = crate::util::read_markers_or_audio_fallback(&target);
-            Ok::<_, String>((target, media_root, cloud, command, meta, markers))
+            let combo = request.combo_tiles
+                .map(|tiles| crate::library::combo_export::Overlay::new(&lookup_app, tiles));
+            let payload = prepare_upload_payload(
+                &target,
+                markers.as_ref(),
+                upload_audio_track_ids(request.audio_track_ids.as_deref(), markers.as_ref()),
+                combo,
+            )?;
+            Ok::<_, String>((target, media_root, cloud, command, meta, markers, payload))
         })
         .await
         .map_err(|error| format!("prepare cloud upload task: {error}"))??;
-    let payload = upload_payload_for_audio_selection_from_path(
-        &target,
-        markers.as_ref(),
-        upload_audio_track_ids(request.audio_track_ids.as_deref(), markers.as_ref()),
-    )
-    .await?;
     let id_path = target.clone();
     let (prepared, meta, local_clip_id) = crate::ipc::async_runtime::spawn_blocking(move || {
         let source = crate::cloud_upload::PreparedUploadSource::acquire(payload.path())
@@ -474,8 +476,8 @@ mod tests {
         assert!(!temporary.exists());
     }
 
-    #[tokio::test]
-    async fn selected_audio_upload_uses_and_cleans_file_backed_payload() {
+    #[test]
+    fn selected_audio_upload_uses_and_cleans_file_backed_payload() {
         let dir = TestDir::new("clipline-cloud", "selected-upload-payload");
         let source = dir.path().join("source.mp4");
         std::fs::write(&source, two_audio_mp4()).unwrap();
@@ -483,9 +485,7 @@ mod tests {
         let selected = vec!["microphone".to_string()];
 
         let payload =
-            upload_payload_for_audio_selection_from_path(&source, Some(&markers), Some(&selected))
-                .await
-                .unwrap();
+            prepare_upload_payload(&source, Some(&markers), Some(&selected), None).unwrap();
         let payload_path = payload.path().to_path_buf();
         let payload_bytes = std::fs::read(&payload_path).unwrap();
 
@@ -503,21 +503,16 @@ mod tests {
         assert!(source.exists());
     }
 
-    #[tokio::test]
-    async fn upload_payload_protects_original_during_transport_and_processing() {
+    #[test]
+    fn upload_payload_protects_original_during_transport_and_processing() {
         for selected in [None, Some(vec!["microphone".to_string()])] {
             let dir = TestDir::new("clipline-cloud", "upload-original-quota");
             let source = dir.path().join("source.mp4");
             std::fs::write(&source, two_audio_mp4()).unwrap();
             clipline_storage::ensure_clip_owned(&source).unwrap();
             let markers = audio_markers();
-            let payload = upload_payload_for_audio_selection_from_path(
-                &source,
-                Some(&markers),
-                selected.as_deref(),
-            )
-            .await
-            .unwrap();
+            let payload =
+                prepare_upload_payload(&source, Some(&markers), selected.as_deref(), None).unwrap();
             let transport =
                 crate::cloud_upload::UploadSourceLease::acquire(payload.path()).unwrap();
             assert_eq!(

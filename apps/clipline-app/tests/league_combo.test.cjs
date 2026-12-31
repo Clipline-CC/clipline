@@ -18,7 +18,7 @@ test("every spell key has exactly one editable Q/W/E/R row, including champion a
   }
   assert.deepEqual([...keys], []);
 });
-const scripts = ["presentation-core.js", "player-core.js", "league-combo.js", "review-clips.js"]
+const scripts = ["presentation-core.js", "player-core.js", "league-combo.js", "review-clips.js", "cloud-core.js", "cloud.js"]
   .map(ui).join("\n") + "\nthis.combo = LeagueCombo; this.core = PlayerCore;";
 const tick = () => new Promise(r => setImmediate(r));
 test("a charge beginning before the block still schedules its release block", () => {
@@ -37,7 +37,7 @@ const local = (inputs, p = "local.mp4", champ = "") => ({
 });
 
 function player() {
-  const els = new Map(), requests = [], exports = [], drawn = [], positions = [];
+  const els = new Map(), requests = [], exports = [], uploads = [], errors = [], drawn = [], positions = [];
   function element(id) {
     const ls = {};
     const ctx = new Proxy({
@@ -65,7 +65,10 @@ function player() {
     reviewAsyncWorkStillCurrent: () => false, isForegroundWorkCurrent: () => false,
     clearError() {}, setDeckStatus() {}, afterNextPaint: tick, flushAudioSelectionSave() {},
     clipsCache: [], invalidateLocalClipsRefresh() {},
+    currentSettings: {cloud: {connected_user_id: "alice", credential_target: "test"}},
+    clipAudioTracks: () => [], setNotice() {}, setError(e) { errors.push(e); }, renderClips() {},
     invoke(name, args) {
+      if (name === "upload_clip_to_cloud") { uploads.push(args.request); return new Promise(() => {}); }
       if (name === "export_clip") { exports.push(args); return Promise.resolve({path: "out.mp4"}); }
       assert.ok(["league_casts", "update_combo_analysis"].includes(name));
       return new Promise((resolve, reject) => requests.push({...(name === "league_casts" ? {} : {name}), ...args, resolve, reject}));
@@ -82,6 +85,15 @@ function player() {
     progress: v => env.combo.progress(v),
     async finish(i, casts = [], calibrated = true) { requests[i].resolve({casts, calibrated}); await tick(); },
     export: (options = {button: $("export-clip")}) => env.exportRangeAsClip(0, 5, options),
+    uploads, errors,
+    upload(clip, bulk = false) {
+      env.uploadDialogClip = clip;
+      $("upload-title").value = "Replay";
+      $("upload-description").value = "";
+      $("upload-visibility").value = "private";
+      env.uploadClipToCloud(clip, bulk ? {title: "Batch", visibility: "private"} : env.uploadDialogRequest());
+      return tick();
+    },
   };
 }
 
@@ -147,6 +159,45 @@ test("older casts stay usable through seeking and refresh only on request", asyn
   assert.equal(button.hidden, true);
   assert.equal(p.mode.checked, true);
   assert.deepEqual(p.visible(), ["W"]);
+});
+
+test("direct upload snapshots the updated replay's Combo choice before switching clips", async () => {
+  const p = player(), clip = local([press(1, "w")], "old.mp4");
+  p.open({path: clip.path, has_combo: true}, 1.1);
+  p.update(clip, {0: {calibrated: true, casts: []}}, true);
+  const update = p.$("update-combo").click();
+  p.requests[0].resolve({0: {calibrated: true, casts: [press(1, "w")]}});
+  await update;
+  assert.deepEqual(p.visible(), ["W"]);
+  const uploading = p.upload(clip);
+  p.open(local([press(1, "r")], "other.mp4"));
+  await uploading;
+  assert.equal(p.uploads[0].path, "old.mp4");
+  assert.deepEqual(Object.keys(p.uploads[0].comboTiles), ["w"]);
+  assert.equal("league_inputs" in p.uploads[0], false);
+});
+
+test("an in-progress update cannot silently upload the previous checkpoint", async () => {
+  const p = player(), clip = local([press(1)]);
+  p.open({path: clip.path, has_combo: true});
+  p.update(clip, {0: {calibrated: true, casts: []}}, true);
+  const update = p.$("update-combo").click();
+  await p.upload(clip);
+  assert.equal(p.uploads.length, 0);
+  assert.match(p.errors[0], /Wait for the combo update/);
+  p.requests[0].resolve({0: {calibrated: true, casts: [press(1)]}});
+  await update;
+});
+
+test("unchecked, unrelated and batch uploads don't inherit Review's combo strip", async () => {
+  const p = player(), clip = local([press(1)]);
+  p.open(clip);
+  p.mode.change(false);
+  await p.upload(clip);
+  p.mode.change(true);
+  await p.upload(local([press(1, "e")], "other.mp4"));
+  await p.upload(clip, true);
+  assert.deepEqual(p.uploads.map(r => !!r.comboTiles), [false, false, false]);
 });
 
 test("a failed update can be retried and a late result cannot replace another clip", async () => {

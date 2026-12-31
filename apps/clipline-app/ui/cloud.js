@@ -822,6 +822,7 @@ function uploadDialogRequest() {
     title,
     description,
     visibility: $("upload-visibility").value,
+    combo: currentClip?.path === uploadDialogClip.path ? LeagueCombo.selection(currentClip) : null,
     audioTrackIds: clipAudioTracks(uploadDialogClip).length
       ? selectedAudioTrackIdsForClip(uploadDialogClip, uploadSelectedAudioTrackIds)
       : null,
@@ -830,8 +831,9 @@ function uploadDialogRequest() {
 
 function submitUploadDialog() {
   const clip = uploadDialogClip;
+  if (!clip) return;
   const request = uploadDialogRequest();
-  if (!clip || !request) return;
+  if (!request) return;
   closeUploadDialog();
   uploadClipToCloud(clip, request);
 }
@@ -853,6 +855,7 @@ async function uploadClipToCloud(clip, request = {}) {
   clearError();
   try {
     if (!Array.isArray(request.audioTrackIds)) await flushAudioSelectionSave(clip.path);
+    const comboTiles = request.combo ? await request.combo.tiles() : null;
     if (accountKey !== cloudAccountKey()) return;
     const result = await invoke("upload_clip_to_cloud", {
       request: {
@@ -861,6 +864,7 @@ async function uploadClipToCloud(clip, request = {}) {
         title: request.title || clipUploadDefaultTitle(clip),
         description: request.description || null,
         audioTrackIds: request.audioTrackIds || null,
+        comboTiles,
         expectedAccount,
       },
     });
