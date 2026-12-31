@@ -817,12 +817,18 @@ function uploadDialogRequest() {
     $("upload-title").focus();
     return null;
   }
+  const reviewing = currentClip?.path === uploadDialogClip.path;
+  // A gallery summary advertises combos before Review has loaded the checkbox.
+  if (reviewing && (currentClip.has_combo || uploadDialogClip.has_combo) && !LeagueCombo.hasDetails(uploadDialogClip.path)) {
+    $("upload-dialog-status").textContent = "Combo details aren’t ready. Try Upload again in a moment or reopen the clip.";
+    return null;
+  }
   const description = $("upload-description").value.trim();
   return {
     title,
     description,
     visibility: $("upload-visibility").value,
-    combo: currentClip?.path === uploadDialogClip.path ? LeagueCombo.selection(currentClip) : null,
+    combo: reviewing ? LeagueCombo.selection(currentClip) : null,
     audioTrackIds: clipAudioTracks(uploadDialogClip).length
       ? selectedAudioTrackIdsForClip(uploadDialogClip, uploadSelectedAudioTrackIds)
       : null,

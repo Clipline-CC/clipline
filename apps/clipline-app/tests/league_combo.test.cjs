@@ -48,7 +48,7 @@ function player() {
     }, {get: (o, k) => o[k] ?? (() => {})});
     const el = {
       style: {}, dataset: {}, textContent: "", checked: false, disabled: false,
-      getContext: () => ctx, setAttribute() {},
+      getContext: () => ctx, setAttribute() {}, replaceChildren() {},
       addEventListener(n, f) { ls[n] = f; },
       click() { return ls.click(); },
       change(v) { this.checked = v; ls.change(); },
@@ -91,7 +91,12 @@ function player() {
       $("upload-title").value = "Replay";
       $("upload-description").value = "";
       $("upload-visibility").value = "private";
-      env.uploadClipToCloud(clip, bulk ? {title: "Batch", visibility: "private"} : env.uploadDialogRequest());
+      if (bulk) env.uploadClipToCloud(clip, {title: "Batch", visibility: "private"});
+      else env.submitUploadDialog();
+      return tick();
+    },
+    confirmUpload() {
+      env.submitUploadDialog();
       return tick();
     },
   };
@@ -159,6 +164,31 @@ test("older casts stay usable through seeking and refresh only on request", asyn
   assert.equal(button.hidden, true);
   assert.equal(p.mode.checked, true);
   assert.deepEqual(p.visible(), ["W"]);
+});
+
+test("early confirmation keeps the dialog open until this replay's combo choice is ready", async () => {
+  const p = player();
+  const clip = {...local([press(1, "q")]), has_combo: true};
+  p.open(clip); // The gallery can still hold stale inputs while get_clip_markers runs.
+  await p.upload(clip);
+  assert.equal(p.uploads.length, 0);
+  assert.match(p.$("upload-dialog-status").textContent, /combo details/i);
+  await p.confirmUpload(); // A missing or failed detail response isn't an opt-out either.
+  assert.equal(p.uploads.length, 0);
+  p.update(local([press(1, "w")]), {0: {calibrated: true, casts: [press(1, "w")]}});
+  await p.confirmUpload();
+  assert.equal(p.uploads.length, 1);
+  assert.deepEqual(Object.keys(p.uploads[0].comboTiles), ["w"]);
+});
+
+test("unchecking Combo after gallery details load allows a plain upload", async () => {
+  const p = player(), clip = {...local([press(1)]), has_combo: true};
+  p.open(clip);
+  p.update(clip, {0: {calibrated: true, casts: [press(1)]}});
+  p.mode.change(false);
+  await p.upload(clip);
+  assert.equal(p.uploads.length, 1);
+  assert.equal(p.uploads[0].comboTiles, null);
 });
 
 test("direct upload snapshots the updated replay's Combo choice before switching clips", async () => {

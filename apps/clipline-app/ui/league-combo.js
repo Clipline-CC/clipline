@@ -263,5 +263,9 @@ const LeagueCombo = (() => {
   });
   video.addEventListener("loadedmetadata", position);
   new ResizeObserver(position).observe(video);
-  return {open, update: (c, s, old) => open(c, reviewPlayheadTime(), true, s, old), paint, selection, progress, setDisplay};
+  return {
+    open, update: (c, s, old) => open(c, reviewPlayheadTime(), true, s, old),
+    hasDetails: path => active?.path === path,
+    paint, selection, progress, setDisplay,
+  };
 })();
