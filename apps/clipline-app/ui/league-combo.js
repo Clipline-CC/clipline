@@ -178,7 +178,8 @@ const LeagueCombo = (() => {
     const inputs = Array.isArray(raw) ? raw : [];
     const prev = updating ? active : null;
     active = null; strip.hidden = true;
-    if (!prev || !inputs.length) show.checked = true;
+    // Detail refreshes (including a file rename) keep this Review's choice.
+    if (!updating) show.checked = true;
     $("combo-toggle").hidden = !inputs.length;
     if (!inputs.length) return syncControls();
     const summary = clip.markers.player_summary;

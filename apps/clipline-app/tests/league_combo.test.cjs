@@ -70,7 +70,7 @@ function player() {
     invoke(name, args) {
       if (name === "upload_clip_to_cloud") { uploads.push(args.request); return new Promise(() => {}); }
       if (name === "export_clip") { exports.push(args); return Promise.resolve({path: "out.mp4"}); }
-      assert.ok(["league_casts", "update_combo_analysis"].includes(name));
+      assert.ok(["league_casts", "update_combo_analysis", "get_clip_markers"].includes(name));
       return new Promise((resolve, reject) => requests.push({...(name === "league_casts" ? {} : {name}), ...args, resolve, reject}));
     },
   };
@@ -80,6 +80,17 @@ function player() {
     display: (corner, percent) => env.combo.setDisplay(corner, percent),
     visible: () => $("combo-strip").hidden ? [] : [...drawn],
     open(c, t = 0) { time = t; env.currentClip = c; env.combo.open(c); },
+    rename(path) {
+      const playhead = env.reviewPlayheadTime;
+      vm.runInNewContext(ui("review-player.js"), env);
+      Object.assign(env, {
+        reviewPlayheadTime: playhead, reviewOpenGeneration: 1,
+        resolveClipCardTitle: clip => ({title: clip.path}), fmtMegabytes: () => "", clipDuration: () => 120,
+        replaceClipInCache() {}, renderReviewSideRail() {}, renderGameMetadataPanel() {}, renderPlayBlocks() {}, renderMarkers() {},
+        clipsCache: [{path: env.currentClip.path, has_combo: true, markers: {league_inputs: []}}],
+      });
+      return env.applyRenamedClip(env.currentClip, {path}, true);
+    },
     seek(t) { time = t; env.combo.paint(t); },
     update(c, b, older) { env.currentClip = c; env.combo.update(c, b, older); },
     progress: v => env.combo.progress(v),
@@ -190,6 +201,26 @@ test("unchecking Combo after gallery details load allows a plain upload", async 
   assert.equal(p.uploads.length, 1);
   assert.equal(p.uploads[0].comboTiles, null);
 });
+
+for (const checked of [true, false]) {
+  test(`renaming a reviewed replay reloads its details and keeps Combo ${checked ? "on" : "off"}`, async () => {
+    const p = player(), clip = {...local([press(1)]), has_combo: true};
+    p.open(clip);
+    p.update(clip, {0: {calibrated: true, casts: [press(1)]}});
+    p.mode.change(checked);
+    const renamed = p.rename("renamed.mp4");
+    await p.upload(renamed);
+    assert.equal(p.uploads.length, 0);
+    const request = p.requests.find(r => r.name === "get_clip_markers");
+    assert.equal(request.path, renamed.path);
+    request.resolve({markers: clip.markers, combo_blocks: {0: {calibrated: true, casts: [press(1)]}}});
+    await tick();
+    await p.confirmUpload();
+    assert.equal(p.uploads.length, 1);
+    assert.equal(p.uploads[0].path, renamed.path);
+    assert.equal(!!p.uploads[0].comboTiles, checked);
+  });
+}
 
 test("direct upload snapshots the updated replay's Combo choice before switching clips", async () => {
   const p = player(), clip = local([press(1, "w")], "old.mp4");
