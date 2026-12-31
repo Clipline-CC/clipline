@@ -39,6 +39,45 @@ fn upload_reads_updated_casts_from_the_replay_even_when_audio_is_remuxed() {
 }
 
 #[test]
+fn file_rename_preserves_saved_casts_for_review_and_upload_including_older_rules() {
+    for legacy in [false, true] {
+        let dir = TestDir::new("combo", "rename");
+        let source = dir.path().join("game.mp4");
+        let target = dir.path().join("renamed.mp4");
+        std::fs::write(&source, crate::cloud::two_audio_mp4()).unwrap();
+        let mut markers = crate::cloud::audio_markers();
+        markers.league_inputs.push(press(Q, 0.25));
+        write_marker_sidecar_atomically(&source, &markers).unwrap();
+        let keys = &markers.league_inputs;
+        let mut saved = Snapshot::open(&source, keys, "").unwrap();
+        let cast = press(Q, 0.5);
+        if legacy {
+            saved.data.version = 1;
+            saved.data.rules = None;
+            let id = sha256_hex(source.canonicalize().unwrap().as_os_str().as_encoded_bytes());
+            let bytes = serde_json::to_vec(&(&id, &saved.video, Profile::original_key(""), keys)).unwrap();
+            saved.data.fingerprint = sha256_hex(&bytes);
+        }
+        saved.save(0, &Analysis { calibrated: true, casts: vec![cast.clone()] }).unwrap();
+        let rename = || rename_clip_files(source.clone(), source.display().to_string(), "renamed.mp4".into());
+        // Force the final metadata write to fail after moving the replay.
+        let obstacle = clip_metadata_path(&target).with_extension("json.tmp");
+        std::fs::create_dir(&obstacle).unwrap();
+        assert!(rename().is_err());
+        assert_eq!(casts_for_range(&source, 0., 1.).unwrap(), [cast.clone()]);
+        std::fs::remove_dir(obstacle).unwrap();
+
+        rename().unwrap();
+        let details = load_clip_markers_detail(&target).unwrap();
+        assert_eq!(details.combo_outdated, legacy);
+        assert_eq!(details.combo_blocks[&0].casts, [cast.clone()]);
+        assert_eq!(casts_for_range(&target, 0., 1.).unwrap(), [cast]);
+        assert!(!saved.path.exists());
+        std::fs::remove_file(Snapshot::open(&target, keys, "").unwrap().path).unwrap();
+    }
+}
+
+#[test]
 fn auto_charge_end_survives_idle_tail_and_checkpoint_reload() {
     let dir = TestDir::new("combo", "casts");
     let clip = dir.path().join("game.mp4");
