@@ -146,7 +146,7 @@ fn pair_blocks(blocks: &[u32], pair: bool) -> VecDeque<Vec<u32>> {
     out
 }
 
-pub(super) fn for_trim(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
+pub(crate) fn casts_for_range(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
     let (inputs, champion) = read_inputs(clip)?;
     let scan = Scan::new(clip, &inputs, Profile::champion(&champion));
     let saved = Snapshot::open(clip, &inputs, &champion);
@@ -421,24 +421,79 @@ struct Snapshot<'a> {
     updating: bool,
 }
 
+fn checkpoint_root() -> PathBuf {
+    crate::settings::persistence::local_cache_base().join("combo-analysis")
+}
+
+pub(super) fn checkpoint_id(clip: &Path) -> io::Result<String> {
+    Ok(sha256_hex(clip.canonicalize()?.as_os_str().as_encoded_bytes()))
+}
+
+// The MP4 and markers have moved, but metadata can still fail. Keep the old
+// checkpoint until the caller commits the rename. Validate it against the
+// moved recording and its inputs before binding it to the new path.
+pub(super) fn copy_renamed_checkpoint(old_id: &str, target: &Path) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    let root = checkpoint_root();
+    let old_path = root.join(format!("{old_id}.json"));
+    // A cache that Review can't use must not prevent a file rename.
+    let saved = match util::read_json_sidecar::<Checkpoint>(&old_path) {
+        Ok(Some(saved)) => saved,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            tracing::warn!(event = "rename_combo_checkpoint_unreadable", %error);
+            return Ok(None);
+        }
+    };
+    let (inputs, champion) = match read_inputs(target) {
+        Ok(inputs) => inputs,
+        Err(error) => {
+            tracing::warn!(event = "rename_combo_inputs_unreadable", %error);
+            return Ok(None);
+        }
+    };
+    if inputs.is_empty() { return Ok(None); }
+    let old = Snapshot::from_checkpoint(target, &inputs, &champion, old_path, old_id, Some(saved))
+        .ok_or("Could not validate saved combos.")?;
+    if old.data.blocks.is_empty() && !old.outdated() { return Ok(None); }
+    let id = checkpoint_id(target).map_err(|e| e.to_string())?;
+    if id == old_id { return Ok(None); }
+    let path = root.join(format!("{id}.json"));
+    let mut new = Snapshot::from_checkpoint(target, &inputs, &champion, path, &id, None)
+        .ok_or("Could not rekey saved combos.")?;
+    // Legacy checkpoints included the detector rules in their fingerprint.
+    // Store them separately without upgrading the detector or rescanning.
+    new.data.version = old.data.version;
+    new.data.rules = Some(old.data.rules.unwrap_or_else(|| {
+        Profile::legacy_rules(&champion, old.data.version).cache_key()
+    }));
+    new.data.blocks = old.data.blocks;
+    new.persist()?;
+    Ok(Some((old.path, new.path)))
+}
+
 impl<'a> Snapshot<'a> {
     fn open(clip: &'a Path, inputs: &'a [LeagueInput], champion: &str) -> Option<Self> {
-        Self::open_in(&crate::settings::persistence::local_cache_base().join("combo-analysis"), clip, inputs, champion)
+        Self::open_in(&checkpoint_root(), clip, inputs, champion)
     }
 
     fn open_in(root: &Path, clip: &'a Path, inputs: &'a [LeagueInput], champion: &str) -> Option<Self> {
         if inputs.is_empty() { return None; }
-        let (video, id) = (stamp(clip)?, sha256_hex(clip.canonicalize().ok()?.as_os_str().as_encoded_bytes()));
+        let id = checkpoint_id(clip).ok()?;
         let path = root.join(format!("{id}.json"));
+        let saved = util::read_json_sidecar::<Checkpoint>(&path).ok().flatten();
+        Self::from_checkpoint(clip, inputs, champion, path, &id, saved)
+    }
+
+    fn from_checkpoint(clip: &'a Path, inputs: &'a [LeagueInput], champion: &str, path: PathBuf,
+                       id: &str, saved: Option<Checkpoint>) -> Option<Self> {
+        let video = stamp(clip)?;
         let profile = Profile::champion(champion);
         let rules = profile.cache_key();
         let digest = |key: &str| serde_json::to_vec(&(&id, &video, key, inputs)).ok().map(|b| sha256_hex(&b));
         let fingerprint = digest(&format!("champion:{}", Profile::champion_key(champion)))?;
         let mut data = Checkpoint { version: VERSION, fingerprint, rules: Some(rules.clone()), blocks: BTreeMap::new() };
         let mut replacement = None;
-        if let Some(saved) = util::read_json_sidecar::<Checkpoint>(&path).ok().flatten()
-            .filter(|s| (1..=VERSION).contains(&s.version))
-        {
+        if let Some(saved) = saved.filter(|s| (1..=VERSION).contains(&s.version)) {
             let (same_source, same_rules) = match &saved.rules {
                 Some(key) => (saved.fingerprint == data.fingerprint, *key == rules),
                 None => {

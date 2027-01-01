@@ -61,7 +61,7 @@ mod rename;
 #[path = "library/export_trim.rs"]
 mod export_trim;
 #[path = "library/combo_export.rs"]
-mod combo_export;
+pub(crate) mod combo_export;
 #[path = "library/casts.rs"]
 mod casts;
 pub(crate) use casts::*;

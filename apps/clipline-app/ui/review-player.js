@@ -228,7 +228,15 @@ function applyRenamedClip(oldClip, result, updateReview) {
   if (updateReview) {
     currentClip = renamed;
     if (typeof LeagueCombo !== "undefined" && oldClip.path !== renamed.path) {
-      LeagueCombo.update(renamed);
+      if (renamed.has_combo) {
+        // A gallery refresh may have replaced the loaded inputs with a summary.
+        // Invalidate the old path and request the renamed replay's checkpoint.
+        reviewOpenGeneration += 1;
+        LeagueCombo.update(null);
+        loadReviewClipDetails(renamed);
+      } else {
+        LeagueCombo.update(renamed);
+      }
     }
     $("pname").textContent = reviewClipTitle(renamed);
     $("pmeta").textContent = reviewClipMeta(renamed, clipDuration());
@@ -838,28 +846,31 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
     invoke("prefetch_clip_images", { path: clip.path }).catch(() => {});
   }
   if (clip && clip.path && (clip.has_combo || (clip.plugin_summary?.has_detail && !clip._pluginDetailLoaded))) {
-    const openGen = reviewOpenGeneration;
-    const requestedPath = clip.path;
-    invoke("get_clip_markers", { path: requestedPath })
-      .then((detail) => {
-        if (reviewOpenGeneration !== openGen || !currentClip || currentClip.path !== requestedPath) return;
-        clip._pluginDetailLoaded = true;
-        if (detail) {
-          if (detail.markers) clip.markers = detail.markers;
-          clip.combo_lookback_s = detail.combo_lookback_s;
-          if (typeof LeagueCombo !== "undefined") LeagueCombo.update(clip, detail.combo_blocks, detail.combo_outdated);
-          clip.plugin_data_v1 = detail.plugin_data_v1 || null;
-          cachedReviewTimelineData = null;
-          renderReviewSideRail(clip);
-          renderGameMetadataPanel(clip);
-          renderPlayBlocks();
-          renderMarkers();
-        }
-      })
-      .catch((error) => {
-        console.warn("get_clip_markers failed:", error);
-      });
+    loadReviewClipDetails(clip);
   }
+}
+
+function loadReviewClipDetails(clip) {
+  const openGen = reviewOpenGeneration;
+  const requestedPath = clip.path;
+  invoke("get_clip_markers", { path: requestedPath })
+    .then((detail) => {
+      if (reviewOpenGeneration !== openGen || !currentClip || currentClip.path !== requestedPath) return;
+      clip._pluginDetailLoaded = true;
+      if (!detail) return;
+      if (detail.markers) clip.markers = detail.markers;
+      clip.combo_lookback_s = detail.combo_lookback_s;
+      if (typeof LeagueCombo !== "undefined") LeagueCombo.update(clip, detail.combo_blocks, detail.combo_outdated);
+      clip.plugin_data_v1 = detail.plugin_data_v1 || null;
+      cachedReviewTimelineData = null;
+      renderReviewSideRail(clip);
+      renderGameMetadataPanel(clip);
+      renderPlayBlocks();
+      renderMarkers();
+    })
+    .catch((error) => {
+      console.warn("get_clip_markers failed:", error);
+    });
 }
 
 function closeReview() {
