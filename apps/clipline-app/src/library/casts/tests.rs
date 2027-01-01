@@ -50,7 +50,7 @@ fn file_rename_preserves_saved_casts_for_review_and_upload_including_older_rules
         write_marker_sidecar_atomically(&source, &markers).unwrap();
         let keys = &markers.league_inputs;
         let mut saved = Snapshot::open(&source, keys, "").unwrap();
-        let cast = press(Q, 0.5);
+        let expected = Analysis { calibrated: true, casts: vec![press(Q, 0.5)] };
         if legacy {
             saved.data.version = 1;
             saved.data.rules = None;
@@ -58,21 +58,21 @@ fn file_rename_preserves_saved_casts_for_review_and_upload_including_older_rules
             let bytes = serde_json::to_vec(&(&id, &saved.video, Profile::original_key(""), keys)).unwrap();
             saved.data.fingerprint = sha256_hex(&bytes);
         }
-        saved.save(0, &Analysis { calibrated: true, casts: vec![cast.clone()] }).unwrap();
+        saved.save(0, &expected).unwrap();
         let rename = || rename_clip_files(source.clone(), source.display().to_string(), "renamed.mp4".into());
         // Force the final metadata write to fail after moving the replay.
         let obstacle = clip_metadata_path(&target).with_extension("clipline.json.tmp");
         std::fs::create_dir(&obstacle).unwrap();
         assert!(rename().err().unwrap().contains("create clip metadata"));
         assert!(!target.exists());
-        assert_eq!(casts_for_range(&source, 0., 1.).unwrap(), [cast.clone()]);
+        assert_eq!(casts_for_range(&source, 0., 1.).unwrap(), expected.casts);
         std::fs::remove_dir(obstacle).unwrap();
 
         rename().unwrap();
         let details = load_clip_markers_detail(&target).unwrap();
         assert_eq!(details.combo_outdated, legacy);
-        assert_eq!(details.combo_blocks[&0].casts, [cast.clone()]);
-        assert_eq!(casts_for_range(&target, 0., 1.).unwrap(), [cast]);
+        assert_eq!(details.combo_blocks[&0].casts, expected.casts);
+        assert_eq!(casts_for_range(&target, 0., 1.).unwrap(), expected.casts);
         assert!(!saved.path.exists());
         std::fs::remove_file(Snapshot::open(&target, keys, "").unwrap().path).unwrap();
     }
