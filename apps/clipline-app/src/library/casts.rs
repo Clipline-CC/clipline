@@ -435,8 +435,22 @@ pub(super) fn checkpoint_id(clip: &Path) -> io::Result<String> {
 pub(super) fn copy_renamed_checkpoint(old_id: &str, target: &Path) -> Result<Option<(PathBuf, PathBuf)>, String> {
     let root = checkpoint_root();
     let old_path = root.join(format!("{old_id}.json"));
-    let Some(saved) = util::read_json_sidecar::<Checkpoint>(&old_path)? else { return Ok(None) };
-    let (inputs, champion) = read_inputs(target)?;
+    // A cache that Review can't use must not prevent a file rename.
+    let saved = match util::read_json_sidecar::<Checkpoint>(&old_path) {
+        Ok(Some(saved)) => saved,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            tracing::warn!(event = "rename_combo_checkpoint_unreadable", %error);
+            return Ok(None);
+        }
+    };
+    let (inputs, champion) = match read_inputs(target) {
+        Ok(inputs) => inputs,
+        Err(error) => {
+            tracing::warn!(event = "rename_combo_inputs_unreadable", %error);
+            return Ok(None);
+        }
+    };
     if inputs.is_empty() { return Ok(None); }
     let old = Snapshot::from_checkpoint(target, &inputs, &champion, old_path, old_id, Some(saved))
         .ok_or("Could not validate saved combos.")?;

@@ -61,9 +61,10 @@ fn file_rename_preserves_saved_casts_for_review_and_upload_including_older_rules
         saved.save(0, &Analysis { calibrated: true, casts: vec![cast.clone()] }).unwrap();
         let rename = || rename_clip_files(source.clone(), source.display().to_string(), "renamed.mp4".into());
         // Force the final metadata write to fail after moving the replay.
-        let obstacle = clip_metadata_path(&target).with_extension("json.tmp");
+        let obstacle = clip_metadata_path(&target).with_extension("clipline.json.tmp");
         std::fs::create_dir(&obstacle).unwrap();
-        assert!(rename().is_err());
+        assert!(rename().err().unwrap().contains("create clip metadata"));
+        assert!(!target.exists());
         assert_eq!(casts_for_range(&source, 0., 1.).unwrap(), [cast.clone()]);
         std::fs::remove_dir(obstacle).unwrap();
 
@@ -75,6 +76,25 @@ fn file_rename_preserves_saved_casts_for_review_and_upload_including_older_rules
         assert!(!saved.path.exists());
         std::fs::remove_file(Snapshot::open(&target, keys, "").unwrap().path).unwrap();
     }
+}
+
+#[test]
+fn corrupt_combo_cache_does_not_block_file_rename() {
+    let dir = TestDir::new("combo", "rename-corrupt-cache");
+    let source = dir.path().join("game.mp4");
+    let target = dir.path().join("renamed.mp4");
+    std::fs::write(&source, b"video").unwrap();
+    let mut markers = crate::cloud::audio_markers();
+    markers.league_inputs.push(press(Q, 0.25));
+    write_marker_sidecar_atomically(&source, &markers).unwrap();
+    let path = Snapshot::open(&source, &markers.league_inputs, "").unwrap().path;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"{").unwrap();
+    rename_clip_files(source.clone(), source.display().to_string(), "renamed.mp4".into()).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"video");
+    assert_eq!(read_inputs(&target).unwrap().0, markers.league_inputs);
+    assert!(load_clip_markers_detail(&target).unwrap().combo_blocks.is_empty());
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
