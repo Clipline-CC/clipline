@@ -1305,6 +1305,9 @@ impl<'a> Detector<'a> {
         for older in &mut self.older[i] { older.take_if(|p| p.t_s <= press.t_s); }
     }
 
+    /// Whether the ability bar has shown so far.
+    pub fn calibrated(&self) -> bool { self.result.calibrated }
+
     pub fn finish(mut self) -> Analysis {
         // A later cast can still move an earlier one across the edge of the block.
         // Saved analyses count whole frames.

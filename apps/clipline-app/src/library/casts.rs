@@ -13,6 +13,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 // HUD continuity, summoner timers and E-Flash order affect every champion.
 const VERSION: u32 = 58;
 const CACHE_BLOCKS: usize = 64;
+const DECODER_THREADS: usize = 4;
 
 pub(crate) type ComboBlocks = BTreeMap<u32, Analysis>;
 
@@ -136,14 +137,18 @@ pub(super) fn stored_casts(clip: &Path, markers: &ClipMarkers) -> (ComboBlocks, 
     (file.blocks(), file.outdated())
 }
 
-fn pair_blocks(blocks: &[u32], pair: bool) -> VecDeque<Vec<u32>> {
-    let (mut out, mut it) = (VecDeque::new(), blocks.iter().copied().peekable());
-    while let Some(a) = it.next() {
-        let mut g = vec![a];
-        if pair && it.peek() == Some(&(a + 1)) { g.push(it.next().unwrap()); }
-        out.push_back(g);
-    }
-    out
+/// Takes the next blocks for one decoder. Blocks overlap, so reading neighbors in one pass
+/// decodes fewer frames. Stretches get shorter towards the end, so that all workers finish together.
+fn next_stretch(pending: &mut VecDeque<u32>, workers: usize) -> Option<Vec<u32>> {
+    let longest = (pending.len() / (2 * workers)).clamp(1, 8);
+    let first = *pending.front()?;
+    let len = pending.iter().zip(first..).take(longest).take_while(|(b, next)| *b == next).count();
+    Some(pending.drain(..len).collect())
+}
+
+/// How many decoders keep the whole CPU busy.
+fn background_workers() -> usize {
+    (std::thread::available_parallelism().map_or(1, usize::from) / DECODER_THREADS).clamp(1, 8)
 }
 
 pub(crate) fn casts_for_range(clip: &Path, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
@@ -207,8 +212,8 @@ fn keep_saved(fresh: &mut ComboBlocks, unreadable: &[u32], saved: &Snapshot<'_>)
 
 fn trim_casts(scan: &Scan<'_>, saved: Option<&Snapshot<'_>>, start: f64, end: f64) -> Result<Vec<LeagueInput>, String> {
     let (mut by_block, missing) = trim_blocks(scan, saved, start, end);
-    let mut unreadable = Vec::new();
-    for g in pair_blocks(&missing, true) {
+    let (mut unreadable, mut missing) = (Vec::new(), VecDeque::from(missing));
+    while let Some(g) = next_stretch(&mut missing, 1) {
         for (b, a) in g.iter().copied().zip(scan.group(&g, None)?) {
             if a.calibrated { by_block.insert(b, a); } else { unreadable.push(b); }
         }
@@ -311,10 +316,11 @@ impl<'a> Scan<'a> {
             static FG: [Mutex<()>; 2] = [Mutex::new(()), Mutex::new(())];
             static NEVER: AtomicBool = AtomicBool::new(false);
             let _fg = stop.is_none().then(|| FG[missing[0].block as usize % 2].lock().unwrap_or_else(|e| e.into_inner()));
+            let background = stop.is_some();
             let stop = stop.unwrap_or(&NEVER);
             if stop.load(Ordering::Relaxed) { return Err("Combo analysis interrupted.".into()); }
             let ffmpeg = self.ffmpeg.get_or_init(|| clipline_capture::ffmpeg::discover().require("FFmpeg is needed to detect casts").map_err(|e| e.to_string()));
-            decode_sections(ffmpeg.as_ref().map_err(String::clone)?, self.clip, missing, self.profile, stop)
+            decode_sections(ffmpeg.as_ref().map_err(String::clone)?, self.clip, missing, self.profile, background, stop)
         })
     }
 }
@@ -335,40 +341,33 @@ fn frame_limits(seek: f64, end: f64, relevant: &[LeagueInput], profile: Profile)
     (limit.unwrap_or(full).min(full), full)
 }
 
-fn decode_sections(ffmpeg: &Path, clip: &Path, sections: &[Section<'_>], profile: Profile, stop: &AtomicBool) -> Result<Vec<Analysis>, String> {
+fn decode_sections(ffmpeg: &Path, clip: &Path, sections: &[Section<'_>], profile: Profile, background: bool, stop: &AtomicBool) -> Result<Vec<Analysis>, String> {
     let seek = profile.seek(f64::from(sections[0].block * BLOCK));
-    let mut windows: Vec<_> = sections.iter().map(|&section| {
+    let windows: Vec<_> = sections.iter().map(|&section| {
         let local = profile.seek(f64::from(section.block * BLOCK));
         Window { section, start: ((local - seek) * FPS as f64) as usize }
     }).collect();
-    let mut out = decode_windows(ffmpeg, clip, seek, &windows, profile, stop)?;
-    for (w, res) in windows.iter_mut().zip(&mut out) {
-        if !res.calibrated && w.section.limit < w.section.full {
-            w.start = 0; w.section.limit = w.section.full;
-            *res = decode_windows(ffmpeg, clip, profile.seek(f64::from(w.section.block * BLOCK)), std::slice::from_ref(w), profile, stop)?.remove(0);
-        }
-    }
-    Ok(out)
-}
-
-fn decode_windows(ffmpeg: &Path, clip: &Path, seek: f64, windows: &[Window<'_>], profile: Profile, stop: &AtomicBool) -> Result<Vec<Analysis>, String> {
-    if stop.load(Ordering::Relaxed) { return Err("Combo analysis interrupted.".into()); }
-    let frames = windows.iter().map(|w| w.start + w.section.limit).max().unwrap_or(0);
+    let windows = &windows[..];
+    let frames = windows.iter().map(|w| w.start + w.section.full).max().unwrap_or(0);
     let filter = format!("fps={FPS}:start_time=0,crop=trunc(ih*4/9)*2:trunc(ih/10)*2:(iw-ow)/2:ih-oh,scale=480:108:flags=area,format=rgb24");
     let mut cmd = Command::new(ffmpeg);
-    suppress_console(&mut cmd);
-    cmd.args(["-v", "error", "-nostdin", "-ss", &seek.to_string(), "-threads", "3", "-i"]).arg(clip)
+    if background { clipline_capture::ffmpeg::run_in_background(&mut cmd) } else { suppress_console(&mut cmd) }
+    cmd.args(["-v", "error", "-nostdin", "-ss", &seek.to_string(), "-threads", &DECODER_THREADS.to_string(), "-i"]).arg(clip)
         .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-filter_threads", "1", "-vf", &filter, "-frames:v", &frames.to_string(), "-f", "rawvideo", "pipe:1"])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = clipline_capture::ffmpeg::spawn_verified(&mut cmd).map_err(|e| e.to_string())?;
     let stdout = child.stdout.take().expect("piped video output");
+    let complete = AtomicBool::new(false);
     std::thread::scope(|s| {
         let reader = std::thread::Builder::new().name("clipline-hud".into())
-            .spawn_scoped(s, move || read_frames(stdout, windows, frames, profile))
+            .spawn_scoped(s, || read_frames(stdout, windows, profile, &complete))
             .map_err(|e| { let _ = child.kill(); let _ = child.wait(); e.to_string() })?;
-        let status = crate::poster::wait_for_frame_extraction_until(&mut child, Duration::from_secs(30 * windows.len() as u64), || stop.load(Ordering::Relaxed));
+        let status = crate::poster::wait_for_frame_extraction_until(&mut child, Duration::from_secs(30 * windows.len() as u64), || stop.load(Ordering::Relaxed) || complete.load(Ordering::Relaxed));
         let result = reader.join().map_err(|_| "Combo analysis interrupted.")?;
-        match status.map_err(|e| e.to_string())? {
+        let status = status.map_err(|e| e.to_string())?;
+        // Most blocks are decided before FFmpeg reaches the last frame it may need.
+        if complete.load(Ordering::Relaxed) { return result; }
+        match status {
             crate::poster::FrameWait::Exited(s) if s.success() => result,
             crate::poster::FrameWait::Exited(_) => Err("Could not decode the League HUD.".into()),
             crate::poster::FrameWait::TimedOut => Err("League HUD analysis timed out.".into()),
@@ -376,14 +375,21 @@ fn decode_windows(ffmpeg: &Path, clip: &Path, seek: f64, windows: &[Window<'_>],
     })
 }
 
-fn read_frames(mut stream: impl Read, windows: &[Window<'_>], limit: usize, profile: Profile) -> Result<Vec<Analysis>, String> {
+/// Sets `complete` when no window needs more frames.
+fn read_frames(mut stream: impl Read, windows: &[Window<'_>], profile: Profile, complete: &AtomicBool) -> Result<Vec<Analysis>, String> {
     let mut detectors: Vec<_> = windows.iter().map(|w| Detector::new(w.section.block, w.section.inputs, profile)).collect();
     let mut frame = vec![0; FRAME_BYTES];
-    for idx in 0..limit {
+    for idx in 0.. {
+        // A window whose HUD hasn't shown by its usual end reads on, in case it still does.
+        let wants = |w: &Window<'_>, d: &Detector<'_>| idx < w.start + if d.calibrated() { w.section.limit } else { w.section.full };
+        if !windows.iter().zip(&detectors).any(|(w, d)| wants(w, d)) {
+            complete.store(true, Ordering::Relaxed);
+            break;
+        }
         if stream.read(&mut frame[..1]).map_err(|e| e.to_string())? == 0 { break; }
         stream.read_exact(&mut frame[1..]).map_err(|_| "Incomplete HUD frame.")?;
         for (w, d) in windows.iter().zip(&mut detectors) {
-            if (w.start..w.start + w.section.limit).contains(&idx) { d.observe(&frame); }
+            if idx >= w.start && wants(w, d) { d.observe(&frame); }
         }
     }
     Ok(detectors.into_iter().map(Detector::finish).collect())
@@ -605,16 +611,15 @@ fn fill_blocks(
         }
         paused = false;
         report("running", done, total);
-        let groups = pair_blocks(&remaining, workers > 1);
         let (count, pending, stop, mut failure) =
-            (workers.min(groups.len()), Mutex::new(groups), AtomicBool::new(false), None);
+            (workers.min(remaining.len()), Mutex::new(VecDeque::from(remaining.clone())), AtomicBool::new(false), None);
         std::thread::scope(|s| {
             let (tx, rx) = mpsc::channel();
             for _ in 0..count {
                 let (tx, stop, pending, scan) = (tx.clone(), &stop, &pending, &scan);
                 if let Err(e) = std::thread::Builder::new().name("combo-decode".into()).spawn_scoped(s, move || {
                     while !stop.load(Ordering::Relaxed) {
-                        let Some(g) = pending.lock().unwrap().pop_front() else { break };
+                        let Some(g) = next_stretch(&mut pending.lock().unwrap(), workers) else { break };
                         let r = scan(&g, stop);
                         let failed = r.is_err();
                         if tx.send((g, r)).is_err() || failed {
@@ -819,7 +824,7 @@ fn analyze_clip(app: &AppHandle, jobs: &ComboJobs, path: &str, update: bool) -> 
             if inner.active_game.is_some() || inner.last_recorder_status.as_ref().is_some_and(|s| s.full_session) {
                 return Some(0);
             }
-            Some(usize::from(inner.settings.league.combo_decoders.clamp(1, 4)))
+            Some(background_workers())
         },
         |phase, done, total| {
             let p = ComboProgress { name: name.clone(), done, total, phase };
