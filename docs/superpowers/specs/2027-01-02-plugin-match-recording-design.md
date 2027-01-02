@@ -1,7 +1,7 @@
 # Plugins That Decide When Matches Are Recorded
 
 **Date:** 2027-01-02
-**Status:** Proposed
+**Status:** Approved
 **Builds on:** `2026-12-08-flexible-plugin-platform-design.md`, which deferred "Match-Armed `FullSession` Recording".
 
 ## Goal
@@ -10,75 +10,59 @@ Let a plugin tell Clipline when a match starts and ends, so games that keep one 
 
 ## Today
 
-- The recorder thread starts the plugin (`service::spawn`), so no plugin runs while Clipline decides whether to record.
 - `start_match` and `end_match` only change the session folder and split marker data.
-- CS2 is therefore clamped to `replays_only`.
+- CS2 is clamped to `replays_only`, because a full session would include the menus.
 
 ## Design
 
-### 1. Plugins live as long as the game
+### 1. The recorder follows the plugin
 
-`PluginSessionController` moves from the recorder thread to `RuntimeInner`, next to `active_game`. It starts when the game is detected and stops when the game closes, the plugin is disabled or its settings change. Each recorder borrows it.
+With the replay buffer on, the recorder already runs while the game is open, and the plugin runs inside it. So nothing has to start earlier. When a game is set to record full matches:
 
-The pieces exist: it already survives recorder restarts within a session and re-anchors its clock with `reanchor_recording_origin`. New work: several recordings per controller, and a save flush that finishes after a recorder ends while the controller lives on.
+- The replay buffer runs in menus, as it does now.
+- `start_match` begins a full recording in the running recorder. `end_match` finishes it. The buffer keeps going.
+- `start_match` during a match ends one recording and begins the next.
 
-### 2. Match state
+An earlier draft moved plugin ownership out of the recorder. That isn't needed, and it would have touched how recordings are finished and saved.
 
-The controller keeps one value, updated from `start_match` and `end_match`:
+### 2. Who owns a recording
 
-| State | Meaning |
-|---|---|
-| `Unknown` | Nothing received yet |
-| `Outside` | The plugin is running and reports no match |
-| `InMatch` | Between `start_match` and `end_match` |
+A full recording is started either by the plugin or by the user.
 
-A plugin that receives data but never sent `start_match` is `Outside`. CS2 sends a heartbeat every 30 s in menus too, so this works for it.
+- A plugin never stops or splits a recording the user started.
+- Pressing Record during a match recording makes it the user's. It then runs until they stop it.
+- Pressing Stop ends a match recording. The next one starts with the next `start_match`, unless the recorder was restarted in between: `session_declined` already keeps a stopped session from coming back.
 
-### 3. Recording follows the state
+### 3. Restarts
 
-Only for plugins that declare it, and only in the new **Full matches** mode:
+After an encoder stall or a resize, the recorder starts again on the same plugin session. The plugin won't repeat `start_match`, so the session remembers that a match is running, and the new recorder continues in a new file.
 
-- `Outside`: the replay buffer runs as today, with no full recording.
-- `InMatch`: the recorder that is already running starts a full session (`Cmd::StartFullSession`). `Outside` stops it. No recorder restart, so the buffer survives and the start is immediate.
-- **Replays only** is unchanged and stays the default.
-- Manual recordings are never started, stopped or split by a plugin.
+### 4. When a plugin can't tell
 
-### 4. When a plugin fails
-
-A missing worker, a tripped breaker or 3 minutes of `Unknown` never starts a full recording. The replay buffer keeps running, and Clipline says that matches aren't being recorded and why. A crash during a match keeps recording until the worker reports again or the game closes.
+A missing worker, a tripped breaker or three minutes without any data never starts a full recording. The replay buffer keeps running, and Clipline says once that matches aren't being recorded and why. A plugin that fails during a match leaves the recording running until the game closes.
 
 ### 5. Permission
 
-- Manifest field: `"match_recording": true`. Requires `min_clipline_version`.
-- The approval card says: "Can start and stop full match recordings while this game is open." Adding it to an installed plugin requires approval again.
-- The user still has to choose **Full matches**. A plugin can't record another window, or record while its game is closed.
+- Manifest: `"match_recording": true`. Older Clipline versions ignore it, so CS2 stays at replays only there. Other games should set `min_clipline_version`.
+- It's part of the permission snapshot. Adding it to an approved plugin asks again. The approval card says: "Can start and stop full recordings of your matches".
+- The user still picks **Full matches** for the game. Replays only stays the default for external plugins.
+- A plugin can only affect its own game while that game is open.
 
 ### 6. Log connector
 
-`line_prefixes` match from the start of a line. VALORANT and other Unreal games start each line with a timestamp, so no useful prefix exists. Add `"line_format": "unreal"`: the host parses `[time][frame]`, matches prefixes after it, and passes the time along. Markers then use the game's own timestamps.
-
-`backscan_bytes` is capped at 64 KiB, but Clipline can start mid-match, megabytes after the line that says so. Add a bounded `state_prefixes` list: the host scans the whole file once and forwards only the last matching line for each.
+`line_prefixes` match from the start of a line. VALORANT and other Unreal games start each line with a timestamp, so no useful prefix exists. Clipline can also start in the middle of a match, megabytes after the line that says so. Details are in slice 3.
 
 ## Slices
 
-1. Controller lifetime. No visible change, CS2 fixtures stay green.
-2. Match state, **Full matches** mode, permission, failure notice.
-3. CS2: lift the clamp for plugins that declare `match_recording`, and release `clipline-plugin-cs2` with it.
-4. Log connector additions.
-5. VALORANT as a plugin bundled with Clipline. Remove `valorant_match.rs` and `valorant_timeline.rs` once it matches them on the same logs.
+1. Match recording for plugins, including CS2's clamp: a CS2 plugin that declares `match_recording` may record full matches.
+2. `clipline-plugin-cs2` declares it.
+3. Log connector additions for timestamped logs and current state.
+4. VALORANT as a plugin bundled with Clipline, replacing `valorant_match.rs` and `valorant_timeline.rs` once it matches them on the same logs. Until then it stays built in.
 
-Each slice is its own PR. Slices 1 to 3 are useful without 4 and 5.
+## Good to know
 
-## Open decisions
-
-- Whether VALORANT ships built in until slice 5, or waits for it.
-- Whether the plugin in slice 5 is bundled, or installed like CS2.
-
-## Risks
-
-- Slice 1 touches recorder shutdown and save flushing, where mistakes lose recordings. It needs tests for stop, crash, resize and quit while saving.
-- The worker process runs while the game is open, not only while recording. Measure its memory and CPU in menus.
-- CS2's `warmup` phase counts as a match in the current plugin, so warmup would be recorded.
+- CS2's `warmup` counts as a match in the current plugin, so warmup is recorded.
+- A match recording ends when the plugin says so. The CS2 plugin ends the match at `gameover`.
 
 ## Not included
 
