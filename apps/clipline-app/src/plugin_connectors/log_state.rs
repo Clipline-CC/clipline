@@ -29,7 +29,7 @@ pub(super) fn read(file: &mut File, cut: u64, spec: &CanonicalLogFileTail) -> io
     let line_end = end_of_line_at(file, cut)?;
     let end = line_end.unwrap_or(cut);
     let floor = end.saturating_sub(MAX_SCAN);
-    let mut missing: Vec<_> = spec.state_prefixes.iter().map(String::as_bytes).collect();
+    let mut missing: Vec<_> = spec.state_prefixes.iter().map(|state| StatePrefix::new(state)).collect();
     let mut lines = Vec::new();
     let mut tail = line_end;
     let mut start = end;
@@ -62,11 +62,11 @@ pub(super) fn read(file: &mut File, cut: u64, spec: &CanonicalLogFileTail) -> io
         for line in chunk[complete..].split_inclusive(|&byte| byte == b'\n').rev() {
             let line = trim_line(line);
             let entry = log_entry(line, spec.line_format);
-            if line.len() > MAX_LINE || !missing.iter().any(|prefix| entry.starts_with(prefix)) {
+            if line.len() > MAX_LINE || !missing.iter().any(|state| state.matches(entry)) {
                 continue;
             }
             let Ok(text) = std::str::from_utf8(line) else { continue };
-            missing.retain(|prefix| !entry.starts_with(prefix));
+            missing.retain(|state| !state.matches(entry));
             lines.push(redact::redact(text));
         }
         chunk.truncate(complete);
@@ -78,6 +78,25 @@ pub(super) fn read(file: &mut File, cut: u64, spec: &CanonicalLogFileTail) -> io
     }
     lines.reverse();
     Ok(State { lines, end: tail.unwrap_or(start) })
+}
+
+/// `Start of the line*text after it`. Without a `*`, only the start counts.
+struct StatePrefix<'a> {
+    start: &'a [u8],
+    then: &'a [u8],
+}
+
+impl<'a> StatePrefix<'a> {
+    fn new(state: &'a str) -> Self {
+        let (start, then) = state.split_once('*').unwrap_or((state, ""));
+        Self { start: start.as_bytes(), then: then.as_bytes() }
+    }
+
+    fn matches(&self, entry: &[u8]) -> bool {
+        entry.strip_prefix(self.start).is_some_and(|rest| {
+            self.then.is_empty() || rest.windows(self.then.len()).any(|part| part == self.then)
+        })
+    }
 }
 
 fn end_of_line_at(file: &mut File, cut: u64) -> io::Result<Option<u64>> {
@@ -131,6 +150,16 @@ mod tests {
             [format!("{time}LogMap: Ascent token=[REDACTED]"), format!("{time}LogState: InGame")]
         );
         assert_eq!(state.end, complete, "the growing line is left for the tail");
+    }
+
+    #[test]
+    fn a_star_skips_other_lines_with_the_same_start() {
+        let log = b"LogFlow: [1.5] changed to InGame\nLogFlow: [2.5] changed to Loading\nLogFlow: [3.5] checked InGame\n";
+        let spec = states(&["LogFlow: [*] changed to InGame", "LogFlow: [*] changed to "]);
+        assert_eq!(
+            read_log(log, &spec).lines,
+            ["LogFlow: [1.5] changed to InGame", "LogFlow: [2.5] changed to Loading"]
+        );
     }
 
     #[test]

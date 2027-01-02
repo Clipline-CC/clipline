@@ -463,7 +463,8 @@ export interface LogFileTailTelemetry {
   line_format?: "plain" | "unreal";
   /**
    * Up to eight prefixes for the game's current state. Each has to start with
-   * one of the `line_prefixes`. See `LogFileTailEvent.state_lines`.
+   * one of the `line_prefixes`. One `*` stands for any text, such as in
+   * `LogFlow: [*] changed to InGame`. See `LogFileTailEvent.state_lines`.
    */
   state_prefixes?: string[];
   /** UTF-8 lookback from EOF on session start, up to 65536 bytes. Defaults to zero. */

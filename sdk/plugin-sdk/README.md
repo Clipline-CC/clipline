@@ -112,7 +112,7 @@ The reader starts at EOF by default. Use `backscan_bytes` to include up to 64 Ki
 Two optional fields need a Clipline version that knows them, so set `min_clipline_version` too:
 
 - `"line_format": "unreal"` is for Unreal Engine logs, where each line starts with a UTC time and a frame number. Prefixes are compared with what follows. Lines without them still match from their start. Your plugin gets the whole line, so it can use the time for markers.
-- `state_prefixes` is for starting in the middle of a match. Clipline searches back through up to 64 MiB of the log and sends the newest line for each prefix as `state_lines` in the first event, in file order and with empty `lines`. Each has to start with one of the `line_prefixes`. Clipline skips them if the log is older than the running game, and skips lines over 4 KiB.
+- `state_prefixes` is for starting in the middle of a match. Clipline searches back through up to 64 MiB of the log and sends the newest line for each prefix as `state_lines` in the first event, in file order and with empty `lines`. Each has to start with one of the `line_prefixes`. One `*` stands for any text, such as in `LogFlow: [*] changed to InGame`. Use it if other lines start the same way, because only the newest match is sent. Clipline skips them if the log is older than the running game, and skips lines over 4 KiB.
 
 Clipline owns both Settings tabs and renders optional `setup_hint` as plain text. Keep those reserved tab IDs out of the manifest's `presentation.settings_tabs`.
 
