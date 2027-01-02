@@ -456,7 +456,7 @@ fn default_registry_registers_native_profiles_and_zero_bundled_worker_plugins() 
     let reg = GameRegistry::default_registry();
 
     let ids: Vec<&str> = reg.profiles().iter().map(GamePlugin::id).collect();
-    assert_eq!(ids, vec![LEAGUE_OF_LEGENDS_ID, OSU_ID]);
+    assert_eq!(ids, vec![LEAGUE_OF_LEGENDS_ID, OSU_ID, VALORANT_ID]);
 
     assert!(reg.worker_plugin(CS2_ID).is_none(), "bundled CS2 is gone");
     assert!(
@@ -732,7 +732,7 @@ fn build_with_workers_keeps_valid_plugins_and_reports_per_plugin_conflicts() {
         other => panic!("expected native executable conflict, got {other:?}"),
     }
     assert_eq!(reg.worker_conflicts().len(), 3);
-    assert_eq!(reg.profiles().len(), 4, "league, osu, and two workers");
+    assert_eq!(reg.profiles().len(), 5, "three native games and two workers");
 }
 
 #[test]

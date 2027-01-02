@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 
-use clipline_events::{EventKind, GameEvent, PlayerSummary};
+use clipline_events::{
+    EventKind, GameEvent, MarkerLog, PlayerSummary, PluginLogOp, PluginProducerMeta,
+};
 use clipline_lol::{poll_once_with_continuity, EventTracker, LcuClient, LeagueQueue, LiveClient};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -23,6 +25,9 @@ pub enum PollerMsg {
     Event(GameEvent),
     PlayerSummary(PlayerSummary),
     Queue(LeagueQueue),
+    /// Who the following `Telemetry` comes from.
+    Producer(PluginProducerMeta),
+    Telemetry { t_s: f64, ops: Vec<PluginLogOp> },
     MatchStarted,
     MatchEnded,
     Heartbeat,
@@ -170,6 +175,43 @@ pub struct MarkerSource {
     pub(crate) events: Receiver<PollerMsg>,
     // Dropping the recorder's source cancels an in-flight request or backoff.
     _stop: oneshot::Sender<()>,
+    /// Reads what the source has missed since its last poll.
+    catch_up: Option<Box<dyn Fn()>>,
+}
+
+impl MarkerSource {
+    pub(crate) fn following_a_file(
+        events: Receiver<PollerMsg>,
+        stop: oneshot::Sender<()>,
+        catch_up: impl Fn() + 'static,
+    ) -> Self {
+        Self { events, _stop: stop, catch_up: Some(Box::new(catch_up)) }
+    }
+
+    /// Call before saving: what just happened may be on disk but not read yet.
+    pub(crate) fn catch_up(&self, log: &mut MarkerLog) {
+        if let Some(catch_up) = &self.catch_up {
+            catch_up();
+            for message in self.events.try_iter() {
+                message.apply_telemetry(log);
+            }
+        }
+    }
+}
+
+impl PollerMsg {
+    /// For messages that only carry marker data.
+    pub(crate) fn apply_telemetry(self, log: &mut MarkerLog) {
+        match self {
+            Self::Producer(meta) => log.set_plugin_producer(meta),
+            Self::Telemetry { t_s, ops } => {
+                if let Some(log) = log.plugin_log_mut() {
+                    log.apply_ops(&ops, t_s, t_s, clipline_events::DEFAULT_CLOCK_SKEW_TOLERANCE_S);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 async fn poll_until_cancelled(
@@ -393,6 +435,7 @@ pub fn spawn(
     MarkerSource {
         events: rx,
         _stop: stop,
+        catch_up: None,
     }
 }
 

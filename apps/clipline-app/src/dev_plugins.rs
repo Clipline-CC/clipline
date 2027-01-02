@@ -2184,6 +2184,7 @@ mod tests {
             vec![
                 crate::game_plugins::LEAGUE_OF_LEGENDS_ID,
                 crate::game_plugins::OSU_ID,
+                crate::game_plugins::VALORANT_ID,
                 "my_cs2_tracker"
             ]
         );

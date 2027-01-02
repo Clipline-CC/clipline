@@ -3326,3 +3326,80 @@ fn service_options_maps_variable_and_constant_rate_control() {
     };
     assert!((20..35).contains(&low_q), "got {low_q}");
 }
+
+#[test]
+fn built_in_valorant_keeps_the_choice_made_for_a_custom_one() {
+    let adopted = |rules: serde_json::Value, plugins: serde_json::Value| {
+        let mut games = GameSettings::load_from_value(Some(&serde_json::json!({
+            "custom_games": rules,
+            "plugins": plugins,
+        })));
+        games.normalize();
+        games
+            .plugins
+            .get("valorant")
+            .map(|settings| (settings.enabled, settings.recording_mode))
+    };
+    let rule_on = |drive: &str, enabled: bool, mode: &str| {
+        serde_json::json!({
+            "id": format!("custom-valorant-{drive}"),
+            "name": "VALORANT",
+            "enabled": enabled,
+            "exe_name": "",
+            "process_path": format!(r"{drive}:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe"),
+            "window_title": "",
+            "recording_mode": mode,
+        })
+    };
+    let rule = |enabled: bool, mode: &str| rule_on("C", enabled, mode);
+    let none = serde_json::json!({});
+    assert_eq!(
+        adopted(
+            serde_json::json!([
+                rule_on("D", true, "full_session"),
+                rule_on("E", false, "replays_only"),
+                rule_on("C", true, "replays_only"),
+            ]),
+            none.clone()
+        ),
+        Some((true, GameRecordingMode::ReplaysOnly)),
+        "an old install's rule doesn't turn full recordings on"
+    );
+    let mut anywhere = rule_on("any", true, "full_session");
+    anywhere["process_path"] = serde_json::Value::Null;
+    anywhere["exe_name"] = "VALORANT-Win64-Shipping.exe".into();
+    assert_eq!(
+        adopted(serde_json::json!([anywhere, rule_on("C", true, "replays_only")]), none.clone()),
+        Some((true, GameRecordingMode::FullSession)),
+        "the first rule matched every install"
+    );
+    let mut by_title = rule_on("title", true, "replays_only");
+    by_title["process_path"] = serde_json::Value::Null;
+    by_title["window_title"] = "Valorant".into();
+    assert_eq!(
+        adopted(serde_json::json!([by_title.clone(), rule(true, "full_session")]), none.clone()),
+        Some((true, GameRecordingMode::ReplaysOnly)),
+        "a rule for the window title counts too"
+    );
+    by_title["window_title"] = "Valor".into();
+    assert!(adopted(serde_json::json!([by_title.clone()]), none.clone()).is_some());
+    by_title["window_title"] = "Ant".into();
+    by_title["name"] = "Antichamber".into();
+    assert_eq!(adopted(serde_json::json!([by_title]), none.clone()), None, "another game");
+    assert_eq!(
+        adopted(serde_json::json!([rule(false, "full_session")]), none.clone()),
+        Some((false, GameRecordingMode::FullSession)),
+        "turned off stays off"
+    );
+    assert_eq!(
+        adopted(serde_json::json!([rule(true, "replays_only")]), none.clone()),
+        Some((true, GameRecordingMode::ReplaysOnly))
+    );
+    assert_eq!(adopted(serde_json::json!([]), none), None, "no choice yet, so the default applies");
+    let own = serde_json::json!({ "valorant": { "enabled": true, "recording_mode": "full_session" } });
+    assert_eq!(
+        adopted(serde_json::json!([rule(false, "replays_only")]), own),
+        Some((true, GameRecordingMode::FullSession)),
+        "its own settings win"
+    );
+}
