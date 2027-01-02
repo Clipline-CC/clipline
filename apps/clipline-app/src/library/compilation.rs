@@ -1,5 +1,6 @@
 use super::groups::{recover_group_order_transaction_unlocked, scan_group, GroupMember};
 use super::*;
+use clipline_mp4::{MediaVideoStream, VideoJoinKey};
 use clipline_storage::is_link_or_reparse_point;
 use std::os::windows::fs::OpenOptionsExt;
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
@@ -11,6 +12,8 @@ pub(crate) struct CompilationInput {
     pub(crate) path: PathBuf,
     pub(crate) audio_track_indices: Vec<u32>,
     pub(crate) duration_s: f64,
+    /// `None` if only FFmpeg can read the video.
+    pub(crate) video: Option<MediaVideoStream>,
 }
 
 pub(crate) fn export_group_file(
@@ -172,12 +175,9 @@ fn compilation_input(member: &GroupMember) -> Result<CompilationInput, String> {
     let duration_s = duration_s
         .filter(|duration| duration.is_finite() && *duration > 0.0)
         .ok_or_else(|| format!("folder clip {:?} has no valid duration", member.path))?;
-    if compilation_frames(duration_s) > i32::MAX as u64 {
-        return Err(format!(
-            "folder clip {:?} is too long to normalize",
-            member.path
-        ));
-    }
+    let video = clipline_mp4::media_video_stream_file(&member.path).ok();
+    // The movie clock can round a clip to less than its last frame needs.
+    let duration_s = video.as_ref().map_or(duration_s, |video| duration_s.max(video.end_s));
     let audio = util::audio_view_with_track_count(
         util::read_audio_metadata_checked(&member.path)?,
         counts.audio,
@@ -212,6 +212,7 @@ fn compilation_input(member: &GroupMember) -> Result<CompilationInput, String> {
         path: member.path.clone(),
         audio_track_indices,
         duration_s,
+        video,
     })
 }
 
@@ -252,67 +253,56 @@ fn run_compilation_ffmpeg(
     let ffmpeg = clipline_capture::ffmpeg::discover()
         .require("ffmpeg is not available for folder export")
         .map_err(|error| error.to_string())?;
-    let encoders = available_h264_encoders();
     let duration_s: f64 = inputs.iter().map(|input| input.duration_s).sum();
     let timeout = share_export_timeout_for_duration(duration_s);
     let deadline = Instant::now() + timeout;
-    let mut last_error =
-        "no usable FFmpeg H.264 encoder is available for folder export".to_string();
-    for (encoder, backend) in encoders {
-        let mut pending = inputs.iter();
-        let mut finished_s = 0.0;
-        let result =
-            run_compilation_passes(inputs, target, job, &encoder, backend, |output, mut args| {
-                // Only the segments take time. Joining them copies the streams.
-                let segment_s = if output == target { 0.0 } else { pending.next().map_or(0.0, |input| input.duration_s) };
-                let log = output.with_extension("progress");
-                if segment_s > 0.0 {
-                    args.splice(0..0, ["-progress".to_string(), log.display().to_string()]);
+    let reported = std::cell::Cell::new(0.0_f64);
+    run_compilation_passes(
+        inputs,
+        target,
+        job,
+        available_h264_encoders,
+        |segment| {
+            clipline_mp4::media_video_stream_file(segment)
+                .map_err(|error| format!("inspect encoded folder clip: {error}"))
+        },
+        |pass, mut args| {
+            // A retry reuses the name, and its old log would look finished.
+            let _ = std::fs::remove_file(&pass.log);
+            args.splice(0..0, ["-progress".to_string(), pass.log.display().to_string()]);
+            validate_compilation_command_line(&ffmpeg, &args)?;
+            let checked = std::cell::Cell::new(Instant::now());
+            let report = || {
+                if checked.get().elapsed() >= Duration::from_millis(500) {
+                    checked.set(Instant::now());
+                    let written = (encoded_seconds(&pass.log) / pass.seconds).min(1.0);
+                    let done = pass.start + (pass.end - pass.start) * written;
+                    // Re-encoding more clips than planned adds work.
+                    reported.set(reported.get().max(done));
+                    on_progress((reported.get() * 100.0).min(99.0) as u8);
                 }
-                let checked = std::cell::Cell::new(Instant::now());
-                let report = || {
-                    if segment_s > 0.0 && checked.get().elapsed() >= Duration::from_millis(500) {
-                        checked.set(Instant::now());
-                        let encoded_s = finished_s + encoded_seconds(&log).min(segment_s);
-                        on_progress((encoded_s / duration_s * 100.0).min(99.0) as u8);
-                    }
-                };
-                validate_compilation_command_line(&ffmpeg, &args)?;
-                let remaining = remaining_share_export_timeout(deadline, Instant::now())
-                    .ok_or_else(|| {
-                        format!(
-                            "folder export exhausted its {} second timeout",
-                            timeout.as_secs()
-                        )
-                    })?;
-                run_ffmpeg_fallback(
-                    &ffmpeg,
-                    output,
-                    remaining,
-                    [()],
-                    "folder export",
-                    || {
-                        report();
-                        job.is_cancelled()
-                    },
-                    |()| args.clone(),
-                )?;
-                finished_s += segment_s;
-                Ok(())
-            });
-        match result {
-            Ok(()) => return Ok(()),
-            Err(error)
-                if job.is_cancelled()
-                    || error.starts_with(clipline_capture::app_control::BLOCKED_MESSAGE_PREFIX)
-                    || Instant::now() >= deadline =>
-            {
-                return Err(error);
-            }
-            Err(error) => last_error = error,
-        }
-    }
-    Err(last_error)
+            };
+            let remaining = remaining_share_export_timeout(deadline, Instant::now())
+                .ok_or_else(|| {
+                    format!(
+                        "folder export exhausted its {} second timeout",
+                        timeout.as_secs()
+                    )
+                })?;
+            run_ffmpeg_fallback(
+                &ffmpeg,
+                &pass.output,
+                remaining,
+                [()],
+                "folder export",
+                || {
+                    report();
+                    job.is_cancelled()
+                },
+                |()| args.clone(),
+            )
+        },
+    )
 }
 
 /// How much FFmpeg has written, from the log its `-progress` option appends to.
@@ -331,17 +321,108 @@ pub(super) struct CompilationTemps(pub(super) PathBuf);
 
 const COMPILATION_DIR_PREFIX: &str = ".compilation-";
 const COMPILATION_OWNER: &str = ".clipline-compilation-owner";
-const VIDEO_FPS: u64 = 60;
-const AUDIO_SAMPLE_RATE: u64 = 48_000;
-const OPUS_PRIMING_SAMPLES: u64 = 120; // libopus application=lowdelay
-const OPUS_PACKET_SAMPLES: u64 = 240; // 5 ms at 48 kHz
+const AUDIO_SAMPLE_RATE: u32 = 48_000;
+const OPUS_PRIMING_SAMPLES: u32 = 312; // libopus application=audio
+const OPUS_BITRATE: &str = "160k";
+const VIDEO_TIMESCALE: &str = "90000"; // what recordings use
+/// Re-encoding a second of video takes about as long as joining this many.
+const ENCODE_WORK: f64 = 8.0;
 
-fn compilation_frames(seconds: f64) -> u64 {
-    (seconds * VIDEO_FPS as f64).ceil() as u64
+/// Where a clip that starts after `seconds` of the export begins.
+fn audio_position(seconds: f64) -> u64 {
+    (seconds * f64::from(AUDIO_SAMPLE_RATE)).round() as u64
 }
 
-fn frame_boundary_us(frames: u64) -> u64 {
-    (frames * 1_000_000 + VIDEO_FPS / 2) / VIDEO_FPS
+/// The length of each clip in audio samples. Rounding the positions instead of
+/// the lengths keeps a long export from drifting.
+fn clip_lengths(inputs: &[CompilationInput]) -> Vec<u64> {
+    let mut end_s = 0.0;
+    let mut position = 0;
+    inputs
+        .iter()
+        .map(|input| {
+            end_s += input.duration_s;
+            let end = audio_position(end_s);
+            end - std::mem::replace(&mut position, end)
+        })
+        .collect()
+}
+
+/// The picture size of the export and which clips keep their video as it is.
+#[derive(Debug, PartialEq)]
+struct VideoPlan {
+    width: u32,
+    height: u32,
+    copied: Vec<bool>,
+}
+
+fn plan_video(inputs: &[CompilationInput]) -> VideoPlan {
+    let key = |input: &CompilationInput| input.video.as_ref()?.join_key.clone();
+    let size = |input: &CompilationInput| {
+        let video = input.video.as_ref()?;
+        Some((u32::from(video.width), u32::from(video.height)))
+    };
+    let (width, height) = longest(inputs, size).unwrap_or((1920, 1080));
+    if let Some(first) = key(&inputs[0]) {
+        let same = |input| key(input).as_ref() == Some(&first) && size(input) == size(&inputs[0]);
+        if inputs.iter().all(same) {
+            return VideoPlan { width, height, copied: vec![true; inputs.len()] };
+        }
+    }
+    let (width, height) = fit_h264_frame(width, height);
+    let copyable = |input: &CompilationInput| {
+        key(input).filter(|key| {
+            matches!(key, VideoJoinKey::H264 { .. }) && size(input) == Some((width, height))
+        })
+    };
+    let kept = longest(inputs, copyable);
+    let copied = inputs
+        .iter()
+        .map(|input| kept.is_some() && copyable(input) == kept)
+        .collect();
+    VideoPlan { width, height, copied }
+}
+
+/// The value that covers the most playing time. The earliest clip wins a tie.
+fn longest<T: PartialEq>(
+    inputs: &[CompilationInput],
+    value: impl Fn(&CompilationInput) -> Option<T>,
+) -> Option<T> {
+    let mut totals: Vec<(T, f64)> = Vec::new();
+    for input in inputs {
+        let Some(value) = value(input) else { continue };
+        match totals.iter_mut().find(|(known, _)| *known == value) {
+            Some((_, total)) => *total += input.duration_s,
+            None => totals.push((value, input.duration_s)),
+        }
+    }
+    totals
+        .into_iter()
+        .reduce(|best, next| if next.1 > best.1 { next } else { best })
+        .map(|(value, _)| value)
+}
+
+/// Shrink a frame to what hardware H.264 encoders and level 5.2 accept.
+fn fit_h264_frame(width: u32, height: u32) -> (u32, u32) {
+    const MAX_SIDE: f64 = 4096.0;
+    const MAX_PIXELS: f64 = 4096.0 * 2304.0;
+    let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
+    let scale = (MAX_SIDE / w.max(h)).min((MAX_PIXELS / (w * h)).sqrt()).min(1.0);
+    let even = |side: f64| ((side * scale / 2.0) as u32 * 2).max(2);
+    (even(w), even(h))
+}
+
+/// An average bitrate that keeps a re-encoded clip close to its source.
+fn segment_bitrate_bps(input: &CompilationInput, width: u32, height: u32) -> u32 {
+    let Some(video) = &input.video else {
+        return SHARE_H264_BITRATE_BPS;
+    };
+    // A second encode loses detail, and HEVC and AV1 need fewer bits than H.264.
+    let codec = if video.codec == MediaVideoCodec::H264 { 1.25 } else { 2.0 };
+    let pixels = f64::from(video.width) * f64::from(video.height);
+    let scale = (f64::from(width) * f64::from(height) / pixels.max(1.0)).min(1.0);
+    let source = video.bytes as f64 * 8.0 / input.duration_s;
+    (source * codec * scale).clamp(1_000_000.0, 50_000_000.0) as u32
 }
 
 impl CompilationTemps {
@@ -437,13 +518,30 @@ impl Drop for CompilationTemps {
     }
 }
 
+/// One FFmpeg run of an export.
+struct CompilationPass {
+    output: PathBuf,
+    log: PathBuf,
+    /// How much video it writes.
+    seconds: f64,
+    /// Its part of the whole export, from 0 to 1.
+    start: f64,
+    end: f64,
+}
+
+/// A clip's video as it goes into the joined stream.
+struct JoinedVideo {
+    path: PathBuf,
+    stream: MediaVideoStream,
+}
+
 fn run_compilation_passes(
     inputs: &[CompilationInput],
     target: &Path,
     job: &ExportJob,
-    encoder: &str,
-    backend: EncoderBackend,
-    mut run: impl FnMut(&Path, Vec<String>) -> Result<(), String>,
+    encoders: impl FnOnce() -> Vec<(String, EncoderBackend)>,
+    inspect: impl Fn(&Path) -> Result<MediaVideoStream, String>,
+    mut run: impl FnMut(&CompilationPass, Vec<String>) -> Result<(), String>,
 ) -> Result<(), String> {
     let check_cancelled = || {
         if job.is_cancelled() {
@@ -453,143 +551,188 @@ fn run_compilation_passes(
         }
     };
     check_cancelled()?;
+    let plan = plan_video(inputs);
     let temps = CompilationTemps::create(target)?;
-    let mut segments = Vec::with_capacity(inputs.len());
-    let total_steps = inputs.len() + 1;
-    let mut encoded_frames = 0;
+    let join_s: f64 = inputs.iter().map(|input| input.duration_s).sum();
+    let mut done = 0.0;
     tracing::info!(
-        event = "group_compilation_progress",
-        encoder,
-        completed_steps = 0,
-        total_steps
+        event = "group_compilation_started",
+        clips = inputs.len(),
+        copied = plan.copied.iter().filter(|copied| **copied).count(),
+        width = plan.width,
+        height = plan.height
     );
-    // If a backend fails, the next attempt re-encodes every segment with the
-    // same backend so the concat stream has consistent H.264 parameters.
-    for (index, input) in inputs.iter().enumerate() {
-        check_cancelled()?;
-        // The library scans session directories for .mp4 clips.
-        let segment = temps.0.join(format!("segment-{index}.tmp"));
-        run(
-            &segment,
-            ffmpeg_segment_args(input, &segment, encoder, backend),
-        )?;
-        let start_us = frame_boundary_us(encoded_frames);
-        encoded_frames += compilation_frames(input.duration_s);
-        let duration_us = frame_boundary_us(encoded_frames) - start_us;
-        tracing::info!(
-            event = "group_compilation_progress",
-            encoder,
-            phase = "normalize",
-            completed_steps = index + 1,
-            total_steps,
-            encoded_frames
-        );
-        segments.push((segment, duration_us));
-    }
+
+    let mut encode = |encoder: &str, backend| -> Result<Vec<JoinedVideo>, String> {
+        let mut copied = plan.copied.clone();
+        let mut segments: Vec<Option<JoinedVideo>> = inputs.iter().map(|_| None).collect();
+        loop {
+            for (index, input) in inputs.iter().enumerate() {
+                if copied[index] || segments[index].is_some() {
+                    continue;
+                }
+                check_cancelled()?;
+                let encode_s: f64 = (index..inputs.len())
+                    .filter(|&index| !copied[index] && segments[index].is_none())
+                    .map(|index| inputs[index].duration_s)
+                    .sum();
+                let total = done + encode_s * ENCODE_WORK + join_s;
+                let start = done / total;
+                done += input.duration_s * ENCODE_WORK;
+                // The library scans session directories for .mp4 clips.
+                let pass = CompilationPass {
+                    output: temps.0.join(format!("segment-{index}.tmp")),
+                    log: temps.0.join(format!("segment-{index}.progress")),
+                    seconds: input.duration_s,
+                    start,
+                    end: done / total,
+                };
+                run(
+                    &pass,
+                    ffmpeg_segment_args(input, &plan, &pass.output, encoder, backend),
+                )?;
+                check_cancelled()?;
+                let stream = inspect(&pass.output)?;
+                tracing::info!(event = "group_compilation_encoded", encoder, clip = index);
+                segments[index] = Some(JoinedVideo { path: pass.output, stream });
+            }
+            let stream = |index: usize| match &segments[index] {
+                Some(segment) => Some(&segment.stream),
+                None => inputs[index].video.as_ref(),
+            };
+            let key = |index| stream(index).and_then(|stream| stream.join_key.as_ref());
+            let first = key(0);
+            if first.is_some() && (1..inputs.len()).all(|index| key(index) == first) {
+                return Ok(segments
+                    .into_iter()
+                    .zip(inputs)
+                    .map(|(segment, input)| segment.unwrap_or_else(|| original_video(input)))
+                    .collect());
+            }
+            if !copied.contains(&true) {
+                return Err(format!("{encoder} changed its stream settings between clips"));
+            }
+            // This encoder can't continue the copied stream, so every clip has
+            // to go through it.
+            tracing::info!(event = "group_compilation_copy_rejected", encoder);
+            copied.fill(false);
+        }
+    };
+    let videos = if plan.copied.iter().all(|copied| *copied) {
+        inputs.iter().map(original_video).collect()
+    } else {
+        let mut result =
+            Err("no usable FFmpeg H.264 encoder is available for folder export".to_string());
+        for (encoder, backend) in encoders() {
+            result = encode(&encoder, backend);
+            match &result {
+                Err(error)
+                    if !job.is_cancelled()
+                        && !error
+                            .starts_with(clipline_capture::app_control::BLOCKED_MESSAGE_PREFIX) => {}
+                _ => break,
+            }
+        }
+        result?
+    };
 
     check_cancelled()?;
+    let lengths = clip_lengths(inputs);
     let list = temps.0.join("segments.txt");
-    std::fs::write(&list, concat_list(&segments)?)
+    std::fs::write(&list, concat_list(&videos, &lengths)?)
         .map_err(|error| format!("write compilation concat list: {error}"))?;
-    check_cancelled()?;
-    let result = run(target, ffmpeg_concat_args(&list, target)).and_then(|()| check_cancelled());
+    let filters = temps.0.join("audio.txt");
+    std::fs::write(&filters, audio_filters(inputs, &lengths))
+        .map_err(|error| format!("write compilation audio filters: {error}"))?;
+    let pass = CompilationPass {
+        output: target.to_path_buf(),
+        log: temps.0.join("join.progress"),
+        seconds: join_s,
+        start: done / (done + join_s),
+        end: 1.0,
+    };
+    let result = run(&pass, ffmpeg_join_args(inputs, &videos, &list, &filters, target))
+        .and_then(|()| check_cancelled());
     if result.is_err() {
         let _ = std::fs::remove_file(target);
-    } else {
-        tracing::info!(
-            event = "group_compilation_progress",
-            encoder,
-            phase = "concat",
-            completed_steps = total_steps,
-            total_steps,
-            encoded_frames
-        );
     }
     result
 }
 
-fn concat_list(segments: &[(impl AsRef<Path>, u64)]) -> Result<String, String> {
+fn original_video(input: &CompilationInput) -> JoinedVideo {
+    JoinedVideo {
+        path: input.path.clone(),
+        stream: input.video.clone().expect("copied clips were inspected"),
+    }
+}
+
+fn concat_list(videos: &[JoinedVideo], lengths: &[u64]) -> Result<String, String> {
     use std::fmt::Write as _;
 
+    let micros = |samples: u64| samples * 1_000_000 / u64::from(AUDIO_SAMPLE_RATE);
     let mut list = "ffconcat version 1.0\n".to_string();
-    for (segment, duration_us) in segments {
-        let path = segment.as_ref();
-        let segment = path
+    let mut position = 0;
+    for (video, length) in videos.iter().zip(lengths) {
+        let path = video.path.as_path();
+        let file = path
             .to_str()
-            .filter(|segment| path.is_absolute() && !segment.contains(['\r', '\n', '\0']))
+            .filter(|file| path.is_absolute() && !file.contains(['\r', '\n', '\0']))
             .ok_or("invalid compilation segment path")?;
         // An explicit protocol bypasses URL resolution against the playlist path,
         // where a '#' in the media directory would be parsed as a fragment.
         // FFmpeg reads backslashes literally inside single quotes. Escape a
         // quote by closing the quoted span, escaping it, and reopening.
         list.push_str("file 'file:");
-        list.push_str(&segment.replace('\'', "'\\''"));
-        // Round cumulative frame boundaries so the concat demuxer's
-        // microsecond durations never drift across a long list.
-        writeln!(list, "'\nduration {duration_us}us").expect("write to string");
+        list.push_str(&file.replace('\'', "'\\''"));
+        // Round positions, not durations, so a long list never drifts.
+        let start_us = micros(position);
+        position += length;
+        writeln!(list, "'\nduration {}us", micros(position) - start_us).expect("write to string");
     }
     Ok(list)
 }
 
+/// The H.264 video of one clip that can't be copied, in the export's size.
 fn ffmpeg_segment_args(
     input: &CompilationInput,
+    plan: &VideoPlan,
     target: &Path,
     encoder: &str,
     backend: EncoderBackend,
 ) -> Vec<String> {
-    let frames = compilation_frames(input.duration_s);
-    let samples = frames * (AUDIO_SAMPLE_RATE / VIDEO_FPS);
-    // Shift the first packet's DTS to zero and keep only full Opus packets
-    // within the video duration, so adjacent segments cannot overlap.
-    let samples = (samples / OPUS_PACKET_SAMPLES) * OPUS_PACKET_SAMPLES - OPUS_PRIMING_SAMPLES;
-    let mut filters = vec![format!(
-        "[0:v:0]scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:out_color_matrix=bt709:out_range=tv,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={VIDEO_FPS},format=nv12,tpad=stop_mode=clone:stop={frames},trim=end_frame={frames},setpts=PTS-STARTPTS[v]"
-    )];
-    let resample =
-        "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo";
-    let audio = match input.audio_track_indices.as_slice() {
-        [] => "anullsrc=channel_layout=stereo:sample_rate=48000,".to_string(),
-        [track] => format!("[0:a:{track}]{resample},"),
-        tracks => {
-            let mut mix_inputs = String::new();
-            for (index, track) in tracks.iter().enumerate() {
-                filters.push(format!("[0:a:{track}]{resample}[mix{index}]"));
-                mix_inputs.push_str(&format!("[mix{index}]"));
-            }
-            format!(
-                "{mix_inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=1,",
-                tracks.len()
-            )
-        }
-    };
-    filters.push(format!(
-        "{audio}apad=whole_len={samples},atrim=end_sample={samples},asetpts=(N+{OPUS_PRIMING_SAMPLES})/SR/TB[a]"
-    ));
-    let mut args = vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "error".into(),
-        "-nostdin".into(),
-        "-y".into(),
-        "-i".into(),
+    let VideoPlan { width, height, .. } = plan;
+    // Frames keep their own times. The first one also covers any time before it.
+    let filters = format!(
+        "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:out_color_matrix=bt709:out_range=tv,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=nv12,trim=end={:.6},setpts=if(eq(N\\,0)\\,0\\,PTS)",
+        input.duration_s
+    );
+    let fps = input.video.as_ref().map_or(60.0, |video| video.samples as f64 / input.duration_s);
+    let gop = clipline_capture::full_session_gop_frames(fps.round().clamp(1.0, 240.0) as u32);
+    let mut args: Vec<String> = [
+        "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    args.extend([
         input.path.display().to_string(),
-        "-filter_complex".into(),
-        filters.join(";"),
         "-map".into(),
-        "[v]".into(),
-        "-map".into(),
-        "[a]".into(),
+        "0:v:0".into(),
+        "-vf".into(),
+        filters,
         "-map_metadata".into(),
         "-1".into(),
         "-map_chapters".into(),
         "-1".into(),
+        "-fps_mode".into(),
+        "passthrough".into(),
+        "-enc_time_base".into(),
+        format!("1:{VIDEO_TIMESCALE}"),
         "-c:v".into(),
         encoder.to_string(),
-    ];
-    args.extend(clipline_capture::ffmpeg_encoder::backend_rate_control(
+    ]);
+    args.extend(clipline_capture::ffmpeg_encoder::backend_average_rate_control(
         backend,
-        SHARE_H264_BITRATE_BPS,
-        SHARE_H264_BUFSIZE_BITS,
+        segment_bitrate_bps(input, *width, *height),
     ));
     // Media Foundation uses the numeric AVCodec profile ID.
     let high_profile = if backend == EncoderBackend::MfSoftware {
@@ -602,72 +745,114 @@ fn ffmpeg_segment_args(
         high_profile.into(),
         "-pix_fmt".into(),
         "nv12".into(),
-        "-bf".into(),
-        "0".into(),
-        "-flags:v".into(),
-        "-global_header".into(),
-        "-bsf:v".into(),
-        "extract_extradata=remove=1".into(),
-        "-color_primaries".into(),
-        "bt709".into(),
-        "-color_trc".into(),
-        "bt709".into(),
-        "-colorspace".into(),
-        "bt709".into(),
-        "-color_range".into(),
-        "tv".into(),
-        "-video_track_timescale".into(),
-        "48000".into(),
-        "-movie_timescale".into(),
-        "48000".into(),
-        "-c:a".into(),
-        "libopus".into(),
-        "-b:a".into(),
-        "192k".into(),
-        "-application".into(),
-        "lowdelay".into(),
-        "-frame_duration".into(),
-        "5".into(),
-        "-ac".into(),
-        "2".into(),
-        "-ar".into(),
-        "48000".into(),
-        "-f".into(),
-        "mp4".into(),
-        target.display().to_string(),
+        "-g".into(),
+        gop.to_string(),
     ]);
+    args.extend(
+        [
+            "-bf", "0", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+            "-color_range", "tv", "-video_track_timescale", VIDEO_TIMESCALE, "-f", "mp4",
+        ]
+        .map(str::to_string),
+    );
+    args.push(target.display().to_string());
     args
 }
 
-fn ffmpeg_concat_args(list: &Path, target: &Path) -> Vec<String> {
-    vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "error".into(),
-        "-nostdin".into(),
-        "-y".into(),
-        "-f".into(),
-        "concat".into(),
-        "-safe".into(),
-        "0".into(),
-        "-protocol_whitelist".into(),
-        "file".into(),
-        "-i".into(),
-        list.display().to_string(),
-        "-c".into(),
-        "copy".into(),
-        "-tag:v".into(),
-        "avc1".into(),
-        "-video_track_timescale".into(),
-        "48000".into(),
-        "-movie_timescale".into(),
-        "48000".into(),
-        "-movflags".into(),
-        "+faststart".into(),
-        "-f".into(),
-        "mp4".into(),
-        target.display().to_string(),
+/// One continuous audio stream with each clip's selection, cut or padded to
+/// exactly the clip's length. FFmpeg input 0 is the joined video, followed by
+/// every clip that has audio selected.
+fn audio_filters(inputs: &[CompilationInput], lengths: &[u64]) -> String {
+    use std::fmt::Write as _;
+
+    let resample =
+        "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo";
+    let mut filters = String::new();
+    let mut source = 0;
+    for (clip, (input, samples)) in inputs.iter().zip(lengths).enumerate() {
+        if !input.audio_track_indices.is_empty() {
+            source += 1;
+        }
+        match input.audio_track_indices.as_slice() {
+            [] => filters.push_str("anullsrc=channel_layout=stereo:sample_rate=48000,"),
+            [track] => write!(filters, "[{source}:a:{track}]{resample},").expect("write to string"),
+            tracks => {
+                let mut mix_inputs = String::new();
+                for (index, track) in tracks.iter().enumerate() {
+                    let label = format!("[mix{clip}_{index}]");
+                    writeln!(filters, "[{source}:a:{track}]{resample}{label};")
+                        .expect("write to string");
+                    mix_inputs.push_str(&label);
+                }
+                write!(
+                    filters,
+                    "{mix_inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=1,",
+                    tracks.len()
+                )
+                .expect("write to string");
+            }
+        }
+        writeln!(filters, "apad=whole_len={samples},atrim=end_sample={samples}[clip{clip}];")
+            .expect("write to string");
+    }
+    for clip in 0..inputs.len() {
+        write!(filters, "[clip{clip}]").expect("write to string");
+    }
+    // The encoder's priming comes first, and its first packet has to be at
+    // zero. Dropping as much audio keeps the rest in sync.
+    write!(
+        filters,
+        "concat=n={}:v=0:a=1,atrim=start_sample={OPUS_PRIMING_SAMPLES},asetpts=(N+{OPUS_PRIMING_SAMPLES})/SR/TB[a]",
+        inputs.len()
+    )
+    .expect("write to string");
+    filters
+}
+
+/// Join the clips' video without re-encoding it, and encode their audio.
+fn ffmpeg_join_args(
+    inputs: &[CompilationInput],
+    videos: &[JoinedVideo],
+    list: &Path,
+    filters: &Path,
+    target: &Path,
+) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0",
+        "-protocol_whitelist", "file", "-i",
     ]
+    .map(str::to_string)
+    .to_vec();
+    args.push(list.display().to_string());
+    for input in inputs.iter().filter(|input| !input.audio_track_indices.is_empty()) {
+        args.extend(["-i".into(), input.path.display().to_string()]);
+    }
+    // A file, because 64 clips can exceed the Windows command line limit.
+    args.extend(["-/filter_complex".into(), filters.display().to_string()]);
+    args.extend(
+        [
+            "-map", "0:v:0", "-map", "[a]", "-map_metadata", "-1", "-map_chapters", "-1", "-c:v",
+            "copy",
+        ]
+        .map(str::to_string),
+    );
+    let mut levels = videos.iter().map(|video| video.stream.h264_level);
+    if let Some(Some(first)) = levels.next() {
+        args.extend(["-tag:v".into(), "avc1".into()]);
+        let highest = levels.clone().flatten().fold(first, u8::max);
+        if levels.any(|level| level != Some(first)) {
+            args.extend(["-bsf:v".into(), format!("h264_metadata=level={highest}")]);
+        }
+    }
+    args.extend(
+        [
+            "-video_track_timescale", VIDEO_TIMESCALE, "-movie_timescale", "48000", "-c:a",
+            "libopus", "-b:a", OPUS_BITRATE, "-movflags", "+faststart", "-f", "mp4",
+        ]
+        .map(str::to_string),
+    );
+    args.push(target.display().to_string());
+    args
 }
 
 #[cfg(test)]
@@ -677,6 +862,7 @@ impl CompilationInput {
             path: PathBuf::from(path),
             audio_track_indices: (0..audio_tracks as u32).collect(),
             duration_s,
+            video: None,
         }
     }
 }
@@ -720,152 +906,259 @@ mod tests {
                 .is_err()
         );
     }
-    #[test]
-    fn slice3_compilation_command_normalizes_only_one_member() {
-        let args = ffmpeg_segment_args(
-            &CompilationInput::test("with.mp4", 2, 2.5),
-            Path::new("out.mp4"),
-            "h264_mf",
-            EncoderBackend::MfSoftware,
-        );
-        let joined = args.join(" ");
+    fn h264(width: u16, height: u16, encoder: u8) -> MediaVideoStream {
+        MediaVideoStream {
+            codec: MediaVideoCodec::H264,
+            width,
+            height,
+            samples: 60,
+            bytes: 250_000,
+            end_s: 1.0,
+            h264_level: Some(32),
+            join_key: Some(VideoJoinKey::H264 { sps: vec![vec![100]], pps: vec![vec![encoder]] }),
+        }
+    }
 
-        assert_eq!(args.iter().filter(|arg| *arg == "-i").count(), 1);
-        assert!(joined.contains("scale=1920:1080:force_original_aspect_ratio=decrease"));
-        assert!(
-            joined.contains("fps=60,format=nv12,tpad=stop_mode=clone:stop=150,trim=end_frame=150")
-        );
-        assert!(joined.contains("[0:a:0]aresample=48000"));
-        assert!(joined.contains("[0:a:1]aresample=48000"));
-        assert!(joined.contains("amix=inputs=2:duration=longest:dropout_transition=0:normalize=1"));
-        assert!(joined
-            .contains("apad=whole_len=119880,atrim=end_sample=119880,asetpts=(N+120)/SR/TB[a]"));
-        assert!(joined.contains("-c:v h264_mf"));
-        assert!(joined.contains("-profile:v 100 -pix_fmt nv12 -bf 0"));
-        assert!(joined.contains("-bsf:v extract_extradata=remove=1"));
-        assert!(joined.contains(
-            "-c:a libopus -b:a 192k -application lowdelay -frame_duration 5 -ac 2 -ar 48000"
-        ));
-        assert!(joined.ends_with("out.mp4"));
+    fn av1(width: u16, height: u16, encoder: u8) -> MediaVideoStream {
+        MediaVideoStream {
+            codec: MediaVideoCodec::Av1,
+            h264_level: None,
+            join_key: Some(VideoJoinKey::Av1 { sequence_header_obu: vec![encoder] }),
+            ..h264(width, height, 0)
+        }
+    }
 
-        let silent = ffmpeg_segment_args(
-            &CompilationInput::test("silent.mp4", 0, 1.25),
-            Path::new("out.mp4"),
-            "h264_mf",
-            EncoderBackend::MfSoftware,
-        );
-        assert_eq!(silent.iter().filter(|arg| *arg == "-i").count(), 1);
-        assert!(silent
-            .iter()
-            .any(|arg| arg.contains("anullsrc=channel_layout=stereo:sample_rate=48000")));
+    fn clip(path: &str, duration_s: f64, video: MediaVideoStream) -> CompilationInput {
+        CompilationInput { video: Some(video), ..CompilationInput::test(path, 1, duration_s) }
     }
 
     #[test]
-    fn slice3_compilation_stages_clean_up_after_success_error_and_cancellation() {
-        let inputs = [
-            CompilationInput::test("first.mp4", 0, 1.0),
-            CompilationInput::test("second.mp4", 0, 2.0),
+    fn matching_clips_keep_their_video_and_mixed_ones_follow_the_longest_format() {
+        let plan = |clips: &[(f64, MediaVideoStream)]| {
+            let inputs: Vec<_> =
+                clips.iter().map(|(s, video)| clip("a.mp4", *s, video.clone())).collect();
+            let plan = plan_video(&inputs);
+            (plan.width, plan.height, plan.copied)
+        };
+        let hd = || h264(1280, 720, 1);
+        let hevc = || MediaVideoStream {
+            codec: MediaVideoCodec::Hevc,
+            join_key: None,
+            ..hd()
+        };
+
+        assert_eq!(plan(&[(1.0, hd()), (2.0, hd())]), (1280, 720, vec![true, true]));
+        assert_eq!(
+            plan(&[(1.0, hd()), (9.0, h264(1280, 720, 2)), (1.0, hd())]),
+            (1280, 720, vec![false, true, false]),
+            "the same size from another encoder needs its own decoder settings"
+        );
+        assert_eq!(
+            plan(&[(5.0, h264(1920, 1080, 1)), (3.0, hd()), (4.0, hd())]),
+            (1280, 720, vec![false, true, true]),
+            "the size with the most footage wins"
+        );
+        assert_eq!(
+            plan(&[(9.0, h264(640, 360, 1)), (1.0, h264(1920, 1080, 1))]),
+            (640, 360, vec![true, false])
+        );
+        assert_eq!(plan(&[(1.0, hevc()), (1.0, hevc())]), (1280, 720, vec![false, false]));
+
+        assert_eq!(
+            plan(&[(1.0, av1(5120, 1440, 1)), (1.0, av1(5120, 1440, 1))]),
+            (5120, 1440, vec![true, true]),
+            "AV1 plays in the app, so matching clips stay AV1"
+        );
+        assert_eq!(
+            plan(&[(9.0, av1(1280, 720, 1)), (1.0, hd())]),
+            (1280, 720, vec![false, true]),
+            "a mixed export is H.264"
+        );
+        assert_eq!(
+            plan(&[(1.0, av1(5120, 1440, 1)), (1.0, av1(5120, 1440, 2))]),
+            (4096, 1152, vec![false, false]),
+            "too wide for H.264 encoders"
+        );
+    }
+
+    #[test]
+    fn re_encoded_clips_stay_close_to_their_source_bitrate() {
+        let rate = |video: MediaVideoStream, width, height| {
+            segment_bitrate_bps(&clip("a.mp4", 1.0, video), width, height)
+        };
+        // The source is 2 Mbit/s.
+        assert_eq!(rate(h264(1280, 720, 1), 1280, 720), 2_500_000);
+        assert_eq!(rate(av1(1280, 720, 1), 1280, 720), 4_000_000);
+        assert_eq!(rate(h264(2560, 1440, 1), 1280, 720), 1_000_000, "fewer pixels");
+        assert_eq!(rate(h264(640, 360, 1), 1280, 720), 2_500_000, "no more detail to keep");
+    }
+
+    #[test]
+    fn compilation_passes_keep_a_joinable_stream_and_clean_up() {
+        struct Case {
+            name: &'static str,
+            /// The stream each encoder writes, in the order they are tried.
+            encoders: &'static [u8],
+            fail: &'static [&'static str],
+            cancel_at: Option<&'static str>,
+            passes: &'static [&'static str],
+            works: bool,
+        }
+        let case = |name, encoders, passes| Case {
+            name,
+            encoders,
+            fail: &[],
+            cancel_at: None,
+            passes,
+            works: true,
+        };
+        let cases = [
+            case("encoder continues the copied stream", &[1], &["1:segment-1", "join"]),
+            case(
+                "encoder can't continue it",
+                &[7],
+                &["7:segment-1", "7:segment-0", "7:segment-2", "join"],
+            ),
+            Case {
+                fail: &["7:segment-0"],
+                ..case(
+                    "next encoder starts over",
+                    &[7, 1],
+                    &["7:segment-1", "7:segment-0", "1:segment-1", "join"],
+                )
+            },
+            Case {
+                fail: &["1:segment-1"],
+                works: false,
+                ..case("no encoder works", &[1], &["1:segment-1"])
+            },
+            Case { works: false, ..case("no encoder exists", &[], &[]) },
+            Case {
+                fail: &["join"],
+                works: false,
+                ..case("join fails", &[1], &["1:segment-1", "join"])
+            },
+            Case {
+                cancel_at: Some("7:segment-1"),
+                works: false,
+                ..case("cancelled while encoding", &[7, 1], &["7:segment-1"])
+            },
+            Case {
+                cancel_at: Some("join"),
+                works: false,
+                ..case("cancelled while joining", &[1], &["1:segment-1", "join"])
+            },
         ];
-        for (fail_at, cancel_after, expected_calls) in [
-            (None, None, 3),
-            (Some(2), None, 2),
-            (Some(3), None, 3),
-            (None, Some(1), 1),
-            (None, Some(2), 2),
-            (None, Some(3), 3),
-        ] {
+        for case in cases {
             let dir = clipline_test_utils::TestDir::new("clipline-groups", "staged-compilation");
+            let source = |name: &str| dir.path().join(name).display().to_string();
+            let inputs = [
+                clip(&source("a.mp4"), 2.0, h264(1280, 720, 1)),
+                clip(&source("b.mp4"), 1.0, h264(1280, 720, 9)),
+                clip(&source("c.mp4"), 2.0, h264(1280, 720, 1)),
+            ];
             let output = dir.path().join("output.tmp");
             let state = GroupCompilationState::default();
             let job = state.begin();
-            let mut calls = 0;
+            let mut passes = Vec::new();
+            let mut end = 0.0;
             let result = run_compilation_passes(
                 &inputs,
                 &output,
                 &job,
-                "h264_mf",
-                EncoderBackend::MfSoftware,
-                |target, args| {
-                    calls += 1;
-                    let input = args.iter().position(|arg| arg == "-i").unwrap();
-                    if calls <= inputs.len() {
-                        assert_eq!(args[input + 1], inputs[calls - 1].path.to_str().unwrap());
-                        assert_ne!(target, output);
+                || {
+                    let named = |id: &u8| (id.to_string(), EncoderBackend::MfSoftware);
+                    case.encoders.iter().map(named).collect()
+                },
+                |segment| Ok(h264(1280, 720, std::fs::read(segment).unwrap()[0])),
+                |pass, args| {
+                    let name = if pass.output == output {
+                        "join".to_string()
                     } else {
-                        let list = Path::new(&args[input + 1]);
-                        assert_eq!(target, output);
-                        assert_eq!(
-                            &args[input - 6..input],
-                            ["-f", "concat", "-safe", "0", "-protocol_whitelist", "file"]
-                        );
-                        assert!(args.windows(2).any(|pair| pair == ["-c", "copy"]));
-                        let contents = std::fs::read_to_string(list).unwrap();
-                        assert_eq!(
-                            contents,
-                            concat_list(&[
-                                (list.with_file_name("segment-0.tmp"), 1_000_000),
-                                (list.with_file_name("segment-1.tmp"), 2_000_000),
-                            ])
-                            .unwrap()
-                        );
-                        for segment in ["segment-0.tmp", "segment-1.tmp"] {
-                            assert!(list.with_file_name(segment).exists());
-                        }
-                        assert!(list_clips_from_dir(dir.path().to_path_buf())
-                            .unwrap()
-                            .clips
-                            .is_empty());
-                    }
-                    std::fs::write(target, b"fixture").unwrap();
-                    if cancel_after == Some(calls) {
+                        let encoder = args.iter().position(|arg| arg == "-c:v").unwrap() + 1;
+                        let segment = pass.output.file_stem().unwrap().to_str().unwrap();
+                        format!("{}:{segment}", args[encoder])
+                    };
+                    assert!(pass.start < pass.end && pass.end <= 1.0, "{}", case.name);
+                    let id = name.split(':').next().unwrap().parse().unwrap_or(0);
+                    std::fs::write(&pass.output, [id]).unwrap();
+                    end = pass.end;
+                    if case.cancel_at == Some(name.as_str()) {
                         state.cancel();
                     }
-                    if fail_at == Some(calls) {
-                        return Err("FFmpeg failure".into());
-                    }
-                    Ok(())
+                    let failed = case.fail.contains(&name.as_str());
+                    passes.push(name);
+                    if failed { Err("FFmpeg failure".into()) } else { Ok(()) }
                 },
             );
-            assert_eq!(calls, expected_calls);
-            let success = fail_at.is_none() && cancel_after.is_none();
-            assert_eq!(result.is_ok(), success);
-            assert_eq!(output.exists(), success);
+            assert_eq!(passes, case.passes, "{}", case.name);
+            assert_eq!(result.is_ok(), case.works, "{}: {result:?}", case.name);
+            assert_eq!(output.exists(), case.works, "{}", case.name);
             assert_eq!(
                 std::fs::read_dir(dir.path()).unwrap().count(),
-                usize::from(success)
+                usize::from(case.works),
+                "{} left files behind",
+                case.name
             );
+            if case.works {
+                assert_eq!(end, 1.0, "{}", case.name);
+            }
         }
     }
 
     #[test]
-    fn compilation_concat_list_quotes_absolute_file_urls() {
+    fn compilation_concat_list_quotes_paths_and_does_not_drift() {
+        let videos = |paths: &[&str]| -> Vec<_> {
+            paths
+                .iter()
+                .map(|path| JoinedVideo { path: path.into(), stream: h264(1280, 720, 1) })
+                .collect()
+        };
         assert_eq!(
-            concat_list(&[
-                (r"D:\clips #1 test's\segment-0.tmp", 16_667),
-                (r"\\server\share\segment-1.tmp", 16_666),
-            ])
+            concat_list(
+                &videos(&[r"D:\clips #1 test's\a.mp4", r"\\server\share\b.mp4", r"D:\c.mp4"]),
+                &[1, 1, 1],
+            )
             .unwrap(),
-            "ffconcat version 1.0\nfile 'file:D:\\clips #1 test'\\''s\\segment-0.tmp'\nduration 16667us\nfile 'file:\\\\server\\share\\segment-1.tmp'\nduration 16666us\n"
+            "ffconcat version 1.0\nfile 'file:D:\\clips #1 test'\\''s\\a.mp4'\nduration 20us\nfile 'file:\\\\server\\share\\b.mp4'\nduration 21us\nfile 'file:D:\\c.mp4'\nduration 21us\n"
         );
         for invalid in ["D:\\a\nb", "D:\\a\rb", "D:\\a\0b", "segment-0.tmp"] {
-            assert!(concat_list(&[(invalid, 1_000_000)]).is_err());
+            assert!(concat_list(&videos(&[invalid]), &[48_000]).is_err());
         }
+
+        let inputs = vec![CompilationInput::test("a.mp4", 1, 1.00001); 64];
+        assert_eq!(clip_lengths(&inputs).iter().sum::<u64>(), 3_072_031);
     }
 
     #[test]
-    fn compilation_concat_handles_hash_in_media_directory_with_ffmpeg() {
+    fn audio_filters_follow_each_clips_selection() {
+        let select = |tracks: &[u32]| CompilationInput {
+            audio_track_indices: tracks.to_vec(),
+            ..CompilationInput::test("a.mp4", 0, 1.0)
+        };
+        let filters = audio_filters(&[select(&[1]), select(&[]), select(&[0, 2])], &[10, 20, 30]);
+
+        // A muted clip isn't an FFmpeg input, so the third clip is input 2.
+        assert!(filters.contains("[1:a:1]aresample"));
+        assert!(!filters.contains("[1:a:0]"));
+        assert!(filters.contains("anullsrc=channel_layout=stereo:sample_rate=48000,apad=whole_len=20,atrim=end_sample=20[clip1];"));
+        assert!(filters.contains("[2:a:0]aresample") && filters.contains("[2:a:2]aresample"));
+        assert!(!filters.contains("[3:a"));
+        assert!(filters.contains("[mix2_0][mix2_1]amix=inputs=2"));
+        assert!(filters.contains("[clip0][clip1][clip2]concat=n=3:v=0:a=1,"));
+    }
+
+    #[test]
+    fn compilation_joins_clips_from_a_folder_with_a_hash_with_ffmpeg() {
         if std::env::var_os("CI").is_some() {
-            eprintln!("skipping real FFmpeg concat test under CI");
+            eprintln!("skipping real FFmpeg join test under CI");
             return;
         }
         let Some(ffmpeg) = clipline_capture::ffmpeg::locate() else {
-            eprintln!("skipping real FFmpeg concat test because FFmpeg is unavailable");
+            eprintln!("skipping real FFmpeg join test because FFmpeg is unavailable");
             return;
         };
-        eprintln!("running real concat with {}", ffmpeg.display());
-
         let dir = clipline_test_utils::TestDir::new("clipline-groups", "clips #1 test's");
-        let source = dir.path().join("source.mp4");
         let output = dir.path().join("output.tmp");
         let state = GroupCompilationState::default();
         let job = state.begin();
@@ -875,41 +1168,41 @@ mod tests {
                 target,
                 Duration::from_secs(30),
                 [()],
-                "real FFmpeg concat test",
+                "real FFmpeg join test",
                 || job.is_cancelled(),
                 |()| args.clone(),
             )
         };
-        let mut fixture_args = [
-            "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "0.1",
-            "-c:a", "aac",
-        ]
-        .map(str::to_string)
-        .to_vec();
-        fixture_args.push(source.display().to_string());
-        run(&source, fixture_args).unwrap();
-
-        let input = CompilationInput::test(source.to_str().unwrap(), 1, 0.1);
-        let inputs = [input.clone(), input];
+        let fixture = |name: &str, size: &str| {
+            let path = dir.path().join(name);
+            let mut args: Vec<String> = [
+                "-loglevel", "error", "-f", "lavfi", "-i", &format!("testsrc=s={size}:r=30"),
+                "-f", "lavfi", "-i", "sine=r=48000", "-t", "1", "-c:v", "h264_mf",
+                "-hw_encoding", "0", "-b:v", "1M", "-pix_fmt", "nv12", "-bf", "0", "-c:a",
+                "libopus",
+            ]
+            .map(str::to_string)
+            .to_vec();
+            args.push(path.display().to_string());
+            run(&path, args).unwrap();
+            compilation_input(&GroupMember::test(path.to_str().unwrap(), 0)).unwrap()
+        };
+        let inputs = [fixture("a.mp4", "320x240"), fixture("b.mp4", "320x240"), fixture("c.mp4", "640x360")];
         run_compilation_passes(
             &inputs,
             &output,
             &job,
-            "h264_mf",
-            EncoderBackend::MfSoftware,
-            |target, args| {
-                if target == output {
-                    run(target, args)
-                } else {
-                    std::fs::copy(&source, target)
-                        .map(|_| ())
-                        .map_err(|error| error.to_string())
-                }
-            },
+            || vec![("h264_mf".into(), EncoderBackend::MfSoftware)],
+            |segment| clipline_mp4::media_video_stream_file(segment).map_err(|e| e.to_string()),
+            |pass, args| run(&pass.output, args),
         )
         .unwrap();
+
+        let video = clipline_mp4::media_video_stream_file(&output).unwrap();
+        assert_eq!((video.width, video.height, video.samples), (320, 240, 90));
+        let expected: f64 = inputs.iter().map(|input| input.duration_s).sum();
         let duration = clipline_mp4::movie_duration_s_file(&output).unwrap().unwrap();
-        assert!((0.19..0.25).contains(&duration), "duration: {duration}");
+        assert!((duration - expected).abs() < 0.05, "{duration} instead of {expected}");
     }
 
     #[test]
@@ -937,34 +1230,6 @@ mod tests {
             std::fs::read_to_string(temps.0.join(marker)).unwrap(),
             live_owner
         );
-    }
-
-    #[test]
-    fn compilation_duration_rounding_does_not_accumulate_at_segment_boundaries() {
-        assert_eq!(compilation_frames(0.7), 42);
-        assert_eq!(compilation_frames(0.701), 43);
-        assert_eq!(
-            (1..=64)
-                .map(|index| frame_boundary_us(index * 43) - frame_boundary_us((index - 1) * 43))
-                .sum::<u64>(),
-            45_866_667
-        );
-    }
-
-    #[test]
-    fn ffmpeg_segment_args_honor_a_nonzero_selected_audio_track() {
-        let mut input = CompilationInput::test("selected.mp4", 2, 2.5);
-        input.audio_track_indices = vec![1];
-        let args = ffmpeg_segment_args(
-            &input,
-            Path::new("out.mp4"),
-            "h264_mf",
-            EncoderBackend::MfSoftware,
-        )
-        .join(" ");
-
-        assert!(args.contains("[0:a:1]aresample=48000"));
-        assert!(!args.contains("[0:a:0]aresample=48000"));
     }
 
     #[test]

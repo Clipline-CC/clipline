@@ -17,7 +17,7 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - Groups are folders now. They can be empty, renamed, pinned above the Library and favorited. Clips move in by drag and drop, and a folder opens in place of the Library view. Plan: `docs/superpowers/plans/2027-01-01-folders.md`.
 - Old groups need no migration. Membership is still `group` in each clip's `.clipline.json`. The folder's own settings are in `.clipline-folders.json` in the media root.
 - A favorite folder protects its clips from auto-delete. Other folders don't.
-- **Export as group** creates an ordinary clip. The old group videos were hidden and deleted whenever the group changed. They show up in the Library now and stay there.
+- **Export as group** creates an ordinary clip. The old group videos were hidden and deleted whenever the group changed. They show up in the Library now and stay there. Clips with matching video are joined without re-encoding, so 26 minutes take about 12 seconds. The rules for mixed folders are in `ddoc.md`.
 - The playlist player, its rail and **Add to group** in Trim are gone.
 - UI rules are in `ui/folder-core.js`, and the DOM side is in `ui/library-folders.js`.
 

@@ -145,6 +145,29 @@ pub(super) fn bounded_vbr(max_bitrate_bps: u32) -> Vec<String> {
     ]
 }
 
+/// Per-backend VBR around an average bitrate, for re-encoding finished H.264
+/// video close to the size of its source. Peaks may reach twice the average.
+pub fn backend_average_rate_control(backend: EncoderBackend, bitrate_bps: u32) -> Vec<String> {
+    let average = bitrate_bps.to_string();
+    let peak = (u64::from(bitrate_bps) * 2).to_string();
+    let bufsize = (u64::from(bitrate_bps) * 4).to_string();
+    let (mode, tuning): (&[&str], &[&str]) = match backend {
+        EncoderBackend::Nvenc => (&["-rc", "vbr"], &["-preset", "p4", "-tune", "hq"]),
+        EncoderBackend::Amf => (&["-rc", "vbr_peak"], &[]),
+        EncoderBackend::QuickSync => (&[], &["-low_power", "0"]),
+        // SVT accepts a VBR target but rejects -maxrate/-bufsize.
+        EncoderBackend::SvtAv1 => {
+            return ["-b:v", &average, "-preset", "8"].map(str::to_string).to_vec()
+        }
+        EncoderBackend::MfSoftware => (&["-hw_encoding", "0", "-rate_control", "pc_vbr"], &[]),
+    };
+    [mode, &["-b:v", &average, "-maxrate", &peak, "-bufsize", &bufsize], tuning]
+        .concat()
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
 fn backend_variable_rate_control(
     backend: EncoderBackend,
     codec: Codec,

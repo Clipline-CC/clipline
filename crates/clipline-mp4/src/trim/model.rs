@@ -49,6 +49,35 @@ pub enum MediaVideoCodec {
     Av1,
 }
 
+/// Streams with equal keys can follow each other in one track, described by the
+/// codec configuration of any of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VideoJoinKey {
+    H264 {
+        /// What each SPS says about decoding, without level and display information.
+        sps: Vec<Vec<u32>>,
+        pps: Vec<Vec<u8>>,
+    },
+    Av1 {
+        sequence_header_obu: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MediaVideoStream {
+    pub codec: MediaVideoCodec,
+    pub width: u16,
+    pub height: u16,
+    pub samples: usize,
+    pub bytes: u64,
+    /// When the last sample ends on the movie timeline.
+    pub end_s: f64,
+    /// The highest `level_idc` of an H.264 stream.
+    pub h264_level: Option<u8>,
+    /// `None` if the samples can't be joined to other files without re-encoding.
+    pub join_key: Option<VideoJoinKey>,
+}
+
 pub(crate) struct ParsedMovie {
     pub(crate) tracks: Vec<ParsedTrack>,
 }

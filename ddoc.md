@@ -313,12 +313,22 @@ Riot's Vanguard FAQ confirms in-game/LCU APIs "should continue to function" and 
   Deleting a folder asks whether to keep its clips. Auto-delete treats clips in folders like any
   other, unless the folder is a favorite. If the folder file can't be read, it skips every clip that
   is in a folder.
-- **Export as group** joins up to 64 clips of a folder, in order, into one 1080p60 H.264/Opus clip.
+- **Export as group** joins up to 64 clips of a folder, in order, into one clip that matches them.
   Earlier exports in the folder are left out. The result is an ordinary Library clip that later
   folder changes never touch. Each clip contributes its saved audio selection, and an explicit mute
-  becomes aligned silence. Video and audio are padded or trimmed to the same endpoint per clip, and
-  audio timestamps are rebuilt from the sample count. An FFmpeg command line that would exceed the
-  Windows limit is rejected before it starts.
+  becomes aligned silence.
+  - **Video** is copied without re-encoding when every clip can share one decoder configuration:
+    the same codec (H.264 or AV1), frame size and decoding settings. H.264 level and display
+    information may differ. Every frame keeps its own time, so the frame rate follows the clips.
+  - **Mixed folders** become H.264 in the frame size that covers the most playing time. The H.264
+    format with the most playing time at that size is copied. Other clips are re-encoded to 8-bit
+    BT.709 at 1.25 times their own video bitrate (2 times for HEVC and AV1, always 1 to 50 Mbit/s),
+    scaled to fit the frame, with black bars if the shape differs. If the encoder's stream can't
+    follow the copied one, every clip is re-encoded. HEVC is always re-encoded, because WebView2 may
+    not play it.
+  - **Audio** is always encoded again, as one continuous 160 kbit/s Opus track. Each clip's audio is
+    cut or padded to the clip's length in samples, so joins have no gaps and sync never drifts.
+  - An FFmpeg command line that would exceed the Windows limit is rejected before it starts.
 - **Export:** MP4 (H.264 for compatibility, AV1/HEVC for size), plus **GIF/WebM** for sharing.
 - A successful trim export adds the result to the local library immediately and exposes an **Open clip** action beside the success status, avoiding a back-to-library search. The review stage supports standard fullscreen playback through its transport control or `F`; `Esc` returns from fullscreen before the existing close-clip shortcut applies.
 - **Preview decodes natively** (FFmpeg + D3D11VA hardware decode), presenting frames to the UI as shared textures — WebView2's `<video>` cannot be assumed to play AV1/HEVC (§4), and frame-accurate scrubbing of high-bitrate streams needs our own decode loop regardless.
