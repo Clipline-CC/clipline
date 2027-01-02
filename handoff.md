@@ -64,6 +64,13 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - Standalone bundles WebView2 159.0.4402.78, due for review January 31, 2027. The dev build on that runtime played a 20-second H.264/Opus clip to its end, with 5 of 1,287 frames dropped, and the codec probe found H.264 and AV1 but not HEVC. Playback was not checked in the packaged standalone app.
 - The `rustsec` check failed on #649 because of RUSTSEC-2026-0740, RUSTSEC-2026-0741 and RUSTSEC-2026-0752 in `zbus` 5.19.1 and `zvariant` 5.15.1. It isn't a required check, and no Clipline build contains either package. `zbus` 5.19.3 and `zvariant` 5.15.2 fix them.
 
+## Checkpoint (2027-01-02) Log plugins for Unreal Engine games
+
+- `"line_format": "unreal"` compares `line_prefixes` with what follows the UTC time and frame in Unreal logs. The plugin gets the whole line, so it can use the time.
+- `state_prefixes` finds the newest line of each kind anywhere in the last 64 MiB and sends them once as `state_lines`. That's how a plugin knows a match is running when Clipline starts late. `plugin_connectors/log_state.rs` searches backwards, and the tail continues right after it.
+- The state is skipped if the log is older than the running game. That run may have crashed in a match.
+- Both are part of the approved permissions. Older Clipline versions reject a manifest that uses them, so those plugins need `min_clipline_version`.
+
 ## Checkpoint (2027-01-01) Folders replace Groups
 
 - Groups are folders now. They can be empty, renamed, pinned above the Library and favorited. Clips move in by drag and drop, and a folder opens in place of the Library view. Plan: `docs/superpowers/plans/2027-01-01-folders.md`.

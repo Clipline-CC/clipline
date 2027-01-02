@@ -121,6 +121,11 @@ Discovery supports `local_appdata`, `appdata`, `documents`, and `steam_library` 
 
 The reader starts at EOF by default. Use `backscan_bytes` to include up to 64 KiB of prior data, beginning with a complete line. Clipline rejects UTF-16 or binary logs with a diagnostic in the Log Source tab. Supply one to sixteen literal `line_prefixes`. Clipline drops nonmatching lines and redacts common credentials and labeled PUUIDs or subjects before passing matching lines to `step()`. Each `LogFileTailEvent` is `{ lines: string[] }`, capped at 256 lines and 64 KiB of serialized JSON, at up to 10 Hz. When buffered lines are dropped, the next surviving batch has `meta.telemetry_dropped` set.
 
+Two optional fields need a Clipline version that knows them, so set `min_clipline_version` too:
+
+- `"line_format": "unreal"` is for Unreal Engine logs, where each line starts with a UTC time and a frame number. Prefixes are compared with what follows. Lines without them still match from their start. Your plugin gets the whole line, so it can use the time for markers.
+- `state_prefixes` is for starting in the middle of a match. Clipline searches back through up to 64 MiB of the log and sends the newest line for each prefix as `state_lines` in the first event, in file order and with empty `lines`. Each has to start with one of the `line_prefixes`. Clipline skips them if the log is older than the running game, and skips lines over 4 KiB.
+
 Clipline owns both Settings tabs and renders optional `setup_hint` as plain text. Keep those reserved tab IDs out of the manifest's `presentation.settings_tabs`.
 
 ### Save watermarks

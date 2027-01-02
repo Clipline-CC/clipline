@@ -84,6 +84,10 @@ function devTelemetryDetails(snapshot) {
       );
       const prefixes = (spec.line_prefixes || []).map(prefix => JSON.stringify(prefix)).join(", ");
       details = `Local Log File Tail (prefixes [${prefixes}], locations ${locations.join(", ") || "manual browse"})`;
+      if (spec.line_format === "unreal") details += ", after Unreal timestamps";
+      if (spec.state_prefixes?.length) {
+        details += `, newest line with each of [${spec.state_prefixes.map(prefix => JSON.stringify(prefix)).join(", ")}] from up to 64 MiB back`;
+      }
       if (spec.backscan_bytes > 0) details += `, backscan up to ${spec.backscan_bytes} bytes`;
       break;
     }

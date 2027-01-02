@@ -2,15 +2,16 @@ use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use clipline_plugin_protocol::CanonicalLogFileTail;
+use clipline_plugin_protocol::{CanonicalLogFileTail, LogLineFormat};
 use clipline_storage::is_link_or_reparse_point;
 use same_file::Handle;
 
-use super::{log_discovery, redact};
+use super::{log_discovery, log_state, redact};
 
 const MAX_BACKSCAN: u64 = 64 * 1024;
-const MAX_BATCH_BYTES: usize = 64 * 1024;
+pub(super) const MAX_BATCH_BYTES: usize = 64 * 1024;
 const MAX_BATCH_LINES: usize = 256;
 const MAX_READ_PER_POLL: u64 = 1024 * 1024;
 const EMPTY_EVENT: &str = r#"{"lines":[]}"#;
@@ -109,7 +110,29 @@ impl TailReader {
         })
     }
 
-    fn drain(&mut self, prefixes: &[String], batch: &mut Batch) -> io::Result<bool> {
+    /// Reads the state before the tail, and moves the tail to the start of a
+    /// line so that no line falls in between.
+    fn read_state(
+        &mut self,
+        spec: &CanonicalLogFileTail,
+        game_started: Option<SystemTime>,
+        batch: &mut Batch,
+    ) -> io::Result<()> {
+        let file = self.identity.as_file_mut();
+        let metadata = file.metadata()?;
+        // An earlier run of the game left this log, and may have crashed in a
+        // match. Only what's added from now on counts.
+        if game_started.is_some_and(|started| metadata.modified().is_ok_and(|at| at < started)) {
+            return self.seek(metadata.len());
+        }
+        let state = log_state::read(file, self.offset, spec)?;
+        for line in state.lines {
+            batch.push(&line);
+        }
+        self.seek(state.end)
+    }
+
+    fn drain(&mut self, spec: &CanonicalLogFileTail, batch: &mut Batch) -> io::Result<bool> {
         let len = self.identity.as_file().metadata()?.len();
         if len < self.offset || !self.checkpoint_matches()? {
             self.seek(0)?;
@@ -142,7 +165,7 @@ impl TailReader {
             self.checkpoint.clear();
             self.checkpoint
                 .extend_from_slice(&bytes[n.saturating_sub(32)..]);
-            self.feed(bytes, prefixes, batch);
+            self.feed(bytes, spec, batch);
         }
         Ok(self.identity.as_file().metadata()?.len() <= self.offset)
     }
@@ -173,7 +196,7 @@ impl TailReader {
         }
     }
 
-    fn feed(&mut self, bytes: &[u8], prefixes: &[String], batch: &mut Batch) {
+    fn feed(&mut self, bytes: &[u8], spec: &CanonicalLogFileTail, batch: &mut Batch) {
         for part in bytes.split_inclusive(|byte| *byte == b'\n') {
             let ending = part.ends_with(b"\n");
             if !self.discard_line {
@@ -187,7 +210,7 @@ impl TailReader {
             }
             if ending {
                 if !self.discard_line {
-                    self.push_line(prefixes, batch);
+                    self.push_line(spec, batch);
                 }
                 self.discard_line = false;
                 self.pending.clear();
@@ -195,13 +218,13 @@ impl TailReader {
         }
     }
 
-    fn push_line(&self, prefixes: &[String], batch: &mut Batch) {
-        let bytes = self.pending.strip_suffix(b"\n").unwrap_or(&self.pending);
-        let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
-        let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-        if prefixes
+    fn push_line(&self, spec: &CanonicalLogFileTail, batch: &mut Batch) {
+        let bytes = trim_line(&self.pending);
+        let entry = log_entry(bytes, spec.line_format);
+        if spec
+            .line_prefixes
             .iter()
-            .any(|prefix| bytes.starts_with(prefix.as_bytes()))
+            .any(|prefix| entry.starts_with(prefix.as_bytes()))
         {
             match std::str::from_utf8(bytes) {
                 Ok(line) => batch.push(&redact::redact(line)),
@@ -209,6 +232,30 @@ impl TailReader {
             }
         }
     }
+}
+
+pub(super) fn trim_line(line: &[u8]) -> &[u8] {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(line)
+}
+
+/// The part of a line that prefixes are compared with.
+pub(super) fn log_entry(line: &[u8], format: LogLineFormat) -> &[u8] {
+    const TIME: &[u8] = b"[0000.00.00-00.00.00:000][";
+    if format == LogLineFormat::Plain || line.len() <= TIME.len() {
+        return line;
+    }
+    let (time, rest) = line.split_at(TIME.len());
+    let is_time = time.iter().zip(TIME).all(|(byte, pattern)| match pattern {
+        b'0' => byte.is_ascii_digit(),
+        _ => byte == pattern,
+    });
+    let Some(end) = rest.iter().take(4).position(|&byte| byte == b']') else {
+        return line;
+    };
+    let is_frame = rest[..end].iter().all(|byte| byte.is_ascii_digit() || *byte == b' ');
+    if is_time && is_frame { &rest[end + 1..] } else { line }
 }
 
 fn unsupported_encoding() -> io::Error {
@@ -309,10 +356,16 @@ pub(super) struct TailPoller {
     globs: Vec<String>,
     reader: Option<TailReader>,
     initial: bool,
+    game_started: Option<SystemTime>,
+    state: Batch,
 }
 
 impl TailPoller {
-    pub(super) fn new(path: PathBuf, spec: CanonicalLogFileTail) -> Self {
+    pub(super) fn new(
+        path: PathBuf,
+        spec: CanonicalLogFileTail,
+        game_started: Option<SystemTime>,
+    ) -> Self {
         let directory = log_discovery::verified_path(&path)
             .ok()
             .map(|meta| meta.is_dir());
@@ -328,7 +381,16 @@ impl TailPoller {
             globs,
             reader: None,
             initial: true,
+            game_started,
+            state: Batch::default(),
         }
+    }
+
+    /// The newest lines with a state prefix from before the tail, once.
+    pub(super) fn take_state(&mut self) -> Option<(String, bool)> {
+        let (event, dropped) = self.state.take()?;
+        let lines = event.strip_prefix(r#"{"lines":"#).expect("a batch starts with its lines");
+        Some((format!(r#"{{"lines":[],"state_lines":{lines}"#), dropped))
     }
 
     pub(super) fn poll(&mut self, batch: &mut Batch) -> io::Result<bool> {
@@ -344,7 +406,10 @@ impl TailPoller {
         };
         let next = selected.and_then(|path| path.map(|path| open_verified(&path)).transpose());
         let backscan = self.initial.then_some(self.spec.backscan_bytes);
-        self.initial = false;
+        // A log that appears later is new from its first line. One that is there
+        // but can't be opened yet is still the first.
+        self.initial &= !matches!(&next, Ok(None))
+            && !matches!(&next, Err(error) if error.kind() == io::ErrorKind::NotFound);
         let replacement = match next {
             Ok(Some(identity))
                 if self
@@ -370,7 +435,7 @@ impl TailPoller {
                 // The share-delete handle can still contain final lines from
                 // the former file after the game has renamed it.
                 if !reader
-                    .drain(&self.spec.line_prefixes, batch)
+                    .drain(&self.spec, batch)
                     .unwrap_or_else(|_| {
                         batch.dropped = true;
                         true
@@ -379,12 +444,19 @@ impl TailPoller {
                     return Ok(false);
                 }
             }
-            self.reader = Some(TailReader::new(identity, backscan)?);
+            let mut reader = TailReader::new(identity, backscan).inspect_err(|error| {
+                self.initial &= error.kind() != io::ErrorKind::InvalidData;
+            })?;
+            if backscan.is_some() && !self.spec.state_prefixes.is_empty() {
+                reader.read_state(&self.spec, self.game_started, &mut self.state)?;
+            }
+            self.reader = Some(reader);
+            self.initial = false;
         }
         self.reader
             .as_mut()
             .expect("a verified log reader is open")
-            .drain(&self.spec.line_prefixes, batch)
+            .drain(&self.spec, batch)
     }
 }
 
