@@ -313,10 +313,15 @@ fn delete_folder_file(root: &Path, name: &str) -> Result<FolderInfo, String> {
 pub(super) fn restore_folder_unlocked(root: &Path, folder: &FolderInfo) -> Result<(), String> {
     recover_group_order_transaction_unlocked(root)?;
     let mut store = FolderStore::load(root)?;
-    if store.position(&folder.name).is_some() {
-        return Ok(());
+    match store.position(&folder.name) {
+        None => store.folders.push(folder.clone()),
+        // The name was reused, so the clips come back into that folder. They
+        // must not lose their protection there.
+        Some(index) if folder.favorite && !store.folders[index].favorite => {
+            store.folders[index].favorite = true;
+        }
+        Some(_) => return Ok(()),
     }
-    store.folders.push(folder.clone());
     store.save(root)
 }
 

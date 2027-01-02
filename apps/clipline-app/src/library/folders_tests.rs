@@ -324,6 +324,12 @@ fn undo_restores_a_deleted_folder_with_its_flags() {
         restore_folder_unlocked(dir.path(), &deleted).unwrap();
         assert_eq!(scan(&dir).folders, std::slice::from_ref(&favorite));
     }
+
+    // A new folder took the name: it keeps its pin, and the clips their protection.
+    delete_folder_file(dir.path(), "Best").unwrap();
+    let reused = create_folder_file(dir.path(), "BEST").unwrap();
+    restore_folder_unlocked(dir.path(), &deleted).unwrap();
+    assert_eq!(scan(&dir).folders, [FolderInfo { favorite: true, ..reused }]);
 }
 
 #[test]
