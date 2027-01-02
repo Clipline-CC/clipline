@@ -259,7 +259,11 @@ impl TelemetryManifestSpec {
                 if states.len() > 8
                     || states.len() != state_prefixes.len()
                     || !states.iter().all(|state| {
-                        is_line_prefix(state) && prefixes.iter().any(|prefix| state.starts_with(prefix))
+                        // One `*` stands for any text in between.
+                        let start = state.split('*').next().unwrap_or_default();
+                        is_line_prefix(state)
+                            && state.matches('*').count() <= 1
+                            && prefixes.iter().any(|prefix| start.starts_with(prefix))
                     })
                 {
                     return Err("log_file_tail allows at most 8 unique state_prefixes, and each has to start with one of the line_prefixes".into());
