@@ -22,17 +22,30 @@ pub use runtime_use::{VerifiedChild, publish_when_idle};
 use crate::app_control::AppControlBlock;
 use crate::probe::{Codec, EncoderApi, EncoderBackend, EncoderCapability};
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Stop Windows from flashing a console window for each `ffmpeg` child we
 /// spawn (startup probing alone launches ~11 of them). No-op off Windows.
 #[cfg(windows)]
 pub fn suppress_console(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
 pub fn suppress_console(_cmd: &mut Command) {}
+
+/// Like [`suppress_console`], and lets everything else on the PC go first.
+#[cfg(windows)]
+pub fn run_in_background(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+}
+
+#[cfg(not(windows))]
+pub fn run_in_background(_cmd: &mut Command) {}
 
 /// The FFmpeg encoder names Clipline targets, mapped to (backend, codec).
 /// Software AV1 is SVT-AV1 (LGPL-clean); no GPL x264/x265, no software HEVC.
