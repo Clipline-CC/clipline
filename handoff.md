@@ -12,6 +12,14 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2027-01-02) Nightly 1.1.13 published
+
+- [Nightly 1.1.13](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 06:30 UTC. It replaces Library groups with folders and makes their exports much faster (#648), fixes League combos in cloud uploads and after replay renames (#647), and adds the license files (#642). Stable remains at 1.1.2.
+- At publication, `nightly-v1.1.13` and `nightly` both pointed to `7a4d0970cf74eba5ce08c7d8df898696345ec072` (#649).
+- [Run 53256320800](https://github.com/Clipline-CC/clipline/actions/runs/53256320800) passed on its first attempt, with signing approved under Dain's Nightly request. All three installation checks passed. A separate public download matched all ten GitHub SHA-256 digests, and `verify-release-update.ps1` validated each installer against its manifest and the embedded public key.
+- Standalone bundles WebView2 159.0.4402.78, due for review January 31, 2027. The dev build on that runtime played a 20-second H.264/Opus clip to its end, with 5 of 1,287 frames dropped, and the codec probe found H.264 and AV1 but not HEVC. Playback was not checked in the packaged standalone app.
+- The `rustsec` check failed on #649 because of RUSTSEC-2026-0740, RUSTSEC-2026-0741 and RUSTSEC-2026-0752 in `zbus` 5.19.1 and `zvariant` 5.15.1. It isn't a required check, and no Clipline build contains either package. `zbus` 5.19.3 and `zvariant` 5.15.2 fix them.
+
 ## Checkpoint (2027-01-01) Folders replace Groups
 
 - Groups are folders now. They can be empty, renamed, pinned above the Library and favorited. Clips move in by drag and drop, and a folder opens in place of the Library view. Plan: `docs/superpowers/plans/2027-01-01-folders.md`.
