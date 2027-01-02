@@ -139,9 +139,24 @@ fn cached_half_of_pair_is_not_decoded_twice() {
     let (cache, calls) = (AnalysisCache::default(), AtomicU64::new(0));
     let scan = Scan::new(&clip, &[], Profile::default());
     let pair = [scan.section(31), scan.section(32)];
-    cache.resolve(&clip, &pair[1..], Profile::default(), |_| { calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis { calibrated: true, casts: vec![] }]) }).unwrap();
-    let res = cache.resolve(&clip, &pair, Profile::default(), |m| { assert_eq!(m.len(), 1); calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis::default()]) }).unwrap();
+    cache.resolve(&clip, &pair[1..], Profile::default(), true, |_| { calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis { calibrated: true, casts: vec![] }]) }).unwrap();
+    let res = cache.resolve(&clip, &pair, Profile::default(), true, |m| { assert_eq!(m.len(), 1); calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis::default()]) }).unwrap();
     assert!(!res[0].calibrated && res[1].calibrated && calls.load(Ordering::SeqCst) == 2);
+}
+
+#[test]
+fn review_does_not_wait_for_a_background_stretch() {
+    let dir = TestDir::new("combo", "casts");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let (cache, scan) = (AnalysisCache::default(), Scan::new(&clip, &[], Profile::default()));
+    let stretch = [scan.section(0), scan.section(1)];
+    let one = |_: &[Section<'_>]| Ok(vec![Analysis::default()]);
+    cache.resolve(&clip, &stretch, Profile::default(), true, |_| {
+        // Would deadlock if the stretch held block 0.
+        cache.resolve(&clip, &stretch[..1], Profile::default(), false, one).unwrap();
+        Ok(vec![Analysis::default(); 2])
+    }).unwrap();
 }
 
 #[test]

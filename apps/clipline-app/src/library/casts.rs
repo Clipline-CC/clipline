@@ -260,11 +260,14 @@ impl AnalysisCache {
         Some(r)
     }
 
-    fn resolve(&self, path: &Path, sections: &[Section<'_>], profile: Profile, decode: impl FnOnce(&[Section<'_>]) -> Result<Vec<Analysis>, String>) -> Result<Vec<Analysis>, String> {
+    /// Requests from Review for the same block wait for each other. They don't wait for a
+    /// background stretch, which takes much longer than the one block they need.
+    fn resolve(&self, path: &Path, sections: &[Section<'_>], profile: Profile, background: bool, decode: impl FnOnce(&[Section<'_>]) -> Result<Vec<Analysis>, String>) -> Result<Vec<Analysis>, String> {
         let hit = |s: &Section<'_>, v: &VideoStamp| self.lookup(path, s.block, s.inputs, profile, v);
         if let Some(all) = stamp(path).and_then(|v| sections.iter().map(|s| hit(s, &v)).collect::<Option<Vec<_>>>()) { return Ok(all); }
         let mut lanes: Vec<_> = sections.iter().map(|s| s.block as usize % self.decoders.len()).collect();
         lanes.sort_unstable(); lanes.dedup();
+        if background { lanes.clear(); }
         let _permits: Vec<_> = lanes.into_iter().map(|l| self.decoders[l].lock().unwrap_or_else(|e| e.into_inner())).collect();
         let Some(video) = stamp(path) else { return decode(sections) };
         let mut results: Vec<_> = sections.iter().map(|s| hit(s, &video)).collect();
@@ -312,7 +315,7 @@ impl<'a> Scan<'a> {
     fn group(&self, blocks: &[u32], stop: Option<&AtomicBool>) -> Result<Vec<Analysis>, String> {
         let sections: Vec<_> = blocks.iter().map(|&block| self.section(block)).collect();
         static CACHE: OnceLock<AnalysisCache> = OnceLock::new();
-        CACHE.get_or_init(Default::default).resolve(self.clip, &sections, self.profile, |missing| {
+        CACHE.get_or_init(Default::default).resolve(self.clip, &sections, self.profile, stop.is_some(), |missing| {
             static FG: [Mutex<()>; 2] = [Mutex::new(()), Mutex::new(())];
             static NEVER: AtomicBool = AtomicBool::new(false);
             let _fg = stop.is_none().then(|| FG[missing[0].block as usize % 2].lock().unwrap_or_else(|e| e.into_inner()));
@@ -348,6 +351,8 @@ fn decode_sections(ffmpeg: &Path, clip: &Path, sections: &[Section<'_>], profile
         Window { section, start: ((local - seek) * FPS as f64) as usize }
     }).collect();
     let windows = &windows[..];
+    // Blocks missing in between are cached, but FFmpeg still has to read them.
+    let blocks = u64::from(sections[sections.len() - 1].block - sections[0].block + 1);
     let frames = windows.iter().map(|w| w.start + w.section.full).max().unwrap_or(0);
     let filter = format!("fps={FPS}:start_time=0,crop=trunc(ih*4/9)*2:trunc(ih/10)*2:(iw-ow)/2:ih-oh,scale=480:108:flags=area,format=rgb24");
     let mut cmd = Command::new(ffmpeg);
@@ -362,7 +367,7 @@ fn decode_sections(ffmpeg: &Path, clip: &Path, sections: &[Section<'_>], profile
         let reader = std::thread::Builder::new().name("clipline-hud".into())
             .spawn_scoped(s, || read_frames(stdout, windows, profile, &complete))
             .map_err(|e| { let _ = child.kill(); let _ = child.wait(); e.to_string() })?;
-        let status = crate::poster::wait_for_frame_extraction_until(&mut child, Duration::from_secs(30 * windows.len() as u64), || stop.load(Ordering::Relaxed) || complete.load(Ordering::Relaxed));
+        let status = crate::poster::wait_for_frame_extraction_until(&mut child, Duration::from_secs(30 * blocks), || stop.load(Ordering::Relaxed) || complete.load(Ordering::Relaxed));
         let result = reader.join().map_err(|_| "Combo analysis interrupted.")?;
         let status = status.map_err(|e| e.to_string())?;
         // Most blocks are decided before FFmpeg reaches the last frame it may need.
