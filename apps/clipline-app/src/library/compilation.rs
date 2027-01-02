@@ -792,8 +792,13 @@ fn audio_filters(inputs: &[CompilationInput], lengths: &[u64]) -> String {
                 .expect("write to string");
             }
         }
-        writeln!(filters, "apad=whole_len={samples},atrim=end_sample={samples}[clip{clip}];")
-            .expect("write to string");
+        // A trim can keep an audio track that has no packets left. Its padding
+        // has no timestamps, and concat fails on those.
+        writeln!(
+            filters,
+            "apad=whole_len={samples},atrim=end_sample={samples},asetpts=N/SR/TB[clip{clip}];"
+        )
+        .expect("write to string");
     }
     for clip in 0..inputs.len() {
         write!(filters, "[clip{clip}]").expect("write to string");
@@ -1148,62 +1153,130 @@ mod tests {
         // A muted clip isn't an FFmpeg input, so the third clip is input 2.
         assert!(filters.contains("[1:a:1]aresample"));
         assert!(!filters.contains("[1:a:0]"));
-        assert!(filters.contains("anullsrc=channel_layout=stereo:sample_rate=48000,apad=whole_len=20,atrim=end_sample=20[clip1];"));
+        for (clip, samples) in [10, 20, 30].into_iter().enumerate() {
+            assert!(filters.contains(&format!(
+                ",apad=whole_len={samples},atrim=end_sample={samples},asetpts=N/SR/TB[clip{clip}];"
+            )));
+        }
+        assert!(filters.contains("anullsrc=channel_layout=stereo:sample_rate=48000,apad=whole_len=20,"));
         assert!(filters.contains("[2:a:0]aresample") && filters.contains("[2:a:2]aresample"));
         assert!(!filters.contains("[3:a"));
         assert!(filters.contains("[mix2_0][mix2_1]amix=inputs=2"));
         assert!(filters.contains("[clip0][clip1][clip2]concat=n=3:v=0:a=1,"));
     }
 
-    #[test]
-    fn compilation_joins_clips_from_a_folder_with_a_hash_with_ffmpeg() {
+    fn real_ffmpeg() -> Option<PathBuf> {
         if std::env::var_os("CI").is_some() {
             eprintln!("skipping real FFmpeg join test under CI");
-            return;
+            return None;
         }
-        let Some(ffmpeg) = clipline_capture::ffmpeg::locate() else {
+        let ffmpeg = clipline_capture::ffmpeg::locate();
+        if ffmpeg.is_none() {
             eprintln!("skipping real FFmpeg join test because FFmpeg is unavailable");
-            return;
-        };
-        let dir = clipline_test_utils::TestDir::new("clipline-groups", "clips #1 test's");
-        let output = dir.path().join("output.tmp");
-        let state = GroupCompilationState::default();
-        let job = state.begin();
-        let run = |target: &Path, args: Vec<String>| {
-            run_ffmpeg_fallback(
-                &ffmpeg,
-                target,
-                Duration::from_secs(30),
-                [()],
-                "real FFmpeg join test",
-                || job.is_cancelled(),
-                |()| args.clone(),
-            )
-        };
-        let fixture = |name: &str, size: &str| {
-            let path = dir.path().join(name);
-            let mut args: Vec<String> = [
-                "-loglevel", "error", "-f", "lavfi", "-i", &format!("testsrc=s={size}:r=30"),
-                "-f", "lavfi", "-i", "sine=r=48000", "-t", "1", "-c:v", "h264_mf",
-                "-hw_encoding", "0", "-b:v", "1M", "-pix_fmt", "nv12", "-bf", "0", "-c:a",
-                "libopus",
-            ]
-            .map(str::to_string)
-            .to_vec();
-            args.push(path.display().to_string());
-            run(&path, args).unwrap();
-            compilation_input(&GroupMember::test(path.to_str().unwrap(), 0)).unwrap()
-        };
-        let inputs = [fixture("a.mp4", "320x240"), fixture("b.mp4", "320x240"), fixture("c.mp4", "640x360")];
+        }
+        ffmpeg
+    }
+
+    fn run_real_ffmpeg(ffmpeg: &Path, target: &Path, args: Vec<String>) -> Result<(), String> {
+        run_ffmpeg_fallback(
+            ffmpeg,
+            target,
+            Duration::from_secs(30),
+            [()],
+            "real FFmpeg join test",
+            || false,
+            |()| args.clone(),
+        )
+    }
+
+    fn real_clip(ffmpeg: &Path, path: &Path, size: &str, video_s: &str, audio_s: &str) {
+        let mut args: Vec<String> = [
+            "-loglevel", "error", "-t", video_s, "-f", "lavfi", "-i",
+            &format!("testsrc=s={size}:r=30"), "-t", audio_s, "-f", "lavfi", "-i",
+            "sine=r=48000", "-c:v", "h264_mf", "-hw_encoding", "0", "-b:v", "1M", "-pix_fmt",
+            "nv12", "-g", "15", "-bf", "0", "-c:a", "libopus",
+            // Clipline's trims need edit lists that start on a packet.
+            "-use_editlist", "0",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        args.push(path.display().to_string());
+        run_real_ffmpeg(ffmpeg, path, args).unwrap();
+    }
+
+    fn real_input(path: &Path) -> CompilationInput {
+        compilation_input(&GroupMember::test(path.to_str().unwrap(), 0)).unwrap()
+    }
+
+    fn join_with_real_ffmpeg(ffmpeg: &Path, inputs: &[CompilationInput], output: &Path) {
         run_compilation_passes(
-            &inputs,
-            &output,
-            &job,
+            inputs,
+            output,
+            &GroupCompilationState::default().begin(),
             || vec![("h264_mf".into(), EncoderBackend::MfSoftware)],
             |segment| clipline_mp4::media_video_stream_file(segment).map_err(|e| e.to_string()),
-            |pass, args| run(&pass.output, args),
+            |pass, args| run_real_ffmpeg(ffmpeg, &pass.output, args),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn compilation_joins_a_trim_with_an_empty_audio_track_with_ffmpeg() {
+        let Some(ffmpeg) = real_ffmpeg() else { return };
+        let dir = clipline_test_utils::TestDir::new("clipline-groups", "empty-audio-track");
+        let path = |name: &str| dir.path().join(name);
+        real_clip(&ffmpeg, &path("a.mp4"), "320x240", "1", "1");
+        real_clip(&ffmpeg, &path("source.mp4"), "320x240", "3", "0.3");
+        // The audio ends before the trim starts, which leaves a track without packets.
+        let trim = clipline_mp4::trim_keyframe_aligned_file(
+            &path("source.mp4"),
+            &path("trim.mp4"),
+            1.0,
+            3.0,
+        )
+        .unwrap();
+        assert!(trim.aligned_start_s > 0.4, "{trim:?}");
+        let first = real_input(&path("a.mp4"));
+        let silent = real_input(&path("trim.mp4"));
+        assert_eq!(silent.audio_track_indices, [0]);
+
+        let inputs = [first.clone(), silent, first];
+        let output = path("output.tmp");
+        join_with_real_ffmpeg(&ffmpeg, &inputs, &output);
+
+        let pcm = path("output.pcm");
+        let mut args: Vec<String> = ["-loglevel", "error", "-i"].map(str::to_string).to_vec();
+        args.push(output.display().to_string());
+        args.extend(["-map", "0:a", "-ac", "1", "-f", "f32le"].map(str::to_string));
+        args.push(pcm.display().to_string());
+        run_real_ffmpeg(&ffmpeg, &pcm, args).unwrap();
+        let pcm = std::fs::read(&pcm).unwrap();
+        let loud: Vec<bool> = pcm
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|sample| f32::from_le_bytes(*sample).abs() > 0.02)
+            .collect();
+        let lengths = clip_lengths(&inputs);
+        let gap = lengths[0] as usize..(lengths[0] + lengths[1]) as usize;
+        let margin = 480; // 10 ms
+        assert!(!loud[gap.start + 2 * margin..gap.end - margin].contains(&true));
+        assert!(loud[gap.start - 5 * margin..gap.start].contains(&true));
+        assert!(loud[gap.end..gap.end + 2 * margin].contains(&true), "the next clip starts on time");
+    }
+
+    #[test]
+    fn compilation_joins_clips_from_a_folder_with_a_hash_with_ffmpeg() {
+        let Some(ffmpeg) = real_ffmpeg() else { return };
+        let dir = clipline_test_utils::TestDir::new("clipline-groups", "clips #1 test's");
+        let output = dir.path().join("output.tmp");
+        let fixture = |name: &str, size: &str| {
+            let path = dir.path().join(name);
+            real_clip(&ffmpeg, &path, size, "1", "1");
+            real_input(&path)
+        };
+        let inputs = [fixture("a.mp4", "320x240"), fixture("b.mp4", "320x240"), fixture("c.mp4", "640x360")];
+        join_with_real_ffmpeg(&ffmpeg, &inputs, &output);
 
         let video = clipline_mp4::media_video_stream_file(&output).unwrap();
         assert_eq!((video.width, video.height, video.samples), (320, 240, 90));
