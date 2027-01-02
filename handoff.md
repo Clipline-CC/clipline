@@ -12,6 +12,13 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2027-01-02) Faster release workflow
+
+- Nightly and Stable share `_build-release.yml` (#653). A `validate` job checks the tag, version and WebView2 review first. Then the regular, standalone and Electron apps build side by side, each on its own clean GitHub runner. Review all three `clipline-<channel>-unsigned-*` artifacts and the notes before signing.
+- The two Tauri jobs compile against an empty plugin worker path. The real worker is built and verified in the Electron job.
+- Nightly packs the standalone installer with bzip2 (`tauri.bzip2.conf.json`). That took 132 s instead of 650 s and made it 463 MB instead of 367 MB. Stable keeps LZMA.
+- An unsigned [trial run](https://github.com/Clipline-CC/clipline/actions/runs/53264498052) built in 13.4 minutes instead of 22, on slower runners than 1.1.13 got. Signing and publishing weren't part of it.
+
 ## Checkpoint (2027-01-02) Nightly 1.1.13 published
 
 - [Nightly 1.1.13](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 06:30 UTC. It replaces Library groups with folders and makes their exports much faster (#648), fixes League combos in cloud uploads and after replay renames (#647), and adds the license files (#642). Stable remains at 1.1.2.
