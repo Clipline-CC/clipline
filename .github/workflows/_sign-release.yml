@@ -3,7 +3,10 @@ name: Bundle and sign Windows release
 on:
   workflow_call:
     inputs:
-      unsigned_id:
+      unsigned_ids:
+        required: true
+        type: string
+      notes_id:
         required: true
         type: string
       channel:
@@ -34,18 +37,31 @@ jobs:
           persist-credentials: false
 
       # An empty ID would make download-artifact fetch every artifact from the run.
-      - name: Require the build job's artifact ID
+      - name: Require the artifact IDs of all build jobs
         shell: pwsh
         env:
-          UNSIGNED_ID: ${{ inputs.unsigned_id }}
+          UNSIGNED_IDS: ${{ inputs.unsigned_ids }}
+          NOTES_ID: ${{ inputs.notes_id }}
         run: |
-          if ($env:UNSIGNED_ID -notmatch '^[1-9][0-9]*$') { throw 'Missing or invalid build artifact ID.' }
+          if ($env:UNSIGNED_IDS -notmatch '^[1-9][0-9]*(,[1-9][0-9]*){2}$' -or $env:NOTES_ID -notmatch '^[1-9][0-9]*$') {
+            throw 'Missing or invalid build artifact IDs.'
+          }
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ inputs.unsigned_id }}
+          artifact-ids: ${{ inputs.unsigned_ids }}
           merge-multiple: true
           path: unsigned
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ inputs.notes_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-notes
+
+      - name: Include release notes in unsigned inputs
+        shell: pwsh
+        run: Copy-Item -LiteralPath "$env:RUNNER_TEMP/release-notes/notes.md" -Destination unsigned/notes.md
 
       - name: Verify runtime inputs and install pinned Tauri CLI
         shell: pwsh

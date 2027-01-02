@@ -1,0 +1,179 @@
+name: Build unsigned release inputs
+
+on:
+  workflow_call:
+    inputs:
+      channel:
+        required: true
+        type: string
+    outputs:
+      artifact_ids:
+        value: ${{ jobs.regular.outputs.artifact_id }},${{ jobs.standalone.outputs.artifact_id }},${{ jobs.electron.outputs.artifact_id }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# These jobs supply binaries for public signing. Use clean GitHub VMs without
+# build outputs or dependencies restored from shared caches. They only share
+# the tagged commit, so they run side by side.
+jobs:
+  regular:
+    runs-on: windows-latest
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (stable toolchain)
+        with:
+          toolchain: stable
+
+      - name: Install pinned Tauri CLI
+        shell: pwsh
+        run: .\scripts\install-pinned-tauri-cli.ps1
+
+      # Compiling only needs the worker's path. The signing job bundles the real
+      # worker from the electron job.
+      - name: Reserve the plugin worker path
+        shell: pwsh
+        run: New-Item -Force -Path apps/clipline-app/bin/clipline-plugin-host-x86_64-pc-windows-msvc.exe | Out-Null
+
+      - name: Compile regular executable
+        working-directory: apps/clipline-app
+        env:
+          CLIPLINE_BUG_REPORT_ENDPOINT: https://support.dain.cafe/api/v1/reports
+          CLIPLINE_DEFAULT_UPDATE_CHANNEL: ${{ inputs.channel }}
+        run: cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.unsigned.conf.json
+
+      - name: Collect unsigned files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path unsigned | Out-Null
+          Copy-Item target/release/clipline-app.exe unsigned/regular.exe
+
+      - name: Upload unsigned files
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clipline-${{ inputs.channel }}-unsigned-regular-${{ github.sha }}-${{ github.run_attempt }}
+          path: unsigned/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  standalone:
+    runs-on: windows-latest
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (stable toolchain)
+        with:
+          toolchain: stable
+
+      - name: Install pinned Tauri CLI
+        shell: pwsh
+        run: .\scripts\install-pinned-tauri-cli.ps1
+
+      - name: Stage standalone runtimes
+        shell: pwsh
+        run: |
+          .\scripts\stage-webview2-runtime.ps1
+          $manifest = Get-Content apps/clipline-app/ffmpeg-runtime.json -Raw | ConvertFrom-Json
+          $inputRoot = Join-Path $env:RUNNER_TEMP 'clipline-ffmpeg-inputs'
+          New-Item -ItemType Directory -Path $inputRoot -Force | Out-Null
+          $archive = Join-Path $inputRoot $manifest.archive_name
+          Invoke-WebRequest -UseBasicParsing -Uri $manifest.archive_url -OutFile $archive
+          .\scripts\stage-ffmpeg-resource.ps1 -ArchivePath $archive
+          .\scripts\verify-ffmpeg-resource.ps1
+
+      - name: Reserve the plugin worker path
+        shell: pwsh
+        run: New-Item -Force -Path apps/clipline-app/bin/clipline-plugin-host-x86_64-pc-windows-msvc.exe | Out-Null
+
+      - name: Compile standalone executable
+        working-directory: apps/clipline-app
+        env:
+          CLIPLINE_BUG_REPORT_ENDPOINT: https://support.dain.cafe/api/v1/reports
+          CLIPLINE_DEFAULT_UPDATE_CHANNEL: ${{ inputs.channel }}
+        run: cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json --config tauri.unsigned.conf.json
+
+      - name: Collect unsigned files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path unsigned | Out-Null
+          Copy-Item target/release/clipline-app.exe unsigned/standalone.exe
+          Copy-Item apps/clipline-app/ffmpeg unsigned/ffmpeg -Recurse
+          # Re-check the original CAB hash in the protected job before extraction.
+          $wv2 = Get-Content apps/clipline-app/webview2-fixed-runtime.json -Raw | ConvertFrom-Json
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/clipline-webview2-inputs/$($wv2.archive_name)" -Destination unsigned/
+
+      - name: Upload unsigned files
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clipline-${{ inputs.channel }}-unsigned-standalone-${{ github.sha }}-${{ github.run_attempt }}
+          path: unsigned/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  electron:
+    runs-on: windows-latest
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (stable toolchain)
+        with:
+          toolchain: stable
+
+      - name: Stage plugin worker sidecar
+        shell: pwsh
+        run: |
+          .\scripts\stage-plugin-host.ps1
+          .\scripts\verify-plugin-host.ps1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Build Clipline Electron
+        shell: pwsh
+        env:
+          CLIPLINE_BUG_REPORT_ENDPOINT: https://support.dain.cafe/api/v1/reports
+          CLIPLINE_DEFAULT_UPDATE_CHANNEL: ${{ inputs.channel }}
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Electron dependency installation failed.' }
+          .\scripts\build-electron.ps1 -Release
+
+      - name: Collect unsigned files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path unsigned | Out-Null
+          $version = (Get-Content apps/clipline-app/tauri.conf.json -Raw | ConvertFrom-Json).version
+          Copy-Item -LiteralPath "dist/Clipline_${version}_x64-electron-setup.exe" -Destination unsigned/electron-setup.exe
+          Copy-Item apps/clipline-app/bin/clipline-plugin-host-x86_64-pc-windows-msvc.exe unsigned/worker.exe
+
+      - name: Upload unsigned files
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clipline-${{ inputs.channel }}-unsigned-electron-${{ github.sha }}-${{ github.run_attempt }}
+          path: unsigned/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
