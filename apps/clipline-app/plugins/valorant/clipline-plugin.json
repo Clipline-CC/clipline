@@ -23,7 +23,11 @@
       "LogAbilitySystem: Warning: InternalOnActiveGameplayEffectAdded "
     ],
     "state_prefixes": [
-      "LogGameFlowStateManager: [PlatformTime: ",
+      "LogGameFlowStateManager: [PlatformTime: *] Broadcasting state changed to ",
+      "LogGameFlowStateManager: [PlatformTime: *] Broadcasting state changed to InGame",
+      "LogGameFlowStateManager: [PlatformTime: *] Broadcasting state changed to MainMenu",
+      "LogGameFlowStateManager: [PlatformTime: *] Broadcasting state changed to TransitionToMainMenu",
+      "LogGameFlowStateManager: [PlatformTime: *] Broadcasting state changed to Pregame",
       "LogMapLoadModel: Update: ",
       "LogPlayerController: Warning: [",
       "LogShooterGameState: Warning: AShooterGameState::OnRoundEnded for round '"

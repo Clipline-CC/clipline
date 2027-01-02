@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use crate::plugin_connectors::log_tail::STATE_EVENT;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -63,6 +64,8 @@ pub(super) struct IngressQueue {
     pub(super) run_offset_s: f64,
     next_seq: u64,
     last_processed_seq: u64,
+    /// The plugin never got to read whether a match was already running.
+    state_lost: bool,
     in_flight: Option<(u64, f64)>,
     pub(super) queue: VecDeque<StampedObservation>,
     overflow_dropped: bool,
@@ -89,6 +92,7 @@ impl IngressQueue {
             run_offset_s: 0.0,
             next_seq: 1,
             last_processed_seq: 0,
+            state_lost: false,
             in_flight: None,
             queue: VecDeque::with_capacity(MAX_PLUGIN_INGRESS_QUEUE),
             overflow_dropped: false,
@@ -252,6 +256,10 @@ impl PluginIngressHandle {
         true
     }
 
+    pub(super) fn state_lost(&self) -> bool {
+        self.queue().state_lost
+    }
+
     pub(super) fn has_data(&self) -> bool {
         self.queue().next_seq > 1
     }
@@ -332,13 +340,18 @@ impl WorkerThread {
                     let mut result = step();
                     // Nothing later says that a match is already running, so a slow
                     // start of the worker mustn't cost the whole match.
-                    if obs.event_json.starts_with(crate::plugin_connectors::log_tail::STATE_EVENT) && matches!(result, Err((_, false))) {
+                    let is_state = obs.event_json.starts_with(STATE_EVENT);
+                    if is_state
+                        && matches!(result, Err((_, false)))
+                        && !worker_cancelled.load(Ordering::Acquire)
+                    {
                         result = step();
                     }
                     let (lock, cvar) = &*shared;
                     let mut guard = lock
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.state_lost |= is_state && result.is_err();
                     guard.completed_step = Some(CompletedStep {
                         observation: obs,
                         result,

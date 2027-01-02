@@ -169,15 +169,18 @@ function snapshot(state) {
 }
 
 // The newest line of each kind from before Clipline followed the log. They
-// only tell where the match stands.
+// only tell where the match stands. The manifest asks for the newest `InGame`
+// and the menu states by name: while reconnecting, the newest state is
+// `TransitionToInGame`, which doesn't tell.
 function catchUp(state, lines) {
   for (const line of lines) {
     const entry = parseLine(line);
     if (!entry) continue;
     if (entry.category === "GameFlowStateManager") {
+      const was_in_match = state.in_match;
       state = readState(state, entry.message);
       // The last round end can be from an earlier match.
-      if (state.in_match) Object.assign(state, { round: 1, round_live: false });
+      if (state.in_match && !was_in_match) Object.assign(state, { round: 1, round_live: false });
     } else if (entry.category === "MapLoadModel") {
       readMap(state, entry.message);
     } else if (entry.category === "PlayerController") {

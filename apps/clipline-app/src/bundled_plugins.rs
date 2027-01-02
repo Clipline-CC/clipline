@@ -273,4 +273,56 @@ mod tests {
         assert_eq!(labels(&data), [(30.0, "Round 1")]);
         assert_eq!(data.card.unwrap().title, "Haven");
     }
+
+    /// What the plugin makes of a log when Clipline starts after all of it.
+    fn joining(entries: &[String]) -> Valorant {
+        use crate::plugin_connectors::log_tail::TailPoller;
+        let dir = clipline_test_utils::TestDir::new("clipline-valorant", "state");
+        let path = dir.path().join("ShooterGame.log");
+        let log: String = entries.iter().map(|entry| logged(entry) + "\r\n").collect();
+        std::fs::write(&path, log).unwrap();
+        let telemetry = packages().remove(0).manifest.telemetry().unwrap();
+        let clipline_plugin_protocol::CanonicalTelemetry::LogFileTail(spec) = telemetry else {
+            panic!("VALORANT follows a log")
+        };
+        let mut poller = TailPoller::new(path, spec, None);
+        poller.poll(&mut Default::default()).unwrap();
+        let mut game = Valorant::new();
+        if let Some((event, _)) = poller.take_state() {
+            game.step(serde_json::from_str(&event).unwrap(), 1.0);
+        }
+        game
+    }
+
+    #[test]
+    fn valorant_finds_the_running_match_among_similar_lines() {
+        let time = "LogGameFlowStateManager: [PlatformTime: 9.1]";
+        let into_match = [
+            flow("MainMenu"),
+            flow("Pregame"),
+            flow("TransitionToInGame"),
+            loaded("Duality", "Bomb"),
+            flow("InGame"),
+            format!("{time} Transitioning from TransitionToInGame to InGame"),
+            format!("{time} Current state InGame entering from TransitionToInGame"),
+            "LogGameFlowStateManager: Reconcile called with the current state: InGame. No action taken.".into(),
+            JETT.into(),
+            round_end(3),
+        ];
+        let game = joining(&into_match);
+        assert_eq!(game.matches, ["start"]);
+        assert_eq!(labels(&game.lines(&[(30.0, LIVE)]).data()), [(30.0, "Round 5")]);
+
+        // Reconnecting to it.
+        let reconnecting = [&into_match[..], &[flow("TransitionToInGame")]].concat();
+        assert_eq!(joining(&reconnecting).matches, ["start"]);
+
+        // On the way into the next one.
+        for after in [
+            vec![flow("TransitionToMainMenu")],
+            vec![flow("TransitionToMainMenu"), flow("MainMenu"), flow("Pregame"), flow("TransitionToInGame")],
+        ] {
+            assert!(joining(&[&into_match[..], &after].concat()).matches.is_empty(), "{after:?}");
+        }
+    }
 }

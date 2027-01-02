@@ -503,6 +503,12 @@ impl PluginSessionController {
         drain_bounded(&self.boundary_rx, MAX_POLLER_DRAIN_PER_TICK)
     }
 
+    /// The plugin works, but never got to read whether a match was already
+    /// running when it started.
+    pub(crate) fn state_lost(&self) -> bool {
+        self.ingress.state_lost()
+    }
+
     /// Why the plugin can't report matches, if it has stopped for good.
     pub(crate) fn failure(&self) -> Option<String> {
         let status = self.status();

@@ -133,6 +133,14 @@ impl MatchRecording {
                 title: "Matches aren't being recorded in full",
                 message: format!("Replays of {game} still work. {reason}"),
             },
+            None if self.in_match != Some(true)
+                && plugin.is_some_and(PluginSessionController::state_lost) =>
+            {
+                Event::MatchRecordingProblem {
+                    title: "This match may not be recorded in full",
+                    message: format!("Clipline couldn't tell whether a {game} match is already running. Replays still work, and the next match is recorded."),
+                }
+            }
             None if self.since.elapsed() >= NO_DATA_AFTER
                 && plugin.is_some_and(|plugin| !plugin.has_data()) =>
             {

@@ -802,9 +802,10 @@ function createPlugin() {
 
 #[test]
 fn a_failed_step_is_repeated_only_for_the_state_a_plugin_starts_from() {
-    for (event, expected) in [
-        (r#"{"lines":[],"state_lines":[],"action":"open_round_and_k1"}"#, true),
-        (r#"{"lines":[],"action":"open_round_and_k1"}"#, false),
+    for (event, hanging_workers, expected) in [
+        (r#"{"lines":[],"state_lines":[],"action":"open_round_and_k1"}"#, 1, true),
+        (r#"{"lines":[],"state_lines":[],"action":"open_round_and_k1"}"#, 2, false),
+        (r#"{"lines":[],"action":"open_round_and_k1"}"#, 1, false),
     ] {
         let session_clock = PluginSessionClock::now();
         let mut workers = 0;
@@ -819,10 +820,10 @@ fn a_failed_step_is_repeated_only_for_the_state_a_plugin_starts_from() {
                     step_wall_timeout: Duration::from_millis(200),
                     ..SupervisorTimeouts::default()
                 },
-                // The first worker never answers.
+                // The first ones never answer.
                 custom_launcher: Some(Box::new(move |_| {
                     workers += 1;
-                    let answers = if workers == 1 { 0 } else { 9 };
+                    let answers = if workers <= hanging_workers { 0 } else { 9 };
                     Ok(spawn_gated_mock_worker(Arc::new((Mutex::new(answers), Condvar::new())), None))
                 })),
                 status_callback: None,
@@ -834,6 +835,8 @@ fn a_failed_step_is_repeated_only_for_the_state_a_plugin_starts_from() {
         let flush = controller.request_save_flush(0.0, 5.0, Duration::from_secs(5), false);
         let data = flush.rx.recv_timeout(Duration::from_secs(6)).unwrap();
         assert_eq!(data.is_some_and(|data| data.markers.len() == 1), expected, "{event}");
+        assert_eq!(controller.state_lost(), hanging_workers == 2);
+        assert!(controller.failure().is_none(), "it goes on with the next event");
         controller.shutdown();
     }
 }

@@ -21,7 +21,7 @@ const MAX_READ_PER_POLL: u64 = 1024 * 1024;
 const EMPTY_EVENT: &str = r#"{"lines":[],"state_lines":[]}"#;
 
 #[derive(Default)]
-pub(super) struct Batch {
+pub(crate) struct Batch {
     lines: VecDeque<String>,
     bytes: usize,
     pub(super) dropped: bool,
@@ -367,7 +367,7 @@ pub(super) fn unaliased_path(path: &Path) -> io::Result<PathBuf> {
     Ok(real)
 }
 
-pub(super) struct TailPoller {
+pub(crate) struct TailPoller {
     path: PathBuf,
     directory: Option<bool>,
     spec: CanonicalLogFileTail,
@@ -379,7 +379,7 @@ pub(super) struct TailPoller {
 }
 
 impl TailPoller {
-    pub(super) fn new(
+    pub(crate) fn new(
         path: PathBuf,
         spec: CanonicalLogFileTail,
         game_started: Option<SystemTime>,
@@ -405,13 +405,13 @@ impl TailPoller {
     }
 
     /// The newest lines with a state prefix from before the tail, once.
-    pub(super) fn take_state(&mut self) -> Option<(String, bool)> {
+    pub(crate) fn take_state(&mut self) -> Option<(String, bool)> {
         let (event, dropped) = self.state.take()?;
         let lines = event.strip_prefix(r#"{"lines":"#).expect("a batch starts with its lines");
         Some((format!("{STATE_EVENT}{lines}"), dropped))
     }
 
-    pub(super) fn poll(&mut self, batch: &mut Batch) -> io::Result<bool> {
+    pub(crate) fn poll(&mut self, batch: &mut Batch) -> io::Result<bool> {
         if self.directory.is_none() {
             self.directory = log_discovery::verified_path(&self.path)
                 .ok()
