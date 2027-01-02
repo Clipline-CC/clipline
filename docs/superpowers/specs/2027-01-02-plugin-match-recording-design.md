@@ -39,7 +39,7 @@ After an encoder stall or a resize, the recorder starts again on the same plugin
 
 ### 4. When a plugin can't tell
 
-A missing worker, a tripped breaker or three minutes without any data never starts a full recording. The replay buffer keeps running, and Clipline says once that matches aren't being recorded and why. A plugin that fails during a match leaves the recording running until the game closes, and Clipline says so.
+A missing worker, a tripped breaker or no data in the first three minutes never starts a full recording. The replay buffer keeps running, and Clipline says once that matches aren't being recorded and why. A plugin that fails during a match leaves the recording running until the game closes, and Clipline says so.
 
 ### 5. Permission
 

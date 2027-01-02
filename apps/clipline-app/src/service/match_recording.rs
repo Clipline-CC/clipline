@@ -13,9 +13,10 @@ const NO_DATA_AFTER: Duration = Duration::from_secs(180);
 /// won't report a running match again.
 pub(super) struct MatchRecording {
     enabled: bool,
-    in_match: bool,
-    /// The user stopped the recording of this match. Before the plugin has
-    /// reported any match, it's about the first one that turns up.
+    /// Unknown until the plugin has read the game's state.
+    in_match: Option<bool>,
+    /// The user stopped the recording of this match. While the state is
+    /// unknown, it's about a match that turns out to be running.
     declined: bool,
     /// What the user stopped is over, and the app doesn't know yet.
     released: bool,
@@ -31,7 +32,7 @@ impl MatchRecording {
     pub(super) fn new(opts: &ServiceOptions) -> Self {
         Self {
             enabled: opts.record_matches,
-            in_match: false,
+            in_match: None,
             declined: opts.match_declined,
             released: false,
             owns_recording: false,
@@ -45,12 +46,12 @@ impl MatchRecording {
     /// Call when a recorder starts, before its first `next_command`.
     pub(super) fn recorder_started(&mut self) {
         (self.owns_recording, self.stop) = (false, false);
-        self.start = self.enabled && self.in_match && !self.declined;
+        self.start = self.enabled && self.in_match == Some(true) && !self.declined;
     }
 
     pub(super) fn match_started(&mut self) {
         // Another match replaced the one the user stopped.
-        if std::mem::replace(&mut self.in_match, true) {
+        if self.in_match.replace(true) == Some(true) {
             self.release();
         }
         self.stop |= self.owns_recording;
@@ -58,7 +59,7 @@ impl MatchRecording {
     }
 
     pub(super) fn match_ended(&mut self) {
-        (self.in_match, self.start) = (false, false);
+        (self.in_match, self.start) = (Some(false), false);
         self.release();
         self.stop |= self.owns_recording;
     }
@@ -66,7 +67,7 @@ impl MatchRecording {
     /// The plugin has read the game's state by now. If it hasn't reported a
     /// match, the one the user stopped is over.
     pub(super) fn plugin_has_read_state(&mut self) {
-        if !self.in_match {
+        if !*self.in_match.get_or_insert(false) {
             self.release();
         }
     }
@@ -95,7 +96,8 @@ impl MatchRecording {
     pub(super) fn user_stopped(&mut self) {
         (self.owns_recording, self.start) = (false, false);
         // Stopping a recording of the menu says nothing about the next match.
-        (self.declined, self.released) = (self.in_match, !self.in_match);
+        let in_menu = self.in_match == Some(false);
+        (self.declined, self.released) = (!in_menu, in_menu);
     }
 
     /// Call when a full recording has started or stopped.
@@ -261,6 +263,21 @@ mod tests {
         // That match was over before the new session began.
         let mut game = Game::new(true, true);
         game.0.plugin_has_read_state();
+        assert_eq!(game.after(&[START]), ["start"]);
+    }
+
+    #[test]
+    fn stop_before_the_plugin_knows_the_state_is_about_a_running_match() {
+        let mut game = Game::new(true, false);
+        game.0.user_stopped();
+        assert!(!game.0.take_release());
+        assert_eq!(game.after(&[START]), NOTHING, "it was running all along");
+        assert_eq!(game.after(&[END, START]), ["start"]);
+
+        let mut game = Game::new(true, false);
+        game.0.user_stopped();
+        game.0.plugin_has_read_state();
+        assert!(game.0.take_release(), "it was the menu");
         assert_eq!(game.after(&[START]), ["start"]);
     }
 
