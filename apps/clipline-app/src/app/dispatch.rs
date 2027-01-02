@@ -112,6 +112,7 @@ macro_rules! desktop_commands {
             crate::library::combo_analysis_status,
             crate::library::update_combo_analysis,
             crate::library::groups::export_group,
+            crate::library::groups::cancel_group_export,
             crate::library::folders::create_folder,
             crate::library::folders::update_folder,
             crate::library::folders::rename_folder,

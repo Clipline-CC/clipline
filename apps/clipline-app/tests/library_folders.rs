@@ -165,7 +165,7 @@ fn with_backend(ctx: &mut Context) {
         r#"
         var calls = [], errors = [], currentClip = null, selectedClipPaths = new Map();
         var PlayerCore = { sameClipPath: (a, b) => a === b };
-        var folderExportResults = new Map();
+        var folderExportResults = new Map(), folderExport = null;
         plural = (count, noun) => count + ' ' + noun;
         setNotice = setDeckStatus = clearSelection = renderClips = invalidateLocalClipsRefresh = () => {};
         setError = (message) => errors.push(message);
@@ -253,4 +253,41 @@ fn a_folder_stays_when_some_of_its_clips_cannot_be_recycled() {
     ctx.run_jobs().unwrap();
     assert_eq!(eval(&mut ctx, "calls.join('|') + '|' + completed"), "delete_clips|1");
     assert_eq!(eval(&mut ctx, "FolderCore.find(localFolders(), 'Aces').favorite"), "true");
+}
+
+#[test]
+fn an_export_shows_progress_and_can_be_cancelled() {
+    let mut ctx = context();
+    with_backend(&mut ctx);
+    eval(
+        &mut ctx,
+        r#"
+        var finish, notices = [], shown = { textContent: '' };
+        var nodes = {};
+        $ = (id) => id === 'notice' ? shown : nodes[id] ??= {
+            classList: { toggle() {} }, setAttribute() {}, textContent: '', hidden: false };
+        setNotice = (text) => { shown.textContent = text; notices.push(text); };
+        flushAudioSelectionSave = refreshStorage = async () => {};
+        fmtDur = fmtMegabytes = String;
+        openFolderName = 'Aces';
+        invoke = (command) => {
+            calls.push(command);
+            return command === 'export_group' ? new Promise((_, reject) => { finish = reject; }) : Promise.resolve();
+        };
+        exportFolder(activeFolder());
+        "#,
+    );
+    ctx.run_jobs().unwrap();
+    let button = "$('folder-export').textContent + ' ' + $('folder-export').disabled + ' ' + $('folder-cancel-export').hidden";
+    eval(&mut ctx, "updateFolderExport({ percent: 42 })");
+    assert_eq!(eval(&mut ctx, button), "Exporting 42% true false");
+    assert_eq!(eval(&mut ctx, "shown.textContent"), "Exporting “Aces”… 42%");
+    // Another message isn't overwritten, and a second export can't start.
+    eval(&mut ctx, "shown.textContent = 'Added to favorites'; updateFolderExport({ percent: 43 }); exportFolder(activeFolder())");
+    ctx.run_jobs().unwrap();
+    assert_eq!(eval(&mut ctx, "shown.textContent + ' ' + calls.join()"), "Added to favorites export_group");
+    eval(&mut ctx, "cancelFolderExport(); finish('folder export cancelled')");
+    ctx.run_jobs().unwrap();
+    assert_eq!(eval(&mut ctx, "calls.join() + ' ' + notices.at(-1) + ' ' + errors.length + ' ' + folderExport"),
+        "export_group,cancel_group_export Export cancelled 0 null");
 }

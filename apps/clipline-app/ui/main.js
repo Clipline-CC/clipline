@@ -40,6 +40,7 @@ function requestRefresh() {
 
 // The worker survives a tray close. A live event wins over an older snapshot.
 let comboProgressSeen = false;
+listen("folder-export-progress", (e) => updateFolderExport(e.payload));
 listen("combo-analysis", e => {
   comboProgressSeen = true;
   LeagueCombo.progress(e.payload);

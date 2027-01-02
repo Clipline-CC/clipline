@@ -17,10 +17,11 @@ pub(crate) fn export_group_file(
     root: &Path,
     name: &str,
     job: &ExportJob,
+    on_progress: &dyn Fn(u8),
 ) -> Result<ClipInfo, String> {
     let inputs = compilation_snapshot(root, name)?;
     let tmp = crate::settings::persistence::sibling_tmp_path(&root.join("group-compilation.mp4"))?;
-    if let Err(error) = run_compilation_ffmpeg(&inputs, &tmp, job) {
+    if let Err(error) = run_compilation_ffmpeg(&inputs, &tmp, job, on_progress) {
         let _ = std::fs::remove_file(&tmp);
         return Err(error);
     }
@@ -246,19 +247,36 @@ fn run_compilation_ffmpeg(
     inputs: &[CompilationInput],
     target: &Path,
     job: &ExportJob,
+    on_progress: &dyn Fn(u8),
 ) -> Result<(), String> {
     let ffmpeg = clipline_capture::ffmpeg::discover()
         .require("ffmpeg is not available for folder export")
         .map_err(|error| error.to_string())?;
     let encoders = available_h264_encoders();
-    let duration_s = inputs.iter().map(|input| input.duration_s).sum();
+    let duration_s: f64 = inputs.iter().map(|input| input.duration_s).sum();
     let timeout = share_export_timeout_for_duration(duration_s);
     let deadline = Instant::now() + timeout;
     let mut last_error =
         "no usable FFmpeg H.264 encoder is available for folder export".to_string();
     for (encoder, backend) in encoders {
+        let mut pending = inputs.iter();
+        let mut finished_s = 0.0;
         let result =
-            run_compilation_passes(inputs, target, job, &encoder, backend, |output, args| {
+            run_compilation_passes(inputs, target, job, &encoder, backend, |output, mut args| {
+                // Only the segments take time. Joining them copies the streams.
+                let segment_s = if output == target { 0.0 } else { pending.next().map_or(0.0, |input| input.duration_s) };
+                let log = output.with_extension("progress");
+                if segment_s > 0.0 {
+                    args.splice(0..0, ["-progress".to_string(), log.display().to_string()]);
+                }
+                let checked = std::cell::Cell::new(Instant::now());
+                let report = || {
+                    if segment_s > 0.0 && checked.get().elapsed() >= Duration::from_millis(500) {
+                        checked.set(Instant::now());
+                        let encoded_s = finished_s + encoded_seconds(&log).min(segment_s);
+                        on_progress((encoded_s / duration_s * 100.0).min(99.0) as u8);
+                    }
+                };
                 validate_compilation_command_line(&ffmpeg, &args)?;
                 let remaining = remaining_share_export_timeout(deadline, Instant::now())
                     .ok_or_else(|| {
@@ -273,9 +291,14 @@ fn run_compilation_ffmpeg(
                     remaining,
                     [()],
                     "folder export",
-                    || job.is_cancelled(),
+                    || {
+                        report();
+                        job.is_cancelled()
+                    },
                     |()| args.clone(),
-                )
+                )?;
+                finished_s += segment_s;
+                Ok(())
             });
         match result {
             Ok(()) => return Ok(()),
@@ -290,6 +313,18 @@ fn run_compilation_ffmpeg(
         }
     }
     Err(last_error)
+}
+
+/// How much FFmpeg has written, from the log its `-progress` option appends to.
+fn encoded_seconds(log: &Path) -> f64 {
+    std::fs::read_to_string(log).map_or(0.0, |log| last_progress_seconds(&log))
+}
+
+fn last_progress_seconds(log: &str) -> f64 {
+    log.rsplit("out_time_us=")
+        .filter_map(|rest| rest.split_once('\n')?.0.trim().parse::<f64>().ok())
+        .next()
+        .map_or(0.0, |micros| micros.max(0.0) / 1_000_000.0)
 }
 
 pub(super) struct CompilationTemps(pub(super) PathBuf);
@@ -930,6 +965,14 @@ mod tests {
 
         assert!(args.contains("[0:a:1]aresample=48000"));
         assert!(!args.contains("[0:a:0]aresample=48000"));
+    }
+
+    #[test]
+    fn export_progress_reads_the_last_complete_position() {
+        assert_eq!(last_progress_seconds(""), 0.0);
+        assert_eq!(last_progress_seconds("frame=0\nout_time_us=N/A\nprogress=continue\n"), 0.0);
+        let log = "out_time_us=1500000\nprogress=continue\nout_time_us=2500000\nspeed=8x\nout_time_us=99";
+        assert_eq!(last_progress_seconds(log), 2.5);
     }
 
     #[test]

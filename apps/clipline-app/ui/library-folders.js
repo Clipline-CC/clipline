@@ -189,22 +189,26 @@ function syncFolderChrome(folder) {
     "Favorite folder: auto-delete skips its clips", "Add to favorites, so auto-delete skips its clips");
   setFolderToggle("folder-pin", folder.pinned, "Unpin from the top of the Library", "Pin to the top of the Library");
   const { problem } = FolderCore.exportState(folder, clipKind);
-  const busy = folderExports.has(folder.key);
+  const busy = folderExport !== null;
+  const exporting = busy && folderExport.key === folder.key;
   const exportButton = $("folder-export");
   exportButton.disabled = busy || Boolean(problem);
-  exportButton.textContent = busy ? "Exporting…" : "Export as group";
-  exportButton.title = problem || "Join the clips in this folder into one video";
+  exportButton.textContent = exporting ? `Exporting ${folderExport.percent}%` : "Export as group";
+  exportButton.title = busy && !exporting ? `“${folderExport.name}” is still exporting.`
+    : problem || "Join the clips in this folder into one video";
+  $("folder-cancel-export").hidden = !exporting;
   const exported = folderExportResults.get(folder.key);
-  $("folder-open-export").hidden = busy
+  $("folder-open-export").hidden = exporting
     || !clipsCache.some((clip) => PlayerCore.sameClipPath(clip.path, exported));
 }
 
 async function exportFolder(folder = activeFolder()) {
-  if (!folder || folderExports.has(folder.key) || FolderCore.exportState(folder, clipKind).problem) return;
-  folderExports.add(folder.key);
+  if (!folder || folderExport || FolderCore.exportState(folder, clipKind).problem) return;
+  const job = { key: folder.key, name: folder.name, percent: 0, cancelled: false };
+  folderExport = job;
   folderExportResults.delete(folder.key);
-  syncFolderChrome(activeFolder());
-  setNotice(`Exporting “${folder.name}”…`);
+  showFolderExportProgress();
+  let message = "";
   try {
     for (const member of folder.members) await flushAudioSelectionSave(member.path);
     const exported = await invoke("export_group", { name: folder.name });
@@ -213,16 +217,37 @@ async function exportFolder(folder = activeFolder()) {
       exported,
       ...clipsCache.filter((clip) => !PlayerCore.sameClipPath(clip.path, exported.path)),
     ];
-    folderExportResults.set(folder.key, exported.path);
-    setNotice(`Exported “${folder.name}” to the Library`, { transient: true });
+    folderExportResults.set(job.key, exported.path);
+    message = `Exported “${job.name}” to the Library`;
     await refreshStorage();
   } catch (error) {
-    setNotice("");
-    setError(String(error));
+    if (job.cancelled) message = "Export cancelled";
+    else setError(String(error));
   } finally {
-    folderExports.delete(folder.key);
+    folderExport = null;
+    setNotice(message, { transient: true });
     renderClips();
   }
+}
+
+function showFolderExportProgress() {
+  syncFolderChrome(activeFolder());
+  const shown = $("notice").textContent;
+  // Other messages get their time; the next update brings this one back.
+  if (shown && !shown.startsWith("Exporting “")) return;
+  setNotice(`Exporting “${folderExport.name}”… ${folderExport.percent}%`);
+}
+
+function updateFolderExport({ percent }) {
+  if (!folderExport || folderExport.cancelled) return;
+  folderExport.percent = percent;
+  showFolderExportProgress();
+}
+
+function cancelFolderExport() {
+  if (!folderExport) return;
+  folderExport.cancelled = true;
+  void invoke("cancel_group_export");
 }
 
 function openFolderExport() {
@@ -499,6 +524,9 @@ async function submitFolderDialog() {
 
 async function renameFolder(folder, name) {
   const info = await invoke("rename_folder", { name: folder.name, newName: name });
+  if (folderExport?.key === folder.key) {
+    Object.assign(folderExport, { key: FolderCore.nameKey(info.name), name: info.name });
+  }
   for (const clip of folder.members) setClipFolder(clip.path, { ...clip.group, name: info.name });
   storeFolder(info, folder.name);
   if (FolderCore.nameKey(openFolderName) === folder.key) openFolderName = info.name;
@@ -598,6 +626,7 @@ function wireFolders() {
   onOpenFolder("folder-rename", (folder) => openFolderDialog("rename", { folder }));
   onOpenFolder("folder-delete", deleteFolder);
   onOpenFolder("folder-export", exportFolder);
+  $("folder-cancel-export").addEventListener("click", cancelFolderExport);
   $("folder-open-export").addEventListener("click", openFolderExport);
 
   $("folder-back").addEventListener("click", closeFolderView);

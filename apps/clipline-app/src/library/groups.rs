@@ -2,6 +2,8 @@
 //! journal that keeps changes to several clips whole.
 
 use super::*;
+#[cfg(feature = "tauri-shell")]
+use tauri::Emitter;
 
 pub(crate) const MAX_GROUP_NAME_CHARS: usize = 80;
 
@@ -369,6 +371,12 @@ pub(super) fn apply_group_updates_unlocked(
     Ok(())
 }
 
+#[derive(Clone, serde::Serialize)]
+struct FolderExportProgress<'a> {
+    name: &'a str,
+    percent: u8,
+}
+
 #[crate::ipc::command]
 pub async fn export_group(
     app: AppHandle,
@@ -381,12 +389,22 @@ pub async fn export_group(
     let job = exports.begin();
     crate::ipc::async_runtime::spawn_blocking(move || {
         let root = clips_dir(&media_dir)?;
-        let exported = export_group_file(&root, &name, &job)?;
+        let exported = export_group_file(&root, &name, &job, &|percent| {
+            let progress = FolderExportProgress { name: &name, percent };
+            if let Err(error) = app.emit("folder-export-progress", progress) {
+                tracing::warn!(event = "folder_export_progress_emit_failed", %error);
+            }
+        })?;
         allow_local_clip_asset(&app, &root, Path::new(&exported.path))?;
         Ok(exported)
     })
     .await
     .map_err(|error| format!("export folder task: {error}"))?
+}
+
+#[crate::ipc::command]
+pub fn cancel_group_export(exports: crate::ipc::State<'_, GroupCompilationState>) {
+    exports.cancel();
 }
 
 #[cfg(test)]

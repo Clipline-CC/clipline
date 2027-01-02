@@ -203,7 +203,8 @@ var openFolderName = "";
 // Search, page and scroll position to return to from an open folder.
 var libraryBeforeFolder = null;
 var draggedClipPaths = [];
-var folderExports = new Set();
+// The running export: { key, name, percent, cancelled }, or null.
+var folderExport = null;
 var folderExportResults = new Map();
 var selectedAudioTrackIds = new Set();
 var uploadSelectedAudioTrackIds = new Set();
