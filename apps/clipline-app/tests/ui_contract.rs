@@ -9919,6 +9919,29 @@ fn m4_dev_mode_install_from_github_shows_loading_typed_errors_and_the_staged_app
 }
 
 #[test]
+fn a_plugin_that_reports_matches_offers_full_matches_and_asks_for_it() {
+    let mut ctx = github_ui_context();
+    let shown = ui_step(
+        &mut ctx,
+        r#"globalThis.plugin = { id: "clipline_cs2", name: "Counter-Strike 2", default_enabled: true,
+             default_recording_mode: "replays_only", replays_only: false, match_recording: true };
+           const snapshot = { ...baseSnapshot, match_recording: true };
+           applyDevPluginState(devState({ pending_github_approvals: [
+             approval({ snapshot, diff: { ...baseDiff, match_recording_added: true } }),
+             approval({ candidate_id: 8, is_update: true, snapshot,
+               diff: { ...baseDiff, is_initial_grant: false, match_recording_added: true } }),
+           ] }));"#,
+        r#"({
+             modes: renderGamePluginModeControl(plugin, { recording_mode: "replays_only" }).children.map((o) => o.children[1].textContent),
+             asks: $("dev-plugin-github-approvals").children.map((card) =>
+               card.children[2].children.filter((li) => li.textContent.includes("start and stop full recordings")).length),
+           })"#,
+    );
+    assert_eq!(shown["modes"], serde_json::json!(["Replays only", "Full matches"]));
+    assert_eq!(shown["asks"], serde_json::json!([1, 2]), "an update names it again as new");
+}
+
+#[test]
 fn m4_dev_mode_approve_and_remove_keep_supported_games_and_orphaned_cfg_banner_in_sync() {
     let mut ctx = github_ui_context();
     // The plugin ships `default_enabled: true`, but the backend stores a fresh

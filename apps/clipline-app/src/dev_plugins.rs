@@ -65,6 +65,8 @@ pub struct PluginPermissionSnapshot {
     pub executable_names: Vec<String>,
     pub remote_image_origins: Vec<String>,
     pub recording_mode: GameRecordingMode,
+    /// May start and stop full recordings with the matches it reports.
+    pub match_recording: bool,
 }
 
 /// Serialized shape of a permission snapshot. `canonical_folder_path` stays as a
@@ -84,6 +86,8 @@ struct PluginPermissionSnapshotWire<'a> {
     executable_names: &'a [String],
     remote_image_origins: &'a [String],
     recording_mode: GameRecordingMode,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    match_recording: bool,
 }
 
 #[derive(Deserialize)]
@@ -101,6 +105,8 @@ struct PluginPermissionSnapshotWireOwned {
     executable_names: Vec<String>,
     remote_image_origins: Vec<String>,
     recording_mode: GameRecordingMode,
+    #[serde(default)]
+    match_recording: bool,
 }
 
 impl Serialize for PluginPermissionSnapshot {
@@ -116,6 +122,7 @@ impl Serialize for PluginPermissionSnapshot {
             executable_names: &self.executable_names,
             remote_image_origins: &self.remote_image_origins,
             recording_mode: self.recording_mode,
+            match_recording: self.match_recording,
         }
         .serialize(serializer)
     }
@@ -150,6 +157,7 @@ impl<'de> Deserialize<'de> for PluginPermissionSnapshot {
             executable_names: wire.executable_names,
             remote_image_origins: wire.remote_image_origins,
             recording_mode: wire.recording_mode,
+            match_recording: wire.match_recording,
         })
     }
 }
@@ -224,6 +232,7 @@ impl PluginPermissionSnapshot {
             executable_names: exes.into_iter().collect(),
             remote_image_origins: origins.into_iter().collect(),
             recording_mode: effective_recording_mode,
+            match_recording: manifest.match_recording,
         })
     }
 
@@ -274,6 +283,7 @@ impl PluginPermissionSnapshot {
             executable_names: exes.into_iter().collect(),
             remote_image_origins: origins.into_iter().collect(),
             recording_mode: self.recording_mode,
+            match_recording: self.match_recording,
         }
     }
 
@@ -300,14 +310,15 @@ pub struct PermissionDiff {
     pub is_initial_grant: bool,
     pub requires_approval: bool,
     /// True when the candidate stays within the approved boundary while
-    /// removing at least one previously approved executable or origin (so the
-    /// shrunk snapshot must be persisted as the new baseline).
+    /// removing at least one previously approved executable, origin or match
+    /// recording (so the shrunk snapshot must be persisted as the new baseline).
     pub shrunk: bool,
     pub identity_or_folder_changed: bool,
     pub added_executables: Vec<String>,
     pub added_remote_image_origins: Vec<String>,
     pub telemetry_source_changed: Option<(String, String)>,
     pub recording_mode_changed: Option<(GameRecordingMode, GameRecordingMode)>,
+    pub match_recording_added: bool,
     pub extra_exe_attribution_warning: bool,
 }
 
@@ -329,6 +340,7 @@ impl PermissionDiff {
                 added_remote_image_origins: cand.remote_image_origins,
                 telemetry_source_changed: None,
                 recording_mode_changed: None,
+                match_recording_added: cand.match_recording,
                 extra_exe_attribution_warning,
             };
         };
@@ -370,14 +382,18 @@ impl PermissionDiff {
             .map(|s| (*s).to_string())
             .collect();
 
+        let match_recording_added = cand.match_recording && !prev.match_recording;
         let requires_approval = identity_or_folder_changed
+            || match_recording_added
             || telemetry_source_changed.is_some()
             || recording_mode_changed.is_some()
             || !added_executables.is_empty()
             || !added_remote_image_origins.is_empty();
 
         let shrunk = !requires_approval
-            && (cand_exes.len() < prev_exes.len() || cand_origins.len() < prev_origins.len());
+            && (cand_exes.len() < prev_exes.len()
+                || cand_origins.len() < prev_origins.len()
+                || prev.match_recording && !cand.match_recording);
 
         Self {
             is_initial_grant: false,
@@ -388,6 +404,7 @@ impl PermissionDiff {
             added_remote_image_origins,
             telemetry_source_changed,
             recording_mode_changed,
+            match_recording_added,
             extra_exe_attribution_warning,
         }
     }
@@ -401,12 +418,12 @@ pub struct LoadedLocalPlugin {
 }
 
 /// Host-enforced effective recording mode for a `LocalUnreviewed` plugin.
-/// Whenever `cs2_gsi` or `cs2.exe` is involved, Clipline unconditionally clamps
-/// recording to `ReplaysOnly` regardless of the manifest's `recording_mode`.
+/// Whenever `cs2_gsi` or `cs2.exe` is involved, or the plugin reports matches,
+/// this is `ReplaysOnly` regardless of the manifest's `recording_mode`.
 pub fn effective_local_recording_mode(manifest: &WorkerPluginManifest) -> GameRecordingMode {
     let touches_cs2 = manifest.telemetry().is_ok_and(|telemetry| telemetry.is_cs2_gsi())
         || manifest.claims_cs2_executable();
-    if touches_cs2 {
+    if touches_cs2 || manifest.match_recording {
         GameRecordingMode::ReplaysOnly
     } else {
         manifest.recording_mode.into()
@@ -1987,6 +2004,32 @@ mod tests {
         assert!(loaded.package.asset_policy.resolve_asset("assets/icon.png").is_ok());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recording_matches_needs_approval_and_is_never_the_default() {
+        let snapshot = |match_recording: bool| {
+            let mut manifest = base_manifest("my_cs2_tracker");
+            manifest["match_recording"] = match_recording.into();
+            let dir = write_sample_plugin_folder("matches", &manifest, "");
+            let loaded = load_local_plugin_folder(&dir, None).unwrap();
+            let _ = fs::remove_dir_all(&dir);
+            PluginPermissionSnapshot { source: PluginSourceIdentity::LocalFolder { canonical_folder_path: r"c:\plugins\x".into() }, ..loaded.snapshot }
+        };
+        let (without, with) = (snapshot(false), snapshot(true));
+        assert_eq!(with.recording_mode, GameRecordingMode::ReplaysOnly);
+
+        let added = PermissionDiff::between(Some(&without), &with);
+        assert!(added.match_recording_added && added.requires_approval);
+        let removed = PermissionDiff::between(Some(&with), &without);
+        assert!(!removed.match_recording_added && !removed.requires_approval);
+        assert!(removed.shrunk, "adding it back has to ask again");
+
+        // Approvals saved by earlier versions don't include it.
+        let mut saved = serde_json::to_value(&with).unwrap();
+        saved.as_object_mut().unwrap().remove("match_recording");
+        let saved: PluginPermissionSnapshot = serde_json::from_value(saved).unwrap();
+        assert!(PermissionDiff::between(Some(&saved), &with).requires_approval);
     }
 
     #[test]

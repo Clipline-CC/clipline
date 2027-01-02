@@ -469,6 +469,23 @@ fn default_registry_registers_native_profiles_and_zero_bundled_worker_plugins() 
 }
 
 #[test]
+fn a_cs2_plugin_that_reports_matches_may_record_them_in_full() {
+    let mut plugin = test_cs2_worker_plugin();
+    plugin.manifest.match_recording = true;
+    let reg = GameRegistry::build_with_workers(default_native_profiles(), vec![plugin]).unwrap();
+    let profile = reg.profiles().iter().find(|profile| profile.id() == "clipline_cs2").unwrap();
+    assert!(!profile.manifest.replays_only && profile.manifest.match_recording);
+    assert_eq!(profile.default_settings().recording_mode, GameRecordingMode::ReplaysOnly);
+
+    let mut settings = GameSettings::default();
+    settings.plugins.insert(
+        "clipline_cs2".into(),
+        GamePluginSettings { recording_mode: GameRecordingMode::FullSession, ..profile.default_settings() },
+    );
+    assert_eq!(profile.settings(&settings).recording_mode, GameRecordingMode::FullSession);
+}
+
+#[test]
 fn native_profiles_allow_full_session_and_never_claim_replays_only() {
     for plugin in all() {
         assert!(

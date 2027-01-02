@@ -44,6 +44,10 @@ pub struct WorkerPluginManifest {
     #[serde(default)]
     pub default_enabled: bool,
     pub recording_mode: ManifestRecordingMode,
+    /// The plugin's `start_match` and `end_match` may start and stop full
+    /// recordings, once the user picks Full matches for the game.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub match_recording: bool,
     pub executable_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry_source: Option<String>,
@@ -230,6 +234,7 @@ mod tests {
             summary: "Volunteer CS2 tracker".into(),
             default_enabled: false,
             recording_mode: ManifestRecordingMode::ReplaysOnly,
+            match_recording: false,
             executable_names: vec!["cs2.exe".into()],
             telemetry_source: Some(CS2_GSI_EVENT_SOURCE.into()),
             telemetry: None,

@@ -286,6 +286,8 @@ impl AppSettings {
             disk_quota_bytes: quota_bytes_from_gb(self.disk_quota_gb)?,
             auto_delete_when_over_quota: self.auto_delete_when_over_quota,
             recording_mode: RecordingMode::ReplaysOnly,
+            record_matches: false,
+            match_declined: false,
             fps: self.effective_fps(),
             rate_control: self.effective_rate_control(),
             video_encoder: self.video_encoder,
