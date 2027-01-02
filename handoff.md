@@ -12,6 +12,15 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2027-01-02) VALORANT match detection
+
+- VALORANT is a built-in game that records full matches by default. It has one window for menus, agent select and matches, so `valorant_match.rs` follows the game's own `ShooterGame.log` and `games::hide_valorant_outside_matches` drops the window while no match runs. Plan: `docs/superpowers/plans/2027-01-02-valorant-match-detection.md`.
+- `Broadcasting state changed to InGame` starts a match. Any state except `TransitionToInGame` ends it. The log counts only if it was written after the running process started, because a crash leaves the old one at `InGame`.
+- With no readable state for 3 minutes, VALORANT counts as in a match and `valorant_match_state_unknown` is logged. Look there first if menus get recorded after a Riot patch.
+- Checked live in Basic Training: Clipline started during the match, recorded it, and stopped 0.25 s after the log left `InGame`, on the Victory screen. Agent select, a normal queue, reconnects and replays are covered only by tests on log lines. The Range also counts as a match.
+- The built-in game now owns `VALORANT-Win64-Shipping.exe`, so a local plugin claiming it is reported as a duplicate executable. It also takes precedence over custom rules for VALORANT while it is turned on.
+- No event markers yet. The log also has round ends and the match result (`OnRoundEnded for round`, `Match Ended: … Winning Team`).
+
 ## Checkpoint (2027-01-02) Nightly 1.1.14 published
 
 - [Nightly 1.1.14](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 08:08 UTC. It fixes folder exports that failed on trims with an empty audio track (#652) and updates zbus and zvariant (#651). Stable remains at 1.1.2.

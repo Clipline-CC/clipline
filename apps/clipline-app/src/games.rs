@@ -8,6 +8,7 @@ use clipline_capture::windows::{
 use crate::game_identity::GameIdentity;
 use crate::game_plugins::{self, GamePluginInfo};
 use crate::settings::{CustomGameSettings, GameRecordingMode, GameSettings};
+use crate::valorant_match::MatchWatcher;
 
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -108,7 +109,39 @@ pub fn detect_active_game(
     let mut windows = enumerate_capturable_windows();
     let own_pids = *CLIPLINE_PIDS;
     windows.retain(|window| !own_pids.contains(&window.process_id));
+    hide_valorant_outside_matches(settings, &mut windows, |process_id| {
+        static WATCHER: LazyLock<Mutex<MatchWatcher>> = LazyLock::new(Mutex::default);
+        WATCHER
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .in_match(process_id)
+    });
     detect_active_game_from_windows_with_steam(settings, windows, steam)
+}
+
+/// VALORANT keeps one window through menus and matches. Outside a match it is
+/// dropped before any rule sees it, so a custom rule can't record the menus the
+/// built-in game leaves out. Turned off, its window stays for custom rules.
+fn hide_valorant_outside_matches(
+    settings: &GameSettings,
+    windows: &mut Vec<CapturableWindow>,
+    in_match: impl FnOnce(u32) -> bool,
+) {
+    let registry = game_plugins::registry();
+    let Some(valorant) = registry
+        .profiles()
+        .iter()
+        .find(|plugin| plugin.id() == game_plugins::VALORANT_ID)
+        .filter(|plugin| plugin.settings(settings).enabled)
+    else {
+        return;
+    };
+    let Some(process_id) = valorant.match_window(windows).map(|window| window.process_id) else {
+        return;
+    };
+    if !in_match(process_id) {
+        windows.retain(|window| window.process_id != process_id);
+    }
 }
 
 /// Test entry point: the shared live Steam cache with no ignored launches.
@@ -1119,6 +1152,42 @@ mod tests {
         .expect("disabled built-in game should defer to the custom rule");
 
         assert_eq!(detected.identity.id(), "custom-league-duplicate");
+    }
+
+    #[test]
+    fn valorant_is_only_detected_during_a_match() {
+        const EXE: &str = "VALORANT-Win64-Shipping.exe";
+        let custom = CustomGameSettings {
+            id: "custom-valorant".into(),
+            exe_name: EXE.into(),
+            process_path: None,
+            ..game()
+        };
+        let detect = |settings: &GameSettings, in_match: bool| {
+            let mut windows = vec![window(7, "VALORANT", EXE, None)];
+            hide_valorant_outside_matches(settings, &mut windows, |process_id| {
+                assert_eq!(process_id, 7);
+                in_match
+            });
+            detect_active_game_from_windows(settings, windows)
+                .map(|game| (game.identity.id().to_owned(), game.recording_mode))
+        };
+
+        let mut settings = GameSettings::default();
+        settings.custom_games.push(custom.clone());
+        assert_eq!(detect(&settings, false), None, "a custom rule must not record the menus");
+        assert_eq!(
+            detect(&settings, true),
+            Some(("valorant".into(), GameRecordingMode::FullSession))
+        );
+
+        let mut settings = settings_with_all_plugins_disabled();
+        settings.custom_games.push(custom);
+        assert_eq!(
+            detect(&settings, false).map(|(id, _)| id).as_deref(),
+            Some("custom-valorant"),
+            "turned off, custom rules work as before"
+        );
     }
 
     #[test]

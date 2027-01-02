@@ -33,7 +33,7 @@ pub mod presentation;
 
 #[cfg(test)]
 pub use crate::game_identity::CS2_ID;
-pub use crate::game_identity::{LEAGUE_OF_LEGENDS_ID, OSU_ID};
+pub use crate::game_identity::{LEAGUE_OF_LEGENDS_ID, OSU_ID, VALORANT_ID};
 pub const LEAGUE_LIVE_CLIENT_EVENT_SOURCE: &str = "league_live_client";
 
 pub type EventSourceSpawner = fn(GameEventSourceContext) -> MarkerSource;
@@ -963,6 +963,9 @@ pub fn default_native_profiles() -> Vec<GamePlugin> {
         GamePlugin {
             manifest: osu_profile_manifest(),
         },
+        GamePlugin {
+            manifest: valorant_profile_manifest(),
+        },
     ]
 }
 
@@ -985,7 +988,7 @@ pub(crate) fn asset_policy(id: &str) -> Option<PluginAssetPolicy> {
 pub fn plugin_id_for_game_id(game_id: GameId) -> &'static str {
     match game_id {
         GameId::LeagueOfLegends => LEAGUE_OF_LEGENDS_ID,
-        GameId::Valorant => crate::game_identity::VALORANT_ID,
+        GameId::Valorant => VALORANT_ID,
         GameId::Cs2 => crate::game_identity::CS2_ID,
         GameId::Osu => OSU_ID,
     }
@@ -1061,6 +1064,11 @@ pub fn league_profile_manifest() -> GameProfileManifest {
 pub fn osu_profile_manifest() -> GameProfileManifest {
     GameProfileManifest::from_json(OSU_PROFILE_MANIFEST_JSON)
         .expect("built-in osu! profile manifest is valid")
+}
+
+pub fn valorant_profile_manifest() -> GameProfileManifest {
+    GameProfileManifest::from_json(VALORANT_PROFILE_MANIFEST_JSON)
+        .expect("built-in Valorant profile manifest is valid")
 }
 
 pub fn is_supported_event_source(name: &str) -> bool {
@@ -1575,6 +1583,19 @@ const OSU_PROFILE_MANIFEST_JSON: &str = r#"{
         ]
       }
     ]
+  }
+}"#;
+
+/// Only seen by detection during a match: see `valorant_match`.
+const VALORANT_PROFILE_MANIFEST_JSON: &str = r#"{
+  "schema_version": 1,
+  "id": "valorant",
+  "name": "Valorant",
+  "summary": "Records your matches and leaves out menus and agent select.",
+  "default_enabled": true,
+  "default_recording_mode": "full_session",
+  "window_match": {
+    "exe_name": "VALORANT-Win64-Shipping.exe"
   }
 }"#;
 

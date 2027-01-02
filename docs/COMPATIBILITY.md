@@ -52,9 +52,10 @@ fallback is implemented as a separate subprocess.
 |---|---|---|
 | **League of Legends** | ✅ Verified | ✅ Built‑in plugin — polls the official local *Live Client Data API* (`127.0.0.1:2999`) for kills, multikills, aces, dragons, barons, towers, inhibitors, herald, first blood, and more. Enabled by default. |
 | **Any other Win32 game** | 🟡 Architecturally supported | Register the game once (or it's auto‑detected from window/process metadata) and Clipline records it — but with **no automatic markers** yet. |
-| **VALORANT, CS2, others** | 🟡 Records, no markers | Event adapters are [planned](../README.md#-roadmap) (VALORANT kill‑feed OCR, CS2 Game State Integration). |
+| **VALORANT** | ✅ Built-in, matches only | 🟡 None yet. Clipline reads the match state from VALORANT's own log file and leaves out menus and agent select. |
+| **CS2, others** | 🟡 Records, no markers | Event adapters are [planned](../README.md#-roadmap) (CS2 Game State Integration). |
 
-Game detection uses only Win32 window/process metadata — no injection, no memory
+Game detection uses Win32 window/process metadata, and VALORANT's log file for its match state — no injection, no memory
 reading — so any game that renders to a normal window is capturable.
 
 ## Help us fill this in
