@@ -894,11 +894,7 @@ fn run(
         }
 
         loop {
-            let command = setup_commands
-                .pop_front()
-                .map_or_else(|| cmd_rx.try_recv(), Ok)
-                .or_else(|none| matches.next_command().ok_or(none));
-            match command {
+            match setup_commands.pop_front().map_or_else(|| cmd_rx.try_recv(), Ok) {
                 Ok(Cmd::Save) => {
                     let snapshot = match rec.snapshot_replay(opts.replay_window_s, None) {
                         Ok(snapshot) => snapshot,
@@ -1069,7 +1065,11 @@ fn run(
                     send_stopped(events);
                     return Ok(RunEnd::Stopped);
                 }
-                Err(TryRecvError::Empty) => break,
+                // The user's commands go first.
+                Err(TryRecvError::Empty) => match matches.next_command() {
+                    Some(command) => setup_commands.push_back(command),
+                    None => break,
+                },
             }
         }
 
@@ -1093,8 +1093,7 @@ fn run(
             });
         }
     };
-    // A new recorder continues a match by itself.
-    let resume_full = full_session.is_some() && !matches.owns_recording();
+    let resume_full = full_session.is_some();
     if let Some(err) = shutdown_recorder(
         &mut rec,
         &mut full_session,
@@ -1111,7 +1110,9 @@ fn run(
         return Err(err);
     }
     if timed_out {
-        return Ok(RunEnd::InputTimeout { active, full_session: resume_full });
+        // A new recorder continues a match by itself.
+        let full_session = resume_full && !matches.owns_recording();
+        return Ok(RunEnd::InputTimeout { active, full_session });
     }
     send_stopped(events);
     Ok(RunEnd::Stopped)
