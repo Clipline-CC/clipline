@@ -3340,18 +3340,31 @@ fn built_in_valorant_keeps_the_choice_made_for_a_custom_one() {
             .get("valorant")
             .map(|settings| (settings.enabled, settings.recording_mode))
     };
-    let rule = |enabled: bool, mode: &str| {
+    let rule_on = |drive: &str, enabled: bool, mode: &str| {
         serde_json::json!({
-            "id": "custom-valorant",
+            "id": format!("custom-valorant-{drive}"),
             "name": "VALORANT",
             "enabled": enabled,
             "exe_name": "",
-            "process_path": r"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe",
+            "process_path": format!(r"{drive}:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe"),
             "window_title": "",
             "recording_mode": mode,
         })
     };
+    let rule = |enabled: bool, mode: &str| rule_on("C", enabled, mode);
     let none = serde_json::json!({});
+    assert_eq!(
+        adopted(
+            serde_json::json!([
+                rule_on("D", true, "full_session"),
+                rule_on("E", false, "replays_only"),
+                rule_on("C", true, "replays_only"),
+            ]),
+            none.clone()
+        ),
+        Some((true, GameRecordingMode::ReplaysOnly)),
+        "an old install's rule doesn't turn full recordings on"
+    );
     assert_eq!(
         adopted(serde_json::json!([rule(false, "full_session")]), none.clone()),
         Some((false, GameRecordingMode::FullSession)),

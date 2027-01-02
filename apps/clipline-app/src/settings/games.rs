@@ -746,15 +746,20 @@ impl GameSettings {
         if self.plugins.contains_key(VALORANT_ID) {
             return;
         }
-        let mut rules = self.custom_games.iter().filter(|game| {
+        let rules = self.custom_games.iter().filter(|game| {
             let path = game.process_path.as_deref().and_then(|path| path.rsplit(['\\', '/']).next());
             [Some(game.exe_name.as_str()), path]
                 .into_iter()
                 .flatten()
                 .any(|exe| exe.trim().eq_ignore_ascii_case("VALORANT-Win64-Shipping.exe"))
         });
-        let Some(first) = rules.next() else { return };
-        let chosen = std::iter::once(first).chain(rules).find(|game| game.enabled).unwrap_or(first);
+        // Which of several rules matched depended on where the game was
+        // installed. If any of them kept replays only, don't start recording in full.
+        let Some(chosen) = rules.min_by_key(|game| {
+            (!game.enabled, game.recording_mode != GameRecordingMode::ReplaysOnly)
+        }) else {
+            return;
+        };
         let settings = GamePluginSettings {
             enabled: chosen.enabled,
             recording_mode: chosen.recording_mode,
