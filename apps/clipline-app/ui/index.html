@@ -78,6 +78,16 @@
     <main class="review">
       <section id="gallery-view" class="gallery-view" hidden>
         <header class="gallery-head">
+          <div id="folder-head" class="folder-head" hidden>
+            <button id="folder-back" class="review-back" type="button" title="Back to the Library (Esc). Drop clips here to take them out of the folder.">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+              <span>Library</span>
+            </button>
+            <div class="folder-heading">
+              <h1 id="folder-title"></h1>
+              <span id="folder-meta" class="folder-meta"></span>
+            </div>
+          </div>
           <div class="gallery-heading">
             <h1>Library</h1>
             <div class="gallery-stats">
@@ -99,6 +109,20 @@
             </div>
             <div id="gallery-search-menu" class="gallery-search-menu" hidden role="listbox"></div>
           </div>
+          <div id="folder-actions" class="folder-actions" role="toolbar" aria-label="Folder actions" hidden>
+            <button id="folder-favorite" class="icon-button" type="button" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 2.6l3 5.9 6.5 1-4.8 4.5 1.1 6.5L12 17.3 6.2 20.6l1.1-6.5L2.5 9.6l6.5-1z"/></svg></button>
+            <button id="folder-pin" class="icon-button" type="button" aria-pressed="false">
+              <svg viewBox="0 0 24 24"><path d="M8 3h8v2l-1.2 1v5l3.2 3v2h-5v5l-1 1-1-1v-5H6v-2l3.2-3V6L8 5z"/></svg>
+            </button>
+            <button id="folder-rename" class="icon-button" type="button" title="Rename folder" aria-label="Rename folder">
+              <svg class="icon-stroke" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="m16.5 3.5 4 4L7 21l-4 1 1-4L16.5 3.5z"/></svg>
+            </button>
+            <button id="folder-delete" class="icon-button" type="button" title="Delete folder…" aria-label="Delete folder">
+              <svg viewBox="0 0 24 24"><path d="M9 3h6l1 2h4v2H4V5h4zM6 8h12l-1 13H7zm3 2v9h2v-9zm4 0v9h2v-9z"/></svg>
+            </button>
+            <button id="folder-open-export" type="button" hidden>Open export</button>
+            <button id="folder-export" class="primary" type="button">Export as group</button>
+          </div>
         </header>
         <div id="gallery-filter" class="gallery-filter">
           <div class="gallery-filter-row">
@@ -107,12 +131,16 @@
               <button class="g-chip" data-filter="replay" type="button" aria-pressed="false"><span class="g-dot" style="background:var(--accent)"></span>Replays</button>
               <button class="g-chip" data-filter="session" type="button" aria-pressed="false"><span class="g-dot" style="background:var(--session)"></span>Sessions</button>
               <button class="g-chip" data-filter="trim" type="button" aria-pressed="false"><span class="g-dot" style="background:var(--ok)"></span>Trims</button>
-              <button class="g-chip" data-filter="group" type="button" aria-pressed="false">Groups</button>
+              <button class="g-chip" data-filter="folder" type="button" aria-pressed="false">Folders</button>
               <span class="g-sep" aria-hidden="true"></span>
               <button class="g-chip" data-filter="favorite" type="button" aria-pressed="false"><span class="g-dot" style="background:var(--favorite)"></span>Favorites</button>
               <button class="g-chip" data-filter="marked" type="button" aria-pressed="false">Has markers</button>
             </div>
+            <span id="folder-hint" class="folder-hint" hidden>Drag clips to set their order in the export.</span>
             <div class="gallery-filter-actions">
+              <button id="folder-new" class="gallery-select-toggle" type="button" title="New folder. You can also drop clips here." aria-label="New folder">
+                <svg viewBox="0 0 24 24"><path d="M3 5.5A1.5 1.5 0 0 1 4.5 4h4.6l2 2.2h8.4A1.5 1.5 0 0 1 21 7.7v10.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5zM11 9.5v2.75H8.25v2H11V17h2v-2.75h2.75v-2H13V9.5z" fill-rule="evenodd"/></svg>
+              </button>
               <label class="gallery-select-field"><span>Arrange by</span>
                 <select id="gallery-group" class="gallery-select" title="Arrange clips by">
                   <option value="smart">Recent</option>
@@ -133,13 +161,15 @@
               <button id="gallery-select-toggle" class="gallery-select-toggle" type="button" hidden>Select multiple</button>
             </div>
           </div>
+          <nav id="folder-shelf" class="folder-shelf" aria-label="Pinned folders" hidden></nav>
           <div id="gallery-bulk-bar" class="gallery-bulk-bar" role="toolbar" aria-label="Selected clips" hidden>
             <span id="bulk-count" class="bulk-count" aria-live="polite"></span>
             <button id="bulk-select-all" type="button">Select page</button>
             <button id="bulk-clear" type="button">Clear</button>
             <span class="g-sep" aria-hidden="true"></span>
             <button id="bulk-favorite" type="button">Favorite</button>
-            <button id="bulk-group" type="button">Add to group</button>
+            <button id="bulk-folder" type="button">Move to folder…</button>
+            <button id="bulk-unfolder" type="button" hidden>Remove from folder</button>
             <button id="bulk-upload" type="button" hidden>Upload</button>
             <span class="g-sep" aria-hidden="true"></span>
             <button id="bulk-delete" class="danger-text" type="button">Delete</button>
@@ -158,7 +188,7 @@
         <header class="review-head">
           <button id="review-back" class="review-back" type="button" title="Back to library (Esc)">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
-            <span>Library</span>
+            <span id="review-back-label">Library</span>
           </button>
           <div class="review-heading">
             <div class="clip-title">
@@ -213,7 +243,6 @@
             <div id="stage-frame" class="stage-frame">
               <video id="video" playsinline></video>
               <canvas id="combo-strip" width="576" height="96" hidden aria-label="Estimated League casts"></canvas>
-              <video id="group-preload-video" muted preload="none" playsinline hidden></video>
               <div id="stage-note" class="stage-note"></div>
               <div id="stage-overlay" class="stage-overlay">
                 <div class="transport">
@@ -353,10 +382,6 @@
             <button id="export-clip" class="primary clip-button" title="Save the selected range as a new clip">
               <svg viewBox="0 0 24 24"><path d="M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm0 12c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm6-7.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5.5.22.5.5-.22.5-.5.5zM19 3l-6 6 2 2 7-7V3h-3z"/></svg>
               <span>Create clip</span>
-            </button>
-            <button id="add-to-group" class="clip-button" type="button" title="Export the selected range into a group">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h12v10H4zM8 9h12v10H8zM13 11v2h-2v2h2v2h2v-2h2v-2h-2v-2z"/></svg>
-              <span>Add to group</span>
             </button>
             <span class="trim-readout"><span id="trim-summary"></span> <span class="hint">· the start may shift slightly</span></span>
           </div>
@@ -1451,20 +1476,34 @@
     </div>
   </dialog>
 
-  <dialog id="group-picker-dialog">
+  <dialog id="folder-dialog" aria-labelledby="folder-dialog-title">
     <div class="confirm-body upload-body">
-      <strong id="group-picker-title">Add clip to group</strong>
-      <label for="group-picker-select">Group</label>
-      <select id="group-picker-select"></select>
-      <div id="group-picker-new" class="group-picker-new" hidden>
-        <label for="group-picker-name">New group name</label>
-        <input id="group-picker-name" type="text" maxlength="80" autocomplete="off" spellcheck="false" />
+      <strong id="folder-dialog-title"></strong>
+      <div id="folder-dialog-choice" class="folder-dialog-field">
+        <label for="folder-dialog-select">Folder</label>
+        <select id="folder-dialog-select"></select>
       </div>
-      <span id="group-picker-status" class="hint" aria-live="polite"></span>
+      <div id="folder-dialog-new" class="folder-dialog-field">
+        <label for="folder-dialog-name">Name</label>
+        <input id="folder-dialog-name" type="text" maxlength="80" autocomplete="off" spellcheck="false" />
+      </div>
+      <span id="folder-dialog-status" class="hint" role="status"></span>
     </div>
     <div class="confirm-actions">
-      <button id="group-picker-confirm" class="primary" type="button">Add clip</button>
-      <button id="group-picker-cancel" type="button">Cancel</button>
+      <button id="folder-dialog-confirm" class="primary" type="button"></button>
+      <button id="folder-dialog-cancel" type="button">Cancel</button>
+    </div>
+  </dialog>
+
+  <dialog id="folder-delete-dialog" aria-labelledby="folder-delete-title" aria-describedby="folder-delete-detail">
+    <div class="confirm-body">
+      <strong id="folder-delete-title"></strong>
+      <span id="folder-delete-detail"></span>
+    </div>
+    <div class="confirm-actions">
+      <button class="primary" type="button" data-choice="keep" autofocus>Keep clips</button>
+      <button id="folder-delete-clips" class="danger" type="button" data-choice="delete"></button>
+      <button type="button" data-choice="">Cancel</button>
     </div>
   </dialog>
 
@@ -1620,6 +1659,7 @@
   </dialog>
 
   <div id="clip-context-menu" class="context-menu" role="menu" aria-label="Clip actions" hidden>
+    <button id="folder-menu-open" data-folder-item type="button" role="menuitem" hidden>Open</button>
     <button id="clip-menu-select" type="button" role="menuitem">Select</button>
     <button id="clip-menu-play" type="button" role="menuitem">Play</button>
     <div class="context-menu-sep" role="separator" hidden></div>
@@ -1630,13 +1670,17 @@
     <button id="clip-menu-copy" type="button" role="menuitem">Copy original file</button>
     <button id="clip-menu-upload" type="button" role="menuitem">Upload</button>
     <div class="context-menu-sep" role="separator" hidden></div>
+    <button id="folder-menu-pin" data-folder-item type="button" role="menuitem" hidden>Pin to top</button>
+    <button id="folder-menu-favorite" data-folder-item type="button" role="menuitem" hidden>Add to favorites</button>
+    <button id="folder-menu-rename" data-folder-item type="button" role="menuitem" hidden>Rename…</button>
     <button id="clip-menu-favorite" type="button" role="menuitem">Add to favorites</button>
-    <button id="clip-menu-add-to-group" type="button" role="menuitem">Add to group…</button>
+    <button id="clip-menu-move-folder" type="button" role="menuitem">Move to folder…</button>
     <button id="clip-menu-rename" type="button" role="menuitem">Rename title</button>
     <button id="clip-menu-rename-file" type="button" role="menuitem">Rename file…</button>
-    <button id="clip-menu-remove-group" type="button" role="menuitem">Remove from group</button>
+    <button id="clip-menu-remove-folder" type="button" role="menuitem">Remove from folder</button>
     <div class="context-menu-sep" role="separator" hidden></div>
     <button id="clip-menu-delete" type="button" role="menuitem" class="danger-text">Delete</button>
+    <button id="folder-menu-delete" data-folder-item type="button" role="menuitem" class="danger-text" hidden>Delete folder…</button>
   </div>
 
   <script src="desktop-core.js"></script>
@@ -1648,6 +1692,7 @@
   <script src="gallery-card-core.js"></script>
   <script src="gallery-date-core.js"></script>
   <script src="gallery-nav-core.js"></script>
+  <script src="folder-core.js"></script>
   <script src="window-lifecycle-core.js"></script>
   <script src="support-core.js"></script>
   <script src="window-picker-core.js"></script>
@@ -1661,6 +1706,7 @@
   <script src="library.js"></script>
   <script src="library-cards.js"></script>
   <script src="library-gallery.js"></script>
+  <script src="library-folders.js"></script>
   <script src="library-rails.js"></script>
   <script src="cloud.js"></script>
   <script src="review-audio-output.js"></script>

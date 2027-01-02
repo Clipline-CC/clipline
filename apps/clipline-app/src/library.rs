@@ -88,6 +88,8 @@ mod test_support;
 mod naming;
 #[path = "library/groups.rs"]
 pub(crate) mod groups;
+#[path = "library/folders.rs"]
+pub(crate) mod folders;
 
 pub(crate) use audio_preview::*;
 pub(crate) use audio_selection::*;

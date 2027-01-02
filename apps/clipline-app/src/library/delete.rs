@@ -13,7 +13,7 @@ const PERMANENT_CONFIRMATION_LIFETIME: Duration = Duration::from_secs(300);
 struct PendingDeletion {
     token: String,
     expires: Instant,
-    clips: Vec<RecycledBundle<RecycleEntry>>,
+    clips: Vec<RecycledFiles<RecycleEntry>>,
     /// Session metadata recycled with a folder's last clip.
     session_meta: RecycledFiles<RecycleEntry>,
     root: PathBuf,
@@ -159,19 +159,8 @@ struct PermanentDeleteOffer {
     clips: Vec<(String, RecycleUnavailable)>,
 }
 
-struct RecycledBundle<T> {
-    files: RecycledFiles<T>,
-    clip_start: usize,
-}
-
-impl<T> RecycledBundle<T> {
-    fn clip_files(&self) -> &[(PathBuf, T)] {
-        &self.files[self.clip_start..]
-    }
-}
-
 struct RecycledBatch<T> {
-    clips: Vec<RecycledBundle<T>>,
+    clips: Vec<RecycledFiles<T>>,
     refused: Vec<(String, PathBuf, RecycleUnavailable)>,
 }
 
@@ -230,58 +219,15 @@ fn recycle_clips_unlocked<B: RecycleBin>(
     report: &mut DeletedClipsReport,
 ) -> Result<RecycledBatch<B::Entry>, String> {
     groups::recover_group_order_transaction_unlocked(media_root)?;
-    let candidates: Vec<_> = validated
-        .into_iter()
-        .map(|(path, target)| {
-            let group = read_clip_metadata(&target)
-                .and_then(|metadata| metadata.group)
-                .map(|group| groups::group_name_key(&group.name));
-            (path, target, group)
-        })
-        .collect();
-    let affected_groups: HashSet<_> = candidates
-        .iter()
-        .filter_map(|(_, _, group)| group.clone())
-        .collect();
-    let mut compilations = if affected_groups.is_empty() {
-        HashMap::new()
-    } else {
-        groups::group_compilation_paths_by_name(media_root, &affected_groups)?
-    };
-    let mut bundles = Vec::new();
+    let mut clips = Vec::new();
     let mut refused = Vec::new();
     let mut processed = HashSet::new();
-    for (path, target, group) in candidates {
-        if !processed.insert(target.clone()) {
-            continue;
+    for (path, target) in validated {
+        if processed.insert(target.clone()) {
+            clips.extend(recycle_one_clip(bin, path, target, report, &mut refused));
         }
-        let Some(source_files) = recycle_one_clip(bin, path, target, report, &mut refused) else {
-            continue;
-        };
-        // A stale generated file can need its own permanent confirmation.
-        // The source clip remains independently recyclable and undoable.
-        let mut files = Vec::new();
-        let derived = group
-            .and_then(|group| compilations.remove(&group))
-            .unwrap_or_default();
-        for compilation in derived {
-            if processed.insert(compilation.clone()) {
-                let path = compilation.display().to_string();
-                if let Some(recycled) =
-                    recycle_one_clip(bin, path, compilation, report, &mut refused)
-                {
-                    files.extend(recycled);
-                }
-            }
-        }
-        let clip_start = files.len();
-        files.extend(source_files);
-        bundles.push(RecycledBundle { files, clip_start });
     }
-    Ok(RecycledBatch {
-        clips: bundles,
-        refused,
-    })
+    Ok(RecycledBatch { clips, refused })
 }
 
 /// A folder's game attribution lives in one session file beside its clips.
@@ -393,7 +339,7 @@ pub async fn delete_clips(
         if !clips.is_empty() {
             let folders = clips
                 .iter()
-                .flat_map(|bundle| &bundle.files)
+                .flatten()
                 .filter_map(|(path, _)| path.parent())
                 .map(Path::to_owned)
                 .collect();
@@ -454,17 +400,15 @@ pub async fn delete_clips_permanently(
         }
         let pending = state.take().expect("validated delete confirmation");
         drop(state);
-        let bin = ShellRecycleBin::new()?;
-        delete_confirmed_files_unlocked(&root, pending, &bin)
+        delete_confirmed_files_unlocked(&root, pending)
     })
     .await
     .map_err(|error| format!("permanent delete task: {error}"))?
 }
 
-fn delete_confirmed_files_unlocked<B: RecycleBin>(
+fn delete_confirmed_files_unlocked(
     root: &Path,
     pending: PendingPermanentDeletion,
-    bin: &B,
 ) -> Result<DeletedClipsReport, String> {
     let mut report = DeletedClipsReport::default();
     groups::recover_group_order_transaction_unlocked(&pending.root)?;
@@ -477,57 +421,19 @@ fn delete_confirmed_files_unlocked<B: RecycleBin>(
             if let Some(error) = crate::cloud_upload::active_upload_source_error(&target) {
                 return Err(error);
             }
-            let group = read_clip_metadata(&target).and_then(|metadata| metadata.group);
-            let cleanup_failure = remove_confirmed_clip_unlocked(&target, &pending.root)?;
-            Ok((cleanup_failure, group))
+            remove_confirmed_clip_unlocked(&target, &pending.root)
         })();
         match result {
-            Ok((cleanup_failure, group)) => {
+            Ok(cleanup_failure) => {
                 report.deleted.push(path.clone());
                 if let Some(error) = cleanup_failure {
-                    report.failed.push((path.clone(), error));
-                }
-                if let Some(group) = group {
-                    for error in recycle_stale_compilations_unlocked(bin, &pending.root, &group.name)
-                    {
-                        report.failed.push((path.clone(), error));
-                    }
+                    report.failed.push((path, error));
                 }
             }
             Err(error) => report.failed.push((path, error)),
         }
     }
     Ok(report)
-}
-
-/// The user confirmed deleting a member for good, not its group's compilations:
-/// they no longer match the group, so recycle them where they stay restorable.
-/// One the Recycle Bin refuses is kept as it is.
-fn recycle_stale_compilations_unlocked<B: RecycleBin>(
-    bin: &B,
-    root: &Path,
-    group: &str,
-) -> Vec<String> {
-    let compilations = match groups::group_compilation_paths_unrecovered(root, group) {
-        Ok(compilations) => compilations,
-        Err(error) => return vec![format!("Could not check the group's compilation. {error}")],
-    };
-    compilations
-        .into_iter()
-        .filter_map(|compilation| {
-            let mut paths = Vec::new();
-            append_recycle_paths(&compilation, &mut paths)
-                .map_err(RecycleError::Failed)
-                .and_then(|()| recycle_files(bin, paths))
-                .err()
-                .map(|error| {
-                    format!(
-                        "The group's compilation {} no longer matches the group and was kept: {error}",
-                        compilation.display()
-                    )
-                })
-        })
-        .collect()
 }
 
 fn remove_confirmed_clip_unlocked(target: &Path, root: &Path) -> Result<Option<String>, String> {
@@ -587,8 +493,6 @@ pub struct UndoDeleteReport {
     failures: Vec<String>,
 }
 
-/// Undo restores source clips. Generated group compilations can be regenerated
-/// from the current group and may no longer describe its membership.
 #[crate::ipc::command]
 pub async fn undo_delete(token: String) -> Result<UndoDeleteReport, String> {
     crate::ipc::async_runtime::spawn_blocking(move || {
@@ -606,11 +510,11 @@ pub async fn undo_delete(token: String) -> Result<UndoDeleteReport, String> {
         let mut report = UndoDeleteReport::default();
         let mut restored_folders = HashSet::new();
         for clip in &pending.clips {
-            let restored = restore_clip(&bin, clip.clip_files());
+            let restored = restore_clip(&bin, clip);
             report.restored_clips += usize::from(restored.media_restored);
             report.failures.extend(restored.failures);
             if restored.media_restored {
-                let media = clip.clip_files().last().map(|(path, _)| path);
+                let media = clip.last().map(|(path, _)| path);
                 restored_folders.extend(media.and_then(|path| path.parent()).map(Path::to_owned));
             }
         }

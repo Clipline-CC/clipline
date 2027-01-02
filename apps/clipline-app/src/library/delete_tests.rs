@@ -252,9 +252,8 @@ fn permanent_delete_rejects_a_replacement_at_the_confirmed_path() {
         root: root.to_owned(),
         files: vec![(path, clip.clone(), identity)],
     };
-    let bin = DirectoryBin(root.join("bin"), None);
     let _guard = crate::gc::lock_clip_mutations();
-    let report = delete_confirmed_files_unlocked(root, pending, &bin).unwrap();
+    let report = delete_confirmed_files_unlocked(root, pending).unwrap();
     assert!(report.deleted.is_empty());
     assert!(report.failed[0].1.contains("clip changed"));
     assert_eq!(std::fs::read(&clip).unwrap(), b"replacement");
@@ -279,49 +278,6 @@ fn permanent_delete_rolls_back_staged_sidecars_if_another_is_in_use() {
     assert!(remove_confirmed_clip_unlocked(&clip, dir.path()).is_err());
     assert!(clip.is_file() && markers.is_file() && poster.is_file());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
-}
-
-#[test]
-fn a_compilation_that_cannot_be_recycled_does_not_block_its_group_member() {
-    let dir = TestDir::new("clipline-library", "delete-group-compilation-refusal");
-    let root = dir.path().canonicalize().unwrap();
-    let member = dir.write("member.mp4", 8);
-    let compilation = dir.write("highlights-compilation.mp4", 32);
-    write_clip_metadata(
-        &member,
-        &ClipMetadata {
-            group: Some(ClipGroup {
-                name: "Highlights".into(),
-                order: 0,
-            }),
-            ..ClipMetadata::default()
-        },
-    )
-    .unwrap();
-    write_clip_metadata(
-        &compilation,
-        &ClipMetadata {
-            kind: Some("compilation".into()),
-            source_group: Some("Highlights".into()),
-            ..ClipMetadata::default()
-        },
-    )
-    .unwrap();
-    let bin = DirectoryBin(root.join("bin"), Some(compilation.canonicalize().unwrap()));
-    std::fs::create_dir(&bin.0).unwrap();
-    let mut report = DeletedClipsReport::default();
-    let batch = recycle_clips_unlocked(
-        &root,
-        vec![(member.display().to_string(), member.clone())],
-        &bin,
-        &mut report,
-    )
-    .unwrap();
-    assert_eq!(report.deleted, [member.display().to_string()]);
-    assert_eq!(batch.refused.len(), 1);
-    assert_eq!(batch.refused[0].1, compilation.canonicalize().unwrap());
-    assert!(!member.exists());
-    assert!(compilation.exists());
 }
 
 #[test]
@@ -360,7 +316,7 @@ fn recycling_a_folders_last_clip_recycles_its_game_attribution_with_it() {
     let restored: Vec<_> = batch
         .clips
         .iter()
-        .map(|bundle| restore_clip(&bin, bundle.clip_files()))
+        .map(|clip| restore_clip(&bin, clip))
         .collect();
     assert!(restored.iter().all(|clip| clip.media_restored));
     let failures = restore_session_meta(&bin, &session_meta, &folders);
@@ -388,144 +344,34 @@ fn undo_keeps_attribution_a_save_wrote_during_the_undo_window() {
     );
 }
 
-/// A group member Windows refused to recycle, with its group's compilation.
-fn refused_group_member(dir: &TestDir) -> (PathBuf, PathBuf, PathBuf, PendingPermanentDeletion) {
+#[test]
+fn deleting_a_folder_clip_leaves_its_exported_video_alone() {
+    let dir = TestDir::new("clipline-library", "delete-folder-clip");
     let root = dir.path().canonicalize().unwrap();
-    let member = dir.write("member.mp4", 8).canonicalize().unwrap();
-    let compilation = dir.write("highlights-compilation.mp4", 32).canonicalize().unwrap();
-    write_clip_metadata(
-        &member,
-        &ClipMetadata {
-            group: Some(ClipGroup { name: "Highlights".into(), order: 0 }),
-            ..ClipMetadata::default()
-        },
+    let member = dir.write("member.mp4", 8);
+    let export = dir.write("Highlights compilation.mp4", 32);
+    std::fs::write(
+        clip_metadata_path(&member),
+        br#"{"group":{"name":"Highlights","order":0}}"#,
     )
     .unwrap();
-    write_clip_metadata(
-        &compilation,
-        &ClipMetadata {
-            kind: Some("compilation".into()),
-            source_group: Some("Highlights".into()),
-            ..ClipMetadata::default()
-        },
+    std::fs::write(
+        clip_metadata_path(&export),
+        br#"{"kind":"compilation","source_group":"Highlights"}"#,
     )
     .unwrap();
-    let pending = PendingPermanentDeletion {
-        token: "confirm".into(),
-        expires: Instant::now() + PERMANENT_CONFIRMATION_LIFETIME,
-        root: root.clone(),
-        files: vec![(
-            member.display().to_string(),
-            member.clone(),
-            file_identity(&member).unwrap(),
-        )],
-    };
-    (root, member, compilation, pending)
-}
-
-#[test]
-fn permanently_deleting_a_group_member_recycles_its_compilation_instead() {
-    let dir = TestDir::new("clipline-library", "permanent-group-member");
-    let (root, member, compilation, pending) = refused_group_member(&dir);
     let bin = DirectoryBin(root.join("bin"), None);
     std::fs::create_dir(&bin.0).unwrap();
     let _guard = crate::gc::lock_clip_mutations();
-    let report = delete_confirmed_files_unlocked(&root, pending, &bin).unwrap();
-    assert_eq!(report.deleted, [member.display().to_string()]);
-    assert!(report.failed.is_empty(), "{:?}", report.failed);
-    assert!(!member.exists() && !compilation.exists());
-    assert!(
-        bin.0.join("highlights-compilation.mp4").is_file(),
-        "only the confirmed clip is deleted for good; its compilation stays restorable"
-    );
-}
-
-#[test]
-fn a_compilation_the_bin_refuses_is_kept_when_its_member_is_deleted_permanently() {
-    let dir = TestDir::new("clipline-library", "permanent-group-refused-compilation");
-    let (root, member, compilation, pending) = refused_group_member(&dir);
-    let bin = DirectoryBin(root.join("bin"), Some(compilation.clone()));
-    std::fs::create_dir(&bin.0).unwrap();
-    let _guard = crate::gc::lock_clip_mutations();
-    let report = delete_confirmed_files_unlocked(&root, pending, &bin).unwrap();
-    assert_eq!(report.deleted, [member.display().to_string()]);
-    assert!(!member.exists());
-    assert!(compilation.is_file(), "never deleted without its own confirmation");
-    assert!(report.failed[0].1.contains("compilation"), "{:?}", report.failed);
-}
-
-#[test]
-fn a_member_that_cannot_be_deleted_leaves_its_compilation_alone() {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
-
-    let dir = TestDir::new("clipline-library", "permanent-group-locked-member");
-    let (root, member, compilation, pending) = refused_group_member(&dir);
-    let _member_read = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .open(&member)
-        .unwrap();
-    let bin = DirectoryBin(root.join("bin"), None);
-    std::fs::create_dir(&bin.0).unwrap();
-    let _guard = crate::gc::lock_clip_mutations();
-    let report = delete_confirmed_files_unlocked(&root, pending, &bin).unwrap();
-    assert!(report.deleted.is_empty());
-    assert!(member.is_file() && compilation.is_file());
-}
-
-#[test]
-fn deleting_a_group_member_invalidates_its_compilation() {
-    let dir = TestDir::new("clipline-library", "delete-group-member");
-    let root = dir.path().join("media");
-    std::fs::create_dir_all(&root).unwrap();
-    let member = root.join("member.mp4");
-    let compilation = root.join("highlights-compilation.mp4");
-    touch_mp4(&member);
-    touch_mp4(&compilation);
-    write_clip_metadata(
-        &member,
-        &ClipMetadata {
-            group: Some(ClipGroup {
-                name: "Highlights".into(),
-                order: 0,
-            }),
-            ..ClipMetadata::default()
-        },
-    )
-    .unwrap();
-    write_clip_metadata(
-        &compilation,
-        &ClipMetadata {
-            kind: Some("compilation".into()),
-            source_group: Some("Highlights".into()),
-            source_group_fingerprint: Some("current".into()),
-            ..ClipMetadata::default()
-        },
-    )
-    .unwrap();
-
-    let bin = DirectoryBin(dir.path().join("bin"), None);
-    std::fs::create_dir(&bin.0).unwrap();
     let mut report = DeletedClipsReport::default();
-    let batch = recycle_clips_unlocked(
+    recycle_clips_unlocked(
         &root,
         vec![(member.display().to_string(), member.clone())],
         &bin,
         &mut report,
     )
     .unwrap();
-
     assert!(!member.exists());
-    assert!(!compilation.exists());
-    assert!(report.failed.is_empty());
-    assert_eq!(batch.clips.len(), 1);
-    assert!(restore_clip(&bin, batch.clips[0].clip_files())
-        .failures
-        .is_empty());
-    assert!(member.exists());
-    assert!(
-        !compilation.exists(),
-        "derived compilation must be regenerated"
-    );
+    assert_eq!(report.deleted, [member.display().to_string()]);
+    assert!(export.is_file() && clip_metadata_path(&export).is_file());
 }

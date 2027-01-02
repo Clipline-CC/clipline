@@ -470,7 +470,9 @@ fn list_clips_from_dir_with_recovery(
     let mut scan = {
         let _guard = crate::gc::lock_clip_mutations();
         groups::recover_group_order_transaction_unlocked(&dir)?;
-        list_clips_from_dir_with_child_reader(dir, read_dir)?
+        let mut scan = list_clips_from_dir_with_child_reader(&dir, read_dir)?;
+        folders::add_folders_to_scan_unlocked(&dir, &mut scan);
+        scan
     };
     for clip in &mut scan.clips {
         clip.markers =
@@ -494,13 +496,13 @@ fn retain_available_clips(
 }
 
 fn list_clips_from_dir_with_child_reader(
-    dir: PathBuf,
+    dir: &Path,
     mut read_child: impl FnMut(&Path, Option<String>, &mut Vec<ClipInfo>) -> Result<(), String>,
 ) -> Result<LocalClipScan, String> {
     let mut clips = Vec::new();
     let mut warnings = Vec::new();
-    read_child(&dir, None, &mut clips)?;
-    for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
+    read_child(dir, None, &mut clips)?;
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
@@ -530,7 +532,7 @@ fn list_clips_from_dir_with_child_reader(
         tracing::warn!(event = "library_scan_partial", message = %warning);
     }
     clips.sort_by_key(|c| std::cmp::Reverse(c.modified_unix));
-    Ok(LocalClipScan { clips, warnings })
+    Ok(LocalClipScan { clips, folders: Vec::new(), warnings })
 }
 
 #[cfg(test)]
@@ -583,8 +585,6 @@ fn push_clips_from_with_cache(
         let title = clip_title_from_metadata(&clip_metadata);
         let kind = clip_kind_from_metadata(&path, &clip_metadata).to_string();
         let group = clip_metadata.group.clone();
-        let source_group = clip_metadata.source_group.clone();
-        let source_group_fingerprint = clip_metadata.source_group_fingerprint.clone();
         // Prefer the session sidecar; fall back to the game named in markers
         // (legacy events or `plugin_data` v1 game attribution) before stripping
         // raw `plugin_data` from the gallery summary payload.
@@ -614,8 +614,6 @@ fn push_clips_from_with_cache(
             plugin_summary,
             game,
             group,
-            source_group,
-            source_group_fingerprint,
         });
     }
     Ok(())
@@ -888,7 +886,6 @@ mod tests {
                                     name: "Highlights".into(),
                                     order: 0,
                                 }),
-                                ..ClipMetadata::default()
                             },
                         )
                         .unwrap();
@@ -1074,7 +1071,7 @@ mod tests {
             touch_mp4(&readable.join("kept.mp4"));
             std::fs::create_dir_all(&denied).unwrap();
 
-            let result = list_clips_from_dir_with_child_reader(media, |path, session, clips| {
+            let result = list_clips_from_dir_with_child_reader(&media, |path, session, clips| {
                 if path.ends_with("denied-session") {
                     Err("access denied by test".into())
                 } else {

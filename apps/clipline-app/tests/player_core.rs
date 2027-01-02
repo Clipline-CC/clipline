@@ -85,35 +85,6 @@ fn backgrounded_audio_save_failure_blocks_export_until_a_successful_retry() {
 }
 
 #[test]
-fn group_preload_arms_by_playback_time_and_only_disarms_on_a_backward_seek() {
-    let mut ctx = player_core_context();
-    assert_eq!(
-        eval(
-            &mut ctx,
-            r#"
-            const shouldPreload = (currentTime, playbackRate, playing, armed, seeked) =>
-                PlayerCore.shouldPreloadGroupMember({
-                    duration: 60, currentTime, playbackRate, playing, armed, seeked
-                });
-            [
-                shouldPreload(49.9, 2, true, false, false),
-                shouldPreload(50, 2, true, false, false),
-                shouldPreload(55, 0.5, true, false, false),
-                shouldPreload(59, 1, false, false, false),
-                shouldPreload(10, 1, false, true, false),
-                shouldPreload(44, 2, false, true, true),
-                shouldPreload(43.9, 2, false, true, true),
-                shouldPreload(43.9, 2, true, true, false),
-                shouldPreload(59, 0, true, false, false),
-                shouldPreload(NaN, 1, true, false, false),
-            ].join(',')
-            "#,
-        ),
-        "false,true,false,false,true,true,false,true,false,false"
-    );
-}
-
-#[test]
 fn full_display_selection_preserves_intent_across_mode_changes_and_disconnects() {
     let mut ctx = player_core_context();
     assert_eq!(eval(&mut ctx, "PlayerCore.captureSelectionValue({capture_mode:'display_monitor',capture_display_id:'screen2'})"), "display:screen2");
@@ -947,7 +918,6 @@ fn review_source_removes_pending_metadata_listeners_on_switch_error_and_release(
       var currentClip = { path: 'clip.mp4' }, currentReviewMediaPath;
       var clipDuration = () => 60, convertFileSrc = path => path, $ = () => ({});
       var dispatchReviewAudioOutput = () => {};
-      var clearGroupPlaybackPreload = () => {};
       var listeners = { loadedmetadata: new Set(), error: new Set() };
       var video = {
         currentTime: 0, duration: 60,
@@ -1269,52 +1239,6 @@ fn finished_export_refreshes_the_foreground_library_after_leaving_review() {
             "{scenario}"
         );
     }
-}
-
-#[test]
-fn group_picker_exports_its_original_range_once_and_rejects_retargeting() {
-    let mut ctx = player_core_context();
-    ctx.eval(Source::from_bytes(r#"
-      var nodes = {}, exports = [], resolveExport;
-      var currentClip = { path: "source.mp4" }, clipsCache = [];
-      var trimStart = 2, trimEnd = 6, reviewSourceGeneration = 1;
-      var document = { createElement: () => ({}) };
-      var $ = (id) => nodes[id] ??= {
-        open: false, value: "", textContent: "",
-        replaceChildren() {}, appendChild() {}, focus() {},
-        showModal() { this.open = true; }, close() { this.open = false; },
-      };
-      var exportRangeAsClip = (start, end, { button, sourceClip }) => {
-        exports.push([start, end, sourceClip?.path || currentClip.path]);
-        if (button) button.disabled = true;
-        return new Promise(resolve => { resolveExport = resolve; });
-      };
-    "#)).unwrap();
-    ctx.eval(Source::from_bytes(include_str!("../ui/library.js"))).unwrap();
-    eval(&mut ctx, r#"
-      openGroupPicker();
-      trimStart = 3;
-      trimEnd = 7;
-      $("group-picker-name").value = "Highlights";
-      submitGroupPicker();
-      closeGroupPicker();
-      openGroupPicker();
-      var reopened = [$("group-picker-confirm").disabled, $("group-picker-status").textContent];
-      $("group-picker-name").value = "Another group";
-      submitGroupPicker();
-    "#);
-    assert_eq!(eval_json(&mut ctx, "exports"), r#"[[2,6,"source.mp4"]]"#);
-    assert_eq!(eval_json(&mut ctx, "reopened"), r#"[true,"Creating clip…"]"#);
-    eval(&mut ctx, r#"resolveExport({ path: "export.mp4" });"#);
-    ctx.run_jobs().unwrap();
-    eval(&mut ctx, r#"
-      openGroupPicker();
-      currentClip = { path: "next.mp4" };
-      reviewSourceGeneration++;
-      $("group-picker-name").value = "Highlights";
-      submitGroupPicker();
-    "#);
-    assert_eq!(eval_json(&mut ctx, r#"[exports.length, $("group-picker-dialog").open]"#), "[1,false]");
 }
 
 #[test]
@@ -1851,6 +1775,7 @@ fn timeline_category_filters_keep_bookmarks_and_new_categories_under_the_selecte
 fn player_marker_controls_preserve_checkbox_focus_and_gallery_markers() {
     let mut ctx = player_core_context();
     ctx.eval(Source::from_bytes(r#"
+      var openFolderName = '';
       var currentClip = { markers: { markers: [{t_s:2,kind:'DragonKill'}], bookmarks: [{t_s:6}] } };
       var gamePluginSettings = {};
       var timelineMarkerFilter = { defaultVisible: true, categories: new Map() };
@@ -3338,7 +3263,6 @@ fn timeline_drag_context() -> Context {
       var railScrolls=[];
       var syncGameEventRail=(time, {force})=>railScrolls.push(['event',time,force,dragging]);
       var syncGamePlayRail=(time, {force})=>railScrolls.push(['play',time,force,dragging]);
-      var activeGroup=()=>null;
       var pointer=x=>({clientX:x,pointerId:1,altKey:true});
     "#)).unwrap();
     let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
@@ -7191,10 +7115,6 @@ fn resolve_metadata_groups_unifies_legacy_league_and_plugin_v1_with_visibility_s
             const cs2Disabled = PlayerCore.resolveMetadataGroups(cs2Clip, null, {
                 reviewEnabled: false
             });
-            const cs2GroupMode = PlayerCore.resolveMetadataGroups(cs2Clip, null, {
-                reviewEnabled: true,
-                groupMode: true
-            });
 
             return {
                 leagueTypes: leagueGroups.map((g) => g.type),
@@ -7205,19 +7125,18 @@ fn resolve_metadata_groups_unifies_legacy_league_and_plugin_v1_with_visibility_s
                 cs2Stats: cs2Uninstalled.find((g) => g.type === "stats")?.items,
                 cs2KeyValues: cs2Uninstalled.find((g) => g.type === "key_values")?.items,
                 leagueDisabledLen: leagueDisabled.length,
-                cs2DisabledLen: cs2Disabled.length,
-                cs2GroupModeLen: cs2GroupMode.length
+                cs2DisabledLen: cs2Disabled.length
             };
         })()"#,
     );
     assert_eq!(
         res,
-        r#"{"leagueTypes":["portrait","icon_strip","stats","icon_strip"],"leagueLayouts":["stack","row"],"leagueKda":{"label":"","value":"11/2/7","secondary":"9.00 KDA"},"cs2Types":["partial_notice","portrait","stats","icon_strip","key_values"],"cs2PortraitSecondary":"CT · Mirage","cs2Stats":[{"label":"K/D/A","value":"21/14/5"}],"cs2KeyValues":[{"label":"Mode","value":"Premier"}],"leagueDisabledLen":0,"cs2DisabledLen":0,"cs2GroupModeLen":0}"#
+        r#"{"leagueTypes":["portrait","icon_strip","stats","icon_strip"],"leagueLayouts":["stack","row"],"leagueKda":{"label":"","value":"11/2/7","secondary":"9.00 KDA"},"cs2Types":["partial_notice","portrait","stats","icon_strip","key_values"],"cs2PortraitSecondary":"CT · Mirage","cs2Stats":[{"label":"K/D/A","value":"21/14/5"}],"cs2KeyValues":[{"label":"Mode","value":"Premier"}],"leagueDisabledLen":0,"cs2DisabledLen":0}"#
     );
 }
 
 #[test]
-fn resolve_review_rail_unifies_group_events_and_intervals_with_parity_and_visibility() {
+fn resolve_review_rail_unifies_events_and_intervals_with_parity_and_visibility() {
     let mut ctx = player_core_context();
     let res = eval_json(
         &mut ctx,
@@ -7342,11 +7261,6 @@ fn resolve_review_rail_unifies_group_events_and_intervals_with_parity_and_visibi
                 }
             };
 
-            const groupOverridesLeague = PlayerCore.resolveReviewRail(leagueClip, {
-                activeGroup: { name: "Highlights", members: [{ path: "C:/a.mp4" }, { path: "C:/b.mp4" }] },
-                reviewEnabled: true,
-                presentation: leaguePresentation
-            });
             const leagueEvents = PlayerCore.resolveReviewRail(leagueClip, {
                 reviewEnabled: true,
                 presentation: leaguePresentation
@@ -7378,9 +7292,6 @@ fn resolve_review_rail_unifies_group_events_and_intervals_with_parity_and_visibi
             });
 
             return {
-                groupMode: groupOverridesLeague.mode,
-                groupTitle: groupOverridesLeague.title,
-                groupSummary: groupOverridesLeague.summary,
                 leagueMode: leagueEvents.mode,
                 leagueAssistLayout: leagueEvents.items[0].view.layout,
                 leagueAssistAllegiance: leagueEvents.items[0].view.allegiance,
@@ -7414,7 +7325,7 @@ fn resolve_review_rail_unifies_group_events_and_intervals_with_parity_and_visibi
     );
     assert_eq!(
         res,
-        r#"{"groupMode":"group","groupTitle":"Highlights","groupSummary":"2 clips · drag to reorder","leagueMode":"events","leagueAssistLayout":"duel","leagueAssistAllegiance":"friendly","leagueMinionLayout":"actor_event","leagueMinionActor":"Minion","leagueMinionIcon":"assets/event-rail/turret.png","leagueRailOffMode":"none","osuMode":"intervals","osuTitle":"Set plays","osuSummary":"2 submitted plays","osuFirstDiff":"Expert","osuFirstMods":"","osuFirstStars":"6.42★","osuFirstExport":{"start":10,"end":70},"osuSecondMods":"+HDDT","osuSecondExport":null,"osuEmptyMode":"none","cs2IntervalMode":"intervals","cs2IntervalTitle":"Intervals","cs2IntervalSummary":"2 intervals","cs2Interval0Meta":"CT win · Kills: 3","cs2Interval0Url":"https://example.com/r/1","cs2Interval0Export":{"start":5,"end":40},"cs2Interval1Url":"","cs2Interval1Export":null,"cs2DisabledMode":"none","cs2EventMode":"events","cs2EventText":"Kill · HS · Dain → Enemy"}"#
+        r#"{"leagueMode":"events","leagueAssistLayout":"duel","leagueAssistAllegiance":"friendly","leagueMinionLayout":"actor_event","leagueMinionActor":"Minion","leagueMinionIcon":"assets/event-rail/turret.png","leagueRailOffMode":"none","osuMode":"intervals","osuTitle":"Set plays","osuSummary":"2 submitted plays","osuFirstDiff":"Expert","osuFirstMods":"","osuFirstStars":"6.42★","osuFirstExport":{"start":10,"end":70},"osuSecondMods":"+HDDT","osuSecondExport":null,"osuEmptyMode":"none","cs2IntervalMode":"intervals","cs2IntervalTitle":"Intervals","cs2IntervalSummary":"2 intervals","cs2Interval0Meta":"CT win · Kills: 3","cs2Interval0Url":"https://example.com/r/1","cs2Interval0Export":{"start":5,"end":40},"cs2Interval1Url":"","cs2Interval1Export":null,"cs2DisabledMode":"none","cs2EventMode":"events","cs2EventText":"Kill · HS · Dain → Enemy"}"#
     );
 }
 
@@ -8101,7 +8012,6 @@ fn export_success_text_is_plain_language_with_the_new_length() {
     assert_eq!(text("59.96"), "Clip created · 1:00");
     assert_eq!(text("185"), "Clip created · 3:05");
     assert_eq!(text("NaN"), "Clip created");
-    assert_eq!(text("12.4, 'Road to ace'"), "Added to “Road to ace” · 12.4 s");
 }
 
 #[test]

@@ -3958,7 +3958,7 @@ button.primary.settings-save-glow::after {
 
 /* Kind badge: a quiet scrim chip with a hairline in the kind's own colour, so the
    poster stays the loudest thing on the card. Session is the default kind and has
-   no badge; only the exceptions (Replay, Trim, Group, Cloud) are labelled. */
+   no badge; only the exceptions (Replay, Trim, Folder, Cloud) are labelled. */
 .card-kind {
   --kind: var(--muted);
   position: absolute; top: 8px; left: 8px; z-index: 2;
@@ -3973,45 +3973,45 @@ button.primary.settings-save-glow::after {
 .card-kind.replay { --kind: var(--accent); }
 .card-kind.trim { --kind: var(--ok); }
 .card-kind.compilation, .card-kind.cloud { --kind: var(--session); }
-.card-kind.group { --kind: var(--accent); }
+.card-kind.folder { --kind: var(--accent); }
 
-.group-card-art {
+.folder-card-art {
   isolation: isolate;
   background: radial-gradient(circle at 35% 30%, rgba(var(--accent-rgb), .28), var(--well) 72%);
 }
-.group-poster-mosaic,
-.group-poster-cell { position: absolute; inset: 0; overflow: hidden; }
-.group-poster-mosaic { z-index: 0; }
-.group-poster-cell {
+.folder-mosaic,
+.folder-mosaic-cell { position: absolute; inset: 0; overflow: hidden; }
+.folder-mosaic { z-index: 0; }
+.folder-mosaic-cell {
   background: radial-gradient(120% 120% at 30% 20%, var(--g1), var(--g2) 70%);
 }
-.group-poster-cell .card-thumb-img { object-fit: cover; }
-.group-poster-mosaic[data-count="2"] .group-poster-cell-1,
-.group-poster-mosaic[data-count="3"] .group-poster-cell-1,
-.group-poster-mosaic[data-count="4"] .group-poster-cell-1 {
+.folder-mosaic-cell .card-thumb-img { object-fit: cover; }
+.folder-mosaic[data-count="2"] .folder-mosaic-cell-1,
+.folder-mosaic[data-count="3"] .folder-mosaic-cell-1,
+.folder-mosaic[data-count="4"] .folder-mosaic-cell-1 {
   right: 34%;
 }
-.group-poster-mosaic[data-count="2"] .group-poster-cell-2 {
+.folder-mosaic[data-count="2"] .folder-mosaic-cell-2 {
   left: 52%;
   box-shadow: -10px 0 24px rgba(var(--scrim-c-rgb), .65);
   clip-path: polygon(17% 0, 100% 0, 100% 100%, 0 100%);
 }
-.group-poster-mosaic[data-count="3"] .group-poster-cell-2,
-.group-poster-mosaic[data-count="4"] .group-poster-cell-2 {
+.folder-mosaic[data-count="3"] .folder-mosaic-cell-2,
+.folder-mosaic[data-count="4"] .folder-mosaic-cell-2 {
   left: 58%;
   bottom: 49%;
   border-left: 2px solid rgba(255,255,255,.28);
   border-bottom: 2px solid rgba(255,255,255,.28);
   box-shadow: -8px 8px 20px rgba(var(--scrim-c-rgb), .55);
 }
-.group-poster-mosaic[data-count="3"] .group-poster-cell-3,
-.group-poster-mosaic[data-count="4"] .group-poster-cell-3 {
+.folder-mosaic[data-count="3"] .folder-mosaic-cell-3,
+.folder-mosaic[data-count="4"] .folder-mosaic-cell-3 {
   left: 58%;
   top: 51%;
   border-left: 2px solid rgba(255,255,255,.28);
   box-shadow: -8px -8px 20px rgba(var(--scrim-c-rgb), .45);
 }
-.group-poster-mosaic[data-count="4"] .group-poster-cell-4 {
+.folder-mosaic[data-count="4"] .folder-mosaic-cell-4 {
   left: 16%;
   right: 51%;
   top: 54%;
@@ -4022,7 +4022,7 @@ button.primary.settings-save-glow::after {
   box-shadow: 0 8px 20px rgba(var(--scrim-c-rgb), .72);
   transform: rotate(-3deg);
 }
-.group-poster-mosaic::after {
+.folder-mosaic::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -4030,7 +4030,7 @@ button.primary.settings-save-glow::after {
   background: linear-gradient(118deg, transparent 38%, rgba(255,255,255,.14) 49%, transparent 60%);
   pointer-events: none;
 }
-.group-poster-overflow {
+.folder-mosaic-overflow {
   position: absolute;
   right: 8px;
   bottom: 8px;
@@ -4069,6 +4069,59 @@ button.primary.settings-save-glow::after {
 .card.selected .card-fav-toggle {
   opacity: 0;
   pointer-events: none;
+}
+
+/* ---- folders ---- */
+.folder-head { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.folder-head[hidden],
+.folder-actions[hidden],
+.folder-hint[hidden],
+.folder-shelf[hidden] { display: none; }
+.folder-heading { display: grid; gap: 2px; min-width: 0; }
+.folder-heading h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.folder-actions { display: flex; align-items: center; gap: 8px; }
+.folder-hint { color: var(--muted); font-size: 12.5px; }
+#folder-new { display: grid; place-items: center; width: 34px; min-width: 0; padding: 0; }
+#folder-new svg { display: block; width: 16px; height: 16px; fill: currentColor; }
+.gallery-view.folder-open .gallery-heading,
+.gallery-view.folder-open .gallery-source-tabs,
+.gallery-view.folder-open .gallery-filter-chips,
+.gallery-view.folder-open .gallery-select-field,
+.gallery-view.folder-open #folder-new { display: none; }
+/* The shelf stays outside the scrolling grid, so pinned folders are always in
+   reach as drop targets. */
+.folder-shelf {
+  display: flex; flex-wrap: wrap; gap: 8px;
+  max-height: 138px; overflow-y: auto; margin: -5px; padding: 5px;
+}
+.folder-tile {
+  display: inline-flex; align-items: center; gap: 8px;
+  height: 38px; min-width: 0; max-width: 260px; padding: 0 12px;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel); color: var(--text); font-size: 13px;
+}
+.folder-tile:hover { border-color: var(--line-strong); background: var(--panel-2); }
+.folder-tile-icon svg { display: block; width: 17px; height: 17px; fill: var(--accent); }
+.folder-tile-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-tile-count { color: var(--muted); font-family: var(--font-mono); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.folder-star svg { display: block; width: 13px; height: 13px; fill: var(--favorite); }
+.folder-card .folder-star {
+  position: absolute; top: 8px; right: 8px; z-index: 5;
+  display: grid; place-items: center; width: 24px; height: 24px;
+  border-radius: 6px; background: rgba(var(--scrim-c-rgb), .7);
+}
+.card-folder { overflow: hidden; color: var(--muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.drop-target { outline: 2px solid var(--accent); outline-offset: 1px; }
+.card.dragging { opacity: .4; }
+.card.drop-before { box-shadow: -4px 0 0 var(--accent); }
+.card.drop-after { box-shadow: 4px 0 0 var(--accent); }
+.drag-badge {
+  position: fixed; top: -200px; left: 0; z-index: 1000;
+  max-width: 240px; padding: 7px 12px; overflow: hidden;
+  border: 1px solid var(--accent); border-radius: 8px;
+  background: var(--panel); color: var(--text);
+  font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap;
 }
 
 /* Select mode makes the card body the selection target instead of adding a
@@ -4253,12 +4306,14 @@ button.primary.settings-save-glow::after {
   width: 200px;
 }
 
-.review-actions .icon-button {
+.review-actions .icon-button,
+.folder-actions .icon-button {
   width: 34px;
   min-width: 0;
   padding: 7px;
 }
-.review-actions .icon-button svg {
+.review-actions .icon-button svg,
+.folder-actions .icon-button svg {
   display: block;
   width: 100%;
   height: 100%;
@@ -4269,6 +4324,12 @@ button.primary.settings-save-glow::after {
 .review-actions .icon-button.busy { color: var(--accent); }
 .review-actions .icon-button.favorite-on { color: var(--favorite); }
 .review-actions .icon-button.favorite-on:hover { color: var(--favorite); }
+.folder-actions .icon-button.on { color: var(--accent); }
+.folder-actions #folder-favorite.on { color: var(--favorite); }
+.folder-actions #folder-favorite:not(.on) svg,
+.folder-actions .icon-button svg.icon-stroke {
+  fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
 
 .clip-button {
   display: inline-flex;
@@ -4288,7 +4349,8 @@ button.primary.settings-save-glow::after {
 #cursor-overlay-prompt-dialog,
 #upload-dialog,
 #bulk-upload-dialog,
-#group-picker-dialog,
+#folder-dialog,
+#folder-delete-dialog,
 #storage-quota-dialog,
 #rename-file-dialog,
 #cs2-gsi-confirm-dialog {
@@ -4308,7 +4370,8 @@ button.primary.settings-save-glow::after {
 #cursor-overlay-prompt-dialog::backdrop,
 #upload-dialog::backdrop,
 #bulk-upload-dialog::backdrop,
-#group-picker-dialog::backdrop,
+#folder-dialog::backdrop,
+#folder-delete-dialog::backdrop,
 #storage-quota-dialog::backdrop,
 #rename-file-dialog::backdrop,
 #cs2-gsi-confirm-dialog::backdrop { background: rgba(var(--scrim-b-rgb), 0.62); }
@@ -4415,15 +4478,15 @@ button.primary.settings-save-glow::after {
   font-size: 11.5px;
 }
 .upload-body textarea { resize: none; }
-.group-picker-new { display: grid; gap: 8px; }
-.group-picker-new[hidden] { display: none; }
+.folder-dialog-field { display: grid; gap: 8px; }
+.folder-dialog-field[hidden] { display: none; }
 .upload-audio-section[hidden] { display: none; }
 .upload-audio-section > span {
   display: block;
   color: var(--muted);
   font-size: 11.5px;
 }
-#group-picker-status:empty,
+#folder-dialog-status:empty,
 #upload-dialog-status:empty,
 #rename-file-status:empty { display: none; }
 
@@ -4562,68 +4625,6 @@ button.primary.settings-save-glow::after {
 .game-event-rail li {
   min-width: 0;
 }
-.game-event-rail .group-clip-row {
-  position: relative;
-  display: block;
-  padding: 4px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  cursor: grab;
-  user-select: none;
-  transition:
-    opacity 160ms ease,
-    transform 180ms cubic-bezier(.2, .8, .2, 1),
-    box-shadow 180ms ease,
-    background 180ms ease;
-}
-.game-event-rail .group-clip-row.dragging {
-  opacity: .28;
-  transform: scale(.965);
-}
-.game-event-rail .group-clip-row.drag-before {
-  transform: translateY(8px);
-  background: rgba(var(--accent-rgb), .07);
-}
-.game-event-rail .group-clip-row.drag-after {
-  transform: translateY(-8px);
-  background: rgba(var(--accent-rgb), .07);
-}
-.game-event-rail .group-clip-row.drag-before::before,
-.game-event-rail .group-clip-row.drag-after::after {
-  content: "";
-  position: absolute;
-  left: 6px;
-  right: 6px;
-  height: 3px;
-  border-radius: 999px;
-  background: var(--accent);
-}
-.game-event-rail .group-clip-row.drag-before::before { top: -7px; }
-.game-event-rail .group-clip-row.drag-after::after { bottom: -7px; }
-.game-event-rail ol button.group-clip-open {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 54px;
-  padding: 5px;
-  cursor: grab;
-}
-.game-event-rail .group-clip-row.dragging button.group-clip-open { cursor: grabbing; }
-.group-clip-poster {
-  position: relative;
-  display: block;
-  flex: 0 0 52px;
-  width: 52px;
-  height: 38px;
-  overflow: hidden;
-  border-radius: 5px;
-  background: radial-gradient(120% 120% at 30% 20%, var(--g1), var(--g2) 70%);
-}
-.group-clip-poster .card-thumb-img { object-fit: cover; }
-.group-clip-body { display: grid; flex: 1 1 auto; gap: 2px; min-width: 0; overflow: hidden; }
-.group-clip-body strong,
-.group-clip-body span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.group-clip-body span { font-family: var(--font-mono); font-size: 11px; }
 .game-event-rail ol button {
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr);
@@ -5048,16 +5049,6 @@ button.primary.settings-save-glow::after {
 #combo-status { color: var(--muted); font-size: 11.5px; }
 #combo-status:empty { display: none; }
 #combo-status[data-warning="true"] { color: var(--warn); }
-#group-preload-video {
-  position: absolute;
-  inset: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  pointer-events: none;
-}
-#group-preload-video[hidden] { display: none; }
 #fullscreen-toggle .i-fullscreen-exit { display: none; }
 #fullscreen-toggle.active .i-fullscreen-enter { display: none; }
 #fullscreen-toggle.active .i-fullscreen-exit { display: block; }
@@ -5518,11 +5509,6 @@ button.primary.settings-save-glow::after {
   display: none !important;
 }
 #clip-export-row[hidden] { display: none; }
-.review-viewer.group-review #dim-in,
-.review-viewer.group-review #dim-out,
-.review-viewer.group-review #handle-in,
-.review-viewer.group-review #handle-out,
-.review-viewer.group-review #trim-band { display: none !important; }
 .audio-track-panel,
 .timeline-marker-panel {
   position: relative;

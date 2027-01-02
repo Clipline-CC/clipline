@@ -188,10 +188,6 @@ pub struct ClipInfo {
     pub game: Option<ClipGame>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<ClipGroup>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_group: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_group_fingerprint: Option<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -203,6 +199,7 @@ pub struct ClipGroup {
 #[derive(serde::Serialize)]
 pub struct LocalClipScan {
     pub clips: Vec<ClipInfo>,
+    pub folders: Vec<folders::FolderInfo>,
     pub warnings: Vec<String>,
 }
 
@@ -228,8 +225,6 @@ pub struct ExportedClipInfo {
     pub markers: Option<ClipMarkers>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_summary: Option<PluginClipSummary>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub group: Option<ClipGroup>,
 }
 
 #[derive(serde::Serialize)]

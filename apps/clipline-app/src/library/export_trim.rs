@@ -10,7 +10,6 @@ pub async fn export_clip(
     title: Option<String>,
     include_markers: Option<bool>,
     combo_tiles: Option<crate::combo_frames::Tiles>,
-    group: Option<String>,
     settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<ExportedClipInfo, String> {
     let media_dir = settings.media_dir();
@@ -24,7 +23,6 @@ pub async fn export_clip(
             end_s,
             title,
             include_markers.unwrap_or(true),
-            group,
             &scope_root,
             combo,
         )?;
@@ -42,14 +40,12 @@ pub async fn export_clip(
     .map_err(|e| format!("export clip task: {e}"))?
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn export_clip_file(
     source: PathBuf,
     start_s: f64,
     end_s: f64,
     title: Option<String>,
     include_markers: bool,
-    group: Option<String>,
     media_root: &Path,
     combo: Option<combo_export::Overlay>,
 ) -> Result<ExportedClipInfo, String> {
@@ -91,19 +87,6 @@ pub(crate) fn export_clip_file(
     // Keep the reserved final path and its sidecars owned by this job through
     // publication or rollback, excluding rename/delete/GC and other exports.
     let _guard = crate::gc::lock_clip_mutations();
-    let group = match (|| {
-        groups::recover_group_order_transaction_unlocked(media_root)?;
-        group
-            .as_deref()
-            .map(|name| groups::group_for_export(media_root, name))
-            .transpose()
-    })() {
-        Ok(group) => group,
-        Err(error) => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(error);
-        }
-    };
     let target = match unique_export_path(
         &source,
         info.aligned_start_s,
@@ -131,9 +114,7 @@ pub(crate) fn export_clip_file(
             &ClipMetadata {
                 title,
                 kind: Some("trim".to_string()),
-                group: group.clone(),
-                source_group: None,
-                source_group_fingerprint: None,
+                group: None,
             },
         )?;
         Ok::<(), String>(())
@@ -149,11 +130,6 @@ pub(crate) fn export_clip_file(
             return Err(format!("read exported clip metadata: {error}"));
         }
     };
-    if let Some(group) = &group {
-        if let Err(error) = groups::remove_group_compilations_unlocked(media_root, &group.name) {
-            tracing::warn!(event = "group_compilation_cleanup_failed", group = %group.name, %error);
-        }
-    }
     let modified_unix = meta
         .modified()
         .ok()
@@ -176,7 +152,6 @@ pub(crate) fn export_clip_file(
         duration_s: info.duration_s,
         markers: exported_markers,
         plugin_summary,
-        group,
     })
 }
 
@@ -357,7 +332,7 @@ mod tests {
         assert_eq!(markers.league_inputs[0].t_s, -1.);
         write_marker_sidecar_atomically(&source, &markers).unwrap();
         let overlay = combo_export::Overlay { tiles: HashMap::new(), corner: Default::default(), size_percent: 100 };
-        let export = export_clip_file(source.clone(), 0., 0.5, None, true, None, dir.path(), Some(overlay)).unwrap();
+        let export = export_clip_file(source.clone(), 0., 0.5, None, true, dir.path(), Some(overlay)).unwrap();
         assert!(Path::new(&export.path).is_file());
         let saved = util::read_markers_checked(Path::new(&export.path)).unwrap().expect("editable inputs");
         assert_eq!(saved.league_inputs, markers.league_inputs);
@@ -372,44 +347,10 @@ mod tests {
         let mut log = clipline_events::MarkerLog::new();
         log.push_league_input(0.75, clipline_events::LeagueAction::Item { slot: 3, id: 3157 });
         write_marker_sidecar_atomically(&source, &log.clip_markers(0., 1.)).unwrap();
-        let export = export_clip_file(source, 0.5, 1., None, true, None, dir.path(), None).unwrap();
+        let export = export_clip_file(source, 0.5, 1., None, true, dir.path(), None).unwrap();
         let clip = list_clips_from_dir(dir.path().to_path_buf()).unwrap().clips.into_iter().find(|c| c.path == export.path).unwrap();
         assert!(clip.has_combo && clip.markers.as_ref().unwrap().league_inputs.is_empty());
         assert_eq!(load_clip_markers_detail(Path::new(&clip.path)).unwrap().markers.league_inputs[0].t_s, 0.25);
-    }
-
-    #[test]
-    fn trim_export_keeps_its_group_when_a_stale_compilation_is_leased() {
-        let dir = TestDir::new("clipline-library", "trim-stale-compilation");
-        let source = dir.path().join("source.mp4");
-        let compilation = dir.path().join("compilation.mp4");
-        std::fs::write(&source, video_only_mp4()).unwrap();
-        std::fs::write(&compilation, b"compilation").unwrap();
-        write_clip_metadata(
-            &compilation,
-            &ClipMetadata {
-                kind: Some("compilation".into()),
-                source_group: Some("Highlights".into()),
-                ..ClipMetadata::default()
-            },
-        )
-        .unwrap();
-        let _lease = crate::cloud_upload::UploadSourceLease::acquire(&compilation).unwrap();
-
-        let exported = export_clip_file(
-            source,
-            0.0,
-            0.5,
-            None,
-            true,
-            Some("Highlights".into()),
-            dir.path(),
-            None,
-        )
-        .unwrap();
-        assert!(Path::new(&exported.path).is_file());
-        assert_eq!(exported.group.unwrap().name, "Highlights");
-        assert!(compilation.exists());
     }
 
     #[test]
@@ -492,7 +433,6 @@ mod tests {
                 0.5,
                 title.clone(),
                 false,
-                None,
                 dir.path(),
                 None,
             )
@@ -540,7 +480,6 @@ mod tests {
             0.5,
             Some("Highlight".into()),
             false,
-            None,
             dir.path(),
             None,
         )
@@ -558,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn bh02_concurrent_exports_preserve_video_markers_and_group_metadata() {
+    fn bh02_concurrent_exports_preserve_video_and_markers() {
         let dir = TestDir::new("clipline-library", "bh02-complete-exports");
         let source = dir.path().join("import.mp4");
         let input = video_only_mp4();
@@ -595,7 +534,6 @@ mod tests {
                             0.5 + i as f64,
                             Some("Highlight".into()),
                             true,
-                            Some("Highlights".into()),
                             root,
                             None,
                         )
@@ -608,12 +546,6 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         assert_ne!(exports[0].path, exports[1].path);
-        let mut orders: Vec<_> = exports
-            .iter()
-            .map(|export| export.group.as_ref().unwrap().order)
-            .collect();
-        orders.sort_unstable();
-        assert_eq!(orders, [0, 1]);
         for (i, exported) in exports.iter().enumerate() {
             let path = Path::new(&exported.path);
             let (expected, info) =
@@ -625,8 +557,6 @@ mod tests {
             let metadata = read_clip_metadata(path).unwrap();
             assert_eq!(metadata.kind.as_deref(), Some("trim"));
             assert_eq!(metadata.title.as_deref(), Some("Highlight"));
-            assert_eq!(metadata.group, exported.group);
-            assert_eq!(metadata.group.unwrap().name, "Highlights");
             assert_eq!(
                 serde_json::to_value(util::read_markers_checked(path).unwrap().unwrap()).unwrap(),
                 serde_json::to_value(crop_markers(
@@ -662,7 +592,6 @@ mod tests {
             0.5,
             Some("Highlight".into()),
             false,
-            None,
             dir.path(),
             None,
         )
@@ -682,7 +611,6 @@ mod tests {
             1.5,
             Some("Highlight".into()),
             false,
-            None,
             dir.path(),
             None,
         )
@@ -711,12 +639,12 @@ mod tests {
     }
 
     #[test]
-    fn security_scan_ungrouped_exports_are_managed_and_imports_are_preserved() {
+    fn security_scan_exports_are_managed_and_imports_are_preserved() {
         let dir = TestDir::new("clipline-library", "trim-ownership");
         let source = dir.path().join("import.mp4");
         std::fs::write(&source, super::super::test_support::two_real_opus_audio_mp4()).unwrap();
         for title in [None, Some("Highlight".to_string())] {
-            let exported = export_clip_file(source.clone(), 0.0, 0.5, title, true, None, dir.path(), None).unwrap();
+            let exported = export_clip_file(source.clone(), 0.0, 0.5, title, true, dir.path(), None).unwrap();
             let path = Path::new(&exported.path);
             assert!(clipline_storage::is_clip_owned(path));
             assert_eq!(read_clip_metadata(path).unwrap().kind.as_deref(), Some("trim"));

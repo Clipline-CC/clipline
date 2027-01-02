@@ -1,8 +1,10 @@
-use super::groups::{group_members_unrecovered, recover_group_order_transaction_unlocked, MAX_COMPILATION_CLIPS, windows_clip_path_key, GroupMember};
+use super::groups::{recover_group_order_transaction_unlocked, scan_group, GroupMember};
 use super::*;
 use clipline_storage::is_link_or_reparse_point;
 use std::os::windows::fs::OpenOptionsExt;
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+const MAX_COMPILATION_CLIPS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CompilationInput {
@@ -16,7 +18,7 @@ pub(crate) fn export_group_file(
     name: &str,
     job: &ExportJob,
 ) -> Result<ClipInfo, String> {
-    let (fingerprint, inputs) = compilation_snapshot(root, name)?;
+    let inputs = compilation_snapshot(root, name)?;
     let tmp = crate::settings::persistence::sibling_tmp_path(&root.join("group-compilation.mp4"))?;
     if let Err(error) = run_compilation_ffmpeg(&inputs, &tmp, job) {
         let _ = std::fs::remove_file(&tmp);
@@ -24,48 +26,28 @@ pub(crate) fn export_group_file(
     }
     if job.is_cancelled() {
         let _ = std::fs::remove_file(&tmp);
-        return Err("group compilation cancelled".into());
+        return Err("folder export cancelled".into());
     }
-    publish_group_compilation(root, name, &fingerprint, &inputs, &tmp)
+    publish_group_compilation(root, name, &inputs, &tmp)
 }
 
-fn compilation_snapshot(
-    root: &Path,
-    name: &str,
-) -> Result<(String, Vec<CompilationInput>), String> {
+/// The clips to export as they are now; later folder changes don't matter.
+fn compilation_snapshot(root: &Path, name: &str) -> Result<Vec<CompilationInput>, String> {
     let _guard = crate::gc::lock_clip_mutations();
     recover_group_order_transaction_unlocked(root)?;
-    let members = group_members_unrecovered(root, name)?;
+    let (mut members, _) = scan_group(root, name)?;
+    members.retain(|member| clip_kind_from_metadata(&member.path, &member.metadata) != "compilation");
     validate_compilation_size(&members)?;
-    let mut fingerprints = Vec::with_capacity(members.len());
-    let mut inputs = Vec::with_capacity(members.len());
-    for member in &members {
-        let (input, fingerprint) = compilation_input(member)?;
-        inputs.push(input);
-        fingerprints.push(fingerprint);
-    }
-    Ok((fingerprints.join("\0"), inputs))
+    members.iter().map(compilation_input).collect()
 }
 
 fn publish_group_compilation(
     root: &Path,
     name: &str,
-    fingerprint: &str,
     inputs: &[CompilationInput],
     tmp: &Path,
 ) -> Result<ClipInfo, String> {
     let _guard = crate::gc::lock_clip_mutations();
-    let validate = (|| {
-        recover_group_order_transaction_unlocked(root)?;
-        if compilation_fingerprint(&group_members_unrecovered(root, name)?)? != fingerprint {
-            return Err("group changed during compilation; try again".to_string());
-        }
-        Ok(())
-    })();
-    if let Err(error) = validate {
-        let _ = std::fs::remove_file(tmp);
-        return Err(error);
-    }
     let target = match reserve_compilation_path(root, name) {
         Ok(target) => target,
         Err(error) => {
@@ -101,8 +83,6 @@ fn publish_group_compilation(
                 title: Some(title.clone()),
                 kind: Some("compilation".to_string()),
                 group: None,
-                source_group: Some(name.to_string()),
-                source_group_fingerprint: Some(fingerprint.to_string()),
             },
         )?;
         write_marker_sidecar_atomically(target, &markers)
@@ -138,8 +118,6 @@ fn publish_group_compilation(
         plugin_summary: None,
         game: None,
         group: None,
-        source_group: Some(name.to_string()),
-        source_group_fingerprint: Some(fingerprint.to_string()),
     })
 }
 
@@ -153,46 +131,15 @@ pub(crate) fn compilation_duration_s(target: &Path, inputs: &[CompilationInput])
 
 pub(crate) fn validate_compilation_size(members: &[GroupMember]) -> Result<(), String> {
     if members.is_empty() {
-        return Err("group has no clips".into());
+        return Err("This folder has no clips to export. Videos exported from a folder are left out.".into());
     }
     if members.len() > MAX_COMPILATION_CLIPS {
         return Err(format!(
-            "a compilation can contain at most {MAX_COMPILATION_CLIPS} clips"
+            "One export can hold at most {MAX_COMPILATION_CLIPS} clips, and this folder has {}.",
+            members.len()
         ));
     }
     Ok(())
-}
-
-pub(crate) fn compilation_fingerprint(members: &[GroupMember]) -> Result<String, String> {
-    members
-        .iter()
-        .map(|member| {
-            let audio = util::audio_view_with_inferred_tracks(
-                &member.path,
-                util::read_audio_metadata_checked(&member.path)?,
-            );
-            let selected = audio
-                .as_ref()
-                .map(|view| {
-                    util::effective_audio_track_ids_from_tracks(
-                        &view.audio_tracks,
-                        view.selected_audio_track_ids.as_deref(),
-                    )
-                })
-                .transpose()?
-                .unwrap_or_default();
-            Ok(compilation_member_fingerprint(&member.path, &selected))
-        })
-        .collect::<Result<Vec<_>, String>>()
-        .map(|parts| parts.join("\0"))
-}
-
-fn compilation_member_fingerprint(path: &Path, audio_track_ids: &[String]) -> String {
-    format!(
-        "{}\u{1f}{}",
-        windows_clip_path_key(path),
-        audio_track_ids.join("\u{1e}")
-    )
 }
 
 fn validate_compilation_command_line(ffmpeg: &Path, args: &[String]) -> Result<(), String> {
@@ -205,28 +152,28 @@ fn validate_compilation_command_line(ffmpeg: &Path, args: &[String]) -> Result<(
             .sum::<usize>();
     if chars > SAFE_WINDOWS_COMMAND_LINE_CHARS {
         return Err(
-            "group compilation command is too long; use a shorter media folder path".into(),
+            "folder export command is too long; use a shorter media folder path".into(),
         );
     }
     Ok(())
 }
 
-fn compilation_input(member: &GroupMember) -> Result<(CompilationInput, String), String> {
+fn compilation_input(member: &GroupMember) -> Result<CompilationInput, String> {
     let (counts, duration_s) =
         clipline_mp4::trim::media_track_counts_and_duration_file(&member.path)
-            .map_err(|error| format!("inspect group clip {:?}: {error}", member.path))?;
+            .map_err(|error| format!("inspect folder clip {:?}: {error}", member.path))?;
     if counts.video != 1 {
         return Err(format!(
-            "group clip {:?} must contain exactly one video track",
+            "folder clip {:?} must contain exactly one video track",
             member.path
         ));
     }
     let duration_s = duration_s
         .filter(|duration| duration.is_finite() && *duration > 0.0)
-        .ok_or_else(|| format!("group clip {:?} has no valid duration", member.path))?;
+        .ok_or_else(|| format!("folder clip {:?} has no valid duration", member.path))?;
     if compilation_frames(duration_s) > i32::MAX as u64 {
         return Err(format!(
-            "group clip {:?} is too long to normalize",
+            "folder clip {:?} is too long to normalize",
             member.path
         ));
     }
@@ -256,23 +203,19 @@ fn compilation_input(member: &GroupMember) -> Result<(CompilationInput, String),
         .any(|index| usize::try_from(*index).map_or(true, |index| index >= counts.audio))
     {
         return Err(format!(
-            "group clip {:?} has invalid audio metadata",
+            "folder clip {:?} has invalid audio metadata",
             member.path
         ));
     }
-    let fingerprint = compilation_member_fingerprint(&member.path, &audio_track_ids);
-    Ok((
-        CompilationInput {
-            path: member.path.clone(),
-            audio_track_indices,
-            duration_s,
-        },
-        fingerprint,
-    ))
+    Ok(CompilationInput {
+        path: member.path.clone(),
+        audio_track_indices,
+        duration_s,
+    })
 }
 
 fn reserve_compilation_path(root: &Path, name: &str) -> Result<PathBuf, String> {
-    let stem = export_title_stem(name).unwrap_or_else(|| "Group".to_string());
+    let stem = export_title_stem(name).unwrap_or_else(|| "Folder".to_string());
     for suffix in 0..1000_u32 {
         let file_name = if suffix == 0 {
             format!("{stem} compilation.mp4")
@@ -305,14 +248,14 @@ fn run_compilation_ffmpeg(
     job: &ExportJob,
 ) -> Result<(), String> {
     let ffmpeg = clipline_capture::ffmpeg::discover()
-        .require("ffmpeg is not available for group compilation export")
+        .require("ffmpeg is not available for folder export")
         .map_err(|error| error.to_string())?;
     let encoders = available_h264_encoders();
     let duration_s = inputs.iter().map(|input| input.duration_s).sum();
     let timeout = share_export_timeout_for_duration(duration_s);
     let deadline = Instant::now() + timeout;
     let mut last_error =
-        "no usable FFmpeg H.264 encoder is available for group compilation export".to_string();
+        "no usable FFmpeg H.264 encoder is available for folder export".to_string();
     for (encoder, backend) in encoders {
         let result =
             run_compilation_passes(inputs, target, job, &encoder, backend, |output, args| {
@@ -320,7 +263,7 @@ fn run_compilation_ffmpeg(
                 let remaining = remaining_share_export_timeout(deadline, Instant::now())
                     .ok_or_else(|| {
                         format!(
-                            "group compilation exhausted its {} second timeout",
+                            "folder export exhausted its {} second timeout",
                             timeout.as_secs()
                         )
                     })?;
@@ -329,7 +272,7 @@ fn run_compilation_ffmpeg(
                     output,
                     remaining,
                     [()],
-                    "group compilation",
+                    "folder export",
                     || job.is_cancelled(),
                     |()| args.clone(),
                 )
@@ -469,7 +412,7 @@ fn run_compilation_passes(
 ) -> Result<(), String> {
     let check_cancelled = || {
         if job.is_cancelled() {
-            Err("group compilation cancelled".to_string())
+            Err("folder export cancelled".to_string())
         } else {
             Ok(())
         }
@@ -711,7 +654,6 @@ pub(crate) fn member_paths(members: &[GroupMember]) -> Vec<&str> {
 }
 #[cfg(test)]
 mod tests {
-    use super::super::groups::{group_members, remove_from_group_file};
     use super::groups::sort_group_members;
     use super::*;
     #[test]
@@ -990,61 +932,6 @@ mod tests {
         assert!(!args.contains("[0:a:0]aresample=48000"));
     }
 
-        #[test]
-        fn compilation_fingerprint_changes_with_saved_audio_selection() {
-            let dir = clipline_test_utils::TestDir::new(
-                "clipline-groups",
-                "audio-selection-fingerprint",
-            );
-            let source = dir.path().join("member.mp4");
-            std::fs::write(&source, b"member").unwrap();
-            let member = GroupMember::test(source.to_str().unwrap(), 0);
-            let mut markers = ClipMarkers {
-                recording_start_s: 0.0,
-                duration_s: 1.0,
-                player_summary: None,
-                audio_tracks: vec![
-                    clipline_events::ClipAudioTrack {
-                        id: "playback:0".into(),
-                        track_index: 0,
-                        label: "Game".into(),
-                        kind: Some("playback_endpoint".into()),
-                    },
-                    clipline_events::ClipAudioTrack {
-                        id: "playback:1".into(),
-                        track_index: 1,
-                        label: "Chat".into(),
-                        kind: Some("playback_endpoint".into()),
-                    },
-                ],
-                selected_audio_track_ids: Some(vec!["playback:0".into()]),
-                plays: Vec::new(),
-                markers: Vec::new(),
-                league_inputs: Vec::new(),
-                bookmarks: Vec::new(),
-                plugin_data: None,
-            };
-            std::fs::write(
-                source.with_extension("markers.json"),
-                serde_json::to_vec(&markers).unwrap(),
-            )
-            .unwrap();
-            let before = compilation_fingerprint(std::slice::from_ref(&member)).unwrap();
-
-            markers.selected_audio_track_ids = Some(vec!["playback:1".into()]);
-            std::fs::write(
-                source.with_extension("markers.json"),
-                serde_json::to_vec(&markers).unwrap(),
-            )
-            .unwrap();
-
-            assert_ne!(
-                before,
-                compilation_fingerprint(&[member]).unwrap(),
-                "a changed saved mix must invalidate the old compilation"
-            );
-        }
-
     #[test]
     fn compilation_publication_preserves_an_existing_target() {
         let dir = clipline_test_utils::TestDir::new("clipline-groups", "publish-collision");
@@ -1053,44 +940,47 @@ mod tests {
         std::fs::write(&tmp, b"new compilation").unwrap();
         std::fs::write(&target, b"prior compilation").unwrap();
 
-        let result = publish_group_compilation(dir.path(), "G", "", &[], &tmp).unwrap();
+        let result = publish_group_compilation(dir.path(), "G", &[], &tmp).unwrap();
         assert_ne!(Path::new(&result.path), target);
         assert_eq!(std::fs::read(&target).unwrap(), b"prior compilation");
         assert_eq!(std::fs::read(result.path).unwrap(), b"new compilation");
     }
 
     #[test]
-    fn compilation_publication_rejects_changed_membership() {
-        for remove in [false, true] {
-            let dir = clipline_test_utils::TestDir::new("clipline-groups", "publish-changed");
-            let member = dir.path().join("member.mp4");
-            std::fs::write(&member, b"member").unwrap();
-            write_clip_metadata(&member, &ClipMetadata {
-                group: Some(ClipGroup { name: "G".into(), order: 0 }),
+    fn folder_export_skips_earlier_exports_and_survives_folder_changes() {
+        let dir = clipline_test_utils::TestDir::new("clipline-groups", "export-snapshot");
+        let video = super::super::test_support::two_real_opus_audio_mp4();
+        let add = |file: &str, kind: &str, order| {
+            let path = dir.path().join(file);
+            std::fs::write(&path, &video).unwrap();
+            write_clip_metadata(&path, &ClipMetadata {
+                kind: Some(kind.into()),
+                group: Some(ClipGroup { name: "G".into(), order }),
                 ..ClipMetadata::default()
             }).unwrap();
-            let fingerprint = compilation_fingerprint(&group_members(dir.path(), "G").unwrap()).unwrap();
-            let tmp = dir.path().join("encoded.tmp");
-            let target = dir.path().join("G compilation.mp4");
-            std::fs::write(&tmp, b"encoded").unwrap();
-            if remove {
-                remove_from_group_file(dir.path(), &member).unwrap();
-            } else {
-                let added = dir.path().join("added.mp4");
-                std::fs::write(&added, b"added").unwrap();
-                write_clip_metadata(&added, &ClipMetadata {
-                    group: Some(ClipGroup { name: "G".into(), order: 1 }),
-                    ..ClipMetadata::default()
-                }).unwrap();
-            }
-            let error = publish_group_compilation(dir.path(), "G", &fingerprint, &[], &tmp)
-                .err()
-                .expect("changed group must reject publication");
-            assert!(error.contains("group changed"), "{error}");
-            assert!(!tmp.exists());
-            assert!(!target.exists());
-            assert!(!clip_metadata_path(&target).exists());
-        }
+            path
+        };
+        let export = add("old export.mp4", "compilation", 0);
+        assert!(compilation_snapshot(dir.path(), "G").unwrap_err().contains("no clips to export"));
+        let second = add("second.mp4", "trim", 2);
+        let first = add("first.mp4", "replay", 1);
+
+        let inputs = compilation_snapshot(dir.path(), "G").unwrap();
+        let paths: Vec<_> = inputs.iter().map(|input| &input.path).collect();
+        assert_eq!(paths, [&first, &second], "earlier exports are left out");
+
+        // The folder changes while the export is encoding.
+        remove_clip_files(&second, dir.path()).unwrap();
+        let tmp = dir.path().join("encoded.tmp");
+        std::fs::write(&tmp, b"encoded").unwrap();
+        let result = publish_group_compilation(dir.path(), "G", &inputs, &tmp).unwrap();
+        remove_clip_files(&first, dir.path()).unwrap();
+
+        let clips = list_clips_from_dir(dir.path().to_path_buf()).unwrap().clips;
+        let listed = clips.iter().find(|clip| clip.path == result.path).unwrap();
+        assert_eq!(listed.kind, "compilation");
+        assert!(listed.group.is_none(), "an export lands in the main Library");
+        assert!(export.is_file());
     }
 
     #[test]
@@ -1112,15 +1002,10 @@ mod tests {
         std::fs::write(source.with_extension("markers.json"), sidecar).unwrap();
         let member = GroupMember::test(source.to_str().unwrap(), 0);
 
-        let (input, fp) = compilation_input(&member).unwrap();
+        let input = compilation_input(&member).unwrap();
         assert!(
             input.audio_track_indices.is_empty(),
             "explicit mute must survive future plugin_data and unknown marker kinds"
-        );
-        assert_eq!(
-            fp,
-            compilation_fingerprint(std::slice::from_ref(&member)).unwrap(),
-            "compilation_fingerprint must agree on explicit mute"
         );
     }
 
@@ -1136,10 +1021,6 @@ mod tests {
             compilation_input(&member).is_err(),
             "corrupt sidecar must fail compilation instead of unmuting"
         );
-        assert!(
-            compilation_fingerprint(&[member]).is_err(),
-            "corrupt sidecar must fail fingerprint instead of unmuting"
-        );
     }
 
     #[test]
@@ -1149,7 +1030,7 @@ mod tests {
         std::fs::write(&source, super::super::test_support::two_real_opus_audio_mp4()).unwrap();
         let member = GroupMember::test(source.to_str().unwrap(), 0);
 
-        let (input, _fp) = compilation_input(&member).unwrap();
+        let input = compilation_input(&member).unwrap();
         assert_eq!(input.audio_track_indices, vec![0, 1]);
     }
 }

@@ -130,14 +130,9 @@ function trimBoundarySeekPending() {
 function applyTimelineEditorPreference({ paint = true } = {}) {
   const deck = document.querySelector(".deck");
   if (!deck) return;
-  const group = Boolean(activeGroup());
-  if (group) simpleTrimMode = false;
   deck.classList.toggle("simple-trim-active", simpleTrimMode);
 
   const toggle = $("trim-mode-toggle");
-  $("trim-action-panel").hidden = group;
-  toggle.disabled = group;
-  toggle.hidden = group;
   toggle.classList.toggle("active", simpleTrimMode);
   toggle.setAttribute("aria-pressed", String(simpleTrimMode));
   toggle.title = simpleTrimMode ? "Close trim mode (Esc)" : "Trim this clip (I / O)";
@@ -149,12 +144,6 @@ function applyTimelineEditorPreference({ paint = true } = {}) {
     ? "Drag the handles to trim · drag the selection to slide · click to seek"
     : "Click to seek · press Trim to make a clip";
   if (paint) paintTimeline();
-}
-
-// Zoom and pan follow Clip mode, except in group review: that mode has no
-// Clip toggle, so its timeline always zooms (scroll, +/-, \).
-function timelineZoomEnabled() {
-  return simpleTrimMode || Boolean(activeGroup());
 }
 
 // The in/out the user last had open for this clip. Leaving Trim mode (Esc, Close)
@@ -170,12 +159,6 @@ function forgetRememberedTrim() {
 // playhead before the view zooms, so the window never lands away from it.
 function setSimpleTrimMode(active, { framing = "marker", bound = null } = {}) {
   endDrag({ resume: false });
-  if (activeGroup()) {
-    simpleTrimMode = false;
-    scheduleTrimBoundaryCheck();
-    applyTimelineEditorPreference();
-    return;
-  }
   const wasActive = simpleTrimMode;
   simpleTrimMode = !!active;
   if (!simpleTrimMode && wasActive && currentClip) {
@@ -1316,7 +1299,7 @@ function panDragFrame() {
   if (!dragPointer) {
     const wheel = pendingTimelineWheel;
     pendingTimelineWheel = null;
-    if (wheel && timelineZoomEnabled()) applyTimelineWheel(wheel);
+    if (wheel && simpleTrimMode) applyTimelineWheel(wheel);
     return;
   }
   const rect = timelineRect || refreshTimelineRect();
@@ -1451,7 +1434,7 @@ function onTimelineWheel(ev) {
   if (ev.target?.closest?.("#marker-cluster-menu")) return;
   const dur = clipDuration();
   if (!currentClip || !(dur > 0)) return;
-  if (!timelineZoomEnabled()) return;
+  if (!simpleTrimMode) return;
   ev.preventDefault();
   if (dragging) return;
   noteViewActivity();

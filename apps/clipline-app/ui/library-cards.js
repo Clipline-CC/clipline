@@ -152,6 +152,7 @@ function insertThumbMedia(thumb, media) {
 function makePosterImg(url, onError = null) {
   const img = document.createElement("img");
   img.className = "card-thumb-img";
+  img.draggable = false; // the card is what gets dragged
   img.decoding = "async";
   img.src = url;
   img.alt = "";
@@ -395,7 +396,7 @@ function clipCard(c) {
     + (selected ? " selected" : "");
   el.dataset.clipPath = c.path;
   el.dataset.cardKey = GalleryWindowCore.clipPathKey(c.path);
-  // Focusable like a group card: one roving tab stop for the grid, arrow keys
+  // Focusable like a folder card: one roving tab stop for the grid, arrow keys
   // between cards, Enter/Space opens (see onGalleryGridKeydown).
   el.tabIndex = -1;
   el.setAttribute("role", "button");
@@ -495,6 +496,7 @@ function clipCard(c) {
   if (cardIcon) {
     const gi = document.createElement("img");
     gi.className = "card-game-ico" + (cardIcon.type === "portrait" ? " portrait" : "");
+    gi.draggable = false;
     gi.decoding = "async";
     gi.src = cardIcon.url;
     gi.alt = "";
@@ -549,6 +551,12 @@ function clipCard(c) {
   });
 
   meta.append(nameRow, info);
+  if (c.group && !openFolderName) {
+    const place = document.createElement("div");
+    place.className = "card-folder";
+    place.textContent = `In ${c.group.name}`;
+    meta.appendChild(place);
+  }
   if (cardPreview.summary && !cardTitleUsesSummary) {
     const detail = document.createElement("div");
     detail.className = "game-meta";
@@ -568,6 +576,7 @@ function clipCard(c) {
     else openClip(c);
   });
   el.addEventListener("contextmenu", (ev) => showClipContextMenu(ev, c));
+  wireClipCardDrag(el, c);
 
   return el;
 }

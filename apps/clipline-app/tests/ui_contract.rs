@@ -48,6 +48,7 @@ const APP_UI_JS: &[&str] = &[
     "gallery-card-core.js",
     "gallery-date-core.js",
     "gallery-nav-core.js",
+    "folder-core.js",
     "window-lifecycle-core.js",
     "support-core.js",
     "app-core.js",
@@ -60,6 +61,7 @@ const APP_UI_JS: &[&str] = &[
     "library.js",
     "library-cards.js",
     "library-gallery.js",
+    "library-folders.js",
     "library-rails.js",
     "cloud.js",
     "review-audio-output.js",
@@ -132,23 +134,6 @@ fn review_releases_hidden_gallery_and_restores_the_first_scroll_position() {
 }
 
 #[test]
-fn group_bridge_stages_its_poster_before_arming_media() {
-    let html = index_html();
-    assert!(html.contains("id=\"group-preload-video\" muted preload=\"none\""));
-    let library = read_ui_js("library.js");
-    let stage = js_function_body(&library, "preloadNextGroupMember");
-    assert!(stage.contains("preload.dataset.groupClipPath = next.path"));
-    assert!(stage.contains("preload.poster = poster"));
-    assert!(!stage.contains("preload.src ="));
-    let update = js_function_body(&library, "updateGroupPlaybackPreload");
-    assert!(update.contains("PlayerCore.shouldPreloadGroupMember("));
-    assert!(update.contains("preload.src = convertFileSrc("));
-    let main = read_ui_js("main.js");
-    assert!(main.contains("updateGroupPlaybackPreload(true);"));
-    assert!(main.contains("video.addEventListener(\"loadeddata\", finishGroupPlaybackBridge)"));
-}
-
-#[test]
 fn settings_parks_review_media_without_closing_the_clip() {
     use boa_engine::{Context, Source};
 
@@ -163,9 +148,8 @@ fn settings_parks_review_media_without_closing_the_clip() {
             let parkedReviewPlayback = null;
             let currentClip = {{path: 'clip.mp4', markers: {{audio_tracks: ['game', 'mic']}}}};
             let renamePending = false, renameFilePending = false;
-            let exportPlayInFlight = false, groupPickerExport = null;
-            const groupCompilationInflight = new Map();
-            let trimStart = 2, trimEnd = 12, activeGroupName = 'group';
+            let exportPlayInFlight = false;
+            let trimStart = 2, trimEnd = 12;
             let playhead = 9;
             let selectedAudioTrackIds = new Set(['mic']);
             let currentReviewAudioKey = 'mic';
@@ -180,7 +164,6 @@ fn settings_parks_review_media_without_closing_the_clip() {
             const reviewPlayheadTime = () => playhead;
             const releaseReviewVideoSource = () => work.push('release');
             const clearReviewAudioSidecars = mode => work.push(mode);
-            const clearGroupPlaybackPreload = () => work.push('preload');
             const setReviewVideoSource = (path, options) => work.push(
                 path, options.resumeTime, options.rate,
                 options.trimRange ? options.trimRange.start + '-' + options.trimRange.end : 'pending-trim'
@@ -203,9 +186,7 @@ fn settings_parks_review_media_without_closing_the_clip() {
             for (const setBusy of [
                 value => renamePending = value,
                 value => renameFilePending = value,
-                value => exportPlayInFlight = value,
-                value => groupPickerExport = value,
-                value => value ? groupCompilationInflight.set('group', {{}}) : groupCompilationInflight.clear()
+                value => exportPlayInFlight = value
             ]) {{
                 setBusy(true);
                 parkReviewPlaybackForSettings();
@@ -219,17 +200,16 @@ fn settings_parks_review_media_without_closing_the_clip() {
                 || parkedReviewPlayback.trim.start !== 2
                 || parkedReviewPlayback.trim.end !== 12
                 || !parkedReviewPlayback.audioSelection.has('mic')
-                || parkedReviewPlayback.group !== 'group'
                 || currentClip.path !== 'clip.mp4') throw Error('lost review state');
             restoreParkedReviewPlayback();
             restoreParkedReviewPlayback();
-            if (work.join(',') !== 'release,direct,preload,clip.mp4,9,2,2-12,sidecars') {{
+            if (work.join(',') !== 'release,direct,clip.mp4,9,2,2-12,sidecars') {{
                 throw Error('unexpected media work: ' + work.join(','));
             }}
             parkReviewPlaybackForSettings();
             currentClip = {{path: 'different.mp4'}};
             restoreParkedReviewPlayback();
-            if (parkedReviewPlayback || work.length !== 11) throw Error('restored an old clip');
+            if (parkedReviewPlayback || work.length !== 9) throw Error('restored an old clip');
 
             currentClip = {{path: 'cloud.mp4'}};
             selectedAudioTrackIds = new Set();
@@ -238,7 +218,7 @@ fn settings_parks_review_media_without_closing_the_clip() {
             parkReviewPlaybackForSettings();
             restoreParkedReviewPlayback();
             if (work.includes('muted')) throw Error('restore muted a trackless clip');
-            if (work.join(',') !== 'release,direct,preload,cloud.mp4,0,2,pending-trim') {{
+            if (work.join(',') !== 'release,direct,cloud.mp4,0,2,pending-trim') {{
                 throw Error('unexpected restore before loadedmetadata: ' + work.join(','));
             }}
             "#
@@ -281,7 +261,7 @@ fn gallery_posters_evict_beyond_the_scroll_root_and_rails_release_images() {
         let body = js_function_body(&rails, "renderReviewSideRail");
         let blank = body.find("img.src = \"\";").unwrap();
         assert!(
-            blank < body.find("if (railModel.mode === \"group\")").unwrap(),
+            blank < body.find("if (railModel.mode === \"none\"").unwrap(),
             "renderReviewSideRail must release images on clip switches"
         );
         assert!(blank < body.find("list.replaceChildren();").unwrap());
@@ -1566,11 +1546,6 @@ fn library_rs() -> String {
     read_src_tree(&["library.rs", "library"])
 }
 
-fn library_groups_rs() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/library/groups.rs");
-    fs::read_to_string(path).expect("read src/library/groups.rs")
-}
-
 fn cloud_rs() -> String {
     read_src_tree(&["cloud.rs", "cloud", "cloud_upload.rs", "cloud_upload"])
 }
@@ -2161,10 +2136,8 @@ fn review_player_owns_all_controls() {
     }
     assert!(!styles_css().contains("legacy-timeline") && !styles_css().contains("#overview"));
     assert!(!html.contains("navigator"), "the shortcuts guide must not mention the navigator");
-    // Group review has no Clip toggle, so its timeline must still zoom.
-    assert!(main_js().contains("return simpleTrimMode || Boolean(activeGroup());"));
-    assert!(main_js().contains("if (!timelineZoomEnabled()) return;"));
-    assert!(main_js().contains("if (timelineZoomEnabled()) zoomAtPlayhead(intent.factor);"));
+    assert!(main_js().contains("if (!simpleTrimMode) return;"));
+    assert!(main_js().contains("if (simpleTrimMode) zoomAtPlayhead(intent.factor);"));
     assert!(
         main_js().contains("requestWindowClose")
             && main_js().contains("confirmQuit")
@@ -3453,17 +3426,13 @@ fn timeline_batches_input_and_builds_layers_off_dom() {
 }
 
 #[test]
-fn player_shortcuts_use_the_logical_playhead_and_respect_group_controls() {
+fn player_shortcuts_use_the_logical_playhead_and_set_both_trim_edges() {
     let main = read_ui_js("main.js");
     assert!(main.contains("if (ev.ctrlKey || ev.altKey || ev.metaKey) return;\n  const intent = keyIntent("));
     for edge in ["set-in", "set-out"] {
         let intent = main.split(&format!("case \"{edge}\":")).nth(1).unwrap();
-        assert!(intent.starts_with("\n      if (activeGroup()) break;"));
-        assert!(intent.split("break;").nth(1).unwrap().contains("reviewPlayheadTime()"));
+        assert!(intent.split("break;").next().unwrap().contains("reviewPlayheadTime()"));
     }
-    let rails = read_ui_js("library-rails.js");
-    let reorder = rails.split("if (!event.altKey || ![\"ArrowUp\", \"ArrowDown\"].includes(event.key)) return;").nth(1).unwrap();
-    assert!(reorder.starts_with("\n      event.stopPropagation();"));
     let timeline = read_ui_js("review-timeline.js");
     for name in ["jumpMarker", "zoomAtPlayhead", "setSimpleTrimMode", "startDrag"] {
         assert!(js_function_body(&timeline, name).contains("reviewPlayheadTime()"));
@@ -3948,7 +3917,6 @@ fn review_clip_actions_protect_the_foreground_and_current_clip() {
     }
     let export = js_function_body(&actions, "exportRangeAsClip");
     assert!(export.contains("!PlayerCore.sameClipPath(clip.path, exportedClip.path)"));
-    assert!(export.contains("forgetGroupCompilations("));
     let play = js_function_body(&actions, "exportPlayClip");
     assert!(play.contains("exportPlayInFlight") && play.contains("finally"));
     let favorite = js_function_body(&actions, "toggleClipFavorite");
@@ -3956,8 +3924,6 @@ fn review_clip_actions_protect_the_foreground_and_current_clip() {
     assert!(favorite.contains("{ ...latestClip, favorite:"));
     assert!(js_function_body(&read_ui_js("library.js"), "replaceClipInCache")
         .contains("PlayerCore.sameClipPath(clip.path, oldPath)"));
-    let deletion = js_function_body(&actions, "applyDeletion");
-    assert!(deletion.contains("syncGroupReviewHeader();") && deletion.contains("preloadNextGroupMember();"));
 }
 
 #[test]
@@ -4912,10 +4878,6 @@ fn timeline_view_and_trim_controls_are_wired() {
         .and_then(|rest| rest.split("function setSimpleTrimMode").next())
         .expect("timeline preference function");
     assert!(
-        timeline_preference.contains("$(\"trim-action-panel\").hidden = group;"),
-        "group playlist mode should hide the below-timeline scissors strip"
-    );
-    assert!(
         timeline_preference.contains("$(\"trim-mode-label\")")
             && timeline_preference.contains("textContent = simpleTrimMode ? \"Close\" : \"Trim\"")
             && timeline_preference
@@ -5291,7 +5253,7 @@ fn gallery_renders_one_bounded_page_for_local_and_cloud_sources() {
         "cloud rendering must only create cards from the current page"
     );
     // One unit per number: the header counts clips, the page window counts cards
-    // (a group is one card). The pagination bar shows only "Page N of M"; the
+    // (a folder is one card). The pagination bar shows only "Page N of M"; the
     // range and its unit live in the tooltip / accessible name, and the header
     // count's tooltip names clips, so the two never read as a disagreement.
     let pagination = js_function_body(&library, "syncGalleryPagination");
@@ -6638,12 +6600,8 @@ fn clipboard_copy_distinguishes_shareable_and_original_paths() {
             && js.contains("setDeckStatus(\"Preparing shareable clip…\")")
             && js.contains("setDeckStatus(message, { transient: true })")
             && js.contains("if (error === \"shareable clipboard export cancelled\")")
-            && js.contains("$(\"copy-clip\").addEventListener(\"click\", (event) => activeGroup()")
-            && js.contains("? copyOpenGroup(event)")
-            && js.contains(": copyClipToClipboard(event)")
-            && js.contains("$(\"copy-original\").addEventListener(\"click\", () => activeGroup()")
-            && js.contains("? copyOpenGroup({ shiftKey: true })")
-            && js.contains(": copyClipToClipboard(null, currentClip, true)"),
+            && js.contains("$(\"copy-clip\").addEventListener(\"click\", (event) => copyClipToClipboard(event))")
+            && js.contains("$(\"copy-original\").addEventListener(\"click\", () => copyClipToClipboard(null, currentClip, true))"),
         "toolbar copy should adapt to long clips and quietly ignore superseded exports"
     );
     assert!(
@@ -7417,7 +7375,7 @@ fn gallery_supports_multi_select_bulk_actions() {
     let applied = complete.find("await applyDeletion(report.deleted);").unwrap();
     assert!(applied < complete.find("showRecycleUndo(report.undo_token)").unwrap());
     assert!(applied < complete.find("setError(failures").unwrap(),
-        "opening a surviving group member must happen before showing deletion failures");
+        "reconciling the Library must happen before showing deletion failures");
     assert!(
         bulk_delete_fn.contains("if (report.deleted.length > 0) exitSelectMode();"),
         "bulk delete should leave select mode after at least one clip is removed"
@@ -7456,277 +7414,44 @@ fn gallery_supports_multi_select_bulk_actions() {
 }
 
 #[test]
-fn groups_are_created_from_trim_and_managed_in_the_library() {
+fn folders_ui_is_wired_to_its_markup_and_commands() {
     let html = index_html();
-    let js = main_js();
+    let folders = read_ui_js("library-folders.js");
+    // Every id the folder code looks up exists in the page.
+    for id in folders.split("$(\"").skip(1).filter_map(|rest| rest.split('"').next()) {
+        assert!(html.contains(&format!("id=\"{id}\"")), "missing #{id}");
+    }
+    let dispatch = read_src_tree(&["app/dispatch.rs"]);
+    for command in folders.split("invoke(\"").skip(1).filter_map(|rest| rest.split('"').next()) {
+        assert!(dispatch.contains(&format!("::{command},")), "{command} isn't registered");
+    }
+    let order = |script: &str| html.find(&format!("src=\"{script}\"")).expect("script tag");
+    assert!(order("folder-core.js") < order("app-core.js") && order("library-gallery.js") < order("library-folders.js"));
+    assert!(read_ui_js("main.js").contains("wireFolders();"));
+    assert!(!html.contains("add-to-group") && !html.contains("group-preload-video"));
     let css = styles_css();
-    let library = library_rs();
-    let groups = library_groups_rs();
-    let app = app_rs();
+    for selector in [".folder-head[hidden]", ".folder-actions[hidden]", ".folder-shelf[hidden]", ".folder-dialog-field[hidden]"] {
+        assert!(css.contains(selector), "{selector} must not defeat the hidden attribute");
+    }
+}
+
+#[test]
+fn library_drags_stay_inside_the_page() {
+    let js = main_js();
     let config: serde_json::Value =
         serde_json::from_str(&tauri_config()).expect("tauri.conf.json should parse");
-
-    for required in [
-        "id=\"add-to-group\"",
-        "id=\"group-picker-dialog\"",
-        "id=\"group-picker-select\"",
-        "id=\"group-picker-name\"",
-        "id=\"group-preload-video\"",
-        "id=\"copy-clip\"",
-        "id=\"upload-clip\"",
-        "id=\"delete-clip\"",
-        "id=\"clip-menu-remove-group\"",
-    ] {
-        assert!(html.contains(required), "groups markup must include `{required}`");
-    }
-    for required in [
-        "function openGroupPicker",
-        "function submitGroupPicker",
-        "function libraryItemMeta",
-        "function topLevelLocalClips",
-        "function openGroupView",
-        "function openGroupMember",
-        "function renderGroupClipRail",
-        "function advanceGroupPlayback",
-        "function moveGroupClip",
-        "function reorderGroupMembers",
-        "function removeClipFromGroup",
-        "function showGroupClipContextMenu",
-        "function copyOpenGroup",
-        "function uploadOpenGroup",
-        "function deleteOpenGroup",
-        "function groupCompilationClip",
-        "function groupFingerprint",
-        "function groupNameKey",
-        "groupNameKey(clip.source_group) === groupNameKey(group.name)",
-        "clip.source_group_fingerprint === fingerprint",
-        "await invoke(\"reorder_group\"",
-        "await invoke(\"remove_from_group\"",
-        "filterGalleryClips(group.members, { groupName: group.name })",
-        r#"if ($("group-picker-confirm").disabled) return;"#,
-        "if (groupCompilationInflight.has(key)) return groupCompilationInflight.get(key);",
-        "const compilation = groupCompilationClip(group)",
-        "const record = compilation ? clipCloudRecord(compilation) : null",
-        "openUploadDialog(exportedClip)",
-        "copyClipToClipboard(event, exportedClip)",
-        "openGroupMember(replacement)",
-        "await invoke(\"delete_clips\"",
-        "addEventListener(\"contextmenu\"",
-        "setDeckStatusAction(\"Open group\"",
-        "addEventListener(\"dragstart\"",
-        "addEventListener(\"dragover\"",
-        "addEventListener(\"drop\"",
-        "openClip(clip, { preserveGroup: true, autoplay })",
-        "video.addEventListener(\"ended\", advanceGroupPlayback)",
-        "observePoster(clip.path, cell)",
-        "function preloadNextGroupMember",
-        "function beginGroupPlaybackBridge",
-        "function finishGroupPlaybackBridge",
-        "video.addEventListener(\"loadeddata\", finishGroupPlaybackBridge)",
-    ] {
-        assert!(js.contains(required), "groups UI must include `{required}`");
-    }
-    assert!(
-        !html.contains("id=\"group-view-dialog\""),
-        "groups must reuse the review player instead of a standalone dialog"
-    );
-    for removed in [
-        "id=\"group-review-actions\"",
-        "id=\"group-export\"",
-        "id=\"group-upload\"",
-    ] {
-        assert!(
-            !html.contains(removed),
-            "group review should reuse header actions instead of `{removed}`"
-        );
-    }
-    for required in [
-        ".group-card",
-        ".group-poster-mosaic",
-        ".group-poster-cell",
-        ".group-clip-row",
-        ".group-clip-row.drag-before",
-        ".group-clip-row.drag-after",
-        "#group-preload-video",
-    ] {
-        assert!(css.contains(required), "groups styling must include `{required}`");
-    }
-    assert!(
-        js.contains("filter((clip) => !clip.group && !current.has(clip))"),
-        "only group members and the selected current compilation should be hidden"
-    );
-    let filter_chips = html
-        .split("<div class=\"gallery-filter-chips\" role=\"group\" aria-label=\"Filter clips\">")
-        .nth(1)
-        .and_then(|rest| rest.split("</div>").next())
-        .expect("gallery filter chips");
-    let separator = filter_chips.find("class=\"g-sep\"").expect("filter separator");
-    let groups_filter = filter_chips.find("data-filter=\"group\"").expect("Groups filter");
-    let markers_filter = filter_chips.find("data-filter=\"marked\"").expect("Has markers filter");
-    assert!(
-        groups_filter < separator && separator < markers_filter,
-        "Groups is a single-select kind left of the divider; Favorites/Has markers are toggles right of it"
-    );
-    assert!(
-        !js.contains("function renderGroupCards")
-            && js.contains("const items = [...filtered, ...libraryGroups]")
-            && js.contains("root.appendChild(c.members ? groupCard(c) : clipCard(c))"),
-        "group cards must use the ordinary Library grouping and rendering pipeline"
-    );
-    assert!(
-        js.contains("function localGroups(clips = clipsCache)")
-            && js.contains("gameNames.size === 1 ? group.members[0].game || null : { name: \"Multiple games\" }")
-            && js.contains("sessions.size === 1 ? group.members[0].session || null : \"Multiple sessions\""),
-        "groups need truthful homogeneous or mixed game and session classifications"
-    );
-    assert!(
-        js.contains("c.members.reduce((sum, member) => sum + galleryClipMarkerCount(member), 0)"),
-        "Most markers sorting must count markers across a group's members"
-    );
-    for required in [
-        "group.size_mb = group.members.reduce",
-        "libraryItemMeta(group.duration_s, group.size_mb, group.modified_unix)",
-        "GalleryCardCore.leadLabel(c.modified_unix, titleInfo.source)",
-    ] {
-        assert!(
-            js.contains(required),
-            "Library metadata must use duration · size · modified through `{required}`"
-        );
-    }
-    let group_open = css_rule_body(&css, ".game-event-rail ol button.group-clip-open");
-    let group_poster = css_rule_body(&css, ".group-clip-poster");
-    let group_body = css_rule_body(&css, ".group-clip-body");
-    assert_eq!(css_decl_value(group_open, "display"), Some("flex"));
-    assert_eq!(css_decl_value(group_open, "gap"), Some("10px"));
-    assert_eq!(css_decl_value(group_poster, "flex"), Some("0 0 52px"));
-    assert_eq!(css_decl_value(group_body, "min-width"), Some("0"));
-    assert_eq!(css_decl_value(group_body, "overflow"), Some("hidden"));
     assert_eq!(
-        config
-            .pointer("/app/windows/0/dragDropEnabled")
-            .and_then(serde_json::Value::as_bool),
+        config.pointer("/app/windows/0/dragDropEnabled").and_then(serde_json::Value::as_bool),
         Some(false),
-        "Tauri's unused native drag handler must not intercept HTML group-row drag events"
+        "Tauri's native drag handler must not intercept clip drags"
     );
-    for removed in ["group-clip-controls", "group-clip-drag", "group-clip-move"] {
-        assert!(
-            !js.contains(removed),
-            "group rows should not render the removed `{removed}` control"
-        );
-    }
-    for removed in [
-        "move_group_clip",
-        "invalidatedGroupCompilations",
-        "groupCompilationClips",
-        "compilation_version",
-    ] {
-        assert!(
-            !js.contains(removed),
-            "groups should delete stale reorder/cache mechanism `{removed}`"
-        );
-    }
-    for required in [
-        "pub struct ClipGroup",
-        "group: Option<ClipGroup>",
-        "source_group_fingerprint: Option<String>",
-        "recycle_clips_unlocked",
-    ] {
-        assert!(library.contains(required), "group backend must include `{required}`");
-    }
-    for required in [
-        "pub async fn export_group",
-        "pub async fn reorder_group",
-        "pub async fn remove_from_group",
-        "remove_group_compilations_unlocked(",
-    ] {
-        assert!(groups.contains(required), "group commands must include `{required}`");
-    }
-    for required in [
-        "crate::library::groups::export_group",
-        "crate::library::groups::reorder_group",
-        "crate::library::groups::remove_from_group",
-    ] {
-        assert!(app.contains(required), "command registry must include `{required}`");
-    }
-    assert!(
-        !js_function_body(&js, "renderClips").contains("renderGroupClipRail"),
-        "gallery rendering must not own review-player rail rendering"
-    );
-    assert!(library.contains("active_upload_source_error(clip)"));
-    assert!(library.contains("append_recycle_paths(&target, &mut paths)")
-        && library.contains("recycle_one_clip(bin, path, compilation, report, &mut refused)")
-        && library.contains("recycle_files(bin, paths)"));
     assert!(
         js.contains("document.addEventListener(\"dragover\", preventExternalFileDrop)")
             && js.contains("document.addEventListener(\"drop\", preventExternalFileDrop)")
             && js_function_body(&js, "preventExternalFileDrop").contains("event.preventDefault();"),
         "external file drags must never navigate the WebView away from Clipline"
     );
-    let export_clip_file = library
-        .split("fn export_clip_file")
-        .nth(1)
-        .and_then(|rest| rest.split("fn export_markers_for_range").next())
-        .expect("export_clip_file body");
-    assert!(
-        export_clip_file.contains("write_clip_metadata(")
-            && !export_clip_file.contains("if group.is_some() {"),
-        "all authored trim exports must carry ownership metadata"
-    );
-    assert!(
-        js_function_body(&js, "eventRailPolicy").contains("activeGroupName")
-            && js_function_body(&js, "playRailPolicy").contains("activeGroupName")
-            && js_function_body(&js, "metadataPanelPolicy").contains("activeGroupName"),
-        "group chrome belongs in the existing review policy layer"
-    );
-    let compilation = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/library/compilation.rs"),
-    )
-    .expect("read src/library/compilation.rs");
-    let compilation_runner = compilation
-        .split("fn run_compilation_ffmpeg")
-        .nth(1)
-        .and_then(|rest| rest.split("fn ffmpeg_compilation_args").next())
-        .expect("group compilation runner");
-    assert!(
-        compilation_runner.contains("run_ffmpeg_fallback")
-            && compilation_runner.contains("share_export_timeout_for_duration")
-            && compilation_runner.contains("job.is_cancelled()")
-            && !compilation_runner.contains("|| false"),
-        "group compilation must reuse the shared deadline and cancellation-aware FFmpeg fallback"
-    );
-    assert!(
-        !groups.contains("fn available_h264_encoders"),
-        "H.264 encoder discovery must stay shared with normal exports"
-    );
-    let journal_writer = groups
-        .split("fn write_group_order_journal")
-        .nth(1)
-        .and_then(|rest| rest.split("fn recover_group_order_transaction_unlocked").next())
-        .expect("group order journal writer");
-    let metadata_writer = library
-        .split("fn write_clip_metadata")
-        .nth(1)
-        .and_then(|rest| rest.split("fn replace_clip_metadata").next())
-        .expect("clip metadata writer");
-    for (writer, publish) in [
-        (journal_writer, "crate::windows::replace_file(&tmp, &target)"),
-        (metadata_writer, "replace_clip_metadata(&tmp, &target)"),
-    ] {
-        assert!(
-            writer.find(".sync_all()").expect("flush staging file")
-                < writer.find(publish).expect("publish staging file"),
-            "the staged sidecar must be flushed before publication"
-        );
-    }
-    assert!(
-        groups.contains("GROUP_ORDER_JOURNAL_FILE")
-            && groups.contains("GROUP_ORDER_COMMITTED_FILE")
-            && groups.contains("recover_group_order_transaction_unlocked")
-            && groups.contains("let _guard = crate::gc::lock_clip_mutations();")
-            && library.contains("groups::recover_group_order_transaction_unlocked(&dir)?;")
-            && library.contains("crate::windows::replace_file(tmp, target)"),
-        "the journal transaction must share the app-wide clip mutation lock and flush before discard"
-    );
+    assert!(js_function_body(&js, "makePosterImg").contains("img.draggable = false"));
 }
 
 #[test]
@@ -8208,7 +7933,7 @@ fn favorites_are_guarded_across_review_gallery_and_context_menu() {
         "review must hide the favorite button for cloud-only clips, reflect the flag, and patch the cache after toggling"
     );
     assert!(
-        library.contains("GallerySearchCore.clipPassesQuickFilters(c, galleryFilters")
+        library.contains("GallerySearchCore.clipPassesQuickFilters(c, filters")
             && library.contains("card-fav-toggle")
             && library.contains("toggleClipFavorite(c)")
             && library.contains("clip.favorite ? \"Remove from favorites\" : \"Add to favorites\""),
@@ -8379,26 +8104,16 @@ fn glows_and_meters_avoid_per_frame_layout_and_paint() {
 }
 
 #[test]
-fn gallery_work_stays_bounded_and_separate_from_group_review() {
+fn gallery_work_stays_bounded() {
     let library = library_js();
-    let review = review_js();
     let render = js_function_body(&library, "renderClips");
     let views = render.find("updateViews();").expect("synchronize views first");
     let hidden = render.find("$(\"gallery-view\").hidden").expect("skip hidden gallery");
     assert!(views < hidden && hidden < render.find("beginBoundedGalleryRender()").unwrap());
-    assert_eq!(render.matches("localGroups()").count(), 1);
-    assert!(js_function_body(&library, "renderGroupClipRail").contains("resetGroupRailPosters()"));
-    assert!(js_function_body(&library, "renderGroupClipRail").contains("observeGroupRailPoster(clip.path, poster)"));
-    assert!(!js_function_body(&library, "beginBoundedGalleryRender").contains("resetGroupRailPosters"));
-    for name in ["closeReview", "suspendReviewPlayback"] {
-        let body = js_function_body(&review, name);
-        assert!(body.contains("resetGroupRailPosters()") && body.contains("closeGroupPicker()"), "{name}");
-    }
-    assert!(js_function_body(&review, "openClip").contains("closeGroupPicker()"));
+    assert_eq!(render.matches("localFolders()").count(), 1);
     assert!(js_function_body(&library, "onGallerySearchInput").contains("scheduleGallerySearchRender()"));
     assert!(js_function_body(&library, "sortGalleryClips").contains("new Map("));
     assert!(js_function_body(&library, "loadCardPoster").contains("localPosterInflight"));
-    assert!(js_function_body(&library, "showGroupClipContextMenu").contains("$(\"clip-menu-favorite\").hidden = true;"));
 }
 
 #[test]
@@ -9259,7 +8974,7 @@ fn m3_dead_branch_architecture_guard() {
 }
 
 #[test]
-fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_clips() {
+fn m3_cross_surface_parity_across_league_osu_cs2_uninstalled_and_mixed_clips() {
     use boa_engine::{Context, Source};
 
     let mut ctx = Context::default();
@@ -9284,7 +8999,6 @@ fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_cli
     ctx.eval(Source::from_bytes(
         br#"
         var currentClip = null;
-        var activeGroupName = "";
         var gamePlugins = [];
         var gamePluginSettings = {};
         var timelineMarkerFilter = { defaultVisible: true, categories: new Map() };
@@ -9499,7 +9213,7 @@ fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_cli
             }});
             const mixedTimelineKinds = clipMarkers(mixedClip).map((m) => m.kind);
 
-            // Enable CS2 review and verify CS2 card, ticks, facets, sublabel, metadata, and Group Review override
+            // Enable CS2 review and verify CS2 card, ticks, facets, sublabel, metadata
             gamePluginSettings[cs2ProducerId].review.enabled = true;
             const cs2TicksBeforeDetail = clipPreviewTicks(cs2ExportedTrim, []);
             const cs2FacetMatch = GallerySearchCore.clipMatchesFacet(cs2ExportedTrim, {{ id: "cs2::map", producerId: cs2ProducerId, key: "map", value: "de_mirage" }});
@@ -9507,16 +9221,6 @@ fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_cli
             const cs2RoundSublabel = PlayerCore.pluginMarkerSublabel(cs2Markers[0]);
             const cs2Meta = PlayerCore.resolveMetadataGroups(cs2ExportedTrim, pluginPresentationForClip(cs2ExportedTrim), {{
                 reviewEnabled: gameReviewEnabledForClip(cs2ExportedTrim),
-            }});
-            const groupOverridesCs2 = PlayerCore.resolveReviewRail(cs2ExportedTrim, {{
-                activeGroup: {{ name: "Best of Mirage", members: [cs2ExportedTrim] }},
-                reviewEnabled: true,
-                presentation: pluginPresentationForClip(cs2ExportedTrim),
-                markers: cs2Markers,
-            }});
-            const groupHidesMeta = PlayerCore.resolveMetadataGroups(cs2ExportedTrim, pluginPresentationForClip(cs2ExportedTrim), {{
-                reviewEnabled: true,
-                groupMode: true,
             }});
 
             return {{
@@ -9546,8 +9250,6 @@ fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_cli
                 cs2FacetMatch,
                 cs2RoundSublabel,
                 cs2MetaTypes: cs2Meta.map((g) => g.type),
-                groupOverrideMode: groupOverridesCs2.mode,
-                groupHidesMetaLen: groupHidesMeta.length,
             }};
         }})())"#
     );
@@ -9561,7 +9263,7 @@ fn m3_cross_surface_parity_across_league_osu_cs2_group_uninstalled_and_mixed_cli
 
     assert_eq!(
         out,
-        r#"{"lolCardTitle":"10/2/8 | 9.0 CS/min","lolTimelineKinds":["Bookmark"],"lolRailMode":"events","lolRailLayouts":["duel","actor_event"],"lolMetaTypes":["portrait","icon_strip","stats","icon_strip"],"lolMetaLayouts":["stack","row"],"lolFacetMatch":true,"osuCardTitle":"2 submitted plays","osuCardSummary":"1 pass · 1 fail","osuRailMode":"intervals","osuPlay0Mods":"+HDHR","osuPlay1Mods":"","osuEmptyRailMode":"none","uninstalledReviewOn":true,"uninstalledPresentation":null,"uninstalledCardTitle":"Community Mirage","uninstalledRailMode":"intervals","uninstalledRailTitle":"Intervals","uninstalledMetaLen":1,"unknownTicksLen":1,"mixedRailKinds":["bomb"],"mixedTimelineKinds":["bomb","Bookmark"],"cs2TicksBeforeDetailLen":2,"cs2FacetMatch":true,"cs2RoundSublabel":"14","cs2MetaTypes":["portrait","stats"],"groupOverrideMode":"group","groupHidesMetaLen":0}"#
+        r#"{"lolCardTitle":"10/2/8 | 9.0 CS/min","lolTimelineKinds":["Bookmark"],"lolRailMode":"events","lolRailLayouts":["duel","actor_event"],"lolMetaTypes":["portrait","icon_strip","stats","icon_strip"],"lolMetaLayouts":["stack","row"],"lolFacetMatch":true,"osuCardTitle":"2 submitted plays","osuCardSummary":"1 pass · 1 fail","osuRailMode":"intervals","osuPlay0Mods":"+HDHR","osuPlay1Mods":"","osuEmptyRailMode":"none","uninstalledReviewOn":true,"uninstalledPresentation":null,"uninstalledCardTitle":"Community Mirage","uninstalledRailMode":"intervals","uninstalledRailTitle":"Intervals","uninstalledMetaLen":1,"unknownTicksLen":1,"mixedRailKinds":["bomb"],"mixedTimelineKinds":["bomb","Bookmark"],"cs2TicksBeforeDetailLen":2,"cs2FacetMatch":true,"cs2RoundSublabel":"14","cs2MetaTypes":["portrait","stats"]}"#
     );
 }
 
@@ -10631,7 +10333,6 @@ fn plugin_icon_rail_context() -> boa_engine::Context {
             makeEl("div", id).closest = () => null;
         }
         globalThis.video = { currentTime: 0 };
-        globalThis.activeGroupName = "";
         globalThis.fmtDur = PlayerCore.fmtDur;
         globalThis.markerStyle = PlayerCore.markerStyle;
         globalThis.syncGameEventRail = () => {};
@@ -10675,6 +10376,8 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
     let mut ctx = Context::default();
     ctx.eval(Source::from_bytes(
         br#"
+        globalThis.wireClipCardDrag = () => {};
+        globalThis.openFolderName = "";
         globalThis.window = {
             __TAURI__: {
                 core: {
@@ -10857,8 +10560,6 @@ fn m4_slice5_dom_sinks_mask_fallback_cache_refresh_and_offline_uninstalled_revie
                 };
                 globalThis.video = { currentTime: 0, duration: 120, play: () => Promise.resolve() };
                 globalThis.dragging = false;
-                globalThis.activeGroupName = "";
-                globalThis.activeGroup = () => null;
                 globalThis.timelineView = () => ({ start: 0, span: 120 });
                 globalThis.percentForView = (t, start, span) => ((t - start) / span) * 100;
                 globalThis.clipDuration = () => 120;
@@ -11341,8 +11042,10 @@ fn gallery_quick_filters_combine_and_empty_states_offer_recovery() {
         assert!(clear.contains(required), "clearGalleryFilters must reset {required}");
     }
     let render = js_function_body(&gallery, "renderClips");
-    assert!(render.contains("GallerySearchCore.describeQuickFilters(galleryFilters"));
-    assert!(render.contains("id: \"gallery-clear-filters\""));
+    assert!(render.contains("emptyLocalGallery(openFolder, view.narrowed)"));
+    let empty = js_function_body(&gallery, "emptyLocalGallery");
+    assert!(empty.contains("GallerySearchCore.describeQuickFilters("));
+    assert!(empty.contains("id: \"gallery-clear-filters\", onAction: clearGalleryFilters"));
     let cloud = js_function_body(&gallery, "renderCloudClips");
     assert!(cloud.contains("onAction: openCloudSettings"));
     assert!(read_ui_js("settings.js").contains("function openCloudSettings()"));
@@ -11355,10 +11058,10 @@ fn gallery_cards_are_keyboard_reachable_with_one_roving_tab_stop() {
     assert!(nav < html.find("src=\"app-core.js\"").unwrap());
     let cards = read_ui_js("library-cards.js");
     let gallery = read_ui_js("library-gallery.js");
-    let library = read_ui_js("library.js");
-    for source in [js_function_body(&cards, "clipCard"), js_function_body(&cards, "cloudClipCard"), js_function_body(&library, "groupCard")] {
+    let folders = read_ui_js("library-folders.js");
+    for source in [js_function_body(&cards, "clipCard"), js_function_body(&cards, "cloudClipCard"), js_function_body(&folders, "folderCard")] {
         assert!(source.contains("tabIndex = -1"), "cards join the roving tab stop, not the tab sequence");
-        assert!(source.contains("dataset.cardKey"), "cards carry a stable key so focus survives re-render");
+        assert!(source.contains("dataset.cardKey") || source.contains("wireFolderElement(card, folder)"), "cards carry a stable key so focus survives re-render");
     }
     let clip_card = js_function_body(&cards, "clipCard");
     assert!(clip_card.contains("setAttribute(\"role\", \"button\")"));
@@ -11389,7 +11092,7 @@ fn gallery_cards_are_keyboard_reachable_with_one_roving_tab_stop() {
 fn gallery_toolbar_wraps_and_names_arrange_by() {
     let html = index_html();
     assert!(html.contains("<span>Arrange by</span>"));
-    assert!(!html.contains("Group: "), "\"Group\" is reserved for user compilations");
+    assert!(!html.contains("Group: "), "\"Group\" is reserved for folder exports");
     assert!(html.contains("<span>Sort</span>"));
     let css = styles_css();
     for selector in [".gallery-head", ".gallery-filter-row", ".gallery-filter-actions"] {
@@ -11412,7 +11115,8 @@ fn bulk_bar_offers_organize_actions_with_delete_last() {
         "id=\"bulk-select-all\"",
         "id=\"bulk-clear\"",
         "id=\"bulk-favorite\"",
-        "id=\"bulk-group\"",
+        "id=\"bulk-folder\"",
+        "id=\"bulk-unfolder\" type=\"button\" hidden",
         "id=\"bulk-upload\" type=\"button\" hidden",
         "id=\"bulk-delete\"",
     ]
@@ -11422,7 +11126,6 @@ fn bulk_bar_offers_organize_actions_with_delete_last() {
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "Delete is last, Upload before it");
     assert!(bar.matches("class=\"g-sep\"").count() >= 2, "Delete sits behind its own separator");
     assert!(html.contains("id=\"bulk-upload-dialog\" aria-labelledby=\"bulk-upload-title\""));
-    assert!(html.contains("id=\"group-picker-title\""));
 
     let gallery = read_ui_js("library-gallery.js");
     let sync = js_function_body(&gallery, "syncBulkBar");
@@ -11448,19 +11151,13 @@ fn bulk_bar_offers_organize_actions_with_delete_last() {
             && upload.contains("expectedAccount,\n      },"),
         "every upload names the account it was confirmed for"
     );
-    let library = read_ui_js("library.js");
-    assert!(js_function_body(&library, "submitGalleryGroupPicker").contains("invoke(\"add_to_group\""));
-    assert!(js_function_body(&library, "submitGroupPicker").contains("if (groupPickerClips) return submitGalleryGroupPicker()"));
     let main = read_ui_js("main.js");
-    for wire in ["$(\"bulk-favorite\")", "$(\"bulk-group\")", "$(\"bulk-upload\")"] {
+    for wire in ["$(\"bulk-favorite\")", "$(\"bulk-upload\")"] {
         assert!(main.contains(wire), "main.js must wire {wire}");
     }
     let css = styles_css();
     let rule = css_rule_body(&css, ".gallery-bulk-bar {");
     assert!(!rule.contains("border-left"), "the bulk bar must not use a side-stripe accent");
-    let rs = read_ui_js("../src/library/groups.rs");
-    assert!(rs.contains("pub async fn add_to_group"));
-    assert!(read_src_tree(&["app/dispatch.rs"]).contains("crate::library::groups::add_to_group"));
 }
 
 #[test]
@@ -11470,7 +11167,7 @@ fn clip_context_menu_is_grouped_labelled_and_keyboard_operable() {
     let menu = &html[start..start + html[start..].find("</div>\n\n").unwrap()];
     assert!(menu.contains("role=\"menu\""));
     assert_eq!(menu.matches("role=\"separator\"").count(), 3, "Open | Share | Organize | Delete");
-    assert_eq!(menu.matches("role=\"menuitem\"").count(), 14);
+    assert_eq!(menu.matches("role=\"menuitem\"").count(), 19);
     let at = |needle: &str| menu.find(needle).unwrap_or_else(|| panic!("menu missing {needle}"));
     let sep: Vec<usize> = menu.match_indices("role=\"separator\"").map(|(i, _)| i).collect();
     assert!(at("id=\"clip-menu-select\"") < at("id=\"clip-menu-play\"") && at("id=\"clip-menu-play\"") < sep[0]);
@@ -11478,12 +11175,12 @@ fn clip_context_menu_is_grouped_labelled_and_keyboard_operable() {
         let position = at(&format!("id=\"{share}"));
         assert!(sep[0] < position && position < sep[1], "{share} belongs to Share");
     }
-    for organize in ["favorite", "add-to-group", "rename\"", "rename-file", "remove-group"] {
+    for organize in ["favorite", "move-folder", "rename\"", "rename-file", "remove-folder"] {
         let position = at(&format!("id=\"clip-menu-{organize}"));
         assert!(sep[1] < position && position < sep[2], "{organize} belongs to Organize");
     }
     assert!(sep[2] < at("id=\"clip-menu-delete\""));
-    for label in [">Copy to share<", ">Copy original file<", ">Rename title<", ">Rename file…<", ">Add to group…<"] {
+    for label in [">Copy to share<", ">Copy original file<", ">Rename title<", ">Rename file…<", ">Move to folder…<"] {
         assert!(menu.contains(label), "disambiguated label {label}");
     }
     assert!(!menu.contains(">Copy to clipboard<") && !menu.contains(">Copy shareable clip<"));
@@ -11499,7 +11196,7 @@ fn clip_context_menu_is_grouped_labelled_and_keyboard_operable() {
     }
     let main = read_ui_js("main.js");
     assert!(main.contains("$(\"clip-context-menu\").addEventListener(\"keydown\", onClipContextMenuKeydown)"));
-    assert!(main.contains("openGalleryGroupPicker([clip])"));
+    assert!(main.contains("openFolderDialog(\"move\", { clips: [clip] })"));
     assert!(read_ui_js("styles.css").contains(".context-menu-sep"));
 }
 
@@ -11905,11 +11602,6 @@ fn flex_and_grid_display_rules_do_not_defeat_the_hidden_attribute() {
     let css = styles_css();
     assert!(css.contains(".inline-icon-button[hidden] { display: none; }"));
     assert!(css.contains(".region-box[hidden] { display: none; }"));
-    let player = review_js();
-    assert!(
-        js_function_body(&player, "beginClipRename").contains("if (activeGroup()) return;"),
-        "a group review has no single title to rename"
-    );
     assert!(!css.contains("#marker-count"), "the dead #marker-count rule is gone");
 }
 
@@ -11918,7 +11610,7 @@ fn bulk_selection_tracks_filters_and_favorite_runs_once_with_real_errors() {
     let gallery = read_ui_js("library-gallery.js");
     let render = js_function_body(&gallery, "renderClips");
     assert!(
-        render.contains("GalleryWindowCore.pruneSelection(selectedClipPaths, filtered)"),
+        render.contains("GalleryWindowCore.pruneSelection(selectedClipPaths, clips)"),
         "a filter/search change must drop selected clips the gallery no longer shows"
     );
     let favorite = js_function_body(&gallery, "bulkToggleFavorite");
@@ -11938,18 +11630,6 @@ fn bulk_selection_tracks_filters_and_favorite_runs_once_with_real_errors() {
     assert!(
         gallery.contains("search: gallerySearch,"),
         "the empty state describes the committed search, not an uncommitted draft"
-    );
-    let library = read_ui_js("library.js");
-    let submit = js_function_body(&library, "submitGalleryGroupPicker");
-    let add = submit.find("invoke(\"add_to_group\"").expect("add_to_group");
-    let refresh = submit.find("await refresh()").expect("refresh");
-    assert!(
-        submit[refresh..].contains("setError(String(error))") && !submit[add..refresh].contains("await refresh"),
-        "a refresh failure after the dialog closed is an app error, not a write into the closed dialog"
-    );
-    assert!(
-        library.contains("$(\"error-detail\").textContent\n        || $(\"error\").textContent"),
-        "the group picker shows the raw detail, not the generic toast line"
     );
 }
 
