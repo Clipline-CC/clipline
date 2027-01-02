@@ -629,9 +629,6 @@ function renderDeclarativeCheckboxGroup(plugin, control, settings) {
       leagueComboChoices("Combo size", "combo_size_percent",
         [50, 75, 100, 125].map(percent => [percent, percent + "%"]),
         "Size and corner apply to playback, trims and Cloud uploads from Review when Combo is checked. 100% is the original size."),
-      leagueComboChoices("Background analysis", "combo_decoders", [
-        [1, "Low · 1"], [2, "Balanced · 2"], [3, "Fast · 3"], [4, "Max · 4"],
-      ], "More parallel decoders use more CPU. Analysis pauses during games and full-session recording."),
       renderLeagueComboOverrides(),
     );
   }
@@ -1296,7 +1293,7 @@ function renderGamePlugins() {
     if (gamePluginSettingsTabDescriptors(plugin).some((tab) =>
       Array.isArray(tab.controls) && tab.controls.some(hasLeagueComboInputs)
     )) {
-      row.dataset.settingsKey += " league.record_combo_inputs league.combo_overrides league.combo_corner league.combo_size_percent league.combo_decoders";
+      row.dataset.settingsKey += " league.record_combo_inputs league.combo_overrides league.combo_corner league.combo_size_percent";
     }
 
     const enabled = document.createElement("label");

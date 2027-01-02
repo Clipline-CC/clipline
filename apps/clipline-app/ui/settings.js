@@ -34,7 +34,6 @@ function defaultLeagueModeSettings() {
     combo_overrides: {},
     combo_corner: "bottom_left",
     combo_size_percent: 100,
-    combo_decoders: 1,
   };
 }
 

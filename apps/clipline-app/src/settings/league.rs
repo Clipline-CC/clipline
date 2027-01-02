@@ -31,10 +31,6 @@ impl ComboCorner {
     }
 }
 
-fn single_decoder() -> u8 {
-    1
-}
-
 fn default_combo_size_percent() -> u8 {
     100
 }
@@ -48,8 +44,6 @@ pub struct LeagueModeSettings {
     pub combo_corner: ComboCorner,
     #[serde(default = "default_combo_size_percent")]
     pub combo_size_percent: u8,
-    #[serde(default = "single_decoder")]
-    pub combo_decoders: u8,
     /// Omitted actions follow League's bindings. Overrides never enable recording.
     #[serde(default)]
     pub combo_overrides: clipline_lol::bindings::Overrides,
@@ -80,7 +74,6 @@ impl Default for LeagueModeSettings {
             record_combo_inputs: true,
             combo_corner: ComboCorner::default(),
             combo_size_percent: default_combo_size_percent(),
-            combo_decoders: single_decoder(),
             combo_overrides: Default::default(),
             record_ranked_solo_duo: true,
             record_ranked_flex: true,
@@ -144,7 +137,7 @@ mod tests {
     fn combo_settings_defaults_round_trip_and_validation() {
         let legacy: LeagueModeSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(legacy.combo_size_percent, 100);
-        assert!(legacy.record_combo_inputs && legacy.combo_corner == ComboCorner::BottomLeft && legacy.combo_decoders == 1);
+        assert!(legacy.record_combo_inputs && legacy.combo_corner == ComboCorner::BottomLeft);
 
         let dir = TestDir::new("clipline-settings", "league-combo");
         let path = dir.path().join("settings.json");
@@ -152,7 +145,6 @@ mod tests {
         s.league.record_combo_inputs = false;
         s.league.combo_corner = ComboCorner::TopRight;
         s.league.combo_size_percent = 75;
-        s.league.combo_decoders = 3;
         s.league.combo_overrides = Overrides::from([("q".into(), "Q, Ctrl+Shift+M4".into()), ("vision".into(), "off".into())]);
         s.save_to(&path).unwrap();
         let loaded = AppSettings::load_from(&path).unwrap();
@@ -160,11 +152,6 @@ mod tests {
         let opts = loaded.to_service_options(None).unwrap();
         assert!(!opts.record_combo_inputs && opts.combo_overrides == s.league.combo_overrides);
 
-        for bad in [0, 5, u8::MAX] {
-            let mut invalid = AppSettings::default();
-            invalid.league.combo_decoders = bad;
-            assert!(invalid.validate().is_err());
-        }
         let mut dup = AppSettings::default();
         dup.league.combo_overrides = Overrides::from([("d".into(), "D, Shift+M5".into()), ("f".into(), "shift+Mouse5".into())]);
         assert!(dup.validate().is_err());

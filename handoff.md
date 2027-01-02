@@ -27,6 +27,15 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - Nightly packs the standalone installer with bzip2 (`tauri.bzip2.conf.json`). That took 132 s instead of 650 s and made it 463 MB instead of 367 MB. Stable keeps LZMA.
 - An unsigned [trial run](https://github.com/Clipline-CC/clipline/actions/runs/53264498052) built in 13.4 minutes instead of 22, on slower runners than 1.1.13 got. Signing and publishing weren't part of it.
 
+## Checkpoint (2027-01-02) Faster League combo analysis
+
+- An 18-minute 720p60 recording with casts in every block takes 10.6 s instead of 40.5 s on a Ryzen 9 7940HS. About 90% of that is H.264 decoding, so the time grows with length and resolution.
+- Casts are identical to the previous version in 171 recordings, one per champion, 13 hours in total.
+- One FFmpeg reads up to eight neighboring blocks. Blocks overlap, so separate passes decoded the same frames again. Stretches get shorter towards the end, so that all workers finish together (`next_stretch` in `library/casts.rs`).
+- A block whose ability bar shows late reads on in the same pass, and no longer starts a second one.
+- The worker count comes from the CPU, and FFmpeg runs below normal priority. The **Background analysis** setting is gone. Analysis still waits while a game is open or a full session is recording.
+- Hardware decoding gives the same pixels, but was slower than the CPU on a Radeon 780M, also when both ran together.
+
 ## Checkpoint (2027-01-02) Nightly 1.1.13 published
 
 - [Nightly 1.1.13](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 06:30 UTC. It replaces Library groups with folders and makes their exports much faster (#648), fixes League combos in cloud uploads and after replay renames (#647), and adds the license files (#642). Stable remains at 1.1.2.
@@ -340,10 +349,10 @@ Compared 399 selected 12-second blocks across 38 local recordings, including all
 
 ## Checkpoint (2026-12-12) League combo strip
 
-- **League of Legends → Combo** configures combo input recording (defaults on, preserving saved opt-outs), display corner (`bottom_left` default), combo size (50%, 75%, 100% default, 125%), local background decoder preset (1–4, default Low/1), and optional per-action binding overrides (validated in Rust on save). Playback and new trims use the saved size without reanalyzing clips.
+- **League of Legends → Combo** configures combo input recording (defaults on, preserving saved opt-outs), display corner (`bottom_left` default), combo size (50%, 75%, 100% default, 125%), and optional per-action binding overrides (validated in Rust on save). Playback and new trims use the saved size without reanalyzing clips.
 - `clipline-lol::bindings` loads the newest valid `Config/PersistedSettings.json` or `Config/input.ini` (global + champion sections + manual overrides), and `league_combo.rs` + `windows/league_combo.rs` sample only resolved ability/summoner/usable-item/trinket controls at 4 ms while League has focus (best-effort chat filter, no attacks). Practice Tool dummy error objects on `items` deserialize as empty.
 - `league_combo/hud.rs` detects confirmed casts locally from the bottom HUD rail and cooldown transitions, including champion profiles for Neeko, Lee Sin (Q/W/E recasts + energy spend), Rakan (Q launch/heal, E dashes, R border), Kai'Sa (E buff + delayed confirm), Twitch (Q dim/camo), Gnar (Mega form + Wallop ordering), and Viktor (E aim lookback, R storm border). Scoped CommunityDragon allowlist in `image_proxy.rs` permits only the 6 Mega Gnar / Lee Sin recast sprites.
-- `library/casts.rs` provides on-demand preview, trim analysis, RAM cache, versioned atomic checkpoints in `%LOCALAPPDATA%/Clipline/combo-analysis` (bump `VERSION` when detection changes), and a background worker queue with priority preemption, active-game/full-session pausing, paired-block decoding when `combo_decoders > 1`, and title-bar progress.
+- `library/casts.rs` provides on-demand preview, trim analysis, RAM cache, versioned atomic checkpoints in `%LOCALAPPDATA%/Clipline/combo-analysis` (bump `VERSION` when detection changes), and a background worker queue with priority preemption, active-game/full-session pausing, and title-bar progress.
 - `ui/league-combo.js` + `ui/league-spells.js` render up to 6 media-time animated icons in any corner. Trim exports with **Combo** enabled use `combo_frames.rs` (sparse APNG matching the 140 ms rise / 280 ms fade) + `library/combo_export.rs` (verified FFmpeg, copied audio, rollback on error).
 - Verify with `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `node --test apps/clipline-app/tests/league_combo.test.cjs`, and (on Windows with `CLIPLINE_TEST_LEAGUE_VIDEO`) `cargo test -p clipline-app --bin clipline-app benchmark_local_combo -- --ignored --nocapture`.
 

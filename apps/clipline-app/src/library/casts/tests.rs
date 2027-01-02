@@ -139,9 +139,24 @@ fn cached_half_of_pair_is_not_decoded_twice() {
     let (cache, calls) = (AnalysisCache::default(), AtomicU64::new(0));
     let scan = Scan::new(&clip, &[], Profile::default());
     let pair = [scan.section(31), scan.section(32)];
-    cache.resolve(&clip, &pair[1..], Profile::default(), |_| { calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis { calibrated: true, casts: vec![] }]) }).unwrap();
-    let res = cache.resolve(&clip, &pair, Profile::default(), |m| { assert_eq!(m.len(), 1); calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis::default()]) }).unwrap();
+    cache.resolve(&clip, &pair[1..], Profile::default(), true, |_| { calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis { calibrated: true, casts: vec![] }]) }).unwrap();
+    let res = cache.resolve(&clip, &pair, Profile::default(), true, |m| { assert_eq!(m.len(), 1); calls.fetch_add(1, Ordering::SeqCst); Ok(vec![Analysis::default()]) }).unwrap();
     assert!(!res[0].calibrated && res[1].calibrated && calls.load(Ordering::SeqCst) == 2);
+}
+
+#[test]
+fn review_does_not_wait_for_a_background_stretch() {
+    let dir = TestDir::new("combo", "casts");
+    let clip = dir.path().join("game.mp4");
+    std::fs::write(&clip, b"fixture").unwrap();
+    let (cache, scan) = (AnalysisCache::default(), Scan::new(&clip, &[], Profile::default()));
+    let stretch = [scan.section(0), scan.section(1)];
+    let one = |_: &[Section<'_>]| Ok(vec![Analysis::default()]);
+    cache.resolve(&clip, &stretch, Profile::default(), true, |_| {
+        // Would deadlock if the stretch held block 0.
+        cache.resolve(&clip, &stretch[..1], Profile::default(), false, one).unwrap();
+        Ok(vec![Analysis::default(); 2])
+    }).unwrap();
 }
 
 #[test]
@@ -405,7 +420,42 @@ fn priority_resumes_interrupted_clip_first() {
 }
 
 #[test]
-fn speed_change_replans_only_remaining_blocks() {
+fn stretches_join_neighbors_and_shrink_so_workers_finish_together() {
+    let take = |blocks: &[u32], workers| {
+        let mut pending = VecDeque::from(blocks.to_vec());
+        std::iter::from_fn(move || next_stretch(&mut pending, workers)).collect::<Vec<_>>()
+    };
+    assert_eq!(take(&[0, 1, 2, 5, 6], 1), [vec![0, 1], vec![2], vec![5], vec![6]]);
+    let all: Vec<u32> = (0..90).collect();
+    let match_ = take(&all, 4);
+    assert_eq!(match_.concat(), all);
+    assert!(match_[0].len() == 8 && match_[match_.len() - 4..].iter().all(|s| s.len() == 1));
+}
+
+#[test]
+fn hud_that_shows_late_is_read_without_a_second_pass() {
+    use crate::league_combo::hud::tests::{paint_slot, rail, BLUE};
+    let keys = [press(Q, 0.8)];
+    let section = |limit| Section { block: 0, inputs: &keys, limit, full: 90 };
+    let blank = vec![0; FRAME_BYTES * 90];
+    let read = |bytes: &[u8]| {
+        let complete = AtomicBool::new(false);
+        let out = read_frames(bytes, &[Window { section: section(30), start: 0 }], Profile::default(), &complete).unwrap();
+        (out[0].calibrated, out[0].casts.len(), complete.into_inner())
+    };
+    assert_eq!(read(&blank), (false, 0, true));
+    // FFmpeg stopped while the block still needed frames.
+    assert_eq!(read(&blank[..FRAME_BYTES * 60]), (false, 0, false));
+    // The bar shows after the usual end, and the cast 15 frames later.
+    let ready = rail(57);
+    let mut cooling = ready.clone();
+    paint_slot(&mut cooling, 57, 0, BLUE, None);
+    let late = [&blank[..FRAME_BYTES * 35], &ready.repeat(15), &cooling.repeat(40)].concat();
+    assert_eq!(read(&late), (true, 1, true));
+}
+
+#[test]
+fn a_different_budget_replans_only_remaining_blocks() {
     let dir = TestDir::new("combo", "casts");
     let clip = dir.path().join("game.mp4");
     std::fs::write(&clip, b"fixture").unwrap();
@@ -416,7 +466,7 @@ fn speed_change_replans_only_remaining_blocks() {
         seen.lock().unwrap().push(g.to_vec()); Ok(vec![Analysis::default(); g.len()])
     }).unwrap());
     let seen = seen.lock().unwrap();
-    assert!(seen.first() == Some(&vec![0]) && seen.last() == Some(&vec![1, 2]) && seen.iter().filter(|g| g.contains(&0)).count() == 1);
+    assert!(seen.first() == Some(&vec![0]) && seen.iter().filter(|g| g.contains(&0)).count() == 1);
 }
 
 #[test]
@@ -512,7 +562,7 @@ fn block_reads_on_until_a_slow_cast_can_show() {
 
 #[test]
 fn partial_frame_is_an_error() {
-    assert!(read_frames(&[0; 32][..], &[], 1, Profile::default()).is_err());
+    assert!(read_frames(&[0; 32][..], &[Window { section: Section { block: 0, inputs: &[], limit: 1, full: 1 }, start: 0 }], Profile::default(), &AtomicBool::default()).is_err());
 }
 
 #[test]
@@ -530,7 +580,7 @@ fn benchmark_local_combo() {
     let (saved, blocks, scan) = (Snapshot::open(&path, &inputs, &champion).unwrap(), candidates(&inputs, profile), Scan::new(&path, &inputs, profile));
     let dir = TestDir::new("combo", "benchmark");
     let mut trial = Snapshot::open_in(dir.path(), &path, &inputs, &champion).unwrap();
-    let workers = std::env::var("CLIPLINE_TEST_DECODERS").map(|n| n.parse::<usize>().unwrap()).unwrap_or(1);
+    let workers = std::env::var("CLIPLINE_TEST_DECODERS").map_or_else(|_| background_workers(), |n| n.parse().unwrap());
     let start = Instant::now();
     fill_blocks(&mut trial, &blocks, || Some(workers), |_, _, _| {}, |g, stop| scan.group(g, Some(stop))).unwrap();
     let mut count = 0;
