@@ -23,7 +23,7 @@ Both need a secret that can't ship inside Clipline. A small web service holds it
 
 ## Sign-in
 
-The helper keeps no database and no sessions.
+Sign-in uses no database and no sessions.
 
 1. Clipline listens on a random `127.0.0.1` port, makes a random verifier, and opens `/connect/{provider}` with the port and the verifier's SHA-256 hash.
 2. The helper redirects to the provider. `state` is encrypted and holds provider, port, hash and a five-minute expiry.
@@ -66,7 +66,7 @@ Clipline stores the match ID and round starts with the recording. This is done b
 
 | Where | What |
 |---|---|
-| Helper | Its own secrets. Matches in memory for a few minutes, so a retry doesn't ask Riot again. No accounts, tokens or database |
+| Helper | Its own secrets. Matches in memory for a few minutes, so a retry doesn't ask Riot again. No accounts or tokens, also not in the report database |
 | Helper logs | Route, status and duration. No addresses, tokens, player or match IDs |
 | PC, Windows Credential Manager | Access and refresh token, one entry each (an entry holds 2,560 bytes; real token sizes must be measured) |
 | PC, `settings.json` | Account name and ID, and when the token expires |
@@ -97,19 +97,32 @@ They keep working. Settings show **Connect with osu!** first and the own-applica
 
 ## Service
 
-A new repository, built like `clipline-support`: Rust, axum, Docker, `unsafe` forbidden, the same CI. It is separate because a fault in the support inbox must not expose these secrets. Requests are limited per address and for each provider in total.
+`clipline-support` is renamed to `clipline-helper` and gets the new routes. It already has the Rust and axum setup, CI, deployment, and handling of client addresses behind the proxy. Requests are limited per address and for each provider in total.
+
+The sign-in and match code is its own module. It doesn't use the report database, the object storage or the administrator session.
+
+**Addresses.** The new routes get their own address on clipline.cc, for example `auth.clipline.cc`, pointing at the same service. Each address only answers its own routes, so the administrator pages aren't reachable through the sign-in address. Players see this address while signing in, and Riot checks that the product's domain is ours.
+
+**What the rename must not change:**
+
+- `https://support.dain.cafe/api/v1/reports` is built into released versions, and `build.rs` accepts no other address. It has to keep working.
+- The data folder `/var/lib/clipline-support`. A new path would start with an empty database.
+- The `SUPPORT_*` variables, the storage bucket and the administrator's GitHub callback. New settings use `HELPER_*`.
+
+**Shared risk.** The service that reads uploaded ZIP files now also holds the osu! and Riot secrets. The code forbids `unsafe` and never extracts those files, so this is acceptable. If it stops being so, the same image can run twice with different settings, without code changes.
 
 A provider without configured secrets returns "not available", and Clipline hides its button. So osu! can launch while Riot reviews.
 
 ## Order
 
-1. Helper with osu!, tested against a fake provider.
-2. Clipline: **Connect with osu!**.
-3. Terms, privacy policy and a mockup of the VALORANT flow on clipline.cc, then the Riot application.
-4. After approval: RSO and the match endpoint.
-5. Clipline: VALORANT match markers. Needs #660.
+1. Rename to `clipline-helper`, with no change in behavior. Check that a report still arrives.
+2. Helper: osu! sign-in, tested against a fake provider.
+3. Clipline: **Connect with osu!**.
+4. Terms, privacy policy and a mockup of the VALORANT flow on clipline.cc, then the Riot application.
+5. After approval: RSO and the match endpoint.
+6. Clipline: VALORANT match markers. Needs #660.
 
-Steps 4 and 5 can be built earlier against made-up responses, but not confirmed.
+Steps 5 and 6 can be built earlier against made-up responses, but not confirmed.
 
 ## Not included
 
