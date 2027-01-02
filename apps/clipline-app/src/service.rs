@@ -376,6 +376,7 @@ pub(crate) fn spawn(opts: ServiceOptions) -> Result<SpawnedRecorder, String> {
                     opts.cs2_gsi_host.clone(),
                     opts.plugin_http_push_host.as_ref(),
                     opts.plugin_log_host.as_ref(),
+                    game.process_creation_time.map(from_filetime),
                     opts.plugin_status_callback.clone(),
                     opts.plugin_log_callback.clone(),
                 )
@@ -1065,6 +1066,13 @@ fn run(
     }
     send_stopped(events);
     Ok(RunEnd::Stopped)
+}
+
+/// A Windows file time: 100 ns steps since 1601.
+fn from_filetime(time: u64) -> std::time::SystemTime {
+    const UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+    let steps = time.saturating_sub(UNIX_EPOCH);
+    std::time::UNIX_EPOCH + Duration::from_secs(steps / 10_000_000) + Duration::from_nanos(steps % 10_000_000 * 100)
 }
 
 fn warn_user(events: &Sender<Event>, message: String) {

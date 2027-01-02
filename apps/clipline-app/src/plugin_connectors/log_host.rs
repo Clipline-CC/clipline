@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use clipline_plugin_protocol::CanonicalLogFileTail;
 
@@ -26,6 +26,7 @@ struct Session {
     generation: u64,
     ingress: PluginIngressHandle,
     spec: CanonicalLogFileTail,
+    game_started: Option<SystemTime>,
     diagnostic: Arc<Mutex<Option<&'static str>>>,
     tailer: Option<Tailer>,
 }
@@ -70,6 +71,7 @@ impl PluginLogHost {
         generation: u64,
         ingress: PluginIngressHandle,
         spec: CanonicalLogFileTail,
+        game_started: Option<SystemTime>,
     ) -> LogAttachment {
         let mut state = lock(&self.0);
         let diagnostic = Arc::new(Mutex::new(None));
@@ -77,6 +79,7 @@ impl PluginLogHost {
             generation,
             ingress,
             spec,
+            game_started,
             diagnostic: Arc::clone(&diagnostic),
             tailer: None,
         };
@@ -104,8 +107,7 @@ impl Session {
         *lock(&self.diagnostic) = None;
         if let Some(source) = source {
             self.tailer = Tailer::spawn(
-                PathBuf::from(source),
-                self.spec.clone(),
+                TailPoller::new(PathBuf::from(source), self.spec.clone(), self.game_started),
                 self.ingress.clone(),
                 self.generation,
                 Arc::clone(&self.diagnostic),
@@ -131,8 +133,7 @@ struct Tailer {
 
 impl Tailer {
     fn spawn(
-        path: PathBuf,
-        spec: CanonicalLogFileTail,
+        mut poller: TailPoller,
         ingress: PluginIngressHandle,
         generation: u64,
         diagnostic: Arc<Mutex<Option<&'static str>>>,
@@ -142,7 +143,6 @@ impl Tailer {
         let thread = thread::Builder::new()
             .name("clipline-plugin-log-tail".into())
             .spawn(move || {
-                let mut poller = TailPoller::new(path, spec);
                 let mut batch = Batch::default();
                 let mut last_eof: Option<(std::time::Instant, i64)> = None;
                 while !cancellation.load(Ordering::Relaxed) {
@@ -159,20 +159,21 @@ impl Tailer {
                         io::ErrorKind::NotFound => "Waiting for the log file.",
                         _ => "Could not read the confirmed log path. Check access and links.",
                     });
+                    let accept = |at: (std::time::Instant, i64), dropped, json| {
+                        ingress.accept_observation(generation, at.0, at.1, dropped, json)
+                    };
+                    if let Some((json, dropped)) = poller.take_state() {
+                        if !accept(poll_started, dropped, json) {
+                            break;
+                        }
+                    }
                     if let Some((json, dropped)) = batch.take() {
                         // Lines read during this poll were written between the
                         // prior EOF boundary and `eof_time`. Stamp the batch
                         // with the prior EOF instant so a batch that crosses a
                         // save cutoff retains its markers inside `[start_s, end_s)`
                         // while EOF progress advances independently to `eof_time`.
-                        let (obs_at, obs_unix_ms) = last_eof.unwrap_or(poll_started);
-                        if !ingress.accept_observation(
-                            generation,
-                            obs_at,
-                            obs_unix_ms,
-                            dropped,
-                            json,
-                        ) {
+                        if !accept(last_eof.unwrap_or(poll_started), dropped, json) {
                             break;
                         }
                     }

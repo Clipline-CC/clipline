@@ -9,7 +9,7 @@ fn fixture() -> (clipline_test_utils::TestDir, PathBuf, CanonicalLogFileTail) {
         known_locations: vec![],
         line_prefixes: vec!["LogMatch:".into()],
         backscan_bytes: 64,
-        setup_hint: None,
+        ..Default::default()
     };
     (dir, path, spec)
 }
@@ -27,7 +27,7 @@ fn tail_discards_partial_backscan_and_filters_and_redacts_complete_lines() {
     .unwrap();
     let mut reader = TailReader::open(&path, spec.backscan_bytes).unwrap();
     let mut batch = Batch::default();
-    assert!(reader.drain(&spec.line_prefixes, &mut batch).unwrap());
+    assert!(reader.drain(&spec, &mut batch).unwrap());
     let (event, dropped) = batch.take().unwrap();
     assert!(!dropped);
     assert_eq!(
@@ -38,7 +38,7 @@ fn tail_discards_partial_backscan_and_filters_and_redacts_complete_lines() {
     );
     let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
     writeln!(writer, " complete").unwrap();
-    assert!(reader.drain(&spec.line_prefixes, &mut batch).unwrap());
+    assert!(reader.drain(&spec, &mut batch).unwrap());
     assert!(batch.take().unwrap().0.contains("unfinished complete"));
 }
 
@@ -87,7 +87,7 @@ fn tail_starts_at_eof_and_recovers_after_in_place_truncation() {
     let (_dir, path, mut spec) = fixture();
     spec.backscan_bytes = 0;
     fs::write(&path, format!("LogMatch: old {}\n", "x".repeat(128))).unwrap();
-    let mut poller = TailPoller::new(path.clone(), spec);
+    let mut poller = TailPoller::new(path.clone(), spec, None);
     let mut batch = Batch::default();
     assert!(poller.poll(&mut batch).unwrap());
     assert!(batch.take().is_none());
@@ -100,7 +100,7 @@ fn tail_starts_at_eof_and_recovers_after_in_place_truncation() {
 fn tail_drains_old_file_and_opens_replacement_after_share_delete_rotation() {
     let (_dir, path, spec) = fixture();
     fs::write(&path, "LogMatch: original\n").unwrap();
-    let mut poller = TailPoller::new(path.clone(), spec);
+    let mut poller = TailPoller::new(path.clone(), spec, None);
     let mut batch = Batch::default();
     assert!(poller.poll(&mut batch).unwrap());
     batch.take().unwrap();
@@ -147,8 +147,9 @@ fn discovered_nested_fixed_and_rotating_sources_open_and_follow_new_filenames() 
             known_locations: vec![fixed_loc],
             line_prefixes: vec!["LogMatch:".into()],
             backscan_bytes: 1024,
-            setup_hint: None,
+            ..Default::default()
         },
+        None,
     );
     let mut batch = Batch::default();
     assert!(fixed_poller.poll(&mut batch).unwrap());
@@ -173,8 +174,9 @@ fn discovered_nested_fixed_and_rotating_sources_open_and_follow_new_filenames() 
             known_locations: vec![rot_loc],
             line_prefixes: vec!["LogMatch:".into()],
             backscan_bytes: 1024,
-            setup_hint: None,
+            ..Default::default()
         },
+        None,
     );
     assert!(rot_poller.poll(&mut batch).unwrap());
     assert!(batch.take().unwrap().0.contains("rot-01"));
@@ -250,4 +252,108 @@ fn tail_opens_a_confirmed_log_whose_path_exceeds_max_path() {
     assert!(log.as_os_str().len() > 260);
     let reader = TailReader::open(&log, 64);
     assert!(reader.is_ok(), "{:?}", reader.err());
+}
+
+#[test]
+fn unreal_lines_are_compared_after_their_timestamp_and_passed_on_whole() {
+    let (_dir, path, mut spec) = fixture();
+    spec.line_format = LogLineFormat::Unreal;
+    spec.backscan_bytes = 4096;
+    let stamped = "[2027.01.02-09.35.03:503][ 83]LogMatch: started";
+    fs::write(
+        &path,
+        format!("{stamped}\r\n[2027.01.02-09.35.03:503][ 83]LogChat: LogMatch: hi\r\n[a]LogMatch: no\r\nLogMatch: early\r\n"),
+    )
+    .unwrap();
+    let mut poller = TailPoller::new(path.clone(), spec.clone(), None);
+    let mut batch = Batch::default();
+    assert!(poller.poll(&mut batch).unwrap());
+    let event: serde_json::Value = serde_json::from_str(&batch.take().unwrap().0).unwrap();
+    assert_eq!(event["lines"], serde_json::json!([stamped, "LogMatch: early"]));
+    assert!(poller.take_state().is_none());
+
+    spec.line_format = LogLineFormat::Plain;
+    let mut plain = TailPoller::new(path, spec, None);
+    assert!(plain.poll(&mut batch).unwrap());
+    assert_eq!(batch.take().unwrap().0, r#"{"lines":["LogMatch: early"]}"#);
+}
+
+#[test]
+fn state_comes_once_and_the_tail_goes_on_right_after_it() {
+    let (_dir, path, mut spec) = fixture();
+    spec.backscan_bytes = 0;
+    spec.state_prefixes = vec!["LogMatch: state ".into()];
+    let old = format!("LogMatch: state menu\nLogMatch: state playing\n{}", "LogMatch: round\n".repeat(20_000));
+    fs::write(&path, format!("{old}LogMatch: state me")).unwrap();
+    let mut poller = TailPoller::new(path.clone(), spec.clone(), None);
+    let mut batch = Batch::default();
+    assert!(poller.poll(&mut batch).unwrap());
+    assert_eq!(poller.take_state().unwrap().0, r#"{"lines":[],"state_lines":["LogMatch: state playing"]}"#);
+    assert!(batch.take().is_none(), "earlier lines stay out");
+    let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(writer, "nu").unwrap();
+    assert!(poller.poll(&mut batch).unwrap());
+    assert_eq!(batch.take().unwrap().0, r#"{"lines":["LogMatch: state menu"]}"#);
+    assert!(poller.take_state().is_none());
+
+    // An earlier run of the game wrote this log.
+    let later = SystemTime::now() + std::time::Duration::from_secs(60);
+    spec.backscan_bytes = 4096;
+    let mut stale = TailPoller::new(path, spec, Some(later));
+    assert!(stale.poll(&mut batch).unwrap());
+    assert!(stale.take_state().is_none() && batch.take().is_none());
+    writeln!(writer, "LogMatch: fresh").unwrap();
+    assert!(stale.poll(&mut batch).unwrap());
+    assert_eq!(batch.take().unwrap().0, r#"{"lines":["LogMatch: fresh"]}"#);
+}
+
+#[test]
+fn a_log_rewritten_before_anything_was_read_starts_over() {
+    let (_dir, path, mut spec) = fixture();
+    spec.backscan_bytes = 0;
+    spec.state_prefixes = vec!["LogMatch: state ".into()];
+    let later = SystemTime::now() + std::time::Duration::from_secs(60);
+    for game_started in [None, Some(later)] {
+        fs::write(&path, "LogMatch: state Menu\n").unwrap();
+        let mut poller = TailPoller::new(path.clone(), spec.clone(), game_started);
+        let mut batch = Batch::default();
+        assert!(poller.poll(&mut batch).unwrap());
+        // The same file, and longer than before.
+        fs::write(&path, "LogMatch: state InGame\nLogMatch: round 1\n").unwrap();
+        assert!(poller.poll(&mut batch).unwrap());
+        assert_eq!(
+            batch.take().unwrap().0,
+            r#"{"lines":["LogMatch: state InGame","LogMatch: round 1"]}"#
+        );
+    }
+}
+
+#[test]
+fn the_state_event_stays_within_its_limit() {
+    let (_dir, path, mut spec) = fixture();
+    spec.line_prefixes = vec!["S".into()];
+    spec.state_prefixes = (0..8).map(|i| format!("S00{i}:")).collect();
+    let log: String = (0..8).map(|i| format!("S00{i}:{}\n", "\\".repeat(4091))).collect();
+    fs::write(&path, log).unwrap();
+    let mut poller = TailPoller::new(path, spec, None);
+    poller.poll(&mut Batch::default()).unwrap();
+    let (event, dropped) = poller.take_state().unwrap();
+    assert!(event.len() <= MAX_BATCH_BYTES && dropped, "{}", event.len());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_log_that_cannot_be_opened_yet_still_starts_at_its_end() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_dir, path, mut spec) = fixture();
+    spec.backscan_bytes = 0;
+    spec.state_prefixes = vec!["LogMatch: state ".into()];
+    fs::write(&path, "LogMatch: state playing\nLogMatch: round\n").unwrap();
+    let locked = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    let mut poller = TailPoller::new(path, spec, None);
+    let mut batch = Batch::default();
+    assert!(poller.poll(&mut batch).is_err());
+    drop(locked);
+    assert!(poller.poll(&mut batch).unwrap());
+    assert!(poller.take_state().unwrap().0.contains("state playing") && batch.take().is_none());
 }

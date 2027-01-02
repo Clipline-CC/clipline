@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use clipline_events::{PluginDataV1, PluginProducerMeta};
 use clipline_plugin_host::locate::{locate_worker_for_current_exe, WorkerLocation};
@@ -308,6 +308,7 @@ impl PluginSessionController {
         gsi_host: Option<Cs2GsiHost>,
         http_push_host: Option<&PluginHttpPushHost>,
         log_host: Option<&PluginLogHost>,
+        game_started: Option<SystemTime>,
         status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
         log_callback: Option<WorkerLogCallback>,
     ) -> Option<Self> {
@@ -320,6 +321,7 @@ impl PluginSessionController {
             gsi_host,
             http_push_host,
             log_host,
+            game_started,
             status_callback,
             log_callback,
         )
@@ -336,6 +338,7 @@ impl PluginSessionController {
         gsi_host: Option<Cs2GsiHost>,
         http_push_host: Option<&PluginHttpPushHost>,
         log_host: Option<&PluginLogHost>,
+        game_started: Option<SystemTime>,
         status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
         log_callback: Option<WorkerLogCallback>,
     ) -> Option<Self> {
@@ -376,6 +379,7 @@ impl PluginSessionController {
                 if let Some(host) = log_host {
                     controller.log_attachment = Some(host.attach(
                         &controller.plugin_id, detection_generation, controller.ingress.clone(), spec,
+                        game_started,
                     ));
                 }
             }

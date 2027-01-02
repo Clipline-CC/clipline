@@ -9766,12 +9766,13 @@ fn dev_plugin_log_tail_approval_shows_prefixes_locations_and_backscan() {
             candidate_id: 14, diff: baseDiff, snapshot: {
                 ...baseSnapshot, telemetry_source: "log_file_tail",
                 telemetry_spec: { type: "log_file_tail", line_prefixes: ["LogMatch: "],
+                    line_format: "unreal", state_prefixes: ["LogMatch: state "],
                     known_locations: [{ root: "local_appdata", rel: "Game/Logs", filename_glob: "Game*.log" }],
                     backscan_bytes: 4096 },
             },
         } }));
     "#, "$('dev-plugin-approval-list').children.map(li => li.textContent)").to_string();
-    for text in ["Local Log File Tail", "LogMatch: ", "Local AppData", "Game/Logs", "Game*.log", "4096"] {
+    for text in ["Local Log File Tail", "LogMatch: ", "Local AppData", "Game/Logs", "Game*.log", "4096", "Unreal timestamps", "LogMatch: state ", "64 MiB"] {
         assert!(items.contains(text), "{items}");
     }
 }

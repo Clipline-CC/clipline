@@ -456,6 +456,17 @@ export interface LogFileTailTelemetry {
   known_locations: KnownLogLocation[];
   /** One to sixteen literal, case-sensitive prefixes. The host drops other lines. */
   line_prefixes: string[];
+  /**
+   * `unreal`: compare prefixes with what follows Unreal Engine's UTC time and
+   * frame, such as `[2027.01.02-09.35.03:503][ 83]`. Lines keep that part.
+   */
+  line_format?: "plain" | "unreal";
+  /**
+   * Up to eight prefixes for the game's current state. Each has to start with
+   * one of the `line_prefixes`. One `*` stands for any text, such as in
+   * `LogFlow: [*] changed to InGame`. See `LogFileTailEvent.state_lines`.
+   */
+  state_prefixes?: string[];
   /** UTF-8 lookback from EOF on session start, up to 65536 bytes. Defaults to zero. */
   backscan_bytes?: number;
   /** Plain text shown in the host-owned Log Source tab. */
@@ -467,6 +478,12 @@ export type TelemetryManifestSpec = LoopbackHttpPushTelemetry | LogFileTailTelem
 /** Log tail step payload. The host redacts these complete, prefix-matched UTF-8 lines. */
 export interface LogFileTailEvent {
   lines: string[];
+  /**
+   * Only in the first event from a log source: the newest earlier line for each of the
+   * `state_prefixes`, in file order. Use them to find out whether a match is
+   * running, not to add markers.
+   */
+  state_lines?: string[];
 }
 
 export type WorkerPluginManifest = {
