@@ -379,17 +379,20 @@ fn decode_sections(ffmpeg: &Path, clip: &Path, sections: &[Section<'_>], profile
 fn read_frames(mut stream: impl Read, windows: &[Window<'_>], profile: Profile, complete: &AtomicBool) -> Result<Vec<Analysis>, String> {
     let mut detectors: Vec<_> = windows.iter().map(|w| Detector::new(w.section.block, w.section.inputs, profile)).collect();
     let mut frame = vec![0; FRAME_BYTES];
+    let mut ends: Vec<_> = windows.iter().map(|w| w.start + w.section.limit).collect();
     for idx in 0.. {
-        // A window whose HUD hasn't shown by its usual end reads on, in case it still does.
-        let wants = |w: &Window<'_>, d: &Detector<'_>| idx < w.start + if d.calibrated() { w.section.limit } else { w.section.full };
-        if !windows.iter().zip(&detectors).any(|(w, d)| wants(w, d)) {
+        for ((w, d), end) in windows.iter().zip(&detectors).zip(&mut ends) {
+            // The HUD hasn't shown by the usual end. Read everything, in case it still does.
+            if idx == w.start + w.section.limit && !d.calibrated() { *end = w.start + w.section.full; }
+        }
+        if ends.iter().all(|&end| idx >= end) {
             complete.store(true, Ordering::Relaxed);
             break;
         }
         if stream.read(&mut frame[..1]).map_err(|e| e.to_string())? == 0 { break; }
         stream.read_exact(&mut frame[1..]).map_err(|_| "Incomplete HUD frame.")?;
-        for (w, d) in windows.iter().zip(&mut detectors) {
-            if idx >= w.start && wants(w, d) { d.observe(&frame); }
+        for ((w, d), end) in windows.iter().zip(&mut detectors).zip(&ends) {
+            if (w.start..*end).contains(&idx) { d.observe(&frame); }
         }
     }
     Ok(detectors.into_iter().map(Detector::finish).collect())

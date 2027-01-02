@@ -419,17 +419,24 @@ fn stretches_join_neighbors_and_shrink_so_workers_finish_together() {
 
 #[test]
 fn hud_that_shows_late_is_read_without_a_second_pass() {
-    let keys = [press(Q, 1.)];
+    use crate::league_combo::hud::tests::{paint_slot, rail, BLUE};
+    let keys = [press(Q, 0.8)];
     let section = |limit| Section { block: 0, inputs: &keys, limit, full: 90 };
     let blank = vec![0; FRAME_BYTES * 90];
     let read = |bytes: &[u8]| {
         let complete = AtomicBool::new(false);
         let out = read_frames(bytes, &[Window { section: section(30), start: 0 }], Profile::default(), &complete).unwrap();
-        (out[0].calibrated, complete.into_inner())
+        (out[0].calibrated, out[0].casts.len(), complete.into_inner())
     };
-    assert_eq!(read(&blank), (false, true));
+    assert_eq!(read(&blank), (false, 0, true));
     // FFmpeg stopped while the block still needed frames.
-    assert_eq!(read(&blank[..FRAME_BYTES * 60]), (false, false));
+    assert_eq!(read(&blank[..FRAME_BYTES * 60]), (false, 0, false));
+    // The bar shows after the usual end, and the cast 15 frames later.
+    let ready = rail(57);
+    let mut cooling = ready.clone();
+    paint_slot(&mut cooling, 57, 0, BLUE, None);
+    let late = [&blank[..FRAME_BYTES * 35], &ready.repeat(15), &cooling.repeat(40)].concat();
+    assert_eq!(read(&late), (true, 1, true));
 }
 
 #[test]

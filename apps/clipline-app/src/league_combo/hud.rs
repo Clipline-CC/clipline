@@ -1306,6 +1306,7 @@ impl<'a> Detector<'a> {
     }
 
     /// Whether the ability bar has shown so far.
+    #[cfg(windows)]
     pub fn calibrated(&self) -> bool { self.result.calibrated }
 
     pub fn finish(mut self) -> Analysis {
@@ -1321,22 +1322,22 @@ impl<'a> Detector<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     mod abilities;
     use super::*;
     use clipline_events::LeagueAction::*;
 
-    const BLUE: [u8; 3] = [8, 62, 112];
+    pub(crate) const BLUE: [u8; 3] = [8, 62, 112];
     const GOLD: [u8; 3] = [240, 198, 71];
     fn press(t_s: f64, action: LeagueAction) -> LeagueInput { LeagueInput { t_s, action, binding: "T".into() } }
 
-    fn rail(top: i32) -> Vec<u8> {
+    pub(crate) fn rail(top: i32) -> Vec<u8> {
         let (mut f, l) = (vec![120; FRAME_BYTES], Layout::from_top(top));
         for x in 0..WIDTH { f[(top as usize * WIDTH + x) * 3..][..3].copy_from_slice(&[97, 82, 42]); }
         for dx in [-78, -56, -34, -12, 10] { for dy in 29..=41 { let (x, y) = l.center(dx, dy); f[(y * WIDTH + x) * 3..][..3].fill(15); } }
         f
     }
-    fn paint_slot(rgb: &mut [u8], top: i32, idx: usize, color: [u8; 3], partial_w: Option<usize>) {
+    pub(crate) fn paint_slot(rgb: &mut [u8], top: i32, idx: usize, color: [u8; 3], partial_w: Option<usize>) {
         let l = Layout::from_top(top);
         let ((x, y), r) = (l.center(CENTERS[idx].0, CENTERS[idx].1), l.scaled(7) as usize);
         for row in y - r..=y + r { for col in x - r..x - r + partial_w.unwrap_or(2 * r + 1) { rgb[(row * WIDTH + col) * 3..][..3].copy_from_slice(&color); } }
