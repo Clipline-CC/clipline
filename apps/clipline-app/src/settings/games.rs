@@ -753,11 +753,21 @@ impl GameSettings {
                 .flatten()
                 .any(|exe| exe.trim().eq_ignore_ascii_case("VALORANT-Win64-Shipping.exe"))
         });
-        // Which of several rules matched depended on where the game was
-        // installed. If any of them kept replays only, don't start recording in full.
-        let Some(chosen) = rules.min_by_key(|game| {
-            (!game.enabled, game.recording_mode != GameRecordingMode::ReplaysOnly)
-        }) else {
+        let rules: Vec<_> = rules.collect();
+        // The first enabled rule that matched used to win. One without a path
+        // always matches. Whether one with a path did depends on where the game
+        // is installed, so if those disagree, don't start recording in full.
+        let enabled: Vec<_> = rules.iter().filter(|game| game.enabled).collect();
+        let always = enabled.iter().position(|game| {
+            game.process_path.as_deref().is_none_or(|path| path.trim().is_empty())
+        });
+        let possible = &enabled[..always.map_or(enabled.len(), |index| index + 1)];
+        let Some(chosen) = possible
+            .iter()
+            .copied()
+            .min_by_key(|game| game.recording_mode != GameRecordingMode::ReplaysOnly)
+            .or(rules.first())
+        else {
             return;
         };
         let settings = GamePluginSettings {

@@ -3365,6 +3365,14 @@ fn built_in_valorant_keeps_the_choice_made_for_a_custom_one() {
         Some((true, GameRecordingMode::ReplaysOnly)),
         "an old install's rule doesn't turn full recordings on"
     );
+    let mut anywhere = rule_on("any", true, "full_session");
+    anywhere["process_path"] = serde_json::Value::Null;
+    anywhere["exe_name"] = "VALORANT-Win64-Shipping.exe".into();
+    assert_eq!(
+        adopted(serde_json::json!([anywhere, rule_on("C", true, "replays_only")]), none.clone()),
+        Some((true, GameRecordingMode::FullSession)),
+        "the first rule matched every install"
+    );
     assert_eq!(
         adopted(serde_json::json!([rule(false, "full_session")]), none.clone()),
         Some((false, GameRecordingMode::FullSession)),
