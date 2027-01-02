@@ -80,9 +80,19 @@ impl CredentialStore {
     }
 
     pub(crate) fn read(self, target: &str) -> Result<String, String> {
+        self.read_if_present(target)?
+            .ok_or_else(|| format!("read {}: not stored", self.value_label))
+    }
+
+    /// `None` only if nothing is stored, so callers can tell that apart from a
+    /// failed read.
+    pub(crate) fn read_if_present(self, target: &str) -> Result<Option<String>, String> {
         let target_w = wide_null_checked(OsStr::new(target), "credential target")?;
         let mut raw: *mut CREDENTIALW = ptr::null_mut();
         if unsafe { CredReadW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0, &mut raw) } == 0 {
+            if unsafe { GetLastError() } == ERROR_NOT_FOUND {
+                return Ok(None);
+            }
             return Err(last_os_error(&format!("read {}", self.value_label)));
         }
         if raw.is_null() {
@@ -100,6 +110,7 @@ impl CredentialStore {
                 self.value_label,
             )
         }
+        .map(Some)
     }
 
     pub(crate) fn delete_if_present(self, target: &str) -> Result<(), String> {
@@ -196,6 +207,14 @@ mod tests {
             unsafe { decode_credential_blob(invalid.as_ptr(), 1, "cloud token") }.unwrap_err(),
             "cloud token is not valid UTF-8"
         );
+    }
+
+    #[test]
+    fn a_missing_credential_is_not_a_failed_read() {
+        let store = CredentialStore::new("test credential");
+        let target = format!("Clipline test:missing:{}", std::process::id());
+        assert_eq!(store.read_if_present(&target), Ok(None));
+        assert!(store.read(&target).unwrap_err().contains("not stored"));
     }
 
     #[test]

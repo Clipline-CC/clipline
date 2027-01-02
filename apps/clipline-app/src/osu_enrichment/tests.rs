@@ -28,6 +28,7 @@ fn writes_pending_record_for_osu_full_session() {
             unix_s: 1_820_000_030,
             title: "osu! - xi - Blue Zenith [FOUR DIMENSIONS]".into(),
         }],
+        account: None,
     })
     .unwrap()
     .expect("pending file");
@@ -66,6 +67,7 @@ fn skips_non_osu_or_non_full_session_saves() {
         recording_start_unix: Some(10),
         recording_end_unix: Some(70),
         title_events: Vec::new(),
+        account: None,
     })
     .unwrap()
     .is_none());
@@ -81,6 +83,7 @@ fn skips_non_osu_or_non_full_session_saves() {
         recording_start_unix: Some(20),
         recording_end_unix: Some(35),
         title_events: Vec::new(),
+        account: None,
     })
     .unwrap()
     .is_none());
@@ -101,6 +104,7 @@ fn discovers_pending_records_under_media_root_for_retry() {
         recording_start_unix: Some(100),
         recording_end_unix: Some(130),
         title_events: Vec::new(),
+        account: None,
     })
     .unwrap();
 
@@ -139,6 +143,7 @@ fn discovers_pending_records_beneath_a_local_root_alias() {
         path: clip.clone(), seconds: 30.0, full_session: true,
         recording_start_unix: Some(100), recording_end_unix: Some(130),
         title_events: Vec::new(),
+        account: None,
     }).unwrap();
     let pending = discover_pending(&media_root).unwrap();
     // Remove the alias itself before the temporary directory's recursive cleanup.
@@ -172,6 +177,7 @@ fn discovery_rejects_a_serialized_clip_path_outside_the_media_root() {
         pagination_ceiling_reached: false,
         title_events: Vec::new(),
         message: None,
+        account: None,
     };
     std::fs::write(
         pending_path(&expected_clip),
@@ -203,6 +209,7 @@ fn discovery_requires_the_mp4_named_by_the_sidecar() {
         pagination_ceiling_reached: false,
         title_events: Vec::new(),
         message: None,
+        account: None,
     };
     std::fs::write(
         pending_path(&missing_clip),
@@ -236,6 +243,7 @@ fn discovery_does_not_follow_a_linked_session_directory() {
         pagination_ceiling_reached: false,
         title_events: Vec::new(),
         message: None,
+        account: None,
     };
     std::fs::write(
         pending_path(&clip),
@@ -275,6 +283,7 @@ fn retry_writes_only_the_path_bound_to_the_discovered_job() {
         pagination_ceiling_reached: false,
         title_events: Vec::new(),
         message: None,
+        account: None,
     };
     std::fs::write(&safe_sidecar, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
     // Discovery canonicalizes these paths, including Windows temp-root aliases.
@@ -308,6 +317,7 @@ fn mixed_malformed_and_valid_records_quarantine_only_the_bad_job() {
         pagination_ceiling_reached: false,
         title_events: Vec::new(),
         message: None,
+        account: None,
     };
     std::fs::write(
         pending_path(&valid_clip),
@@ -375,6 +385,7 @@ fn atomic_json_replacement_leaves_one_complete_file_and_no_owned_temp() {
         pagination_ceiling_reached: false,
         title_events: Vec::new(),
         message: Some("complete replacement".into()),
+        account: None,
     };
 
     write_json_atomically(&path, &record, "test pending JSON").unwrap();
@@ -426,6 +437,7 @@ fn write_pending_creates_title_only_play_sidecar_before_api_enrichment() {
                 title: "osu!".into(),
             },
         ],
+        account: None,
     })
     .unwrap();
 
@@ -476,6 +488,7 @@ fn empty_api_enrichment_preserves_title_fallback_and_pending_retry() {
                 title: "osu!".into(),
             },
         ],
+        account: None,
     })
     .unwrap()
     .expect("pending file");
@@ -517,6 +530,7 @@ fn maps_proxy_scores_to_clip_plays_with_derived_start_clamp() {
         pagination_ceiling_reached: false,
         title_events: Vec::new(),
         message: None,
+        account: None,
     };
     let scores = vec![
         proxy_score("known", Some(1_010), 1_070, Some(100.0), true, &[]),
@@ -556,6 +570,7 @@ fn maps_proxy_scores_with_tolerance_and_point_fallback() {
         pagination_ceiling_reached: false,
         title_events: Vec::new(),
         message: None,
+        account: None,
     };
     let scores = vec![
         proxy_score("near-end", None, 1_103, None, false, &[]),
@@ -590,6 +605,7 @@ fn failed_scores_without_started_at_map_to_end_marker() {
         pagination_ceiling_reached: false,
         title_events: Vec::new(),
         message: None,
+        account: None,
     };
     let scores = vec![proxy_score(
         "failed-derived",
@@ -621,6 +637,7 @@ fn passed_scores_keep_results_screen_in_play_block() {
         pagination_ceiling_reached: false,
         title_events: Vec::new(),
         message: None,
+        account: None,
     };
     let scores = vec![proxy_score(
         "passed-derived",
@@ -735,6 +752,7 @@ fn osu_play_sidecar_write_preserves_plugin_data_mute_nested_bookmarks_and_extra_
         pagination_ceiling_reached: false,
         title_events: Vec::new(),
         message: None,
+        account: None,
     };
     let mapped = map_proxy_scores_to_clip_plays(
         &pending,
@@ -784,4 +802,48 @@ fn proxy_score(
         ended_at_unix,
         beatmap_total_length_s,
     }
+}
+
+fn recording(root: &Path, name: &str, ended_s_ago: i64, account: Option<&str>) -> PathBuf {
+    let clip = root.join(format!("{name}.mp4"));
+    std::fs::write(&clip, b"mp4").unwrap();
+    let end = unix_now_i64() - ended_s_ago;
+    let record = OsuPendingEnrichment {
+        schema_version: PENDING_SCHEMA_VERSION,
+        clip_path: clip.display().to_string(),
+        recording_start_unix: end - 60,
+        recording_end_unix: end,
+        clip_duration_s: 60.0,
+        status: OsuEnrichmentStatus::Failed,
+        attempts: 3,
+        pagination_ceiling_reached: false,
+        title_events: Vec::new(),
+        message: None,
+        account: account.map(str::to_string),
+    };
+    std::fs::write(pending_path(&clip), serde_json::to_vec(&record).unwrap()).unwrap();
+    clip
+}
+
+#[test]
+fn only_recent_recordings_without_an_account_are_assigned() {
+    let dir = TestDir::new("clipline-osu", "assign-account");
+    let day = 24 * 60 * 60;
+    let unassigned = recording(dir.path(), "unassigned", 60, None);
+    let other = recording(dir.path(), "other", 60, Some("2"));
+    let old = recording(dir.path(), "old", 2 * day, None);
+
+    assert_eq!(count_unassigned(dir.path()).unwrap(), 1);
+    assert_eq!(assign_account(dir.path(), "1").unwrap(), 1);
+    assert_eq!(count_unassigned(dir.path()).unwrap(), 0);
+
+    let read = |clip: &Path| -> OsuPendingEnrichment {
+        crate::util::read_json_sidecar(&pending_path(clip)).unwrap().unwrap()
+    };
+    let assigned = read(&unassigned);
+    assert_eq!(assigned.account.as_deref(), Some("1"));
+    assert_eq!(assigned.status, OsuEnrichmentStatus::Pending);
+    assert_eq!(assigned.attempts, 0, "tried again right away");
+    assert_eq!(read(&other).account.as_deref(), Some("2"));
+    assert_eq!(read(&old).account, None);
 }

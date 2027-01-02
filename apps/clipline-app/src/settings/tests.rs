@@ -2371,6 +2371,7 @@ fn osu_api_settings_round_trip_without_secret() {
             credential_target: Some("Clipline osu!:61835:3426414".into()),
             credential_cleanup_targets: vec!["Clipline osu!:old".into()],
             last_connected_username: Some("Dain".into()),
+            ..OsuApiSettings::default()
         },
         ..AppSettings::default()
     };

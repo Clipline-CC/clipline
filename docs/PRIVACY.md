@@ -16,6 +16,15 @@ is lossy so recording threads never wait for disk. Panic details and forced
 backtraces use separately bounded files. Clipline does not create minidumps or
 capture recordings, frames, or screenshots for diagnostics.
 
+## Connected osu! account
+
+Connecting osu! is optional. The sign-in goes through Clipline's service at
+`auth.clipline.cc`, which passes osu!'s tokens on and stores no accounts or
+tokens. The refresh token is kept in Windows Credential Manager, the account name
+and ID in `settings.json`, and the account ID next to osu! recordings that wait
+for scores. Scores are fetched from osu! directly. **Disconnect** removes the
+saved sign-in and also revokes it at osu!, if osu! can be reached.
+
 ## Private reports
 
 A report requires three deliberate steps: enter a description, prepare and

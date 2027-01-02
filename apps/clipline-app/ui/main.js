@@ -85,6 +85,7 @@ listen("storage-quota-resolved", () => {
   requestRefresh();
 });
 
+listen("osu-connection-expired", () => announceOsuConnectionExpired());
 listen("osu-enrichment-updated", () => {
   requestRefresh();
 });
@@ -1392,6 +1393,7 @@ function applyWindowLifecycleSnapshot(snapshot) {
   if (transition.enteredForeground || transition.missedBackground) {
     startForegroundBootWork();
     resumeForegroundSettingsWork();
+    announceOsuConnectionExpired();
     if (!$("first-run-setup").hidden) loadFirstRunDevices();
     if (transition.refreshRequired) requestRefresh();
   }
