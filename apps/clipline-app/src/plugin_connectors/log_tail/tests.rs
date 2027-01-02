@@ -288,7 +288,7 @@ fn state_comes_once_and_the_tail_goes_on_right_after_it() {
     let mut poller = TailPoller::new(path.clone(), spec.clone(), None);
     let mut batch = Batch::default();
     assert!(poller.poll(&mut batch).unwrap());
-    assert_eq!(poller.take_state().unwrap(), r#"{"lines":[],"state_lines":["LogMatch: state playing"]}"#);
+    assert_eq!(poller.take_state().unwrap().0, r#"{"lines":[],"state_lines":["LogMatch: state playing"]}"#);
     assert!(batch.take().is_none(), "earlier lines stay out");
     let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
     writeln!(writer, "nu").unwrap();
@@ -298,7 +298,28 @@ fn state_comes_once_and_the_tail_goes_on_right_after_it() {
 
     // An earlier run of the game wrote this log.
     let later = SystemTime::now() + std::time::Duration::from_secs(60);
+    spec.backscan_bytes = 4096;
     let mut stale = TailPoller::new(path, spec, Some(later));
     assert!(stale.poll(&mut batch).unwrap());
-    assert!(stale.take_state().is_none());
+    assert!(stale.take_state().is_none() && batch.take().is_none());
+    writeln!(writer, "LogMatch: fresh").unwrap();
+    assert!(stale.poll(&mut batch).unwrap());
+    assert_eq!(batch.take().unwrap().0, r#"{"lines":["LogMatch: fresh"]}"#);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_log_that_cannot_be_opened_yet_still_starts_at_its_end() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_dir, path, mut spec) = fixture();
+    spec.backscan_bytes = 0;
+    spec.state_prefixes = vec!["LogMatch: state ".into()];
+    fs::write(&path, "LogMatch: state playing\nLogMatch: round\n").unwrap();
+    let locked = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    let mut poller = TailPoller::new(path, spec, None);
+    let mut batch = Batch::default();
+    assert!(poller.poll(&mut batch).is_err());
+    drop(locked);
+    assert!(poller.poll(&mut batch).unwrap());
+    assert!(poller.take_state().unwrap().0.contains("state playing") && batch.take().is_none());
 }

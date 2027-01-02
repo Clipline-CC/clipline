@@ -12,24 +12,31 @@ use super::redact;
 const CHUNK: u64 = 256 * 1024;
 const MAX_SCAN: u64 = 64 * 1024 * 1024;
 const MAX_LINE: usize = MAX_BATCH_BYTES / 16;
+/// How far ahead the line at the cut may end.
+const MAX_CUT: u64 = 2 * MAX_BATCH_BYTES as u64;
 
 pub(super) struct State {
     /// In the order the game wrote them.
     pub(super) lines: Vec<String>,
-    /// Where the next line starts. Anything from here on hasn't been read.
+    /// Where the tail goes on. Nothing from here on was considered.
     pub(super) end: u64,
 }
 
-/// Searches backwards from `end`, so a state that changed recently is cheap.
-pub(super) fn read(file: &mut File, end: u64, spec: &CanonicalLogFileTail) -> io::Result<State> {
+/// Searches the lines before `cut`, newest first, so a state that changed
+/// recently is cheap. A line across the cut belongs to the search, unless the
+/// game is still writing it: then it's left for the tail.
+pub(super) fn read(file: &mut File, cut: u64, spec: &CanonicalLogFileTail) -> io::Result<State> {
+    let line_end = end_of_line_at(file, cut)?;
+    let end = line_end.unwrap_or(cut);
     let floor = end.saturating_sub(MAX_SCAN);
     let mut missing: Vec<_> = spec.state_prefixes.iter().map(String::as_bytes).collect();
     let mut lines = Vec::new();
-    let mut tail = None;
+    let mut tail = line_end;
     let mut start = end;
     // The end of a line whose beginning is in an earlier chunk.
     let mut rest = Vec::new();
-    while start > floor && (!missing.is_empty() || tail.is_none()) && rest.len() < CHUNK as usize {
+    let mut skipping_long_line = false;
+    while start > floor && (!missing.is_empty() || tail.is_none()) {
         let from = start.saturating_sub(CHUNK).max(floor);
         let mut chunk = vec![0; (start - from) as usize];
         file.seek(SeekFrom::Start(from))?;
@@ -40,6 +47,11 @@ pub(super) fn read(file: &mut File, end: u64, spec: &CanonicalLogFileTail) -> io
             let Some(newline) = chunk.iter().rposition(|&byte| byte == b'\n') else { continue };
             chunk.truncate(newline + 1);
             tail = Some(from + chunk.len() as u64);
+        }
+        if skipping_long_line {
+            let Some(newline) = chunk.iter().rposition(|&byte| byte == b'\n') else { continue };
+            chunk.truncate(newline + 1);
+            skipping_long_line = false;
         }
         chunk.append(&mut rest);
         let complete = if from == 0 {
@@ -59,9 +71,23 @@ pub(super) fn read(file: &mut File, end: u64, spec: &CanonicalLogFileTail) -> io
         }
         chunk.truncate(complete);
         rest = chunk;
+        if rest.len() > MAX_LINE {
+            rest = Vec::new();
+            skipping_long_line = true;
+        }
     }
     lines.reverse();
     Ok(State { lines, end: tail.unwrap_or(start) })
+}
+
+fn end_of_line_at(file: &mut File, cut: u64) -> io::Result<Option<u64>> {
+    if cut == 0 {
+        return Ok(Some(0));
+    }
+    file.seek(SeekFrom::Start(cut - 1))?;
+    let mut ahead = Vec::new();
+    file.take(MAX_CUT).read_to_end(&mut ahead)?;
+    Ok(ahead.iter().position(|&byte| byte == b'\n').map(|newline| cut + newline as u64))
 }
 
 #[cfg(test)]
@@ -71,10 +97,14 @@ mod tests {
     use clipline_test_utils::TestDir;
 
     fn read_log(log: &[u8], spec: &CanonicalLogFileTail) -> State {
+        read_before(log, log.len(), spec)
+    }
+
+    fn read_before(log: &[u8], cut: usize, spec: &CanonicalLogFileTail) -> State {
         let dir = TestDir::new("clipline-log-state", "log");
         let path = dir.path().join("Game.log");
         std::fs::write(&path, log).unwrap();
-        read(&mut File::open(&path).unwrap(), log.len() as u64, spec).unwrap()
+        read(&mut File::open(&path).unwrap(), cut as u64, spec).unwrap()
     }
 
     fn states(prefixes: &[&str]) -> CanonicalLogFileTail {
@@ -113,12 +143,28 @@ mod tests {
     }
 
     #[test]
-    fn every_chunk_boundary_keeps_lines_whole() {
+    fn a_line_across_the_cut_is_searched_but_not_followed_again() {
+        let log = b"LogState: InGame\nLogRound: 5\nLogRound: 6\n";
+        let spec = states(&["LogState: ", "LogRound: "]);
+        // In the middle of round 5, and right before it.
+        for (cut, newest) in [(20, "LogRound: 5"), (17, "LogState: InGame")] {
+            let state = read_before(log, cut, &spec);
+            assert_eq!(state.lines.last().unwrap(), newest);
+            assert_eq!(state.end, if cut == 20 { 29 } else { 17 });
+        }
+    }
+
+    #[test]
+    fn lines_stay_whole_across_chunks_and_long_ones_are_skipped() {
         let line = "LogState: InGame\n";
-        for padding in CHUNK as usize - 20..CHUNK as usize + 3 {
-            let log = format!("LogNet: a\n{line}{}\n", "x".repeat(padding));
-            let log = format!("{log}{line}{}", "LogNet: b\n".repeat(padding / 10));
-            assert_eq!(read_log(log.as_bytes(), &states(&["LogState: "])).lines, ["LogState: InGame"], "{padding}");
+        let (chunk, spec) = (CHUNK as usize, states(&["LogState: "]));
+        for bytes_after in chunk - 20..chunk + 3 {
+            let short = format!("LogNet: a\n{line}{}", "x\n".repeat(bytes_after / 2));
+            assert_eq!(read_log(short.as_bytes(), &spec).lines, [line.trim()], "{bytes_after}");
+            for long in [bytes_after, 3 * chunk + bytes_after] {
+                let long = format!("{line}LogState: {}\n", "x".repeat(long));
+                assert_eq!(read_log(long.as_bytes(), &spec).lines, [line.trim()], "{bytes_after}");
+            }
         }
     }
 }

@@ -478,7 +478,7 @@ export type TelemetryManifestSpec = LoopbackHttpPushTelemetry | LogFileTailTelem
 export interface LogFileTailEvent {
   lines: string[];
   /**
-   * Only in the first event: the newest earlier line for each of the
+   * Only in the first event from a log source: the newest earlier line for each of the
    * `state_prefixes`, in file order. Use them to find out whether a match is
    * running, not to add markers.
    */

@@ -162,8 +162,8 @@ impl Tailer {
                     let accept = |at: (std::time::Instant, i64), dropped, json| {
                         ingress.accept_observation(generation, at.0, at.1, dropped, json)
                     };
-                    if let Some(json) = poller.take_state() {
-                        if !accept(poll_started, false, json) {
+                    if let Some((json, dropped)) = poller.take_state() {
+                        if !accept(poll_started, dropped, json) {
                             break;
                         }
                     }

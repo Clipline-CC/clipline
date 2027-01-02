@@ -116,17 +116,20 @@ impl TailReader {
         &mut self,
         spec: &CanonicalLogFileTail,
         game_started: Option<SystemTime>,
-    ) -> io::Result<Vec<String>> {
+        batch: &mut Batch,
+    ) -> io::Result<()> {
         let file = self.identity.as_file_mut();
+        let metadata = file.metadata()?;
         // An earlier run of the game left this log, and may have crashed in a
-        // match.
-        let written = file.metadata()?.modified()?;
-        if game_started.is_some_and(|started| written < started) {
-            return Ok(Vec::new());
+        // match. Only what's added from now on counts.
+        if game_started.is_some_and(|started| metadata.modified().is_ok_and(|at| at < started)) {
+            return self.seek(metadata.len());
         }
         let state = log_state::read(file, self.offset, spec)?;
-        self.seek(state.end)?;
-        Ok(state.lines)
+        for line in state.lines {
+            batch.push(&line);
+        }
+        self.seek(state.end)
     }
 
     fn drain(&mut self, spec: &CanonicalLogFileTail, batch: &mut Batch) -> io::Result<bool> {
@@ -354,7 +357,7 @@ pub(super) struct TailPoller {
     reader: Option<TailReader>,
     initial: bool,
     game_started: Option<SystemTime>,
-    state: Vec<String>,
+    state: Batch,
 }
 
 impl TailPoller {
@@ -379,17 +382,15 @@ impl TailPoller {
             reader: None,
             initial: true,
             game_started,
-            state: Vec::new(),
+            state: Batch::default(),
         }
     }
 
     /// The newest lines with a state prefix from before the tail, once.
-    pub(super) fn take_state(&mut self) -> Option<String> {
-        if self.state.is_empty() {
-            return None;
-        }
-        let state_lines = std::mem::take(&mut self.state);
-        Some(serde_json::json!({ "lines": [], "state_lines": state_lines }).to_string())
+    pub(super) fn take_state(&mut self) -> Option<(String, bool)> {
+        let (event, dropped) = self.state.take()?;
+        let lines = event.strip_prefix(r#"{"lines":"#).expect("a batch starts with its lines");
+        Some((format!(r#"{{"lines":[],"state_lines":{lines}"#), dropped))
     }
 
     pub(super) fn poll(&mut self, batch: &mut Batch) -> io::Result<bool> {
@@ -405,7 +406,10 @@ impl TailPoller {
         };
         let next = selected.and_then(|path| path.map(|path| open_verified(&path)).transpose());
         let backscan = self.initial.then_some(self.spec.backscan_bytes);
-        self.initial = false;
+        // A log that appears later is new from its first line. One that is there
+        // but can't be opened yet is still the first.
+        self.initial &= !matches!(&next, Ok(None))
+            && !matches!(&next, Err(error) if error.kind() == io::ErrorKind::NotFound);
         let replacement = match next {
             Ok(Some(identity))
                 if self
@@ -440,11 +444,14 @@ impl TailPoller {
                     return Ok(false);
                 }
             }
-            let mut reader = TailReader::new(identity, backscan)?;
+            let mut reader = TailReader::new(identity, backscan).inspect_err(|error| {
+                self.initial &= error.kind() != io::ErrorKind::InvalidData;
+            })?;
             if backscan.is_some() && !self.spec.state_prefixes.is_empty() {
-                self.state = reader.read_state(&self.spec, self.game_started)?;
+                reader.read_state(&self.spec, self.game_started, &mut self.state)?;
             }
             self.reader = Some(reader);
+            self.initial = false;
         }
         self.reader
             .as_mut()

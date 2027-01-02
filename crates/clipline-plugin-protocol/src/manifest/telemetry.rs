@@ -173,7 +173,7 @@ impl CanonicalTelemetry {
                 }
                 if !spec.state_prefixes.is_empty() {
                     summary.push_str(&format!(
-                        ", newest earlier line with each of {:?}",
+                        ", newest line with each of {:?} from up to 64 MiB back",
                         spec.state_prefixes
                     ));
                 }
