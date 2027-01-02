@@ -706,11 +706,8 @@ fn run(
                         }
                     }
                 }
-                PollerMsg::Producer(meta) => marker_log.set_plugin_producer(meta),
-                PollerMsg::Telemetry { t_s, ops } => {
-                    if let Some(log) = marker_log.plugin_log_mut() {
-                        log.apply_ops(&ops, t_s, t_s, clipline_events::DEFAULT_CLOCK_SKEW_TOLERANCE_S);
-                    }
+                PollerMsg::Producer(_) | PollerMsg::Telemetry { .. } => {
+                    msg.apply_telemetry(&mut marker_log);
                 }
                 PollerMsg::MatchStarted => {
                     league_queue = None;
@@ -864,7 +861,16 @@ fn run(
         }
 
         loop {
-            match setup_commands.pop_front().map_or_else(|| cmd_rx.try_recv(), Ok) {
+            let command = setup_commands.pop_front().map_or_else(|| cmd_rx.try_recv(), Ok);
+            if matches!(
+                command,
+                Ok(Cmd::Save | Cmd::StopFullSession | Cmd::Stop { .. }) | Err(TryRecvError::Disconnected)
+            ) {
+                if let Some(source) = &marker_rx {
+                    source.catch_up(&mut marker_log);
+                }
+            }
+            match command {
                 Ok(Cmd::Save) => {
                     let snapshot = match rec.snapshot_replay(opts.replay_window_s, None) {
                         Ok(snapshot) => snapshot,
@@ -1051,6 +1057,9 @@ fn run(
         }
     };
     let resume_full = full_session.is_some();
+    if let Some(source) = &marker_rx {
+        source.catch_up(&mut marker_log);
+    }
     if let Some(err) = shutdown_recorder(
         &mut rec,
         &mut full_session,

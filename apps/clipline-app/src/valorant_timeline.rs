@@ -2,7 +2,9 @@
 //! rounds start and end, who touches the spike, the map and the player's agent.
 //! The log has no kills and doesn't say who won a round.
 
-use std::sync::mpsc;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clipline_events::{
@@ -32,42 +34,69 @@ const MODES_WITHOUT_ROUNDS: &[&str] = &[
 ];
 
 pub(crate) fn spawn(recording_t0: Instant) -> MarkerSource {
+    spawn_following(log_path(), recording_t0)
+}
+
+fn spawn_following(log: Option<PathBuf>, recording_t0: Instant) -> MarkerSource {
     let (tx, events) = mpsc::channel();
     let (stop, mut stopped) = oneshot::channel();
+    let _ = tx.send(PollerMsg::Producer(producer()));
+    let _ = tx.send(PollerMsg::Telemetry { t_s: 0.0, ops: marker_kinds() });
+    let reader = Arc::new(Mutex::new(Reader {
+        log: log.unwrap_or_default(),
+        recording_t0,
+        tx,
+        follower: LogFollower::default(),
+        timeline: Timeline::default(),
+    }));
+    let poll = move |reader: &Mutex<Reader>| {
+        reader.lock().unwrap_or_else(PoisonError::into_inner).poll();
+    };
+    let background = Arc::clone(&reader);
     std::thread::Builder::new()
         .name("clipline-valorant-log".into())
         .spawn(move || {
-            let Some(log) = log_path() else { return };
-            let mut follower = LogFollower::default();
-            let mut timeline = Timeline::default();
-            let _ = tx.send(PollerMsg::Producer(producer()));
-            let _ = tx.send(PollerMsg::Telemetry { t_s: 0.0, ops: marker_kinds() });
             // Dropping the recorder's source closes the channel.
             while matches!(stopped.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
-                let recording_s = recording_t0.elapsed().as_secs_f64();
-                let unix_s = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0.0, |now| now.as_secs_f64());
-                let restarted = follower.read_new_lines(&log, 0, |line| {
-                    let Some(logged_s) = timestamp(line) else { return };
-                    let t_s = recording_s - (unix_s - logged_s);
-                    let marker = timeline.read(line, t_s);
-                    // Earlier lines only tell where the match stands.
-                    if let Some(marker) = marker.filter(|_| t_s >= 0.0) {
-                        let _ = tx.send(PollerMsg::Telemetry { t_s, ops: vec![marker] });
-                    }
-                });
-                if matches!(restarted, Ok(true)) {
-                    timeline = Timeline::default();
-                }
-                if let Some(details) = timeline.take_details() {
-                    let _ = tx.send(PollerMsg::Telemetry { t_s: recording_s, ops: vec![details] });
-                }
+                poll(&background);
                 std::thread::sleep(POLL_INTERVAL);
             }
         })
         .expect("spawn VALORANT log thread");
-    MarkerSource::new(events, stop)
+    MarkerSource::following_a_file(events, stop, move || poll(&reader))
+}
+
+struct Reader {
+    log: PathBuf,
+    recording_t0: Instant,
+    tx: Sender<PollerMsg>,
+    follower: LogFollower,
+    timeline: Timeline,
+}
+
+impl Reader {
+    fn poll(&mut self) {
+        let Self { log, recording_t0, tx, follower, timeline } = self;
+        let recording_s = recording_t0.elapsed().as_secs_f64();
+        let unix_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |now| now.as_secs_f64());
+        let restarted = follower.read_new_lines(log, 0, |line| {
+            let Some(logged_s) = timestamp(line) else { return };
+            let t_s = recording_s - (unix_s - logged_s);
+            let marker = timeline.read(line, t_s);
+            // Earlier lines only tell where the match stands.
+            if let Some(marker) = marker.filter(|_| t_s >= 0.0) {
+                let _ = tx.send(PollerMsg::Telemetry { t_s, ops: vec![marker] });
+            }
+        });
+        if matches!(restarted, Ok(true)) {
+            timeline.start_over();
+        }
+        if let Some(details) = timeline.take_details() {
+            let _ = tx.send(PollerMsg::Telemetry { t_s: recording_s, ops: vec![details] });
+        }
+    }
 }
 
 fn producer() -> PluginProducerMeta {
@@ -131,12 +160,16 @@ impl Default for Timeline {
 }
 
 impl Timeline {
+    /// Keeps counting markers, so that their ids stay unique in a recording.
+    fn start_over(&mut self) {
+        *self = Self { markers: self.markers, ..Self::default() };
+    }
+
     /// The marker `line` stands for, if any. `t_s` is its recording time.
     fn read(&mut self, line: &str, t_s: f64) -> Option<PluginLogOp> {
         if let Some(state) = state_change(line) {
             if !matches!(state, "InGame" | "TransitionToInGame") {
-                let markers = self.markers;
-                *self = Self { markers, ..Self::default() };
+                self.start_over();
             }
             return None;
         }
@@ -521,5 +554,25 @@ mod tests {
         let data = recorded(&[(45.0, LIVE)]);
         let raw = clipline_events::encode_plugin_data_v1(&data).unwrap();
         assert!(matches!(clipline_events::parse_plugin_data(Some(&raw)), ParsedPluginData::V1(_)));
+    }
+    #[test]
+    fn a_save_contains_what_the_game_just_logged() {
+        let dir = clipline_test_utils::TestDir::new("clipline-valorant-timeline", "catch-up");
+        let log = dir.path().join("ShooterGame.log");
+        std::fs::write(&log, "Log file open\r\n").unwrap();
+        let recording_t0 = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        let source = spawn_following(Some(log.clone()), recording_t0);
+        std::thread::sleep(Duration::from_millis(100));
+        let mut markers = MarkerLog::new();
+        source.catch_up(&mut markers);
+
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        let now = jiff::Timestamp::now().strftime("%Y.%m.%d-%H.%M.%S:%3f");
+        write!(file, "[{now}][ 83]{}\r\n", round_end(4)).unwrap();
+        source.catch_up(&mut markers);
+        let data = markers.plugin_log().unwrap().snapshot_plugin_data(0.0, 60.0, false).unwrap();
+        assert_eq!(data.markers[0].label_override.as_deref(), Some("Round 5 end"));
+        assert!((4.0..30.0).contains(&data.markers[0].t_s), "{}", data.markers[0].t_s);
     }
 }

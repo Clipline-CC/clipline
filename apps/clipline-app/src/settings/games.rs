@@ -736,6 +736,32 @@ impl GameSettings {
         for game in &mut self.ignored_steam_games {
             game.name = game.name.trim().to_owned();
         }
+        self.adopt_custom_valorant_choice();
+    }
+
+    /// VALORANT became a built-in game that goes before custom ones. Until it
+    /// has settings of its own, it keeps what the user chose for it before.
+    fn adopt_custom_valorant_choice(&mut self) {
+        use crate::game_identity::VALORANT_ID;
+        if self.plugins.contains_key(VALORANT_ID) {
+            return;
+        }
+        let mut rules = self.custom_games.iter().filter(|game| {
+            let path = game.process_path.as_deref().and_then(|path| path.rsplit(['\\', '/']).next());
+            [Some(game.exe_name.as_str()), path]
+                .into_iter()
+                .flatten()
+                .any(|exe| exe.trim().eq_ignore_ascii_case("VALORANT-Win64-Shipping.exe"))
+        });
+        let Some(first) = rules.next() else { return };
+        let chosen = std::iter::once(first).chain(rules).find(|game| game.enabled).unwrap_or(first);
+        let settings = GamePluginSettings {
+            enabled: chosen.enabled,
+            recording_mode: chosen.recording_mode,
+            review: Default::default(),
+            config: Default::default(),
+        };
+        self.plugins.insert(VALORANT_ID.into(), settings);
     }
 
     pub fn steam_app_ignored(&self, app_id: u32) -> bool {
