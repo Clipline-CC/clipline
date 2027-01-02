@@ -102,6 +102,7 @@ async fn pending_retry_without_api_credentials_reports_no_visible_update() {
         pagination_ceiling_reached: false,
         title_events: Vec::new(),
         message: None,
+        account: None,
     };
     std::fs::write(
         pending_path(&clip),
@@ -146,4 +147,92 @@ fn enrichment_pass_lease_coalesces_per_root_and_releases_on_drop() {
             .is_some(),
         "root is released after the pass"
     );
+}
+
+fn connected(id: &str, name: &str) -> OsuApiSettings {
+    OsuApiSettings {
+        connected_user_id: Some(id.into()),
+        connected_username: Some(name.into()),
+        ..OsuApiSettings::default()
+    }
+}
+
+#[test]
+fn a_recording_belongs_to_the_account_it_was_made_with() {
+    let own_app = OsuApiSettings {
+        user: Some("3426414".into()),
+        last_connected_username: Some("Dain".into()),
+        ..OsuApiSettings::default()
+    };
+    // Saved as a name before the connection was tested, as an ID after.
+    for account in ["3426414", "Dain", "@dain"] {
+        assert!(own_app.is_account(account), "{account}");
+    }
+    assert!(!own_app.is_account("2"));
+
+    let connected = OsuApiSettings {
+        connected_user_id: Some("2".into()),
+        ..own_app
+    };
+    assert_eq!(connected.account(), Some("2"));
+    assert!(connected.is_account("2"));
+    assert!(!connected.is_account("3426414"), "the own application is unused");
+}
+
+#[test]
+fn an_expired_sign_in_does_not_fall_back_to_the_own_application() {
+    let settings = OsuApiSettings {
+        client_id: Some("1".into()),
+        user: Some("3426414".into()),
+        credential_target: Some("Clipline osu!:1:3426414".into()),
+        connection_expired: true,
+        ..connected("2", "Other")
+    };
+    let error = access_from_settings(&settings, None).err().unwrap();
+    assert!(error.contains("expired"), "{error}");
+}
+
+/// A pass stops before it asks osu! when nothing is due, and reports when to
+/// come back when something is.
+#[tokio::test]
+async fn a_pass_only_covers_recent_recordings_of_the_current_account() {
+    let settings = OsuApiSettings {
+        connection_expired: false,
+        ..connected("990001", "Dain")
+    };
+    let state = RuntimeState::new(crate::settings::AppSettings::default(), None);
+    note_fetch(["990001", "990001"]);
+    for (case, account, ended_s_ago, due) in [
+        ("own", Some("990001"), 60, true),
+        ("other", Some("990002"), 60, false),
+        ("unassigned", None, 60, false),
+        ("old", Some("990001"), 2 * 24 * 60 * 60, false),
+    ] {
+        let dir = TestDir::new("clipline-osu-api", &format!("account-{case}"));
+        let clip = dir.path().join("session.mp4");
+        std::fs::write(&clip, b"").unwrap();
+        let end = crate::util::unix_now_i64() - ended_s_ago;
+        let pending = OsuPendingEnrichment {
+            schema_version: 1,
+            clip_path: clip.display().to_string(),
+            recording_start_unix: end - 60,
+            recording_end_unix: end,
+            clip_duration_s: 60.0,
+            status: OsuEnrichmentStatus::Pending,
+            attempts: 0,
+            pagination_ceiling_reached: false,
+            title_events: Vec::new(),
+            message: None,
+            account: account.map(str::to_string),
+        };
+        std::fs::write(pending_path(&clip), serde_json::to_vec(&pending).unwrap()).unwrap();
+        let (updated, _, retry) = enrichment_pass(&settings, Some(&state), dir.path())
+            .await
+            .unwrap();
+        assert!(!updated);
+        assert_eq!(retry.is_some(), due, "{case}");
+        if let Some(retry) = retry {
+            assert!(retry <= FETCH_INTERVAL, "waits out the minute since the last fetch");
+        }
+    }
 }

@@ -130,6 +130,8 @@ Why two: support unpacks uploaded ZIP files in memory before its upload limits a
 
 Requests to accounts are limited per address and for each provider in total. How Railway passes on the client address has to be checked first: the current code trusts the first `X-Forwarded-For` entry, which a client may be able to set itself. The same applies to the report limits today.
 
+**Starting point.** The live support service doesn't run `master`. It runs the branch `atlas-sync-20261210`, which has the encrypted database, the MCP endpoint and the Railway files. That has to be in `master` before the rename, or a deployment from `master` can't read the live settings or database.
+
 **What the rename must not change:**
 
 - `https://support.dain.cafe/api/v1/reports` is built into released versions, and `build.rs` accepts no other address. It has to keep working.

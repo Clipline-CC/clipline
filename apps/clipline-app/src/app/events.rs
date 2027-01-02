@@ -321,6 +321,12 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
                     recording_start_unix: *recording_start_unix,
                     recording_end_unix: *recording_end_unix,
                     title_events,
+                    account: handle
+                        .state::<RuntimeState>()
+                        .settings()
+                        .osu
+                        .account()
+                        .map(str::to_string),
                 };
                 match crate::osu_enrichment::write_pending_for_saved_clip(&saved) {
                     Ok(Some(_)) => {

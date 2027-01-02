@@ -23,6 +23,9 @@ const PENDING_RETRY_BASE_S: u64 = 60;
 const PENDING_RETRY_CAP_S: u64 = 6 * 60 * 60;
 const FAILED_RETRY_BASE_S: u64 = 6 * 60 * 60;
 const FAILED_RETRY_CAP_S: u64 = 24 * 60 * 60;
+/// osu! only lists recent scores of the last 24 hours. The extra hour allows
+/// for clocks that differ.
+const SCORES_AVAILABLE_S: i64 = 25 * 60 * 60;
 static OSU_SIDECAR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
@@ -33,6 +36,8 @@ pub struct OsuSavedClip {
     pub recording_start_unix: Option<i64>,
     pub recording_end_unix: Option<i64>,
     pub title_events: Vec<OsuTitleEvent>,
+    /// Whose recording this is, if an osu! account was set up.
+    pub account: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +69,8 @@ pub struct OsuPendingEnrichment {
     pub title_events: Vec<OsuTitleEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// A pending record bound to the filesystem objects from which it was
@@ -89,6 +96,17 @@ impl DiscoveredPendingEnrichment {
     #[cfg(test)]
     fn sidecar_path(&self) -> &Path {
         &self.sidecar_path
+    }
+
+    /// Whether osu! can still list scores from this recording.
+    pub(crate) fn scores_available(&self, now_unix: i64) -> bool {
+        now_unix < self.record.recording_end_unix.saturating_add(SCORES_AVAILABLE_S)
+    }
+
+    fn is_unassigned(&self, now_unix: i64) -> bool {
+        self.record.account.is_none()
+            && self.record.status != OsuEnrichmentStatus::Complete
+            && self.scores_available(now_unix)
     }
 
     pub(crate) fn retry_at(&self) -> Option<u64> {
@@ -289,6 +307,7 @@ pub fn write_pending_for_saved_clip(saved: &OsuSavedClip) -> Result<Option<PathB
         pagination_ceiling_reached: false,
         title_events: saved.title_events.clone(),
         message: None,
+        account: saved.account.clone(),
     };
     let path = pending_path(&saved.path);
     write_json_atomically(&path, &record, "osu! enrichment sidecar")?;
@@ -387,6 +406,40 @@ pub fn apply_scores_to_pending(
         }
     }
     Ok(mapped)
+}
+
+/// Recordings that could still get scores but don't say whose they are.
+pub fn count_unassigned(media_root: &Path) -> Result<usize, String> {
+    let now = unix_now_i64();
+    Ok(discover_pending(media_root)?
+        .iter()
+        .filter(|pending| pending.is_unassigned(now))
+        .count())
+}
+
+/// Only after the player said so: a recording without an account could be
+/// someone else's.
+pub fn assign_account(media_root: &Path, account: &str) -> Result<usize, String> {
+    let now = unix_now_i64();
+    let mut assigned = 0;
+    for pending in discover_pending(media_root)? {
+        if !pending.is_unassigned(now) {
+            continue;
+        }
+        let _guard = crate::gc::lock_clip_mutations();
+        if !pending_is_current(&pending)? {
+            continue;
+        }
+        let next = OsuPendingEnrichment {
+            account: Some(account.to_string()),
+            status: OsuEnrichmentStatus::Pending,
+            attempts: 0,
+            ..pending.record.clone()
+        };
+        write_json_atomically(&pending.sidecar_path, &next, "assigned osu! enrichment sidecar")?;
+        assigned += 1;
+    }
+    Ok(assigned)
 }
 
 pub fn mark_pending_retry(
@@ -1018,6 +1071,7 @@ mod mutation_tests {
             recording_start_unix: Some(100),
             recording_end_unix: Some(130),
             title_events: Vec::new(),
+            account: None,
         }
     }
 

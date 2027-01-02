@@ -96,6 +96,7 @@ pub(crate) fn pending_osu_enrichment(clip: &Path) -> crate::osu_enrichment::OsuP
         pagination_ceiling_reached: false,
         title_events: Vec::new(),
         message: None,
+        account: None,
     }
 }
 

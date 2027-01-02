@@ -2403,7 +2403,7 @@ fn review_player_owns_all_controls() {
             && game_plugins_rs.contains("Your markers")
             && game_plugins_rs.contains("Map markers")
             && game_plugins_rs.contains("Show League match details")
-            && game_plugins_rs.contains("Use your own osu! OAuth app")
+            && game_plugins_rs.contains("Only used while no account is connected above")
             && game_plugins_rs.contains("Test osu! API connection")
             && game_plugins_rs.contains(
                 "Recent submitted plays are fetched after a full-session recording is saved."
@@ -8657,6 +8657,8 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
         var invokeLog = [];
         var pendingOsuStatusResolve = null;
         var failNextOsuSave = false;
+        var osuConnection = { available: true, account: null, expired: false, scores_from: null, unassigned: 2 };
+        var osuSignIn = null;
         var cs2StatusFixture = {
             port: 3001,
             port_in_use: true,
@@ -8670,6 +8672,17 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
 
         globalThis.invoke = (cmd, args = {}) => {
             invokeLog.push([cmd, args]);
+            if (cmd === "osu_connection_status") return Promise.resolve({ ...osuConnection });
+            if (cmd === "osu_connect") {
+                return new Promise((resolve, reject) => { osuSignIn = { resolve, reject }; });
+            }
+            if (cmd === "osu_connect_cancel") { osuSignIn.reject("Cancelled."); return Promise.resolve(); }
+            if (cmd === "osu_connect_confirm") {
+                if (args.accept) osuConnection.account = { id: args.userId, name: "Dain" };
+                return Promise.resolve();
+            }
+            if (cmd === "osu_disconnect") { osuConnection.account = null; return Promise.resolve(); }
+            if (cmd === "osu_assign_recordings") { osuConnection.unassigned = 0; return Promise.resolve(2); }
             if (cmd === "osu_api_status") {
                 return new Promise((resolve) => { pendingOsuStatusResolve = resolve; });
             }
@@ -8796,6 +8809,66 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
             const osuStillPeppy = currentSettings.osu.user === "peppy"
                 && settingsDraft.osu.user === "peppy"
                 && settingsIndicatorBaseline.osu.user === "peppy";
+
+            step = "osu-connect";
+            // Connecting: cancel, decline, accept, assign recordings, expired, disconnect, unavailable.
+            const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+            const openOsuAccount = async () => {
+                showGamePluginSettingsDialog(osuPlugin, "osu_account");
+                await settle();
+            };
+            const connectionButton = (label) => {
+                const found = [];
+                $("game-plugin-settings-body").walk((n) => {
+                    if (n.tag === "button" && n.textContent === label) found.push(n);
+                });
+                return found[0];
+            };
+            const clickConnection = async (label) => {
+                const button = connectionButton(label);
+                if (!button) throw Error("no button " + label + " in " + $("game-plugin-settings-body").fullText());
+                button.dispatch("click");
+                await settle();
+            };
+            const expectConnection = (text) => {
+                const shown = $("game-plugin-settings-body").fullText();
+                if (!shown.includes(text)) throw Error("missing " + text + " in " + shown);
+            };
+            await openOsuAccount();
+            if (connectionButton("Add scores from null")) throw Error("assigning without an account");
+            await clickConnection("Connect with osu!");
+            expectConnection("Waiting for osu!");
+            await clickConnection("Cancel");
+            expectConnection("Cancelled.");
+            await clickConnection("Connect with osu!");
+            osuSignIn.resolve({ id: "7", name: "Dain" });
+            await settle();
+            expectConnection("Connect as Dain?");
+            await clickConnection("Not me");
+            if (osuConnection.account) throw Error("connected without a yes");
+            await clickConnection("Connect with osu!");
+            osuSignIn.resolve({ id: "7", name: "Dain" });
+            await settle();
+            osuConnection.scores_from = "Dain";
+            await clickConnection("Connect");
+            expectConnection("Connected as Dain");
+            expectConnection("2 recent osu! recordings have no account.");
+            await clickConnection("Add scores from Dain");
+            if (connectionButton("Add scores from Dain")) throw Error("still offers to add scores");
+            osuConnection.expired = true;
+            await openOsuAccount();
+            expectConnection("The sign-in for Dain has expired.");
+            await clickConnection("Connect again");
+            osuSignIn.resolve({ id: "8", name: "Other" });
+            await settle();
+            expectConnection("Connect as Other? This replaces Dain.");
+            osuConnection.expired = false;
+            await clickConnection("Not me");
+            await clickConnection("Disconnect");
+            osuConnection.available = false;
+            await openOsuAccount();
+            expectConnection("isn't available right now");
+            if (connectionButton("Connect with osu!")) throw Error("offers an unavailable sign-in");
 
             step = "cs2-open";
             // 3. CS2: dynamic status predicates, two-phase confirm AND cancel, rebind, browse, enable prompt.

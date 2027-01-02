@@ -1504,7 +1504,7 @@ const OSU_PROFILE_MANIFEST_JSON: &str = r#"{
             "type": "form_group",
             "id": "osu_account_form",
             "label": "Account",
-            "description": "Use your own osu! OAuth app. The client secret stays in Windows Credential Manager.",
+            "description": "Only used while no account is connected above. The client secret stays in Windows Credential Manager.",
             "controls": [
               {
                 "type": "workflow_action",

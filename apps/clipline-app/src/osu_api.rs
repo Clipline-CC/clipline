@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use serde::{Deserialize, Serialize};
@@ -16,12 +16,19 @@ use crate::library::StorageSettings;
 use crate::settings::OsuApiSettings;
 use crate::windows::CredentialStore;
 
+pub mod connect;
+
 const OSU_TOKEN_URL: &str = "https://osu.ppy.sh/oauth/token";
 const OSU_API_VERSION: &str = "20220705";
 const RECENT_LIMIT: usize = 100;
 const RECENT_SCORE_CEILING: usize = 500;
 const OSU_RECENT_MODE: &str = "osu";
 const CREDENTIAL_PREFIX: &str = "Clipline osu!";
+/// osu! asks not to poll the same user more than once a minute.
+const FETCH_INTERVAL: Duration = Duration::from_secs(60);
+/// Returned instead of osu!'s own text when it doesn't accept the access token.
+const TOKEN_REFUSED: &str = "osu! refused the access token";
+static LAST_FETCHES: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 static OSU_CREDENTIAL_SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 const OSU_CREDENTIALS: CredentialStore = CredentialStore::new("osu! client secret");
 static ENRICHMENT_PASSES: OnceLock<Mutex<HashMap<PathBuf, mpsc::Sender<()>>>> = OnceLock::new();
@@ -150,6 +157,25 @@ struct OsuApiConfig {
     user: String,
 }
 
+/// How scores are fetched: for the connected account, or with the user's own
+/// osu! application.
+enum OsuAccess<'a> {
+    Connected {
+        state: &'a RuntimeState,
+        user: ResolvedOsuUser,
+    },
+    OwnApp(OsuApiConfig),
+}
+
+impl OsuAccess<'_> {
+    fn user(&self) -> &str {
+        match self {
+            Self::Connected { user, .. } => &user.id,
+            Self::OwnApp(config) => &config.user,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct OsuRecentFetch {
     user_id: String,
@@ -269,7 +295,13 @@ pub async fn test_osu_api_connection(
 ) -> Result<OsuApiConnectionTestResult, String> {
     let settings = state.settings().osu;
     let config = config_from_settings(&settings)?;
-    let fetch = fetch_recent_scores(&config, None).await?;
+    if let Some(wait) = time_until_next_fetch(&config.user) {
+        return Err(format!(
+            "osu! allows one check per minute. Try again in {} seconds.",
+            wait.as_secs().max(1)
+        ));
+    }
+    let fetch = fetch_recent_scores(&OsuAccess::OwnApp(config.clone()), None).await?;
     let username = fetch.username.clone();
     let user_id = fetch.user_id.clone();
     let target = credential_target(&config.client_id, &user_id);
@@ -339,16 +371,10 @@ pub async fn retry_pending_enrichment(
         return Ok(());
     };
     loop {
-        let settings = app
-            .state::<RuntimeState>()
-            .0
-            .lock()
-            .map_err(|_| "runtime state lock poisoned")?
-            .settings
-            .osu
-            .clone();
+        let state = app.state::<RuntimeState>();
+        let settings = state.settings().osu;
         let (updated, enriched_clip_plays, retry_after) =
-            enrichment_pass(&settings, &media_root).await?;
+            enrichment_pass(&settings, Some(&state), &media_root).await?;
         if updated {
             let _ = app.emit("osu-enrichment-updated", ());
             if !enriched_clip_plays.is_empty() {
@@ -377,19 +403,35 @@ async fn retry_pending_enrichment_with_settings(
     settings: &OsuApiSettings,
     media_root: PathBuf,
 ) -> Result<bool, String> {
-    Ok(enrichment_pass(settings, &media_root).await?.0)
+    Ok(enrichment_pass(settings, None, &media_root).await?.0)
 }
 
 async fn enrichment_pass(
     settings: &OsuApiSettings,
+    state: Option<&RuntimeState>,
     media_root: &Path,
 ) -> Result<(bool, Vec<Vec<clipline_events::ClipPlay>>, Option<Duration>), String> {
-    let jobs = crate::osu_enrichment::discover_pending(media_root)?;
+    // Recordings of another account wait until that one is connected again.
+    let due = || {
+        let now = crate::util::unix_now_i64();
+        crate::osu_enrichment::discover_pending(media_root).map(|mut jobs| {
+            jobs.retain(|job| {
+                job.scores_available(now)
+                    && job
+                        .record()
+                        .account
+                        .as_deref()
+                        .is_some_and(|account| settings.is_account(account))
+            });
+            jobs
+        })
+    };
+    let jobs = due()?;
     if jobs.is_empty() {
         return Ok((false, Vec::new(), None));
     }
-    let config = match config_from_settings(settings) {
-        Ok(config) => config,
+    let access = match access_from_settings(settings, state) {
+        Ok(access) => access,
         Err(e) => {
             tracing::warn!(event = "osu_enrichment_pending", error = %e);
             return Ok((false, Vec::new(), None));
@@ -403,20 +445,31 @@ async fn enrichment_pass(
     let (updated, enriched_plays) = if pending.is_empty() {
         (false, Vec::new())
     } else {
+        if let Some(wait) = time_until_next_fetch(access.user()) {
+            return Ok((false, Vec::new(), Some(wait.max(Duration::from_secs(1)))));
+        }
         let pending: Vec<_> = pending.into_iter().map(|(_, job)| job).collect();
         let earliest = pending
             .iter()
             .map(|job| job.record().recording_start_unix)
             .min();
+        let fetch = async {
+            let fetch = fetch_recent_scores(&access, earliest).await?;
+            // These scores must not reach another account's recordings.
+            if state.is_some_and(|state| state.settings().osu.account() != settings.account()) {
+                return Err("the osu! account was changed".into());
+            }
+            Ok(fetch)
+        };
         let res =
-            match apply_pending_fetch(pending, fetch_recent_scores(&config, earliest)).await {
+            match apply_pending_fetch(pending, fetch).await {
                 Ok(res) => res,
                 Err(error) => {
                     tracing::warn!(event = "osu_enrichment_fetch_failed", %error);
                     (false, Vec::new())
                 }
             };
-        next_retry = crate::osu_enrichment::discover_pending(media_root)?
+        next_retry = due()?
             .into_iter()
             .filter_map(|job| Some((job.retry_at()?, job)))
             .collect();
@@ -474,13 +527,58 @@ async fn apply_pending_fetch(
     Ok((updated, enriched_clip_plays))
 }
 
+/// How long to wait before asking osu! about this user again.
+fn time_until_next_fetch(user: &str) -> Option<Duration> {
+    LAST_FETCHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()?
+        .get(user)
+        .and_then(|last| FETCH_INTERVAL.checked_sub(last.elapsed()))
+}
+
+fn note_fetch(users: [&str; 2]) {
+    let mut fetches = LAST_FETCHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fetches = fetches.get_or_insert_default();
+    fetches.retain(|_, last| last.elapsed() < FETCH_INTERVAL);
+    for user in users {
+        fetches.insert(user.to_string(), Instant::now());
+    }
+}
+
 async fn fetch_recent_scores(
-    config: &OsuApiConfig,
+    access: &OsuAccess<'_>,
     stop_before_unix: Option<i64>,
 ) -> Result<OsuRecentFetch, String> {
     let client = crate::bounded_http::control_client()?;
-    let token = request_app_token(client, config).await?;
-    let resolved_user = resolve_osu_user(client, &token, &config.user).await?;
+    let (token, user) = match access {
+        OsuAccess::Connected { state, user } => {
+            (connect::access_token(state, &user.id).await?, user.clone())
+        }
+        OsuAccess::OwnApp(config) => {
+            let token = request_app_token(client, config).await?;
+            let user = resolve_osu_user(client, &token, &config.user).await?;
+            (token, user)
+        }
+    };
+    // By name and by ID: a test replaces the name in the settings.
+    note_fetch([access.user(), &user.id]);
+    let fetched = fetch_recent_pages(client, &token, user, stop_before_unix).await;
+    if matches!((&fetched, access), (Err(error), OsuAccess::Connected { .. }) if error == TOKEN_REFUSED)
+    {
+        connect::forget_access_token(&token).await;
+    }
+    fetched
+}
+
+async fn fetch_recent_pages(
+    client: &reqwest::Client,
+    token: &str,
+    resolved_user: ResolvedOsuUser,
+    stop_before_unix: Option<i64>,
+) -> Result<OsuRecentFetch, String> {
     let mut offset = 0usize;
     let mut scores = Vec::new();
     let mut failed_count = 0usize;
@@ -490,7 +588,7 @@ async fn fetch_recent_scores(
     let mut pagination_ceiling_reached = false;
 
     while offset < RECENT_SCORE_CEILING {
-        let raw = request_recent_page(client, &token, &resolved_user.id, offset).await?;
+        let raw = request_recent_page(client, token, &resolved_user.id, offset).await?;
         if raw.is_empty() {
             break;
         }
@@ -576,7 +674,7 @@ async fn resolve_osu_user(
         username: Option<String>,
     }
 
-    let mut url = reqwest::Url::parse("https://osu.ppy.sh/api/v2/users")
+    let mut url = reqwest::Url::parse(&format!("{}/api/v2/users", connect::osu_origin()))
         .map_err(|e| format!("build osu! user lookup URL: {e}"))?;
     url.path_segments_mut()
         .map_err(|_| "build osu! user lookup URL path".to_string())?
@@ -619,6 +717,9 @@ async fn request_app_token(
         .await
         .map_err(|e| format!("request osu! token: {e}"))?;
     let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err("osu! didn't accept the Client ID and Client Secret".into());
+    }
     let token: TokenResponse = osu_json_response(response, status, "request osu! token").await?;
     Ok(token.access_token)
 }
@@ -629,7 +730,7 @@ async fn request_recent_page(
     user: &str,
     offset: usize,
 ) -> Result<Vec<RawOsuScore>, String> {
-    let mut url = reqwest::Url::parse("https://osu.ppy.sh/api/v2/users")
+    let mut url = reqwest::Url::parse(&format!("{}/api/v2/users", connect::osu_origin()))
         .map_err(|e| format!("build osu! recent URL: {e}"))?;
     url.path_segments_mut()
         .map_err(|_| "build osu! recent URL path".to_string())?
@@ -651,6 +752,9 @@ async fn request_recent_page(
         .await
         .map_err(|e| format!("fetch osu! recent scores: {e}"))?;
     let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(TOKEN_REFUSED.into());
+    }
     osu_json_response(response, status, "fetch osu! recent scores").await
 }
 
@@ -660,8 +764,8 @@ async fn osu_json_response<T: serde::de::DeserializeOwned>(
     context: &str,
 ) -> Result<T, String> {
     if !status.is_success() {
-        let message = crate::bounded_http::response_error_message(response, status, context).await;
-        return Err(format!("{context} failed with {status}: {message}"));
+        // Errors end up in logs and next to recordings, so osu!'s text stays out.
+        return Err(format!("{context} failed with {status}"));
     }
     crate::bounded_http::response_json_limited(
         response,
@@ -840,6 +944,25 @@ fn parse_required_time(value: Option<&str>, field: &str) -> Result<i64, String> 
         .parse::<jiff::Timestamp>()
         .map(|timestamp| timestamp.as_second())
         .map_err(|e| format!("score {field} is invalid: {e}"))
+}
+
+fn access_from_settings<'a>(
+    settings: &OsuApiSettings,
+    state: Option<&'a RuntimeState>,
+) -> Result<OsuAccess<'a>, String> {
+    let Some(user_id) = &settings.connected_user_id else {
+        return config_from_settings(settings).map(OsuAccess::OwnApp);
+    };
+    if settings.connection_expired {
+        return Err("the osu! sign-in has expired".into());
+    }
+    Ok(OsuAccess::Connected {
+        state: state.ok_or("the osu! sign-in isn't available here")?,
+        user: ResolvedOsuUser {
+            id: user_id.clone(),
+            username: settings.connected_username.clone(),
+        },
+    })
 }
 
 fn config_from_settings(settings: &OsuApiSettings) -> Result<OsuApiConfig, String> {
@@ -1066,6 +1189,7 @@ mod stale_worker_tests {
                     unix_s: 101,
                     title: "osu! - xi - Blue Zenith [Hard]".into(),
                 }],
+                account: None,
             })
             .unwrap()
             .expect("pending record");

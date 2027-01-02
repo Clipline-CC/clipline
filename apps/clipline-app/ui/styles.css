@@ -3057,6 +3057,19 @@ button.primary.settings-save-glow::after {
   min-width: 0;
 }
 
+.osu-connection p {
+  margin: 0;
+}
+
+.osu-account-panel details > summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.osu-account-panel details[open] > summary {
+  margin-bottom: 10px;
+}
+
 .osu-play-settings-list {
   display: grid;
   gap: 8px;

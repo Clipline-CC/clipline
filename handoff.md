@@ -12,6 +12,15 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2027-01-02) Connect with osu!
+
+- osu! settings offer **Connect with osu!** through the accounts service in `clipline-helper`. An own osu! application still works and moved under **Advanced**. Design: `docs/superpowers/specs/2027-01-02-account-helper-design.md`.
+- `osu_api/connect.rs` holds the sign-in. The refresh token is in Credential Manager under `Clipline osu!:account:<id>`, a prefix the uninstaller removes. Access tokens stay in memory.
+- A new refresh token is saved first and never rolled back, because osu! no longer accepts the old one. So `credential_transaction.rs` isn't used for it.
+- Pending osu! recordings store their account. Ones without an account only get scores after the player says so, and recordings older than 25 hours aren't retried, because osu! lists recent scores for one day.
+- osu! is asked at most once a minute per user.
+- Debug builds accept `CLIPLINE_HELPER_ORIGIN` and `CLIPLINE_OSU_ORIGIN` to test against stand-ins. A real osu! sign-in is untested until the osu! application is registered and the service runs at `auth.clipline.cc`.
+
 ## Checkpoint (2027-01-02) Nightly 1.1.14 published
 
 - [Nightly 1.1.14](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 08:08 UTC. It fixes folder exports that failed on trims with an empty audio track (#652) and updates zbus and zvariant (#651). Stable remains at 1.1.2.

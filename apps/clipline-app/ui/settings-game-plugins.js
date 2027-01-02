@@ -937,6 +937,113 @@ function connectorButton(label, action) {
   return button;
 }
 
+// "Connect with osu!" through Clipline's sign-in service. The account is only
+// saved after the player confirms it here.
+function renderOsuConnection() {
+  const section = document.createElement("section");
+  section.className = "game-plugin-settings-section osu-connection";
+  const title = document.createElement("strong");
+  title.textContent = "osu! account";
+  const text = document.createElement("p");
+  text.className = "hint";
+  const actions = document.createElement("div");
+  actions.className = "osu-account-actions";
+  const recordings = document.createElement("div");
+  recordings.className = "osu-account-actions";
+  const feedback = document.createElement("p");
+  feedback.className = "hint";
+  feedback.setAttribute("role", "status");
+  section.append(title, text, actions, recordings, feedback);
+
+  // Only the newest step may change what's shown.
+  let step = 0;
+  function show(message, ...buttons) {
+    step += 1;
+    text.textContent = message;
+    actions.replaceChildren(...buttons);
+    return step;
+  }
+
+  async function run(action) {
+    const current = step;
+    for (const button of [...actions.children, ...recordings.children]) button.disabled = true;
+    feedback.textContent = "";
+    try {
+      await action();
+    } catch (error) {
+      feedback.textContent = String(error);
+    }
+    if (step === current) await refresh();
+  }
+
+  async function refresh() {
+    const current = show("Checking...");
+    let status;
+    try {
+      status = await invoke("osu_connection_status");
+    } catch (error) {
+      if (step === current) show(String(error));
+      return;
+    }
+    if (step !== current) return;
+    const { account, expired, available } = status;
+    const disconnect = connectorButton("Disconnect", () => run(() => invoke("osu_disconnect")));
+    const connect = connectorButton(account ? "Connect again" : "Connect with osu!",
+      () => startConnect(account));
+    connect.className = "primary";
+    if (account && !expired) {
+      show(`Connected as ${account.name}`, disconnect);
+    } else if (account) {
+      show(`The sign-in for ${account.name} has expired.`, ...(available ? [connect] : []), disconnect);
+    } else if (available) {
+      show("Sign in on osu!'s website to add your scores to your recordings. Clipline only gets read access.", connect);
+    } else {
+      show("Connecting with osu! isn't available right now. You can use your own osu! application instead.");
+    }
+    recordings.replaceChildren();
+    if (status.unassigned > 0 && status.scores_from && !expired) {
+      const hint = document.createElement("span");
+      hint.className = "hint";
+      hint.textContent = status.unassigned === 1
+        ? "1 recent osu! recording has no account."
+        : `${status.unassigned} recent osu! recordings have no account.`;
+      recordings.append(hint, connectorButton(`Add scores from ${status.scores_from}`,
+        () => run(() => invoke("osu_assign_recordings"))));
+    }
+  }
+
+  async function startConnect(previous) {
+    feedback.textContent = "";
+    const waiting = show("Waiting for osu! in your browser...",
+      connectorButton("Cancel", () => invoke("osu_connect_cancel")));
+    let account;
+    try {
+      account = await invoke("osu_connect");
+    } catch (error) {
+      if (step !== waiting) return;
+      await refresh();
+      feedback.textContent = String(error);
+      return;
+    }
+    const answer = (accept) => run(
+      () => invoke("osu_connect_confirm", { userId: account.id, accept }),
+    );
+    const accept = connectorButton("Connect", () => answer(true));
+    accept.className = "primary";
+    const replaces = previous && previous.id !== account.id ? ` This replaces ${previous.name}.` : "";
+    show(`Connect as ${account.name}?${replaces}`, accept,
+      connectorButton("Not me", () => answer(false)));
+  }
+
+  refresh();
+  return section;
+}
+
+// Sections for connecting an account, shown above a tab's own form.
+const HOST_CONNECTION_SECTIONS = {
+  osu_api_status: renderOsuConnection,
+};
+
 function renderPluginConnectionTab(plugin) {
   const root = document.createElement("div");
   root.className = "game-plugin-settings-panel";
@@ -1110,6 +1217,9 @@ function renderDeclarativeSettingsTab(plugin, tabDescriptor, settings) {
     },
   };
 
+  const connection = HOST_CONNECTION_SECTIONS[tabDescriptor.status_provider];
+  if (connection) root.appendChild(connection());
+
   for (const control of Array.isArray(tabDescriptor.controls) ? tabDescriptor.controls : []) {
     if (!control || typeof control !== "object") continue;
     if (control.type === "toggle") {
@@ -1123,7 +1233,16 @@ function renderDeclarativeSettingsTab(plugin, tabDescriptor, settings) {
     } else if (control.type === "info_list") {
       root.appendChild(renderDeclarativeInfoList(control, statusCtx));
     } else if (control.type === "form_group") {
-      root.appendChild(renderDeclarativeFormGroup(plugin, control, statusCtx));
+      const form = renderDeclarativeFormGroup(plugin, control, statusCtx);
+      if (connection) {
+        const advanced = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "Advanced: use your own application";
+        advanced.append(summary, form);
+        root.appendChild(advanced);
+      } else {
+        root.appendChild(form);
+      }
     } else if (control.type === "workflow_action") {
       const btn = renderDeclarativeWorkflowButton(plugin, control, { statusCtx, tabId: tabDescriptor.id });
       reactiveControls.push({ control, button: btn });
