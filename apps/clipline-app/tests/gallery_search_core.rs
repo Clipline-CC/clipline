@@ -390,13 +390,9 @@ fn favorites_and_has_markers_combine_with_a_kind_instead_of_replacing_it() {
 }
 
 #[test]
-fn the_groups_kind_only_shows_clips_inside_a_group_and_still_honors_toggles() {
+fn the_folders_kind_hides_clips() {
     let mut ctx = quick_context();
-    assert_eq!(eval(&mut ctx, "pick({ kind: 'group', favorite: false, marked: false })"), "");
-    assert_eq!(
-        eval(&mut ctx, "pick({ kind: 'group', favorite: true, marked: false }, { inGroup: true })"),
-        "replay-fav-marked,session-fav,trim-fav-marked"
-    );
+    assert_eq!(eval(&mut ctx, "pick({ kind: 'folder', favorite: false, marked: false })"), "");
 }
 
 #[test]
@@ -446,8 +442,8 @@ fn active_filters_are_named_for_the_empty_state() {
         "[]"
     );
     assert_eq!(
-        eval_json(&mut ctx, "GallerySearchCore.describeQuickFilters({ kind: 'group', favorite: false, marked: false }, { search: '  ' })"),
-        r#"["Groups"]"#
+        eval_json(&mut ctx, "GallerySearchCore.describeQuickFilters({ kind: 'folder', favorite: false, marked: false }, { search: '  ' })"),
+        r#"["Folders"]"#
     );
     assert_eq!(
         eval(&mut ctx, "GallerySearchCore.hasActiveQuickFilters({ kind: 'all', favorite: false, marked: true })"),

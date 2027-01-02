@@ -21,24 +21,32 @@ pub(crate) fn lock_clip_mutations() -> MutexGuard<'static, ()> {
 
 /// Quota GC deletes oldest clips within a kind, but drains kinds in order:
 /// sessions first, then replays, then trims. Lower keys are deleted first.
-pub(crate) fn clip_gc_priority(path: &Path) -> u8 {
-    match library::clip_kind_for_path(path).as_str() {
+fn clip_gc_priority(path: &Path, metadata: &library::ClipMetadata) -> u8 {
+    match library::clip_kind_from_metadata(path, metadata) {
         "session" => 0,
         "replay" => 1,
         _ => 2,
     }
 }
 
-fn clip_gc_policy(path: &Path) -> clipline_storage::ClipGcPolicy {
-    clipline_storage::ClipGcPolicy {
-        protected: crate::cloud_upload::is_active_upload_source(path)
-            || library::is_favorite_clip(path),
-        priority: clip_gc_priority(path),
-    }
+/// The policy for one run over `dir`. Settle an interrupted folder change
+/// first: until then a clip's metadata may not name the folder protecting it.
+fn clip_gc_policy(dir: &Path) -> io::Result<impl Fn(&Path) -> clipline_storage::ClipGcPolicy> {
+    library::groups::recover_group_order_transaction_unlocked(dir).map_err(io::Error::other)?;
+    let folders = library::folders::FolderProtection::load(dir);
+    Ok(move |path: &Path| {
+        let metadata = library::read_clip_metadata_checked(path);
+        clipline_storage::ClipGcPolicy {
+            protected: crate::cloud_upload::is_active_upload_source(path)
+                || library::is_favorite_clip(path)
+                || folders.covers(&metadata),
+            priority: clip_gc_priority(path, &metadata.ok().flatten().unwrap_or_default()),
+        }
+    })
 }
 
-/// Active upload sources and favorites are never deleted, and kinds drain in
-/// priority order (sessions → replays → trims).
+/// Active upload sources, favorites and clips in favorite folders are never
+/// deleted, and kinds drain in priority order (sessions → replays → trims).
 pub(crate) fn enforce_quota_with_clip_policy(
     dir: &Path,
     quota_bytes: Option<u64>,
@@ -55,7 +63,7 @@ pub(crate) fn reclaim_replay_space(
     drive: clipline_storage::DriveSpace<'_>,
 ) -> io::Result<clipline_storage::GcReport> {
     clipline_storage::enforce_with_space(
-        dir, Some(target), None, clip_gc_policy,
+        dir, Some(target), None, clip_gc_policy(dir)?,
         library::cleanup_session_after_clip_unlocked, Some(drive),
     )
 }
@@ -66,7 +74,7 @@ pub(crate) fn enforce_quota_locked(
     quota_bytes: Option<u64>,
     protect: Option<&Path>,
 ) -> io::Result<clipline_storage::GcReport> {
-    enforce_quota_with_clip_policy_using(dir, quota_bytes, protect, clip_gc_policy)
+    enforce_quota_with_clip_policy_using(dir, quota_bytes, protect, clip_gc_policy(dir)?)
 }
 
 fn enforce_quota_with_clip_policy_using(
@@ -97,12 +105,88 @@ mod tests {
 
     #[test]
     fn clip_gc_priority_orders_sessions_before_replays_before_trims() {
-        assert_eq!(clip_gc_priority(Path::new("session_1781377615.mp4")), 0);
-        assert_eq!(clip_gc_priority(Path::new("clip_1784525638.mp4")), 1);
-        assert_eq!(
-            clip_gc_priority(Path::new("clip_1_trim_001000_002000.mp4")),
-            2
-        );
+        let priority = |name: &str| clip_gc_priority(Path::new(name), &Default::default());
+        assert_eq!(priority("session_1781377615.mp4"), 0);
+        assert_eq!(priority("clip_1784525638.mp4"), 1);
+        assert_eq!(priority("clip_1_trim_001000_002000.mp4"), 2);
+    }
+
+    const FOLDERS: &str = r#"{"folders":[
+        {"name":"Best","pinned":true,"favorite":true,"created_unix":1},
+        {"name":"Other","pinned":true,"favorite":false,"created_unix":1}]}"#;
+
+    /// One clip in a favorite folder, one in a normal folder and one in none.
+    fn foldered_clips(dir: &TestDir) -> [std::path::PathBuf; 3] {
+        std::fs::write(dir.path().join(".clipline-folders.json"), FOLDERS).unwrap();
+        [
+            ("favorite", r#"{"group":{"name":"best","order":0}}"#),
+            ("normal", r#"{"group":{"name":"Other","order":0}}"#),
+            ("loose", "{}"),
+        ]
+        .map(|(name, metadata)| {
+            std::fs::write(dir.path().join(format!("{name}.clipline.json")), metadata).unwrap();
+            dir.write(&format!("{name}.mp4"), 100)
+        })
+    }
+
+    #[test]
+    fn a_favorite_folder_protects_its_clips_and_a_normal_one_does_not() {
+        let dir = TestDir::new("clipline-gc", "favorite-folder");
+        let [favorite, normal, loose] = foldered_clips(&dir);
+        enforce_quota_with_clip_policy(dir.path(), Some(200), None).unwrap();
+        assert!(favorite.exists());
+        assert!(!normal.exists() && !loose.exists());
+    }
+
+    #[test]
+    fn making_room_on_the_drive_keeps_clips_in_a_favorite_folder() {
+        let dir = TestDir::new("clipline-gc", "favorite-folder-drive");
+        let [favorite, normal, loose] = foldered_clips(&dir);
+        let free = || Ok(if normal.exists() || loose.exists() { 0 } else { 400 });
+        let drive = clipline_storage::DriveSpace {
+            needed: 400,
+            free: &free,
+            allocated: |_| Ok(100),
+        };
+        let guard = lock_clip_mutations();
+        reclaim_replay_space(&guard, dir.path(), 200, drive).unwrap();
+        assert!(favorite.exists());
+        assert!(!normal.exists() && !loose.exists());
+    }
+
+    #[test]
+    fn an_unreadable_folder_list_protects_every_clip_in_a_folder() {
+        let dir = TestDir::new("clipline-gc", "corrupt-folders");
+        let [favorite, normal, loose] = foldered_clips(&dir);
+        std::fs::write(dir.path().join(".clipline-folders.json"), b"{").unwrap();
+        enforce_quota_with_clip_policy(dir.path(), Some(300), None).unwrap();
+        assert!(favorite.exists() && normal.exists());
+        assert!(!loose.exists());
+    }
+
+    #[test]
+    fn a_clip_with_unreadable_metadata_is_kept_while_a_folder_is_a_favorite() {
+        let dir = TestDir::new("clipline-gc", "corrupt-clip-metadata");
+        let [favorite, normal, loose] = foldered_clips(&dir);
+        std::fs::write(dir.path().join("favorite.clipline.json"), b"{").unwrap();
+        enforce_quota_with_clip_policy(dir.path(), Some(200), None).unwrap();
+        assert!(favorite.exists());
+        assert!(!normal.exists() && !loose.exists());
+    }
+
+    #[test]
+    fn a_clip_halfway_out_of_a_favorite_folder_is_still_protected() {
+        let dir = TestDir::new("clipline-gc", "interrupted-folder-change");
+        let [favorite, ..] = foldered_clips(&dir);
+        std::fs::write(
+            dir.path().join(".clipline-group-order.json"),
+            r#"{"entries":[{"relative_path":"favorite.mp4",
+                "previous":{"group":{"name":"Best","order":0}}}]}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("favorite.clipline.json"), b"{}").unwrap();
+        enforce_quota_with_clip_policy(dir.path(), Some(200), None).unwrap();
+        assert!(favorite.exists());
     }
 
     #[test]

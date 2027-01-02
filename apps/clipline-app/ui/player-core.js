@@ -82,13 +82,13 @@ const PlayerCore = (() => {
 
   // What the deck says after an export: the outcome and the new length, not the
   // file name or the keyframe it snapped to.
-  const exportSuccessText = (durationS, groupName = "") => {
+  const exportSuccessText = (durationS) => {
     const length = !Number.isFinite(durationS) || durationS < 0
       ? ""
       : Math.round(durationS * 10) / 10 < 59.95
         ? `${(Math.round(durationS * 10) / 10).toFixed(1)} s`
         : fmtDur(durationS);
-    const lead = groupName ? `Added to “${groupName}”` : "Clip created";
+    const lead = "Clip created";
     return length ? `${lead} · ${length}` : lead;
   };
 
@@ -115,16 +115,6 @@ const PlayerCore = (() => {
     const rightKey = windowsClipPathKey(rightText);
     return leftKey !== null && rightKey !== null && leftKey === rightKey;
   };
-
-  function shouldPreloadGroupMember({ duration, currentTime, playbackRate, playing, armed, seeked }) {
-    if (!Number.isFinite(duration) || duration <= 0
-        || !Number.isFinite(currentTime) || !Number.isFinite(playbackRate) || playbackRate <= 0) {
-      return armed;
-    }
-    const remaining = (duration - currentTime) / playbackRate;
-    if (armed) return !(seeked && remaining > 8);
-    return playing && remaining <= 5;
-  }
 
   const clipNameStem = PresentationCore.clipNameStem;
 
@@ -2299,7 +2289,7 @@ const PlayerCore = (() => {
   };
 
   const resolveMetadataGroups = (clip, presentation = null, options = {}) => {
-    if (!clip || (options && options.groupMode) || (options && options.reviewEnabled === false)) {
+    if (!clip || (options && options.reviewEnabled === false)) {
       return [];
     }
     const pluginDataV1 = clip.plugin_data_v1 && typeof clip.plugin_data_v1 === "object"
@@ -2778,23 +2768,6 @@ const PlayerCore = (() => {
 
   const resolveReviewRail = (clip, options = {}) => {
     const opts = options && typeof options === "object" ? options : {};
-    const group = opts.activeGroup && typeof opts.activeGroup === "object" ? opts.activeGroup : null;
-    if (group && Array.isArray(group.members)) {
-      const count = group.members.length;
-      return {
-        mode: "group",
-        collapsible: true,
-        toggleSubject: "group clips",
-        title: String(group.name || ""),
-        summary: `${count} clip${count === 1 ? "" : "s"} · drag to reorder`,
-        items: group.members.map((member, index) => ({
-          index,
-          clip: member,
-          path: member && member.path ? member.path : "",
-        })),
-      };
-    }
-
     if (!clip || opts.reviewEnabled === false) {
       return { mode: "none", collapsible: false, toggleSubject: "match events", title: "", summary: "", items: [] };
     }
@@ -4195,7 +4168,6 @@ const PlayerCore = (() => {
     fmtMegabytes,
     fmtLibraryStorageUsage,
     sameClipPath,
-    shouldPreloadGroupMember,
     clipFileLabel,
     cloudLibraryEntries,
     fmtDur,

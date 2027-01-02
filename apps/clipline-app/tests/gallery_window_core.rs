@@ -41,20 +41,6 @@ fn eval(context: &mut Context, expression: &str) -> String {
 }
 
 #[test]
-fn library_count_counts_group_members_instead_of_group_cards() {
-    let mut context = context();
-    assert_eq!(
-        eval(
-            &mut context,
-            "String(GalleryWindowCore.countLocalClips(
-                [{kind: 'session'}, {kind: 'replay'}, {kind: 'trim'}],
-                [{members: [{kind: 'session'}, {kind: 'replay'}]}]))",
-        ),
-        "5"
-    );
-}
-
-#[test]
 fn classic_script_explicitly_exports_the_module_global() {
     let mut context = context();
     assert_eq!(
@@ -332,8 +318,8 @@ fn selection_is_pruned_to_the_clips_that_still_match() {
     assert_eq!(eval(&mut ctx, "GalleryWindowCore.pruneSelection(null, [])"), "0");
 }
 
-// The header counts clips (a group's members count individually) while the page
-// window slices gallery cards (a group is one card). The visible pagination label
+// The header counts clips (also those inside folders) while the page
+// window slices gallery cards (a folder is one card). The visible pagination label
 // therefore states only the page, and the range is named with its unit.
 #[test]
 fn page_label_shows_only_the_page_and_names_the_unit_of_the_range() {
@@ -342,13 +328,13 @@ fn page_label_shows_only_the_page_and_names_the_unit_of_the_range() {
     assert_eq!(eval(&mut ctx, &format!("{local}.text")), "Page 1 of 2");
     assert_eq!(
         eval(&mut ctx, &format!("{local}.detail")),
-        "Showing cards 1\u{2013}60 of 115 \u{b7} a group is one card"
+        "Showing cards 1\u{2013}60 of 115 \u{b7} a folder is one card"
     );
     let last = "GalleryWindowCore.pageLabel(GalleryWindowCore.pageInfo({ page: 1, pageSize: 60 }, 115), 'card')";
     assert_eq!(eval(&mut ctx, &format!("{last}.text")), "Page 2 of 2");
     assert_eq!(
         eval(&mut ctx, &format!("{last}.detail")),
-        "Showing cards 61\u{2013}115 of 115 \u{b7} a group is one card"
+        "Showing cards 61\u{2013}115 of 115 \u{b7} a folder is one card"
     );
     // Cloud entries are plain clips, one per card: no group caveat.
     let cloud = "GalleryWindowCore.pageLabel(GalleryWindowCore.pageInfo({ page: 0, pageSize: 60 }, 130), 'clip')";

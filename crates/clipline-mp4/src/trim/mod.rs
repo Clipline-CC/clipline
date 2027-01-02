@@ -18,7 +18,8 @@ use crate::{FragSampleRef, HybridMp4Writer, SourceSample, TrackConfig};
 use self::audio_mix::mix_selected_opus_audio_tracks;
 use self::model::{ParsedMovie, ParsedTrack, SampleRecord, select_trim_range, validate_range};
 use self::parse::{
-    finalized_movie_track_counts, finalized_movie_video_codecs, media_track_counts_reader,
+    finalized_movie_track_counts, finalized_movie_video_codecs, finalized_movie_video_stream,
+    media_track_counts_reader,
     parse_movie,
 };
 pub(crate) use self::parse::parse_track_cfg;
@@ -29,7 +30,9 @@ pub use self::files::{
     remux_with_mixed_audio_track_file, remux_with_selected_audio_tracks_file,
     trim_keyframe_aligned_file,
 };
-pub use self::model::{MediaTrackCounts, MediaVideoCodec, TrimError, TrimInfo};
+pub use self::model::{
+    MediaTrackCounts, MediaVideoCodec, MediaVideoStream, TrimError, TrimInfo, VideoJoinKey,
+};
 #[cfg(test)]
 pub(crate) use self::model::fixtures;
 
@@ -153,6 +156,15 @@ pub fn media_video_codecs_file(path: &Path) -> Result<Vec<MediaVideoCodec>, Trim
     let mut file = File::open(path)?;
     let moov = read_finalized_moov_bytes(&mut file)?;
     finalized_movie_video_codecs(&moov)
+}
+
+/// Describe a file's only video track without reading the media payload.
+pub fn media_video_stream_file(path: &Path) -> Result<MediaVideoStream, TrimError> {
+    let mut file = File::open(path)?;
+    let source_len = usize::try_from(file.metadata()?.len())
+        .map_err(|_| TrimError::Unsupported("source file is too large to address".into()))?;
+    let moov = read_finalized_moov_bytes(&mut file)?;
+    finalized_movie_video_stream(&moov, source_len)
 }
 
 /// Read finalized movie metadata without reading the media payload.
@@ -671,6 +683,20 @@ mod tests {
             .iter()
             .map(|sample| sample.start_ticks)
             .eq([1_003, 3_017]));
+    }
+
+    #[test]
+    fn videos_on_different_clocks_cannot_be_joined() {
+        let key = |timescale| {
+            let video = crate::VideoTrackConfig::av1(128, 72, timescale, AV1_SEQ_OBU.to_vec());
+            let mut writer = HybridMp4Writer::new(Cursor::new(Vec::new()), video).unwrap();
+            writer.write_fragment(&video_gop(0)).unwrap();
+            let bytes = writer.finalize().unwrap().into_inner();
+            let stream = parse::finalized_movie_video_stream(&bytes, bytes.len()).unwrap();
+            stream.join_key.expect("a joinable clip")
+        };
+        assert_eq!(key(90_000), key(90_000));
+        assert_ne!(key(90_000), key(60_000));
     }
 
         #[test]

@@ -2426,8 +2426,6 @@ mod tests {
             }),
             favorite: false,
             group: None,
-            source_group: None,
-            source_group_fingerprint: None,
             duration_s: Some(30.0),
             markers: None,
             plugin_summary: None,

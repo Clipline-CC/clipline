@@ -27,28 +27,6 @@ function reviewClipMeta(clip, duration = 0) {
 function syncUploadClipButton() {
   const btn = $("upload-clip");
   if (!btn) return;
-  const group = activeGroup();
-  if (group) {
-    const compilation = groupCompilationClip(group);
-    const record = compilation ? clipCloudRecord(compilation) : null;
-    const busy = CloudCore.uploadBusy(record);
-    const uploaded = cloudRecordUploaded(record);
-    const shareable = !!cloudShareUrl(record);
-    btn.hidden = !cloudUploadControlVisible(uploaded);
-    btn.disabled = busy || (uploaded ? !record.remote_clip_id : !cloudConnected());
-    btn.title = CloudCore.processing(record) ? "Uploaded — processing" : shareable
-      ? "Copy group cloud link"
-      : uploaded ? "Open group cloud page — no public share link" : "Upload group compilation to Clipline Cloud";
-    btn.setAttribute("aria-label", btn.title);
-    btn.classList.toggle("uploaded", uploaded);
-    btn.classList.toggle("busy", Boolean(busy));
-    btn.innerHTML = shareable
-      ? '<svg viewBox="0 0 24 24"><path d="M10.6 13.4a1 1 0 0 1 0-1.4l3.5-3.5a3 3 0 1 1 4.2 4.2l-1.5 1.5-1.4-1.4 1.5-1.5a1 1 0 1 0-1.4-1.4L12 13.4a1 1 0 0 1-1.4 0zm2.8-2.8a1 1 0 0 1 0 1.4l-3.5 3.5a3 3 0 1 1-4.2-4.2l1.5-1.5 1.4 1.4-1.5 1.5a1 1 0 1 0 1.4 1.4L12 10.6a1 1 0 0 1 1.4 0z"/></svg>'
-      : uploaded
-        ? '<svg viewBox="0 0 24 24"><path d="M7.2 18h10.2a4.1 4.1 0 0 0 .4-8.2A6.2 6.2 0 0 0 5.9 8.1 5 5 0 0 0 7.2 18zm.2-2a3 3 0 0 1-.5-5.9l.8-.1.3-.8A4.2 4.2 0 0 1 16 10.4l.2 1.2 1.2.1A2.1 2.1 0 0 1 17.4 16H7.4z"/></svg>'
-        : '<svg viewBox="0 0 24 24"><path d="M12 3 6.5 8.5 8 10l3-3v10h2V7l3 3 1.5-1.5L12 3zM5 19h14v2H5v-2z"/></svg>';
-    return;
-  }
   const clip = currentClip;
   if (isCloudOnlyReviewClip(clip)) {
     const shareable = !!(
@@ -90,16 +68,14 @@ function syncUploadClipButton() {
 
 function syncReviewLocalActions() {
   const cloudOnly = isCloudOnlyReviewClip();
-  const group = Boolean(activeGroup());
-  $("rename-clip").hidden = cloudOnly || group;
+  $("rename-clip").hidden = cloudOnly;
   for (const id of ["favorite-clip", "copy-clip", "review-more"]) {
     const el = $(id);
     if (el) el.hidden = cloudOnly;
   }
   if (cloudOnly) closeReviewMoreMenu();
   syncFavoriteButton();
-  if (cloudOnly || group) setClipTitleEditing(false);
-  syncGroupReviewChrome();
+  if (cloudOnly) setClipTitleEditing(false);
 }
 
 /* ---- "More actions" menu: the rarely used and the destructive, away from Copy to share ---- */
@@ -193,8 +169,6 @@ function setClipTitleEditing(editing) {
 
 function beginClipRename(clip = currentClip) {
   if (!clip) return;
-  // A group review has no single title to rename (the pencil is hidden there).
-  if (activeGroup()) return;
   if (isCloudOnlyReviewClip(clip)) return;
   if (!currentClip || currentClip.path !== clip.path) openClip(clip);
   setClipTitleEditing(true);
@@ -404,7 +378,7 @@ function assignReviewVideoSource(path, options = {}) {
       video.duration,
     );
     reviewSeekState = decision.state;
-    // A resume (rename restore, group resume) seeks through the gate. The resume to 0
+    // A resume (rename restore) seeks through the gate. The resume to 0
     // is the clip-start settlement (PR #109): it is not a user seek, but the native
     // `seeking` fallback still gates it, so a sidecar that is somehow already active
     // is muted and realigned rather than left audible across the video's seek.
@@ -439,7 +413,6 @@ function setStageNote(text, { tech = false } = {}) {
 function reportReviewSourceError(assignment) {
   if (assignment.sourceGeneration !== reviewSourceGeneration) return;
   const error = video.error;
-  clearGroupPlaybackPreload();
   clearReviewSourceMetadataHandler();
   clearReviewAudioSidecars("direct");
   dispatchReviewAudioOutput({ type: "sourceChanged", clipPath: null, sourceGeneration: null });
@@ -483,28 +456,24 @@ function restoreVideoAfterRename(path, time, shouldResume, rate, trimRange) {
 
 function parkReviewPlaybackForSettings() {
   if (!currentClip || parkedReviewPlayback || renamePending || renameFilePending
-      || $("copy-clip").disabled || $("export-clip").disabled || exportPlayInFlight
-      || groupPickerExport || groupCompilationInflight.size) return;
+      || $("copy-clip").disabled || $("export-clip").disabled || exportPlayInFlight) return;
   parkedReviewPlayback = {
     path: currentClip.path,
     resumeTime: reviewPlayheadTime(),
     rate: video.playbackRate,
     trim: trimEnd > trimStart ? { start: trimStart, end: trimEnd } : null,
     audioSelection: new Set(selectedAudioTrackIds),
-    group: activeGroupName,
   };
   releaseReviewVideoSource();
   clearReviewAudioSidecars("direct");
-  clearGroupPlaybackPreload();
 }
 
 function restoreParkedReviewPlayback() {
   const parked = parkedReviewPlayback;
   parkedReviewPlayback = null;
   if (!parked || !PlayerCore.sameClipPath(parked.path, currentClip?.path)) return;
-  const { path, resumeTime, rate, trim, audioSelection, group } = parked;
+  const { path, resumeTime, rate, trim, audioSelection } = parked;
   selectedAudioTrackIds = audioSelection;
-  activeGroupName = group;
   setReviewVideoSource(path, { resumeTime, rate, trimRange: trim });
   currentReviewAudioKey = null;
   if (clipAudioTracks(currentClip).length > 0) requestSelectedAudioPreview();
@@ -583,8 +552,6 @@ function suspendReviewPlayback({ renderGallery = true } = {}) {
   reviewOpenGeneration += 1;
   closeReviewTransientMenus();
   clearCloudDownloadNotice();
-  closeGroupPicker();
-  resetGroupRailPosters();
   stopPlayheadLoop();
   setClipTitleEditing(false);
   clearReviewAudioSidecars("direct");
@@ -594,8 +561,6 @@ function suspendReviewPlayback({ renderGallery = true } = {}) {
   reviewSeekState = PlayerCore.createLogicalSeekState();
   if (typeof LeagueCombo !== "undefined") LeagueCombo.open(null);
   currentClip = null;
-  activeGroupName = "";
-  clearGroupPlaybackPreload();
   forgetRememberedTrim();
   currentReviewMediaPath = null;
   currentReviewAudioKey = null;
@@ -777,11 +742,10 @@ async function submitRenameFileDialog() {
   }
 }
 
-function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
+function openClip(clip, { autoplay = true } = {}) {
   reviewOpenGeneration += 1;
   closeReviewTransientMenus();
   clearCloudDownloadNotice();
-  closeGroupPicker();
   if (settingsOpen) {
     endRegionDrag();
     if (settingsHaveUnsavedChanges()) {
@@ -793,15 +757,6 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
   }
   if (!currentClip) galleryScrollTopBeforeReview = galleryScrollRoot().scrollTop;
   clearHeavyGalleryDom();
-  if (!preserveGroup) {
-    if (activeGroupName) resetGroupRailPosters();
-    activeGroupName = "";
-  }
-  const preload = $("group-preload-video");
-  // Keep a visible bridge for the incoming clip until it has its first frame.
-  if (!preserveGroup || preload.hidden || !PlayerCore.sameClipPath(preload.dataset.groupClipPath, clip.path)) {
-    clearGroupPlaybackPreload();
-  }
   clearReviewAudioSidecars("direct");
   clearOverlayIdleCheck();
   reviewSeekState = PlayerCore.createLogicalSeekState();
@@ -817,11 +772,11 @@ function openClip(clip, { preserveGroup = false, autoplay = true } = {}) {
   setDeckStatus("");
   setStageNote("Loading…");
   setClipTitleEditing(false);
-  const group = activeGroup();
-  $("pname").textContent = group ? group.name : reviewClipTitle(clip);
-  $("pmeta").textContent = group
-    ? groupReviewMeta(group)
-    : reviewClipMeta(clip);
+  const backTo = openFolderName || "Library";
+  $("review-back-label").textContent = backTo;
+  $("review-back").title = `Back to ${backTo} (Esc)`;
+  $("pname").textContent = reviewClipTitle(clip);
+  $("pmeta").textContent = reviewClipMeta(clip);
   syncReviewLocalActions();
   syncUploadClipButton();
   updateViews();
@@ -879,8 +834,6 @@ function closeReview() {
   closeReviewTransientMenus();
   parkedReviewPlayback = null;
   clearCloudDownloadNotice();
-  closeGroupPicker();
-  resetGroupRailPosters();
   stopPlayheadLoop();
   setClipTitleEditing(false);
   clearReviewAudioSidecars("direct");
@@ -889,8 +842,6 @@ function closeReview() {
   releaseReviewVideoSource();
   reviewSeekState = PlayerCore.createLogicalSeekState();
   currentClip = null;
-  activeGroupName = "";
-  clearGroupPlaybackPreload();
   simpleTrimMode = false;
   forgetRememberedTrim();
   currentReviewMediaPath = null;

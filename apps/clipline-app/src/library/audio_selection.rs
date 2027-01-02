@@ -80,14 +80,17 @@ pub(crate) fn write_marker_sidecar_atomically(
 }
 
 pub(crate) fn write_marker_sidecar_bytes_atomically(source: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let target = source.with_extension("markers.json");
-    let tmp = crate::settings::persistence::sibling_tmp_path(&target).map_err(std::io::Error::other)?;
+    write_sidecar_bytes_atomically(&source.with_extension("markers.json"), bytes)
+}
+
+pub(crate) fn write_sidecar_bytes_atomically(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = crate::settings::persistence::sibling_tmp_path(target).map_err(std::io::Error::other)?;
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     let result = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        crate::windows::replace_file(&tmp, &target)
+        crate::windows::replace_file(&tmp, target)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(tmp);

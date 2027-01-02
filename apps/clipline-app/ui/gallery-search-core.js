@@ -433,15 +433,15 @@ var GallerySearchCore = (() => {
   };
 
   // ---- quick filter chips ---------------------------------------------------
-  // Kind chips (All / Replays / Sessions / Trims / Groups) are single-select;
+  // Kind chips (All / Replays / Sessions / Trims / Folders) are single-select;
   // Favorites and Has markers are independent toggles that combine with a kind.
-  const KIND_CHIPS = Object.freeze(["all", "replay", "session", "trim", "group"]);
+  const KIND_CHIPS = Object.freeze(["all", "replay", "session", "trim", "folder"]);
   const TOGGLE_CHIPS = Object.freeze({ favorite: "favorite", marked: "marked" });
   const KIND_LABELS = Object.freeze({
     replay: "Replays",
     session: "Sessions",
     trim: "Trims",
-    group: "Groups",
+    folder: "Folders",
   });
 
   const initialQuickFilters = () => ({ kind: "all", favorite: false, marked: false });
@@ -459,10 +459,10 @@ var GallerySearchCore = (() => {
   };
 
   // `helpers.kindOf(clip)` / `helpers.markerCount(clip)` keep this file free of
-  // the player core; `helpers.inGroup` is true while testing a group's members.
+  // the player core.
   const clipPassesQuickFilters = (clip, state, helpers = {}) => {
     const filters = { ...initialQuickFilters(), ...(state || {}) };
-    if (filters.kind === "group" && !helpers.inGroup) return false;
+    if (filters.kind === "folder") return false;
     if (filters.kind === "replay" || filters.kind === "session" || filters.kind === "trim") {
       if (typeof helpers.kindOf !== "function" || helpers.kindOf(clip) !== filters.kind) return false;
     }

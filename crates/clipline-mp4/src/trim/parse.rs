@@ -1,10 +1,11 @@
 use std::io::{Read, Seek, SeekFrom};
 
+use crate::avcc::parse_plain_sps;
 use crate::walker::{BoxInfo, children, find, walk};
 use crate::{AudioTrackConfig, TrackConfig, VideoCodecParams, VideoTrackConfig};
 use super::model::{
-    rescale_ticks_nearest, MediaTrackCounts, MediaVideoCodec, ParsedMovie, ParsedTrack,
-    SampleRecord, TrimError,
+    rescale_ticks_nearest, MediaTrackCounts, MediaVideoCodec, MediaVideoStream, ParsedMovie,
+    ParsedTrack, SampleRecord, TrimError, VideoJoinKey,
 };
 use super::tables::{
     MAX_PARSED_SAMPLES,
@@ -94,6 +95,85 @@ pub(crate) fn finalized_movie_video_codecs(input: &[u8]) -> Result<Vec<MediaVide
         });
     }
     Ok(codecs)
+}
+
+pub(crate) fn finalized_movie_video_stream(
+    input: &[u8],
+    source_len: usize,
+) -> Result<MediaVideoStream, TrimError> {
+    let top = walk(input);
+    let moov = find(&top, b"moov")
+        .ok_or_else(|| TrimError::Unsupported("missing finalized moov".into()))?
+        .clone();
+    let moov_children = children(input, &moov);
+    validate_track_count(&moov_children)?;
+    if find(&moov_children, b"mvex").is_some() {
+        return Err(TrimError::Unsupported(
+            "fragmented/unfinalized files are not trim-ready".into(),
+        ));
+    }
+    let mvhd = require_child(input, &moov, b"mvhd")?;
+    let movie_timescale = parse_header_timescale(input, &mvhd, "mvhd")?;
+    validate_movie_sample_budget(input, &moov_children)?;
+
+    let traks: Vec<&BoxInfo> = moov_children.iter().filter(|b| &b.fourcc == b"trak").collect();
+    let mut videos = Vec::new();
+    for (index, trak) in traks.iter().enumerate() {
+        let mdia = require_child(input, trak, b"mdia")?;
+        if &parse_hdlr(input, &require_child(input, &mdia, b"hdlr")?)? == b"vide" {
+            videos.push((index, *trak));
+        }
+    }
+    let [(index, trak)] = videos[..] else {
+        return Err(TrimError::Unsupported("expected exactly one video track".into()));
+    };
+    let TrackConfig::Video(cfg) = parse_track_cfg(input, trak)? else {
+        return Err(TrimError::Unsupported("missing video track".into()));
+    };
+    let mdia = require_child(input, trak, b"mdia")?;
+    let minf = require_child(input, &mdia, b"minf")?;
+    let stbl = require_child(input, &minf, b"stbl")?;
+    let stored = parse_sample_table(input, &stbl, source_len)?;
+    let stored_count = stored.len();
+    let samples = apply_track_edit_list(input, trak, stored, cfg.timescale, movie_timescale)?;
+
+    let mut h264_level = None;
+    let (codec, join_key) = match cfg.codec {
+        VideoCodecParams::H264 { sps, pps } => {
+            let plain: Option<Vec<_>> = sps.iter().map(|sps| parse_plain_sps(sps)).collect();
+            h264_level = plain.iter().flatten().map(|sps| sps.level_idc).max();
+            let key = plain.map(|plain| VideoJoinKey::H264 {
+                timescale: cfg.timescale,
+                sps: plain.into_iter().map(|sps| sps.decoding).collect(),
+                pps,
+            });
+            (MediaVideoCodec::H264, key)
+        }
+        VideoCodecParams::Hevc { .. } => (MediaVideoCodec::Hevc, None),
+        VideoCodecParams::Av1 { sequence_header_obu } => (
+            MediaVideoCodec::Av1,
+            (!sequence_header_obu.is_empty())
+                .then_some(VideoJoinKey::Av1 { timescale: cfg.timescale, sequence_header_obu }),
+        ),
+    };
+    // Joining matches tracks by position and needs every stored sample, in
+    // display order, starting with a keyframe.
+    let joinable = index == 0
+        && child(input, &stbl, b"ctts").is_none()
+        && samples.len() == stored_count
+        && samples.first().is_some_and(|sample| sample.is_sync);
+    Ok(MediaVideoStream {
+        codec,
+        width: cfg.width,
+        height: cfg.height,
+        samples: samples.len(),
+        bytes: samples.iter().map(|sample| u64::from(sample.size)).sum(),
+        end_s: samples.last().map_or(0.0, |sample| {
+            (sample.start_ticks + u64::from(sample.duration)) as f64 / f64::from(cfg.timescale)
+        }),
+        h264_level,
+        join_key: join_key.filter(|_| joinable),
+    })
 }
 
 pub(crate) fn parse_movie(input: &[u8]) -> Result<ParsedMovie, TrimError> {

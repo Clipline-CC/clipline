@@ -40,6 +40,7 @@ function requestRefresh() {
 
 // The worker survives a tray close. A live event wins over an older snapshot.
 let comboProgressSeen = false;
+listen("folder-export-progress", (e) => updateFolderExport(e.payload));
 listen("combo-analysis", e => {
   comboProgressSeen = true;
   LeagueCombo.progress(e.payload);
@@ -499,6 +500,7 @@ $("gallery-source-tabs").addEventListener("click", (ev) => {
   }
   renderClips();
 });
+wireFolders();
 $("gallery-select-toggle").addEventListener("click", () => {
   selectMode = !selectMode;
   if (!selectMode) clearSelection();
@@ -508,21 +510,9 @@ $("bulk-select-all").addEventListener("click", selectAllVisible);
 $("bulk-clear").addEventListener("click", clearSelection);
 $("bulk-delete").addEventListener("click", bulkDeleteSelected);
 $("bulk-favorite").addEventListener("click", bulkToggleFavorite);
-$("bulk-group").addEventListener("click", () => openGalleryGroupPicker(bulkSelectedClips()));
 $("bulk-upload").addEventListener("click", openBulkUploadDialog);
 $("bulk-upload-confirm").addEventListener("click", submitBulkUpload);
 $("bulk-upload-cancel").addEventListener("click", () => $("bulk-upload-dialog").close());
-$("group-picker-select").addEventListener("change", syncGroupPickerMode);
-$("group-picker-confirm").addEventListener("click", submitGroupPicker);
-$("group-picker-cancel").addEventListener("click", closeGroupPicker);
-$("group-picker-name").addEventListener("keydown", (event) => {
-  if (event.key !== "Enter") return;
-  event.preventDefault();
-  submitGroupPicker();
-});
-$("group-picker-dialog").addEventListener("click", (event) => {
-  if (event.target === $("group-picker-dialog")) closeGroupPicker();
-});
 function preventExternalFileDrop(event) {
   event.preventDefault();
 }
@@ -720,10 +710,10 @@ $("clip-menu-copy-shareable").addEventListener("click", () => {
   hideClipContextMenu();
   if (clip) copyClipToClipboard(null, clip, false);
 });
-$("clip-menu-remove-group").addEventListener("click", () => {
+$("clip-menu-remove-folder").addEventListener("click", () => {
   const clip = clipContextTarget;
   hideClipContextMenu();
-  if (clip) removeClipFromGroup(clip);
+  if (clip) void removeClipsFromFolder([clip]);
 });
 $("clip-menu-upload").addEventListener("click", () => {
   const clip = clipContextTarget;
@@ -734,10 +724,10 @@ $("clip-menu-upload").addEventListener("click", () => {
   else if (cloudRecordUploaded(record)) openCloudClipUrl(record);
   else openUploadDialog(clip);
 });
-$("clip-menu-add-to-group").addEventListener("click", () => {
+$("clip-menu-move-folder").addEventListener("click", () => {
   const clip = clipContextTarget;
   hideClipContextMenu();
-  if (clip) openGalleryGroupPicker([clip]);
+  if (clip) openFolderDialog("move", { clips: [clip] });
 });
 $("clip-context-menu").addEventListener("keydown", onClipContextMenuKeydown);
 $("clip-menu-rename").addEventListener("click", () => {
@@ -801,7 +791,6 @@ video.addEventListener("play", () => {
   startPlayheadLoop();
   const current = reviewPlayheadTime();
   scheduleTrimBoundaryCheck();
-  updateGroupPlaybackPreload();
   syncPlayState();
   syncGameEventRail(current);
   syncGamePlayRail(current);
@@ -823,7 +812,6 @@ video.addEventListener("timeupdate", () => {
   const current = reviewPlayheadTime();
   if (typeof video.requestVideoFrameCallback !== "function"
       && !trimBoundarySeekPending() && stopAtTrimEnd(current)) return;
-  updateGroupPlaybackPreload();
   if (video.paused) paintTimeline();
   syncGameEventRail(current);
   syncGamePlayRail(current);
@@ -833,7 +821,6 @@ video.addEventListener("timeupdate", () => {
 });
 video.addEventListener("ended", stopPlayheadLoop);
 video.addEventListener("emptied", stopPlayheadLoop);
-video.addEventListener("ended", advanceGroupPlayback);
 // Browser-initiated seeks (play() on an ended video seeks to 0 with no assignment)
 // enter the seek gate here when no JS seek already did.
 video.addEventListener("seeking", () => {
@@ -841,23 +828,15 @@ video.addEventListener("seeking", () => {
     dispatchReviewAudioOutput({ type: "videoSeekStart", target: video.currentTime });
   }
 });
-video.addEventListener("seeked", () => {
-  updateGroupPlaybackPreload(true);
-});
 video.addEventListener("ratechange", () => {
-  updateGroupPlaybackPreload();
   dispatchReviewAudioOutput({ type: "videoRate", rate: video.playbackRate });
 });
 video.addEventListener("volumechange", syncVolume);
-video.addEventListener("loadeddata", finishGroupPlaybackBridge);
 video.addEventListener("loadedmetadata", () => {
   setStageNote(`${video.videoWidth}x${video.videoHeight} · ${fmtDur(video.duration)}`, { tech: true });
   updateStageFrame();
   if (currentClip) {
-    const group = activeGroup();
-    $("pmeta").textContent = group
-      ? groupReviewMeta(group, video.duration)
-      : reviewClipMeta(currentClip, video.duration);
+    $("pmeta").textContent = reviewClipMeta(currentClip, video.duration);
     reconcileTimelineToMediaDuration();
   }
 });
@@ -900,16 +879,13 @@ $("volume-slider").addEventListener("input", () => {
 });
 
 $("export-clip").addEventListener("click", exportTrim);
-$("add-to-group").addEventListener("click", openGroupPicker);
 $("deck-status-action").addEventListener("click", runDeckStatusAction);
-$("delete-clip").addEventListener("click", () => activeGroup() ? deleteOpenGroup() : deleteClip());
+$("delete-clip").addEventListener("click", () => deleteClip());
 $("favorite-clip").addEventListener("click", () => {
   if (currentClip) toggleClipFavorite(currentClip);
 });
 $("open-folder").addEventListener("click", openFolder);
-$("copy-clip").addEventListener("click", (event) => activeGroup()
-  ? copyOpenGroup(event)
-  : copyClipToClipboard(event));
+$("copy-clip").addEventListener("click", (event) => copyClipToClipboard(event));
 $("review-more-toggle").addEventListener("click", () => {
   if (reviewMoreMenuOpen()) closeReviewMoreMenu({ restoreFocus: true });
   else openReviewMoreMenu({ focus: null });
@@ -936,9 +912,7 @@ $("review-more-menu").addEventListener("click", (ev) => {
 document.addEventListener("pointerdown", (ev) => {
   if (reviewMoreMenuOpen() && !ev.target.closest("#review-more")) closeReviewMoreMenu({ keepFocus: true });
 });
-$("copy-original").addEventListener("click", () => activeGroup()
-  ? copyOpenGroup({ shiftKey: true })
-  : copyClipToClipboard(null, currentClip, true));
+$("copy-original").addEventListener("click", () => copyClipToClipboard(null, currentClip, true));
 $("keys-open").addEventListener("click", () => $("keys-dialog").showModal());
 $("marker-cluster-menu").addEventListener("keydown", onMarkerClusterMenuKeydown);
 $("marker-cluster-menu").addEventListener("click", (ev) => {
@@ -976,15 +950,6 @@ $("rename-file-input").addEventListener("keydown", (ev) => {
   }
 });
 $("upload-clip").addEventListener("click", () => {
-  const group = activeGroup();
-  if (group) {
-    const compilation = groupCompilationClip(group);
-    const record = compilation ? clipCloudRecord(compilation) : null;
-    if (cloudShareUrl(record)) copyCloudUrl(record);
-    else if (cloudRecordUploaded(record)) openCloudClipUrl(record);
-    else uploadOpenGroup();
-    return;
-  }
   if (!currentClip) return;
   if (isCloudOnlyReviewClip(currentClip)) {
     const entry = {
@@ -1269,6 +1234,11 @@ document.addEventListener("keydown", (ev) => {
       return;
     }
   }
+  if (galleryVisible && openFolderName && ev.code === "Escape") {
+    ev.preventDefault();
+    closeFolderView();
+    return;
+  }
   if (!currentClip) return;
   if (ev.code === "Escape" && reviewFullscreenActive()) return;
   if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
@@ -1283,12 +1253,10 @@ document.addEventListener("keydown", (ev) => {
     case "seek-to": seekTo(intent.seconds); break;
     case "seek-to-end": seekTo(clipDuration()); break;
     case "set-in":
-      if (activeGroup()) break;
       if (!simpleTrimMode) setSimpleTrimMode(true, { framing: "playhead", bound: "in" });
       else setTrim(reviewPlayheadTime(), trimEnd);
       break;
     case "set-out":
-      if (activeGroup()) break;
       if (!simpleTrimMode) setSimpleTrimMode(true, { framing: "playhead", bound: "out" });
       else setTrim(trimStart, reviewPlayheadTime());
       break;
@@ -1297,13 +1265,13 @@ document.addEventListener("keydown", (ev) => {
     case "next-edit": jumpEdit(1); break;
     case "prev-edit": jumpEdit(-1); break;
     case "zoom":
-      if (timelineZoomEnabled()) zoomAtPlayhead(intent.factor);
+      if (simpleTrimMode) zoomAtPlayhead(intent.factor);
       break;
     case "zoom-fit":
-      if (timelineZoomEnabled()) zoomFit();
+      if (simpleTrimMode) zoomFit();
       break;
     case "zoom-selection":
-      if (timelineZoomEnabled()) zoomToSelection();
+      if (simpleTrimMode) zoomToSelection();
       break;
     case "toggle-fullscreen": toggleReviewFullscreen(); break;
     // Esc steps back one level: out of Trim mode first (the in/out stay), then out of the clip.

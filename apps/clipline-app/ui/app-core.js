@@ -197,10 +197,15 @@ var clipContextTarget = null;
 var cloudContextTarget = null;
 var gamePlayContextTarget = null;
 var uploadDialogClip = null;
-var activeGroupName = "";
-var groupDragSourcePath = "";
-var groupReorderPending = false;
-var groupCompilationInflight = new Map();
+var folderContextTarget = null;
+var foldersCache = [];
+var openFolderName = "";
+// Search, page and scroll position to return to from an open folder.
+var libraryBeforeFolder = null;
+var draggedClipPaths = [];
+// The running export: { key, name, percent, cancelled }, or null.
+var folderExport = null;
+var folderExportResults = new Map();
 var selectedAudioTrackIds = new Set();
 var uploadSelectedAudioTrackIds = new Set();
 // Shared by classic controllers and the module entrypoint. Build full saves

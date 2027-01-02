@@ -81,7 +81,7 @@ mod tests {
         let tiles = HashMap::from([("q".into(), STANDARD.encode(vec![255; 96 * 96 * 4]))]);
         let original = std::fs::read(&input).unwrap();
         let missing = Overlay { tiles: Tiles::new(), corner: ComboCorner::BottomLeft, size_percent: 100 };
-        let failed = export_clip_file(input.clone(), 0., 4., None, true, None, dir.path(), Some(missing));
+        let failed = export_clip_file(input.clone(), 0., 4., None, true, dir.path(), Some(missing));
         assert!(failed.err().unwrap().contains("Missing combo artwork"));
         assert_eq!(std::fs::read(&input).unwrap(), original);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
@@ -107,7 +107,7 @@ mod tests {
             (ComboCorner::TopLeft, 75), (ComboCorner::TopRight, 125),
         ] {
             let overlay = Overlay { tiles: tiles.clone(), corner, size_percent };
-            let export = export_clip_file(input.clone(), 0., 4., None, true, None, dir.path(), Some(overlay)).unwrap();
+            let export = export_clip_file(input.clone(), 0., 4., None, true, dir.path(), Some(overlay)).unwrap();
             assert!(export.markers.is_none_or(|m| m.league_inputs.is_empty()));
             assert_eq!(clipline_mp4::media_track_counts_file(Path::new(&export.path)).unwrap().audio, 2);
             // Decode once per corner. Three taps should yield one rising, then fading icon.

@@ -297,53 +297,38 @@ Riot's Vanguard FAQ confirms in-game/LCU APIs "should continue to function" and 
 ### 11. Clip Editor
 - **Lossless trim:** keyframe-aligned stream copy (instant, no quality loss) for cuts on GOP boundaries; **re-encode only the boundary GOPs** for frame-accurate trims.
 - Timeline with event markers; in/out points; merge multiple replay clips into a montage (joining files, ShadowPlay-montage style).
-- **Groups:** the trim action has a secondary **Add to group** path. Group membership and order
-  live in each clip's existing `.clipline.json` sidecar, so the first member creates the group and
-  deleting the last member removes it without a second database. Group members stay out of the
-  top-level Library: one group card represents them with an asymmetric mosaic of up to four real
-  clip posters. Group cards participate in the normal Library sort, grouping, and pagination flow,
-  and remain visible whenever any member matches the active kind, marker, game, or text filter.
-  A group with one shared game/session uses that normal bucket; a cross-game/session group appears
-  once under an explicit Multiple games/sessions bucket. Most-markers sorting sums all members.
-  Group names use the same Unicode lowercase key in native and frontend code.
-  Local clip and group cards share a primary metadata order of duration, size, then
-  relative modified time. Opening a group reuses the normal review player as a sequential playlist and repurposes
-  the Match events rail for member posters/titles; rows are mouse-draggable with keyboard Up/Down
-  fallbacks, and one ordered-path backend command validates and commits the complete reorder with
-  a durable pre-order journal under the app-wide clip-mutation lock; the journal and each sidecar
-  replacement use write-through phase transitions before the journal becomes a committed marker.
-  If rollback is blocked, every Library scan retries recovery and
-  refuses to expose mixed order until restoration completes. Playback advances to the next member
-  at end. Clipline disables Tauri's unused
-  native file-drop interception so WebView drag events reach those rows; document-level drag/drop
-  cancellation keeps external Explorer files from navigating the WebView. The next member is
-  preloaded into a muted layered video that covers the main player's source swap until its first
-  frame decodes, avoiding a blank visual boundary. Group mode reuses the standard review-header
-  actions instead of a second toolbar: Explorer reveals the current member; Copy and Upload build
-  the authoritative compilation; Delete confirms once before removing the group and its members.
-  Right-clicking a rail member opens app-owned Remove from group and Delete actions; either action
-  continues an active group review with a surviving neighbor. Export normalizes members to 1080p60 H.264/Opus and concatenates them into a
-  group-owned local compilation artifact. Only the live group's selected fingerprint-matched output
-  stays inside its group; stale, duplicate, legacy, and orphaned outputs remain manageable Library
-  cards. Publication rechecks membership under the clip mutation lock, rejecting output if the
-  group changed during encoding. Reorder or
-  membership removal or member deletion invalidates every generated artifact before changing group
-  state; an active upload or deletion failure blocks that mutation instead of stranding media.
-  Successful mutations also evict deleted artifacts from the frontend cache.
-  Upload creates the current artifact and hands it to the existing Clipline Cloud
-  title/description/visibility dialog.
-  Each member's saved audio selection is normalized and mixed before concatenation; an explicit
-  mute supplies aligned silence. The selected ids participate in the compilation fingerprint, so
-  changing a clip's mix invalidates an older artifact. Video and audio are padded/trimmed to the same per-member endpoint, and mixed
-  audio timestamps are rebuilt from sample count, so unequal
-  Output/Microphone tails cannot feed untimestamped frames into a concat boundary. The group header
-  reuses a compilation only when its persisted, Unicode-lowercased normalized ordered-member
-  fingerprint matches the live group, including after restart. It resolves that compilation through
-  normal local cloud records, so a successful
-  public/unlisted upload changes Upload into Copy cloud link just as it does for an ordinary clip.
-  V1 compiles at most 64 members and rejects the actual UTF-16 FFmpeg invocation before it can
-  exceed Windows' process command-line limit. It does not include group rename or moving an
-  already-existing library clip between groups.
+- **Folders:** a clip's folder and its place in it live in the clip's `.clipline.json` sidecar as
+  `group { name, order }`. `.clipline-folders.json` in the media root keeps each folder's name, pin,
+  favorite flag and creation time, so a folder can be empty. Names use the same Unicode lowercase
+  key in native and frontend code. A Library scan adds folders that only exist in clip metadata.
+  A clip is in one folder at most and then leaves the top-level Library, but search and filters
+  still find it. Pinned folders sit on a shelf outside the scrolling grid, so they stay in reach as
+  drop targets. Unpinned ones are cards that sort, arrange and paginate with the clips. Clips move by drag and drop
+  or with **Move to folder…**. Opening a folder replaces the Library view with its clips in their own
+  order, and dragging or Alt+Left/Right changes that order. Clips open in the normal player.
+  Every change to several clips commits through a durable journal under the app-wide clip-mutation
+  lock. If a rollback is blocked, each Library scan retries it and refuses to expose a mixed state.
+  Clipline disables Tauri's unused native file-drop interception so WebView drag events work, and
+  document-level cancellation keeps external Explorer files from navigating the WebView.
+  Deleting a folder asks whether to keep its clips. Auto-delete treats clips in folders like any
+  other, unless the folder is a favorite. If the folder file can't be read, it skips every clip that
+  is in a folder.
+- **Export as group** joins up to 64 clips of a folder, in order, into one clip that matches them.
+  Earlier exports in the folder are left out. The result is an ordinary Library clip that later
+  folder changes never touch. Each clip contributes its saved audio selection, and an explicit mute
+  becomes aligned silence.
+  - **Video** is copied without re-encoding when every clip can share one decoder configuration:
+    the same codec (H.264 or AV1), frame size, timescale and decoding settings. H.264 level and display
+    information may differ. Every frame keeps its own time, so the frame rate follows the clips.
+  - **Mixed folders** become H.264 in the frame size that covers the most playing time. The H.264
+    format with the most playing time at that size is copied. Other clips are re-encoded to 8-bit
+    BT.709 at 1.25 times their own video bitrate (2 times for HEVC and AV1, always 1 to 50 Mbit/s),
+    scaled to fit the frame, with black bars if the shape differs. If the encoder's stream can't
+    follow the copied one, every clip is re-encoded. HEVC is always re-encoded, because WebView2 may
+    not play it.
+  - **Audio** is always encoded again, as one continuous 160 kbit/s Opus track. Each clip's audio is
+    cut or padded to the clip's length in samples, so joins have no gaps and sync never drifts.
+  - An FFmpeg command line that would exceed the Windows limit is rejected before it starts.
 - **Export:** MP4 (H.264 for compatibility, AV1/HEVC for size), plus **GIF/WebM** for sharing.
 - A successful trim export adds the result to the local library immediately and exposes an **Open clip** action beside the success status, avoiding a back-to-library search. The review stage supports standard fullscreen playback through its transport control or `F`; `Esc` returns from fullscreen before the existing close-clip shortcut applies.
 - **Preview decodes natively** (FFmpeg + D3D11VA hardware decode), presenting frames to the UI as shared textures — WebView2's `<video>` cannot be assumed to play AV1/HEVC (§4), and frame-accurate scrubbing of high-bitrate streams needs our own decode loop regardless.

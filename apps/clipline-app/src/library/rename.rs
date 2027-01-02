@@ -209,7 +209,6 @@ fn rename_clip_files_in_root(
         return Err("a favorite marker with that name already exists".into());
     }
 
-    let group = metadata.group.clone();
     let mut target_metadata_value = read_clip_metadata_checked(&target)?.unwrap_or(metadata);
     let pending_osu_move = PreparedOsuSidecarMove::stage(&source, &target)?;
     let combo_id = if source != target && source_markers.exists() {
@@ -313,13 +312,6 @@ fn rename_clip_files_in_root(
     }
 
     let new_path = display_renamed_clip_path(&old_path, &target_name, parent);
-    if source != target {
-        if let Some(group) = group {
-            if let Err(error) = groups::remove_group_compilations_unlocked(root, &group.name) {
-                tracing::warn!(event = "group_compilation_cleanup_failed", group = %group.name, %error);
-            }
-        }
-    }
     Ok(RenamedClipInfo {
         old_path,
         path: new_path,
@@ -770,8 +762,6 @@ mod tests {
                     title: Some("Case-only metadata".to_string()),
                     kind: Some("session".to_string()),
                     group: None,
-                    source_group: None,
-                    source_group_fingerprint: None,
                 },
             )
             .unwrap();

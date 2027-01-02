@@ -12,6 +12,15 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2027-01-01) Folders replace Groups
+
+- Groups are folders now. They can be empty, renamed, pinned above the Library and favorited. Clips move in by drag and drop, and a folder opens in place of the Library view. Plan: `docs/superpowers/plans/2027-01-01-folders.md`.
+- Old groups need no migration. Membership is still `group` in each clip's `.clipline.json`. The folder's own settings are in `.clipline-folders.json` in the media root.
+- A favorite folder protects its clips from auto-delete. Other folders don't.
+- **Export as group** creates an ordinary clip. The old group videos were hidden and deleted whenever the group changed. They show up in the Library now and stay there. Clips with matching video are joined without re-encoding, so 26 minutes take about 12 seconds. The rules for mixed folders are in `ddoc.md`.
+- The playlist player, its rail and **Add to group** in Trim are gone.
+- UI rules are in `ui/folder-core.js`, and the DOM side is in `ui/library-folders.js`.
+
 ## Checkpoint (2026-12-29) Nightly 1.1.12 published
 
 - [Nightly 1.1.12](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 05:26 UTC. Clipline now recognizes YoloMouse launcher aliases such as `YmHappyPanda.exe` when recording cursor effects (#644). Stable remains at 1.1.2.
@@ -206,7 +215,7 @@ Compared 399 selected 12-second blocks across 38 local recordings, including all
 
 ## Checkpoint (2026-12-14) Opt-in combo updates
 
-- The viewer's **Combo** checkbox controls both playback and burn-in for **Create clip** and **Add to group** in Trim. Unchecked trims keep editable inputs. Ranges without detected casts skip rendering. Play exports stay unchanged.
+- The viewer's **Combo** checkbox controls both playback and burn-in for **Create clip** in Trim. Unchecked trims keep editable inputs. Ranges without detected casts skip rendering. Play exports stay unchanged.
 - Review shows **Update combos** next to Combo when a local clip has older detector results. Gallery scans, seeking and burn-in reuse the saved casts. Gaps in a partial older analysis stay empty until the user updates it.
 - The worker refreshes just the requested clip, observes the usual recording pauses and speed limits, and replaces the saved file only after every block succeeds. A failed or interrupted refresh leaves the previous analysis available.
 - New checkpoints separate the recording, champion and input fingerprint from detector rules. Keep the legacy keys in `league_combo/hud/rules.rs` frozen for Nightlies 1.1.1 through 1.1.4. Bump `VERSION` in `library/casts.rs` for detector changes that should offer an update.

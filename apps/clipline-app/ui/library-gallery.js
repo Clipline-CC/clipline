@@ -100,7 +100,8 @@ function syncBulkBar() {
   const upload = $("bulk-upload");
   upload.hidden = !cloudConnected();
   upload.disabled = !bulkUploadableClips(selected).length;
-  $("bulk-group").disabled = !selected.some((clip) => !clip.group && !clip.source_group);
+  $("bulk-folder").disabled = count === 0;
+  $("bulk-unfolder").hidden = !selected.some((clip) => clip.group);
   for (const id of ["bulk-favorite", "bulk-delete"]) $(id).disabled = count === 0;
 }
 
@@ -505,12 +506,11 @@ function galleryClipMarkerCount(clip) {
   return clipMarkers(clip).length;
 }
 
-function filterGalleryClips(clips, { groupName = "" } = {}) {
+function filterGalleryClips(clips, filters = galleryFilters) {
   const items = [];
   let maxModifiedUnix = 0;
   for (const c of clips) {
-    if (!GallerySearchCore.clipPassesQuickFilters(c, galleryFilters, {
-      inGroup: Boolean(groupName),
+    if (!GallerySearchCore.clipPassesQuickFilters(c, filters, {
       kindOf: clipKind,
       markerCount: galleryClipMarkerCount,
     })) continue;
@@ -523,7 +523,7 @@ function filterGalleryClips(clips, { groupName = "" } = {}) {
       const pluginExtras = typeof GallerySearchCore !== "undefined"
         ? GallerySearchCore.clipSearchHaystackExtras(c)
         : "";
-      const hay = `${groupName} ${clipDisplayTitle(c)} ${c.name} ${champ} ${c.session || ""} ${c.game ? c.game.name : ""} ${queue} ${pluginExtras}`.toLowerCase();
+      const hay = `${clipDisplayTitle(c)} ${c.name} ${champ} ${c.session || ""} ${c.game ? c.game.name : ""} ${queue} ${pluginExtras}`.toLowerCase();
       if (!hay.includes(gallerySearch)) continue;
     }
     items.push(c);
@@ -622,7 +622,7 @@ function groupedGalleryIdentity(
   ]);
 }
 
-// `unit` names what the window slices: "card" locally (a group is one card, so
+// `unit` names what the window slices: "card" locally (a folder is one card, so
 // the range can differ from the clip count in the header), "clip" for Cloud.
 function syncGalleryPagination(info, unit = "card") {
   const pagination = $("gallery-pagination");
@@ -757,9 +757,7 @@ function renderClips() {
   }
   syncUploadClipButton();
   syncReviewLocalActions();
-  const allLibraryGroups = localGroups();
-  const topLevelClips = topLevelLocalClips(clipsCache, allLibraryGroups);
-  const totalClips = GalleryWindowCore.countLocalClips(topLevelClips, allLibraryGroups);
+  const totalClips = clipsCache.length;
   $("rail-clips-count").textContent = totalClips < 1000
     ? String(totalClips)
     : totalClips.toLocaleString(undefined, { notation: "compact", maximumFractionDigits: 1 });
@@ -782,72 +780,105 @@ function renderClips() {
   document.querySelectorAll("#gallery-source-tabs .source-tab").forEach((tab) => {
     tab.classList.toggle("active", tab.dataset.gallerySource === gallerySource);
   });
+  const folders = localFolders();
+  // The open folder can disappear, for example when the media folder changes.
+  if (openFolderName && (showingCloud || !activeFolder(folders))) leaveFolderView();
+  const openFolder = activeFolder(folders);
+  syncFolderChrome(openFolder);
   if (showingCloud) {
     renderCloudClips();
     loadCloudClips();
     return;
   }
+  renderFolderShelf(folders);
   syncGallerySearchFacets();
   beginBoundedGalleryRender();
   pruneLocalPosterCache(clipsCache);
-  const filteredResult = filterGalleryClips(topLevelClips);
-  const filtered = filteredResult.items;
+  const view = localGalleryItems(folders, openFolder);
+  const { clips, cards, maxModifiedUnix } = view;
   // A filter or search change can hide selected clips; bulk actions only ever
   // act on what the gallery still shows.
-  if (GalleryWindowCore.pruneSelection(selectedClipPaths, filtered)) syncBulkBar();
-  const matchingGroups = matchingLocalGroups(allLibraryGroups);
-  const libraryGroups = matchingGroups.map(({ group }) => group);
-  const items = [...filtered, ...libraryGroups];
-  const sorted = sortGalleryClips(items);
-  const groups = galleryGroups(sorted);
+  if (GalleryWindowCore.pruneSelection(selectedClipPaths, clips)) syncBulkBar();
+  const items = [...clips, ...cards];
+  // An open folder keeps its own order, which is also the order of its export.
+  const groups = openFolder ? [{ label: null, clips: items }] : galleryGroups(sortGalleryClips(items));
   const firstGroup = groups[0];
   const lastGroup = groups[groups.length - 1];
   const firstItems = firstGroup && firstGroup.clips || [];
   const lastItems = lastGroup && lastGroup.clips || [];
   const tokenId = GallerySearchCore.tokenIdentity(gallerySearchToken);
   const identity = groupedGalleryIdentity(
-    `local|${JSON.stringify(galleryFilters)}|${tokenId}|${gallerySort}|${galleryGroup}|${gallerySearch}|${libraryGroups.map((group) => `${group.name}:${group.members.map((clip) => clip.group.order).join(",")}`).join("|")}`,
+    `local|${openFolderName}|${JSON.stringify(galleryFilters)}|${tokenId}|${gallerySort}|${galleryGroup}|${gallerySearch}`,
     items.length,
     firstItems[0],
     lastItems[lastItems.length - 1],
-    filteredResult.maxModifiedUnix,
+    maxModifiedUnix,
   );
   galleryPageState = GalleryWindowCore.updateState(galleryPageState, {
     identity,
     total: items.length,
   });
   if (!items.length) syncGalleryPagination(GalleryWindowCore.windowGroups(groups, galleryPageState));
-  const visibleClips = GalleryWindowCore.countLocalClips(filtered, matchingGroups);
-  // The header counts clips (group members individually); the pagination bar
+  const onlyFolders = galleryFilters.kind === "folder";
+  const visibleClips = view.narrowed ? clips.length : totalClips;
+  // The header counts clips (also those inside folders); the pagination bar
   // counts cards. The tooltip names the unit so the two never read as a conflict.
-  $("gallery-count").textContent = galleryFilters.kind === "group"
-    ? `${libraryGroups.length} of ${allLibraryGroups.length} group${allLibraryGroups.length === 1 ? "" : "s"}`
+  $("gallery-count").textContent = onlyFolders
+    ? `${cards.length} of ${plural(folders.length, "folder")}`
     : totalClips ? `${visibleClips} of ${totalClips}` : "";
-  $("gallery-count").title = galleryFilters.kind === "group" || !totalClips
+  $("gallery-count").title = onlyFolders || !totalClips
     ? ""
     : `Showing ${plural(visibleClips, "clip")} of ${totalClips}`;
-  if (!clipsCache.length) {
-    const empty = document.createElement("div");
-    empty.className = "gallery-empty";
-    empty.textContent = `No clips yet - press ${saveHotkeyLabel()} while something plays.`;
-    root.appendChild(empty);
+  if (!items.length) {
+    root.appendChild(emptyLocalGallery(openFolder, view.narrowed));
     return;
   }
-  if (!filtered.length && !libraryGroups.length) {
-    const names = GallerySearchCore.describeQuickFilters(galleryFilters, {
+  localPageGroups = groups;
+  renderLocalPage(root, groups);
+}
+
+// What the local gallery lists. Normally that's the clips outside folders plus
+// the unpinned folders, because the shelf shows the pinned ones. A search or a
+// filter looks through every clip instead, wherever it is.
+function localGalleryItems(folders, openFolder) {
+  const hasToken = Boolean(gallerySearchToken && gallerySearchToken.value);
+  const searching = Boolean(gallerySearch) || hasToken;
+  if (openFolder) {
+    const { items, maxModifiedUnix } = filterGalleryClips(
+      openFolder.members, GallerySearchCore.initialQuickFilters());
+    return { clips: items, cards: [], maxModifiedUnix, narrowed: searching };
+  }
+  const narrowed = searching || GallerySearchCore.hasActiveQuickFilters(galleryFilters);
+  const { items, maxModifiedUnix } = filterGalleryClips(
+    narrowed ? clipsCache : clipsCache.filter((clip) => !clip.group));
+  const cards = narrowed
+    ? folders.filter((folder) =>
+      FolderCore.matches(folder, galleryFilters, { search: gallerySearch, hasToken }))
+    : folders.filter((folder) => !folder.pinned);
+  return { clips: items, cards, maxModifiedUnix, narrowed };
+}
+
+function emptyLocalGallery(openFolder, narrowed) {
+  if (openFolder && !narrowed) {
+    return galleryEmptyState("This folder is empty. Drag clips onto it in the Library.");
+  }
+  if (!clipsCache.length && !narrowed) {
+    return galleryEmptyState(`No clips yet - press ${saveHotkeyLabel()} while something plays.`);
+  }
+  if (!narrowed) return galleryEmptyState("All your clips are in folders.");
+  const names = GallerySearchCore.describeQuickFilters(
+    openFolder ? GallerySearchCore.initialQuickFilters() : galleryFilters, {
       search: gallerySearch,
       token: gallerySearchToken && gallerySearchToken.value
         ? GallerySearchCore.chipText(gallerySearchToken.id || gallerySearchToken.key, gallerySearchToken.value)
         : "",
     });
-    root.appendChild(galleryEmptyState(
-      names.length ? `No clips match ${names.join(" + ")}.` : "No clips match.",
-      { action: "Clear filters", id: "gallery-clear-filters", onAction: clearGalleryFilters },
-    ));
-    return;
-  }
-  localPageGroups = groups;
-  renderLocalPage(root, groups);
+  return galleryEmptyState(
+    names.length ? `No clips match ${names.join(" + ")}.` : "No clips match.",
+    openFolder
+      ? { action: "Clear search", id: "gallery-clear-filters", onAction: () => { setGallerySearch("", null); renderClips(); } }
+      : { action: "Clear filters", id: "gallery-clear-filters", onAction: clearGalleryFilters },
+  );
 }
 
 function renderLocalPage(root, groups) {
@@ -865,7 +896,7 @@ function renderLocalPage(root, groups) {
       head.append(label, count);
       root.appendChild(head);
     }
-    for (const c of group.items) root.appendChild(c.members ? groupCard(c) : clipCard(c));
+    for (const c of group.items) root.appendChild(c.members ? folderCard(c) : clipCard(c));
   }
   finishGalleryRender(root);
 }
@@ -1042,6 +1073,11 @@ function onGalleryGridKeydown(ev) {
     openGalleryCardMenu(card);
     return;
   }
+  if (ev.altKey && openFolderName && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) {
+    ev.preventDefault();
+    void moveOpenFolderClip(card.dataset.clipPath, ev.key === "ArrowLeft" ? -1 : 1);
+    return;
+  }
   if (ev.altKey || ev.metaKey) return;
   if (ev.key === "Enter" || ev.key === " ") {
     ev.preventDefault();
@@ -1098,6 +1134,7 @@ function showClipContextMenu(ev, clip) {
   ev.preventDefault();
   ev.stopPropagation();
   hideRegionMenu();
+  folderContextTarget = null;
   clipContextTarget = clip;
   cloudContextTarget = null;
   gamePlayContextTarget = null;
@@ -1112,7 +1149,7 @@ function showClipContextMenu(ev, clip) {
   $("clip-menu-export-play").hidden = true;
   $("clip-menu-copy").hidden = false;
   $("clip-menu-copy-shareable").hidden = false;
-  $("clip-menu-remove-group").hidden = true;
+  $("clip-menu-remove-folder").hidden = !clip.group;
   const upload = $("clip-menu-upload");
   upload.hidden = !cloudUploadControlVisible(uploaded);
   upload.textContent = CloudCore.processing(record) ? "Uploaded — processing"
@@ -1120,36 +1157,10 @@ function showClipContextMenu(ev, clip) {
   upload.disabled = busy || (uploaded ? !record.remote_clip_id : !cloudConnected());
   $("clip-menu-rename").hidden = false;
   $("clip-menu-rename-file").hidden = false;
-  $("clip-menu-add-to-group").hidden = Boolean(clip.group || clip.source_group);
+  $("clip-menu-move-folder").hidden = false;
   const favorite = $("clip-menu-favorite");
   favorite.hidden = false;
   favorite.textContent = clip.favorite ? "Remove from favorites" : "Add to favorites";
-  $("clip-menu-delete").hidden = false;
-  presentClipContextMenu(ev);
-}
-
-function showGroupClipContextMenu(ev, clip) {
-  ev.preventDefault();
-  ev.stopPropagation();
-  hideRegionMenu();
-  clipContextTarget = clip;
-  cloudContextTarget = null;
-  gamePlayContextTarget = null;
-  for (const id of [
-    "clip-menu-select",
-    "clip-menu-play",
-    "clip-menu-open-cloud-page",
-    "clip-menu-copy-cloud-link",
-    "clip-menu-export-play",
-    "clip-menu-upload",
-    "clip-menu-rename",
-    "clip-menu-rename-file",
-    "clip-menu-copy",
-    "clip-menu-copy-shareable",
-    "clip-menu-add-to-group",
-  ]) $(id).hidden = true;
-  $("clip-menu-favorite").hidden = true;
-  $("clip-menu-remove-group").hidden = false;
   $("clip-menu-delete").hidden = false;
   presentClipContextMenu(ev);
 }
@@ -1158,6 +1169,7 @@ function showCloudClipContextMenu(ev, entry) {
   ev.preventDefault();
   ev.stopPropagation();
   hideRegionMenu();
+  folderContextTarget = null;
   clipContextTarget = null;
   cloudContextTarget = entry;
   gamePlayContextTarget = null;
@@ -1171,12 +1183,12 @@ function showCloudClipContextMenu(ev, entry) {
   $("clip-menu-export-play").hidden = true;
   $("clip-menu-copy").hidden = true;
   $("clip-menu-copy-shareable").hidden = true;
-  $("clip-menu-remove-group").hidden = true;
+  $("clip-menu-remove-folder").hidden = true;
   $("clip-menu-upload").hidden = true;
   $("clip-menu-rename").hidden = true;
   $("clip-menu-rename-file").hidden = true;
   $("clip-menu-favorite").hidden = true;
-  $("clip-menu-add-to-group").hidden = true;
+  $("clip-menu-move-folder").hidden = true;
   $("clip-menu-delete").hidden = true;
   presentClipContextMenu(ev);
 }
@@ -1185,6 +1197,7 @@ function showGamePlayContextMenu(ev, play) {
   ev.preventDefault();
   ev.stopPropagation();
   hideRegionMenu();
+  folderContextTarget = null;
   clipContextTarget = currentClip;
   cloudContextTarget = null;
   gamePlayContextTarget = play;
@@ -1198,12 +1211,12 @@ function showGamePlayContextMenu(ev, play) {
   exportPlay.textContent = "Export play as clip";
   $("clip-menu-copy").hidden = true;
   $("clip-menu-copy-shareable").hidden = true;
-  $("clip-menu-remove-group").hidden = true;
+  $("clip-menu-remove-folder").hidden = true;
   $("clip-menu-upload").hidden = true;
   $("clip-menu-rename").hidden = true;
   $("clip-menu-rename-file").hidden = true;
   $("clip-menu-favorite").hidden = true;
-  $("clip-menu-add-to-group").hidden = true;
+  $("clip-menu-move-folder").hidden = true;
   $("clip-menu-delete").hidden = true;
   presentClipContextMenu(ev);
 }
@@ -1212,6 +1225,7 @@ function showGamePlayContextMenu(ev, play) {
 // moves focus into it when it was opened from the keyboard.
 function presentClipContextMenu(ev) {
   const menu = $("clip-context-menu");
+  for (const item of menu.querySelectorAll("[data-folder-item]")) item.hidden = !folderContextTarget;
   clipContextReturnFocus = clipContextKeyboardOrigin ? document.activeElement : null;
   menu.hidden = false;
   syncContextMenuSeparators(menu);
@@ -1272,6 +1286,7 @@ function hideClipContextMenu() {
   clipContextTarget = null;
   cloudContextTarget = null;
   gamePlayContextTarget = null;
+  folderContextTarget = null;
 }
 
 function clipContextRecord() {

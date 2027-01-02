@@ -8,10 +8,6 @@ pub(crate) struct ClipMetadata {
     pub(crate) kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) group: Option<ClipGroup>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) source_group: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) source_group_fingerprint: Option<String>,
 }
 
 pub(crate) const AUDIO_PREVIEW_CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -310,8 +306,6 @@ mod tests {
                     title: Some("First title".to_string()),
                     kind: Some("replay".to_string()),
                     group: None,
-                    source_group: None,
-                    source_group_fingerprint: None,
                 },
             )
             .unwrap();
@@ -321,8 +315,6 @@ mod tests {
                     title: Some("Second title".to_string()),
                     kind: Some("session".to_string()),
                     group: None,
-                    source_group: None,
-                    source_group_fingerprint: None,
                 },
             )
             .unwrap();
@@ -332,34 +324,21 @@ mod tests {
             assert_eq!(metadata.kind.as_deref(), Some("session"));
         }
         #[test]
-        fn clip_metadata_round_trips_group_membership() {
-            let dir = TestDir::new("clipline-library", "group-metadata");
-            let clip = dir.path().join("clip.mp4");
+        fn exports_saved_with_an_owning_group_load_as_ordinary_clips() {
+            let dir = TestDir::new("clipline-library", "old-compilation-metadata");
+            let clip = dir.path().join("Highlights compilation.mp4");
             touch_mp4(&clip);
-
-            write_clip_metadata(
-                &clip,
-                &ClipMetadata {
-                    title: Some("Grouped clip".to_string()),
-                    kind: Some("trim".to_string()),
-                    group: Some(ClipGroup {
-                        name: "Highlights".to_string(),
-                        order: 2,
-                    }),
-                    source_group: Some("Highlights".to_string()),
-                    source_group_fingerprint: Some("fingerprint".to_string()),
-                },
+            std::fs::write(
+                clip_metadata_path(&clip),
+                br#"{"title":"Highlights compilation","kind":"compilation","source_group":"Highlights","source_group_fingerprint":"old"}"#,
             )
             .unwrap();
 
-            let metadata = read_clip_metadata(&clip).unwrap();
-            assert_eq!(metadata.group.as_ref().map(|group| group.name.as_str()), Some("Highlights"));
-            assert_eq!(metadata.group.map(|group| group.order), Some(2));
-            assert_eq!(metadata.source_group.as_deref(), Some("Highlights"));
-            assert_eq!(
-                metadata.source_group_fingerprint.as_deref(),
-                Some("fingerprint")
-            );
+            let scan = list_clips_from_dir(dir.path().to_path_buf()).unwrap();
+            assert_eq!(scan.clips.len(), 1);
+            assert_eq!(scan.clips[0].title.as_deref(), Some("Highlights compilation"));
+            assert_eq!(scan.clips[0].kind, "compilation");
+            assert!(scan.clips[0].group.is_none() && scan.folders.is_empty());
         }
         #[test]
         fn security_scan_local_junction_root_accepts_canonical_clip_paths() {

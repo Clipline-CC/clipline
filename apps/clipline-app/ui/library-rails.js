@@ -1,4 +1,4 @@
-// Library: unified review side rail (group, events, intervals) and generic metadata panel.
+// Library: unified review side rail (events, intervals) and generic metadata panel.
 var activeGameEventIndex = -1;
 var selectedGameEventIndex = -1;
 var selectedGameEventTime = null;
@@ -12,7 +12,6 @@ var selectedGamePlayEnd = null;
 var gamePlayRows = [];
 
 function eventRailPolicy(clip) {
-  if (activeGroupName) return { enabled: true, group: true, title: "group clips" };
   if (!clip || !gameReviewEnabledForClip(clip)) return { enabled: false };
   const presentation = pluginPresentationForClip(clip);
   if (presentation && presentation.event_rail) return presentation.event_rail;
@@ -23,7 +22,6 @@ function eventRailPolicy(clip) {
 }
 
 function playRailPolicy(clip) {
-  if (activeGroupName) return { enabled: false };
   if (!clip || !gameReviewEnabledForClip(clip)) return { enabled: false };
   const presentation = pluginPresentationForClip(clip);
   if (presentation && presentation.play_rail) return presentation.play_rail;
@@ -40,7 +38,6 @@ function playRailPolicy(clip) {
 }
 
 function metadataPanelPolicy(clip) {
-  if (activeGroupName) return { enabled: false };
   if (!clip || !gameReviewEnabledForClip(clip)) return { enabled: false };
   const presentation = pluginPresentationForClip(clip);
   if (presentation && presentation.metadata_panel) return presentation.metadata_panel;
@@ -120,170 +117,6 @@ function selectedGamePlayIndexForTime(currentTime, options = {}) {
   return -1;
 }
 
-function syncGroupClipRail() {
-  const activePath = currentClip && currentClip.path;
-  const next = gameEventRows.findIndex((row) => activePath
-    && PlayerCore.sameClipPath(row.dataset.groupClipPath, activePath));
-  if (next === activeGameEventIndex) return;
-  activeGameEventIndex = next;
-  gameEventRows.forEach((row, index) => {
-    const active = index === next;
-    row.classList.toggle("active", Boolean(active));
-    row.setAttribute("aria-current", active ? "true" : "false");
-    if (active) row.scrollIntoView({ block: "nearest", inline: "nearest" });
-  });
-}
-
-function clearGroupDragIndicators() {
-  document.querySelectorAll(".group-clip-row.drag-before, .group-clip-row.drag-after")
-    .forEach((row) => row.classList.remove("drag-before", "drag-after"));
-}
-
-var groupRailPosterQueue = new WeakMap();
-var groupRailPosterWork = [];
-var groupRailPosterActive = 0;
-var groupRailPosterGeneration = 0;
-
-function pumpGroupRailPosters() {
-  while (groupRailPosterActive < POSTER_WORK_LIMIT && groupRailPosterWork.length) {
-    const { path, thumb, generation } = groupRailPosterWork.shift();
-    if (generation !== groupRailPosterGeneration || !thumb.isConnected) continue;
-    groupRailPosterActive += 1;
-    loadCardPoster(path, thumb).finally(() => {
-      groupRailPosterActive -= 1;
-      pumpGroupRailPosters();
-    });
-  }
-}
-
-function enqueueGroupRailPoster(thumb) {
-  const request = groupRailPosterQueue.get(thumb);
-  if (!request) return;
-  groupRailPosterQueue.delete(thumb);
-  groupRailPosterWork.push(request);
-  pumpGroupRailPosters();
-}
-
-var groupRailPosterObserver =
-  typeof IntersectionObserver === "function"
-    ? new IntersectionObserver((entries, observer) => {
-        for (const { target, isIntersecting } of entries) {
-          if (!isIntersecting) continue;
-          observer.unobserve(target);
-          enqueueGroupRailPoster(target);
-        }
-      }, { rootMargin: "400px 0px" })
-    : null;
-
-function observeGroupRailPoster(path, thumb) {
-  groupRailPosterQueue.set(thumb, { path, thumb, generation: groupRailPosterGeneration });
-  if (groupRailPosterObserver) groupRailPosterObserver.observe(thumb);
-  else Promise.resolve().then(() => enqueueGroupRailPoster(thumb));
-}
-
-function resetGroupRailPosters() {
-  groupRailPosterObserver?.disconnect();
-  groupRailPosterGeneration += 1;
-  groupRailPosterQueue = new WeakMap();
-  groupRailPosterWork = [];
-}
-
-function renderGroupClipRail() {
-  resetGroupRailPosters();
-  const group = activeGroup();
-  if (!group) return;
-  activeGameEventIndex = -1;
-  const rail = $("review-side-rail");
-  const toggle = $("review-side-rail-toggle");
-  const list = $("review-side-rail-list");
-  rail.dataset.railMode = "group";
-  rail.classList.add("group-clip-rail");
-  rail.classList.remove("game-play-rail");
-  if (toggle) toggle.hidden = false;
-  $("review-side-rail-title").textContent = group.name;
-  $("review-side-rail-summary").textContent = `${group.members.length} clip${group.members.length === 1 ? "" : "s"} · drag to reorder`;
-  list.replaceChildren();
-  gameEventRows = [];
-  gamePlayRows = [];
-  group.members.forEach((clip, index) => {
-    const item = document.createElement("li");
-    item.className = "group-clip-row";
-    item.draggable = true;
-    item.dataset.groupClipPath = clip.path;
-
-    const open = document.createElement("button");
-    open.type = "button";
-    open.className = "group-clip-open";
-    open.dataset.groupClipPath = clip.path;
-    const poster = document.createElement("span");
-    poster.className = "group-clip-poster";
-    poster.style.cssText = thumbGradient(clip);
-    observeGroupRailPoster(clip.path, poster);
-    const body = document.createElement("span");
-    body.className = "group-clip-body";
-    const title = document.createElement("strong");
-    title.textContent = clipDisplayTitle(clip) || clip.name;
-    const duration = Number(clip.duration_s ?? clip.markers?.duration_s);
-    const meta = document.createElement("span");
-    meta.textContent = [
-      `${index + 1}`.padStart(2, "0"),
-      Number.isFinite(duration) ? fmtDur(duration) : "",
-      fmtMegabytes(clip.size_mb),
-    ].filter(Boolean).join(" · ");
-    body.append(title, meta);
-    open.append(poster, body);
-    open.title = "Click to play · Alt+Up/Down to reorder";
-    open.addEventListener("click", () => openGroupMember(clip));
-    open.addEventListener("keydown", (event) => {
-      if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
-      event.stopPropagation();
-      const direction = event.key === "ArrowUp" ? "up" : "down";
-      if ((direction === "up" && index === 0)
-          || (direction === "down" && index === group.members.length - 1)) return;
-      event.preventDefault();
-      moveGroupClip(clip, direction);
-    });
-    gameEventRows.push(open);
-    item.appendChild(open);
-    item.addEventListener("dragstart", (event) => {
-      groupDragSourcePath = clip.path;
-      item.classList.add("dragging");
-      if (event.dataTransfer) {
-        event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("text/plain", "clipline-group-member");
-      }
-    });
-    item.addEventListener("dragover", (event) => {
-      if (!groupDragSourcePath) return;
-      event.preventDefault();
-      clearGroupDragIndicators();
-      const sourceIndex = group.members.findIndex((member) =>
-        PlayerCore.sameClipPath(member.path, groupDragSourcePath));
-      if (sourceIndex === index) return;
-      item.classList.add(index < sourceIndex ? "drag-before" : "drag-after");
-      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-    });
-    item.addEventListener("drop", (event) => {
-      event.preventDefault();
-      const sourcePath = groupDragSourcePath;
-      clearGroupDragIndicators();
-      groupDragSourcePath = "";
-      dropGroupClip(sourcePath, clip.path);
-    });
-    item.addEventListener("dragend", () => {
-      groupDragSourcePath = "";
-      item.classList.remove("dragging");
-      clearGroupDragIndicators();
-    });
-    item.addEventListener("contextmenu", (event) => showGroupClipContextMenu(event, clip));
-    list.appendChild(item);
-  });
-  rail.hidden = false;
-  syncReviewSideRailLayout();
-  setGameEventRailCollapsed(gameEventRailCollapsed);
-  syncGroupClipRail();
-}
-
 function renderReviewSideRail(clip = currentClip) {
   const rail = $("review-side-rail");
   const toggle = $("review-side-rail-toggle");
@@ -303,9 +136,7 @@ function renderReviewSideRail(clip = currentClip) {
   const duration = clip && Number.isFinite(clip.duration_s)
     ? clip.duration_s
     : (clip && clip.markers && Number.isFinite(clip.markers.duration_s) ? clip.markers.duration_s : 0);
-  const group = typeof activeGroup === "function" ? activeGroup() : null;
   const railModel = PlayerCore.resolveReviewRail(clip, {
-    activeGroup: group,
     reviewEnabled,
     reviewSettings,
     presentation,
@@ -318,12 +149,6 @@ function renderReviewSideRail(clip = currentClip) {
       : undefined,
   });
 
-  if (railModel.mode === "group") {
-    renderGroupClipRail();
-    return;
-  }
-
-  rail.classList.remove("group-clip-rail");
   if (railModel.mode === "none" || !railModel.items.length) {
     rail.dataset.railMode = "none";
     rail.hidden = true;
@@ -516,9 +341,7 @@ function setGameEventRailCollapsed(collapsed) {
   rail.classList.toggle("is-collapsed", Boolean(collapsible && gameEventRailCollapsed));
   syncReviewSideRailLayout();
   if (toggle) {
-    const policy = eventRailPolicy(currentClip);
-    const subject = policy && policy.group ? policy.title : "match events";
-    const label = `${gameEventRailCollapsed ? "Expand" : "Collapse"} ${subject}`;
+    const label = `${gameEventRailCollapsed ? "Expand" : "Collapse"} match events`;
     toggle.title = label;
     toggle.setAttribute("aria-label", label);
     toggle.setAttribute("aria-expanded", gameEventRailCollapsed ? "false" : "true");
@@ -531,7 +354,6 @@ function setGameEventRailCollapsed(collapsed) {
 function syncGameEventRail(currentTime = video.currentTime || 0, options = {}) {
   const rail = $("review-side-rail");
   if (!rail || rail.hidden || rail.classList.contains("is-collapsed")
-      || rail.classList.contains("group-clip-rail")
       || (rail.dataset && rail.dataset.railMode && rail.dataset.railMode !== "events")) return;
   if (!gameEventRows.length) return;
   const markers = cachedMatchEventMarkers();
@@ -644,7 +466,6 @@ function renderGameMetadataPanel(clip = currentClip) {
   const metadataPanel = metadataPanelPolicy(clip);
   const groups = PlayerCore.resolveMetadataGroups(clip, presentation, {
     reviewEnabled: gameReviewEnabledForClip(clip),
-    groupMode: Boolean(activeGroupName),
     data_dragon: presentation && presentation.data_dragon,
     proxyUrl: typeof reviewProxyUrlForClip === "function"
       ? reviewProxyUrlForClip(clip)

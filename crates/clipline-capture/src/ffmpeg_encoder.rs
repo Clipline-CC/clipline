@@ -26,7 +26,7 @@ use crate::probe::{Codec, EncoderBackend};
 use crate::traits::{EncodeError, EncodedPacket, Encoder, Frame, FrameData};
 
 pub mod args;
-pub use args::{backend_rate_control, backend_rate_control_for};
+pub use args::{backend_average_rate_control, backend_rate_control, backend_rate_control_for};
 mod reader;
 
 #[cfg(test)]

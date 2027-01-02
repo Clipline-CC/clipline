@@ -5,7 +5,6 @@ async function exportRangeAsClip(startS, endS, {
   button = null,
   title = "",
   includeMarkers = true,
-  group = "",
   sourceClip = currentClip,
 } = {}) {
   if (!sourceClip || button?.disabled) return;
@@ -29,7 +28,6 @@ async function exportRangeAsClip(startS, endS, {
     };
     if (combo) request.comboTiles = await combo.tiles();
     if (title) request.title = title;
-    if (group) request.group = group;
     const exported = await invoke("export_clip", request);
     const exportedClip = {
       path: exported.path,
@@ -43,21 +41,10 @@ async function exportRangeAsClip(startS, endS, {
       markers: exported.markers || null,
       plugin_summary: exported.plugin_summary || null,
       game: sourceClip.game || null,
-      group: exported.group || null,
     };
-    if (exportedClip.group) forgetGroupCompilations(exportedClip.group.name);
-    else invalidateLocalClipsRefresh();
+    invalidateLocalClipsRefresh();
     clipsCache = [exportedClip, ...clipsCache.filter((clip) => !PlayerCore.sameClipPath(clip.path, exportedClip.path))];
-    if (workIsCurrent()) {
-      if (exportedClip.group) {
-        setDeckStatus(PlayerCore.exportSuccessText(exported.duration_s, exportedClip.group.name), {
-          transient: true,
-        });
-        setDeckStatusAction("Open group", () => openGroupView(exportedClip.group.name));
-      } else {
-        showExportResult(exportedClip);
-      }
-    }
+    if (workIsCurrent()) showExportResult(exportedClip);
     if (isForegroundWorkCurrent(lifecycleWork)) {
       renderClips();
       await refreshStorage(lifecycleWork);
@@ -278,39 +265,12 @@ async function applyDeletion(removedPaths) {
     audioSelectionSaveErrors.delete(key);
   }
   const wasCurrent = currentClip && removed.has(GalleryWindowCore.clipPathKey(currentClip.path));
-  const groupBefore = activeGroup();
-  for (const clip of clipsCache) {
-    if (clip.group && removed.has(GalleryWindowCore.clipPathKey(clip.path))) {
-      forgetGroupCompilations(clip.group.name);
-    }
-  }
-  let replacement = null;
-  if (wasCurrent && groupBefore) {
-    const index = groupBefore.members.findIndex((clip) =>
-      PlayerCore.sameClipPath(clip.path, currentClip.path));
-    const survives = (clip) => !removed.has(GalleryWindowCore.clipPathKey(clip.path));
-    replacement = groupBefore.members.slice(index + 1).find(survives)
-      || groupBefore.members.slice(0, index).reverse().find(survives)
-      || null;
-  }
   invalidateLocalClipsRefresh();
   clipsCache = clipsCache.filter(
     (clip) => !removed.has(GalleryWindowCore.clipPathKey(clip.path)),
   );
-  if (wasCurrent && replacement) {
-    activeGroupName = groupBefore.name;
-    openGroupMember(replacement);
-  } else if (wasCurrent) closeReview();
-  else {
-    renderClips();
-    if (groupBefore) {
-      renderReviewSideRail();
-      if (groupBefore.members.some((clip) => removed.has(GalleryWindowCore.clipPathKey(clip.path)))) {
-        syncGroupReviewHeader();
-        preloadNextGroupMember();
-      }
-    }
-  }
+  if (wasCurrent) closeReview();
+  else renderClips();
   await refreshStorage();
 }
 
