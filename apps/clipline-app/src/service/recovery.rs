@@ -14,12 +14,18 @@ pub(super) fn alert(events: &Sender<Event>, status: &str, detail: &str) {
 pub(super) struct Attempt {
     resizes: u32,
     timeouts: u8,
+    /// The user stopped full recording while the recorder restarted.
+    user_stopped: bool,
     excluded: Option<EncoderCandidate>,
 }
 
 impl Attempt {
     pub(super) fn recovering(self) -> bool {
         self.timeouts > 0
+    }
+
+    pub(super) fn user_stopped(self) -> bool {
+        self.user_stopped
     }
 
     pub(super) fn first(self) -> bool {
@@ -86,6 +92,7 @@ pub(super) fn record_until_stopped(
         if let (Err(error), true, None) = (&ended, attempt.recovering(), &opts.active_game) {
             let _ = events.send(Event::EncoderTimeout { title: "Recording stopped", message: error.clone() });
         }
+        attempt.user_stopped = false;
         let resume_full = match ended? {
             RunEnd::Stopped => return Ok(()),
             RunEnd::StartupResize { full_session } => {
@@ -108,7 +115,12 @@ pub(super) fn record_until_stopped(
                             return Ok(());
                         }
                         Ok(Cmd::StartFullSession) => full_session = true,
-                        Ok(Cmd::StopFullSession) => full_session = false,
+                        // These never leave the recorder that made them.
+                        Ok(Cmd::StartMatchRecording | Cmd::StopMatchRecording) => {}
+                        Ok(Cmd::StopFullSession) => {
+                            full_session = false;
+                            attempt.user_stopped = true;
+                        }
                         Ok(Cmd::Save | Cmd::Bookmark { .. }) => warn_user(
                             events,
                             "Could not save while the video encoder was restarting.".into(),
@@ -287,6 +299,7 @@ mod tests {
                     });
                 }
                 assert_eq!(opts.recording_mode, RecordingMode::ReplaysOnly);
+                assert!(attempt.user_stopped(), "a match must not bring it back");
                 Ok(RunEnd::Stopped)
             },
         )

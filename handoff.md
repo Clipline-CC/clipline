@@ -31,6 +31,15 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - All three installation checks passed. A separate public download matched all ten GitHub SHA-256 digests, and `verify-release-update.ps1` validated each installer against its manifest and the embedded public key.
 - Standalone is 463 MB with bzip2. It bundles WebView2 159.0.4402.78, due for review January 31, 2027. Playback wasn't checked again, because that runtime is the same as in 1.1.13.
 
+## Checkpoint (2027-01-02) Plugins can record full matches
+
+- A plugin with `"match_recording": true` can offer **Full matches**. `start_match` and `end_match` then start and finish a full recording in the running recorder, while the replay buffer keeps running in menus. Spec: `docs/superpowers/specs/2027-01-02-plugin-match-recording-design.md`.
+- `service/match_recording.rs` decides when to start and stop. A match never stops or splits a recording the user started. Stop holds for the running match only.
+- In settings it's still `full_session`. `options_for` turns that into `record_matches` for these plugins, so they never get a recording that includes the menus.
+- The permission needs approval, also when an installed plugin adds it. Replays only stays the default.
+- Checked with the real CS2 plugin, a stand-in `cs2.exe` window and hand-made GSI posts: warmup to `gameover`, Stop during a match, a manual recording across a match, and closing the game mid-match. Not checked in a real CS2 match.
+- CS2 stays limited to replays until `clipline-plugin-cs2` declares it. That plugin counts warmup as part of the match and ends it at `gameover`.
+
 ## Checkpoint (2027-01-02) Faster release workflow
 
 - Nightly and Stable share `_build-release.yml` (#653). A `validate` job checks the tag, version and WebView2 review first. Then the regular, standalone and Electron apps build side by side, each on its own clean GitHub runner. Review all three `clipline-<channel>-unsigned-*` artifacts and the notes before signing.

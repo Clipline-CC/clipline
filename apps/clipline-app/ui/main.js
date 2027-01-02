@@ -113,6 +113,7 @@ listen("image-cache-updated", () => {
 
 listen("error", (e) => { setError(e.payload); });
 listen("encoder-timeout", (e) => showEncoderTimeout(e.payload));
+listen("match-recording-problem", (e) => showMatchRecordingProblem(e.payload));
 
 listen("mic-test", (e) => {
   if (!micTestRunning) return;

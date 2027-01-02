@@ -252,6 +252,18 @@ impl PluginIngressHandle {
         true
     }
 
+    pub(super) fn has_data(&self) -> bool {
+        let guard = self.queue();
+        guard.next_seq > 1 || !guard.watermarks.is_empty()
+    }
+
+    fn queue(&self) -> std::sync::MutexGuard<'_, IngressQueue> {
+        self.shared
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[cfg(test)]
     pub(crate) fn dropped_count(&self) -> u64 {
         self.shared
@@ -474,6 +486,7 @@ pub(super) fn run_plugin_driver_loop(
     let worker = WorkerThread::spawn(config, Arc::clone(&shared));
     let mut degraded = worker.is_none();
     let mut worker_can_step = worker.is_some();
+    let mut state_read = false;
     let mut deferred_prune_s = None;
     let mut shutdown_deadline = None;
 
@@ -533,6 +546,10 @@ pub(super) fn run_plugin_driver_loop(
                                 }
                                 _ => {}
                             }
+                        }
+                        // After the boundaries of the same step.
+                        if !std::mem::replace(&mut state_read, true) {
+                            let _ = boundary_tx.send(PollerMsg::StateRead);
                         }
                         let now_recording_s = t0.elapsed().as_secs_f64().max(obs.obs_recording_s);
                         log.apply_ops(

@@ -289,7 +289,6 @@ pub(crate) struct PluginSessionController {
     detection_generation: u64,
     ingress: PluginIngressHandle,
     boundary_rx: Receiver<PollerMsg>,
-    #[cfg(test)]
     status: Arc<Mutex<PluginStatusSnapshot>>,
     driver_thread: Option<JoinHandle<()>>,
     gsi_host: Option<Cs2GsiHost>,
@@ -469,7 +468,6 @@ impl PluginSessionController {
             detection_generation,
             ingress,
             boundary_rx,
-            #[cfg(test)]
             status,
             driver_thread: Some(driver_thread),
             gsi_host,
@@ -483,7 +481,6 @@ impl PluginSessionController {
         self.ingress.clone()
     }
 
-    #[cfg(test)]
     pub(crate) fn status(&self) -> PluginStatusSnapshot {
         self.status
             .lock()
@@ -495,6 +492,18 @@ impl PluginSessionController {
     /// by the plugin (e.g. `StartMatch`/`EndMatch`).
     pub(crate) fn drain_boundaries(&self) -> Vec<PollerMsg> {
         drain_bounded(&self.boundary_rx, MAX_POLLER_DRAIN_PER_TICK)
+    }
+
+    /// Why the plugin can't report matches, if it has stopped for good.
+    pub(crate) fn failure(&self) -> Option<String> {
+        let status = self.status();
+        matches!(status.state, PluginRuntimeState::Unavailable | PluginRuntimeState::BreakerTripped)
+            .then(|| status.diagnostic.unwrap_or_else(|| "Its plugin stopped working.".into()))
+    }
+
+    /// Whether the game has sent anything, or its log could be read.
+    pub(crate) fn has_data(&self) -> bool {
+        self.ingress.has_data()
     }
 
     /// Update the active recorder run's offset relative to the stable

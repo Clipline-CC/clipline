@@ -31,7 +31,7 @@ function renderGamePluginModeControl(plugin, settings) {
   control.setAttribute("aria-label", `${plugin.name} recording mode`);
   [
     ["replays_only", "Replays only"],
-    ["full_session", "Full session"],
+    ["full_session", plugin.match_recording ? "Full matches" : "Full session"],
   ].forEach(([value, label]) => {
     const option = document.createElement("label");
     const input = document.createElement("input");

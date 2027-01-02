@@ -16,7 +16,7 @@ my-cs2-tracker/
 
 ## Volunteer quickstart manifest (`clipline-plugin.json`)
 
-Choose a distinct plugin `id`. Clipline reserves `cs2`, `league_of_legends`, `valorant`, and `osu`. For `"telemetry_source": "cs2_gsi"`, set `"game_key": "cs2"` and include `"cs2.exe"` in `executable_names`. Clipline adds the CS2 Setup tab and clamps CS2 plugins to replay recording. Local plugins can declare non-privileged `config.*` controls and HTTPS help links.
+Choose a distinct plugin `id`. Clipline reserves `cs2`, `league_of_legends`, `valorant`, and `osu`. For `"telemetry_source": "cs2_gsi"`, set `"game_key": "cs2"` and include `"cs2.exe"` in `executable_names`. Clipline adds the CS2 Setup tab and limits CS2 plugins to replays unless they declare `match_recording`. Local plugins can declare non-privileged `config.*` controls and HTTPS help links.
 
 ```json clipline-plugin.json
 {
@@ -66,6 +66,18 @@ Choose a distinct plugin `id`. Clipline reserves `cs2`, `league_of_legends`, `va
   }
 }
 ```
+
+### Recording full matches
+
+Set `"match_recording": true` if your plugin emits `start_match` and `end_match` reliably. The user can then pick **Full matches** for the game. Clipline starts a full recording at each `start_match` and finishes it at `end_match`. In menus, only the replay buffer runs.
+
+- Replays only stays the default, and users approve this permission separately.
+- Recording stops at `end_match`, so send it after the result screen if that belongs in the video.
+- A `start_match` during a match ends one recording and begins another. Don't repeat it as a heartbeat.
+- If Clipline can start in the middle of a match, send `start_match` as soon as your data shows one.
+- Recordings the user starts by hand are never stopped or split.
+
+CS2 plugins without this field stay limited to replays. Clipline versions that predate it ignore it.
 
 Set the optional `min_clipline_version` to the first Clipline release that supports the features your plugin needs. Use strict `MAJOR.MINOR.PATCH` with no prefix, prerelease, or build suffix. Clipline checks the requirement during loading and GitHub staging. Builds that predate this check ignore unknown manifest fields.
 

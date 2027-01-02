@@ -93,6 +93,8 @@ function devTelemetryDetails(snapshot) {
   return spec.setup_hint ? `${details}, setup ${JSON.stringify(spec.setup_hint)}` : details;
 }
 
+const MATCH_RECORDING_PERMISSION = "Can start and stop full recordings of your matches while this game is set to Full matches";
+
 function devPermissionChangeItems(diff, prefix = "") {
   const items = [];
   if (Array.isArray(diff.added_executables) && diff.added_executables.length) {
@@ -107,6 +109,7 @@ function devPermissionChangeItems(diff, prefix = "") {
   if (Array.isArray(diff.recording_mode_changed) && diff.recording_mode_changed.length === 2) {
     items.push(`${prefix}Recording mode changed: ${diff.recording_mode_changed[0]} -> ${diff.recording_mode_changed[1]}`);
   }
+  if (diff.match_recording_added && !diff.is_initial_grant) items.push(prefix + MATCH_RECORDING_PERMISSION);
   return items;
 }
 
@@ -138,6 +141,7 @@ function renderDevPluginApprovalPanel(state = devPluginState) {
       items.push(`Folder: ${snap.canonical_folder_path || ""}`);
       items.push(`Telemetry source: ${devTelemetryDetails(snap)}`);
       items.push(`Recording mode: ${snap.recording_mode || "replays_only"}`);
+      if (snap.match_recording) items.push(MATCH_RECORDING_PERMISSION);
     } else if (diff.identity_or_folder_changed) {
       items.push(`Plugin identity or folder changed (${snap.producer_id || "unknown"})`);
     }
@@ -268,6 +272,7 @@ function githubApprovalItems(approval) {
     `Remote image origins: ${listOrNone(snap.remote_image_origins)}`,
     `Recording mode: ${snap.recording_mode || "replays_only"}`,
   ];
+  if (snap.match_recording) items.push(MATCH_RECORDING_PERMISSION);
   if (approval.is_update || (approval.is_reapproval && !diff.is_initial_grant)) {
     items.push(...devPermissionChangeItems(diff, "New since your last approval — "));
   }

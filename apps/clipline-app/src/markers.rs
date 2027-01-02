@@ -30,6 +30,9 @@ pub enum PollerMsg {
     Telemetry { t_s: f64, ops: Vec<PluginLogOp> },
     MatchStarted,
     MatchEnded,
+    /// A plugin has read the game's state for the first time, after any
+    /// boundary from the same data.
+    StateRead,
     Heartbeat,
 }
 
