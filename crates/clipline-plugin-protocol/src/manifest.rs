@@ -14,7 +14,7 @@ use crate::urls::{
 
 mod telemetry;
 pub use telemetry::{
-    is_plugin_hosted_event_source, CanonicalLogFileTail, CanonicalLoopbackHttpPush,
+    is_plugin_hosted_event_source, CanonicalLogFileTail, CanonicalLoopbackHttpPush, LogLineFormat,
     CanonicalTelemetry, HttpPushAuthMode, KnownLogLocation, LogLocationRoot, TelemetryManifestSpec,
 };
 
@@ -390,6 +390,13 @@ mod tests {
                 "line_prefixes",
                 serde_json::json!((0..17).map(|i| i.to_string()).collect::<Vec<_>>()),
             ),
+            ("state_prefixes", serde_json::json!(["LogChat: "])),
+            ("state_prefixes", serde_json::json!(["LogMatch: ", "LogMatch: "])),
+            (
+                "state_prefixes",
+                serde_json::json!((0..9).map(|i| format!("LogMatch: {i}")).collect::<Vec<_>>()),
+            ),
+            ("line_format", serde_json::json!("regex")),
             ("backscan_bytes", serde_json::json!(65537)),
             (
                 "known_locations",
@@ -400,6 +407,29 @@ mod tests {
             spec[key] = value;
             assert!(parse_manifest(&typed_manifest(spec)).is_err(), "{key}");
         }
+    }
+
+    #[test]
+    fn reading_further_back_in_a_log_is_part_of_the_permission() {
+        let canonical = |extra: serde_json::Value| {
+            let mut spec = serde_json::json!({
+                "type": "log_file_tail", "known_locations": [], "line_prefixes": ["LogMatch: "],
+            });
+            spec.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            parse_manifest(&typed_manifest(spec)).unwrap().telemetry().unwrap()
+        };
+        let plain = canonical(serde_json::json!({}));
+        // Approvals saved before these fields existed stay valid.
+        let saved = serde_json::to_value(&plain).unwrap();
+        assert!(saved.get("state_prefixes").is_none() && saved.get("line_format").is_none());
+        assert_eq!(serde_json::from_value::<CanonicalTelemetry>(saved).unwrap(), plain);
+
+        let more = canonical(serde_json::json!({
+            "line_format": "unreal", "state_prefixes": ["LogMatch: state "],
+        }));
+        assert_ne!(more, plain);
+        let summary = more.canonical_summary();
+        assert!(summary.contains("Unreal timestamps") && summary.contains("LogMatch: state "), "{summary}");
     }
 
     #[test]
