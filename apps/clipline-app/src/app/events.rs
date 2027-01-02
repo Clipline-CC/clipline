@@ -242,7 +242,10 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
                 }
             }
             let _ = match &event {
-                Event::MediaRootResolved { .. } | Event::FootageDiscarded | Event::Restarting => Ok(()),
+                Event::MediaRootResolved { .. }
+                | Event::FootageDiscarded
+                | Event::Restarting
+                | Event::StoppedMatchOver => Ok(()),
                 Event::Status { .. } => handle.emit("status", &event),
                 Event::Saved { .. } => handle.emit("saved", &event),
                 Event::StorageQuotaFull { .. } => handle.emit("storage-quota-full", &event),

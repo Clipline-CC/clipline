@@ -44,7 +44,7 @@ A missing worker, a tripped breaker or three minutes without any data never star
 ### 5. Permission
 
 - Manifest: `"match_recording": true`. Older Clipline versions ignore it, so CS2 stays at replays only there. Other games should set `min_clipline_version`.
-- It's part of the permission snapshot. Adding it to an approved plugin asks again. The approval card says: "Can start and stop full recordings of your matches".
+- It's part of the permission snapshot. Adding it to an approved plugin asks again. The approval card says: "Can start and stop full recordings of your matches while this game is set to Full matches".
 - The user still picks **Full matches** for the game. Replays only stays the default for external plugins.
 - A plugin can only affect its own game while that game is open.
 

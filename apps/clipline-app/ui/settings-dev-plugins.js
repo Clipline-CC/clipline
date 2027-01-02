@@ -93,7 +93,7 @@ function devTelemetryDetails(snapshot) {
   return spec.setup_hint ? `${details}, setup ${JSON.stringify(spec.setup_hint)}` : details;
 }
 
-const MATCH_RECORDING_PERMISSION = "Can start and stop full recordings of your matches, if you choose Full matches for this game";
+const MATCH_RECORDING_PERMISSION = "Can start and stop full recordings of your matches while this game is set to Full matches";
 
 function devPermissionChangeItems(diff, prefix = "") {
   const items = [];

@@ -178,6 +178,8 @@ pub enum Event {
     },
     /// Saved-media tree changed outside a normal save (auto-delete).
     LibraryChanged,
+    /// The match whose recording the user stopped is over.
+    StoppedMatchOver,
     /// Full recordings can't follow the matches.
     MatchRecordingProblem {
         title: &'static str,
@@ -754,6 +756,9 @@ fn run(
 
         if plugin_has_read_state {
             matches.plugin_has_read_state();
+        }
+        if matches.take_release() {
+            let _ = events.send(Event::StoppedMatchOver);
         }
 
         if let Some(recorder) = &mut combo {

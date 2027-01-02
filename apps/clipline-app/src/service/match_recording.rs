@@ -17,6 +17,8 @@ pub(super) struct MatchRecording {
     /// The user stopped the recording of this match. Before the plugin has
     /// reported any match, it's about the first one that turns up.
     declined: bool,
+    /// What the user stopped is over, and the app doesn't know yet.
+    released: bool,
     /// The running full recording was started by a match.
     owns_recording: bool,
     stop: bool,
@@ -31,6 +33,7 @@ impl MatchRecording {
             enabled: opts.record_matches,
             in_match: false,
             declined: opts.match_declined,
+            released: false,
             owns_recording: false,
             stop: false,
             start: false,
@@ -47,20 +50,35 @@ impl MatchRecording {
 
     pub(super) fn match_started(&mut self) {
         // Another match replaced the one the user stopped.
-        self.declined &= !std::mem::replace(&mut self.in_match, true);
+        if std::mem::replace(&mut self.in_match, true) {
+            self.release();
+        }
         self.stop |= self.owns_recording;
         self.start = self.enabled && !self.declined;
     }
 
     pub(super) fn match_ended(&mut self) {
-        (self.in_match, self.declined, self.start) = (false, false, false);
+        (self.in_match, self.start) = (false, false);
+        self.release();
         self.stop |= self.owns_recording;
     }
 
     /// The plugin has read the game's state by now. If it hasn't reported a
     /// match, the one the user stopped is over.
     pub(super) fn plugin_has_read_state(&mut self) {
-        self.declined &= self.in_match;
+        if !self.in_match {
+            self.release();
+        }
+    }
+
+    fn release(&mut self) {
+        self.released |= std::mem::take(&mut self.declined);
+    }
+
+    /// True once after the match that the user stopped is over. The app has to
+    /// know: it tells the next recorder what not to record.
+    pub(super) fn take_release(&mut self) -> bool {
+        std::mem::take(&mut self.released) && self.enabled
     }
 
     /// What the recorder has to do next. Call after everything the plugin
@@ -76,7 +94,8 @@ impl MatchRecording {
     /// The user stopped full recording.
     pub(super) fn user_stopped(&mut self) {
         (self.owns_recording, self.start) = (false, false);
-        self.declined = self.in_match;
+        // Stopping a recording of the menu says nothing about the next match.
+        (self.declined, self.released) = (self.in_match, !self.in_match);
     }
 
     /// Call when a full recording has started or stopped.
@@ -213,16 +232,20 @@ mod tests {
         game.0.user_stopped();
         game.restart_recorder();
         assert_eq!(game.after(&[]), NOTHING);
+        assert!(!game.0.take_release(), "the match is still running");
         assert_eq!(game.after(&[START]), ["start"], "another match");
+        assert!(game.0.take_release() && !game.0.take_release());
 
         // Pressed while the recorder was restarting.
         game.restart_recorder();
         game.0.user_stopped();
         assert_eq!(game.after(&[]), NOTHING);
 
-        // Stopping a recording of the menu says nothing about the next match.
+        // And one of the menu.
         assert_eq!(game.after(&[END]), NOTHING);
+        assert!(game.0.take_release());
         game.0.user_stopped();
+        assert!(game.0.take_release());
         assert_eq!(game.after(&[START]), ["start"]);
     }
 
