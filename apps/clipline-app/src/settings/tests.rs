@@ -3381,7 +3381,10 @@ fn built_in_valorant_keeps_the_choice_made_for_a_custom_one() {
         Some((true, GameRecordingMode::ReplaysOnly)),
         "a rule for the window title counts too"
     );
+    by_title["window_title"] = "Valor".into();
+    assert!(adopted(serde_json::json!([by_title.clone()]), none.clone()).is_some());
     by_title["window_title"] = "Ant".into();
+    by_title["name"] = "Antichamber".into();
     assert_eq!(adopted(serde_json::json!([by_title]), none.clone()), None, "another game");
     assert_eq!(
         adopted(serde_json::json!([rule(false, "full_session")]), none.clone()),
