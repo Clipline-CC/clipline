@@ -591,6 +591,9 @@ pub(super) fn run_plugin_driver_loop(
                     Err((err, breaker_tripped)) => {
                         degraded = true;
                         worker_can_step = !breaker_tripped;
+                        // Later lines don't say where the game stands. Only the
+                        // plugin itself can, with a boundary.
+                        state_read |= obs.event_json.starts_with(STATE_EVENT);
                         report_worker_failure(
                             &status_slot,
                             status_callback.as_ref(),

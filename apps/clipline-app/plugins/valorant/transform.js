@@ -38,9 +38,10 @@ const KINDS = [
 ];
 
 // Between matches. Markers keep counting, so that their ids stay unique.
-function betweenMatches(markers) {
+function betweenMatches(markers, in_match = false) {
   return {
-    in_match: false,
+    // Null until the log has told.
+    in_match,
     markers,
     has_rounds: true,
     // Counted from 1. Round ends carry the real number, so after a restart of
@@ -177,10 +178,8 @@ function catchUp(state, lines) {
     const entry = parseLine(line);
     if (!entry) continue;
     if (entry.category === "GameFlowStateManager") {
-      const was_in_match = state.in_match;
+      // A menu state in between also forgets an earlier match's rounds.
       state = readState(state, entry.message);
-      // The last round end can be from an earlier match.
-      if (state.in_match && !was_in_match) Object.assign(state, { round: 1, round_live: false });
     } else if (entry.category === "MapLoadModel") {
       readMap(state, entry.message);
     } else if (entry.category === "PlayerController") {
@@ -196,7 +195,7 @@ function catchUp(state, lines) {
 function createPlugin() {
   return {
     init() {
-      return betweenMatches(0);
+      return betweenMatches(0, null);
     },
 
     step(previous, event, meta) {
@@ -205,7 +204,8 @@ function createPlugin() {
       const shown = { in_match: state.in_match, map: state.map, agent: state.agent };
       // Tells the host about a changed state, in the order it happened.
       const sync = () => {
-        if (shown.in_match && !state.in_match) outputs.push({ op: "end_match" });
+        // Also the first time it turns out that no match is running.
+        if (shown.in_match !== false && state.in_match === false) outputs.push({ op: "end_match" });
         const started = state.in_match && !shown.in_match;
         if (started) outputs.push({ op: "start_match" }, ...KINDS);
         if (state.in_match && (started || shown.map !== state.map || shown.agent !== state.agent)) {

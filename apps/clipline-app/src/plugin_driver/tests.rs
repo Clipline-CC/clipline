@@ -837,6 +837,13 @@ fn a_failed_step_is_repeated_only_for_the_state_a_plugin_starts_from() {
         assert_eq!(data.is_some_and(|data| data.markers.len() == 1), expected, "{event}");
         assert_eq!(controller.state_lost(), hanging_workers == 2);
         assert!(controller.failure().is_none(), "it goes on with the next event");
+
+        controller.drain_boundaries();
+        assert!(controller.ingress().accept_observation(7, Instant::now(), 0, false, "{}".into()));
+        let end_s = session_clock.t0.elapsed().as_secs_f64();
+        controller.request_save_flush(0.0, end_s, Duration::from_secs(5), false).rx.recv_timeout(Duration::from_secs(6)).unwrap();
+        let knows = controller.drain_boundaries().iter().any(|msg| matches!(msg, PollerMsg::StateRead));
+        assert_eq!(knows, !event.contains("state_lines"), "an ordinary line says nothing about the state");
         controller.shutdown();
     }
 }

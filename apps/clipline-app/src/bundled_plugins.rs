@@ -179,7 +179,7 @@ mod tests {
             (3.0, &flow("TransitionToInGame")),
             (4.0, &loaded("Triad", "Bomb")),
         ]);
-        assert!(played.matches.is_empty());
+        assert_eq!(played.matches, ["end"], "it says once that no match is running");
         let played = played.lines(&[
             (5.0, &flow("InGame")),
             // Back into the same match.
@@ -190,7 +190,9 @@ mod tests {
             (901.0, &flow("MainMenu")),
             (950.0, &flow("InGame")),
         ]);
-        assert_eq!(played.matches, ["start", "end", "start"]);
+        assert_eq!(played.matches, ["end", "start", "end", "start"]);
+        // Nothing decisive yet.
+        assert!(Valorant::new().lines(&[(1.0, &round_end(2)), (2.0, &flow("TransitionToInGame"))]).matches.is_empty());
     }
 
     #[test]
@@ -216,12 +218,10 @@ mod tests {
         let mut menu = Valorant::new();
         let state = [round_end(12), loaded("Duality", "Bomb"), flow("MainMenu")].map(|entry| logged(&entry));
         menu.step(json!({ "lines": [], "state_lines": state }), 1.0);
-        assert!(menu.matches.is_empty());
+        assert_eq!(menu.matches, ["end"]);
 
         // That round is from the match before.
-        let mut joined = Valorant::new();
-        let state = [round_end(12), loaded("Triad", "Bomb"), flow("InGame")].map(|entry| logged(&entry));
-        joined.step(json!({ "lines": [], "state_lines": state }), 1.0);
+        let joined = joining(&[flow("InGame"), round_end(12), flow("MainMenu"), loaded("Triad", "Bomb"), flow("InGame")]);
         assert_eq!(labels(&joined.lines(&[(30.0, LIVE)]).data()), [(30.0, "Round 1")]);
     }
 
@@ -316,13 +316,15 @@ mod tests {
         // Reconnecting to it.
         let reconnecting = [&into_match[..], &[flow("TransitionToInGame")]].concat();
         assert_eq!(joining(&reconnecting).matches, ["start"]);
+        let back = joining(&[&reconnecting[..], &[flow("InGame")]].concat());
+        assert_eq!(labels(&back.lines(&[(30.0, LIVE)]).data()), [(30.0, "Round 5")]);
 
         // On the way into the next one.
         for after in [
             vec![flow("TransitionToMainMenu")],
             vec![flow("TransitionToMainMenu"), flow("MainMenu"), flow("Pregame"), flow("TransitionToInGame")],
         ] {
-            assert!(joining(&[&into_match[..], &after].concat()).matches.is_empty(), "{after:?}");
+            assert!(joining(&[&into_match[..], &after].concat()).matches.ends_with(&["end"]), "{after:?}");
         }
     }
 }
