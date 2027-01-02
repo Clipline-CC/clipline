@@ -108,6 +108,8 @@ pub(super) fn record_until_stopped(
                             return Ok(());
                         }
                         Ok(Cmd::StartFullSession) => full_session = true,
+                        // These never leave the recorder that made them.
+                        Ok(Cmd::StartMatchRecording | Cmd::StopMatchRecording) => {}
                         Ok(Cmd::StopFullSession) => full_session = false,
                         Ok(Cmd::Save | Cmd::Bookmark { .. }) => warn_user(
                             events,

@@ -2913,6 +2913,7 @@ fn dev_plugin_settings_load_leniently_preserve_on_save_and_invalidate_approval_o
         executable_names: vec!["cs2.exe".into()],
         remote_image_origins: vec![],
         recording_mode: GameRecordingMode::ReplaysOnly,
+            match_recording: false,
     };
     let mut backend = AppSettings::default();
     backend.games.dev_plugin = DeveloperPluginSettings {
@@ -2987,6 +2988,7 @@ fn installed_github_record(
             executable_names: vec!["cs2.exe".into()],
             remote_image_origins: vec![],
             recording_mode: GameRecordingMode::ReplaysOnly,
+            match_recording: false,
         }),
     }
 }

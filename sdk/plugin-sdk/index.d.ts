@@ -482,6 +482,11 @@ export type WorkerPluginManifest = {
   summary: string;
   default_enabled?: boolean;
   recording_mode: ManifestRecordingMode;
+  /**
+   * Lets `start_match` and `end_match` start and stop full recordings when the
+   * user picks Full matches for the game. Needs the user's approval.
+   */
+  match_recording?: boolean;
   executable_names: string[];
   /** Relative path to the synchronous JS bundle (e.g. `"transform.js"`). */
   entry: string;

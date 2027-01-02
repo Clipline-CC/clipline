@@ -118,6 +118,15 @@ fn cs2_live_snapshot(token: &str, round: u32, kills: u32, deaths: u32, round_pha
     .to_string()
 }
 
+fn wait_for_match(controller: &PluginSessionController, in_match: bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while controller.in_match() != in_match {
+        assert!(Instant::now() < deadline, "in_match never became {in_match}");
+        controller.drain_boundaries();
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn minimal_mp4_bytes() -> Vec<u8> {
     // Minimal ftyp box so clip files are non-empty regular files.
     b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41".to_vec()
@@ -172,6 +181,8 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
 
     let end_s = t0.elapsed().as_secs_f64() + 1.0;
     let flush = controller.request_save_flush(0.0, end_s, Duration::from_secs(5), false);
+    wait_for_match(&controller, true);
+    assert!(controller.has_data() && controller.has_stepped() && controller.failure().is_none());
 
     let dir = TestDir::new("clipline-plugin-driver", "e2e-gsi-save");
     let media = dir.path().join("media");
@@ -248,6 +259,11 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
         "CS2 uses round_start markers instead of interval bars, got {:?}",
         v1.intervals
     );
+
+    // Back in the menu, CS2 sends posts without a map.
+    let menu = serde_json::json!({ "auth": { "token": token.as_str() }, "provider": {} });
+    assert_eq!(post_gsi(port, &menu.to_string()), 200);
+    wait_for_match(&controller, false);
 
     controller.shutdown();
     host.stop();

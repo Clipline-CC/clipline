@@ -293,7 +293,8 @@ impl RuntimeState {
         if inner.settings_restart_pending || !Self::recorder_available(inner) {
             return Err("the previous recorder is still shutting down".into());
         }
-        let full_session = options.recording_mode == service::RecordingMode::FullSession;
+        let full_session = options.recording_mode == service::RecordingMode::FullSession
+            || options.record_matches;
         let service::SpawnedRecorder {
             commands,
             events,
@@ -601,6 +602,13 @@ impl RuntimeState {
                 capture_backend,
                 combo,
             } => {
+                // A recording that starts after the user stopped one belongs to
+                // the next match.
+                if *full_session
+                    && inner.last_recorder_status.as_ref().is_some_and(|last| !last.full_session)
+                {
+                    inner.session_declined = false;
+                }
                 inner.last_recorder_status = Some(RecorderDiagnosticStatus {
                     recording: *recording,
                     waiting_for_game: *waiting_for_game,
@@ -771,6 +779,12 @@ impl RuntimeState {
             };
             opts.recording_mode = game.recording_mode.into();
             if let Some(plugin_id) = game.identity.plugin_id() {
+                // The plugin tells matches from menus, so "full" means each match.
+                opts.record_matches = opts.recording_mode == service::RecordingMode::FullSession
+                    && crate::game_plugins::reports_matches(plugin_id);
+                if opts.record_matches {
+                    opts.recording_mode = service::RecordingMode::ReplaysOnly;
+                }
                 if let Some(plugin_cfg) = settings.games.plugins.get(plugin_id) {
                     opts.plugin_settings_json =
                         crate::settings::games::serialize_plugin_config_json(&plugin_cfg.config);
@@ -798,6 +812,7 @@ impl RuntimeState {
         } else if inner.session_declined {
             // The game can ask for full sessions by itself.
             options.recording_mode = service::RecordingMode::ReplaysOnly;
+            options.match_declined = true;
         }
         options.detection_generation = inner.recording_generation.wrapping_add(1).max(1);
         options.cs2_gsi_host = Some(inner.plugins.cs2_gsi_host.clone());
@@ -1534,6 +1549,25 @@ mod tests {
         RuntimeState::forget_failed_starts(&mut state.0.lock().unwrap());
         start_again(&state);
         assert_eq!(retry_mode(), service::RecordingMode::FullSession);
+    }
+
+    #[test]
+    fn stopping_one_match_does_not_hold_for_the_next() {
+        let state = recording_a_game();
+        let generation = state.0.lock().unwrap().recording_generation;
+        let status = |full_session| Event::Status {
+            recording: true, waiting_for_game: false, segments: 1, buffered_s: 0.0, buffered_mb: 0.0,
+            full_session, encoder: String::new(), capture_backend: String::new(), combo: None,
+        };
+        let declined = || state.0.lock().unwrap().session_declined;
+        assert!(state.observe_runtime_event(generation, &status(true)));
+        RuntimeState::prepare_manual_session_stop(&mut state.0.lock().unwrap()).unwrap();
+        // Sent before the recorder got to the stop.
+        assert!(state.observe_runtime_event(generation, &status(true)));
+        assert!(state.observe_runtime_event(generation, &status(false)));
+        assert!(declined(), "a restart must not bring this match back");
+        assert!(state.observe_runtime_event(generation, &status(true)));
+        assert!(!declined(), "the next match has started");
     }
 
     #[test]

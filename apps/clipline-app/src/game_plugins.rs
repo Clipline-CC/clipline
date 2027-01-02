@@ -56,6 +56,8 @@ pub struct GamePluginInfo {
     /// The profile cannot record full sessions (e.g. its window persists through
     /// menus); Settings offers no Full session choice.
     pub replays_only: bool,
+    /// Full recordings cover single matches, as reported by the plugin.
+    pub match_recording: bool,
     pub default_review: GamePluginReviewSettings,
     pub event_markers: bool,
     /// True for Developer Mode local folders loaded from disk (never for
@@ -83,6 +85,9 @@ pub struct GameProfileManifest {
     /// Saved `full_session` settings are clamped to replays-only for this profile.
     #[serde(default)]
     pub replays_only: bool,
+    /// Full recordings follow the matches the plugin reports.
+    #[serde(default)]
+    pub match_recording: bool,
     /// True for unreviewed local Developer Mode plugins loaded from disk.
     #[serde(default)]
     pub unreviewed_local: bool,
@@ -328,6 +333,7 @@ impl GamePlugin {
             default_enabled: default_settings.enabled,
             default_recording_mode: default_settings.recording_mode,
             replays_only: self.manifest.replays_only,
+            match_recording: self.manifest.match_recording,
             default_review: default_settings.review,
             event_markers: self
                 .manifest
@@ -557,19 +563,24 @@ fn worker_manifest_to_profile_manifest(
 
     // Host-enforced defaults for local plugins:
     // - Always default to disabled (ignoring manifest `default_enabled: true`).
-    // - Always clamp CS2 / `cs2_gsi` plugins to `ReplaysOnly`.
+    // - CS2 / `cs2_gsi` plugins record replays only, unless they report
+    //   matches: a full session would include the menus.
+    // - Full matches are the user's choice, never a local plugin's default.
     let default_enabled = if is_local {
         false
     } else {
         manifest.default_enabled
     };
     let touches_cs2 = telemetry.is_cs2_gsi() || manifest.claims_cs2_executable();
-    let default_recording_mode: GameRecordingMode = if is_local && touches_cs2 {
+    let default_recording_mode: GameRecordingMode = if is_local
+        && (touches_cs2 || manifest.match_recording)
+    {
         GameRecordingMode::ReplaysOnly
     } else {
         manifest.recording_mode.into()
     };
-    let replays_only = default_recording_mode == GameRecordingMode::ReplaysOnly || touches_cs2;
+    let replays_only = !manifest.match_recording
+        && (default_recording_mode == GameRecordingMode::ReplaysOnly || touches_cs2);
 
     // Validate the manifest's own presentation strictly under its host-assigned
     // trust and capabilities BEFORE injecting host-owned CS2 Setup UI.
@@ -601,6 +612,7 @@ fn worker_manifest_to_profile_manifest(
         default_enabled,
         default_recording_mode,
         replays_only,
+        match_recording: manifest.match_recording,
         unreviewed_local: is_local,
         icon: icon_data_url.map(|data| GameProfileIcon::DataUrl { data }),
         window_match: WindowMatchRule {
@@ -998,6 +1010,14 @@ pub fn display_name_for_game_id(game_id: GameId) -> &'static str {
         GameId::Cs2 => "Counter-Strike 2",
         GameId::Osu => "osu!",
     }
+}
+
+/// Whether full recordings of this game follow the matches its plugin reports.
+pub fn reports_matches(profile_id: &str) -> bool {
+    registry()
+        .profiles()
+        .iter()
+        .any(|profile| profile.id() == profile_id && profile.manifest.match_recording)
 }
 
 pub fn has_event_source(profile_id: Option<&str>) -> bool {

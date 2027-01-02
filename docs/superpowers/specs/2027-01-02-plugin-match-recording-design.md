@@ -30,16 +30,16 @@ An earlier draft moved plugin ownership out of the recorder. That isn't needed, 
 A full recording is started either by the plugin or by the user.
 
 - A plugin never stops or splits a recording the user started.
-- Pressing Record during a match recording makes it the user's. It then runs until they stop it.
-- Pressing Stop ends a match recording. The next one starts with the next `start_match`, unless the recorder was restarted in between: `session_declined` already keeps a stopped session from coming back.
+- A recording the user starts in a menu runs on through the next matches until they stop it.
+- Pressing Stop ends a match recording, and holds for that match, also if the recorder restarts. The next match is recorded again.
 
 ### 3. Restarts
 
-After an encoder stall or a resize, the recorder starts again on the same plugin session. The plugin won't repeat `start_match`, so the session remembers that a match is running, and the new recorder continues in a new file.
+After an encoder stall or a resize, the recorder starts again on the same plugin session. The plugin won't repeat `start_match`, so the session remembers that a match is running, and the new recorder continues in a new file. If the match ended in between, it doesn't.
 
 ### 4. When a plugin can't tell
 
-A missing worker, a tripped breaker or three minutes without any data never starts a full recording. The replay buffer keeps running, and Clipline says once that matches aren't being recorded and why. A plugin that fails during a match leaves the recording running until the game closes.
+A missing worker, a tripped breaker or three minutes without any data never starts a full recording. The replay buffer keeps running, and Clipline says once that matches aren't being recorded and why. A plugin that fails during a match leaves the recording running until the game closes, and Clipline says so.
 
 ### 5. Permission
 

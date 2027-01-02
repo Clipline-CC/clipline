@@ -252,6 +252,22 @@ impl PluginIngressHandle {
         true
     }
 
+    pub(super) fn has_data(&self) -> bool {
+        let guard = self.queue();
+        guard.next_seq > 1 || !guard.watermarks.is_empty()
+    }
+
+    pub(super) fn has_stepped(&self) -> bool {
+        self.queue().last_processed_seq > 0
+    }
+
+    fn queue(&self) -> std::sync::MutexGuard<'_, IngressQueue> {
+        self.shared
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[cfg(test)]
     pub(crate) fn dropped_count(&self) -> u64 {
         self.shared

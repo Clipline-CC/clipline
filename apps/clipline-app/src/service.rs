@@ -2,6 +2,7 @@
 //! pipeline is a synchronous pull loop on its own thread) talking to the
 //! shell over channels. No shell-specific types in here.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -50,6 +51,8 @@ const FULL_SESSION_QUOTA_RESERVE_BYTES: u64 = 64 * 1024 * 1024;
 const REPLAY_CACHE_RUN_PREFIX: &str = clipline_storage::REPLAY_CACHE_RUN_PREFIX;
 const REPLAY_CACHE_OWNER_FILE: &str = clipline_storage::REPLAY_CACHE_OWNER_FILE;
 const AMBIGUOUS_REPLAY_CACHE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+#[path = "service/match_recording.rs"]
+mod match_recording;
 #[path = "service/media_root.rs"]
 mod media_root;
 #[path = "service/capture.rs"]
@@ -72,6 +75,7 @@ mod tests;
 
 use self::capture::*;
 use self::encoders::*;
+use self::match_recording::MatchRecording;
 use self::replay::*;
 use self::session::*;
 
@@ -96,6 +100,9 @@ pub enum Cmd {
     Bookmark { pressed_at: Instant },
     StartFullSession,
     StopFullSession,
+    /// From the recorder itself, when a plugin reports a match.
+    StartMatchRecording,
+    StopMatchRecording,
     Stop { announce: bool },
 }
 
@@ -212,6 +219,10 @@ pub struct ServiceOptions {
     /// before stopping recording. Off by default.
     pub auto_delete_when_over_quota: bool,
     pub recording_mode: RecordingMode,
+    /// Start and finish full recordings with the matches the plugin reports.
+    pub record_matches: bool,
+    /// The user stopped the recording of the match that is running.
+    pub match_declined: bool,
     pub fps: u32,
     pub rate_control: clipline_capture::RateControl,
     pub video_encoder: VideoEncoder,
@@ -258,6 +269,8 @@ impl Default for ServiceOptions {
             disk_quota_bytes: Some(DEFAULT_DISK_QUOTA_BYTES),
             auto_delete_when_over_quota: false,
             recording_mode: RecordingMode::ReplaysOnly,
+            record_matches: false,
+            match_declined: false,
             fps: 60,
             rate_control: clipline_capture::RateControl::Variable {
                 quality: crate::settings::VideoQuality::Balanced.vbr_quality(),
@@ -593,6 +606,10 @@ fn run(
     );
 
     let mut setup_commands = attempt.setup_commands(cmd_rx, events);
+    let mut matches = MatchRecording::new(
+        &opts,
+        plugin_controller.is_some_and(|controller| controller.in_match()),
+    );
     let timed_out = loop {
         let mut resized_to = None;
         let step = rec.step_with_frame(|frame| {
@@ -659,6 +676,8 @@ fn run(
                 )
             })
             .unwrap_or_default();
+        // Read first: a boundary from that step is in the channel by then.
+        let plugin_has_stepped = plugin_controller.is_some_and(|controller| controller.has_stepped());
         if let Some(controller) = plugin_controller {
             drained_msgs.extend(controller.drain_boundaries());
         }
@@ -712,16 +731,22 @@ fn run(
                         recorder.update(None);
                     }
                     player_summary.match_started();
-                    session.match_started(local_session_label(true));
+                    session.match_started(local_session_label(plugin_controller.is_none()));
+                    matches.match_started(&mut setup_commands);
                 }
                 PollerMsg::MatchEnded => {
                     refresh_combo = true;
                     league_queue = None;
                     player_summary.match_ended();
                     session.match_ended();
+                    matches.match_ended(&mut setup_commands);
                 }
                 PollerMsg::Heartbeat => {}
             }
+        }
+
+        if let Some(controller) = plugin_controller {
+            matches.settle(plugin_has_stepped && !controller.in_match(), &mut setup_commands);
         }
 
         if let Some(recorder) = &mut combo {
@@ -781,6 +806,10 @@ fn run(
                     send_stopped(events);
                     return Ok(RunEnd::Stopped);
                 }
+            }
+            let game = opts.active_game.as_ref().map_or("Game", |game| game.name.as_str());
+            if let Some(problem) = matches.problem(plugin_controller, game) {
+                warn_user(events, problem);
             }
             if full_session.is_none() {
                 if let Some((oldest_media_s, _)) =
@@ -905,7 +934,11 @@ fn run(
                         .map(|start_s| (t_s - start_s).max(0.0));
                     let _ = events.send(Event::BookmarkAdded { t_s, session_t_s });
                 }
-                Ok(Cmd::StartFullSession) => {
+                Ok(cmd @ (Cmd::StartFullSession | Cmd::StartMatchRecording)) => {
+                    let by_match = matches!(cmd, Cmd::StartMatchRecording);
+                    if !by_match {
+                        matches.set_owns_recording(false);
+                    }
                     if full_session.is_none() {
                         if let Some(event) = storage_quota_full_event(
                             events,
@@ -939,6 +972,7 @@ fn run(
                             opts.active_game.as_ref(),
                             events,
                         );
+                        matches.set_owns_recording(by_match && full_session.is_some());
                         if let Some(recording_dir) = full_session
                             .as_ref()
                             .and_then(|recording| recording.final_path.parent())
@@ -959,7 +993,11 @@ fn run(
                         combo.as_ref().map(|c| c.status),
                     );
                 }
-                Ok(Cmd::StopFullSession) => {
+                Ok(cmd @ (Cmd::StopFullSession | Cmd::StopMatchRecording)) => {
+                    matches.set_owns_recording(false);
+                    if let (Cmd::StopFullSession, Some(controller)) = (&cmd, plugin_controller) {
+                        controller.forget_match();
+                    }
                     if let Some(status) = finish_full_session_recording(
                         &mut rec,
                         &mut full_session,
@@ -1037,14 +1075,15 @@ fn run(
                 width,
                 height,
             );
-            let full_session_running = full_session.is_some();
+            let full_session_running = full_session.is_some() && !matches.owns_recording();
             discard_full_session_recording(&mut rec, &mut full_session, &clips_dir, events);
             return Ok(RunEnd::StartupResize {
                 full_session: full_session_running,
             });
         }
     };
-    let resume_full = full_session.is_some();
+    // A new recorder continues a match by itself.
+    let resume_full = full_session.is_some() && !matches.owns_recording();
     if let Some(err) = shutdown_recorder(
         &mut rec,
         &mut full_session,
