@@ -12,6 +12,14 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2027-01-02) Nightly 1.1.14 published
+
+- [Nightly 1.1.14](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 08:08 UTC. It fixes folder exports that failed on trims with an empty audio track (#652) and updates zbus and zvariant (#651). Stable remains at 1.1.2.
+- At publication, `nightly-v1.1.14` and `nightly` both pointed to `66ae88363a0d9db8cb0b5f21a1ff15829e6b84dd` (#654).
+- [Run 53268144491](https://github.com/Clipline-CC/clipline/actions/runs/53268144491) was the first release with the parallel build workflow (#653). It passed on its first attempt, with signing approved under Dain's Nightly request, and took 21 minutes instead of 41 for 1.1.13. Builds took 12.5 minutes side by side, and packing and signing took 5.
+- All three installation checks passed. A separate public download matched all ten GitHub SHA-256 digests, and `verify-release-update.ps1` validated each installer against its manifest and the embedded public key.
+- Standalone is 463 MB with bzip2. It bundles WebView2 159.0.4402.78, due for review January 31, 2027. Playback wasn't checked again, because that runtime is the same as in 1.1.13.
+
 ## Checkpoint (2027-01-02) Faster release workflow
 
 - Nightly and Stable share `_build-release.yml` (#653). A `validate` job checks the tag, version and WebView2 review first. Then the regular, standalone and Electron apps build side by side, each on its own clean GitHub runner. Review all three `clipline-<channel>-unsigned-*` artifacts and the notes before signing.
