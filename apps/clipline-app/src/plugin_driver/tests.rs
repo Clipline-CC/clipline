@@ -182,7 +182,7 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
     let end_s = t0.elapsed().as_secs_f64() + 1.0;
     let flush = controller.request_save_flush(0.0, end_s, Duration::from_secs(5), false);
     wait_for_boundary(&controller, PollerMsg::MatchStarted);
-    assert!(controller.has_data() && controller.has_read_state() && controller.failure().is_none());
+    assert!(controller.has_data() && controller.failure().is_none());
 
     let dir = TestDir::new("clipline-plugin-driver", "e2e-gsi-save");
     let media = dir.path().join("media");
@@ -795,7 +795,7 @@ function createPlugin() {
     }
     assert!(seen_breaker.load(Ordering::SeqCst));
     assert_eq!(controller.status().state, PluginRuntimeState::BreakerTripped);
-    assert!(!controller.has_read_state(), "a failed step says nothing about the game");
+    assert!(controller.drain_boundaries().is_empty(), "a failed step says nothing about the game");
 
     controller.shutdown();
 }

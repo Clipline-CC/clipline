@@ -64,8 +64,8 @@ impl MatchRecording {
         self.stop |= self.owns_recording;
     }
 
-    /// The plugin has read the game's state by now. If it hasn't reported a
-    /// match, the one the user stopped is over.
+    /// The plugin has read the game's state for the first time. If it hasn't
+    /// reported a match before this, the one the user stopped is over.
     pub(super) fn plugin_has_read_state(&mut self) {
         if !*self.in_match.get_or_insert(false) {
             self.release();
@@ -271,14 +271,17 @@ mod tests {
         let mut game = Game::new(true, false);
         game.0.user_stopped();
         assert!(!game.0.take_release());
-        assert_eq!(game.after(&[START]), NOTHING, "it was running all along");
+        game.0.match_started();
+        game.0.plugin_has_read_state();
+        assert_eq!(game.after(&[]), NOTHING, "it was running all along");
         assert_eq!(game.after(&[END, START]), ["start"]);
 
         let mut game = Game::new(true, false);
         game.0.user_stopped();
         game.0.plugin_has_read_state();
-        assert!(game.0.take_release(), "it was the menu");
+        // Nothing else has looked at it before the next match is reported.
         assert_eq!(game.after(&[START]), ["start"]);
+        assert!(game.0.take_release(), "it was the menu");
     }
 
     #[test]

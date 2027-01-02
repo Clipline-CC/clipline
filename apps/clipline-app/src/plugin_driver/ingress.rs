@@ -63,8 +63,6 @@ pub(super) struct IngressQueue {
     pub(super) run_offset_s: f64,
     next_seq: u64,
     last_processed_seq: u64,
-    /// The plugin has processed at least one observation without an error.
-    has_read_state: bool,
     in_flight: Option<(u64, f64)>,
     pub(super) queue: VecDeque<StampedObservation>,
     overflow_dropped: bool,
@@ -91,7 +89,6 @@ impl IngressQueue {
             run_offset_s: 0.0,
             next_seq: 1,
             last_processed_seq: 0,
-            has_read_state: false,
             in_flight: None,
             queue: VecDeque::with_capacity(MAX_PLUGIN_INGRESS_QUEUE),
             overflow_dropped: false,
@@ -139,8 +136,7 @@ impl IngressQueue {
         }
     }
 
-    fn finish_step(&mut self, seq: u64, succeeded: bool) {
-        self.has_read_state |= succeeded;
+    fn finish_step(&mut self, seq: u64) {
         self.last_processed_seq = seq;
         self.in_flight = None;
         self.coalesce_watermarks(0, seq);
@@ -259,10 +255,6 @@ impl PluginIngressHandle {
     pub(super) fn has_data(&self) -> bool {
         let guard = self.queue();
         guard.next_seq > 1 || !guard.watermarks.is_empty()
-    }
-
-    pub(super) fn has_read_state(&self) -> bool {
-        self.queue().has_read_state
     }
 
     fn queue(&self) -> std::sync::MutexGuard<'_, IngressQueue> {
@@ -494,6 +486,7 @@ pub(super) fn run_plugin_driver_loop(
     let worker = WorkerThread::spawn(config, Arc::clone(&shared));
     let mut degraded = worker.is_none();
     let mut worker_can_step = worker.is_some();
+    let mut state_read = false;
     let mut deferred_prune_s = None;
     let mut shutdown_deadline = None;
 
@@ -539,7 +532,6 @@ pub(super) fn run_plugin_driver_loop(
                 observation: obs,
                 result,
             }) => {
-                let succeeded = result.is_ok();
                 match result {
                     Ok(outputs) => {
                         let ops: Vec<_> =
@@ -554,6 +546,10 @@ pub(super) fn run_plugin_driver_loop(
                                 }
                                 _ => {}
                             }
+                        }
+                        // After the boundaries of the same step.
+                        if !std::mem::replace(&mut state_read, true) {
+                            let _ = boundary_tx.send(PollerMsg::StateRead);
                         }
                         let now_recording_s = t0.elapsed().as_secs_f64().max(obs.obs_recording_s);
                         log.apply_ops(
@@ -587,7 +583,7 @@ pub(super) fn run_plugin_driver_loop(
                     .0
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .finish_step(obs.seq, succeeded);
+                    .finish_step(obs.seq);
             }
         }
     }

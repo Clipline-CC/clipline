@@ -506,11 +506,6 @@ impl PluginSessionController {
         self.ingress.has_data()
     }
 
-    /// Whether the plugin has successfully read any of the game's data.
-    pub(crate) fn has_read_state(&self) -> bool {
-        self.ingress.has_read_state()
-    }
-
     /// Update the active recorder run's offset relative to the stable
     /// session-wide origin across a `StartupResize` restart. Committed log
     /// timestamps and pending saves from earlier runs remain untouched so

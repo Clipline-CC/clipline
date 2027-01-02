@@ -684,9 +684,6 @@ fn run(
                 )
             })
             .unwrap_or_default();
-        // Read first: a boundary from that step is in the channel by then.
-        let plugin_has_read_state =
-            plugin_controller.is_some_and(|controller| controller.has_read_state());
         if let Some(controller) = plugin_controller {
             drained_msgs.extend(controller.drain_boundaries());
         }
@@ -750,13 +747,11 @@ fn run(
                     session.match_ended();
                     matches.match_ended();
                 }
+                PollerMsg::StateRead => matches.plugin_has_read_state(),
                 PollerMsg::Heartbeat => {}
             }
         }
 
-        if plugin_has_read_state {
-            matches.plugin_has_read_state();
-        }
         if matches.take_release() {
             let _ = events.send(Event::StoppedMatchOver);
         }
