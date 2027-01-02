@@ -3377,10 +3377,12 @@ fn built_in_valorant_keeps_the_choice_made_for_a_custom_one() {
     by_title["process_path"] = serde_json::Value::Null;
     by_title["window_title"] = "Valorant".into();
     assert_eq!(
-        adopted(serde_json::json!([by_title, rule(true, "full_session")]), none.clone()),
+        adopted(serde_json::json!([by_title.clone(), rule(true, "full_session")]), none.clone()),
         Some((true, GameRecordingMode::ReplaysOnly)),
         "a rule for the window title counts too"
     );
+    by_title["window_title"] = "Ant".into();
+    assert_eq!(adopted(serde_json::json!([by_title]), none.clone()), None, "another game");
     assert_eq!(
         adopted(serde_json::json!([rule(false, "full_session")]), none.clone()),
         Some((false, GameRecordingMode::FullSession)),

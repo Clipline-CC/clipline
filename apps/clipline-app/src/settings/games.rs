@@ -756,8 +756,7 @@ impl GameSettings {
                 .peekable();
             if exes.peek().is_none() {
                 // The window title alone decides.
-                let title = game.window_title.trim().to_ascii_lowercase();
-                return !title.is_empty() && "valorant".contains(&title);
+                return game.window_title.trim().eq_ignore_ascii_case("VALORANT");
             }
             exes.any(|exe| exe.eq_ignore_ascii_case("VALORANT-Win64-Shipping.exe"))
         });
