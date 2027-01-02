@@ -26,7 +26,9 @@ Each nightly ships three installer variants built from the same commit:
 - **Standalone** (`Clipline_<ver>_x64-standalone-setup.exe`) — bundles the
   WebView2 Fixed Version runtime inside the install folder, for users who do
   not want the system-wide WebView2 runtime. Nothing WebView2-related is
-  installed system-wide. Adds ~150 MB to the installer.
+  installed system-wide. Nearly all of the installer is this runtime. Nightly
+  packs it with bzip2, which takes about two minutes instead of ten and makes
+  the installer a quarter larger. Stable keeps LZMA.
 
 - **Clipline Electron** (`Clipline_<ver>_x64-electron-setup.exe`) — includes Chromium
   instead of using WebView2. This is a separate download, not a prerequisite for Tauri.
@@ -116,8 +118,10 @@ git push origin "nightly-v$version"
 
 `.github/workflows/nightly.yml` rejects tags whose version does not exactly match Cargo,
 Cargo.lock, and Tauri, tags outside `develop`, and version regressions. It runs workspace tests and
-Clippy and compiles each variant with `CLIPLINE_DEFAULT_UPDATE_CHANNEL=nightly` on a fresh
-GitHub-hosted Windows runner. Review the tag, commit, workflow changes, build results and the
+Clippy. Once the tag is validated, `_build-release.yml` compiles the three variants with
+`CLIPLINE_DEFAULT_UPDATE_CHANNEL=nightly` side by side, each on its own fresh GitHub-hosted
+Windows runner. The Electron job also builds the plugin worker for the two Tauri installers,
+which only need its path to compile. Review the tag, commit, workflow changes, build results and the
 unsigned bundle inputs before approving `release-signing`. That approval covers both Windows
 Authenticode and updater signing for all three installers.
 
@@ -146,8 +150,9 @@ Keep the signer's password argument quoted so an unset password is passed as an 
 
 Nightly and Stable call `_release-notes.yml` in a separate job because GitHub's
 `generate-notes` endpoint requires `contents: write`. That job runs without checkout
-or signing credentials. The read-only build downloads the Markdown artifact by ID
-and copies only `notes.md` into the unsigned inputs. Review that copy before signing.
+or signing credentials. The protected job downloads the Markdown artifact by ID
+and copies only `notes.md` into the unsigned inputs. Review it with the three
+`clipline-<channel>-unsigned-*` artifacts before signing.
 When the API fails or returns blank notes, the job logs a warning and uses the
 channel's fallback text.
 

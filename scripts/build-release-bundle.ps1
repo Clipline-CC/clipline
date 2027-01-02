@@ -13,6 +13,11 @@ $suffix = ''
 if ($Variant -eq 'standalone') {
     $configs += @('--config', 'tauri.standalone.conf.json')
     $suffix = '-standalone'
+    if ($env:RELEASE_CHANNEL -eq 'nightly') {
+        # Nearly 1 GB of runtime takes LZMA over ten minutes. bzip2 needs about
+        # two and makes the installer a quarter larger. Stable keeps LZMA.
+        $configs += @('--config', 'tauri.bzip2.conf.json')
+    }
 }
 $configs += @('--config', 'tauri.signed.conf.json')
 $env:CLIPLINE_BUNDLE_VARIANT = $Variant

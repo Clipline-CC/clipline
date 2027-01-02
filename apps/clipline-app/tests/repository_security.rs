@@ -213,20 +213,26 @@ fn release_builds_cannot_sign_and_publish_requires_a_verified_install() {
     assert!(!benchmark.contains("secrets: inherit"));
     assert!(!workload.contains("secrets.TAURI_SIGNING"));
     assert!(workload.contains("signer generate"));
+    let credentials = ["TAURI_SIGNING_", "release-signing", "id-token", "azure/", "ARTIFACT_SIGNING_"];
+    let build = release_build_workflow();
+    for forbidden in credentials {
+        assert!(!build.contains(forbidden), "release build has {forbidden}");
+    }
+    assert_eq!(build.matches("cargo tauri build --no-bundle").count(), 2);
+    assert_eq!(build.matches("--config tauri.unsigned.conf.json").count(), 2);
+    for input in [
+        "regular.exe", "standalone.exe", "electron-setup.exe", "worker.exe", "ffmpeg", "archive_name",
+    ] {
+        assert!(build.contains(input), "missing unsigned input {input}");
+    }
     for channel in ["nightly", "stable"] {
         let workflow = fs::read_to_string(root.join(format!(".github/workflows/{channel}.yml"))).unwrap();
-        let build = workflow.split_once("\n  sign:").expect("separate signing job").0;
-        for forbidden in ["TAURI_SIGNING_", "release-signing", "id-token", "azure/", "ARTIFACT_SIGNING_"] {
-            assert!(!build.contains(forbidden), "{channel} build has {forbidden}");
+        let before_signing = workflow.split_once("\n  sign:").expect("separate signing job").0;
+        for forbidden in credentials {
+            assert!(!before_signing.contains(forbidden), "{channel} build has {forbidden}");
         }
-        assert_eq!(build.matches("cargo tauri build --no-bundle").count(), 2);
-        for input in [
-            "regular.exe", "standalone.exe", "electron-setup.exe", "notes.md", "worker.exe", "ffmpeg", "archive_name",
-        ] {
-            assert!(build.contains(input), "missing unsigned input {input}");
-        }
-        assert!(workflow.contains("needs: [checks, build, sign]"));
-        assert!(build.contains("tauri.unsigned.conf.json"));
+        assert!(workflow.contains("needs: [validate, checks, notes, build]"));
+        assert!(workflow.contains("needs: [validate, checks, build, sign]"));
         assert!(workflow.contains("uses: ./.github/workflows/_sign-release.yml"));
         let sign = workflow
             .split_once("\n  sign:")
@@ -246,21 +252,43 @@ fn release_builds_cannot_sign_and_publish_requires_a_verified_install() {
     }
 }
 
+fn release_build_workflow() -> String {
+    fs::read_to_string(workspace_root().join(".github/workflows/_build-release.yml"))
+        .expect("read shared release build workflow")
+}
+
 #[test]
-fn only_a_clean_github_build_supplies_authenticode_inputs() {
+fn only_clean_github_builds_supply_authenticode_inputs() {
     let workflows = workspace_root().join(".github/workflows");
+    let build = release_build_workflow();
+    assert_eq!(build.matches("runs-on: ").count(), 3);
+    assert_eq!(build.matches("runs-on: windows-latest").count(), 3);
+    assert!(!build.contains("rust-cache@") && !build.contains("actions/cache@"));
+    for variant in ["regular", "standalone", "electron"] {
+        assert!(build.contains(&format!("jobs.{variant}.outputs.artifact_id")));
+    }
     for channel in ["nightly", "stable"] {
         let workflow = fs::read_to_string(workflows.join(format!("{channel}.yml"))).unwrap();
         let (_, jobs) = workflow.split_once("\n  build:").unwrap();
         let (build, rest) = jobs.split_once("\n  sign:").unwrap();
-        assert!(build.contains("runs-on: windows-latest"));
-        assert!(!build.contains("rust-cache@") && !build.contains("actions/cache@"));
-        assert!(build.contains("steps.unsigned.outputs.artifact-id"));
-        assert!(rest.contains("unsigned_id: ${{ needs.build.outputs.unsigned_id }}"));
+        assert!(build.contains("needs: validate"), "compile only after the tag was checked");
+        assert!(build.contains("uses: ./.github/workflows/_build-release.yml"));
+        assert!(build.contains(&format!("channel: {channel}")));
+        assert!(rest.contains("unsigned_ids: ${{ needs.build.outputs.artifact_ids }}"));
     }
     let sign = fs::read_to_string(workflows.join("_sign-release.yml")).unwrap();
-    assert!(sign.contains("artifact-ids: ${{ inputs.unsigned_id }}"));
+    assert!(sign.contains("artifact-ids: ${{ inputs.unsigned_ids }}"));
     assert!(sign.contains("merge-multiple: true"));
+}
+
+#[test]
+fn only_nightly_standalone_trades_installer_size_for_packaging_speed() {
+    let root = workspace_root();
+    let bundle = fs::read_to_string(root.join("scripts/build-release-bundle.ps1")).unwrap();
+    let (_, standalone) = bundle.split_once("$Variant -eq 'standalone'").unwrap();
+    let (_, nightly) = standalone.split_once("$env:RELEASE_CHANNEL -eq 'nightly'").unwrap();
+    assert!(nightly.contains("tauri.bzip2.conf.json"));
+    assert_eq!(bundle.matches("tauri.bzip2.conf.json").count(), 1);
 }
 
 #[test]
@@ -1015,13 +1043,8 @@ fn nightly_tags_publish_both_verified_updater_variants_transactionally() {
         "cargo test --workspace",
         "cargo clippy --workspace --all-targets -- -D warnings",
         "save-if: false",
-        "scripts\\install-pinned-tauri-cli.ps1",
-        "scripts\\stage-webview2-runtime.ps1",
-        "scripts\\stage-plugin-host.ps1",
-        "scripts\\verify-plugin-host.ps1",
-        "scripts\\stage-ffmpeg-resource.ps1",
-        "cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json",
         "scripts\\prepare-nightly-assets.ps1",
+        "uses: ./.github/workflows/_build-release.yml",
         "uses: ./.github/workflows/_sign-release.yml",
         "nightly-staging-",
         "gh release edit",
@@ -1034,35 +1057,6 @@ fn nightly_tags_publish_both_verified_updater_variants_transactionally() {
         );
     }
 
-    assert!(
-        !workflow.contains("cargo install tauri-cli"),
-        "Nightly must use the verified pinned Tauri CLI binary instead of compiling it"
-    );
-    assert!(
-        !workflow.contains("benchmark-windows-nightly"),
-        "Nightly must own its tooling; benchmark harness scripts are benchmark-only"
-    );
-
-    let regular_build = workflow
-        .find("cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.unsigned.conf.json\n")
-        .expect("regular Tauri build");
-    let ffmpeg_stage = workflow
-        .find("scripts\\stage-ffmpeg-resource.ps1")
-        .expect("standalone FFmpeg stage");
-    let standalone_build = workflow
-        .find("cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json")
-        .expect("standalone Tauri build");
-    assert!(
-        regular_build < ffmpeg_stage && ffmpeg_stage < standalone_build,
-        "stage FFmpeg after saving the regular executable"
-    );
-    let worker_stage = workflow.find("scripts\\stage-plugin-host.ps1").expect("plugin worker stage");
-    let worker_verify = workflow.find("scripts\\verify-plugin-host.ps1").expect("plugin worker verify");
-    assert!(
-        worker_stage < worker_verify && worker_verify < regular_build,
-        "the plugin worker must be staged and verified before either installer is built"
-    );
-
     for field in [
         "archive_name",
         "archive_url",
@@ -1074,6 +1068,49 @@ fn nightly_tags_publish_both_verified_updater_variants_transactionally() {
             "WebView2 release input must pin {field}"
         );
     }
+}
+
+#[test]
+fn release_builds_use_pinned_tools_and_verified_files() {
+    let workflow = release_build_workflow();
+    assert!(
+        !workflow.contains("cargo install tauri-cli"),
+        "releases must use the verified pinned Tauri CLI binary instead of compiling it"
+    );
+    assert!(
+        !workflow.contains("benchmark-windows-nightly"),
+        "releases must own their tooling; benchmark harness scripts are benchmark-only"
+    );
+    let (regular, rest) = workflow.split_once("\n  standalone:\n").expect("standalone job");
+    let (standalone, electron) = rest.split_once("\n  electron:\n").expect("electron job");
+    let in_order = |job: &str, steps: &[&str]| {
+        let mut tail = job;
+        for step in steps {
+            tail = tail.split_once(step).unwrap_or_else(|| panic!("missing or misplaced {step}")).1;
+        }
+    };
+    in_order(regular, &[
+        "scripts\\install-pinned-tauri-cli.ps1",
+        "cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.unsigned.conf.json\n",
+        "unsigned/regular.exe",
+    ]);
+    in_order(standalone, &[
+        "scripts\\install-pinned-tauri-cli.ps1",
+        "scripts\\stage-webview2-runtime.ps1",
+        "scripts\\stage-ffmpeg-resource.ps1",
+        "scripts\\verify-ffmpeg-resource.ps1",
+        "cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json",
+        "unsigned/standalone.exe",
+    ]);
+    // The Tauri jobs compile against an empty worker path, so the only worker
+    // that can be signed is the verified one from this job.
+    in_order(electron, &[
+        "scripts\\stage-plugin-host.ps1",
+        "scripts\\verify-plugin-host.ps1",
+        "build-electron.ps1 -Release",
+        "unsigned/worker.exe",
+    ]);
+    assert_eq!(workflow.matches("unsigned/worker.exe").count(), 1);
 }
 
 #[test]
@@ -1182,19 +1219,21 @@ fn release_notes_write_access_is_separate_from_read_only_builds() {
         assert!(workflow.contains("permissions:\n  contents: read"));
         let (before, rest) = workflow.split_once("\n  notes:").expect("dedicated notes job");
         let (notes, rest) = rest.split_once("\n  build:").unwrap();
-        let build = rest.split_once("\n  sign:").unwrap().0;
+        let (build, sign) = rest.split_once("\n  sign:").unwrap();
         assert!(!before.contains("contents: write"));
         assert!(notes.contains("permissions:\n      contents: write"));
+        assert!(sign.contains("notes_id: ${{ needs.notes.outputs.artifact_id }}"));
         assert!(notes.contains("uses: ./.github/workflows/_release-notes.yml"));
         assert!(notes.contains(&format!("channel: {channel}")));
         assert!(!notes.contains("secrets:"));
         for forbidden in ["contents: write", "gh release delete", "releases/generate-notes"] {
             assert!(!build.contains(forbidden), "{channel} build contains {forbidden}");
         }
-        assert!(build.contains("needs: notes"));
-        assert!(build.contains("artifact-ids: ${{ needs.notes.outputs.artifact_id }}"));
-        assert!(build.contains("unsigned/notes.md"));
     }
+    // Only notes.md may leave the job that can write to the repository.
+    let sign = fs::read_to_string(workflows.join("_sign-release.yml")).unwrap();
+    assert!(sign.contains("artifact-ids: ${{ inputs.notes_id }}"));
+    assert!(sign.contains("release-notes/notes.md\" -Destination unsigned/notes.md"));
 }
 
 #[test]
@@ -1280,13 +1319,9 @@ fn stable_tags_publish_both_verified_updater_variants_transactionally() {
         "cancel-in-progress: false",
         "cargo test --workspace",
         "cargo clippy --workspace --all-targets -- -D warnings",
-        "scripts\\stage-webview2-runtime.ps1",
-        "scripts\\stage-plugin-host.ps1",
-        "scripts\\verify-plugin-host.ps1",
-        "scripts\\stage-ffmpeg-resource.ps1",
-        "cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json",
         "scripts\\prepare-nightly-assets.ps1",
         "-Channel Stable",
+        "uses: ./.github/workflows/_build-release.yml",
         "uses: ./.github/workflows/_sign-release.yml",
         "origin/main",
         "gh release create",
@@ -1311,26 +1346,6 @@ fn stable_tags_publish_both_verified_updater_variants_transactionally() {
     assert!(
         !workflow.contains("origin/develop"),
         "Stable tags are published from main, not develop"
-    );
-
-    let regular_build = workflow
-        .find("cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.unsigned.conf.json\n")
-        .expect("regular Tauri build");
-    let ffmpeg_stage = workflow
-        .find("scripts\\stage-ffmpeg-resource.ps1")
-        .expect("standalone FFmpeg stage");
-    let standalone_build = workflow
-        .find("cargo tauri build --no-bundle --config tauri.plugin-host.conf.json --config tauri.standalone.conf.json")
-        .expect("standalone Tauri build");
-    assert!(
-        regular_build < ffmpeg_stage && ffmpeg_stage < standalone_build,
-        "stage FFmpeg after saving the regular executable"
-    );
-    let worker_stage = workflow.find("scripts\\stage-plugin-host.ps1").expect("plugin worker stage");
-    let worker_verify = workflow.find("scripts\\verify-plugin-host.ps1").expect("plugin worker verify");
-    assert!(
-        worker_stage < worker_verify && worker_verify < regular_build,
-        "the plugin worker must be staged and verified before either installer is built"
     );
 
     assert!(
@@ -1430,34 +1445,22 @@ fn stable_already_published_rerun_still_verifies_public_assets() {
 }
 
 #[test]
-fn release_workflows_bake_matching_update_channel_defaults() {
-    let root = workspace_root();
-    for (workflow_name, channel) in [
-        (".github/workflows/nightly.yml", "nightly"),
-        (".github/workflows/stable.yml", "stable"),
-    ] {
-        let workflow = fs::read_to_string(root.join(workflow_name))
-            .unwrap_or_else(|e| panic!("read {workflow_name}: {e}"));
-        let baked = format!("CLIPLINE_DEFAULT_UPDATE_CHANNEL: {channel}");
-        let build_steps: Vec<&str> = workflow
-            .split("\n      - name: ")
-            .skip(1)
-            .filter(|step| step.contains("cargo tauri build") || step.contains("build-electron.ps1 -Release"))
-            .collect();
-        assert_eq!(
-            build_steps.len(),
-            3,
-            "{workflow_name} must build regular, standalone and Electron installers"
-        );
-        for step in build_steps {
+fn release_builds_bake_the_callers_update_channel() {
+    let workflow = release_build_workflow();
+    let build_steps: Vec<&str> = workflow
+        .split("\n      - name: ")
+        .skip(1)
+        .filter(|step| step.contains("cargo tauri build") || step.contains("build-electron.ps1 -Release"))
+        .collect();
+    assert_eq!(build_steps.len(), 3, "regular, standalone and Electron");
+    for step in build_steps {
+        for env in [
+            "CLIPLINE_DEFAULT_UPDATE_CHANNEL: ${{ inputs.channel }}",
+            "CLIPLINE_BUG_REPORT_ENDPOINT: https://support.dain.cafe/api/v1/reports",
+        ] {
             assert!(
-                step.contains(&baked),
-                "build step '{}' must bake the {channel} channel default in {workflow_name}",
-                step.lines().next().unwrap_or_default()
-            );
-            assert!(
-                step.contains("CLIPLINE_BUG_REPORT_ENDPOINT: https://support.dain.cafe/api/v1/reports"),
-                "build step '{}' must keep the official bug report endpoint env",
+                step.contains(env),
+                "build step '{}' must set {env}",
                 step.lines().next().unwrap_or_default()
             );
         }
