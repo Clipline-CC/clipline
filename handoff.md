@@ -20,6 +20,13 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - All three installation checks passed. A separate public download matched all ten GitHub SHA-256 digests, and `verify-release-update.ps1` validated each installer against its manifest and the embedded public key.
 - Standalone is 463 MB with bzip2. It bundles WebView2 159.0.4402.78, due for review January 31, 2027. Playback wasn't checked again, because that runtime is the same as in 1.1.13.
 
+## Checkpoint (2027-01-02) Faster release workflow
+
+- Nightly and Stable share `_build-release.yml` (#653). A `validate` job checks the tag, version and WebView2 review first. Then the regular, standalone and Electron apps build side by side, each on its own clean GitHub runner. Review all three `clipline-<channel>-unsigned-*` artifacts and the notes before signing.
+- The two Tauri jobs compile against an empty plugin worker path. The real worker is built and verified in the Electron job.
+- Nightly packs the standalone installer with bzip2 (`tauri.bzip2.conf.json`). That took 132 s instead of 650 s and made it 463 MB instead of 367 MB. Stable keeps LZMA.
+- An unsigned [trial run](https://github.com/Clipline-CC/clipline/actions/runs/53264498052) built in 13.4 minutes instead of 22, on slower runners than 1.1.13 got. Signing and publishing weren't part of it.
+
 ## Checkpoint (2027-01-02) Faster League combo analysis
 
 - An 18-minute 720p60 recording with casts in every block takes 10.6 s instead of 40.5 s on a Ryzen 9 7940HS. About 90% of that is H.264 decoding, so the time grows with length and resolution.
@@ -28,13 +35,6 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - A block whose ability bar shows late reads on in the same pass, and no longer starts a second one.
 - The worker count comes from the CPU, and FFmpeg runs below normal priority. The **Background analysis** setting is gone. Analysis still waits while a game is open or a full session is recording.
 - Hardware decoding gives the same pixels, but was slower than the CPU on a Radeon 780M, also when both ran together.
-
-## Checkpoint (2027-01-02) Faster release workflow
-
-- Nightly and Stable share `_build-release.yml` (#653). A `validate` job checks the tag, version and WebView2 review first. Then the regular, standalone and Electron apps build side by side, each on its own clean GitHub runner. Review all three `clipline-<channel>-unsigned-*` artifacts and the notes before signing.
-- The two Tauri jobs compile against an empty plugin worker path. The real worker is built and verified in the Electron job.
-- Nightly packs the standalone installer with bzip2 (`tauri.bzip2.conf.json`). That took 132 s instead of 650 s and made it 463 MB instead of 367 MB. Stable keeps LZMA.
-- An unsigned [trial run](https://github.com/Clipline-CC/clipline/actions/runs/53264498052) built in 13.4 minutes instead of 22, on slower runners than 1.1.13 got. Signing and publishing weren't part of it.
 
 ## Checkpoint (2027-01-02) Nightly 1.1.13 published
 
