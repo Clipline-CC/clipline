@@ -60,7 +60,7 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: clipline-${{ inputs.channel }}-unsigned-regular-${{ github.sha }}
+          name: clipline-${{ inputs.channel }}-unsigned-regular-${{ github.sha }}-${{ github.run_attempt }}
           path: unsigned/*
           if-no-files-found: error
           compression-level: 0
@@ -120,7 +120,7 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: clipline-${{ inputs.channel }}-unsigned-standalone-${{ github.sha }}
+          name: clipline-${{ inputs.channel }}-unsigned-standalone-${{ github.sha }}-${{ github.run_attempt }}
           path: unsigned/*
           if-no-files-found: error
           compression-level: 0
@@ -172,7 +172,7 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: clipline-${{ inputs.channel }}-unsigned-electron-${{ github.sha }}
+          name: clipline-${{ inputs.channel }}-unsigned-electron-${{ github.sha }}-${{ github.run_attempt }}
           path: unsigned/*
           if-no-files-found: error
           compression-level: 0
