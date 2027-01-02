@@ -25,7 +25,10 @@ pub(super) struct MatchRecording {
     stop: bool,
     start: bool,
     since: Instant,
+    /// Told the user that the plugin has stopped working.
     warned: bool,
+    /// Told the user about a start without data, which can still recover.
+    warned_at_start: bool,
 }
 
 impl MatchRecording {
@@ -40,6 +43,7 @@ impl MatchRecording {
             start: false,
             since: Instant::now(),
             warned: false,
+            warned_at_start: false,
         }
     }
 
@@ -115,13 +119,20 @@ impl MatchRecording {
         plugin: Option<&PluginSessionController>,
         game: &str,
     ) -> Option<Event> {
-        if !self.enabled || self.warned {
+        if !self.enabled {
             return None;
         }
         let failure = plugin.map_or_else(
             || Some("Its plugin is not available.".to_owned()),
             PluginSessionController::failure,
         );
+        let already_warned = match failure {
+            Some(_) => &mut self.warned,
+            None => &mut self.warned_at_start,
+        };
+        if *already_warned {
+            return None;
+        }
         let event = match failure {
             Some(reason) if self.owns_recording => Event::MatchRecordingProblem {
                 title: "This recording may run too long",
@@ -151,7 +162,7 @@ impl MatchRecording {
             }
             None => return None,
         };
-        self.warned = true;
+        *already_warned = true;
         Some(event)
     }
 }
