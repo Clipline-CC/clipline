@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use crate::plugin_connectors::log_tail::STATE_EVENT;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -63,6 +64,8 @@ pub(super) struct IngressQueue {
     pub(super) run_offset_s: f64,
     next_seq: u64,
     last_processed_seq: u64,
+    /// The plugin never got to read whether a match was already running.
+    state_lost: bool,
     in_flight: Option<(u64, f64)>,
     pub(super) queue: VecDeque<StampedObservation>,
     overflow_dropped: bool,
@@ -89,6 +92,7 @@ impl IngressQueue {
             run_offset_s: 0.0,
             next_seq: 1,
             last_processed_seq: 0,
+            state_lost: false,
             in_flight: None,
             queue: VecDeque::with_capacity(MAX_PLUGIN_INGRESS_QUEUE),
             overflow_dropped: false,
@@ -252,6 +256,21 @@ impl PluginIngressHandle {
         true
     }
 
+    pub(super) fn state_lost(&self) -> bool {
+        self.queue().state_lost
+    }
+
+    pub(super) fn has_data(&self) -> bool {
+        self.queue().next_seq > 1
+    }
+
+    fn queue(&self) -> std::sync::MutexGuard<'_, IngressQueue> {
+        self.shared
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[cfg(test)]
     pub(crate) fn dropped_count(&self) -> u64 {
         self.shared
@@ -307,19 +326,32 @@ impl WorkerThread {
                     if worker_cancelled.load(Ordering::Acquire) {
                         break;
                     }
-                    let result = supervisor
-                        .step(
-                            obs.now_unix_ms,
-                            obs.obs_recording_s,
-                            obs.dropped_before,
-                            &obs.event_json,
-                        )
-                        .map(|step| step.outputs)
-                        .map_err(|err| (err, supervisor.status().breaker_tripped));
+                    let mut step = || {
+                        supervisor
+                            .step(
+                                obs.now_unix_ms,
+                                obs.obs_recording_s,
+                                obs.dropped_before,
+                                &obs.event_json,
+                            )
+                            .map(|step| step.outputs)
+                            .map_err(|err| (err, supervisor.status().breaker_tripped))
+                    };
+                    let mut result = step();
+                    // Nothing later says that a match is already running, so a slow
+                    // start of the worker mustn't cost the whole match.
+                    let is_state = obs.event_json.starts_with(STATE_EVENT);
+                    if is_state
+                        && matches!(result, Err((_, false)))
+                        && !worker_cancelled.load(Ordering::Acquire)
+                    {
+                        result = step();
+                    }
                     let (lock, cvar) = &*shared;
                     let mut guard = lock
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.state_lost |= is_state && result.is_err();
                     guard.completed_step = Some(CompletedStep {
                         observation: obs,
                         result,
@@ -474,6 +506,7 @@ pub(super) fn run_plugin_driver_loop(
     let worker = WorkerThread::spawn(config, Arc::clone(&shared));
     let mut degraded = worker.is_none();
     let mut worker_can_step = worker.is_some();
+    let mut state_read = false;
     let mut deferred_prune_s = None;
     let mut shutdown_deadline = None;
 
@@ -534,6 +567,10 @@ pub(super) fn run_plugin_driver_loop(
                                 _ => {}
                             }
                         }
+                        // After the boundaries of the same step.
+                        if !std::mem::replace(&mut state_read, true) {
+                            let _ = boundary_tx.send(PollerMsg::StateRead);
+                        }
                         let now_recording_s = t0.elapsed().as_secs_f64().max(obs.obs_recording_s);
                         log.apply_ops(
                             &ops,
@@ -554,6 +591,9 @@ pub(super) fn run_plugin_driver_loop(
                     Err((err, breaker_tripped)) => {
                         degraded = true;
                         worker_can_step = !breaker_tripped;
+                        // Later lines don't say where the game stands. Only the
+                        // plugin itself can, with a boundary.
+                        state_read |= obs.event_json.starts_with(STATE_EVENT);
                         report_worker_failure(
                             &status_slot,
                             status_callback.as_ref(),
@@ -578,6 +618,7 @@ fn report_worker_failure(
     err: SupervisorError,
     breaker_tripped: bool,
 ) {
+    tracing::warn!(event = "plugin_step_failed", error = %err, breaker_tripped);
     let is_launch = matches!(err, SupervisorError::LaunchFailed(_));
     let hint = if is_launch {
         let io_err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string());

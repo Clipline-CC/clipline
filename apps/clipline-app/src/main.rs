@@ -64,6 +64,8 @@ fn acquire_recorder() -> Option<std::fs::File> {
 mod app;
 #[cfg(windows)]
 mod bounded_http;
+#[cfg(windows)]
+mod bundled_plugins;
 #[cfg(any(windows, test))]
 mod capture_policy;
 #[cfg(any(windows, test))]

@@ -8723,23 +8723,19 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
             const recording = document.querySelector('[data-league-mode-record="record_combo_inputs"]');
             const corner = document.querySelector('[data-combo-corner="top_right"]');
             const size = document.querySelector('[data-combo-size-percent="75"]');
-            const budget = document.querySelector('[data-combo-decoders="3"]');
             if (!recording.checked || !document.querySelector('[data-combo-corner="bottom_left"]').checked ||
-                !document.querySelector('[data-combo-size-percent="100"]').checked ||
-                !document.querySelector('[data-combo-decoders="1"]').checked) throw Error("combo defaults");
+                !document.querySelector('[data-combo-size-percent="100"]').checked) throw Error("combo defaults");
             recording.checked = false;
             recording.dispatch("change");
-            corner.checked = budget.checked = size.checked = true;
+            corner.checked = size.checked = true;
             corner.dispatch("change");
             size.dispatch("change");
-            budget.dispatch("change");
             $("game-plugin-settings-tabs").children[0].dispatch("click");
             $("game-plugin-settings-tabs").children[3].dispatch("click");
             if (!document.querySelector('[data-combo-corner="top_right"]').checked ||
                 !document.querySelector('[data-combo-size-percent="75"]').checked || settingsDraft.league.combo_size_percent !== 75 ||
-                !document.querySelector('[data-combo-decoders="3"]').checked ||
                 document.querySelector('[data-league-mode-record="record_combo_inputs"]').checked ||
-                settingsDraft.league.combo_decoders !== 3 || settingsDraft.league.record_replay) throw Error("combo draft");
+                settingsDraft.league.record_replay) throw Error("combo draft");
             step = "league-match-events";
             // Click Match events tab via rendered tab button.
             $("game-plugin-settings-tabs").children[1].dispatch("click");
@@ -9766,12 +9762,13 @@ fn dev_plugin_log_tail_approval_shows_prefixes_locations_and_backscan() {
             candidate_id: 14, diff: baseDiff, snapshot: {
                 ...baseSnapshot, telemetry_source: "log_file_tail",
                 telemetry_spec: { type: "log_file_tail", line_prefixes: ["LogMatch: "],
+                    line_format: "unreal", state_prefixes: ["LogMatch: state "],
                     known_locations: [{ root: "local_appdata", rel: "Game/Logs", filename_glob: "Game*.log" }],
                     backscan_bytes: 4096 },
             },
         } }));
     "#, "$('dev-plugin-approval-list').children.map(li => li.textContent)").to_string();
-    for text in ["Local Log File Tail", "LogMatch: ", "Local AppData", "Game/Logs", "Game*.log", "4096"] {
+    for text in ["Local Log File Tail", "LogMatch: ", "Local AppData", "Game/Logs", "Game*.log", "4096", "Unreal timestamps", "LogMatch: state ", "64 MiB"] {
         assert!(items.contains(text), "{items}");
     }
 }
@@ -9916,6 +9913,29 @@ fn m4_dev_mode_install_from_github_shows_loading_typed_errors_and_the_staged_app
     );
     assert_eq!(off["approvalsHidden"], true);
     assert_eq!(off["installedHidden"], true);
+}
+
+#[test]
+fn a_plugin_that_reports_matches_offers_full_matches_and_asks_for_it() {
+    let mut ctx = github_ui_context();
+    let shown = ui_step(
+        &mut ctx,
+        r#"globalThis.plugin = { id: "clipline_cs2", name: "Counter-Strike 2", default_enabled: true,
+             default_recording_mode: "replays_only", replays_only: false, match_recording: true };
+           const snapshot = { ...baseSnapshot, match_recording: true };
+           applyDevPluginState(devState({ pending_github_approvals: [
+             approval({ snapshot, diff: { ...baseDiff, match_recording_added: true } }),
+             approval({ candidate_id: 8, is_update: true, snapshot,
+               diff: { ...baseDiff, is_initial_grant: false, match_recording_added: true } }),
+           ] }));"#,
+        r#"({
+             modes: renderGamePluginModeControl(plugin, { recording_mode: "replays_only" }).children.map((o) => o.children[1].textContent),
+             asks: $("dev-plugin-github-approvals").children.map((card) =>
+               card.children[2].children.filter((li) => li.textContent.includes("start and stop full recordings")).length),
+           })"#,
+    );
+    assert_eq!(shown["modes"], serde_json::json!(["Replays only", "Full matches"]));
+    assert_eq!(shown["asks"], serde_json::json!([1, 2]), "an update names it again as new");
 }
 
 #[test]

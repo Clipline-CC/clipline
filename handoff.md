@@ -12,6 +12,21 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2027-01-02) VALORANT is a bundled plugin
+
+- VALORANT comes as a worker plugin in `apps/clipline-app/plugins/valorant`, built into the app by `bundled_plugins.rs`. It's on by default, needs no approval and records full matches. It replaces the native `valorant_match.rs` and `valorant_timeline.rs`.
+- It follows the game's own `ShooterGame.log`. `Broadcasting state changed to InGame` starts a match, and any state except `TransitionToInGame` ends it. Nobody has to confirm the log: bundled plugins use their first known location.
+- The replay buffer now runs in VALORANT's menus too, like for CS2. The native version didn't see the window there at all.
+- If the worker fails or no matching line arrives within 3 minutes, matches aren't recorded in full and Clipline says so. The native version recorded everything in that case. After a Riot patch, look at the prefixes in the manifest first.
+- An installed plugin that claims `VALORANT-Win64-Shipping.exe` goes before the bundled one.
+- Until VALORANT has settings of its own, `GameSettings::normalize` copies the on/off state and mode of an existing custom rule for it.
+- Markers: barriers dropping, round ends, match over, and `BombInteractionBuff_C` for spike attempts, plus map and agent. The log has no kills, deaths, scores or round winners, and doesn't say whether a spike attempt was a plant or a defuse, or was finished. New maps and agents go into the tables in `transform.js`.
+- The worker parses plugins on a thread with an 8 MiB stack. In a debug build, the 1 MiB main thread overflowed on this plugin.
+- A failed step is skipped, except for the one with `state_lines`. That one runs again once, because nothing later says that a match is already running. If it fails twice, Clipline says that the current match may not be recorded in full, and a Stop holds until the plugin itself reports a match or a menu. The plugin sends `end_match` the first time it sees a menu state for that. Right after a build or update, the worker's first start can take seconds while Windows scans it.
+- `state_prefixes` ask for `InGame` and the menu states by name. Other lines start the same way, and while reconnecting the newest state is `TransitionToInGame`, which doesn't tell.
+- An installed VALORANT plugin replaces the bundled one even while it's turned off.
+- Checked live in the app with a stand-in `VALORANT-Win64-Shipping.exe` and a log made of real lines: Clipline started 4 MB into Basic Training, then a made-up match on Haven whose last three lines came at once. Not checked in a real match since it became a plugin. The native version was checked in Basic Training.
+
 ## Checkpoint (2027-01-02) Nightly 1.1.14 published
 
 - [Nightly 1.1.14](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 08:08 UTC. It fixes folder exports that failed on trims with an empty audio track (#652) and updates zbus and zvariant (#651). Stable remains at 1.1.2.
@@ -20,12 +35,30 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - All three installation checks passed. A separate public download matched all ten GitHub SHA-256 digests, and `verify-release-update.ps1` validated each installer against its manifest and the embedded public key.
 - Standalone is 463 MB with bzip2. It bundles WebView2 159.0.4402.78, due for review January 31, 2027. Playback wasn't checked again, because that runtime is the same as in 1.1.13.
 
+## Checkpoint (2027-01-02) Plugins can record full matches
+
+- A plugin with `"match_recording": true` can offer **Full matches**. `start_match` and `end_match` then start and finish a full recording in the running recorder, while the replay buffer keeps running in menus. Spec: `docs/superpowers/specs/2027-01-02-plugin-match-recording-design.md`.
+- `service/match_recording.rs` decides when to start and stop. A match never stops or splits a recording the user started. Stop holds for the running match only.
+- In settings it's still `full_session`. `options_for` turns that into `record_matches` for these plugins, so they never get a recording that includes the menus.
+- The permission needs approval, also when an installed plugin adds it. Replays only stays the default.
+- Checked with the real CS2 plugin, a stand-in `cs2.exe` window and hand-made GSI posts: warmup to `gameover`, Stop during a match, a manual recording across a match, and closing the game mid-match. Not checked in a real CS2 match.
+- CS2 stays limited to replays until `clipline-plugin-cs2` declares it. That plugin counts warmup as part of the match and ends it at `gameover`.
+
 ## Checkpoint (2027-01-02) Faster release workflow
 
 - Nightly and Stable share `_build-release.yml` (#653). A `validate` job checks the tag, version and WebView2 review first. Then the regular, standalone and Electron apps build side by side, each on its own clean GitHub runner. Review all three `clipline-<channel>-unsigned-*` artifacts and the notes before signing.
 - The two Tauri jobs compile against an empty plugin worker path. The real worker is built and verified in the Electron job.
 - Nightly packs the standalone installer with bzip2 (`tauri.bzip2.conf.json`). That took 132 s instead of 650 s and made it 463 MB instead of 367 MB. Stable keeps LZMA.
 - An unsigned [trial run](https://github.com/Clipline-CC/clipline/actions/runs/53264498052) built in 13.4 minutes instead of 22, on slower runners than 1.1.13 got. Signing and publishing weren't part of it.
+
+## Checkpoint (2027-01-02) Faster League combo analysis
+
+- An 18-minute 720p60 recording with casts in every block takes 10.6 s instead of 40.5 s on a Ryzen 9 7940HS. About 90% of that is H.264 decoding, so the time grows with length and resolution.
+- Casts are identical to the previous version in 171 recordings, one per champion, 13 hours in total.
+- One FFmpeg reads up to eight neighboring blocks. Blocks overlap, so separate passes decoded the same frames again. Stretches get shorter towards the end, so that all workers finish together (`next_stretch` in `library/casts.rs`).
+- A block whose ability bar shows late reads on in the same pass, and no longer starts a second one.
+- The worker count comes from the CPU, and FFmpeg runs below normal priority. The **Background analysis** setting is gone. Analysis still waits while a game is open or a full session is recording.
+- Hardware decoding gives the same pixels, but was slower than the CPU on a Radeon 780M, also when both ran together.
 
 ## Checkpoint (2027-01-02) Nightly 1.1.13 published
 
@@ -34,6 +67,13 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - [Run 53256320800](https://github.com/Clipline-CC/clipline/actions/runs/53256320800) passed on its first attempt, with signing approved under Dain's Nightly request. All three installation checks passed. A separate public download matched all ten GitHub SHA-256 digests, and `verify-release-update.ps1` validated each installer against its manifest and the embedded public key.
 - Standalone bundles WebView2 159.0.4402.78, due for review January 31, 2027. The dev build on that runtime played a 20-second H.264/Opus clip to its end, with 5 of 1,287 frames dropped, and the codec probe found H.264 and AV1 but not HEVC. Playback was not checked in the packaged standalone app.
 - The `rustsec` check failed on #649 because of RUSTSEC-2026-0740, RUSTSEC-2026-0741 and RUSTSEC-2026-0752 in `zbus` 5.19.1 and `zvariant` 5.15.1. It isn't a required check, and no Clipline build contains either package. `zbus` 5.19.3 and `zvariant` 5.15.2 fix them.
+
+## Checkpoint (2027-01-02) Log plugins for Unreal Engine games
+
+- `"line_format": "unreal"` compares `line_prefixes` with what follows the UTC time and frame in Unreal logs. The plugin gets the whole line, so it can use the time.
+- `state_prefixes` finds the newest line of each kind anywhere in the last 64 MiB and sends them once as `state_lines`. That's how a plugin knows a match is running when Clipline starts late. `plugin_connectors/log_state.rs` searches backwards, and the tail continues right after it.
+- The state is skipped if the log is older than the running game. That run may have crashed in a match.
+- Both are part of the approved permissions. Older Clipline versions reject a manifest that uses them, so those plugins need `min_clipline_version`.
 
 ## Checkpoint (2027-01-01) Folders replace Groups
 
@@ -340,10 +380,10 @@ Compared 399 selected 12-second blocks across 38 local recordings, including all
 
 ## Checkpoint (2026-12-12) League combo strip
 
-- **League of Legends → Combo** configures combo input recording (defaults on, preserving saved opt-outs), display corner (`bottom_left` default), combo size (50%, 75%, 100% default, 125%), local background decoder preset (1–4, default Low/1), and optional per-action binding overrides (validated in Rust on save). Playback and new trims use the saved size without reanalyzing clips.
+- **League of Legends → Combo** configures combo input recording (defaults on, preserving saved opt-outs), display corner (`bottom_left` default), combo size (50%, 75%, 100% default, 125%), and optional per-action binding overrides (validated in Rust on save). Playback and new trims use the saved size without reanalyzing clips.
 - `clipline-lol::bindings` loads the newest valid `Config/PersistedSettings.json` or `Config/input.ini` (global + champion sections + manual overrides), and `league_combo.rs` + `windows/league_combo.rs` sample only resolved ability/summoner/usable-item/trinket controls at 4 ms while League has focus (best-effort chat filter, no attacks). Practice Tool dummy error objects on `items` deserialize as empty.
 - `league_combo/hud.rs` detects confirmed casts locally from the bottom HUD rail and cooldown transitions, including champion profiles for Neeko, Lee Sin (Q/W/E recasts + energy spend), Rakan (Q launch/heal, E dashes, R border), Kai'Sa (E buff + delayed confirm), Twitch (Q dim/camo), Gnar (Mega form + Wallop ordering), and Viktor (E aim lookback, R storm border). Scoped CommunityDragon allowlist in `image_proxy.rs` permits only the 6 Mega Gnar / Lee Sin recast sprites.
-- `library/casts.rs` provides on-demand preview, trim analysis, RAM cache, versioned atomic checkpoints in `%LOCALAPPDATA%/Clipline/combo-analysis` (bump `VERSION` when detection changes), and a background worker queue with priority preemption, active-game/full-session pausing, paired-block decoding when `combo_decoders > 1`, and title-bar progress.
+- `library/casts.rs` provides on-demand preview, trim analysis, RAM cache, versioned atomic checkpoints in `%LOCALAPPDATA%/Clipline/combo-analysis` (bump `VERSION` when detection changes), and a background worker queue with priority preemption, active-game/full-session pausing, and title-bar progress.
 - `ui/league-combo.js` + `ui/league-spells.js` render up to 6 media-time animated icons in any corner. Trim exports with **Combo** enabled use `combo_frames.rs` (sparse APNG matching the 140 ms rise / 280 ms fade) + `library/combo_export.rs` (verified FFmpeg, copied audio, rollback on error).
 - Verify with `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `node --test apps/clipline-app/tests/league_combo.test.cjs`, and (on Windows with `CLIPLINE_TEST_LEAGUE_VIDEO`) `cargo test -p clipline-app --bin clipline-app benchmark_local_combo -- --ignored --nocapture`.
 

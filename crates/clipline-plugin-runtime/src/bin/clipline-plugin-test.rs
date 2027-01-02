@@ -249,7 +249,9 @@ fn main() -> ExitCode {
             println!("{}", usage());
             ExitCode::SUCCESS
         }
-        Ok(Some(args)) => match run(args) {
+        Ok(Some(args)) => match clipline_plugin_runtime::with_engine_stack(|| run(args))
+            .unwrap_or_else(|error| Err(error.to_string()))
+        {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

@@ -293,7 +293,8 @@ impl RuntimeState {
         if inner.settings_restart_pending || !Self::recorder_available(inner) {
             return Err("the previous recorder is still shutting down".into());
         }
-        let full_session = options.recording_mode == service::RecordingMode::FullSession;
+        let full_session = options.recording_mode == service::RecordingMode::FullSession
+            || options.record_matches;
         let service::SpawnedRecorder {
             commands,
             events,
@@ -571,7 +572,7 @@ impl RuntimeState {
         if generation != inner.recording_generation
             && matches!(
                 event,
-                Event::Status { .. } | Event::Error { .. } | Event::Failed { .. } | Event::FootageDiscarded | Event::Restarting | Event::EncoderTimeout { .. } | Event::BookmarkAdded { .. }
+                Event::Status { .. } | Event::Error { .. } | Event::Failed { .. } | Event::FootageDiscarded | Event::Restarting | Event::EncoderTimeout { .. } | Event::MatchRecordingProblem { .. } | Event::StoppedMatchOver | Event::BookmarkAdded { .. }
             )
         {
             return false;
@@ -636,6 +637,8 @@ impl RuntimeState {
             Event::StorageQuotaFull { .. } | Event::ReplayNotSaved { .. } => {}
             Event::BookmarkAdded { .. } => {}
             Event::LibraryChanged => {}
+            Event::StoppedMatchOver => inner.session_declined = false,
+            Event::MatchRecordingProblem { .. } => {}
             Event::Error { .. } | Event::Failed { .. } | Event::EncoderTimeout { .. } => inner.recent_recorder_error = true,
             Event::FootageDiscarded => {
                 // That footage didn't prove anything. Otherwise a game that resizes
@@ -771,6 +774,18 @@ impl RuntimeState {
             };
             opts.recording_mode = game.recording_mode.into();
             if let Some(plugin_id) = game.identity.plugin_id() {
+                // The plugin tells matches from menus, so "full" means each match.
+                // A plugin reload can take full recording away from a game that
+                // was detected before it.
+                let (mode, reports_matches) =
+                    crate::game_plugins::recording_mode(plugin_id, &settings.games)
+                        .unwrap_or((game.recording_mode, false));
+                opts.record_matches = reports_matches
+                    && opts.recording_mode == service::RecordingMode::FullSession
+                    && mode == crate::settings::GameRecordingMode::FullSession;
+                if reports_matches || mode == crate::settings::GameRecordingMode::ReplaysOnly {
+                    opts.recording_mode = service::RecordingMode::ReplaysOnly;
+                }
                 if let Some(plugin_cfg) = settings.games.plugins.get(plugin_id) {
                     opts.plugin_settings_json =
                         crate::settings::games::serialize_plugin_config_json(&plugin_cfg.config);
@@ -798,6 +813,7 @@ impl RuntimeState {
         } else if inner.session_declined {
             // The game can ask for full sessions by itself.
             options.recording_mode = service::RecordingMode::ReplaysOnly;
+            options.match_declined = true;
         }
         options.detection_generation = inner.recording_generation.wrapping_add(1).max(1);
         options.cs2_gsi_host = Some(inner.plugins.cs2_gsi_host.clone());
@@ -1534,6 +1550,28 @@ mod tests {
         RuntimeState::forget_failed_starts(&mut state.0.lock().unwrap());
         start_again(&state);
         assert_eq!(retry_mode(), service::RecordingMode::FullSession);
+    }
+
+    #[test]
+    fn only_the_end_of_the_match_forgives_a_stop() {
+        let state = recording_a_game();
+        let generation = state.0.lock().unwrap().recording_generation;
+        let status = |full_session| Event::Status {
+            recording: true, waiting_for_game: false, segments: 1, buffered_s: 0.0, buffered_mb: 0.0,
+            full_session, encoder: String::new(), capture_backend: String::new(), combo: None,
+        };
+        let declined = || state.0.lock().unwrap().session_declined;
+        RuntimeState::prepare_manual_session_stop(&mut state.0.lock().unwrap()).unwrap();
+        // The recorder can be behind: this recording was started and stopped
+        // again before it got to either.
+        for full_session in [false, true, false] {
+            assert!(state.observe_runtime_event(generation, &status(full_session)));
+        }
+        assert!(declined());
+        assert!(!state.observe_runtime_event(generation.wrapping_add(1), &Event::StoppedMatchOver));
+        assert!(declined(), "not from another recorder");
+        assert!(state.observe_runtime_event(generation, &Event::StoppedMatchOver));
+        assert!(!declined());
     }
 
     #[test]

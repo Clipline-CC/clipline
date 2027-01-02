@@ -25,6 +25,9 @@ pub enum PollerMsg {
     Queue(LeagueQueue),
     MatchStarted,
     MatchEnded,
+    /// A plugin has read the game's state for the first time, after any
+    /// boundary from the same data.
+    StateRead,
     Heartbeat,
 }
 

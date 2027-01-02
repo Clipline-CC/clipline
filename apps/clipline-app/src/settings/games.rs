@@ -736,6 +736,59 @@ impl GameSettings {
         for game in &mut self.ignored_steam_games {
             game.name = game.name.trim().to_owned();
         }
+        self.adopt_custom_valorant_choice();
+    }
+
+    /// VALORANT became a built-in game that goes before custom ones. Until it
+    /// has settings of its own, it keeps what the user chose for it before.
+    fn adopt_custom_valorant_choice(&mut self) {
+        use crate::game_identity::VALORANT_ID;
+        if self.plugins.contains_key(VALORANT_ID) {
+            return;
+        }
+        let rules = self.custom_games.iter().filter(|game| {
+            let path = game.process_path.as_deref().and_then(|path| path.rsplit(['\\', '/']).next());
+            let mut exes = [path, Some(game.exe_name.as_str())]
+                .into_iter()
+                .flatten()
+                .map(str::trim)
+                .filter(|exe| !exe.is_empty())
+                .peekable();
+            if exes.peek().is_none() {
+                // The window title alone decides.
+                // A part of it is enough if the entry itself is called VALORANT.
+                let title = game.window_title.trim().to_ascii_lowercase();
+                return title == "valorant"
+                    || game.name.trim().eq_ignore_ascii_case("VALORANT")
+                        && !title.is_empty()
+                        && "valorant".contains(&title);
+            }
+            exes.any(|exe| exe.eq_ignore_ascii_case("VALORANT-Win64-Shipping.exe"))
+        });
+        let rules: Vec<_> = rules.collect();
+        // The first enabled rule that matched used to win. One without a path
+        // always matches. Whether one with a path did depends on where the game
+        // is installed, so if those disagree, don't start recording in full.
+        let enabled: Vec<_> = rules.iter().filter(|game| game.enabled).collect();
+        let always = enabled.iter().position(|game| {
+            game.process_path.as_deref().is_none_or(|path| path.trim().is_empty())
+        });
+        let possible = &enabled[..always.map_or(enabled.len(), |index| index + 1)];
+        let Some(chosen) = possible
+            .iter()
+            .copied()
+            .min_by_key(|game| game.recording_mode != GameRecordingMode::ReplaysOnly)
+            .or(rules.first())
+        else {
+            return;
+        };
+        let settings = GamePluginSettings {
+            enabled: chosen.enabled,
+            recording_mode: chosen.recording_mode,
+            review: Default::default(),
+            config: Default::default(),
+        };
+        self.plugins.insert(VALORANT_ID.into(), settings);
     }
 
     pub fn steam_app_ignored(&self, app_id: u32) -> bool {

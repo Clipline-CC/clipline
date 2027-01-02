@@ -118,6 +118,15 @@ fn cs2_live_snapshot(token: &str, round: u32, kills: u32, deaths: u32, round_pha
     .to_string()
 }
 
+fn wait_for_boundary(controller: &PluginSessionController, expected: PollerMsg) {
+    let expected = std::mem::discriminant(&expected);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !controller.drain_boundaries().iter().any(|msg| std::mem::discriminant(msg) == expected) {
+        assert!(Instant::now() < deadline, "the plugin never reported it");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn minimal_mp4_bytes() -> Vec<u8> {
     // Minimal ftyp box so clip files are non-empty regular files.
     b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41".to_vec()
@@ -172,6 +181,8 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
 
     let end_s = t0.elapsed().as_secs_f64() + 1.0;
     let flush = controller.request_save_flush(0.0, end_s, Duration::from_secs(5), false);
+    wait_for_boundary(&controller, PollerMsg::MatchStarted);
+    assert!(controller.has_data() && controller.failure().is_none());
 
     let dir = TestDir::new("clipline-plugin-driver", "e2e-gsi-save");
     let media = dir.path().join("media");
@@ -248,6 +259,11 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
         "CS2 uses round_start markers instead of interval bars, got {:?}",
         v1.intervals
     );
+
+    // Back in the menu, CS2 sends posts without a map.
+    let menu = serde_json::json!({ "auth": { "token": token.as_str() }, "provider": {} });
+    assert_eq!(post_gsi(port, &menu.to_string()), 200);
+    wait_for_boundary(&controller, PollerMsg::MatchEnded);
 
     controller.shutdown();
     host.stop();
@@ -779,8 +795,57 @@ function createPlugin() {
     }
     assert!(seen_breaker.load(Ordering::SeqCst));
     assert_eq!(controller.status().state, PluginRuntimeState::BreakerTripped);
+    assert!(controller.drain_boundaries().is_empty(), "a failed step says nothing about the game");
 
     controller.shutdown();
+}
+
+#[test]
+fn a_failed_step_is_repeated_only_for_the_state_a_plugin_starts_from() {
+    for (event, hanging_workers, expected) in [
+        (r#"{"lines":[],"state_lines":[],"action":"open_round_and_k1"}"#, 1, true),
+        (r#"{"lines":[],"state_lines":[],"action":"open_round_and_k1"}"#, 2, false),
+        (r#"{"lines":[],"action":"open_round_and_k1"}"#, 1, false),
+    ] {
+        let session_clock = PluginSessionClock::now();
+        let mut workers = 0;
+        let controller = PluginSessionController::start_with_config(
+            PluginDriverConfig {
+                package: game_plugins::test_cs2_worker_plugin(),
+                detection_generation: 7,
+                session_clock,
+                worker_location: WorkerLocation::Found(PathBuf::from("mock-worker")),
+                settings_json: "{}".into(),
+                timeouts: SupervisorTimeouts {
+                    step_wall_timeout: Duration::from_millis(200),
+                    ..SupervisorTimeouts::default()
+                },
+                // The first ones never answer.
+                custom_launcher: Some(Box::new(move |_| {
+                    workers += 1;
+                    let answers = if workers <= hanging_workers { 0 } else { 9 };
+                    Ok(spawn_gated_mock_worker(Arc::new((Mutex::new(answers), Condvar::new())), None))
+                })),
+                status_callback: None,
+                log_callback: None,
+            },
+            None,
+        );
+        assert!(controller.ingress().accept_observation(7, session_clock.t0, 0, false, event.into()));
+        let flush = controller.request_save_flush(0.0, 5.0, Duration::from_secs(5), false);
+        let data = flush.rx.recv_timeout(Duration::from_secs(6)).unwrap();
+        assert_eq!(data.is_some_and(|data| data.markers.len() == 1), expected, "{event}");
+        assert_eq!(controller.state_lost(), hanging_workers == 2);
+        assert!(controller.failure().is_none(), "it goes on with the next event");
+
+        controller.drain_boundaries();
+        assert!(controller.ingress().accept_observation(7, Instant::now(), 0, false, "{}".into()));
+        let end_s = session_clock.t0.elapsed().as_secs_f64();
+        controller.request_save_flush(0.0, end_s, Duration::from_secs(5), false).rx.recv_timeout(Duration::from_secs(6)).unwrap();
+        let knows = controller.drain_boundaries().iter().any(|msg| matches!(msg, PollerMsg::StateRead));
+        assert_eq!(knows, !event.contains("state_lines"), "an ordinary line says nothing about the state");
+        controller.shutdown();
+    }
 }
 
 #[test]
@@ -1751,6 +1816,7 @@ fn cs2_gsi_host_drops_pre_swap_queued_posts_and_only_attaches_for_cs2_exe() {
         PluginSessionClock::now(),
         "{}".into(),
         Some(host.clone()),
+        None,
         None,
         None,
         None,

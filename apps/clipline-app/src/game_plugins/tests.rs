@@ -452,11 +452,16 @@ fn replays_only_profiles_must_default_to_replays_only() {
 }
 
 #[test]
-fn default_registry_registers_native_profiles_and_zero_bundled_worker_plugins() {
+fn default_registry_has_the_native_games_and_the_bundled_valorant_plugin() {
     let reg = GameRegistry::default_registry();
 
     let ids: Vec<&str> = reg.profiles().iter().map(GamePlugin::id).collect();
-    assert_eq!(ids, vec![LEAGUE_OF_LEGENDS_ID, OSU_ID]);
+    assert_eq!(ids, vec![LEAGUE_OF_LEGENDS_ID, OSU_ID, VALORANT_ID]);
+
+    let valorant = reg.catalog().into_iter().find(|game| game.id == VALORANT_ID).unwrap();
+    assert!(valorant.default_enabled && valorant.match_recording && !valorant.unreviewed_local);
+    assert_eq!(valorant.default_recording_mode, GameRecordingMode::FullSession);
+    assert_eq!(reg.worker_plugin(VALORANT_ID).unwrap().trust, PluginTrust::BundledFirstParty);
 
     assert!(reg.worker_plugin(CS2_ID).is_none(), "bundled CS2 is gone");
     assert!(
@@ -466,6 +471,35 @@ fn default_registry_registers_native_profiles_and_zero_bundled_worker_plugins() 
     assert_eq!(reg.owner_for_executable("cs2.exe"), None);
     assert!(!reg.has_event_source(Some(CS2_ID)));
     assert!(reg.worker_conflicts().is_empty());
+}
+
+#[test]
+fn an_installed_valorant_plugin_goes_before_the_bundled_one() {
+    let mut installed = crate::bundled_plugins::packages().remove(0);
+    installed.trust = PluginTrust::LocalUnreviewed;
+    installed.manifest.id = "my_valorant".into();
+    installed.manifest.presentation = None;
+    let workers = crate::bundled_plugins::packages().into_iter().chain([installed]).collect();
+    let reg = GameRegistry::build_with_workers(default_native_profiles(), workers).unwrap();
+    assert_eq!(reg.owner_for_executable("VALORANT-Win64-Shipping.exe"), Some("my_valorant"));
+    assert!(reg.worker_plugin(VALORANT_ID).is_none());
+}
+
+#[test]
+fn a_cs2_plugin_that_reports_matches_may_record_them_in_full() {
+    let mut plugin = test_cs2_worker_plugin();
+    plugin.manifest.match_recording = true;
+    let reg = GameRegistry::build_with_workers(default_native_profiles(), vec![plugin]).unwrap();
+    let profile = reg.profiles().iter().find(|profile| profile.id() == "clipline_cs2").unwrap();
+    assert!(!profile.manifest.replays_only && profile.manifest.match_recording);
+    assert_eq!(profile.default_settings().recording_mode, GameRecordingMode::ReplaysOnly);
+
+    let mut settings = GameSettings::default();
+    settings.plugins.insert(
+        "clipline_cs2".into(),
+        GamePluginSettings { recording_mode: GameRecordingMode::FullSession, ..profile.default_settings() },
+    );
+    assert_eq!(profile.settings(&settings).recording_mode, GameRecordingMode::FullSession);
 }
 
 #[test]
@@ -732,7 +766,7 @@ fn build_with_workers_keeps_valid_plugins_and_reports_per_plugin_conflicts() {
         other => panic!("expected native executable conflict, got {other:?}"),
     }
     assert_eq!(reg.worker_conflicts().len(), 3);
-    assert_eq!(reg.profiles().len(), 4, "league, osu, and two workers");
+    assert_eq!(reg.profiles().len(), 4, "two native games and two workers");
 }
 
 #[test]

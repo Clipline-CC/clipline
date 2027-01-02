@@ -55,9 +55,6 @@ impl AppSettings {
         if !matches!(self.league.combo_size_percent, 50 | 75 | 100 | 125) {
             return Err("Choose a combo size of 50%, 75%, 100% or 125%.".into());
         }
-        if !(1..=4).contains(&self.league.combo_decoders) {
-            return Err("Choose between one and four combo decoders.".into());
-        }
         clipline_lol::bindings::validate_overrides(&self.league.combo_overrides)?;
         self.validate_playback_sources()?;
         validate_range(

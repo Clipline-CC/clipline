@@ -17,7 +17,7 @@ pub use ids::{
     OSU_ID, RESERVED_BUILT_IN_IDS, VALORANT_ID,
 };
 pub use manifest::{
-    is_plugin_hosted_event_source, CanonicalLogFileTail, CanonicalLoopbackHttpPush,
+    is_plugin_hosted_event_source, CanonicalLogFileTail, CanonicalLoopbackHttpPush, LogLineFormat,
     CanonicalTelemetry, HttpPushAuthMode, KnownLogLocation, LogLocationRoot, ManifestRecordingMode,
     TelemetryManifestSpec, WorkerPluginManifest, CS2_GSI_EVENT_SOURCE, GAME_PROFILE_SCHEMA_VERSION,
 };

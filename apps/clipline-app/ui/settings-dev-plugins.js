@@ -84,6 +84,10 @@ function devTelemetryDetails(snapshot) {
       );
       const prefixes = (spec.line_prefixes || []).map(prefix => JSON.stringify(prefix)).join(", ");
       details = `Local Log File Tail (prefixes [${prefixes}], locations ${locations.join(", ") || "manual browse"})`;
+      if (spec.line_format === "unreal") details += ", after Unreal timestamps";
+      if (spec.state_prefixes?.length) {
+        details += `, newest line with each of [${spec.state_prefixes.map(prefix => JSON.stringify(prefix)).join(", ")}] from up to 64 MiB back`;
+      }
       if (spec.backscan_bytes > 0) details += `, backscan up to ${spec.backscan_bytes} bytes`;
       break;
     }
@@ -92,6 +96,8 @@ function devTelemetryDetails(snapshot) {
   }
   return spec.setup_hint ? `${details}, setup ${JSON.stringify(spec.setup_hint)}` : details;
 }
+
+const MATCH_RECORDING_PERMISSION = "Can start and stop full recordings of your matches while this game is set to Full matches";
 
 function devPermissionChangeItems(diff, prefix = "") {
   const items = [];
@@ -107,6 +113,7 @@ function devPermissionChangeItems(diff, prefix = "") {
   if (Array.isArray(diff.recording_mode_changed) && diff.recording_mode_changed.length === 2) {
     items.push(`${prefix}Recording mode changed: ${diff.recording_mode_changed[0]} -> ${diff.recording_mode_changed[1]}`);
   }
+  if (diff.match_recording_added && !diff.is_initial_grant) items.push(prefix + MATCH_RECORDING_PERMISSION);
   return items;
 }
 
@@ -138,6 +145,7 @@ function renderDevPluginApprovalPanel(state = devPluginState) {
       items.push(`Folder: ${snap.canonical_folder_path || ""}`);
       items.push(`Telemetry source: ${devTelemetryDetails(snap)}`);
       items.push(`Recording mode: ${snap.recording_mode || "replays_only"}`);
+      if (snap.match_recording) items.push(MATCH_RECORDING_PERMISSION);
     } else if (diff.identity_or_folder_changed) {
       items.push(`Plugin identity or folder changed (${snap.producer_id || "unknown"})`);
     }
@@ -268,6 +276,7 @@ function githubApprovalItems(approval) {
     `Remote image origins: ${listOrNone(snap.remote_image_origins)}`,
     `Recording mode: ${snap.recording_mode || "replays_only"}`,
   ];
+  if (snap.match_recording) items.push(MATCH_RECORDING_PERMISSION);
   if (approval.is_update || (approval.is_reapproval && !diff.is_initial_grant)) {
     items.push(...devPermissionChangeItems(diff, "New since your last approval — "));
   }

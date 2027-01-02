@@ -21,6 +21,10 @@ pub enum TelemetryManifestSpec {
     LogFileTail {
         known_locations: Vec<KnownLogLocation>,
         line_prefixes: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        line_format: LogLineFormat,
+        #[serde(default, skip_serializing_if = "is_default")]
+        state_prefixes: Vec<String>,
         #[serde(default)]
         backscan_bytes: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -34,6 +38,21 @@ pub enum HttpPushAuthMode {
     #[default]
     BearerHeader,
     BodyToken,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// What stands before the part of a line that prefixes are compared with.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLineFormat {
+    #[default]
+    Plain,
+    /// Unreal Engine's UTC time and frame number, such as
+    /// `[2027.01.02-09.35.03:503][ 83]`.
+    Unreal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,10 +102,16 @@ pub struct CanonicalLoopbackHttpPush {
     pub setup_hint: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanonicalLogFileTail {
     pub known_locations: Vec<KnownLogLocation>,
     pub line_prefixes: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub line_format: LogLineFormat,
+    /// The newest line with each of these is read from anywhere in the log
+    /// when a session starts.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub state_prefixes: Vec<String>,
     pub backscan_bytes: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_hint: Option<String>,
@@ -143,6 +168,15 @@ impl CanonicalTelemetry {
                     "Local Log File Tail (prefixes {:?}, locations {location_label})",
                     spec.line_prefixes
                 );
+                if spec.line_format == LogLineFormat::Unreal {
+                    summary.push_str(", after Unreal timestamps");
+                }
+                if !spec.state_prefixes.is_empty() {
+                    summary.push_str(&format!(
+                        ", newest line with each of {:?} from up to 64 MiB back",
+                        spec.state_prefixes
+                    ));
+                }
                 if spec.backscan_bytes > 0 {
                     summary.push_str(&format!(", backscan up to {} bytes", spec.backscan_bytes));
                 }
@@ -199,6 +233,8 @@ impl TelemetryManifestSpec {
             Self::LogFileTail {
                 known_locations,
                 line_prefixes,
+                line_format,
+                state_prefixes,
                 backscan_bytes,
                 setup_hint,
             } => {
@@ -206,11 +242,7 @@ impl TelemetryManifestSpec {
                     return Err("log_file_tail known_locations allows at most 8 entries".into());
                 }
                 if !(1..=16).contains(&line_prefixes.len())
-                    || line_prefixes.iter().any(|prefix| {
-                        prefix.trim().is_empty()
-                            || prefix.len() > 128
-                            || prefix.chars().any(|ch| ch.is_control() && ch != '\t')
-                    })
+                    || !line_prefixes.iter().all(|prefix| is_line_prefix(prefix))
                 {
                     return Err("log_file_tail requires 1 to 16 non-blank line_prefixes of at most 128 bytes each".into());
                 }
@@ -219,6 +251,22 @@ impl TelemetryManifestSpec {
                 prefixes.sort_unstable();
                 if prefixes.windows(2).any(|pair| pair[0] == pair[1]) {
                     return Err("log_file_tail line_prefixes must be unique".into());
+                }
+                // They only look further back, and never add access to other lines.
+                let mut states = state_prefixes.clone();
+                states.sort_unstable();
+                states.dedup();
+                if states.len() > 8
+                    || states.len() != state_prefixes.len()
+                    || !states.iter().all(|state| {
+                        // One `*` stands for any text in between.
+                        let start = state.split('*').next().unwrap_or_default();
+                        is_line_prefix(state)
+                            && state.matches('*').count() <= 1
+                            && prefixes.iter().any(|prefix| start.starts_with(prefix))
+                    })
+                {
+                    return Err("log_file_tail allows at most 8 unique state_prefixes, and each has to start with one of the line_prefixes".into());
                 }
                 if *backscan_bytes > 64 * 1024 {
                     return Err("log_file_tail backscan_bytes cannot exceed 64 KiB".into());
@@ -229,12 +277,20 @@ impl TelemetryManifestSpec {
                         .map(canonical_location)
                         .collect::<Result<_, _>>()?,
                     line_prefixes: prefixes,
+                    line_format: *line_format,
+                    state_prefixes: states,
                     backscan_bytes: *backscan_bytes,
                     setup_hint: canonical_hint(setup_hint.as_deref())?,
                 }))
             }
         }
     }
+}
+
+fn is_line_prefix(prefix: &str) -> bool {
+    !prefix.trim().is_empty()
+        && prefix.len() <= 128
+        && !prefix.chars().any(|ch| ch.is_control() && ch != '\t')
 }
 
 fn is_body_token_pointer(pointer: &str) -> bool {

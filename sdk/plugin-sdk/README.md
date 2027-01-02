@@ -16,7 +16,7 @@ my-cs2-tracker/
 
 ## Volunteer quickstart manifest (`clipline-plugin.json`)
 
-Choose a distinct plugin `id`. Clipline reserves `cs2`, `league_of_legends`, `valorant`, and `osu`. For `"telemetry_source": "cs2_gsi"`, set `"game_key": "cs2"` and include `"cs2.exe"` in `executable_names`. Clipline adds the CS2 Setup tab and clamps CS2 plugins to replay recording. Local plugins can declare non-privileged `config.*` controls and HTTPS help links.
+Choose a distinct plugin `id`. Clipline reserves `cs2`, `league_of_legends`, `valorant`, and `osu`. For `"telemetry_source": "cs2_gsi"`, set `"game_key": "cs2"` and include `"cs2.exe"` in `executable_names`. Clipline adds the CS2 Setup tab and limits CS2 plugins to replays unless they declare `match_recording`. Local plugins can declare non-privileged `config.*` controls and HTTPS help links.
 
 ```json clipline-plugin.json
 {
@@ -67,6 +67,18 @@ Choose a distinct plugin `id`. Clipline reserves `cs2`, `league_of_legends`, `va
 }
 ```
 
+### Recording full matches
+
+Set `"match_recording": true` if your plugin emits `start_match` and `end_match` reliably. The user can then pick **Full matches** for the game. Clipline starts a full recording at each `start_match` and finishes it at `end_match`. In menus, only the replay buffer runs.
+
+- Replays only stays the default, and users approve this permission separately.
+- Recording stops at `end_match`, so send it after the result screen if that belongs in the video.
+- A `start_match` during a match ends one recording and begins another. Don't repeat it as a heartbeat.
+- If Clipline can start in the middle of a match, send `start_match` as soon as your data shows one.
+- Recordings the user starts by hand are never stopped or split.
+
+CS2 plugins without this field stay limited to replays. Clipline versions that predate it ignore it.
+
 Set the optional `min_clipline_version` to the first Clipline release that supports the features your plugin needs. Use strict `MAJOR.MINOR.PATCH` with no prefix, prerelease, or build suffix. Clipline checks the requirement during loading and GitHub staging. Builds that predate this check ignore unknown manifest fields.
 
 ## Telemetry connectors
@@ -108,6 +120,11 @@ Use this connector when a game writes useful events to a local UTF-8 log.
 Discovery supports `local_appdata`, `appdata`, `documents`, and `steam_library` roots, with relative directories and `*` and `?` filename wildcards. The user must confirm a detected file or choose a file or folder in the host-owned **Log Source** tab (`plugin_log_source`). A confirmed folder uses the declared globs, or `*.log` and `*.txt` when `known_locations` is empty. Clipline follows file rotation and truncation and rejects symbolic links and Windows reparse points.
 
 The reader starts at EOF by default. Use `backscan_bytes` to include up to 64 KiB of prior data, beginning with a complete line. Clipline rejects UTF-16 or binary logs with a diagnostic in the Log Source tab. Supply one to sixteen literal `line_prefixes`. Clipline drops nonmatching lines and redacts common credentials and labeled PUUIDs or subjects before passing matching lines to `step()`. Each `LogFileTailEvent` is `{ lines: string[] }`, capped at 256 lines and 64 KiB of serialized JSON, at up to 10 Hz. When buffered lines are dropped, the next surviving batch has `meta.telemetry_dropped` set.
+
+Two optional fields need a Clipline version that knows them, so set `min_clipline_version` too:
+
+- `"line_format": "unreal"` is for Unreal Engine logs, where each line starts with a UTC time and a frame number. Prefixes are compared with what follows. Lines without them still match from their start. Your plugin gets the whole line, so it can use the time for markers.
+- `state_prefixes` is for starting in the middle of a match. Clipline searches back through up to 64 MiB of the log and sends the newest line for each prefix as `state_lines` in the first event, in file order and with empty `lines`. Each has to start with one of the `line_prefixes`. One `*` stands for any text, such as in `LogFlow: [*] changed to InGame`. Use it if other lines start the same way, because only the newest match is sent. Clipline skips them if the log is older than the running game, and skips lines over 4 KiB.
 
 Clipline owns both Settings tabs and renders optional `setup_hint` as plain text. Keep those reserved tab IDs out of the manifest's `presentation.settings_tabs`.
 

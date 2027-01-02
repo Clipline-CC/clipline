@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use clipline_events::{PluginDataV1, PluginProducerMeta};
 use clipline_plugin_host::locate::{locate_worker_for_current_exe, WorkerLocation};
@@ -289,7 +289,6 @@ pub(crate) struct PluginSessionController {
     detection_generation: u64,
     ingress: PluginIngressHandle,
     boundary_rx: Receiver<PollerMsg>,
-    #[cfg(test)]
     status: Arc<Mutex<PluginStatusSnapshot>>,
     driver_thread: Option<JoinHandle<()>>,
     gsi_host: Option<Cs2GsiHost>,
@@ -308,6 +307,7 @@ impl PluginSessionController {
         gsi_host: Option<Cs2GsiHost>,
         http_push_host: Option<&PluginHttpPushHost>,
         log_host: Option<&PluginLogHost>,
+        game_started: Option<SystemTime>,
         status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
         log_callback: Option<WorkerLogCallback>,
     ) -> Option<Self> {
@@ -320,6 +320,7 @@ impl PluginSessionController {
             gsi_host,
             http_push_host,
             log_host,
+            game_started,
             status_callback,
             log_callback,
         )
@@ -336,10 +337,12 @@ impl PluginSessionController {
         gsi_host: Option<Cs2GsiHost>,
         http_push_host: Option<&PluginHttpPushHost>,
         log_host: Option<&PluginLogHost>,
+        game_started: Option<SystemTime>,
         status_callback: Option<Arc<dyn Fn(PluginStatusSnapshot) + Send + Sync>>,
         log_callback: Option<WorkerLogCallback>,
     ) -> Option<Self> {
         let telemetry = package.manifest.telemetry().ok()?;
+        let bundled = package.trust == clipline_plugin_protocol::PluginTrust::BundledFirstParty;
         let worker_location = locate_worker_for_current_exe();
         // Only attach CS2 GSI telemetry when the matched executable is actually
         // `cs2.exe` AND the active plugin manifest still claims `cs2.exe`.
@@ -374,8 +377,13 @@ impl PluginSessionController {
             }
             CanonicalTelemetry::LogFileTail(spec) => {
                 if let Some(host) = log_host {
+                    // The user confirms where the log of an installed plugin is.
+                    let default_source = bundled
+                        .then(|| crate::plugin_connectors::log_discovery::default_source(&spec))
+                        .flatten();
                     controller.log_attachment = Some(host.attach(
                         &controller.plugin_id, detection_generation, controller.ingress.clone(), spec,
+                        default_source, game_started,
                     ));
                 }
             }
@@ -469,7 +477,6 @@ impl PluginSessionController {
             detection_generation,
             ingress,
             boundary_rx,
-            #[cfg(test)]
             status,
             driver_thread: Some(driver_thread),
             gsi_host,
@@ -483,7 +490,6 @@ impl PluginSessionController {
         self.ingress.clone()
     }
 
-    #[cfg(test)]
     pub(crate) fn status(&self) -> PluginStatusSnapshot {
         self.status
             .lock()
@@ -495,6 +501,25 @@ impl PluginSessionController {
     /// by the plugin (e.g. `StartMatch`/`EndMatch`).
     pub(crate) fn drain_boundaries(&self) -> Vec<PollerMsg> {
         drain_bounded(&self.boundary_rx, MAX_POLLER_DRAIN_PER_TICK)
+    }
+
+    /// The plugin works, but never got to read whether a match was already
+    /// running when it started.
+    pub(crate) fn state_lost(&self) -> bool {
+        self.ingress.state_lost()
+    }
+
+    /// Why the plugin can't report matches, if it has stopped for good.
+    pub(crate) fn failure(&self) -> Option<String> {
+        let status = self.status();
+        matches!(status.state, PluginRuntimeState::Unavailable | PluginRuntimeState::BreakerTripped)
+            .then(|| status.diagnostic.unwrap_or_else(|| "Its plugin stopped working.".into()))
+    }
+
+    /// Whether anything for the plugin has arrived. A log that can be read but
+    /// has no line for it doesn't count: the game may have changed its format.
+    pub(crate) fn has_data(&self) -> bool {
+        self.ingress.has_data()
     }
 
     /// Update the active recorder run's offset relative to the stable

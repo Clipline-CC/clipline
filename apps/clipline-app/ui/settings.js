@@ -34,7 +34,6 @@ function defaultLeagueModeSettings() {
     combo_overrides: {},
     combo_corner: "bottom_left",
     combo_size_percent: 100,
-    combo_decoders: 1,
   };
 }
 
@@ -807,6 +806,9 @@ function readGamePluginSettings() {
 function gamePluginSummary(plugin, settings = gamePluginSetting(plugin)) {
   if (!settings.enabled) {
     return `Disabled. ${plugin.name} will not change capture or start session recordings.`;
+  }
+  if (settings.recording_mode === "full_session" && plugin.match_recording) {
+    return `Each match is recorded in full. In menus, only the replay buffer runs. The ${plugin.name} plugin tells Clipline when matches start and end.`;
   }
   if (settings.recording_mode === "full_session") {
     return "Full-session recording starts when the match window appears. Takes priority over matching custom games.";
