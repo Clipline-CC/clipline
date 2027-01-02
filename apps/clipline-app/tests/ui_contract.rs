@@ -8847,6 +8847,12 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
             expectConnection("Waiting for osu!");
             await clickConnection("Cancel");
             expectConnection("Cancelled.");
+            // Cancelling just after osu! answered counts as cancelling.
+            await clickConnection("Connect with osu!");
+            osuSignIn.resolve({ id: "7", name: "Dain" });
+            await clickConnection("Cancel");
+            expectConnection("Cancelled.");
+            if (!connectionButton("Connect with osu!")) throw Error("asks after cancelling");
             await clickConnection("Connect with osu!");
             osuSignIn.resolve({ id: "7", name: "Dain" });
             await settle();

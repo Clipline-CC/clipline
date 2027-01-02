@@ -1020,11 +1020,16 @@ function renderOsuConnection() {
 
   async function startConnect(previous) {
     feedback.textContent = "";
+    let cancelled = false;
     const waiting = show("Waiting for osu! in your browser...",
-      connectorButton("Cancel", () => invoke("osu_connect_cancel")));
+      connectorButton("Cancel", () => {
+        cancelled = true;
+        return invoke("osu_connect_cancel");
+      }));
     let account;
     try {
       account = await invoke("osu_connect");
+      if (cancelled) throw "Cancelled.";
     } catch (error) {
       if (step !== waiting) return;
       await refresh();

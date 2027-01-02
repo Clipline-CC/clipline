@@ -192,22 +192,35 @@ pub async fn osu_connect() -> Result<OsuAccount, String> {
         }
     };
     // Cancelling between the last step and here must not leave a question open.
-    let mut unconfirmed = lock(&UNCONFIRMED);
-    if attempt.is_cancelled() {
+    let cancelled = {
+        let mut unconfirmed = lock(&UNCONFIRMED);
+        if attempt.is_cancelled() {
+            Some(tokens)
+        } else {
+            *unconfirmed = Some(Unconfirmed {
+                account: account.clone(),
+                tokens,
+                received: Instant::now(),
+            });
+            None
+        }
+    };
+    if let Some(tokens) = cancelled {
+        revoke(&tokens.access_token).await;
         return Err("Cancelled.".into());
     }
-    *unconfirmed = Some(Unconfirmed {
-        account: account.clone(),
-        tokens,
-        received: Instant::now(),
-    });
     Ok(account)
 }
 
 #[crate::ipc::command]
-pub fn osu_connect_cancel() {
+pub async fn osu_connect_cancel() {
     if let Some(attempt) = lock(&ATTEMPT).take() {
         attempt.cancel();
+    }
+    // The sign-in may have finished just before.
+    let finished = lock(&UNCONFIRMED).take();
+    if let Some(finished) = finished {
+        revoke(&finished.tokens.access_token).await;
     }
 }
 

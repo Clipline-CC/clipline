@@ -116,19 +116,18 @@ They keep working. Settings show **Connect with osu!** first and the own-applica
 
 ## Service
 
-`clipline-support` is renamed to `clipline-helper`. One repository and one image, running as two services:
+`clipline-support` is renamed to `clipline-helper` and gets the sign-in. It stays one service with two hosts:
 
 | | Support | Accounts |
 |---|---|---|
-| Address | `support.dain.cafe`, unchanged | On clipline.cc, for example `auth.clipline.cc` |
+| Address | `support.dain.cafe`, unchanged | `auth.clipline.cc` |
 | Does | Reports, inbox, changelog | Sign-in and matches |
-| Has | Database, storage, GitHub sign-in | osu! and Riot secrets |
 
-A setting chooses the role at startup, and each role only reads its own settings. This needs a code change: today the program always requires the database and storage. Without the setting it runs as support, so the current deployment continues unchanged.
+Each host only has its own routes, so the administrator pages don't exist at the sign-in address. Sign-in is off until it's set up, and a mistake in its settings is logged without stopping support.
 
-Why two: support unpacks uploaded ZIP files in memory before its upload limits apply. Many uploads at once could slow or stop sign-in, and a stop during a refresh can cost a player their connection. It also keeps the secrets away from the code that handles strangers' files, and the administrator pages don't exist at the sign-in address.
+Two separate services were considered, because support unpacks uploaded ZIP files in memory and the osu! and Riot secrets would be kept away from that code. One service was chosen to keep hosting simple. In return, at most two reports are unpacked at a time. What remains: an outage or restart affects both, and both share their secrets.
 
-Requests to accounts are limited per address and for each provider in total. How Railway passes on the client address has to be checked first: the current code trusts the first `X-Forwarded-For` entry, which a client may be able to set itself. The same applies to the report limits today.
+Requests to accounts are limited per address and for each provider in total. The address comes from the same trusted proxy setting as for reports. Railway replaces `X-Forwarded-For` on public requests, so visitors can't set it themselves.
 
 **Starting point.** The live support service doesn't run `master`. It runs the branch `atlas-sync-20261210`, which has the encrypted database, the MCP endpoint and the Railway files. That has to be in `master` before the rename, or a deployment from `master` can't read the live settings or database.
 
@@ -146,7 +145,7 @@ A provider without configured secrets returns "not available", and Clipline hide
 ## Order
 
 1. Rename to `clipline-helper`, with no change in behavior.
-2. Helper: the accounts role with osu! sign-in, tested against a fake provider.
+2. Helper: osu! sign-in on its own host, tested against a fake provider.
 3. Clipline: **Connect with osu!**.
 4. Terms, privacy policy and a mockup of the VALORANT flow on clipline.cc, then the Riot application.
 5. After approval: RSO and the match endpoint.
