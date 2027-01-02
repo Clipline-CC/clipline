@@ -801,6 +801,44 @@ function createPlugin() {
 }
 
 #[test]
+fn a_failed_step_is_repeated_only_for_the_state_a_plugin_starts_from() {
+    for (event, expected) in [
+        (r#"{"lines":[],"state_lines":[],"action":"open_round_and_k1"}"#, true),
+        (r#"{"lines":[],"action":"open_round_and_k1"}"#, false),
+    ] {
+        let session_clock = PluginSessionClock::now();
+        let mut workers = 0;
+        let controller = PluginSessionController::start_with_config(
+            PluginDriverConfig {
+                package: game_plugins::test_cs2_worker_plugin(),
+                detection_generation: 7,
+                session_clock,
+                worker_location: WorkerLocation::Found(PathBuf::from("mock-worker")),
+                settings_json: "{}".into(),
+                timeouts: SupervisorTimeouts {
+                    step_wall_timeout: Duration::from_millis(200),
+                    ..SupervisorTimeouts::default()
+                },
+                // The first worker never answers.
+                custom_launcher: Some(Box::new(move |_| {
+                    workers += 1;
+                    let answers = if workers == 1 { 0 } else { 9 };
+                    Ok(spawn_gated_mock_worker(Arc::new((Mutex::new(answers), Condvar::new())), None))
+                })),
+                status_callback: None,
+                log_callback: None,
+            },
+            None,
+        );
+        assert!(controller.ingress().accept_observation(7, session_clock.t0, 0, false, event.into()));
+        let flush = controller.request_save_flush(0.0, 5.0, Duration::from_secs(5), false);
+        let data = flush.rx.recv_timeout(Duration::from_secs(6)).unwrap();
+        assert_eq!(data.is_some_and(|data| data.markers.len() == 1), expected, "{event}");
+        controller.shutdown();
+    }
+}
+
+#[test]
 fn replay_and_full_session_projections_stamp_clip_start_from_session_clock() {
     let session_clock = PluginSessionClock {
         t0: Instant::now(),

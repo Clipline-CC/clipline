@@ -51,6 +51,27 @@ pub(crate) fn discover(
     })
 }
 
+/// Where a plugin says its log is, whether or not it exists yet. Only for a
+/// fixed file name.
+#[cfg(windows)]
+pub(crate) fn default_source(spec: &clipline_plugin_protocol::CanonicalLogFileTail) -> Option<String> {
+    use clipline_plugin_protocol::LogLocationRoot;
+    let location = spec.known_locations.first()?;
+    let root = match location.root {
+        LogLocationRoot::LocalAppdata => std::env::var_os("LOCALAPPDATA")?,
+        LogLocationRoot::Appdata => std::env::var_os("APPDATA")?,
+        LogLocationRoot::Documents => dirs::document_dir()?.into(),
+        LogLocationRoot::SteamLibrary => return None,
+    };
+    if location.filename_glob.contains(['*', '?']) {
+        return None;
+    }
+    let mut path = PathBuf::from(root);
+    path.extend(location.rel.split('/'));
+    path.push(&location.filename_glob);
+    path.into_os_string().into_string().ok()
+}
+
 pub(super) fn discover_in<'a>(
     locations: &[KnownLogLocation],
     roots: impl Fn(&KnownLogLocation) -> &'a [PathBuf],

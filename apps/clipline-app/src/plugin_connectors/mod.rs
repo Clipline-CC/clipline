@@ -3,7 +3,7 @@ pub(crate) mod log_discovery;
 #[cfg(windows)]
 pub(crate) mod log_host;
 mod log_state;
-mod log_tail;
+pub(crate) mod log_tail;
 mod redact;
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};

@@ -1464,6 +1464,7 @@ impl DevPluginManager {
         if let Some(package) = &local_active {
             workers.push(package.clone());
         }
+        workers.extend(crate::bundled_plugins::packages());
         workers.extend(
             active_github
                 .iter()
@@ -2227,8 +2228,8 @@ mod tests {
             vec![
                 crate::game_plugins::LEAGUE_OF_LEGENDS_ID,
                 crate::game_plugins::OSU_ID,
+                "my_cs2_tracker",
                 crate::game_plugins::VALORANT_ID,
-                "my_cs2_tracker"
             ]
         );
 

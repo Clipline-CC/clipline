@@ -253,8 +253,7 @@ impl PluginIngressHandle {
     }
 
     pub(super) fn has_data(&self) -> bool {
-        let guard = self.queue();
-        guard.next_seq > 1 || !guard.watermarks.is_empty()
+        self.queue().next_seq > 1
     }
 
     fn queue(&self) -> std::sync::MutexGuard<'_, IngressQueue> {
@@ -319,15 +318,23 @@ impl WorkerThread {
                     if worker_cancelled.load(Ordering::Acquire) {
                         break;
                     }
-                    let result = supervisor
-                        .step(
-                            obs.now_unix_ms,
-                            obs.obs_recording_s,
-                            obs.dropped_before,
-                            &obs.event_json,
-                        )
-                        .map(|step| step.outputs)
-                        .map_err(|err| (err, supervisor.status().breaker_tripped));
+                    let mut step = || {
+                        supervisor
+                            .step(
+                                obs.now_unix_ms,
+                                obs.obs_recording_s,
+                                obs.dropped_before,
+                                &obs.event_json,
+                            )
+                            .map(|step| step.outputs)
+                            .map_err(|err| (err, supervisor.status().breaker_tripped))
+                    };
+                    let mut result = step();
+                    // Nothing later says that a match is already running, so a slow
+                    // start of the worker mustn't cost the whole match.
+                    if obs.event_json.starts_with(crate::plugin_connectors::log_tail::STATE_EVENT) && matches!(result, Err((_, false))) {
+                        result = step();
+                    }
                     let (lock, cvar) = &*shared;
                     let mut guard = lock
                         .lock()
@@ -595,6 +602,7 @@ fn report_worker_failure(
     err: SupervisorError,
     breaker_tripped: bool,
 ) {
+    tracing::warn!(event = "plugin_step_failed", error = %err, breaker_tripped);
     let is_launch = matches!(err, SupervisorError::LaunchFailed(_));
     let hint = if is_launch {
         let io_err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string());

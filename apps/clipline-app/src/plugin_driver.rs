@@ -342,6 +342,7 @@ impl PluginSessionController {
         log_callback: Option<WorkerLogCallback>,
     ) -> Option<Self> {
         let telemetry = package.manifest.telemetry().ok()?;
+        let bundled = package.trust == clipline_plugin_protocol::PluginTrust::BundledFirstParty;
         let worker_location = locate_worker_for_current_exe();
         // Only attach CS2 GSI telemetry when the matched executable is actually
         // `cs2.exe` AND the active plugin manifest still claims `cs2.exe`.
@@ -376,9 +377,13 @@ impl PluginSessionController {
             }
             CanonicalTelemetry::LogFileTail(spec) => {
                 if let Some(host) = log_host {
+                    // The user confirms where the log of an installed plugin is.
+                    let default_source = bundled
+                        .then(|| crate::plugin_connectors::log_discovery::default_source(&spec))
+                        .flatten();
                     controller.log_attachment = Some(host.attach(
                         &controller.plugin_id, detection_generation, controller.ingress.clone(), spec,
-                        game_started,
+                        default_source, game_started,
                     ));
                 }
             }
@@ -505,7 +510,8 @@ impl PluginSessionController {
             .then(|| status.diagnostic.unwrap_or_else(|| "Its plugin stopped working.".into()))
     }
 
-    /// Whether the game has sent anything, or its log could be read.
+    /// Whether anything for the plugin has arrived. A log that can be read but
+    /// has no line for it doesn't count: the game may have changed its format.
     pub(crate) fn has_data(&self) -> bool {
         self.ingress.has_data()
     }

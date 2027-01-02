@@ -163,6 +163,7 @@ fn confirmed_log_advances_the_save_fence_at_eof_even_without_matching_lines() {
             ..Default::default()
         },
         None,
+        None,
     );
     let end_s = clock.t0.elapsed().as_secs_f64();
     let save = controller.request_save_flush(0.0, end_s, Duration::from_secs(4), false);
@@ -319,7 +320,7 @@ fn log_batch_crossing_save_cutoff_retains_markers_inside_clip_window() {
 
     let host = PluginLogHost::default();
     host.sync_sources(&[("log_straddle_test".into(), path.display().to_string())].into());
-    let _attachment = host.attach("log_straddle_test", 11, controller.ingress(), spec, None);
+    let _attachment = host.attach("log_straddle_test", 11, controller.ingress(), spec, None, None);
 
     // Wait for an initial EOF watermark so `last_eof` is established before the kill line arrives.
     let initial_end = clock.t0.elapsed().as_secs_f64();

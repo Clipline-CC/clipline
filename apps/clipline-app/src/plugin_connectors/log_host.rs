@@ -26,6 +26,8 @@ struct Session {
     generation: u64,
     ingress: PluginIngressHandle,
     spec: CanonicalLogFileTail,
+    /// Used until the user picks another source.
+    default_source: Option<String>,
     game_started: Option<SystemTime>,
     diagnostic: Arc<Mutex<Option<&'static str>>>,
     tailer: Option<Tailer>,
@@ -71,6 +73,7 @@ impl PluginLogHost {
         generation: u64,
         ingress: PluginIngressHandle,
         spec: CanonicalLogFileTail,
+        default_source: Option<String>,
         game_started: Option<SystemTime>,
     ) -> LogAttachment {
         let mut state = lock(&self.0);
@@ -79,6 +82,7 @@ impl PluginLogHost {
             generation,
             ingress,
             spec,
+            default_source,
             game_started,
             diagnostic: Arc::clone(&diagnostic),
             tailer: None,
@@ -105,7 +109,7 @@ impl Session {
     fn change_source(&mut self, source: Option<&String>) {
         drop(self.tailer.take());
         *lock(&self.diagnostic) = None;
-        if let Some(source) = source {
+        if let Some(source) = source.or(self.default_source.as_ref()) {
             self.tailer = Tailer::spawn(
                 TailPoller::new(PathBuf::from(source), self.spec.clone(), self.game_started),
                 self.ingress.clone(),

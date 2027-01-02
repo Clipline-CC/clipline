@@ -64,6 +64,8 @@ fn acquire_recorder() -> Option<std::fs::File> {
 mod app;
 #[cfg(windows)]
 mod bounded_http;
+#[cfg(windows)]
+mod bundled_plugins;
 #[cfg(any(windows, test))]
 mod capture_policy;
 #[cfg(any(windows, test))]
@@ -151,10 +153,6 @@ mod updates;
 mod uninstall;
 #[cfg(windows)]
 mod util;
-#[cfg(windows)]
-mod valorant_match;
-#[cfg(windows)]
-mod valorant_timeline;
 #[cfg(any(windows, test))]
 #[path = "app/webview_args.rs"]
 mod webview_args;

@@ -13,6 +13,8 @@ use super::{log_discovery, log_state, redact};
 const MAX_BACKSCAN: u64 = 64 * 1024;
 pub(super) const MAX_BATCH_BYTES: usize = 64 * 1024;
 const MAX_BATCH_LINES: usize = 256;
+/// How the event with the newest earlier lines starts.
+pub(crate) const STATE_EVENT: &str = r#"{"lines":[],"state_lines":"#;
 const CHECKPOINT: usize = 32;
 const MAX_READ_PER_POLL: u64 = 1024 * 1024;
 /// The larger of the two events a batch ends up in.
@@ -406,7 +408,7 @@ impl TailPoller {
     pub(super) fn take_state(&mut self) -> Option<(String, bool)> {
         let (event, dropped) = self.state.take()?;
         let lines = event.strip_prefix(r#"{"lines":"#).expect("a batch starts with its lines");
-        Some((format!(r#"{{"lines":[],"state_lines":{lines}"#), dropped))
+        Some((format!("{STATE_EVENT}{lines}"), dropped))
     }
 
     pub(super) fn poll(&mut self, batch: &mut Batch) -> io::Result<bool> {

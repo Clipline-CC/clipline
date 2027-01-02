@@ -97,7 +97,6 @@ pub(crate) enum PluginAssetSource {
     /// Embedded read-only bytes keyed by normalized relative path (`assets/icon.png`).
     /// Bundled first-party worker plugins no longer ship, so this source exists only
     /// for the frozen test fixtures.
-    #[cfg(test)]
     Bundled(BTreeMap<String, &'static [u8]>),
     /// Immutable in-memory snapshot of validated local-folder assets captured at
     /// load/approval time (zero disk reads on clip scan, immune to post-load disk edits).
@@ -112,7 +111,6 @@ pub(crate) struct PluginAssetPolicy {
 }
 
 impl PluginAssetPolicy {
-    #[cfg(test)]
     pub(crate) fn bundled(
         assets: BTreeMap<String, &'static [u8]>,
         remote_image_origins: impl IntoIterator<Item = String>,
@@ -211,7 +209,6 @@ impl PluginAssetPolicy {
         }
 
         match &self.source {
-            #[cfg(test)]
             PluginAssetSource::Bundled(map) => {
                 let bytes = map.get(&norm).copied().ok_or(AssetError::NotAllowlisted)?;
                 validate_raster_bytes(bytes)

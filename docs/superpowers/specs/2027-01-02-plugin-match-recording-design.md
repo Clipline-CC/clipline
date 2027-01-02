@@ -57,7 +57,7 @@ A missing worker, a tripped breaker or no data in the first three minutes never 
 1. Match recording for plugins, including CS2's clamp: a CS2 plugin that declares `match_recording` may record full matches.
 2. `clipline-plugin-cs2` declares it.
 3. Log connector additions for timestamped logs and current state.
-4. VALORANT as a plugin bundled with Clipline, replacing `valorant_match.rs` and `valorant_timeline.rs` once it matches them on the same logs. Until then it stays built in.
+4. VALORANT as a plugin bundled with Clipline, replacing `valorant_match.rs` and `valorant_timeline.rs`. Bundled plugins need no approval, may record full matches by default, and use their first known log location without asking.
 
 ## Good to know
 

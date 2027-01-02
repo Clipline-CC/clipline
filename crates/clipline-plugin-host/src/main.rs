@@ -17,7 +17,9 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     clipline_plugin_host::windows::plugin_job::suppress_worker_error_dialogs();
 
-    match run_worker() {
+    let result = clipline_plugin_runtime::with_engine_stack(run_worker)
+        .unwrap_or_else(|error| Err(format!("start engine thread: {error}")));
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("clipline-plugin-host fatal: {err}");
