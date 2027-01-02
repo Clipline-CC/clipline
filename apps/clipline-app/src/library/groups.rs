@@ -1,6 +1,7 @@
 //! Folder membership, which each clip's metadata stores as its `group`, and the
 //! journal that keeps changes to several clips whole.
 
+use super::folders::FolderStore;
 use super::*;
 #[cfg(feature = "tauri-shell")]
 use tauri::Emitter;
@@ -41,6 +42,9 @@ pub(super) struct GroupUpdate {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct GroupOrderJournal {
     pub(crate) entries: Vec<GroupOrderJournalEntry>,
+    /// The folder list to go back to, when the change includes it.
+    #[serde(default)]
+    pub(crate) folders: Option<FolderStore>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -248,6 +252,7 @@ fn validate_group_relative_clip(relative: &Path) -> Result<(), String> {
 pub(super) fn write_group_order_journal<'a>(
     root: &Path,
     entries: impl Iterator<Item = (&'a Path, &'a ClipMetadata)>,
+    folders: Option<FolderStore>,
 ) -> Result<(), String> {
     let target = group_order_journal_path(root);
     if target.exists() {
@@ -263,7 +268,7 @@ pub(super) fn write_group_order_journal<'a>(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let bytes = util::serialize_json_sidecar(&GroupOrderJournal { entries })?;
+    let bytes = util::serialize_json_sidecar(&GroupOrderJournal { entries, folders })?;
     write_sidecar_bytes_atomically(&target, &bytes)
         .map_err(|error| format!("write folder change journal: {error}"))
 }
@@ -322,6 +327,12 @@ pub(crate) fn recover_group_order_transaction_unlocked(root: &Path) -> Result<()
     for (path, previous) in entries {
         write_clip_metadata(&path, &previous)?;
     }
+    if let Some(previous) = journal.folders {
+        // A list that couldn't be replaced is still the previous one.
+        if FolderStore::load(root).ok().as_ref() != Some(&previous) {
+            previous.save(root)?;
+        }
+    }
     std::fs::remove_file(&journal_path)
         .map_err(|error| format!("finish folder change recovery: {error}"))
 }
@@ -336,15 +347,26 @@ pub(crate) fn recover_group_order_transaction(root: &Path) -> Result<(), String>
 /// recovery. Call under the clip mutation lock, with recovery already done.
 pub(super) fn apply_group_updates_unlocked(
     root: &Path,
+    updates: Vec<GroupUpdate>,
+) -> Result<(), String> {
+    apply_folder_change_unlocked(root, updates, None)
+}
+
+/// Like `apply_group_updates_unlocked`, and replaces the folder list (before,
+/// after) once the clips are written, as part of the same change.
+pub(super) fn apply_folder_change_unlocked(
+    root: &Path,
     mut updates: Vec<GroupUpdate>,
+    folders: Option<(&FolderStore, &FolderStore)>,
 ) -> Result<(), String> {
     updates.retain(|update| update.previous.group != update.group);
     if updates.is_empty() {
-        return Ok(());
+        return folders.map_or(Ok(()), |(_, after)| after.save(root));
     }
     write_group_order_journal(
         root,
         updates.iter().map(|update| (update.path.as_path(), &update.previous)),
+        folders.map(|(before, _)| before.clone()),
     )?;
 
     let committed_path = group_order_committed_path(root);
@@ -357,6 +379,9 @@ pub(super) fn apply_group_updates_unlocked(
                     ..update.previous
                 },
             )?;
+        }
+        if let Some((_, after)) = folders {
+            after.save(root)?;
         }
         crate::windows::replace_file(&group_order_journal_path(root), &committed_path)
             .map_err(|error| format!("finish folder change: {error}"))
@@ -547,7 +572,7 @@ mod tests {
             let journal = GroupOrderJournal { entries: vec![
                 GroupOrderJournalEntry { relative_path: "clip.mp4".into(), previous: ClipMetadata::default() },
                 GroupOrderJournalEntry { relative_path: "../outside.mp4".into(), previous: ClipMetadata::default() },
-            ] };
+            ], folders: None };
             std::fs::write(group_order_journal_path(dir.path()), serde_json::to_vec(&journal).unwrap()).unwrap();
             assert!(recover_group_order_transaction(dir.path()).is_err());
             assert_eq!(std::fs::read(clip_metadata_path(&clip)).unwrap(), before);
@@ -571,6 +596,7 @@ mod tests {
             write_group_order_journal(
                 dir.path(),
                 [(a.as_path(), &previous), (b.as_path(), &previous)].into_iter(),
+                None,
             )
             .unwrap();
             let mut changed = previous.clone();
@@ -597,7 +623,8 @@ mod tests {
                 ..ClipMetadata::default()
             };
             write_clip_metadata(&clip, &previous).unwrap();
-            write_group_order_journal(dir.path(), [(clip.as_path(), &previous)].into_iter()).unwrap();
+            write_group_order_journal(dir.path(), [(clip.as_path(), &previous)].into_iter(), None)
+                .unwrap();
             write_clip_metadata(
                 &clip,
                 &ClipMetadata {

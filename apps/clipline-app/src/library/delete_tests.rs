@@ -18,6 +18,7 @@ fn quota_gc_can_delete_the_last_clip_without_removing_the_pending_undo_folder() 
             session_meta: Vec::new(),
             root: root.clone(),
             folders: HashSet::from([session.clone()]),
+            library_folder: None,
         });
     }
     let gc = crate::gc::enforce_quota_with_clip_policy(dir.path(), Some(0), None);

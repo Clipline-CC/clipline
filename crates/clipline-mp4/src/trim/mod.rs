@@ -685,6 +685,20 @@ mod tests {
             .eq([1_003, 3_017]));
     }
 
+    #[test]
+    fn videos_on_different_clocks_cannot_be_joined() {
+        let key = |timescale| {
+            let video = crate::VideoTrackConfig::av1(128, 72, timescale, AV1_SEQ_OBU.to_vec());
+            let mut writer = HybridMp4Writer::new(Cursor::new(Vec::new()), video).unwrap();
+            writer.write_fragment(&video_gop(0)).unwrap();
+            let bytes = writer.finalize().unwrap().into_inner();
+            let stream = parse::finalized_movie_video_stream(&bytes, bytes.len()).unwrap();
+            stream.join_key.expect("a joinable clip")
+        };
+        assert_eq!(key(90_000), key(90_000));
+        assert_ne!(key(90_000), key(60_000));
+    }
+
         #[test]
         fn remux_with_selected_audio_tracks_keeps_only_requested_audio() {
             let input = clipline_two_audio_fixture();

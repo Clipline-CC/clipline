@@ -256,6 +256,47 @@ fn a_folder_stays_when_some_of_its_clips_cannot_be_recycled() {
 }
 
 #[test]
+fn a_folder_deleted_with_its_clips_can_be_undone_with_them() {
+    let mut ctx = context();
+    with_backend(&mut ctx);
+    eval(
+        &mut ctx,
+        r#"
+        completeDeletion = async () => {};
+        confirmFolderDelete = async () => 'delete';
+        const command = invoke;
+        invoke = async (name, args) => name === 'delete_clips'
+            ? { deleted: args.paths, undo_token: 't' } : command(name, args);
+        deleteFolder(FolderCore.find(localFolders(), 'Aces'))
+        "#,
+    );
+    ctx.run_jobs().unwrap();
+    assert_eq!(eval(&mut ctx, "calls.join('|')"), r#"delete_folder {"name":"Aces","undoToken":"t"}"#);
+}
+
+#[test]
+fn an_export_cancelled_while_clips_are_still_saving_never_starts() {
+    let mut ctx = context();
+    with_backend(&mut ctx);
+    eval(
+        &mut ctx,
+        r#"
+        var saved, notices = [];
+        $ = () => ({ textContent: '' });
+        syncFolderChrome = () => {};
+        setNotice = (text) => notices.push(text);
+        flushAudioSelectionSave = () => new Promise((resolve) => { saved = resolve; });
+        exportFolder(FolderCore.find(localFolders(), 'Old group'));
+        "#,
+    );
+    ctx.run_jobs().unwrap();
+    eval(&mut ctx, "cancelFolderExport(); saved()");
+    ctx.run_jobs().unwrap();
+    assert_eq!(eval(&mut ctx, "calls.join('|')"), "cancel_group_export undefined");
+    assert_eq!(eval(&mut ctx, "notices.at(-1) + ' ' + errors.length + ' ' + folderExport"), "Export cancelled 0 null");
+}
+
+#[test]
 fn an_export_shows_progress_and_can_be_cancelled() {
     let mut ctx = context();
     with_backend(&mut ctx);

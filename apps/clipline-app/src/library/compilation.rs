@@ -915,7 +915,11 @@ mod tests {
             bytes: 250_000,
             end_s: 1.0,
             h264_level: Some(32),
-            join_key: Some(VideoJoinKey::H264 { sps: vec![vec![100]], pps: vec![vec![encoder]] }),
+            join_key: Some(VideoJoinKey::H264 {
+                timescale: 90_000,
+                sps: vec![vec![100]],
+                pps: vec![vec![encoder]],
+            }),
         }
     }
 
@@ -923,7 +927,10 @@ mod tests {
         MediaVideoStream {
             codec: MediaVideoCodec::Av1,
             h264_level: None,
-            join_key: Some(VideoJoinKey::Av1 { sequence_header_obu: vec![encoder] }),
+            join_key: Some(VideoJoinKey::Av1 {
+                timescale: 90_000,
+                sequence_header_obu: vec![encoder],
+            }),
             ..h264(width, height, 0)
         }
     }

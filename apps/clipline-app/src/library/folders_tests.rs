@@ -268,6 +268,65 @@ fn deleting_a_folder_keeps_its_clips() {
 }
 
 #[test]
+fn a_favorite_folder_that_cannot_be_deleted_keeps_its_clips_and_flags() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = TestDir::new("clipline-folders", "delete-blocked");
+    let clip = add_clip(&dir, "a.mp4", Some(("Best", 0)));
+    update_folder_file(dir.path(), "Best", None, Some(true)).unwrap();
+    let before = scan(&dir).folders;
+    // Readable but not replaceable, then a clip that can't be checked at all.
+    for (path, share) in [(store_path(&dir), 1), (clip_metadata_path(Path::new(&clip)), 0)] {
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(share)
+            .open(path)
+            .unwrap();
+        assert!(delete_folder_file(dir.path(), "Best").is_err());
+        assert_eq!(FolderStore::load(dir.path()).unwrap().folders, before);
+        drop(held);
+        assert_eq!(group_of(&clip), in_folder("Best", 0));
+        assert!(!group_order_journal_path(dir.path()).exists());
+    }
+    delete_folder_file(dir.path(), "Best").unwrap();
+    assert_eq!(group_of(&clip), None);
+}
+
+#[test]
+fn an_interrupted_delete_brings_the_folder_back_with_its_flags() {
+    let dir = TestDir::new("clipline-folders", "delete-interrupted");
+    let a = add_clip(&dir, "a.mp4", Some(("Best", 0)));
+    update_folder_file(dir.path(), "Best", None, Some(true)).unwrap();
+    let before = FolderStore::load(dir.path()).unwrap();
+    // As if Clipline stopped after the folder list, before the commit marker.
+    let previous = read_clip_metadata(Path::new(&a)).unwrap();
+    groups::write_group_order_journal(
+        dir.path(),
+        [(Path::new(&a), &previous)].into_iter(),
+        Some(before.clone()),
+    )
+    .unwrap();
+    write_clip_metadata(Path::new(&a), &ClipMetadata { group: None, ..previous }).unwrap();
+    FolderStore::default().save(dir.path()).unwrap();
+
+    assert_eq!(scan(&dir).folders, before.folders);
+    assert_eq!(group_of(&a), in_folder("Best", 0));
+}
+
+#[test]
+fn undo_restores_a_deleted_folder_with_its_flags() {
+    let dir = TestDir::new("clipline-folders", "restore");
+    create_folder_file(dir.path(), "Best").unwrap();
+    let favorite = update_folder_file(dir.path(), "Best", Some(false), Some(true)).unwrap();
+    let deleted = delete_folder_file(dir.path(), "best").unwrap();
+    assert_eq!(deleted, favorite);
+    for _ in 0..2 {
+        restore_folder_unlocked(dir.path(), &deleted).unwrap();
+        assert_eq!(scan(&dir).folders, std::slice::from_ref(&favorite));
+    }
+}
+
+#[test]
 fn an_interrupted_rename_keeps_a_favorite_protected_and_recovers() {
     let dir = TestDir::new("clipline-folders", "rename-interrupted");
     let a = add_clip(&dir, "a.mp4", Some(("Old", 0)));

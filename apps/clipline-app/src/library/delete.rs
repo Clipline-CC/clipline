@@ -18,6 +18,8 @@ struct PendingDeletion {
     session_meta: RecycledFiles<RecycleEntry>,
     root: PathBuf,
     folders: HashSet<PathBuf>,
+    /// The Library folder that was deleted together with its clips.
+    library_folder: Option<folders::FolderInfo>,
 }
 
 static PENDING_DELETION: Mutex<Option<PendingDeletion>> = Mutex::new(None);
@@ -30,6 +32,16 @@ struct PendingPermanentDeletion {
 }
 
 static PENDING_PERMANENT_DELETION: Mutex<Option<PendingPermanentDeletion>> = Mutex::new(None);
+
+/// Let Undo bring the folder back along with the clips it was deleted with.
+pub(super) fn add_folder_to_undo(token: &str, folder: folders::FolderInfo) {
+    let mut state = PENDING_DELETION
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(pending) = state.as_mut().filter(|pending| pending.token == token) {
+        pending.library_folder = Some(folder);
+    }
+}
 
 /// Call under the clip mutation lock. Quota can still reclaim MP4 bytes while
 /// Undo keeps the original parent and its session metadata alive.
@@ -356,6 +368,7 @@ pub async fn delete_clips(
                     session_meta,
                     root: canonical,
                     folders,
+                    library_folder: None,
                 });
             if let Some(replaced) = replaced {
                 sweep_finished_deletion_unlocked(replaced);
@@ -509,6 +522,10 @@ pub async fn undo_delete(token: String) -> Result<UndoDeleteReport, String> {
         let bin = ShellRecycleBin::new()?;
         let mut report = UndoDeleteReport::default();
         let mut restored_folders = HashSet::new();
+        // First, so a favorite folder protects its clips from the start.
+        if let Some(folder) = &pending.library_folder {
+            folders::restore_folder_unlocked(&pending.root, folder)?;
+        }
         for clip in &pending.clips {
             let restored = restore_clip(&bin, clip);
             report.restored_clips += usize::from(restored.media_restored);

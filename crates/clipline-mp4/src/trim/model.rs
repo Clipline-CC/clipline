@@ -54,11 +54,14 @@ pub enum MediaVideoCodec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VideoJoinKey {
     H264 {
+        /// FFmpeg reads every joined file on the first one's clock.
+        timescale: u32,
         /// What each SPS says about decoding, without level and display information.
         sps: Vec<Vec<u32>>,
         pps: Vec<Vec<u8>>,
     },
     Av1 {
+        timescale: u32,
         sequence_header_obu: Vec<u8>,
     },
 }

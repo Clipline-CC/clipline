@@ -143,6 +143,7 @@ pub(crate) fn finalized_movie_video_stream(
             let plain: Option<Vec<_>> = sps.iter().map(|sps| parse_plain_sps(sps)).collect();
             h264_level = plain.iter().flatten().map(|sps| sps.level_idc).max();
             let key = plain.map(|plain| VideoJoinKey::H264 {
+                timescale: cfg.timescale,
                 sps: plain.into_iter().map(|sps| sps.decoding).collect(),
                 pps,
             });
@@ -151,7 +152,8 @@ pub(crate) fn finalized_movie_video_stream(
         VideoCodecParams::Hevc { .. } => (MediaVideoCodec::Hevc, None),
         VideoCodecParams::Av1 { sequence_header_obu } => (
             MediaVideoCodec::Av1,
-            (!sequence_header_obu.is_empty()).then_some(VideoJoinKey::Av1 { sequence_header_obu }),
+            (!sequence_header_obu.is_empty())
+                .then_some(VideoJoinKey::Av1 { timescale: cfg.timescale, sequence_header_obu }),
         ),
     };
     // Joining matches tracks by position and needs every stored sample, in

@@ -318,7 +318,7 @@ Riot's Vanguard FAQ confirms in-game/LCU APIs "should continue to function" and 
   folder changes never touch. Each clip contributes its saved audio selection, and an explicit mute
   becomes aligned silence.
   - **Video** is copied without re-encoding when every clip can share one decoder configuration:
-    the same codec (H.264 or AV1), frame size and decoding settings. H.264 level and display
+    the same codec (H.264 or AV1), frame size, timescale and decoding settings. H.264 level and display
     information may differ. Every frame keeps its own time, so the frame rate follows the clips.
   - **Mixed folders** become H.264 in the frame size that covers the most playing time. The H.264
     format with the most playing time at that size is copied. Other clips are re-encoded to 8-bit

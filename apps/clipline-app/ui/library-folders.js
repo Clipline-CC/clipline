@@ -7,8 +7,6 @@ const FOLDER_STAR_ICON =
 
 var folderChangePending = false;
 var folderDialogState = null;
-// The flags of a folder deleted together with its clips, so Undo can bring them back.
-var folderUndo = null;
 
 function localFolders(clips = clipsCache) {
   return FolderCore.build(foldersCache, clips);
@@ -211,6 +209,7 @@ async function exportFolder(folder = activeFolder()) {
   let message = "";
   try {
     for (const member of folder.members) await flushAudioSelectionSave(member.path);
+    if (job.cancelled) throw new Error("folder export cancelled");
     const exported = await invoke("export_group", { name: folder.name });
     invalidateLocalClipsRefresh();
     clipsCache = [
@@ -552,8 +551,9 @@ function confirmFolderDelete(folder) {
   });
 }
 
-async function removeFolder(folder) {
-  await invoke("delete_folder", { name: folder.name });
+// With the token of its clips' deletion, Undo restores the folder too.
+async function removeFolder(folder, undoToken) {
+  await invoke("delete_folder", { name: folder.name, undoToken });
   foldersCache = foldersCache.filter((item) => FolderCore.nameKey(item.name) !== folder.key);
   for (const clip of folder.members) setClipFolder(clip.path, null);
   folderExportResults.delete(folder.key);
@@ -568,22 +568,11 @@ async function deleteFolder(folder) {
       report = await invoke("delete_clips", { paths: folder.members.map((clip) => clip.path) });
       // Clips that couldn't be recycled stay where the user can find them.
       if (report.deleted.length < folder.members.length) return;
-      folderUndo = { token: report.undo_token, name: folder.name, pinned: folder.pinned, favorite: folder.favorite };
     }
-    await removeFolder(folder);
+    await removeFolder(folder, report?.undo_token);
   });
   if (report) await completeDeletion(report);
   else if (done) setNotice(`Deleted folder “${folder.name}”`, { transient: true });
-}
-
-// Undo restores the clips, and the scan brings their folder back with default flags.
-async function restoreDeletedFolder(token) {
-  const folder = folderUndo;
-  if (!folder || folder.token !== token) return;
-  folderUndo = null;
-  const { name, pinned, favorite } = folder;
-  storeFolder(await invoke("update_folder", { name, pinned, favorite }));
-  renderClips();
 }
 
 /* ---- context menu ---- */

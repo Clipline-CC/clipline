@@ -3,9 +3,10 @@
 //! folder can be empty, pinned or a favorite.
 
 use super::groups::{
-    apply_group_updates_unlocked, group_name_key, group_order_journal_path, modified_unix,
-    normalized_group_name, recover_group_order_transaction_unlocked, reordered_members,
-    scan_group, windows_clip_path_key, GroupMember, GroupUpdate,
+    apply_folder_change_unlocked, apply_group_updates_unlocked, group_name_key,
+    group_order_journal_path, modified_unix, normalized_group_name,
+    recover_group_order_transaction_unlocked, reordered_members, scan_group,
+    windows_clip_path_key, GroupMember, GroupUpdate,
 };
 use super::*;
 use std::sync::MutexGuard;
@@ -32,18 +33,18 @@ impl FolderInfo {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-struct FolderStore {
+pub(crate) struct FolderStore {
     folders: Vec<FolderInfo>,
 }
 
 impl FolderStore {
-    fn load(root: &Path) -> Result<Self, String> {
+    pub(super) fn load(root: &Path) -> Result<Self, String> {
         util::read_json_sidecar(&root.join(FOLDERS_FILE))
             .map(Option::unwrap_or_default)
             .map_err(|error| format!("Clipline could not read its folder list. {error}"))
     }
 
-    fn save(&self, root: &Path) -> Result<(), String> {
+    pub(super) fn save(&self, root: &Path) -> Result<(), String> {
         let bytes = util::serialize_json_sidecar(self)?;
         write_sidecar_bytes_atomically(&root.join(FOLDERS_FILE), &bytes)
             .map_err(|error| format!("Clipline could not save its folder list. {error}"))
@@ -289,19 +290,34 @@ fn rename_folder_file(root: &Path, name: &str, new_name: &str) -> Result<FolderI
     Ok(renamed)
 }
 
-fn delete_folder_file(root: &Path, name: &str) -> Result<(), String> {
-    let (_guard, root, mut store) = open_folders(root)?;
-    let (members, _) = scan_group(&root, name)?;
+fn delete_folder_file(root: &Path, name: &str) -> Result<FolderInfo, String> {
+    let (_guard, root, before) = open_folders(root)?;
+    let (members, complete) = scan_group(&root, name)?;
+    // A clip left behind would bring the folder back without its flags.
+    if !complete {
+        return Err("Clipline couldn't check every clip, so it kept this folder. Try again.".into());
+    }
+    let mut store = before.clone();
     let index = store.adopt(name, &members).ok_or(MISSING_FOLDER)?;
-    apply_group_updates_unlocked(
-        &root,
-        members
-            .into_iter()
-            .map(|member| member.into_update(None))
-            .collect(),
-    )?;
-    store.folders.remove(index);
-    store.save(&root)
+    let deleted = store.folders.remove(index);
+    let updates = members
+        .into_iter()
+        .map(|member| member.into_update(None))
+        .collect();
+    apply_folder_change_unlocked(&root, updates, Some((&before, &store)))?;
+    Ok(deleted)
+}
+
+/// Bring a deleted folder back with its flags, before Undo restores its clips.
+/// Call under the clip mutation lock.
+pub(super) fn restore_folder_unlocked(root: &Path, folder: &FolderInfo) -> Result<(), String> {
+    recover_group_order_transaction_unlocked(root)?;
+    let mut store = FolderStore::load(root)?;
+    if store.position(&folder.name).is_some() {
+        return Ok(());
+    }
+    store.folders.push(folder.clone());
+    store.save(root)
 }
 
 #[derive(Debug, PartialEq, serde::Serialize)]
@@ -478,9 +494,17 @@ pub async fn rename_folder(
 #[crate::ipc::command]
 pub async fn delete_folder(
     name: String,
+    undo_token: Option<String>,
     settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<(), String> {
-    in_library(&settings, move |root| delete_folder_file(root, &name)).await
+    in_library(&settings, move |root| {
+        let folder = delete_folder_file(root, &name)?;
+        if let Some(token) = undo_token {
+            super::delete::add_folder_to_undo(&token, folder);
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[crate::ipc::command]

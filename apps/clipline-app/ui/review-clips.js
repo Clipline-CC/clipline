@@ -187,7 +187,7 @@ function showRecycleUndo(token) {
     hide();
     try {
       const { restored_clips, failures } = await invoke("undo_delete", { token });
-      const refreshError = await refresh().then(() => restoreDeletedFolder(token), (error) => error);
+      const refreshError = await refresh().then(() => null, (error) => error);
       if (failures.length) {
         const message = restored_clips
           ? `Restored ${plural(restored_clips, "clip")}. Some files couldn’t be restored.`
