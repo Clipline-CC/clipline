@@ -13,8 +13,10 @@ use super::{log_discovery, log_state, redact};
 const MAX_BACKSCAN: u64 = 64 * 1024;
 pub(super) const MAX_BATCH_BYTES: usize = 64 * 1024;
 const MAX_BATCH_LINES: usize = 256;
+const CHECKPOINT: usize = 32;
 const MAX_READ_PER_POLL: u64 = 1024 * 1024;
-const EMPTY_EVENT: &str = r#"{"lines":[]}"#;
+/// The larger of the two events a batch ends up in.
+const EMPTY_EVENT: &str = r#"{"lines":[],"state_lines":[]}"#;
 
 #[derive(Default)]
 pub(super) struct Batch {
@@ -100,14 +102,28 @@ impl TailReader {
         } else {
             false
         };
-        file.seek(SeekFrom::Start(offset))?;
-        Ok(Self {
+        let mut reader = Self {
             identity,
             offset,
             pending: Vec::new(),
-            discard_line,
+            discard_line: false,
             checkpoint: Vec::new(),
-        })
+        };
+        reader.start_at(offset)?;
+        reader.discard_line = discard_line;
+        Ok(reader)
+    }
+
+    /// Goes on from `offset` without having read what's before it, and
+    /// remembers that part's end: the game can replace it before the next poll.
+    fn start_at(&mut self, offset: u64) -> io::Result<()> {
+        let before = offset.min(CHECKPOINT as u64);
+        self.seek(offset - before)?;
+        let mut checkpoint = vec![0; before as usize];
+        self.identity.as_file_mut().read_exact(&mut checkpoint)?;
+        self.offset = offset;
+        self.checkpoint = checkpoint;
+        Ok(())
     }
 
     /// Reads the state before the tail, and moves the tail to the start of a
@@ -123,13 +139,13 @@ impl TailReader {
         // An earlier run of the game left this log, and may have crashed in a
         // match. Only what's added from now on counts.
         if game_started.is_some_and(|started| metadata.modified().is_ok_and(|at| at < started)) {
-            return self.seek(metadata.len());
+            return self.start_at(metadata.len());
         }
         let state = log_state::read(file, self.offset, spec)?;
         for line in state.lines {
             batch.push(&line);
         }
-        self.seek(state.end)
+        self.start_at(state.end)
     }
 
     fn drain(&mut self, spec: &CanonicalLogFileTail, batch: &mut Batch) -> io::Result<bool> {
@@ -164,7 +180,7 @@ impl TailReader {
             }
             self.checkpoint.clear();
             self.checkpoint
-                .extend_from_slice(&bytes[n.saturating_sub(32)..]);
+                .extend_from_slice(&bytes[n.saturating_sub(CHECKPOINT)..]);
             self.feed(bytes, spec, batch);
         }
         Ok(self.identity.as_file().metadata()?.len() <= self.offset)
@@ -183,7 +199,7 @@ impl TailReader {
         if self.checkpoint.is_empty() {
             return Ok(true);
         }
-        let mut sample = [0; 32];
+        let mut sample = [0; CHECKPOINT];
         let sample = &mut sample[..self.checkpoint.len()];
         self.identity.as_file_mut()
             .seek(SeekFrom::Start(self.offset - sample.len() as u64))?;

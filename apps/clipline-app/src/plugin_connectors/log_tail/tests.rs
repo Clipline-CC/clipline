@@ -307,6 +307,40 @@ fn state_comes_once_and_the_tail_goes_on_right_after_it() {
     assert_eq!(batch.take().unwrap().0, r#"{"lines":["LogMatch: fresh"]}"#);
 }
 
+#[test]
+fn a_log_rewritten_before_anything_was_read_starts_over() {
+    let (_dir, path, mut spec) = fixture();
+    spec.backscan_bytes = 0;
+    spec.state_prefixes = vec!["LogMatch: state ".into()];
+    let later = SystemTime::now() + std::time::Duration::from_secs(60);
+    for game_started in [None, Some(later)] {
+        fs::write(&path, "LogMatch: state Menu\n").unwrap();
+        let mut poller = TailPoller::new(path.clone(), spec.clone(), game_started);
+        let mut batch = Batch::default();
+        assert!(poller.poll(&mut batch).unwrap());
+        // The same file, and longer than before.
+        fs::write(&path, "LogMatch: state InGame\nLogMatch: round 1\n").unwrap();
+        assert!(poller.poll(&mut batch).unwrap());
+        assert_eq!(
+            batch.take().unwrap().0,
+            r#"{"lines":["LogMatch: state InGame","LogMatch: round 1"]}"#
+        );
+    }
+}
+
+#[test]
+fn the_state_event_stays_within_its_limit() {
+    let (_dir, path, mut spec) = fixture();
+    spec.line_prefixes = vec!["S".into()];
+    spec.state_prefixes = (0..8).map(|i| format!("S00{i}:")).collect();
+    let log: String = (0..8).map(|i| format!("S00{i}:{}\n", "\\".repeat(4091))).collect();
+    fs::write(&path, log).unwrap();
+    let mut poller = TailPoller::new(path, spec, None);
+    poller.poll(&mut Batch::default()).unwrap();
+    let (event, dropped) = poller.take_state().unwrap();
+    assert!(event.len() <= MAX_BATCH_BYTES && dropped, "{}", event.len());
+}
+
 #[cfg(windows)]
 #[test]
 fn a_log_that_cannot_be_opened_yet_still_starts_at_its_end() {
