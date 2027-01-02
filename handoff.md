@@ -12,19 +12,41 @@ The packaged Electron recorder is `resources/target/release/clipline-recorder.ex
 
 Windows installer checks: use a clean guest without the VC++ redistributable or system WebView2. Verify the plugin worker handshake as well as the first window. Standalone should run `wv2/msedgewebview2.exe` under the install directory; Electron should not start WebView2 at all. Check that switching builds transfers startup ownership and removing the inactive build leaves it intact. A damaged installation can be removed with **Keep data**. Repair it first if you want the uninstaller to remove shared settings or recordings.
 
+## Checkpoint (2026-12-29) Nightly 1.1.12 published
+
+- [Nightly 1.1.12](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 05:26 UTC. Clipline now recognizes YoloMouse launcher aliases such as `YmHappyPanda.exe` when recording cursor effects (#644). Stable remains at 1.1.2.
+- At publication, `nightly-v1.1.12` and `nightly` both pointed to `bead8191fa5ad7232b8fd553d8d5a4ef4bc44577` (#645). GitHub reported a tag creation rule bypass on the normal version tag push.
+- [Run 52445906933](https://github.com/Clipline-CC/clipline/actions/runs/52445906933) passed on attempt three after separate Windows failures in the MFT event pump and clip metadata cache tests. All three installation checks passed. Independent public downloads matched all ten GitHub SHA-256 digests, and the updater verifier validated each installer against its manifest and the embedded public key.
+- [Standalone playback](https://github.com/Clipline-CC/clipline/actions/runs/52449546523) on the staged unsigned app used WebView2 159.0.4402.78, due for review January 28, 2027. H.264/Opus and AV1/Opus each played all 36 frames without drops. The probe excluded HEVC, which produced audio but no video on that runner.
+- Dain approved signing despite two inaccurate PR titles in the generated notes: the lockfile pins Tokio 1.54.2 and thiserror 2.0.27, not 1.55.0 and 2.0.24.
+
+## Checkpoint (2026-12-28) Nightly 1.1.11 published
+
+- [Nightly 1.1.11](https://github.com/Clipline-CC/clipline/releases/tag/nightly) shipped at 11:56 UTC. It adds League combo detection for every champion (#619 to #632) and retries after a failed recording start or restart (#620, #628). Stable remains at 1.1.2.
+- At publication, `nightly-v1.1.11` and `nightly` both pointed to `1410f96b2e331650ff97f093fe9193bd96787209` (#633). GitHub reported a tag creation rule bypass on the normal version tag push.
+- [Run 52278654274](https://github.com/Clipline-CC/clipline/actions/runs/52278654274) passed, with signing approved under Dain's Nightly request. All three installation checks passed and the published release has ten assets. A separate download matched every GitHub digest, all three installers have a valid timestamped signature, and each manifest carries its installer's signature.
+- Standalone bundles WebView2 159.0.4402.78, due for review January 27, 2027. The dev build on that runtime played an H.264/Opus clip to its end, with 9 of 334 frames dropped, and the codec probe enabled H.264 and AV1. Playback was not checked in the packaged standalone app.
+- The `rustsec` check failed on #633 because of RUSTSEC-2026-0724 in `zbus` 5.16.0. It isn't a required check. `zbus` is only in `Cargo.lock`, as a Linux dependency of `tauri-plugin-single-instance`, which Clipline only uses on Windows. No Clipline build contains it. `zbus` 5.19.1 fixes the flaw.
+
 ## Checkpoint (2026-12-27) Spells on allies
 
 - Sixteen champions were tested on an allied dummy in the Practice Tool, which counts as an ally for every spell tried. Fifteen worked as they were. See the champion files in `.agents/skills/league-champion-combos/references/status`.
 - Yuumi's W onto an ally wasn't counted. The icon only goes dark while she jumps and comes back tinted blue. It has a rule of its own now, `Attach` in `hud/attach.rs`. Her Q while attached uses `Channel`, because its cooldown only starts when the missile ends.
 - Spells that need a target make the champion walk into range first. Combo only waited 0.5s for them, so it missed a Darius R after a kill. 73 such spells use the new `Targeted` rule now, which waits up to 2s.
+- Yasuo Q right after its cooldown was missed or counted from an earlier press. The white flash at the end of a cooldown no longer looks like a cast in the `Drop` rule. Detector version 55.
+- Irelia Q resets with a yellow burst when it kills, and the next Q hides under it. It has its own rule now, `Chain` in `hud/chain.rs`. Rek'Sai R uses `Targeted`, because it takes up to 0.5s. Detector version 56.
+- Bel'Veth R on a coral counts now. The cooldown only shows after she has eaten it, 1.1s after the press.
+- With Kha'Zix's evolve buttons above the abilities, the detector could lose the ability bar and miss every cast. `Layout::find` accepts a covered top edge now if all dividers and the health bar are visible. Detector version 57.
+- Yuumi W counts from ally to ally and after a walk into range, Taliyah's second R counts when she rides the wall, and Zac Q counts when its icon flickers. Detector version 58.
 - Still open: enemy bots, for example resets on a kill (#617), and real matches (#618).
 
 ## Checkpoint (2026-12-26) Retry failed recorder starts
 
+- Since December 27, this also covers the restart after an encoder stall. It used to fail once and give up, because the recorder had already recorded something. `Event::Restarting` marks the new start.
 - [Plan](docs/superpowers/plans/2026-12-26-recorder-start-retry.md). A recorder that ends before it recorded anything now starts again after 1, 2, 4, 8, 15 and 30 seconds, as long as the same game is active and should be recorded. Before, one failed start left the whole match unrecorded. If all six retries fail, a notification says so.
 - The error is held back while retries are left. It goes to the log as `recorder_error`, followed by `recorder_start_retry` or `recorder_start_abandoned`.
 - A start counts as successful once the first video segment exists. While a retry is pending the app shows as waiting, so Stop cancels it. A full session started by hand stays a full session.
-- `plan_after_failed_start` in `app/runtime.rs` decides, and `resume_after_failed_restart` does the restart. A new game, changed settings, Stop, quitting or a full library cancels the retry. Errors after recording has started are not retried.
+- `plan_after_failed_start` in `app/runtime.rs` decides, and `resume_after_failed_restart` does the restart. A new game, changed settings, Stop, quitting or a full library cancels the retry. Other errors after recording has started are not retried.
 - The first failure was `capture init failed: The parameter is incorrect. (0x80070057)`, a second after League opened in exclusive fullscreen. The cause is unknown.
 
 ## Checkpoint (2026-12-25) Nightly 1.1.10 published

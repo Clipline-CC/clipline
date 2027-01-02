@@ -178,7 +178,8 @@ const LeagueCombo = (() => {
     const inputs = Array.isArray(raw) ? raw : [];
     const prev = updating ? active : null;
     active = null; strip.hidden = true;
-    if (!prev || !inputs.length) show.checked = true;
+    // Detail refreshes (including a file rename) keep this Review's choice.
+    if (!updating) show.checked = true;
     $("combo-toggle").hidden = !inputs.length;
     if (!inputs.length) return syncControls();
     const summary = clip.markers.player_summary;
@@ -242,6 +243,7 @@ const LeagueCombo = (() => {
     const {tiles} = active;
     return {
       tiles: async () => {
+        if (updates.has(clip.path)) throw new Error("Wait for the combo update to finish and try again.");
         await Promise.race([Promise.all([...tiles.values()].map(t => t.ready)), new Promise(r => setTimeout(r, 2000))]);
         const res = {};
         for (const [k, {canvas}] of tiles) res[k] = btoa(String.fromCharCode(...canvas.getContext("2d").getImageData(0, 0, size, size).data));
@@ -262,5 +264,9 @@ const LeagueCombo = (() => {
   });
   video.addEventListener("loadedmetadata", position);
   new ResizeObserver(position).observe(video);
-  return {open, update: (c, s, old) => open(c, reviewPlayheadTime(), true, s, old), paint, selection, progress, setDisplay};
+  return {
+    open, update: (c, s, old) => open(c, reviewPlayheadTime(), true, s, old),
+    hasDetails: path => active?.path === path,
+    paint, selection, progress, setDisplay,
+  };
 })();

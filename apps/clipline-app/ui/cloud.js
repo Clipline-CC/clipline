@@ -817,11 +817,18 @@ function uploadDialogRequest() {
     $("upload-title").focus();
     return null;
   }
+  const reviewing = currentClip?.path === uploadDialogClip.path;
+  // A gallery summary advertises combos before Review has loaded the checkbox.
+  if (reviewing && (currentClip.has_combo || uploadDialogClip.has_combo) && !LeagueCombo.hasDetails(uploadDialogClip.path)) {
+    $("upload-dialog-status").textContent = "Combo details aren’t ready. Try Upload again in a moment or reopen the clip.";
+    return null;
+  }
   const description = $("upload-description").value.trim();
   return {
     title,
     description,
     visibility: $("upload-visibility").value,
+    combo: reviewing ? LeagueCombo.selection(currentClip) : null,
     audioTrackIds: clipAudioTracks(uploadDialogClip).length
       ? selectedAudioTrackIdsForClip(uploadDialogClip, uploadSelectedAudioTrackIds)
       : null,
@@ -830,8 +837,9 @@ function uploadDialogRequest() {
 
 function submitUploadDialog() {
   const clip = uploadDialogClip;
+  if (!clip) return;
   const request = uploadDialogRequest();
-  if (!clip || !request) return;
+  if (!request) return;
   closeUploadDialog();
   uploadClipToCloud(clip, request);
 }
@@ -853,6 +861,7 @@ async function uploadClipToCloud(clip, request = {}) {
   clearError();
   try {
     if (!Array.isArray(request.audioTrackIds)) await flushAudioSelectionSave(clip.path);
+    const comboTiles = request.combo ? await request.combo.tiles() : null;
     if (accountKey !== cloudAccountKey()) return;
     const result = await invoke("upload_clip_to_cloud", {
       request: {
@@ -861,6 +870,7 @@ async function uploadClipToCloud(clip, request = {}) {
         title: request.title || clipUploadDefaultTitle(clip),
         description: request.description || null,
         audioTrackIds: request.audioTrackIds || null,
+        comboTiles,
         expectedAccount,
       },
     });

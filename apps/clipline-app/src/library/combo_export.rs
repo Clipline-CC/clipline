@@ -1,4 +1,4 @@
-//! Burn an optional combo strip into an already aligned trim using verified FFmpeg.
+//! Render a combo strip into a temporary trim or upload using verified FFmpeg.
 use super::*;
 use crate::combo_frames::{write_overlay, Tiles};
 use crate::settings::league::ComboCorner;
@@ -10,12 +10,22 @@ pub(crate) struct Overlay {
     pub size_percent: u8,
 }
 
-pub(super) fn burn(
+impl Overlay {
+    pub(crate) fn new(app: &AppHandle, tiles: Tiles) -> Self {
+        let runtime = app.state::<crate::app::RuntimeState>();
+        let inner = runtime.0.lock().unwrap_or_else(|e| e.into_inner());
+        let league = &inner.settings.league;
+        Self { tiles, corner: league.combo_corner, size_percent: league.combo_size_percent }
+    }
+}
+
+pub(crate) fn burn(
     input: &Path,
+    output: &Path,
     actions: &[LeagueInput],
     Overlay { tiles, corner, size_percent }: Overlay,
 ) -> Result<(), String> {
-    let staging = compilation::CompilationTemps::create(input)?;
+    let staging = compilation::CompilationTemps::create(output)?;
     let (overlay, encoded) = (staging.0.join("combo.apng"), staging.0.join("render.mp4"));
     write_overlay(std::fs::File::create_new(&overlay).map_err(|e| e.to_string())?, actions, tiles, corner.right())?;
     let ffmpeg = clipline_capture::ffmpeg::discover()
@@ -40,7 +50,7 @@ pub(super) fn burn(
         args.extend(["-bf", "0", "-pix_fmt", "nv12", "-movflags", "+faststart", &encoded.display().to_string()].into_iter().map(String::from));
         args
     })?;
-    std::fs::rename(encoded, input).map_err(|e| format!("Save rendered trim: {e}"))
+    std::fs::rename(encoded, output).map_err(|e| format!("Save rendered clip: {e}"))
 }
 
 #[cfg(test)]
@@ -75,6 +85,23 @@ mod tests {
         assert!(failed.err().unwrap().contains("Missing combo artwork"));
         assert_eq!(std::fs::read(&input).unwrap(), original);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+
+        let overlay = Overlay { tiles: tiles.clone(), corner: ComboCorner::BottomLeft, size_percent: 100 };
+        let upload = crate::cloud::prepare_upload_payload(&input, None, None, Some(overlay)).unwrap();
+        let upload_path = upload.path().to_owned();
+        assert_ne!(upload_path, input);
+        assert_eq!(clipline_mp4::media_track_counts_file(&upload_path).unwrap().audio, 2);
+        let mut probe = Command::new(&ffmpeg);
+        probe.args(["-loglevel", "error", "-nostdin", "-ss", "1", "-i"]).arg(&upload_path)
+            .args(["-vf", "crop=16:16:24:500,format=gray", "-frames:v", "1", "-f", "rawvideo", "-"]);
+        suppress_console(&mut probe);
+        let frame = probe.output().unwrap();
+        assert!(frame.status.success() && frame.stdout.len() == 256);
+        assert!(frame.stdout.iter().all(|&pixel| pixel > 225));
+        drop(upload);
+        assert!(!upload_path.exists());
+        assert_eq!(std::fs::read(&input).unwrap(), original);
+
         for (corner, size_percent) in [
             (ComboCorner::BottomLeft, 100), (ComboCorner::BottomRight, 50),
             (ComboCorner::TopLeft, 75), (ComboCorner::TopRight, 125),

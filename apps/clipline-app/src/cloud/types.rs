@@ -25,6 +25,8 @@ pub struct UploadClipCommandRequest {
     pub description: Option<String>,
     #[serde(default, rename = "audioTrackIds")]
     pub audio_track_ids: Option<Vec<String>>,
+    #[serde(default, rename = "comboTiles")]
+    pub combo_tiles: Option<crate::combo_frames::Tiles>,
     /// The account the user confirmed this upload for. An account switch
     /// mid-batch must not send the rest of the batch to the new account.
     #[serde(rename = "expectedAccount")]

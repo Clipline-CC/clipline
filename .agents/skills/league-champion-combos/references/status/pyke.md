@@ -4,6 +4,10 @@ Fixed. Found all 53 casts in one recording, 32 before. No phantoms.
 
 Recording: `Videos\Clipline\2026-12-26 13-20\session_1798320001.mp4`, level 18.
 
+R kills: `Videos\Clipline\2026-12-27 21-12\session_1798434756.mp4`, level 18. Found all 13 casts, no phantoms, including a second R 1.3s after one that killed.
+
+Against enemy bots: `Videos\Clipline\2026-12-27 18-37\session_1798425435.mp4`, level 18. Found all 14 casts, no phantoms. None of the Rs killed, so R never came back. Q then Flash is shown in that order.
+
 | Cast | What the icon does |
 |---|---|
 | Q | Blue about 0.1s after the key is released, for a tap or a hold. |
@@ -16,4 +20,4 @@ Recording: `Videos\Clipline\2026-12-26 13-20\session_1798320001.mp4`, level 18.
 
 ## Not tested
 
-Flash right after Q, because the test script pressed it too fast for Clipline to see. R again after a kill, low ranks and a real match.
+An R after a kill that is never used, low ranks and a real match.

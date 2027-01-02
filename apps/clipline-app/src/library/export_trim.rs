@@ -14,16 +14,7 @@ pub async fn export_clip(
     settings: crate::ipc::State<'_, StorageSettings>,
 ) -> Result<ExportedClipInfo, String> {
     let media_dir = settings.media_dir();
-    let combo = combo_tiles.map(|tiles| {
-        let runtime = app.state::<crate::app::RuntimeState>();
-        let inner = runtime.0.lock().unwrap_or_else(|e| e.into_inner());
-        let league = &inner.settings.league;
-        combo_export::Overlay {
-            tiles,
-            corner: league.combo_corner,
-            size_percent: league.combo_size_percent,
-        }
-    });
+    let combo = combo_tiles.map(|tiles| combo_export::Overlay::new(&app, tiles));
     crate::ipc::async_runtime::spawn_blocking(move || {
         let scope_root = clips_dir(&media_dir)?;
         let source = validate_clip_path_in_root(&scope_root, &path)?;
@@ -80,9 +71,9 @@ pub(crate) fn export_clip_file(
             include_markers,
         )?;
         if let Some(overlay) = combo {
-            let actions = casts::for_trim(&source, info.aligned_start_s, info.aligned_end_s)?;
+            let actions = casts_for_range(&source, info.aligned_start_s, info.aligned_end_s)?;
             if !actions.is_empty() {
-                combo_export::burn(&tmp, &actions, overlay)?;
+                combo_export::burn(&tmp, &tmp, &actions, overlay)?;
                 if let Some(m) = &mut markers {
                     m.league_inputs.clear();
                 }

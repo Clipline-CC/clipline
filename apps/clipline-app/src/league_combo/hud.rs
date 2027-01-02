@@ -5,6 +5,9 @@ pub(crate) const BLOCK: u32 = 12;
 pub(crate) const FPS: usize = 60;
 /// Frames after a reset in which its burst can hide a new cooldown.
 const RESET: usize = FPS * 3 / 4;
+/// From the start of Bel'Veth's R to its cooldown, in seconds. It took 0.95 to 0.98. A bit less
+/// keeps the cast behind a Flash that brought her into range.
+const EATING: f64 = 0.93;
 const WIDTH: usize = 480;
 const HEIGHT: usize = 108;
 pub(crate) const FRAME_BYTES: usize = WIDTH * HEIGHT * 3;
@@ -36,6 +39,7 @@ mod akshan;
 mod attach;
 mod rearm;
 mod blink;
+mod chain;
 mod channel;
 mod charges;
 mod curtain;
@@ -125,8 +129,13 @@ impl Layout {
             let l = Self::from_top(top);
             let (gold, contrast) = l.rail(rgb);
             let obscured = gold < 20 && contrast < 18;
-            if obscured && (contrast < 12 || (gold < 12 && contrast < 16)) { continue; }
-            let gaps = [-78, -56, -34, -12, 10].map(|dx| l.divider(rgb, dx));
+            let gaps = || [-78, -56, -34, -12, 10].map(|dx| l.divider(rgb, dx));
+            if obscured && (contrast < 12 || (gold < 12 && contrast < 16)) {
+                // Kha'Zix's evolve buttons cover most of the rail, and bright ground hides the rest.
+                let covered = gold >= 12 && contrast >= 4 && l.has_health(rgb) && gaps() == [5; 5];
+                if !covered { continue; }
+            }
+            let gaps = gaps();
             let total: usize = gaps.iter().sum();
             let supported = || {
                 // Bright summoner icons can wash out part of one of their dividers.
@@ -608,6 +617,7 @@ pub(crate) struct Detector<'a> {
     tints: [tint::Tint<'a>; 4],
     possess: possess::Possess<'a>,
     attach: attach::Attach<'a>,
+    chain: chain::Chain,
     /// A Q of Yuumi's that R may have locked instead.
     unsure: Option<(&'a LeagueInput, f64)>,
     ferocity: ferocity::Ferocity<'a>,
@@ -663,7 +673,7 @@ impl<'a> Detector<'a> {
         for i in inputs { if let Some(s) = slot(i.action) { used[s] = true; } }
         Self {
             profile, inputs, start: f64::from(block) * f64::from(BLOCK), frame: 0, layout: None, missed_frames: 0,
-            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), attach: Default::default(), unsure: None, ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], launched: f64::NEG_INFINITY, tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), finale: Default::default(), swapback: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
+            t: Trackers::default(), recasts: Default::default(), mark: Default::default(), akshan: Default::default(), weapons: Default::default(), rearm: Default::default(), channel: Default::default(), charges: Default::default(), drops: Default::default(), blinks: Default::default(), tints: Default::default(), possess: Default::default(), attach: Default::default(), chain: Default::default(), unsure: None, ferocity: Default::default(), rappel: Default::default(), lock: Default::default(), burst: [false; 4], launched: f64::NEG_INFINITY, tapped: [f64::NEG_INFINITY; 4], warm: [false; 2], white: [0; 4], veil: Default::default(), cards: Default::default(), finale: Default::default(), swapback: Default::default(), reset: [None; 4], gold: Default::default(), gold_seen: [None; 4], form_changed: None, began: [0; 4], curtain: Default::default(), toggles: Default::default(), last_release_edge: [None; 4],
             flash_input: [None; 4], onset_input: [None; SLOTS], latest: [None; SLOTS], older: [[None; 4]; SLOTS], stance_taps: [None; 4], ready_since: [f64::NEG_INFINITY; 4], blue: [0; 4], counted: [usize::MAX; 4], used, started: [None; 6], result: Analysis::default(),
         }
     }
@@ -810,15 +820,18 @@ impl<'a> Detector<'a> {
                 }
                 continue;
             }
-            if rule == Rule::Attach {
-                let taps = self.taps(i);
-                if let Some(press) = self.attach.observe(l, rgb, i, score, frame_time, taps) {
+            let score = if rule == Rule::Attach {
+                let (taps, left) = (self.taps(i), self.attach.left);
+                if let Some((press, at)) = self.attach.observe(l, rgb, i, score, frame_time, taps) {
                     self.claim(i, press);
-                    // She's on her way long before the icon shows it.
-                    self.result.casts.push(LeagueInput { t_s: press.t_s + 0.1, ..press.clone() });
+                    // If a cooldown cut the jump short, it isn't another cast.
+                    self.t.signals[i] = Signal::default();
+                    self.onset_input[i] = None;
+                    self.result.casts.push(LeagueInput { t_s: at, ..press.clone() });
                     continue;
                 }
-            }
+                self.attach.hold(left, score)
+            } else { score };
             if rule == Rule::AutoCharge2 {
                 let cooldown = self.t.signals[i].edge(i, score);
                 // K'Sante R is scored by its gold border. The lock needs its cooldown too.
@@ -893,6 +906,11 @@ impl<'a> Detector<'a> {
                 if !burst || std::mem::replace(&mut self.burst[i], burst) { self.burst[i] = burst; continue; }
                 let Some(press) = tap_within(self.taps(i), frame_time, 0.03..=rule.lookback(i)) else { continue };
                 Some((press, frame_time))
+            } else if rule == Rule::Chain {
+                let taps = self.taps(i);
+                let cast = self.chain.observe(l, rgb, i, frame_time, taps).map(|p| (p, frame_time));
+                if self.chain.counted() && cast.is_none() { self.t.signals[i] = Signal::default(); continue; }
+                cast
             } else if rule == Rule::Toggle {
                 // Switching Heimerdinger R on can skip the dim icon, but it changes the others.
                 let taps = self.taps(i);
@@ -946,6 +964,7 @@ impl<'a> Detector<'a> {
             } else if rule == Rule::Cards {
                 bordered.or(self.cards.observe(l, rgb, i, score, frame_time, self.taps(i)))
             } else if rule == Rule::Rappel {
+                self.rappel.rides_wall = i == 3 && self.profile.rule(0) != Rule::AutoCharge2;
                 self.rappel.observe(l, rgb, &scores, i, frame_time, self.taps(i))
             } else if rule == Rule::Tint {
                 let taps = self.taps(i);
@@ -990,9 +1009,9 @@ impl<'a> Detector<'a> {
                 }
                 cast
             } else { None };
-            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Descent | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Toggle | Rule::Veil | Rule::Hue | Rule::Storm | Rule::Cards) = (mark, rule) { self.claim(i, press); }
-            if mark.is_some() && matches!(rule, Rule::Charges | Rule::Drop | Rule::Descent) {
-                // The lock is blue too. A tap during it isn't another cast.
+            if let (Some((press, _)), Rule::WeaponSwap | Rule::WeaponShot | Rule::Charges | Rule::Drop | Rule::Descent | Rule::Blink | Rule::Tint | Rule::Possess | Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Rappel | Rule::Burst | Rule::Chain | Rule::Toggle | Rule::Veil | Rule::Hue | Rule::Storm | Rule::Cards) = (mark, rule) { self.claim(i, press); }
+            if mark.is_some() && (matches!(rule, Rule::Charges | Rule::Drop | Rule::Descent) || rule == Rule::Cards && score >= 36) {
+                // The lock is blue too. A tap during it isn't another cast. Zac Q can still be fading in.
                 self.t.signals[i] = Signal::default();
                 self.onset_input[i] = None;
             }
@@ -1079,7 +1098,7 @@ impl<'a> Detector<'a> {
                         }
                         // These need a target, so an older tap can have failed out of range. They take 0.5s
                         // or more, or a bit less if Flash cuts them short, so a newer one did nothing.
-                        else if rule == Rule::Windup {
+                        else if matches!(rule, Rule::Windup | Rule::Devour) {
                             usual.and_then(|usual| closest_to(self.taps(i), frame_time, usual, ready))
                                 .or(tap_within(self.taps(i), frame_time, 0.45..=ready.min(rules::WINDUP)))
                                 .or(oldest_within(self.taps(i), frame_time, 0.06..=ready.min(rules::WINDUP)))
@@ -1153,7 +1172,7 @@ impl<'a> Detector<'a> {
                     if let Some(press) = first { self.claim(i, press); }
                     // Taps during confirmation did nothing, so they can't count when the same
                     // timer returns. Other rules can have a second cast by then.
-                    if matches!(rule, Rule::Standard | Rule::Targeted | Rule::Attach | Rule::Burrow | Rule::Windup | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
+                    if matches!(rule, Rule::Standard | Rule::Targeted | Rule::Chain | Rule::Attach | Rule::Burrow | Rule::Windup | Rule::Devour | Rule::UntargetedWindup) { (self.latest[i], self.older[i]) = (None, [None; 4]); }
                     first
                 };
                 // Varus Q can flash twice, 20–33 frames apart at 60 fps.
@@ -1174,6 +1193,8 @@ impl<'a> Detector<'a> {
             let time = self.reset[i.min(3)].filter(|&at| rule == Rule::Reset && time - at <= RESET as f64 / FPS as f64)
                 .map_or(time, |at| (input.t_s.max(at) + 0.08).min(time));
             if time - input.t_s > self.profile.lookback(Some(input.action)) { continue; }
+            // Leaving an ally shows at once. Only the way to one can take longer.
+            if rule == Rule::Attach && time - input.t_s > 0.7 { continue; }
             // Viktor's storm only cools down when it ends. Moving it isn't a cast.
             if rule == Rule::Blink && self.profile.rule(2) == Rule::Aim && mark.is_none() { continue; }
             // Vel'Koz Q splits right after the press. An older tap came during its short lock.
@@ -1187,7 +1208,11 @@ impl<'a> Detector<'a> {
             // also be used during a long cast time, such as W during Darius Q.
             // Lux's second E waits for the orb to land.
             let landed = rule == Rule::Blink && mark.is_none() && time - input.t_s > 0.2;
-            let time = if i < 4 && !landed && rule.starts_on_press(time - input.t_s, self.profile.usual(i)) {
+            let time = if rule == Rule::Devour {
+                // She started eating this long ago. Without a walk that was right at the press, which takes 1.08s in all.
+                let walked = time - input.t_s > 1.12;
+                if walked { time - EATING } else { before_later(&self.started[4..], input.t_s, time - EATING) }
+            } else if i < 4 && !landed && rule.starts_on_press(time - input.t_s, self.profile.usual(i)) {
                 before_later(&self.started[if matches!(rule, Rule::Windup | Rule::UntargetedWindup) { 0 } else { 4 }..], input.t_s, time)
             } else { time };
             if let Some(started) = self.started.get_mut(i) { *started = Some((input.t_s, time)); }

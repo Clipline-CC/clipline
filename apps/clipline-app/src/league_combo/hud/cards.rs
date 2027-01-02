@@ -2,6 +2,7 @@
 //! The second locks one, which only mutes its color. The cooldown starts with the attack
 //! that throws it, or when time runs out. Varus W mutes its icon the same way, without a border.
 //! Zac Q goes dim or gray when his arm comes out, 0.45s after the press.
+//! It can also flicker between blue and dark first.
 use super::{Layout, Taps, FPS};
 use clipline_events::LeagueInput;
 
@@ -29,8 +30,11 @@ impl<'a> Cards<'a> {
         if score >= 36 {
             // Zac Q can turn blue for a frame before it dims.
             self.cooling = self.cooling.saturating_add(1);
-            if self.cooling >= 3 { (self.vivid, self.muted) = (0, 0); }
-            return None;
+            if self.cooling < 3 { return None; }
+            // One dark frame between two blue ones is too short for either to count.
+            let cut = self.cast.take().filter(|_| i == 0 && self.muted > 0);
+            (self.vivid, self.muted) = (0, 0);
+            return cut;
         }
         self.cooling = 0;
         // A flash of the whole bar mutes the icon too.

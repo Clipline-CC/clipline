@@ -102,10 +102,11 @@ impl Drop for UploadPayload {
     }
 }
 
-pub(crate) async fn upload_payload_for_audio_selection_from_path(
+pub(crate) fn prepare_upload_payload(
     source_path: &Path,
     markers: Option<&ClipMarkers>,
     selected_audio_track_ids: Option<&[String]>,
+    combo: Option<crate::library::combo_export::Overlay>,
 ) -> Result<UploadPayload, String> {
     // Protect the library original, including remux/mix preparation and the
     // later remote-processing wait, rather than only the transport payload.
@@ -115,42 +116,35 @@ pub(crate) async fn upload_payload_for_audio_selection_from_path(
         crate::util::markers_with_inferred_audio_tracks(source_path, markers.cloned())
     });
     let selection_markers = markers_with_audio.as_ref().or(markers);
-    let mut payload =
-        match upload_audio_selection_plan(selection_markers, selected_audio_track_ids)? {
-            UploadAudioSelectionPlan::Original => UploadPayload::original(source_path),
-            UploadAudioSelectionPlan::Remux(selected_indices) => {
-                let target = reserve_upload_payload_path(source_path)?;
-                let payload = UploadPayload::owned(target.clone());
-                let source = source_path.to_path_buf();
-                tokio::task::spawn_blocking(move || {
-                    clipline_mp4::remux_with_selected_audio_tracks_file(
-                        &source,
-                        &target,
-                        &selected_indices,
-                    )
-                })
-                .await
-                .map_err(|e| format!("audio remux task failed: {e}"))?
+    let plan = upload_audio_selection_plan(selection_markers, selected_audio_track_ids)?;
+    let mut payload = match plan {
+        UploadAudioSelectionPlan::Original => UploadPayload::original(source_path),
+        UploadAudioSelectionPlan::Remux(indices) => {
+            let payload = UploadPayload::owned(reserve_upload_payload_path(source_path)?);
+            clipline_mp4::remux_with_selected_audio_tracks_file(source_path, payload.path(), &indices)
                 .map_err(|e| e.to_string())?;
-                payload
-            }
-            UploadAudioSelectionPlan::Mix(selected_indices) => {
-                let target = reserve_upload_payload_path(source_path)?;
-                let payload = UploadPayload::owned(target.clone());
-                let source = source_path.to_path_buf();
-                tokio::task::spawn_blocking(move || {
-                    clipline_mp4::remux_with_mixed_audio_track_file(
-                        &source,
-                        &target,
-                        &selected_indices,
-                    )
-                })
-                .await
-                .map_err(|e| format!("audio mix task failed: {e}"))?
+            payload
+        }
+        UploadAudioSelectionPlan::Mix(indices) => {
+            let payload = UploadPayload::owned(reserve_upload_payload_path(source_path)?);
+            clipline_mp4::remux_with_mixed_audio_track_file(source_path, payload.path(), &indices)
                 .map_err(|e| e.to_string())?;
-                payload
-            }
-        };
+            payload
+        }
+    };
+    if let Some(overlay) = combo {
+        // The replay owns the checkpoint. Only the audio-selected copy may
+        // feed the encoder, and its output must never replace the replay.
+        let end = clip_duration_s_file(source_path, markers)
+            .filter(|seconds| *seconds > 0.0)
+            .ok_or("Cannot determine clip duration for combo burn-in.")?;
+        let actions = crate::library::casts_for_range(source_path, 0.0, end)?;
+        if !actions.is_empty() {
+            let rendered = UploadPayload::owned(reserve_upload_payload_path(source_path)?);
+            crate::library::combo_export::burn(payload.path(), rendered.path(), &actions, overlay)?;
+            payload = rendered;
+        }
+    }
     payload.source_lease = Some(source_lease);
     Ok(payload)
 }
@@ -298,11 +292,15 @@ pub(crate) fn game_from_markers(markers: &ClipMarkers) -> Option<crate::library:
     None
 }
 
-pub(crate) fn clip_duration_ms_file(path: &Path, markers: Option<&ClipMarkers>) -> Option<i64> {
+fn clip_duration_s_file(path: &Path, markers: Option<&ClipMarkers>) -> Option<f64> {
     clipline_mp4::movie_duration_s_file(path)
         .ok()
         .flatten()
         .or_else(|| markers.map(|markers| markers.duration_s))
+}
+
+pub(crate) fn clip_duration_ms_file(path: &Path, markers: Option<&ClipMarkers>) -> Option<i64> {
+    clip_duration_s_file(path, markers)
         .map(|seconds| (seconds * 1000.0).round())
         .filter(|value| value.is_finite() && *value >= 0.0)
         .map(|value| value as i64)

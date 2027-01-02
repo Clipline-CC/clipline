@@ -212,6 +212,11 @@ fn rename_clip_files_in_root(
     let group = metadata.group.clone();
     let mut target_metadata_value = read_clip_metadata_checked(&target)?.unwrap_or(metadata);
     let pending_osu_move = PreparedOsuSidecarMove::stage(&source, &target)?;
+    let combo_id = if source != target && source_markers.exists() {
+        Some(casts::checkpoint_id(&source).map_err(|e| format!("resolve clip for rename: {e}"))?)
+    } else {
+        None
+    };
 
     if source != target {
         std::fs::rename(&source, &target).map_err(|error| {
@@ -264,7 +269,17 @@ fn rename_clip_files_in_root(
 
     target_metadata_value.title = title.clone();
     target_metadata_value.kind = Some(kind.clone());
-    if let Err(error) = write_clip_metadata(&target, &target_metadata_value) {
+    let mut combo_move = None;
+    let commit = (|| {
+        if let Some(id) = combo_id {
+            combo_move = casts::copy_renamed_checkpoint(&id, &target)?;
+        }
+        write_clip_metadata(&target, &target_metadata_value)
+    })();
+    if let Err(error) = commit {
+        if let Some((_, new)) = combo_move {
+            let _ = std::fs::remove_file(new);
+        }
         if let Some(pending) = &pending_osu_move {
             pending.rollback();
         }
@@ -277,6 +292,9 @@ fn rename_clip_files_in_root(
             moved_favorite.then_some((source_favorite.as_path(), target_favorite.as_path())),
         );
         return Err(error);
+    }
+    if let Some((old, _)) = combo_move {
+        let _ = std::fs::remove_file(old);
     }
     if let Some(pending) = &pending_osu_move {
         pending.finish();

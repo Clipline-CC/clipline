@@ -42,16 +42,22 @@ impl Drop {
         self.pale = self.hidden > 0 && l.pale_icon(rgb, i);
         // The flash at the end of Riven Q's lock means that she can use it again.
         if i == 0 && white * 10 >= area * 7 { self.locked = 0; }
+        let [light, was] = [color, before].map(|c| c.iter().sum::<i32>());
         let (least, wait) = if gray(before) { (7, 0) } else { (25, FLICKER) };
         // A flash after the lock fades too, but to the ready icon.
         let dimmed = gray(color) || color[2] > color[1] + 15;
-        let dropped = dimmed && before[1] - color[1] >= least;
+        // Q can be used again while its icon still flashes white, or right after. It gets much darker then.
+        // Master Yi Q and Samira R turn pale when they're cast.
+        let quick = i == 0 && !descends;
+        let fading = quick && before.iter().all(|&c| c >= 130) && light * 2 > was;
+        let dropped = dimmed && !fading && before[1] - color[1] >= least;
         // Kindred Q and Nidalee W can start with most of the cooldown gone, so there's little blue.
-        let [light, was] = [color, before].map(|c| c.iter().sum::<i32>());
         // The cooldown is here, or the icon is ready again.
         let descending = self.ready.is_some();
         self.ready.take_if(|ready| score >= super::SPELL_FLOOR || ready.iter().zip(color).all(|(a, b)| (a - b).abs() <= 12));
-        let shortened = light < 200 && light * 4 <= was * 3 && color[2] >= color[0] + 12;
+        let bluer = color[2] - color[0];
+        // Right after its last cooldown, Yasuo Q only gets a fifth darker, but clearly blue.
+        let shortened = light < if quick { 240 } else { 200 } && light * 4 <= was * 3 && bluer >= 12 || quick && light < 250 && light * 5 <= was * 4 && bluer >= 30;
         if descending { self.locked = LOCKED; }
         if descending || self.hidden > 0 || self.locked > wait || !dropped && !shortened { return None; }
         // Nami R has a cast time.

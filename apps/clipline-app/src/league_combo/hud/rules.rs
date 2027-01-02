@@ -9,9 +9,13 @@ pub(super) enum Rule {
     Standard,
     /// Like `Standard`, but the champion first walks to a target that's out of range.
     Targeted,
+    /// Like `Targeted`, and a kill resets it with a burst that covers the next cast.
+    Chain,
     Buffered,
     Queued,
     Windup,
+    /// Like `Windup`, but the cooldown only shows after she has eaten a coral. Bel'Veth R.
+    Devour,
     /// A windup that needs no target, so its first press after the last cooldown counts.
     UntargetedWindup,
     Duration,
@@ -87,7 +91,7 @@ impl Rule {
     pub(super) fn dims(self) -> bool { matches!(self, Self::Channel | Self::Burial | Self::Mist | Self::Spent) }
 
     pub(super) fn tracks_flash(self) -> bool {
-        matches!(self, Self::Standard | Self::Targeted | Self::Attach | Self::Burrow | Self::Ferocity | Self::Storm | Self::Cards | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::UntargetedWindup | Self::Aim | Self::DarkinBlade)
+        matches!(self, Self::Standard | Self::Targeted | Self::Chain | Self::Attach | Self::Burrow | Self::Ferocity | Self::Storm | Self::Cards | Self::Form | Self::Curtain | Self::Buffered | Self::Queued | Self::Windup | Self::Devour | Self::UntargetedWindup | Self::Aim | Self::DarkinBlade)
     }
 
     /// A press before a summoner spell started this cast first. Buffered and
@@ -101,7 +105,7 @@ impl Rule {
         }
         match self {
             // A Flash during the walk really came first.
-            Self::Targeted => delay <= 0.5,
+            Self::Targeted | Self::Chain => delay <= 0.5,
             Self::Standard | Self::Attach | Self::Burrow | Self::Ferocity | Self::Reset | Self::Pull | Self::Veil | Self::Hue | Self::SlowDuration | Self::Form | Self::Curtain | Self::DarkinBlade | Self::Boomerang | Self::Camouflage | Self::Rearm | Self::SlowRearm | Self::Channel | Self::Burial | Self::Mist | Self::Spent | Self::Storm | Self::Cards | Self::Toggle | Self::Charges | Self::Tint | Self::Possess | Self::Rappel | Self::Windup | Self::UntargetedWindup => true,
             // Karthus Q can wait for the last one, and Kai'Sa Q for her E.
             Self::Drop | Self::Descent | Self::Buffered => delay <= 0.2,
@@ -149,7 +153,8 @@ impl Rule {
             Self::Veil | Self::Hue => super::veil::HELD as usize,
             Self::Finale => FPS * 4,
             Self::Reset => super::RESET,
-            Self::Rappel => super::rappel::HELD as usize,
+            // Whether Taliyah rides her wall is clear up to 1.3s after the press.
+            Self::Rappel => FPS,
             Self::Toggle => super::toggle::HELD as usize,
             Self::WeaponShot => super::weapons::ONSLAUGHT,
             Self::Delayed | Self::BuffDelay | Self::FadeDelay | Self::HealDelay | Self::MarkDash => FPS * 3 / 2,
@@ -161,7 +166,10 @@ impl Rule {
         match self {
             Self::LeeRecast if i == 2 => 0.65,
             // Singed walked for 1.55s before E.
-            Self::Windup | Self::Targeted => 2.0,
+            Self::Windup | Self::Targeted | Self::Chain => 2.0,
+            // Yuumi can walk for 2s before her W starts.
+            Self::Attach => 2.5,
+            Self::Devour => 3.0,
             // Cho'Gath can walk for a while before R.
             Self::UntargetedWindup | Self::Queued | Self::HealDelay => WINDUP,
             Self::Mega if i == 1 => 0.85,
@@ -174,7 +182,6 @@ impl Rule {
             Self::SlowDuration => 1.25,
             // Rek'Sai Q can wait for her to surface.
             Self::Channel => 0.7,
-            Self::Attach => 0.7,
             // Draven R locks 0.6s after the press.
             Self::SlowRearm => 0.75,
             // Naafiri Q's border can be a little late.
@@ -361,9 +368,10 @@ impl Profile {
                 Rule::Channel | Rule::Burial | Rule::Mist | Rule::Spent | Rule::Possess => 7,
                 // Kayn E lasts up to 8s.
                 Rule::Tint => 9,
-                Rule::Windup | Rule::Targeted => 3,
+                Rule::Windup | Rule::Targeted | Rule::Chain | Rule::Attach => 3,
+                Rule::Devour => 4,
                 // A cast can show 1.25s after the press.
-                Rule::UntargetedWindup | Rule::Queued | Rule::HealDelay | Rule::SlowDuration | Rule::Blink | Rule::Attach => 2,
+                Rule::UntargetedWindup | Rule::Queued | Rule::HealDelay | Rule::SlowDuration | Rule::Blink => 2,
                 Rule::LeeRecast | Rule::Rappel | Rule::Finale => 4,
                 // Skarner can hold Q for 5.5s.
                 Rule::Storm => 6,

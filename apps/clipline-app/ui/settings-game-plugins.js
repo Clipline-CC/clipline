@@ -628,7 +628,7 @@ function renderDeclarativeCheckboxGroup(plugin, control, settings) {
       ], "Position the strip in the video frame."),
       leagueComboChoices("Combo size", "combo_size_percent",
         [50, 75, 100, 125].map(percent => [percent, percent + "%"]),
-        "Size and corner apply to playback and trims when Combo is checked. 100% is the original size."),
+        "Size and corner apply to playback, trims and Cloud uploads from Review when Combo is checked. 100% is the original size."),
       leagueComboChoices("Background analysis", "combo_decoders", [
         [1, "Low · 1"], [2, "Balanced · 2"], [3, "Fast · 3"], [4, "Max · 4"],
       ], "More parallel decoders use more CPU. Analysis pauses during games and full-session recording."),
