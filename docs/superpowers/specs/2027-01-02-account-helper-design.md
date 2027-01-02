@@ -27,9 +27,11 @@ Sign-in uses no database and no sessions.
 
 1. Clipline listens on a random `127.0.0.1` port, makes a random verifier, and opens `/connect/{provider}` with the port and the verifier's SHA-256 hash.
 2. The helper sets a short-lived cookie and redirects to the provider. `state` is encrypted and holds provider, port, hash, the cookie's value and a five-minute expiry. Riot sign-in also uses PKCE, which Riot supports. osu! doesn't document it.
-3. The provider returns to `/callback/{provider}`. The helper checks that the cookie matches, so a code from another browser isn't accepted. It encrypts the authorization code with provider, hash and the same expiry, and redirects to `http://127.0.0.1:{port}/{random path}`.
+3. The provider returns to `/callback/{provider}`. The helper checks that the cookie matches, so a sign-in started in another browser isn't accepted. It encrypts the authorization code with provider, hash and the same expiry, and redirects to `http://127.0.0.1:{port}/{random path}`.
 4. Clipline posts the encrypted code and its verifier to `/token/{provider}`. The helper checks them, exchanges the code and returns the sign-in.
-5. Clipline shows the account name. Replacing a different connected account needs a confirmation.
+5. Clipline shows the account name and connects it only after the player confirms, also the first time.
+
+The cookie proves which browser started the sign-in, but not that the code belongs to it. For Riot, PKCE proves that. For osu! it has to be tested before launch whether a wrong PKCE verifier is refused. If it isn't, someone who controls the player's browser traffic could slip in a code for another account. The confirmation is then the protection, and we accept the rest: osu! access is read-only and the worst result is another player's scores.
 
 For osu!, Clipline gets osu!'s own tokens, because it calls osu! directly. For Riot it gets encrypted tokens that only the helper can read, since every Riot call goes through the helper. That also proves the player signed in through Clipline, not just anywhere.
 
@@ -93,7 +95,9 @@ Clipline stores the match ID, the round starts and the connected account with th
 
 ## Which account a recording belongs to
 
-Pending osu! scores don't record an account today. If someone else connects on the same PC, their plays could be added to earlier recordings. New pending records store the account, and wait if another one is connected. Existing records without one are only completed by the setup they were made with.
+Pending osu! scores don't record an account today. If someone else connects on the same PC, their plays could be added to earlier recordings. New pending records store the account, and wait if another one is connected.
+
+Recordings made before this change, or while no account was connected, don't say whose they are. Clipline doesn't guess. It keeps the plays it detected itself and asks once after connecting: "12 osu! recordings have no account. Add scores from *name*?" Without a yes they stay as they are.
 
 ## Existing osu! setups
 
