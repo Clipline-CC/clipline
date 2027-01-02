@@ -295,7 +295,8 @@ fn delete_folder_file(root: &Path, name: &str) -> Result<FolderInfo, String> {
     let (members, complete) = scan_group(&root, name)?;
     // A clip left behind would bring the folder back without its flags.
     if !complete {
-        return Err("Clipline couldn't check every clip, so it kept this folder. Try again.".into());
+        // The app shows this message as it is (`explainError` in feedback.js).
+        return Err("Clipline couldn’t check every clip, so it kept this folder. Try again.".into());
     }
     let mut store = before.clone();
     let index = store.adopt(name, &members).ok_or(MISSING_FOLDER)?;

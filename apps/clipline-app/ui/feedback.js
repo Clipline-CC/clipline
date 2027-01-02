@@ -14,7 +14,7 @@ function showEncoderTimeout({ title, message }) {
 }
 
 function explainError(detail) {
-  if (/^(?:Connect Clipline Cloud before uploading\.|Clip name cannot be empty\.|You can add up to \d+ playback sources\.|Choose a specific output device before adding another source\.|No additional playback devices are available\.)$/.test(detail)) {
+  if (/^(?:Connect Clipline Cloud before uploading\.|Clip name cannot be empty\.|You can add up to \d+ playback sources\.|Choose a specific output device before adding another source\.|No additional playback devices are available\.|Clipline couldn’t check every clip, so it kept this folder\. Try again\.)$/.test(detail)) {
     return { message: detail };
   }
   if (/storage quota|disk full|not enough (?:free )?disk space|os error 112/i.test(detail)) {
