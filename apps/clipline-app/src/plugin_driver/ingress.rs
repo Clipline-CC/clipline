@@ -63,6 +63,8 @@ pub(super) struct IngressQueue {
     pub(super) run_offset_s: f64,
     next_seq: u64,
     last_processed_seq: u64,
+    /// The plugin has processed at least one observation without an error.
+    has_read_state: bool,
     in_flight: Option<(u64, f64)>,
     pub(super) queue: VecDeque<StampedObservation>,
     overflow_dropped: bool,
@@ -89,6 +91,7 @@ impl IngressQueue {
             run_offset_s: 0.0,
             next_seq: 1,
             last_processed_seq: 0,
+            has_read_state: false,
             in_flight: None,
             queue: VecDeque::with_capacity(MAX_PLUGIN_INGRESS_QUEUE),
             overflow_dropped: false,
@@ -136,7 +139,8 @@ impl IngressQueue {
         }
     }
 
-    fn finish_step(&mut self, seq: u64) {
+    fn finish_step(&mut self, seq: u64, succeeded: bool) {
+        self.has_read_state |= succeeded;
         self.last_processed_seq = seq;
         self.in_flight = None;
         self.coalesce_watermarks(0, seq);
@@ -257,8 +261,8 @@ impl PluginIngressHandle {
         guard.next_seq > 1 || !guard.watermarks.is_empty()
     }
 
-    pub(super) fn has_stepped(&self) -> bool {
-        self.queue().last_processed_seq > 0
+    pub(super) fn has_read_state(&self) -> bool {
+        self.queue().has_read_state
     }
 
     fn queue(&self) -> std::sync::MutexGuard<'_, IngressQueue> {
@@ -535,6 +539,7 @@ pub(super) fn run_plugin_driver_loop(
                 observation: obs,
                 result,
             }) => {
+                let succeeded = result.is_ok();
                 match result {
                     Ok(outputs) => {
                         let ops: Vec<_> =
@@ -582,7 +587,7 @@ pub(super) fn run_plugin_driver_loop(
                     .0
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .finish_step(obs.seq);
+                    .finish_step(obs.seq, succeeded);
             }
         }
     }

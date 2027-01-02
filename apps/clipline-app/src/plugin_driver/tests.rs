@@ -118,11 +118,11 @@ fn cs2_live_snapshot(token: &str, round: u32, kills: u32, deaths: u32, round_pha
     .to_string()
 }
 
-fn wait_for_match(controller: &PluginSessionController, in_match: bool) {
+fn wait_for_boundary(controller: &PluginSessionController, expected: PollerMsg) {
+    let expected = std::mem::discriminant(&expected);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while controller.in_match() != in_match {
-        assert!(Instant::now() < deadline, "in_match never became {in_match}");
-        controller.drain_boundaries();
+    while !controller.drain_boundaries().iter().any(|msg| std::mem::discriminant(msg) == expected) {
+        assert!(Instant::now() < deadline, "the plugin never reported it");
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -181,8 +181,8 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
 
     let end_s = t0.elapsed().as_secs_f64() + 1.0;
     let flush = controller.request_save_flush(0.0, end_s, Duration::from_secs(5), false);
-    wait_for_match(&controller, true);
-    assert!(controller.has_data() && controller.has_stepped() && controller.failure().is_none());
+    wait_for_boundary(&controller, PollerMsg::MatchStarted);
+    assert!(controller.has_data() && controller.has_read_state() && controller.failure().is_none());
 
     let dir = TestDir::new("clipline-plugin-driver", "e2e-gsi-save");
     let media = dir.path().join("media");
@@ -263,7 +263,7 @@ fn http_post_through_gsi_host_and_real_worker_writes_plugin_data_v1_sidecar() {
     // Back in the menu, CS2 sends posts without a map.
     let menu = serde_json::json!({ "auth": { "token": token.as_str() }, "provider": {} });
     assert_eq!(post_gsi(port, &menu.to_string()), 200);
-    wait_for_match(&controller, false);
+    wait_for_boundary(&controller, PollerMsg::MatchEnded);
 
     controller.shutdown();
     host.stop();
@@ -795,6 +795,7 @@ function createPlugin() {
     }
     assert!(seen_breaker.load(Ordering::SeqCst));
     assert_eq!(controller.status().state, PluginRuntimeState::BreakerTripped);
+    assert!(!controller.has_read_state(), "a failed step says nothing about the game");
 
     controller.shutdown();
 }

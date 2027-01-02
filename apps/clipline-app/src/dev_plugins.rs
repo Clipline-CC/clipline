@@ -310,8 +310,8 @@ pub struct PermissionDiff {
     pub is_initial_grant: bool,
     pub requires_approval: bool,
     /// True when the candidate stays within the approved boundary while
-    /// removing at least one previously approved executable or origin (so the
-    /// shrunk snapshot must be persisted as the new baseline).
+    /// removing at least one previously approved executable, origin or match
+    /// recording (so the shrunk snapshot must be persisted as the new baseline).
     pub shrunk: bool,
     pub identity_or_folder_changed: bool,
     pub added_executables: Vec<String>,
@@ -391,7 +391,9 @@ impl PermissionDiff {
             || !added_remote_image_origins.is_empty();
 
         let shrunk = !requires_approval
-            && (cand_exes.len() < prev_exes.len() || cand_origins.len() < prev_origins.len());
+            && (cand_exes.len() < prev_exes.len()
+                || cand_origins.len() < prev_origins.len()
+                || prev.match_recording && !cand.match_recording);
 
         Self {
             is_initial_grant: false,
@@ -2021,6 +2023,7 @@ mod tests {
         assert!(added.match_recording_added && added.requires_approval);
         let removed = PermissionDiff::between(Some(&with), &without);
         assert!(!removed.match_recording_added && !removed.requires_approval);
+        assert!(removed.shrunk, "adding it back has to ask again");
 
         // Approvals saved by earlier versions don't include it.
         let mut saved = serde_json::to_value(&with).unwrap();

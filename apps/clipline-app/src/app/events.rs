@@ -258,6 +258,11 @@ pub(crate) fn pump_events(handle: AppHandle, event_rx: Receiver<Event>, generati
                     notify_background(&handle, title, message.clone());
                     handle.emit("encoder-timeout", &event)
                 }
+                Event::MatchRecordingProblem { title, message } => {
+                    tracing::warn!(event = "match_recording_problem", %title, %message);
+                    notify_background(&handle, title, message.clone());
+                    handle.emit("match-recording-problem", &event)
+                }
                 Event::Failed { message } => {
                     failure = Some(message.clone());
                     Ok(())

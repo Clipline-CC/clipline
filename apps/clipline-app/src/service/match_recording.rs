@@ -6,58 +6,77 @@ use crate::plugin_driver::PluginSessionController;
 /// Every supported source sends something well before this, in menus too.
 const NO_DATA_AFTER: Duration = Duration::from_secs(180);
 
-/// Starts and finishes full recordings as matches come and go. A recording the
-/// user started is theirs: matches never stop or split it.
+/// Decides when full recordings start and finish as matches come and go. A
+/// recording the user started is theirs: matches never stop or split it.
+///
+/// Lives as long as the plugin session, which outlives a recorder restart and
+/// won't report a running match again.
 pub(super) struct MatchRecording {
     enabled: bool,
+    in_match: bool,
+    /// The user stopped the recording of this match. Before the plugin has
+    /// reported any match, it's about the first one that turns up.
+    declined: bool,
     /// The running full recording was started by a match.
     owns_recording: bool,
-    /// The plugin session outlives a recorder restart and won't report a
-    /// running match again, so this recorder has to pick it up.
-    resume: bool,
-    /// The user stopped this match's recording before the recorder restarted.
-    declined: bool,
+    stop: bool,
+    start: bool,
     since: Instant,
     warned: bool,
 }
 
 impl MatchRecording {
-    pub(super) fn new(opts: &ServiceOptions, in_match: bool) -> Self {
+    pub(super) fn new(opts: &ServiceOptions) -> Self {
         Self {
             enabled: opts.record_matches,
+            in_match: false,
+            declined: opts.match_declined,
             owns_recording: false,
-            resume: in_match && !opts.match_declined,
-            declined: opts.match_declined && !in_match,
+            stop: false,
+            start: false,
             since: Instant::now(),
             warned: false,
         }
     }
 
-    pub(super) fn match_started(&mut self, commands: &mut VecDeque<Cmd>) {
-        self.resume = false;
-        if !self.enabled || std::mem::take(&mut self.declined) {
-            return;
-        }
-        self.match_ended(commands);
-        commands.push_back(Cmd::StartMatchRecording);
+    /// Call when a recorder starts, before its first `next_command`.
+    pub(super) fn recorder_started(&mut self) {
+        (self.owns_recording, self.stop) = (false, false);
+        self.start = self.enabled && self.in_match && !self.declined;
     }
 
-    pub(super) fn match_ended(&mut self, commands: &mut VecDeque<Cmd>) {
-        (self.resume, self.declined) = (false, false);
-        if self.owns_recording {
-            commands.push_back(Cmd::StopMatchRecording);
-        }
+    pub(super) fn match_started(&mut self) {
+        // Another match replaced the one the user stopped.
+        self.declined &= !std::mem::replace(&mut self.in_match, true);
+        self.stop |= self.owns_recording;
+        self.start = self.enabled && !self.declined;
     }
 
-    /// Call after handling what the plugin reported. `outside`: it has read
-    /// the game's state by now, and no match is running.
-    pub(super) fn settle(&mut self, outside: bool, commands: &mut VecDeque<Cmd>) {
-        if outside {
-            self.declined = false;
+    pub(super) fn match_ended(&mut self) {
+        (self.in_match, self.declined, self.start) = (false, false, false);
+        self.stop |= self.owns_recording;
+    }
+
+    /// The plugin has read the game's state by now. If it hasn't reported a
+    /// match, the one the user stopped is over.
+    pub(super) fn plugin_has_read_state(&mut self) {
+        self.declined &= self.in_match;
+    }
+
+    /// What the recorder has to do next. Call after everything the plugin
+    /// reported and after the user's own commands, so that a match that is
+    /// already over doesn't start anything.
+    pub(super) fn next_command(&mut self) -> Option<Cmd> {
+        if std::mem::take(&mut self.stop) && self.owns_recording {
+            return Some(Cmd::StopMatchRecording);
         }
-        if std::mem::take(&mut self.resume) && self.enabled {
-            commands.push_back(Cmd::StartMatchRecording);
-        }
+        std::mem::take(&mut self.start).then_some(Cmd::StartMatchRecording)
+    }
+
+    /// The user stopped full recording.
+    pub(super) fn user_stopped(&mut self) {
+        (self.owns_recording, self.start) = (false, false);
+        self.declined = self.in_match;
     }
 
     /// Call when a full recording has started or stopped.
@@ -74,7 +93,7 @@ impl MatchRecording {
         &mut self,
         plugin: Option<&PluginSessionController>,
         game: &str,
-    ) -> Option<String> {
+    ) -> Option<Event> {
         if !self.enabled || self.warned {
             return None;
         }
@@ -82,22 +101,29 @@ impl MatchRecording {
             || Some("Its plugin is not available.".to_owned()),
             PluginSessionController::failure,
         );
-        let message = match failure {
-            Some(reason) if self.owns_recording => format!(
-                "Clipline can't tell when this {game} match ends. It keeps recording until you stop it or close the game. {reason}"
-            ),
-            Some(reason) => {
-                format!("{game} matches aren't being recorded in full. Replays still work. {reason}")
-            }
+        let event = match failure {
+            Some(reason) if self.owns_recording => Event::MatchRecordingProblem {
+                title: "This recording may run too long",
+                message: format!(
+                    "Clipline can't tell when this {game} match ends. It keeps recording until you stop it or close the game. {reason}"
+                ),
+            },
+            Some(reason) => Event::MatchRecordingProblem {
+                title: "Matches aren't being recorded in full",
+                message: format!("Replays of {game} still work. {reason}"),
+            },
             None if self.since.elapsed() >= NO_DATA_AFTER
                 && plugin.is_some_and(|plugin| !plugin.has_data()) =>
             {
-                format!("{game} matches aren't being recorded in full, because the game hasn't sent any data. Replays still work. Check its setup in Settings → Games.")
+                Event::MatchRecordingProblem {
+                    title: "Matches aren't being recorded in full",
+                    message: format!("{game} hasn't sent any data. Replays still work. Check its setup in Settings → Games."),
+                }
             }
             None => return None,
         };
         self.warned = true;
-        Some(message)
+        Some(event)
     }
 }
 
@@ -105,112 +131,137 @@ impl MatchRecording {
 mod tests {
     use super::*;
 
-    struct Game {
-        matches: MatchRecording,
-        commands: VecDeque<Cmd>,
-    }
+    struct Game(MatchRecording);
 
     impl Game {
-        fn new(record_matches: bool, match_declined: bool, in_match: bool) -> Self {
-            let opts = ServiceOptions { record_matches, match_declined, ..ServiceOptions::default() };
-            Self { matches: MatchRecording::new(&opts, in_match), commands: VecDeque::new() }
+        fn new(record_matches: bool, match_declined: bool) -> Self {
+            let mut matches = MatchRecording::new(&ServiceOptions {
+                record_matches,
+                match_declined,
+                ..ServiceOptions::default()
+            });
+            matches.recorder_started();
+            Self(matches)
         }
 
-        /// Runs what the recorder was told, and lists it.
-        fn told(&mut self) -> Vec<&'static str> {
-            let mut names = Vec::new();
-            for cmd in self.commands.drain(..) {
-                let start = matches!(cmd, Cmd::StartMatchRecording);
-                self.matches.set_owns_recording(start);
-                names.push(if start { "start" } else { "stop" });
+        /// What the recorder does once the plugin has reported all of `matches`.
+        fn after(&mut self, matches: &[bool]) -> Vec<&'static str> {
+            for &started in matches {
+                if started { self.0.match_started() } else { self.0.match_ended() }
             }
-            names
+            std::iter::from_fn(|| {
+                let start = matches!(self.0.next_command()?, Cmd::StartMatchRecording);
+                self.0.set_owns_recording(start);
+                Some(if start { "start" } else { "stop" })
+            })
+            .collect()
         }
 
-        fn start(&mut self) -> Vec<&'static str> {
-            self.matches.match_started(&mut self.commands);
-            self.told()
-        }
-
-        fn end(&mut self) -> Vec<&'static str> {
-            self.matches.match_ended(&mut self.commands);
-            self.told()
-        }
-
-        fn settle(&mut self, outside: bool) -> Vec<&'static str> {
-            self.matches.settle(outside, &mut self.commands);
-            self.told()
+        fn restart_recorder(&mut self) {
+            self.0.recorder_started();
         }
     }
 
+    const START: bool = true;
+    const END: bool = false;
     const NOTHING: [&str; 0] = [];
 
     #[test]
     fn a_recording_follows_each_match() {
-        let mut game = Game::new(true, false, false);
-        assert_eq!(game.settle(true), NOTHING, "nothing to record in the menu");
-        assert_eq!(game.start(), ["start"]);
+        let mut game = Game::new(true, false);
+        assert_eq!(game.after(&[]), NOTHING, "nothing to record in the menu");
+        assert_eq!(game.after(&[START]), ["start"]);
         // A new match without an end in between gets its own recording.
-        assert_eq!(game.start(), ["stop", "start"]);
-        assert_eq!(game.end(), ["stop"]);
-        assert_eq!(game.end(), NOTHING);
+        assert_eq!(game.after(&[START]), ["stop", "start"]);
+        assert_eq!(game.after(&[END]), ["stop"]);
+        assert_eq!(game.after(&[END]), NOTHING);
+    }
+
+    #[test]
+    fn matches_reported_together_leave_only_the_last_state() {
+        let mut game = Game::new(true, false);
+        assert_eq!(game.after(&[START, END]), NOTHING, "it's already over");
+        assert_eq!(game.after(&[START, END, START]), ["start"]);
+        assert_eq!(game.after(&[END, START, END]), ["stop"]);
+        assert_eq!(game.after(&[START]), ["start"]);
+        assert_eq!(game.after(&[END, START]), ["stop", "start"]);
     }
 
     #[test]
     fn a_restarted_recorder_continues_the_running_match() {
-        let mut game = Game::new(true, false, true);
-        assert_eq!(game.settle(false), ["start"]);
-        assert_eq!(game.settle(false), NOTHING, "only once");
-    }
+        let mut game = Game::new(true, false);
+        game.after(&[START]);
+        game.restart_recorder();
+        assert_eq!(game.after(&[]), ["start"]);
 
-    #[test]
-    fn a_match_that_ended_during_a_restart_is_not_continued_in_the_menu() {
-        let mut game = Game::new(true, false, true);
-        assert_eq!(game.end(), NOTHING);
-        assert_eq!(game.settle(true), NOTHING);
+        game.restart_recorder();
+        assert_eq!(game.after(&[END]), NOTHING, "it ended in the meantime");
     }
 
     #[test]
     fn a_match_never_ends_a_recording_the_user_started() {
-        let mut game = Game::new(true, false, false);
-        assert_eq!(game.start(), ["start"]);
-        // Pressing Record during a match takes the recording over.
-        game.matches.set_owns_recording(false);
-        assert_eq!(game.end(), NOTHING);
+        let mut game = Game::new(true, false);
+        game.after(&[START]);
+        game.0.set_owns_recording(false);
+        assert_eq!(game.after(&[END]), NOTHING);
     }
 
     #[test]
-    fn stopping_a_match_holds_for_that_match_only() {
-        // A new plugin session reports the running match again.
-        let mut game = Game::new(true, true, false);
-        assert_eq!(game.start(), NOTHING);
-        assert_eq!(game.end(), NOTHING);
-        assert_eq!(game.start(), ["start"]);
+    fn stop_holds_for_the_running_match_only() {
+        let mut game = Game::new(true, false);
+        game.after(&[START]);
+        game.0.user_stopped();
+        game.restart_recorder();
+        assert_eq!(game.after(&[]), NOTHING);
+        assert_eq!(game.after(&[START]), ["start"], "another match");
 
-        // The stopped match was over before the recorder restarted.
-        let mut game = Game::new(true, true, false);
-        assert_eq!(game.settle(false), NOTHING);
-        assert_eq!(game.settle(true), NOTHING);
-        assert_eq!(game.start(), ["start"]);
+        // Pressed while the recorder was restarting.
+        game.restart_recorder();
+        game.0.user_stopped();
+        assert_eq!(game.after(&[]), NOTHING);
+
+        // Stopping a recording of the menu says nothing about the next match.
+        assert_eq!(game.after(&[END]), NOTHING);
+        game.0.user_stopped();
+        assert_eq!(game.after(&[START]), ["start"]);
+    }
+
+    #[test]
+    fn a_new_plugin_session_skips_the_match_the_user_stopped() {
+        let mut game = Game::new(true, true);
+        assert_eq!(game.after(&[START]), NOTHING);
+        assert_eq!(game.after(&[END, START]), ["start"]);
+        // The old decline doesn't come back with the next recorder.
+        game.restart_recorder();
+        assert_eq!(game.after(&[]), ["start"]);
+
+        // That match was over before the new session began.
+        let mut game = Game::new(true, true);
+        game.0.plugin_has_read_state();
+        assert_eq!(game.after(&[START]), ["start"]);
     }
 
     #[test]
     fn without_the_setting_matches_change_nothing() {
-        let mut game = Game::new(false, false, true);
-        assert_eq!(game.settle(false), NOTHING);
-        assert_eq!(game.start(), NOTHING);
-        assert_eq!(game.end(), NOTHING);
-        assert_eq!(game.matches.problem(None, "CS2"), None);
+        let mut game = Game::new(false, false);
+        assert_eq!(game.after(&[START]), NOTHING);
+        game.restart_recorder();
+        assert_eq!(game.after(&[END]), NOTHING);
+        assert!(game.0.problem(None, "CS2").is_none());
     }
 
     #[test]
     fn a_broken_plugin_is_reported_once_and_honestly() {
-        let mut idle = Game::new(true, false, false);
-        assert!(idle.matches.problem(None, "CS2").unwrap().contains("aren't being recorded"));
-        assert_eq!(idle.matches.problem(None, "CS2"), None);
+        let problem = |game: &mut Game| match game.0.problem(None, "CS2") {
+            Some(Event::MatchRecordingProblem { title, .. }) => title,
+            _ => "",
+        };
+        let mut idle = Game::new(true, false);
+        assert!(problem(&mut idle).contains("aren't being recorded"));
+        assert_eq!(problem(&mut idle), "");
 
-        let mut playing = Game::new(true, false, false);
-        playing.start();
-        assert!(playing.matches.problem(None, "CS2").unwrap().contains("keeps recording"));
+        let mut playing = Game::new(true, false);
+        playing.after(&[START]);
+        assert!(problem(&mut playing).contains("run too long"));
     }
 }

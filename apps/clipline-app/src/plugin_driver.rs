@@ -289,7 +289,6 @@ pub(crate) struct PluginSessionController {
     detection_generation: u64,
     ingress: PluginIngressHandle,
     boundary_rx: Receiver<PollerMsg>,
-    in_match: AtomicBool,
     status: Arc<Mutex<PluginStatusSnapshot>>,
     driver_thread: Option<JoinHandle<()>>,
     gsi_host: Option<Cs2GsiHost>,
@@ -469,7 +468,6 @@ impl PluginSessionController {
             detection_generation,
             ingress,
             boundary_rx,
-            in_match: AtomicBool::new(false),
             status,
             driver_thread: Some(driver_thread),
             gsi_host,
@@ -493,21 +491,7 @@ impl PluginSessionController {
     /// Drain at most `MAX_POLLER_DRAIN_PER_TICK` match-boundary messages emitted
     /// by the plugin (e.g. `StartMatch`/`EndMatch`).
     pub(crate) fn drain_boundaries(&self) -> Vec<PollerMsg> {
-        let boundaries = drain_bounded(&self.boundary_rx, MAX_POLLER_DRAIN_PER_TICK);
-        if let Some(last) = boundaries.last() {
-            self.in_match.store(matches!(last, PollerMsg::MatchStarted), Ordering::Relaxed);
-        }
-        boundaries
-    }
-
-    /// Whether the last match seen by `drain_boundaries` is still running.
-    pub(crate) fn in_match(&self) -> bool {
-        self.in_match.load(Ordering::Relaxed)
-    }
-
-    /// The user stopped this match's recording, so no restart may continue it.
-    pub(crate) fn forget_match(&self) {
-        self.in_match.store(false, Ordering::Relaxed);
+        drain_bounded(&self.boundary_rx, MAX_POLLER_DRAIN_PER_TICK)
     }
 
     /// Why the plugin can't report matches, if it has stopped for good.
@@ -522,9 +506,9 @@ impl PluginSessionController {
         self.ingress.has_data()
     }
 
-    /// Whether the plugin has read any of the game's data.
-    pub(crate) fn has_stepped(&self) -> bool {
-        self.ingress.has_stepped()
+    /// Whether the plugin has successfully read any of the game's data.
+    pub(crate) fn has_read_state(&self) -> bool {
+        self.ingress.has_read_state()
     }
 
     /// Update the active recorder run's offset relative to the stable

@@ -1012,12 +1012,14 @@ pub fn display_name_for_game_id(game_id: GameId) -> &'static str {
     }
 }
 
-/// Whether full recordings of this game follow the matches its plugin reports.
-pub fn reports_matches(profile_id: &str) -> bool {
-    registry()
-        .profiles()
-        .iter()
-        .any(|profile| profile.id() == profile_id && profile.manifest.match_recording)
+/// The mode to record this game in, and whether its plugin reports matches.
+pub fn recording_mode(
+    profile_id: &str,
+    settings: &GameSettings,
+) -> Option<(GameRecordingMode, bool)> {
+    let registry = registry();
+    let profile = registry.profiles().iter().find(|profile| profile.id() == profile_id)?;
+    Some((profile.settings(settings).recording_mode, profile.manifest.match_recording))
 }
 
 pub fn has_event_source(profile_id: Option<&str>) -> bool {

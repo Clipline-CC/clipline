@@ -2,7 +2,6 @@
 //! pipeline is a synchronous pull loop on its own thread) talking to the
 //! shell over channels. No shell-specific types in here.
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -179,6 +178,11 @@ pub enum Event {
     },
     /// Saved-media tree changed outside a normal save (auto-delete).
     LibraryChanged,
+    /// Full recordings can't follow the matches.
+    MatchRecordingProblem {
+        title: &'static str,
+        message: String,
+    },
     EncoderTimeout {
         title: &'static str,
         message: String,
@@ -395,8 +399,9 @@ pub(crate) fn spawn(opts: ServiceOptions) -> Result<SpawnedRecorder, String> {
             });
             let mut save_finalizer = crate::plugin_driver::SaveFinalizer::spawn();
 
+            let mut matches = MatchRecording::new(&opts);
             let result = recovery::record_until_stopped(opts, &event_tx, &cmd_rx, |opts, attempt| {
-                run(opts, &cmd_rx, &event_tx, attempt, plugin_controller.as_ref(), &save_finalizer)
+                run(opts, &cmd_rx, &event_tx, attempt, plugin_controller.as_ref(), &mut matches, &save_finalizer)
             });
             if let Err(message) = result {
                 let _ = event_tx.send(Event::Failed { message });
@@ -434,6 +439,7 @@ fn run(
     events: &Sender<Event>,
     attempt: recovery::Attempt,
     plugin_controller: Option<&crate::plugin_driver::PluginSessionController>,
+    matches: &mut MatchRecording,
     save_finalizer: &crate::plugin_driver::SaveFinalizer,
 ) -> Result<RunEnd, String> {
     let announce_setup = attempt.first();
@@ -606,10 +612,10 @@ fn run(
     );
 
     let mut setup_commands = attempt.setup_commands(cmd_rx, events);
-    let mut matches = MatchRecording::new(
-        &opts,
-        plugin_controller.is_some_and(|controller| controller.in_match()),
-    );
+    if attempt.user_stopped() {
+        matches.user_stopped();
+    }
+    matches.recorder_started();
     let timed_out = loop {
         let mut resized_to = None;
         let step = rec.step_with_frame(|frame| {
@@ -677,7 +683,8 @@ fn run(
             })
             .unwrap_or_default();
         // Read first: a boundary from that step is in the channel by then.
-        let plugin_has_stepped = plugin_controller.is_some_and(|controller| controller.has_stepped());
+        let plugin_has_read_state =
+            plugin_controller.is_some_and(|controller| controller.has_read_state());
         if let Some(controller) = plugin_controller {
             drained_msgs.extend(controller.drain_boundaries());
         }
@@ -732,21 +739,21 @@ fn run(
                     }
                     player_summary.match_started();
                     session.match_started(local_session_label(plugin_controller.is_none()));
-                    matches.match_started(&mut setup_commands);
+                    matches.match_started();
                 }
                 PollerMsg::MatchEnded => {
                     refresh_combo = true;
                     league_queue = None;
                     player_summary.match_ended();
                     session.match_ended();
-                    matches.match_ended(&mut setup_commands);
+                    matches.match_ended();
                 }
                 PollerMsg::Heartbeat => {}
             }
         }
 
-        if let Some(controller) = plugin_controller {
-            matches.settle(plugin_has_stepped && !controller.in_match(), &mut setup_commands);
+        if plugin_has_read_state {
+            matches.plugin_has_read_state();
         }
 
         if let Some(recorder) = &mut combo {
@@ -809,7 +816,7 @@ fn run(
             }
             let game = opts.active_game.as_ref().map_or("Game", |game| game.name.as_str());
             if let Some(problem) = matches.problem(plugin_controller, game) {
-                warn_user(events, problem);
+                let _ = events.send(problem);
             }
             if full_session.is_none() {
                 if let Some((oldest_media_s, _)) =
@@ -887,7 +894,11 @@ fn run(
         }
 
         loop {
-            match setup_commands.pop_front().map_or_else(|| cmd_rx.try_recv(), Ok) {
+            let command = setup_commands
+                .pop_front()
+                .map_or_else(|| cmd_rx.try_recv(), Ok)
+                .or_else(|none| matches.next_command().ok_or(none));
+            match command {
                 Ok(Cmd::Save) => {
                     let snapshot = match rec.snapshot_replay(opts.replay_window_s, None) {
                         Ok(snapshot) => snapshot,
@@ -995,8 +1006,8 @@ fn run(
                 }
                 Ok(cmd @ (Cmd::StopFullSession | Cmd::StopMatchRecording)) => {
                     matches.set_owns_recording(false);
-                    if let (Cmd::StopFullSession, Some(controller)) = (&cmd, plugin_controller) {
-                        controller.forget_match();
+                    if matches!(cmd, Cmd::StopFullSession) {
+                        matches.user_stopped();
                     }
                     if let Some(status) = finish_full_session_recording(
                         &mut rec,

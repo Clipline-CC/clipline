@@ -572,7 +572,7 @@ impl RuntimeState {
         if generation != inner.recording_generation
             && matches!(
                 event,
-                Event::Status { .. } | Event::Error { .. } | Event::Failed { .. } | Event::FootageDiscarded | Event::Restarting | Event::EncoderTimeout { .. } | Event::BookmarkAdded { .. }
+                Event::Status { .. } | Event::Error { .. } | Event::Failed { .. } | Event::FootageDiscarded | Event::Restarting | Event::EncoderTimeout { .. } | Event::MatchRecordingProblem { .. } | Event::BookmarkAdded { .. }
             )
         {
             return false;
@@ -644,6 +644,7 @@ impl RuntimeState {
             Event::StorageQuotaFull { .. } | Event::ReplayNotSaved { .. } => {}
             Event::BookmarkAdded { .. } => {}
             Event::LibraryChanged => {}
+            Event::MatchRecordingProblem { .. } => {}
             Event::Error { .. } | Event::Failed { .. } | Event::EncoderTimeout { .. } => inner.recent_recorder_error = true,
             Event::FootageDiscarded => {
                 // That footage didn't prove anything. Otherwise a game that resizes
@@ -780,8 +781,15 @@ impl RuntimeState {
             opts.recording_mode = game.recording_mode.into();
             if let Some(plugin_id) = game.identity.plugin_id() {
                 // The plugin tells matches from menus, so "full" means each match.
-                opts.record_matches = opts.recording_mode == service::RecordingMode::FullSession
-                    && crate::game_plugins::reports_matches(plugin_id);
+                // Mode and capability have to come from the same plugin version:
+                // the game may have been detected before a reload.
+                if let Some((mode, reports_matches)) =
+                    crate::game_plugins::recording_mode(plugin_id, &settings.games)
+                {
+                    opts.recording_mode = mode.into();
+                    opts.record_matches =
+                        reports_matches && mode == crate::settings::GameRecordingMode::FullSession;
+                }
                 if opts.record_matches {
                     opts.recording_mode = service::RecordingMode::ReplaysOnly;
                 }
