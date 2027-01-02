@@ -85,6 +85,7 @@ listen("storage-quota-resolved", () => {
   requestRefresh();
 });
 
+listen("osu-connection-expired", (e) => announceOsuConnectionExpired(e.payload));
 listen("osu-enrichment-updated", () => {
   requestRefresh();
 });

@@ -23,7 +23,7 @@ Connecting osu! is optional. The sign-in goes through Clipline's service at
 tokens. The refresh token is kept in Windows Credential Manager, the account name
 and ID in `settings.json`, and the account ID next to osu! recordings that wait
 for scores. Scores are fetched from osu! directly. **Disconnect** removes the
-saved sign-in and revokes it at osu!.
+saved sign-in and also revokes it at osu!, if osu! can be reached.
 
 ## Private reports
 

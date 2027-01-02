@@ -26,6 +26,10 @@ pub struct OsuApiSettings {
     /// osu! no longer accepts the saved sign-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub connection_expired: bool,
+    /// When the account last became someone else's. A recording that started
+    /// earlier can't be attributed to the current one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_since_unix: Option<i64>,
 }
 
 impl OsuApiSettings {
@@ -52,6 +56,29 @@ impl OsuApiSettings {
     /// user name until the connection was tested.
     pub fn account(&self) -> Option<&str> {
         self.connected_user_id.as_deref().or(self.user.as_deref())
+    }
+
+    /// Notes when the account changes. The same player under another spelling,
+    /// such as an ID after a name, isn't a change.
+    pub fn note_account_change(&mut self, before: &Self, now_unix: i64) {
+        let same = match before.account() {
+            Some(account) => self.is_account(account),
+            None => self.account().is_none(),
+        };
+        if !same {
+            self.account_since_unix = Some(now_unix);
+        }
+    }
+
+    /// Whose recording this is, unless the account changed since it started.
+    pub fn account_for_recording(&self, start_unix: Option<i64>) -> Option<String> {
+        let started_after_change = match self.account_since_unix {
+            Some(since) => start_unix.is_some_and(|start| start > since),
+            None => true,
+        };
+        self.account()
+            .filter(|_| started_after_change)
+            .map(str::to_string)
     }
 
     /// Whether a recording made for `account` belongs to the current one.

@@ -192,6 +192,37 @@ fn an_expired_sign_in_does_not_fall_back_to_the_own_application() {
     assert!(error.contains("expired"), "{error}");
 }
 
+#[test]
+fn a_recording_started_before_an_account_change_has_no_account() {
+    let state = RuntimeState::new(crate::settings::AppSettings::default(), None);
+    let connect = |id: &str| {
+        state
+            .update_osu_with(|osu| osu.connected_user_id = Some(id.into()), |_| Ok(()))
+            .unwrap()
+            .osu
+    };
+    let now = crate::util::unix_now_i64();
+    let first = connect("1");
+    assert_eq!(first.account_for_recording(Some(now - 60)), None, "made before connecting");
+    assert_eq!(first.account_for_recording(Some(now + 60)).as_deref(), Some("1"));
+    assert_eq!(connect("2").account_for_recording(Some(now - 60)), None);
+
+    // Testing an own application replaces the name with the ID.
+    let by_name = OsuApiSettings {
+        user: Some("Dain".into()),
+        ..OsuApiSettings::default()
+    };
+    let mut by_id = OsuApiSettings {
+        user: Some("3426414".into()),
+        last_connected_username: Some("Dain".into()),
+        ..OsuApiSettings::default()
+    };
+    by_id.note_account_change(&by_name, now);
+    assert_eq!(by_id.account_for_recording(Some(now - 60)).as_deref(), Some("3426414"));
+    // Setups from before this existed have no time yet.
+    assert_eq!(by_name.account_for_recording(None).as_deref(), Some("Dain"));
+}
+
 /// A pass stops before it asks osu! when nothing is due, and reports when to
 /// come back when something is.
 #[tokio::test]
@@ -201,7 +232,8 @@ async fn a_pass_only_covers_recent_recordings_of_the_current_account() {
         ..connected("990001", "Dain")
     };
     let state = RuntimeState::new(crate::settings::AppSettings::default(), None);
-    note_fetch(["990001", "990001"]);
+    reserve_fetch("990001").unwrap();
+    assert!(reserve_fetch("990001").is_err(), "one fetch per minute");
     for (case, account, ended_s_ago, due) in [
         ("own", Some("990001"), 60, true),
         ("other", Some("990002"), 60, false),

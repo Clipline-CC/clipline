@@ -289,8 +289,10 @@ impl RuntimeState {
             .map_err(|_| "runtime state lock poisoned")?
             .settings
             .clone();
+        let before = next.osu.clone();
         update(&mut next.osu);
         next.osu.normalize();
+        next.osu.note_account_change(&before, unix_now_i64());
         save(&next)?;
         let mut inner = self.0.lock().map_err(|_| "runtime state lock poisoned")?;
         inner.settings.osu = next.osu;

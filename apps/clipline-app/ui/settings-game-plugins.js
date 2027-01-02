@@ -202,6 +202,7 @@ async function saveOsuApiSettingsFromInputs(clientIdInput, clientSecretInput, us
     request: osuApiRequestFromInputs(clientIdInput, clientSecretInput, userInput),
   });
   updateOsuApiSettingsFromStatus(result);
+  if (refreshOsuConnection) refreshOsuConnection();
   syncOsuApiInputsFromStatus(clientIdInput, clientSecretInput, userInput, result);
   status.textContent = osuApiConnectionLabel(result);
   syncSettingsDraftFromForm();
@@ -961,6 +962,7 @@ function renderOsuConnection() {
     step += 1;
     text.textContent = message;
     actions.replaceChildren(...buttons);
+    recordings.replaceChildren();
     return step;
   }
 
@@ -987,6 +989,10 @@ function renderOsuConnection() {
     }
     if (step !== current) return;
     const { account, expired, available } = status;
+    if (status.unconfirmed) {
+      confirmAccount(status.unconfirmed, account);
+      return;
+    }
     const disconnect = connectorButton("Disconnect", () => run(() => invoke("osu_disconnect")));
     const connect = connectorButton(account ? "Connect again" : "Connect with osu!",
       () => startConnect(account));
@@ -1000,15 +1006,14 @@ function renderOsuConnection() {
     } else {
       show("Connecting with osu! isn't available right now. You can use your own osu! application instead.");
     }
-    recordings.replaceChildren();
     if (status.unassigned > 0 && status.scores_from && !expired) {
       const hint = document.createElement("span");
       hint.className = "hint";
       hint.textContent = status.unassigned === 1
         ? "1 recent osu! recording has no account."
         : `${status.unassigned} recent osu! recordings have no account.`;
-      recordings.append(hint, connectorButton(`Add scores from ${status.scores_from}`,
-        () => run(() => invoke("osu_assign_recordings"))));
+      recordings.append(hint, connectorButton(`Add scores from ${status.scores_from.name}`,
+        () => run(() => invoke("osu_assign_recordings", { account: status.scores_from.id }))));
     }
   }
 
@@ -1025,6 +1030,10 @@ function renderOsuConnection() {
       feedback.textContent = String(error);
       return;
     }
+    confirmAccount(account, previous);
+  }
+
+  function confirmAccount(account, previous) {
     const answer = (accept) => run(
       () => invoke("osu_connect_confirm", { userId: account.id, accept }),
     );
@@ -1035,8 +1044,19 @@ function renderOsuConnection() {
       connectorButton("Not me", () => answer(false)));
   }
 
+  refreshOsuConnection = refresh;
   refresh();
   return section;
+}
+
+// Set while the osu! account tab exists, to show changes made elsewhere.
+var refreshOsuConnection = null;
+
+function announceOsuConnectionExpired(name) {
+  setError("", {
+    message: `The osu! sign-in${name ? ` for ${name}` : ""} has expired. Connect again in Settings → Games → osu!.`,
+  });
+  if (refreshOsuConnection) refreshOsuConnection();
 }
 
 // Sections for connecting an account, shown above a tab's own form.

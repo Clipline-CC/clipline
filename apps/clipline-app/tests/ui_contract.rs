@@ -8682,7 +8682,8 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
                 return Promise.resolve();
             }
             if (cmd === "osu_disconnect") { osuConnection.account = null; return Promise.resolve(); }
-            if (cmd === "osu_assign_recordings") { osuConnection.unassigned = 0; return Promise.resolve(2); }
+            if (cmd === "osu_assign_recordings") {
+                if (args.account !== "7") return Promise.reject("wrong account"); osuConnection.unassigned = 0; return Promise.resolve(2); }
             if (cmd === "osu_api_status") {
                 return new Promise((resolve) => { pendingOsuStatusResolve = resolve; });
             }
@@ -8835,7 +8836,13 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
                 if (!shown.includes(text)) throw Error("missing " + text + " in " + shown);
             };
             await openOsuAccount();
-            if (connectionButton("Add scores from null")) throw Error("assigning without an account");
+            if ($("game-plugin-settings-body").fullText().includes("Add scores")) throw Error("assigning without an account");
+            // A finished sign-in is still asked about after reopening the tab.
+            osuConnection.unconfirmed = { id: "7", name: "Dain" };
+            await openOsuAccount();
+            expectConnection("Connect as Dain?");
+            osuConnection.unconfirmed = null;
+            await openOsuAccount();
             await clickConnection("Connect with osu!");
             expectConnection("Waiting for osu!");
             await clickConnection("Cancel");
@@ -8849,7 +8856,7 @@ fn declarative_settings_tabs_preserve_league_osu_cs2_and_generic_config_parity()
             await clickConnection("Connect with osu!");
             osuSignIn.resolve({ id: "7", name: "Dain" });
             await settle();
-            osuConnection.scores_from = "Dain";
+            osuConnection.scores_from = { id: "7", name: "Dain" };
             await clickConnection("Connect");
             expectConnection("Connected as Dain");
             expectConnection("2 recent osu! recordings have no account.");

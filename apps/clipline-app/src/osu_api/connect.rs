@@ -59,8 +59,11 @@ pub struct OsuConnectionStatus {
     pub account: Option<OsuAccount>,
     /// osu! no longer accepts the saved sign-in.
     pub expired: bool,
+    /// A finished sign-in that still has to be confirmed.
+    pub unconfirmed: Option<OsuAccount>,
     /// Whose scores are added to recordings, including with an own application.
-    pub scores_from: Option<String>,
+    /// Here the ID can also be a user name.
+    pub scores_from: Option<OsuAccount>,
     /// Recent recordings that don't say whose they are.
     pub unassigned: usize,
 }
@@ -117,11 +120,18 @@ pub async fn osu_connection_status(
     Ok(OsuConnectionStatus {
         // A connected account can always be disconnected, so don't ask then.
         available: account.is_some() && !settings.connection_expired || helper_offers_osu().await,
-        scores_from: account
+        scores_from: account.clone().or_else(|| {
+            let id = settings.user.clone()?;
+            let name = settings.last_connected_username.clone();
+            Some(OsuAccount {
+                name: name.unwrap_or_else(|| id.clone()),
+                id,
+            })
+        }),
+        unconfirmed: lock(&UNCONFIRMED)
             .as_ref()
-            .map(|account| account.name.clone())
-            .or_else(|| settings.last_connected_username.clone())
-            .or_else(|| settings.user.clone()),
+            .filter(|waiting| waiting.received.elapsed() < CONFIRM_TIMEOUT)
+            .map(|waiting| waiting.account.clone()),
         account,
         expired: settings.connection_expired,
         unassigned,
@@ -221,9 +231,26 @@ pub async fn osu_connect_confirm(
         return Ok(());
     }
     let mut session = SESSION.lock().await;
+    save_connection(&state, &account, &tokens.refresh_token)?;
+    *session = Some(access_token_from(&account.id, &tokens));
+    drop(session);
+    clean_up(&state);
+    fetch_scores(app, storage.media_dir());
+    Ok(())
+}
+
+fn save_connection(
+    state: &RuntimeState,
+    account: &OsuAccount,
+    refresh_token: &str,
+) -> Result<(), String> {
+    // A cleanup running now could delete the credential written here.
+    let _credentials = OSU_CREDENTIAL_SETTINGS_LOCK
+        .lock()
+        .map_err(|_| "osu! credential lock poisoned")?;
     let previous = state.settings().osu.connected_user_id;
     let target = account_target(&account.id);
-    ACCOUNT_CREDENTIALS.write(&target, &account.name, &tokens.refresh_token)?;
+    ACCOUNT_CREDENTIALS.write(&target, &account.name, refresh_token)?;
     let saved = state.update_osu(|osu| {
         osu.connected_user_id = Some(account.id.clone());
         osu.connected_username = Some(account.name.clone());
@@ -240,10 +267,6 @@ pub async fn osu_connect_confirm(
         }
         return Err(error);
     }
-    *session = Some(access_token_from(&account.id, &tokens));
-    drop(session);
-    clean_up(&state);
-    fetch_scores(app, storage.media_dir());
     Ok(())
 }
 
@@ -255,47 +278,48 @@ pub async fn osu_disconnect(
     let Some(user_id) = state.settings().osu.connected_user_id else {
         return Ok(());
     };
-    // Revoking is best effort: offline, the local sign-in still has to go.
+    let target = account_target(&user_id);
+    let refresh_token = ACCOUNT_CREDENTIALS.read(&target).ok();
+    // First here, then at osu!: if this can't be saved, the account stays
+    // connected and needs its tokens.
+    state.update_osu(|osu| {
+        osu.connected_user_id = None;
+        osu.connected_username = None;
+        osu.connection_expired = false;
+        osu.credential_cleanup_targets.push(target);
+    })?;
+    clean_up(&state);
+    // Best effort, for example when offline.
     let token = match session
         .take()
         .filter(|session| session.is_valid_for(&user_id))
     {
         Some(session) => Some(session.token),
-        None => match ACCOUNT_CREDENTIALS.read(&account_target(&user_id)) {
-            Ok(refresh_token) => refresh(&refresh_token)
+        None => match refresh_token {
+            Some(refresh_token) => refresh(&refresh_token)
                 .await
                 .ok()
                 .map(|tokens| tokens.access_token),
-            Err(_) => None,
+            None => None,
         },
     };
     if let Some(token) = token {
         revoke(&token).await;
     }
-    state.update_osu(|osu| {
-        osu.connected_user_id = None;
-        osu.connected_username = None;
-        osu.connection_expired = false;
-        osu.credential_cleanup_targets
-            .push(account_target(&user_id));
-    })?;
-    clean_up(&state);
     Ok(())
 }
 
-/// Adds the current account to recent recordings that have none.
+/// Adds `account`, as shown to the player, to recent recordings that have none.
 #[crate::ipc::command]
 pub async fn osu_assign_recordings(
     app: AppHandle,
     state: crate::ipc::State<'_, RuntimeState>,
     storage: crate::ipc::State<'_, StorageSettings>,
+    account: String,
 ) -> Result<usize, String> {
-    let account = state
-        .settings()
-        .osu
-        .account()
-        .ok_or("Connect an osu! account first.")?
-        .to_string();
+    if state.settings().osu.account() != Some(&account) {
+        return Err("The osu! account was changed. Nothing was added.".into());
+    }
     let media_root = storage.media_dir();
     let root = media_root.clone();
     let assigned = crate::ipc::async_runtime::spawn_blocking(move || {
@@ -307,7 +331,10 @@ pub async fn osu_assign_recordings(
     Ok(assigned)
 }
 
-fn clean_up(state: &RuntimeState) {
+pub(super) fn clean_up(state: &RuntimeState) {
+    let _credentials = OSU_CREDENTIAL_SETTINGS_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Err(error) = reconcile_osu_credential_cleanup(state) {
         tracing::warn!(event = "osu_old_credential_reconcile_failed", error = %error);
     }
@@ -336,9 +363,10 @@ pub(super) async fn access_token(state: &RuntimeState, user_id: &str) -> Result<
     }
     *session = None;
     let target = account_target(user_id);
-    let refreshed = match ACCOUNT_CREDENTIALS.read(&target) {
-        Ok(refresh_token) => refresh(&refresh_token).await,
-        Err(_) => Err(HelperError::ReconnectRequired),
+    // A failed read can work again later. Only a missing one is final.
+    let refreshed = match ACCOUNT_CREDENTIALS.read_if_present(&target)? {
+        Some(refresh_token) => refresh(&refresh_token).await,
+        None => Err(HelperError::ReconnectRequired),
     };
     let tokens = match refreshed {
         Ok(tokens) => tokens,

@@ -167,15 +167,6 @@ enum OsuAccess<'a> {
     OwnApp(OsuApiConfig),
 }
 
-impl OsuAccess<'_> {
-    fn user(&self) -> &str {
-        match self {
-            Self::Connected { user, .. } => &user.id,
-            Self::OwnApp(config) => &config.user,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 struct OsuRecentFetch {
     user_id: String,
@@ -295,13 +286,15 @@ pub async fn test_osu_api_connection(
 ) -> Result<OsuApiConnectionTestResult, String> {
     let settings = state.settings().osu;
     let config = config_from_settings(&settings)?;
-    if let Some(wait) = time_until_next_fetch(&config.user) {
-        return Err(format!(
-            "osu! allows one check per minute. Try again in {} seconds.",
-            wait.as_secs().max(1)
-        ));
-    }
-    let fetch = fetch_recent_scores(&OsuAccess::OwnApp(config.clone()), None).await?;
+    let fetch = fetch_recent_scores(&OsuAccess::OwnApp(config.clone()), None)
+        .await
+        .map_err(|error| match error {
+            FetchError::TooSoon(wait) => format!(
+                "osu! allows one check per minute. Try again in {} seconds.",
+                wait.as_secs().max(1)
+            ),
+            FetchError::Failed(error) => error,
+        })?;
     let username = fetch.username.clone();
     let user_id = fetch.user_id.clone();
     let target = credential_target(&config.client_id, &user_id);
@@ -332,9 +325,7 @@ pub async fn test_osu_api_connection(
     } else {
         persist()?
     };
-    if let Err(error) = reconcile_osu_credential_cleanup(&state) {
-        tracing::warn!(event = "osu_migrated_credential_reconcile_failed", error = %error);
-    }
+    connect::clean_up(&state);
     let status = status_from_settings(&next.osu);
     let media_root = storage.media_dir();
     crate::ipc::async_runtime::spawn(async move {
@@ -375,6 +366,10 @@ pub async fn retry_pending_enrichment(
         let settings = state.settings().osu;
         let (updated, enriched_clip_plays, retry_after) =
             enrichment_pass(&settings, Some(&state), &media_root).await?;
+        let current = state.settings().osu;
+        if current.connection_expired && !settings.connection_expired {
+            let _ = app.emit("osu-connection-expired", current.connected_username);
+        }
         if updated {
             let _ = app.emit("osu-enrichment-updated", ());
             if !enriched_clip_plays.is_empty() {
@@ -445,24 +440,25 @@ async fn enrichment_pass(
     let (updated, enriched_plays) = if pending.is_empty() {
         (false, Vec::new())
     } else {
-        if let Some(wait) = time_until_next_fetch(access.user()) {
-            return Ok((false, Vec::new(), Some(wait.max(Duration::from_secs(1)))));
-        }
         let pending: Vec<_> = pending.into_iter().map(|(_, job)| job).collect();
         let earliest = pending
             .iter()
             .map(|job| job.record().recording_start_unix)
             .min();
-        let fetch = async {
-            let fetch = fetch_recent_scores(&access, earliest).await?;
-            // These scores must not reach another account's recordings.
-            if state.is_some_and(|state| state.settings().osu.account() != settings.account()) {
-                return Err("the osu! account was changed".into());
+        let fetch = match fetch_recent_scores(&access, earliest).await {
+            // Not an attempt: nothing was asked, so come back when it's time.
+            Err(FetchError::TooSoon(wait)) => {
+                return Ok((false, Vec::new(), Some(wait.max(Duration::from_secs(1)))));
             }
-            Ok(fetch)
+            Err(FetchError::Failed(error)) => Err(error),
+            // These scores must not reach another account's recordings.
+            Ok(_) if state.is_some_and(|state| {
+                state.settings().osu.account() != settings.account()
+            }) => Err("the osu! account was changed".into()),
+            Ok(fetch) => Ok(fetch),
         };
         let res =
-            match apply_pending_fetch(pending, fetch).await {
+            match apply_pending_fetch(pending, std::future::ready(fetch)).await {
                 Ok(res) => res,
                 Err(error) => {
                     tracing::warn!(event = "osu_enrichment_fetch_failed", %error);
@@ -527,31 +523,37 @@ async fn apply_pending_fetch(
     Ok((updated, enriched_clip_plays))
 }
 
-/// How long to wait before asking osu! about this user again.
-fn time_until_next_fetch(user: &str) -> Option<Duration> {
-    LAST_FETCHES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()?
-        .get(user)
-        .and_then(|last| FETCH_INTERVAL.checked_sub(last.elapsed()))
+#[derive(Debug)]
+enum FetchError {
+    /// Another fetch for this user was less than a minute ago.
+    TooSoon(Duration),
+    Failed(String),
 }
 
-fn note_fetch(users: [&str; 2]) {
+impl From<String> for FetchError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// Claims this minute's fetch for a user ID, or says how long to wait.
+fn reserve_fetch(user_id: &str) -> Result<(), Duration> {
     let mut fetches = LAST_FETCHES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let fetches = fetches.get_or_insert_default();
     fetches.retain(|_, last| last.elapsed() < FETCH_INTERVAL);
-    for user in users {
-        fetches.insert(user.to_string(), Instant::now());
+    if let Some(last) = fetches.get(user_id) {
+        return Err(FETCH_INTERVAL.saturating_sub(last.elapsed()));
     }
+    fetches.insert(user_id.to_string(), Instant::now());
+    Ok(())
 }
 
 async fn fetch_recent_scores(
     access: &OsuAccess<'_>,
     stop_before_unix: Option<i64>,
-) -> Result<OsuRecentFetch, String> {
+) -> Result<OsuRecentFetch, FetchError> {
     let client = crate::bounded_http::control_client()?;
     let (token, user) = match access {
         OsuAccess::Connected { state, user } => {
@@ -563,14 +565,14 @@ async fn fetch_recent_scores(
             (token, user)
         }
     };
-    // By name and by ID: a test replaces the name in the settings.
-    note_fetch([access.user(), &user.id]);
+    // By ID, because the same player can be set up by name too.
+    reserve_fetch(&user.id).map_err(FetchError::TooSoon)?;
     let fetched = fetch_recent_pages(client, &token, user, stop_before_unix).await;
     if matches!((&fetched, access), (Err(error), OsuAccess::Connected { .. }) if error == TOKEN_REFUSED)
     {
         connect::forget_access_token(&token).await;
     }
-    fetched
+    fetched.map_err(FetchError::Failed)
 }
 
 async fn fetch_recent_pages(
@@ -1096,7 +1098,16 @@ fn delete_secret_if_present(target: &str) -> Result<(), String> {
 }
 
 fn reconcile_osu_credential_cleanup(state: &RuntimeState) -> Result<(), String> {
-    let targets = state.settings().osu.credential_cleanup_targets;
+    let osu = state.settings().osu;
+    let connected = osu.connected_user_id.as_deref().map(connect::account_target);
+    // One that is in use again stays.
+    let targets: Vec<_> = osu
+        .credential_cleanup_targets
+        .into_iter()
+        .filter(|target| {
+            Some(target) != connected.as_ref() && Some(target) != osu.credential_target.as_ref()
+        })
+        .collect();
     if targets.is_empty() {
         return Ok(());
     }
