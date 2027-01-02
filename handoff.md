@@ -20,6 +20,13 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - All three installation checks passed. A separate public download matched all ten GitHub SHA-256 digests, and `verify-release-update.ps1` validated each installer against its manifest and the embedded public key.
 - Standalone is 463 MB with bzip2. It bundles WebView2 159.0.4402.78, due for review January 31, 2027. Playback wasn't checked again, because that runtime is the same as in 1.1.13.
 
+## Checkpoint (2027-01-02) Log plugins for Unreal Engine games
+
+- `"line_format": "unreal"` compares `line_prefixes` with what follows the UTC time and frame in Unreal logs. The plugin gets the whole line, so it can use the time.
+- `state_prefixes` finds the newest line of each kind anywhere in the last 64 MiB and sends them once as `state_lines`. That's how a plugin knows a match is running when Clipline starts late. `plugin_connectors/log_state.rs` searches backwards, and the tail continues right after it.
+- The state is skipped if the log is older than the running game. That run may have crashed in a match.
+- Both are part of the approved permissions. Older Clipline versions reject a manifest that uses them, so those plugins need `min_clipline_version`.
+
 ## Checkpoint (2027-01-02) Faster release workflow
 
 - Nightly and Stable share `_build-release.yml` (#653). A `validate` job checks the tag, version and WebView2 review first. Then the regular, standalone and Electron apps build side by side, each on its own clean GitHub runner. Review all three `clipline-<channel>-unsigned-*` artifacts and the notes before signing.
