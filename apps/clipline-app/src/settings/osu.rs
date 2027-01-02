@@ -26,6 +26,10 @@ pub struct OsuApiSettings {
     /// osu! no longer accepts the saved sign-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub connection_expired: bool,
+    /// Whether the player was told that it expired. Kept here because it can
+    /// happen without a window, or right before Clipline closes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expiry_announced: bool,
     /// When the account last became someone else's. A recording that started
     /// earlier can't be attributed to the current one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,6 +54,7 @@ impl OsuApiSettings {
             self.connected_username = None;
             self.connection_expired = false;
         }
+        self.expiry_announced &= self.connection_expired;
     }
 
     /// Whose recordings are being made. With an own application this can be a

@@ -368,7 +368,7 @@ pub async fn retry_pending_enrichment(
             enrichment_pass(&settings, Some(&state), &media_root).await?;
         let current = state.settings().osu;
         if current.connection_expired && !settings.connection_expired {
-            let _ = app.emit("osu-connection-expired", current.connected_username);
+            let _ = app.emit("osu-connection-expired", ());
         }
         if updated {
             let _ = app.emit("osu-enrichment-updated", ());
@@ -536,6 +536,16 @@ impl From<String> for FetchError {
     }
 }
 
+/// How long until this user's scores may be fetched again.
+fn time_until_next_fetch(user_id: &str) -> Option<Duration> {
+    LAST_FETCHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()?
+        .get(user_id)
+        .and_then(|last| FETCH_INTERVAL.checked_sub(last.elapsed()))
+}
+
 /// Claims this minute's fetch for a user ID, or says how long to wait.
 fn reserve_fetch(user_id: &str) -> Result<(), Duration> {
     let mut fetches = LAST_FETCHES
@@ -554,6 +564,14 @@ async fn fetch_recent_scores(
     access: &OsuAccess<'_>,
     stop_before_unix: Option<i64>,
 ) -> Result<OsuRecentFetch, FetchError> {
+    // Checked before asking for a token or a name, and claimed further down.
+    let known = match access {
+        OsuAccess::Connected { user, .. } => Some(user.clone()),
+        OsuAccess::OwnApp(config) => known_osu_user(&config.user),
+    };
+    if let Some(wait) = known.and_then(|user| time_until_next_fetch(&user.id)) {
+        return Err(FetchError::TooSoon(wait));
+    }
     let client = crate::bounded_http::control_client()?;
     let (token, user) = match access {
         OsuAccess::Connected { state, user } => {
@@ -650,6 +668,38 @@ async fn fetch_recent_pages(
     })
 }
 
+/// User names looked up since Clipline started, without `@` and in lower case.
+static RESOLVED_USERS: Mutex<Option<HashMap<String, ResolvedOsuUser>>> = Mutex::new(None);
+
+fn user_name_key(user: &str) -> String {
+    user.trim().trim_start_matches('@').to_lowercase()
+}
+
+/// The user's ID, if it's known without asking osu!.
+fn known_osu_user(user: &str) -> Option<ResolvedOsuUser> {
+    let user = user.trim();
+    if user.chars().all(|ch| ch.is_ascii_digit()) {
+        return Some(ResolvedOsuUser {
+            id: user.to_string(),
+            username: None,
+        });
+    }
+    RESOLVED_USERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()?
+        .get(&user_name_key(user))
+        .cloned()
+}
+
+fn remember_osu_user(name: &str, user: &ResolvedOsuUser) {
+    RESOLVED_USERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_default()
+        .insert(user_name_key(name), user.clone());
+}
+
 #[derive(Debug, Clone)]
 struct ResolvedOsuUser {
     id: String,
@@ -661,12 +711,9 @@ async fn resolve_osu_user(
     token: &str,
     user: &str,
 ) -> Result<ResolvedOsuUser, String> {
-    let user = user.trim();
-    if user.chars().all(|ch| ch.is_ascii_digit()) {
-        return Ok(ResolvedOsuUser {
-            id: user.to_string(),
-            username: None,
-        });
+    let name = user.trim();
+    if let Some(known) = known_osu_user(name) {
+        return Ok(known);
     }
 
     #[derive(Deserialize)]
@@ -680,7 +727,7 @@ async fn resolve_osu_user(
         .map_err(|e| format!("build osu! user lookup URL: {e}"))?;
     url.path_segments_mut()
         .map_err(|_| "build osu! user lookup URL path".to_string())?
-        .push(&osu_user_lookup_segment(user))
+        .push(&osu_user_lookup_segment(name))
         .push(OSU_RECENT_MODE);
 
     let response = client
@@ -692,10 +739,12 @@ async fn resolve_osu_user(
         .map_err(|e| format!("resolve osu! user: {e}"))?;
     let status = response.status();
     let user: UserResponse = osu_json_response(response, status, "resolve osu! user").await?;
-    Ok(ResolvedOsuUser {
+    let user = ResolvedOsuUser {
         id: user.id.to_string(),
         username: user.username,
-    })
+    };
+    remember_osu_user(name, &user);
+    Ok(user)
 }
 
 async fn request_app_token(

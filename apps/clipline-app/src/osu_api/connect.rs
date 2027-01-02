@@ -309,6 +309,26 @@ pub async fn osu_disconnect(
     Ok(())
 }
 
+/// The account whose sign-in expired, once. Asked for when a window is visible.
+#[crate::ipc::command]
+pub fn osu_take_expiry_notice(
+    state: crate::ipc::State<'_, RuntimeState>,
+) -> Result<Option<String>, String> {
+    take_expiry_notice(&state, crate::settings::AppSettings::save)
+}
+
+fn take_expiry_notice(
+    state: &RuntimeState,
+    save: impl FnOnce(&crate::settings::AppSettings) -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    let osu = state.settings().osu;
+    if !osu.connection_expired || osu.expiry_announced {
+        return Ok(None);
+    }
+    state.update_osu_with(|osu| osu.expiry_announced = true, save)?;
+    Ok(connected_account(&osu).map(|account| account.name))
+}
+
 /// Adds `account`, as shown to the player, to recent recordings that have none.
 #[crate::ipc::command]
 pub async fn osu_assign_recordings(
@@ -711,6 +731,32 @@ mod tests {
         for code in ["busy", "provider_unavailable", "not_available", "", "new_code"] {
             assert!(matches!(helper_error(code), HelperError::Other(_)), "{code}");
         }
+    }
+
+    #[test]
+    fn an_expired_sign_in_is_announced_once_each_time() {
+        let state = RuntimeState::new(crate::settings::AppSettings::default(), None);
+        let take = || take_expiry_notice(&state, |_| Ok(())).unwrap();
+        let set = |expired: bool| {
+            state
+                .update_osu_with(
+                    |osu| {
+                        osu.connected_user_id = Some("7".into());
+                        osu.connected_username = Some("Dain".into());
+                        osu.connection_expired = expired;
+                    },
+                    |_| Ok(()),
+                )
+                .unwrap();
+        };
+        set(false);
+        assert_eq!(take(), None);
+        set(true);
+        assert_eq!(take().as_deref(), Some("Dain"));
+        assert_eq!(take(), None);
+        set(false);
+        set(true);
+        assert_eq!(take().as_deref(), Some("Dain"), "expired again after reconnecting");
     }
 
     #[test]

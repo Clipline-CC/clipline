@@ -101,6 +101,7 @@ macro_rules! desktop_commands {
             crate::osu_api::connect::osu_connect_confirm,
             crate::osu_api::connect::osu_disconnect,
             crate::osu_api::connect::osu_assign_recordings,
+            crate::osu_api::connect::osu_take_expiry_notice,
             crate::library::list_clips,
             crate::library::get_clip_markers,
             crate::library::prefetch_clip_images,

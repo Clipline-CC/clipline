@@ -223,6 +223,33 @@ fn a_recording_started_before_an_account_change_has_no_account() {
     assert_eq!(by_name.account_for_recording(None).as_deref(), Some("Dain"));
 }
 
+/// Without network access in tests, reaching osu! would end in `Failed`.
+#[tokio::test]
+async fn a_known_player_is_not_looked_up_while_waiting_for_the_next_minute() {
+    remember_osu_user(
+        "Waiting Player",
+        &ResolvedOsuUser {
+            id: "990003".into(),
+            username: None,
+        },
+    );
+    reserve_fetch("990003").unwrap();
+    for user in ["990003", "@waiting player", " Waiting Player "] {
+        let access = OsuAccess::OwnApp(OsuApiConfig {
+            client_id: "1".into(),
+            client_secret: "unused".into(),
+            user: user.into(),
+        });
+        assert!(
+            matches!(
+                fetch_recent_scores(&access, None).await,
+                Err(FetchError::TooSoon(_))
+            ),
+            "{user}"
+        );
+    }
+}
+
 /// A pass stops before it asks osu! when nothing is due, and reports when to
 /// come back when something is.
 #[tokio::test]

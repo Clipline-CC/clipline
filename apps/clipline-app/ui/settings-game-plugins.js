@@ -421,6 +421,7 @@ const HOST_SETTINGS_WORKFLOWS = {
       statusEl.textContent = "Testing...";
       const result = await invoke("test_osu_api_connection");
       updateOsuApiSettingsFromStatus(result.status);
+      if (refreshOsuConnection) refreshOsuConnection();
       syncOsuApiInputsFromStatus(
         inputs["osu.client_id"],
         inputs["osu.client_secret"],
@@ -1030,6 +1031,11 @@ function renderOsuConnection() {
       feedback.textContent = String(error);
       return;
     }
+    // The tab was opened again while the browser was busy: ask there.
+    if (refreshOsuConnection !== refresh) {
+      await refreshOsuConnection();
+      return;
+    }
     confirmAccount(account, previous);
   }
 
@@ -1052,9 +1058,13 @@ function renderOsuConnection() {
 // Set while the osu! account tab exists, to show changes made elsewhere.
 var refreshOsuConnection = null;
 
-function announceOsuConnectionExpired(name) {
+// Clipline remembers the notice until a window is there to show it.
+async function announceOsuConnectionExpired() {
+  if (!captureForegroundWork()) return;
+  const name = await invoke("osu_take_expiry_notice").catch(() => null);
+  if (!name) return;
   setError("", {
-    message: `The osu! sign-in${name ? ` for ${name}` : ""} has expired. Connect again in Settings → Games → osu!.`,
+    message: `The osu! sign-in for ${name} has expired. Connect again in Settings → Games → osu!.`,
   });
   if (refreshOsuConnection) refreshOsuConnection();
 }
