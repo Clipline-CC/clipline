@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 
-use clipline_events::{EventKind, GameEvent, PlayerSummary};
+use clipline_events::{EventKind, GameEvent, PlayerSummary, PluginLogOp, PluginProducerMeta};
 use clipline_lol::{poll_once_with_continuity, EventTracker, LcuClient, LeagueQueue, LiveClient};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -23,6 +23,9 @@ pub enum PollerMsg {
     Event(GameEvent),
     PlayerSummary(PlayerSummary),
     Queue(LeagueQueue),
+    /// Who the following `Telemetry` comes from.
+    Producer(PluginProducerMeta),
+    Telemetry { t_s: f64, ops: Vec<PluginLogOp> },
     MatchStarted,
     MatchEnded,
     Heartbeat,
@@ -170,6 +173,12 @@ pub struct MarkerSource {
     pub(crate) events: Receiver<PollerMsg>,
     // Dropping the recorder's source cancels an in-flight request or backoff.
     _stop: oneshot::Sender<()>,
+}
+
+impl MarkerSource {
+    pub(crate) fn new(events: Receiver<PollerMsg>, stop: oneshot::Sender<()>) -> Self {
+        Self { events, _stop: stop }
+    }
 }
 
 async fn poll_until_cancelled(

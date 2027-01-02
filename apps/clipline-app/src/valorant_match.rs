@@ -24,7 +24,7 @@ struct FollowedGame {
     process_id: u32,
     created: Option<u64>,
     first_seen: Instant,
-    offset: u64,
+    log: LogFollower,
     in_match: Option<bool>,
     gave_up: bool,
 }
@@ -53,7 +53,7 @@ impl MatchWatcher {
             process_id,
             created,
             first_seen: now,
-            offset: 0,
+            log: LogFollower::default(),
             in_match: None,
             gave_up: false,
         });
@@ -77,18 +77,57 @@ impl FollowedGame {
         let Some(created) = self.created else {
             return Ok(());
         };
+        let mut in_match = self.in_match;
+        let restarted = self.log.read_new_lines(log, created, |line| {
+            if let Some(state) = state_change(line) {
+                in_match = Some(enter(in_match, state));
+            }
+        });
+        self.in_match = if matches!(restarted, Ok(true)) { None } else { in_match };
+        restarted.map(drop)
+    }
+}
+
+fn enter(was_in_match: Option<bool>, state: &str) -> bool {
+    let in_match = match state {
+        "InGame" => true,
+        // Loading: into a match, or back into the same one.
+        "TransitionToInGame" => was_in_match.unwrap_or(false),
+        _ => false,
+    };
+    if was_in_match != Some(in_match) {
+        tracing::info!(event = "valorant_match_state", state, in_match);
+    }
+    in_match
+}
+
+/// Reads the lines added to a log since the last look.
+#[derive(Default)]
+pub(crate) struct LogFollower {
+    offset: u64,
+}
+
+impl LogFollower {
+    /// Ignores a log last written before `written_since` (a file time): an
+    /// earlier launch left it, and may have crashed in a match. True when the
+    /// log started over, to be read from its first line next time.
+    pub(crate) fn read_new_lines(
+        &mut self,
+        log: &Path,
+        written_since: u64,
+        mut on_line: impl FnMut(&str),
+    ) -> io::Result<bool> {
         let mut file = File::open(log)?;
         let metadata = file.metadata()?;
-        // Left behind by an earlier launch, which may have crashed in a match.
-        if metadata.last_write_time() < created {
-            return Ok(());
+        if metadata.last_write_time() < written_since {
+            return Ok(false);
         }
         if metadata.len() < self.offset {
             self.offset = 0;
-            self.in_match = None;
+            return Ok(true);
         }
         if metadata.len() == self.offset {
-            return Ok(());
+            return Ok(false);
         }
         file.seek(SeekFrom::Start(self.offset))?;
         let mut reader = BufReader::new(file);
@@ -98,37 +137,22 @@ impl FollowedGame {
             let read = reader.read_until(b'\n', &mut line)?;
             // A line still being written is read again once it is complete.
             if line.last() != Some(&b'\n') {
-                return Ok(());
+                return Ok(false);
             }
             self.offset += read as u64;
-            if let Some(state) = state_change(&line) {
-                self.enter(state);
-            }
+            on_line(&String::from_utf8_lossy(&line));
         }
-    }
-
-    fn enter(&mut self, state: &str) {
-        let in_match = match state {
-            "InGame" => true,
-            // Loading: into a match, or back into the same one.
-            "TransitionToInGame" => self.in_match.unwrap_or(false),
-            _ => false,
-        };
-        if self.in_match != Some(in_match) {
-            tracing::info!(event = "valorant_match_state", state, in_match);
-        }
-        self.in_match = Some(in_match);
     }
 }
 
-fn state_change(line: &[u8]) -> Option<&str> {
-    let (source, state) = std::str::from_utf8(line).ok()?.split_once(STATE_CHANGE)?;
+pub(crate) fn state_change(line: &str) -> Option<&str> {
+    let (source, state) = line.split_once(STATE_CHANGE)?;
     source
         .contains("]LogGameFlowStateManager: ")
         .then(|| state.trim_end())
 }
 
-fn log_path() -> Option<PathBuf> {
+pub(crate) fn log_path() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"VALORANT\Saved\Logs\ShooterGame.log"))
 }
 

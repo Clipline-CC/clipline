@@ -706,6 +706,12 @@ fn run(
                         }
                     }
                 }
+                PollerMsg::Producer(meta) => marker_log.set_plugin_producer(meta),
+                PollerMsg::Telemetry { t_s, ops } => {
+                    if let Some(log) = marker_log.plugin_log_mut() {
+                        log.apply_ops(&ops, t_s, t_s, clipline_events::DEFAULT_CLOCK_SKEW_TOLERANCE_S);
+                    }
+                }
                 PollerMsg::MatchStarted => {
                     league_queue = None;
                     if let Some(recorder) = &combo {

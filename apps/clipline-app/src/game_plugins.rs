@@ -35,6 +35,7 @@ pub mod presentation;
 pub use crate::game_identity::CS2_ID;
 pub use crate::game_identity::{LEAGUE_OF_LEGENDS_ID, OSU_ID, VALORANT_ID};
 pub const LEAGUE_LIVE_CLIENT_EVENT_SOURCE: &str = "league_live_client";
+pub const VALORANT_LOG_EVENT_SOURCE: &str = "valorant_log";
 
 pub type EventSourceSpawner = fn(GameEventSourceContext) -> MarkerSource;
 
@@ -1078,6 +1079,9 @@ pub fn is_supported_event_source(name: &str) -> bool {
 fn event_source_spawner(name: &str) -> Option<EventSourceSpawner> {
     match name {
         LEAGUE_LIVE_CLIENT_EVENT_SOURCE => Some(league_of_legends::spawn_event_source),
+        VALORANT_LOG_EVENT_SOURCE => {
+            Some(|context| crate::valorant_timeline::spawn(context.recording_t0))
+        }
         _ => None,
     }
 }
@@ -1596,6 +1600,27 @@ const VALORANT_PROFILE_MANIFEST_JSON: &str = r#"{
   "default_recording_mode": "full_session",
   "window_match": {
     "exe_name": "VALORANT-Win64-Shipping.exe"
+  },
+  "event_source": "valorant_log",
+  "presentation": {
+    "event_rail": {
+      "enabled": true,
+      "title": "Match events"
+    },
+    "search_facets": [
+      {
+        "key": "map",
+        "prefixes": ["map"],
+        "chip_label": "Map",
+        "hint": "Ascent, Bind, Haven, …"
+      },
+      {
+        "key": "agent",
+        "prefixes": ["agent"],
+        "chip_label": "Agent",
+        "hint": "Jett, Sage, Omen, …"
+      }
+    ]
   }
 }"#;
 

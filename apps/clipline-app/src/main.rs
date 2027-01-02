@@ -153,6 +153,8 @@ mod uninstall;
 mod util;
 #[cfg(windows)]
 mod valorant_match;
+#[cfg(windows)]
+mod valorant_timeline;
 #[cfg(any(windows, test))]
 #[path = "app/webview_args.rs"]
 mod webview_args;

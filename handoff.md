@@ -19,7 +19,9 @@ Windows installer checks: use a clean guest without the VC++ redistributable or 
 - With no readable state for 3 minutes, VALORANT counts as in a match and `valorant_match_state_unknown` is logged. Look there first if menus get recorded after a Riot patch.
 - Checked live in Basic Training: Clipline started during the match, recorded it, and stopped 0.25 s after the log left `InGame`, on the Victory screen. Agent select, a normal queue, reconnects and replays are covered only by tests on log lines. The Range also counts as a match.
 - The built-in game now owns `VALORANT-Win64-Shipping.exe`, so a local plugin claiming it is reported as a duplicate executable. It also takes precedence over custom rules for VALORANT while it is turned on.
-- No event markers yet. The log also has round ends and the match result (`OnRoundEnded for round`, `Match Ended: … Winning Team`).
+- Timeline markers come from the same log (`valorant_timeline.rs`, event source `valorant_log`): barriers dropping, round ends, match over, and `BombInteractionBuff_C` for spike attempts, plus map and agent for the card and search. They are stored as native `plugin_data`, sent to the recorder as `PollerMsg::Telemetry`.
+- The log has no kills, deaths, scores or round winners. `BombInteractionBuff_C` marks the start of a plant or defuse, not which one or whether it finished. Maps and agents are logged by code name: add new ones to `map_name` and `agent_name`.
+- Modes without rounds, including The Range and Basic Training, get no round markers. Round and spike lines from a normal match are confirmed only by other projects so far.
 
 ## Checkpoint (2027-01-02) Nightly 1.1.14 published
 
