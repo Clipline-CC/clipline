@@ -3373,6 +3373,14 @@ fn built_in_valorant_keeps_the_choice_made_for_a_custom_one() {
         Some((true, GameRecordingMode::FullSession)),
         "the first rule matched every install"
     );
+    let mut by_title = rule_on("title", true, "replays_only");
+    by_title["process_path"] = serde_json::Value::Null;
+    by_title["window_title"] = "Valorant".into();
+    assert_eq!(
+        adopted(serde_json::json!([by_title, rule(true, "full_session")]), none.clone()),
+        Some((true, GameRecordingMode::ReplaysOnly)),
+        "a rule for the window title counts too"
+    );
     assert_eq!(
         adopted(serde_json::json!([rule(false, "full_session")]), none.clone()),
         Some((false, GameRecordingMode::FullSession)),

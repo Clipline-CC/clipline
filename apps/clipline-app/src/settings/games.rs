@@ -748,10 +748,18 @@ impl GameSettings {
         }
         let rules = self.custom_games.iter().filter(|game| {
             let path = game.process_path.as_deref().and_then(|path| path.rsplit(['\\', '/']).next());
-            [Some(game.exe_name.as_str()), path]
+            let mut exes = [path, Some(game.exe_name.as_str())]
                 .into_iter()
                 .flatten()
-                .any(|exe| exe.trim().eq_ignore_ascii_case("VALORANT-Win64-Shipping.exe"))
+                .map(str::trim)
+                .filter(|exe| !exe.is_empty())
+                .peekable();
+            if exes.peek().is_none() {
+                // The window title alone decides.
+                let title = game.window_title.trim().to_ascii_lowercase();
+                return !title.is_empty() && "valorant".contains(&title);
+            }
+            exes.any(|exe| exe.eq_ignore_ascii_case("VALORANT-Win64-Shipping.exe"))
         });
         let rules: Vec<_> = rules.collect();
         // The first enabled rule that matched used to win. One without a path
